@@ -498,25 +498,42 @@ class TestSave:
 
 
 class TestOpenFolder:
-    def test_calls_subprocess_runner(self, tmp_path):
+    def test_calls_open_folder_in_os(self, tmp_path):
         svc = _make_service()
+        target = tmp_path / "target"
         with (
             patch(
-                "apps.contracts.services.contract.integrations.batch_folder_binding_service.SubprocessRunner"
-            ) as MockRunner,
-            patch.object(svc, "_validate_selected_folder") as mock_validate,
+                "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os",
+                return_value=(True, ""),
+            ) as mock_open,
+            patch.object(svc, "_validate_selected_folder", return_value=target),
         ):
-            mock_validate.return_value = tmp_path / "target"
             svc.open_folder(root_path="/root", folder_path="/root/sub")
-            MockRunner.return_value.run.assert_called_once()
+            mock_open.assert_called_once_with(target.as_posix())
+
+    def test_open_failure_raises_validation_exception(self, tmp_path):
+        """打开失败不再静默成功：把 OS 层原因带进 ValidationException。"""
+        from apps.core.exceptions import ValidationException
+
+        svc = _make_service()
+        reason = "服务器无图形桌面，请在客户端打开或复制路径"
+        with (
+            patch(
+                "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os",
+                return_value=(False, reason),
+            ),
+            patch.object(svc, "_validate_selected_folder", return_value=tmp_path / "target"),
+            pytest.raises(ValidationException, match=reason),
+        ):
+            svc.open_folder(root_path="/root", folder_path="/root/sub")
 
     def test_cloud_skips_open(self):
         svc = _make_service()
         with patch(
-            "apps.contracts.services.contract.integrations.batch_folder_binding_service.SubprocessRunner"
-        ) as MockRunner:
+            "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os"
+        ) as mock_open:
             svc.open_folder(root_path="/root", folder_path="/root/sub", storage_type="webdav")
-            MockRunner.assert_not_called()
+            mock_open.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

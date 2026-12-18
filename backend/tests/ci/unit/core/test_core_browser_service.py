@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -201,6 +202,20 @@ class TestManualSession:
             await create_browser_async_manual(remote)
 
     @pytest.mark.asyncio
+    async def test_headed_session_rejects_linux_without_display(self) -> None:
+        """半自动会话需要 headed；Linux 无 DISPLAY/WAYLAND_DISPLAY 时给清晰 RuntimeError。"""
+        from apps.core.services.browser import create_browser_async_manual
+        from apps.core.services.browser import manual_session
+
+        profile = BrowserProfile(name="jtn_no_display", headless=False)
+        with (
+            patch.object(manual_session.sys, "platform", "linux"),
+            patch.dict(os.environ, {"DISPLAY": "", "WAYLAND_DISPLAY": ""}),
+            pytest.raises(RuntimeError, match="半自动浏览器需要图形桌面"),
+        ):
+            await create_browser_async_manual(profile)
+
+    @pytest.mark.asyncio
     async def test_launch_returns_handle(self) -> None:
         from apps.core.services.browser import BrowserSessionHandle, create_browser_async_manual
 
@@ -222,6 +237,8 @@ class TestManualSession:
                 "apps.core.services.browser.manual_session._screen_geometry",
                 return_value=((1920, 1080), (1920, 1040)),
             ),
+            # 不依赖跑测机器的 DISPLAY：本用例验证 launch 参数，不验证桌面守卫
+            patch("apps.core.services.browser.profiles._headless_linux_host", return_value=False),
         ):
             pw = MagicMock()
             pw.chromium.launch = AsyncMock(return_value=browser)
@@ -234,9 +251,7 @@ class TestManualSession:
         assert handle.page is page
         # 手动会话强制有头（半自动=人机协作），profile 的 headless=True 被豁免覆盖
         # 屏幕适配：窗口显式指定为屏幕可用区域（1920×1040）
-        pw.chromium.launch.assert_awaited_once_with(
-            headless=False, proxy=None, args=["--window-size=1920,1040"]
-        )
+        pw.chromium.launch.assert_awaited_once_with(headless=False, proxy=None, args=["--window-size=1920,1040"])
         # 反检测上下文参数合并进 new_context；屏幕适配时视口跟随窗口（no_viewport）
         _, kwargs = browser.new_context.await_args
         assert kwargs["locale"] == "zh-CN"
@@ -266,6 +281,7 @@ class TestManualSession:
                 new=AsyncMock(return_value="/bin/chrome"),
             ),
             patch("playwright.async_api.async_playwright") as pw_mock,
+            patch("apps.core.services.browser.profiles._headless_linux_host", return_value=False),
         ):
             pw = MagicMock()
             pw.chromium.launch = AsyncMock(return_value=browser)
@@ -469,12 +485,63 @@ class TestScreenGeometry:
         """AppKit 不可用（非 macOS）时回退 1280×800 保守值。"""
         import sys
 
-        from apps.core.services.browser.manual_session import _screen_geometry
+        from apps.core.services.browser import manual_session
 
-        with patch.dict(sys.modules, {"AppKit": None}):
-            screen_size, window_size = _screen_geometry()
+        with (
+            patch.dict(sys.modules, {"AppKit": None}),
+            patch.object(manual_session.sys, "platform", "darwin"),
+        ):
+            screen_size, window_size = manual_session._screen_geometry()
         assert screen_size == (1280, 800)
         assert window_size == (1280, 800)
+
+    def test_linux_parses_xrandr_current(self) -> None:
+        """Linux：从 xrandr --current 解析当前分辨率作为整屏与窗口可用尺寸。"""
+        from apps.core.services.browser import manual_session
+
+        xrandr_out = MagicMock(stdout="Screen 0: minimum 8 x 8, current 1600 x 900, maximum 32767 x 32767\n")
+        with (
+            patch.object(manual_session.sys, "platform", "linux"),
+            patch.object(manual_session.shutil, "which", return_value="/usr/bin/xrandr"),
+            patch.object(manual_session.subprocess, "run", return_value=xrandr_out) as run_mock,
+        ):
+            geometry = manual_session._screen_geometry()
+        assert geometry == ((1600, 900), (1600, 900))
+        assert run_mock.call_args.args[0] == ["/usr/bin/xrandr", "--current"]
+
+    def test_linux_falls_back_when_xrandr_missing(self) -> None:
+        """Linux 无 xrandr（精简容器/无桌面）：回退 1280×800。"""
+        from apps.core.services.browser import manual_session
+
+        with (
+            patch.object(manual_session.sys, "platform", "linux"),
+            patch.object(manual_session.shutil, "which", return_value=None),
+        ):
+            assert manual_session._screen_geometry() == ((1280, 800), (1280, 800))
+
+    def test_linux_falls_back_when_xrandr_times_out(self) -> None:
+        from apps.core.services.browser import manual_session
+
+        with (
+            patch.object(manual_session.sys, "platform", "linux"),
+            patch.object(manual_session.shutil, "which", return_value="/usr/bin/xrandr"),
+            patch.object(
+                manual_session.subprocess,
+                "run",
+                side_effect=manual_session.subprocess.TimeoutExpired(cmd="xrandr", timeout=2),
+            ),
+        ):
+            assert manual_session._screen_geometry() == ((1280, 800), (1280, 800))
+
+    def test_linux_falls_back_when_output_unparsable(self) -> None:
+        from apps.core.services.browser import manual_session
+
+        with (
+            patch.object(manual_session.sys, "platform", "linux"),
+            patch.object(manual_session.shutil, "which", return_value="/usr/bin/xrandr"),
+            patch.object(manual_session.subprocess, "run", return_value=MagicMock(stdout="Can't open display\n")),
+        ):
+            assert manual_session._screen_geometry() == ((1280, 800), (1280, 800))
 
     def test_appkit_visible_frame_bounded_by_screen(self) -> None:
         """真实环境（macOS）：窗口可用区域不得大于整屏。"""
@@ -483,6 +550,146 @@ class TestScreenGeometry:
         (screen_w, screen_h), (window_w, window_h) = _screen_geometry()
         assert 0 < window_w <= screen_w
         assert 0 < window_h <= screen_h
+
+
+def _fake_service_browser(*, connected: bool = True) -> MagicMock:
+    browser = MagicMock()
+    browser.is_connected.return_value = connected
+    return browser
+
+
+class TestBrowserServiceInstanceCache:
+    """BrowserService 并发安全（缓存键含线程 id + 断连重建）测试。"""
+
+    def test_same_thread_reuses_launched_browser(self) -> None:
+        from apps.core.services.browser.service import BrowserService
+
+        BrowserService.reset()
+        browser = _fake_service_browser()
+        profile = BrowserProfile(name="svc_cache", headless=True)
+        try:
+            with (
+                patch("apps.core.services.browser.launcher.ensure_browser_binary", return_value="/bin/chrome"),
+                patch("apps.core.services.browser.launcher.launch_browser_instance", return_value=browser) as launch,
+            ):
+                svc = BrowserService()
+                assert svc._get_or_create_browser(profile)[1] is browser
+                assert svc._get_or_create_browser(profile)[1] is browser
+            launch.assert_called_once()
+        finally:
+            BrowserService.reset()
+
+    def test_disconnected_browser_is_rebuilt(self) -> None:
+        from apps.core.services.browser.service import BrowserService
+
+        BrowserService.reset()
+        stale = _fake_service_browser(connected=False)
+        fresh = _fake_service_browser(connected=True)
+        profile = BrowserProfile(name="svc_rebuild", headless=True)
+        try:
+            with (
+                patch("apps.core.services.browser.launcher.ensure_browser_binary", return_value="/bin/chrome"),
+                patch(
+                    "apps.core.services.browser.launcher.launch_browser_instance",
+                    side_effect=[stale, fresh],
+                ) as launch,
+            ):
+                svc = BrowserService()
+                assert svc._get_or_create_browser(profile)[1] is stale
+                assert svc._get_or_create_browser(profile)[1] is fresh
+                assert svc._get_or_create_browser(profile)[1] is fresh
+            assert launch.call_count == 2
+        finally:
+            BrowserService.reset()
+
+    def test_browser_without_is_connected_is_reused(self) -> None:
+        from apps.core.services.browser.service import BrowserService
+
+        BrowserService.reset()
+        browser = object()  # 无 is_connected 属性：按可用处理，不重建
+        profile = BrowserProfile(name="svc_plain", headless=True)
+        try:
+            with (
+                patch("apps.core.services.browser.launcher.ensure_browser_binary", return_value="/bin/chrome"),
+                patch("apps.core.services.browser.launcher.launch_browser_instance", return_value=browser) as launch,
+            ):
+                svc = BrowserService()
+                assert svc._get_or_create_browser(profile)[1] is browser
+                assert svc._get_or_create_browser(profile)[1] is browser
+            launch.assert_called_once()
+        finally:
+            BrowserService.reset()
+
+    def test_each_thread_gets_its_own_browser(self) -> None:
+        """同步 Playwright 对象绑定线程：不同线程各自持有一个实例，不能复用。"""
+        from apps.core.services.browser.service import BrowserService
+
+        BrowserService.reset()
+        profile = BrowserProfile(name="svc_threads", headless=True)
+        created: list[Any] = []
+        results: dict[int, Any] = {}
+
+        def _launch(_profile: BrowserProfile) -> MagicMock:
+            browser = _fake_service_browser()
+            created.append(browser)
+            return browser
+
+        def _worker(tag: int) -> None:
+            results[tag] = service._get_or_create_browser(profile)[1]
+
+        try:
+            with (
+                patch("apps.core.services.browser.launcher.ensure_browser_binary", return_value="/bin/chrome"),
+                patch("apps.core.services.browser.launcher.launch_browser_instance", side_effect=_launch),
+            ):
+                service = BrowserService()
+                threads = [threading.Thread(target=_worker, args=(i,)) for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                # 主线程再取一次：与两个工作线程的实例都不同
+                results[99] = service._get_or_create_browser(profile)[1]
+
+            assert len(created) == 3
+            assert results[0] is not results[1]
+            assert results[0] is not results[99]
+            assert results[1] is not results[99]
+        finally:
+            BrowserService.reset()
+
+    def test_close_by_profile_covers_all_threads(self) -> None:
+        from apps.core.services.browser.service import BrowserService
+
+        BrowserService.reset()
+        profile = BrowserProfile(name="svc_close", headless=True)
+        created: list[Any] = []
+
+        def _launch(_profile: BrowserProfile) -> MagicMock:
+            browser = _fake_service_browser()
+            created.append(browser)
+            return browser
+
+        try:
+            with (
+                patch("apps.core.services.browser.launcher.ensure_browser_binary", return_value="/bin/chrome"),
+                patch("apps.core.services.browser.launcher.launch_browser_instance", side_effect=_launch),
+            ):
+                service = BrowserService()
+                threads = [threading.Thread(target=lambda: service._get_or_create_browser(profile)) for _ in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+                assert len(created) == 2
+
+                service.close(profile.name)
+
+            assert service._browsers == {}
+            for browser in created:
+                browser.close.assert_called_once()
+        finally:
+            BrowserService.reset()
 
 
 class TestModuleImports:

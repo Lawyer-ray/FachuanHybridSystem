@@ -32,9 +32,14 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import re
+import shutil
+import subprocess
+import sys
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
+from . import profiles as browser_profiles
 from .anti_detection import anti_detection
 from .profiles import BrowserProfile, get_profile
 
@@ -47,14 +52,47 @@ logger = logging.getLogger("apps.core")
 # 1280×800 在几乎所有物理屏幕上完整可见。
 _FALLBACK_SCREEN_SIZE = (1280, 800)
 
+# xrandr --current 输出首行形如：
+# Screen 0: minimum 8 x 8, current 1920 x 1080, maximum 32767 x 32767
+_XRANDR_CURRENT_RE = re.compile(r"current\s+(\d+)\s*x\s*(\d+)")
+
+
+def _linux_screen_geometry() -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """Linux：经 xrandr --current 读主屏尺寸；无 xrandr / 无 X 显示时返回 None。"""
+    xrandr = shutil.which("xrandr")
+    if xrandr is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [xrandr, "--current"],
+            timeout=2,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        match = _XRANDR_CURRENT_RE.search(completed.stdout or "")
+        if match is None:
+            return None
+        width, height = int(match.group(1)), int(match.group(2))
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        logger.debug("读取 Linux 屏幕几何失败，使用回退尺寸", exc_info=True)
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    return (width, height), (width, height)
+
 
 def _screen_geometry() -> tuple[tuple[int, int], tuple[int, int]]:
     """查询主屏几何，返回 ((整屏宽, 高), (可用窗口宽, 高))，逻辑像素。
 
     macOS 经 AppKit 读取真实屏幕；visibleFrame 已扣除菜单栏与 Dock，
-    是窗口能完整落在屏幕内的上限。浏览器进程对窗口做真实定位/缩放，
+    是窗口能完整落在屏幕内的上限。Linux 经 xrandr 读当前分辨率（Xvfb / 无显示
+    时取不到则回退保守值）。浏览器进程对窗口做真实定位/缩放，
     必须按物理屏幕约束尺寸（页面 JS 里看到的 screen.* 可能是指纹伪装值）。
     """
+    if sys.platform.startswith("linux"):
+        geometry = _linux_screen_geometry()
+        return geometry if geometry is not None else (_FALLBACK_SCREEN_SIZE, _FALLBACK_SCREEN_SIZE)
     try:
         import AppKit
 
@@ -167,6 +205,14 @@ async def create_browser_async_manual(  # pragma: no cover
     if profile.is_cdp or profile.is_remote:
         raise NotImplementedError(
             "手动生命周期会话目前仅支持原生 launch 模式；CDP/远程连接请使用 create_browser_async()。"
+        )
+
+    # 半自动 = 必须有可见窗口；Linux 无 DISPLAY/WAYLAND_DISPLAY 时 launch 会以
+    # 「Missing X server or $DISPLAY」失败，提前给出一条直接说明环境缺失的报错。
+    if not profile.headless and browser_profiles._headless_linux_host():
+        raise RuntimeError(
+            "半自动浏览器需要图形桌面：当前 Linux 无 DISPLAY/WAYLAND_DISPLAY。"
+            "请在带桌面环境的机器上运行，或改用全自动 headless 链路。"
         )
 
     # 人机协作会话的窗口必须完整落在物理屏幕内：Profile 默认视口 1920×1080，

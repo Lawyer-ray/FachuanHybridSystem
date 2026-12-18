@@ -190,12 +190,8 @@ class TestContractHttpSmoke:
         assert opposing.client_type == "natural"
         assert opposing.is_our_client is False
 
-        assert ContractParty.objects.filter(
-            contract_id=contract_id, client=our, role=PartyRole.PRINCIPAL
-        ).exists()
-        assert ContractParty.objects.filter(
-            contract_id=contract_id, client=opposing, role=PartyRole.OPPOSING
-        ).exists()
+        assert ContractParty.objects.filter(contract_id=contract_id, client=our, role=PartyRole.PRINCIPAL).exists()
+        assert ContractParty.objects.filter(contract_id=contract_id, client=opposing, role=PartyRole.OPPOSING).exists()
 
     def test_contract_full_creation_and_supplementary_agreements(
         self, api_client: Client, contracts_admin_user: Any
@@ -667,14 +663,20 @@ class TestContractAdminSmoke:
             _assert_status(batch_save_response)
             assert get_json_response(batch_save_response)["success"] is True
 
-            batch_open_folder_response = _post_json(
-                api_client,
-                reverse("admin:contracts_contract_batch_folder_binding_open_folder"),
-                {
-                    "root_path": "/tmp/contracts",
-                    "folder_path": "/tmp/contracts/civil",
-                },
-            )
+            # 打开文件夹现在是同步子进程 + 检查 returncode，跑测机无图形桌面时真实
+            # 执行会失败；这里只验证视图+服务链路，OS 层结果以 mock 代替。
+            with patch(
+                "apps.contracts.services.contract.integrations.batch_folder_binding_service.open_folder_in_os",
+                return_value=(True, ""),
+            ):
+                batch_open_folder_response = _post_json(
+                    api_client,
+                    reverse("admin:contracts_contract_batch_folder_binding_open_folder"),
+                    {
+                        "root_path": "/tmp/contracts",
+                        "folder_path": "/tmp/contracts/civil",
+                    },
+                )
             _assert_status(batch_open_folder_response)
             assert get_json_response(batch_open_folder_response)["success"] is True
 
