@@ -33,6 +33,7 @@ def submit_task(
     hook: Any | None = None,
     context: TaskContext | None = None,
     kwargs: dict[str, Any] | None = None,
+    cluster: Any | None = None,
 ) -> str:
     """提交异步任务（最常用入口）。
 
@@ -47,6 +48,7 @@ def submit_task(
         hook: 完成钩子函数的 dotted path
         context: 任务上下文（自动注入 request_id 等）
         kwargs: 关键字参数（传给任务函数）
+        cluster: django-q 队列名（长任务用 ``long_cluster_name()``；None = 默认队列）
 
     Returns:
         任务 ID 字符串
@@ -61,6 +63,7 @@ def submit_task(
         group=group,
         hook=hook,
         context=context,
+        cluster=cluster,
     )
 
 

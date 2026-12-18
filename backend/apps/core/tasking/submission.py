@@ -7,9 +7,30 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, cast
 
+from apps.core.config.django_runtime import LONG_CLUSTER_NAME
+
 from .context import TaskContext, get_current_request_id
 
 logger = logging.getLogger("apps.core.tasking")
+
+
+def long_cluster_name() -> str | None:
+    """长任务提交应路由到的 ALT_CLUSTERS 名；未启用长任务池时返回 None。
+
+    只有 DJANGO_Q_ENABLE_LONG_CLUSTER 开启时 settings.Q_CLUSTER["ALT_CLUSTERS"] 才含
+    "long"（见 django_runtime._resolve_q_alt_clusters）。返回 None 时 submit() 不会把
+    cluster 写进 async_task 的 kwargs（submit() 会把值为 None 的项从 task_kwargs 里滤掉），
+    长任务照旧进默认队列。
+    """
+    from django.conf import settings
+
+    q_cluster = getattr(settings, "Q_CLUSTER", None)
+    if not isinstance(q_cluster, dict):
+        return None
+    alt_clusters = q_cluster.get("ALT_CLUSTERS")
+    if isinstance(alt_clusters, dict) and LONG_CLUSTER_NAME in alt_clusters:
+        return LONG_CLUSTER_NAME
+    return None
 
 
 def _warn_if_timeout_reaches_retry(target: str, timeout: Any) -> None:

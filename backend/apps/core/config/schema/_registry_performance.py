@@ -153,6 +153,10 @@ def register_performance_configs(registry: dict[str, ConfigField]) -> None:
     # settings.py 直接吃 resolve_q_cluster() 而形同死配置。
     # timeout/retry 上限放到 86400：单任务显式 timeout 存在 7200s 的合法取值
     # （apps/doc_converter/services/converter_service.py 入队即用），旧上限 3600 挡不住它。
+    # 长任务分池（Q_CLUSTER["ALT_CLUSTERS"]["long"]，workers=2/timeout=7200/retry=7500）
+    # 不进本表：它由 DJANGO_Q_ENABLE_LONG_CLUSTER + DJANGO_Q_LONG_* 环境变量控制，
+    # 只在生产 systemd（fachuan-qcluster-long.service）开启，也是 django_runtime
+    # ._resolve_q_alt_clusters() 读的东西，写在这里就是死配置。
     registry["performance.q_cluster.workers"] = ConfigField(
         name="performance.q_cluster.workers",
         type=int,

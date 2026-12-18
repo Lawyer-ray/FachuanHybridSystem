@@ -145,6 +145,13 @@ resolve_web_workers() {
 
 WEB_WORKERS="$(resolve_web_workers)"
 
+# 长任务分池开关：决定 fachuan-qcluster-long.service 是真在消费 long 队列（ALT_CLUSTERS 里有
+# long），还是只能空转在无人投递的 long 队列上。只用于提示，不改渲染结果（占位符与它无关）。
+LONG_CLUSTER_ENABLED=0
+case "$(read_env_value DJANGO_Q_ENABLE_LONG_CLUSTER | tr 'A-Z' 'a-z')" in
+  1|true|yes|y|on) LONG_CLUSTER_ENABLED=1 ;;
+esac
+
 # ── 渲染 ────────────────────────────────────────────────────
 # sed 用 | 作分隔符（路径里含 /），替换串里的 \ & | 需转义
 escape_sed() {
@@ -195,6 +202,11 @@ say "仓库根: ${REPO}"
 say "运行用户: ${DEST_USER}"
 say "解释器: ${PY}"
 say "web worker 数: ${WEB_WORKERS}（来自 backend/.env 的 WEB_CONCURRENCY / UVICORN_WORKERS，缺省 4）"
+if [ "${LONG_CLUSTER_ENABLED}" -eq 1 ]; then
+  say "长任务分池: 已启用（backend/.env 的 DJANGO_Q_ENABLE_LONG_CLUSTER 为真，fachuan-qcluster-long.service 会消费 long 队列）"
+else
+  warn "backend/.env 未启用 DJANGO_Q_ENABLE_LONG_CLUSTER：fachuan-qcluster-long.service 会空转在无人投递的 long 队列上（且退回默认 4 workers/600s）。不打算分池请别 enable 它；要分池请在 .env 设 DJANGO_Q_ENABLE_LONG_CLUSTER=1 后重跑本脚本。"
+fi
 
 case "${MODE}" in
   print)
@@ -249,14 +261,14 @@ case "${MODE}" in
 
     if [ "${AUTO_ENABLE}" -eq 1 ]; then
       systemctl enable --now fachuan-web.service fachuan-qcluster.service \
-        fachuan-key-broker.service fachuan-mcp.service
+        fachuan-qcluster-long.service fachuan-key-broker.service fachuan-mcp.service
       systemctl enable --now fachuan-backup.timer
-      say "已 enable --now：web / qcluster / key-broker / mcp 四个服务 + backup timer"
+      say "已 enable --now：web / qcluster / qcluster-long / key-broker / mcp 五个服务 + backup timer"
       say "看状态：systemctl status fachuan-web.service"
       say "看日志：journalctl -u fachuan-web.service -f"
     else
       say "未自动 enable/start，请手动执行："
-      printf '  sudo systemctl enable --now fachuan-web.service fachuan-qcluster.service fachuan-key-broker.service fachuan-mcp.service\n'
+      printf '  sudo systemctl enable --now fachuan-web.service fachuan-qcluster.service fachuan-qcluster-long.service fachuan-key-broker.service fachuan-mcp.service\n'
       printf '  sudo systemctl enable --now fachuan-backup.timer\n'
     fi
 

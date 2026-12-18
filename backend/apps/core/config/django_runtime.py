@@ -280,6 +280,42 @@ def _q_cluster_name(secret_key: str) -> str:
     return f"default-{digest}"
 
 
+#: 长任务分池在 ALT_CLUSTERS 里的键；fachuan-qcluster-long.service 用
+#: Q_CLUSTER_NAME=long 消费它，长任务提交点用 submission.long_cluster_name() 路由。
+LONG_CLUSTER_NAME = "long"
+
+
+def _resolve_q_alt_clusters() -> dict[str, dict[str, object]]:
+    """解析 ALT_CLUSTERS（备用队列池）。
+
+    无论是否启用长任务池，Q_CLUSTER 都必须**始终带 ALT_CLUSTERS 键**：
+    django_q.conf 在 Q_CLUSTER_NAME 环境变量生效时用 ``conf.pop("ALT_CLUSTERS")``
+    —— **没有默认值**，缺键直接 KeyError，长任务 qcluster 起不来。未启用时给 {}。
+
+    长任务池只在 DJANGO_Q_ENABLE_LONG_CLUSTER 为真时存在（仅生产 systemd 的
+    fachuan-qcluster-long.service 需要它）；本地/单进程部署不设该变量，
+    长任务与之相关的提交全部走默认队列，行为完全不变。
+
+    池内 retry 必须 > timeout：django-q 的 retry 是「等 worker ack 的秒数」，
+    不短于 timeout 时任务会在被 worker 判超时杀掉前先被重投一遍（django-q 只在
+    Conf 载入时告警、不阻止启动，所以默认值取 7500 > 7200）。
+    """
+    if not _env_bool("DJANGO_Q_ENABLE_LONG_CLUSTER", False):
+        return {}
+    return {
+        LONG_CLUSTER_NAME: {
+            # 长任务占着 worker 就是几十分钟（OCR/云解析），worker 越多内存峰值越高，默认 2
+            "workers": int(os.environ.get("DJANGO_Q_LONG_WORKERS", "2") or "2"),
+            "timeout": int(os.environ.get("DJANGO_Q_LONG_TIMEOUT", "7200") or "7200"),
+            "retry": int(os.environ.get("DJANGO_Q_LONG_RETRY", "7500") or "7500"),
+            "queue_limit": int(os.environ.get("DJANGO_Q_LONG_QUEUE_LIMIT", "20") or "20"),
+            "bulk": 10,
+            # 长任务重跑一次就是几十块钱的云端调用，不自动重试；失败由业务侧显式重提
+            "max_attempts": 1,
+        }
+    }
+
+
 def resolve_q_cluster(secret_key: str = "") -> dict[str, object]:
     """
     解析 Django-Q 集群配置。
@@ -289,6 +325,10 @@ def resolve_q_cluster(secret_key: str = "") -> dict[str, object]:
 
     集群名默认由 SECRET_KEY 指纹派生（见 _q_cluster_name），可用
     DJANGO_Q_CLUSTER_NAME 显式覆盖。
+
+    ALT_CLUSTERS 始终存在（见 _resolve_q_alt_clusters）：启用长任务池时含 "long"，
+    否则为 {}。平台字段（redis/orm/poll 等）不放进去——django-q 把 ALT_CLUSTERS[name]
+    叠加在 Q_CLUSTER 之上，broker 配置继承自 Q_CLUSTER。
     """
     base: dict[str, object] = {
         "name": _q_cluster_name(secret_key),
@@ -300,6 +340,7 @@ def resolve_q_cluster(secret_key: str = "") -> dict[str, object]:
         "bulk": int(os.environ.get("DJANGO_Q_BULK", "10") or "10"),
         "max_attempts": int(os.environ.get("DJANGO_Q_MAX_ATTEMPTS", "3") or "3"),
         "catch_up": (os.environ.get("DJANGO_Q_CATCH_UP", "False") or "").lower() in _TRUE_VALUES,
+        "ALT_CLUSTERS": _resolve_q_alt_clusters(),
     }
 
     redis_url = resolve_redis_url()
