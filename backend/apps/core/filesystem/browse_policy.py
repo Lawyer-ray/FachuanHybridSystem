@@ -13,6 +13,30 @@ from .path_validator import FolderPathValidator
 logger = logging.getLogger(__name__)
 
 
+def is_open_folder_allowed(folder_path: str) -> bool:
+    """「打开文件夹」接口的路径白名单（与浏览根同源）。
+
+    旧实现两处各自硬编码 ``Path.home() ∪ /Volumes ∪ MEDIA_ROOT``：Linux 上
+    浏览根默认含 ``/mnt``（数据盘常见），浏览树里看得见也能绑定，点「打开文件夹」
+    却 403。现在统一取 ``FolderBrowsePolicy().get_browse_roots()`` ∪ home ∪ MEDIA_ROOT。
+    """
+    from django.conf import settings
+
+    target = Path(str(folder_path)).expanduser().resolve()
+    roots = [
+        *FolderBrowsePolicy().get_browse_roots(),
+        Path.home().resolve(),
+        Path(str(settings.MEDIA_ROOT)).resolve(),
+    ]
+    for root in roots:
+        try:
+            if target.is_relative_to(Path(str(root)).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 class FolderBrowsePolicy:
     def __init__(
         self,

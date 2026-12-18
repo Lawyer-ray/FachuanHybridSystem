@@ -271,8 +271,12 @@ class ContractBatchFolderBindingService:
             return
         target = self._validate_selected_folder(root_path=root_path, selected_folder_path=folder_path)
         assert isinstance(target, Path)  # storage_type == "local" branch guarantees Path
-        SubprocessRunner(allowed_programs={"open"}).run(
-            args=["open", target.as_posix()],
+        import platform
+
+        system = platform.system()
+        program = "open" if system == "Darwin" else ("explorer" if system == "Windows" else "xdg-open")
+        SubprocessRunner(allowed_programs={program}).run(
+            args=[program, target.as_posix()],
             timeout_seconds=5,
             check=False,
         )
