@@ -1,13 +1,16 @@
 import { lazy } from 'react'
 
 import { HomePageLazy, preloadHomePage } from '@/features/home'
+// 只从各 feature 的 `lazy` 出口取（不是 `index`）：桶出口还静态导着弹窗、展示件、
+// api 端点这些真实值，入口一碰就被钉进首屏 chunk，路由 `import()` 也拆不出去。
+// lazy 出口内是同一份 `import()`，所以预取与 lazy 加载仍共用浏览器模块缓存。
 import {
   EditProjectPageLazy,
   preloadWorkbenchPage,
   ProjectDetailPageLazy,
   WorkbenchPageLazy,
-} from '@/features/workbench'
-import { ReviewWorkbenchPageLazy } from '@/features/contract-review'
+} from '@/features/workbench/lazy'
+import { ReviewWorkbenchPageLazy } from '@/features/contract-review/lazy'
 import { SettingsPageLazy } from '@/features/settings'
 
 import { ROUTES } from './paths'

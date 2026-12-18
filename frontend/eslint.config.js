@@ -103,13 +103,19 @@ export default defineConfig([
               // `!@/features/copilot/ui-tools/contract` 一行是无效的，contract 仍被拦）。
               group: [
                 '@/features/*/*',
+                // `lazy` 出口是入口图（`app/preload.ts` 的页面声明与预取、壳层
+                // `AppNavbar`）的公共面：每个 feature 都把它单独摆在一个文件里，
+                // 里面只有 React.lazy 与 chunk 加载器。入口一引桶出口，桶里那些
+                // 静态值导出（弹窗容器、展示件、api 端点）就被钉进首屏 chunk，
+                // 页面 `import()` 也拆不出独立 chunk——所以这一条必须放行。
+                '!@/features/*/lazy',
                 '!@/features/copilot/launch',
                 '!@/features/copilot/ui-tools',
                 '@/features/copilot/ui-tools/*',
                 '!@/features/copilot/ui-tools/contract',
               ],
               message:
-                '跨 feature 禁止直接 import 其他 feature 的内部文件，请走该 feature 的桶出口 `@/features/<name>`（在其 index.ts re-export）；若两块都要用，应上提到 components/shared 或 lib。',
+                '跨 feature 禁止直接 import 其他 feature 的内部文件，请走该 feature 的桶出口 `@/features/<name>`（在其 index.ts re-export）；入口图（app/preload 与壳层）只取 lazy 组件时可走同名 `lazy` 出口；若两块都要用，应上提到 components/shared 或 lib。',
             },
           ],
         },

@@ -1,4 +1,4 @@
-import { startTransition, useEffect, useOptimistic, useState } from 'react'
+import { startTransition, Suspense, useEffect, useOptimistic, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Menu, Search, Sparkles, User } from 'lucide-react'
@@ -30,7 +30,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { GlobalSearch } from '@/features/search'
-import { NewProjectDialog } from '@/features/workbench'
+// 从 feature 的 `lazy` 出口取（不是桶出口）：新建项目对话框带一整套立项接口，
+// 静态引会把它们钉进壳层（首屏）chunk。与新建当事人同理，收起时不挂载、不拉 chunk。
+import { NewProjectDialogLazy } from '@/features/workbench/lazy'
 
 /**
  * 全局顶层导航（全站唯一一套，由 App 的 AppShell 渲染一次、跨页面常驻）。
@@ -329,8 +331,13 @@ export function AppNavbar({
       </Dialog>
 
       {/* 新建项目：真实建项目流程（空白 / 从示例模板开始）。
-          此前这个按钮只弹一句 toast 占位，等于告诉用户「这里做不了」。 */}
-      <NewProjectDialog open={newProjectOpen} onOpenChange={setNewProjectOpen} prefill={demoPrefill} />
+          此前这个按钮只弹一句 toast 占位，等于告诉用户「这里做不了」。
+          未点开就不挂载：否则壳层一挂就先把整个对话框 chunk 拉下来（跟动态 import 白拆）。 */}
+      {newProjectOpen && (
+        <Suspense fallback={null}>
+          <NewProjectDialogLazy open onOpenChange={setNewProjectOpen} prefill={demoPrefill} />
+        </Suspense>
+      )}
 
       {/* 新建当事人：与当事人库里那个按钮**同一个弹窗**（含证件识别、查重、阵营选择），
           建完就地给结论，不把人带到另一个页面。按需加载与缓存刷新的口径见该文件。 */}

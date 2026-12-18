@@ -1,71 +1,36 @@
 /**
- * 办案主页 feature 的对外出口。
- * 其它 feature / app 层只应从这里引，不穿透内部目录。
+ * 办案主页 feature 的对外出口（跨域引用只走这里，不穿透内部目录）。
  *
- * 页面组件走 lazy 出口（照 auth/index.ts 模式）：静态 re-export 会把整域
- * 钉进首屏 chunk，dynamic import 拆不出独立 chunk（INEFFECTIVE_DYNAMIC_IMPORT）。
+ * ═══ lazy 出口为什么搬去了 `./lazy` ═══
+ * 入口图（`app/preload.ts` 的页面声明与预取、壳层 `AppNavbar`）只需要 lazy 组件，
+ * 而本文件还要服务跨域引用：静态导出着 `NewProjectDialog`、`deal-detail/ui` 原语、
+ * `api/*` 端点函数等真实值。入口只要引桶出口，这些就被钉进首屏 chunk，页面
+ * `import()` 也拆不出独立 chunk。所以 lazy 声明全部住在 `./lazy`（只引组件文件、
+ * 不引本文件），入口直接从那里取；本文件再把它**原样再导出**，外部 import 路径
+ * 不变。lazy 组件一律不在本文件重新声明——两处各写一份 `import()` 会让预取白费。
+ *
+ * `NewProjectDialog`（AppNavbar 的「＋ 新建项目」）也在其中：它是 `NewProjectDialogLazy`
+ * 的别名，值导出名保持不变，消费方需包 Suspense。
  */
 
-import { lazy } from 'react'
-
-/**
- * 新建项目对话框（AppNavbar 的「+ 新建项目」按需打开）。
- *
- * 这里破例走静态 re-export：它是壳层按钮的弹窗，不是页面，且本域其余静态
- * 出口只有下面这些 lazy 包装（`import()` 仍在，不会被静态导出拖成同步依赖）。
- * 改动前 AppNavbar 直接深引本文件，依赖图本来就在首屏 chunk 里；改成走桶出口
- * 只是把同一份模块换了个入口，不新增首屏体积，换来的是跨域引用规则不再为它
- * 开豁免。新增页面组件仍必须走上/下面的 lazy 出口。
- */
-export { NewProjectDialogContainer as NewProjectDialog } from './components/new-project/NewProjectDialogContainer'
-
-/** 办案主页 chunk 加载器：lazy 出口与导航预取共用同一个 import()，浏览器模块缓存保证只下载一次 */
-export const preloadWorkbenchPage = () => import('./components/WorkbenchPage')
-
-/** 办案主页（懒加载组件，消费方需包 Suspense） */
-export const WorkbenchPageLazy = lazy(() =>
-  preloadWorkbenchPage().then((m) => ({ default: m.WorkbenchPage })),
-)
-
-/** 争议解决详情页 chunk 加载器（/projects/:id；与列表页共享 domain/api，公共代码由构建器自动拆共用块） */
-export const preloadDealDetailPage = () => import('./components/deal-detail/DealDetailPage')
-
-/** 争议解决详情页（懒加载组件，消费方需包 Suspense） */
-export const DealDetailPageLazy = lazy(() =>
-  preloadDealDetailPage().then((m) => ({ default: m.DealDetailPage })),
-)
-
-/** 非诉（常法/专项）详情页 chunk 加载器（由 ProjectDetailPage 在 /projects/:id 内按 lit 选用，无独立路由） */
-export const preloadNonLitDetailPage = () => import('./components/deal-detail/NonLitDetailPage')
-
-/** 非诉详情页（懒加载组件，消费方需包 Suspense） */
-export const NonLitDetailPageLazy = lazy(() =>
-  preloadNonLitDetailPage().then((m) => ({ default: m.NonLitDetailPage })),
-)
-
-/**
- * 项目详情分发：`/projects/:id` 一条 URL，按 `deal.lit` 决定渲染哪一栏。
- *
- * **为什么不再用 `/nonlit` 后缀**：`nonlit` 是 non-litigation 的缩写，属实现
- * 分类而非用户概念——律师只知道「这是个顾问项目」，不会想「这是 nonlit」。
- * 更要紧的是旧实现有隐藏重定向（直达 `/projects/:id` 的非诉委托会被悄悄
- * 转到 `/projects/:id/nonlit`），用户看到 URL 变了却不知道为什么。
- *
- * 分流依据 `lit` 来自合同 `case_type`（civil/criminal/advisor…）的派生，与
- * 左栏内容严格对应：有法院程序 → 案件程序链；无 → 合同文件夹。
- */
-export const ProjectDetailPageLazy = lazy(() =>
-  import('./components/deal-detail/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage })),
-)
-
-/** 项目编辑页：合同事实 / 收费 / 代理阶段（`/projects/:id/edit`） */
-export function preloadEditProjectPage() {
-  return import('./components/project-edit/ProjectEditPage')
-}
-
-export const EditProjectPageLazy = lazy(() =>
-  preloadEditProjectPage().then((m) => ({ default: m.ProjectEditPage })),
-)
+export {
+  AdvisorWorkbenchLazy,
+  DealDetailPageLazy,
+  DetailHeaderLazy,
+  EditProjectPageLazy,
+  NewProjectDialogLazy,
+  NewProjectDialogLazy as NewProjectDialog,
+  NonLitDetailPageLazy,
+  NonLitTermBarLazy,
+  preloadDealDetailPage,
+  preloadEditProjectPage,
+  preloadNewProjectDialog,
+  preloadNonLitDetailPage,
+  preloadWorkbenchPage,
+  ProjectDetailPageLazy,
+  ServiceItemStreamLazy,
+  WorkbenchPageLazy,
+} from './lazy'
 
 /**
  * 演示页复用的**类型**出口（type-only，构建期擦除，不进任何 chunk）。
@@ -98,16 +63,3 @@ export { ActionButton, Card, CaseNo, KV, Pill, RailSection, StateDot } from './c
 export { getContract } from './api/contract'
 export { oaGuidFromUrl, oaInvoiceUrl, openExternalTab } from './api/oa-links'
 export { openInvoiceInOA } from './api'
-
-export const DetailHeaderLazy = lazy(() =>
-  import('./components/deal-detail/DetailHeader').then((m) => ({ default: m.DetailHeader })),
-)
-export const NonLitTermBarLazy = lazy(() =>
-  import('./components/deal-detail/NonLitTermBar').then((m) => ({ default: m.NonLitTermBar })),
-)
-export const AdvisorWorkbenchLazy = lazy(() =>
-  import('./components/deal-detail/AdvisorWorkbench').then((m) => ({ default: m.AdvisorWorkbench })),
-)
-export const ServiceItemStreamLazy = lazy(() =>
-  import('./components/deal-detail/ServiceItemStream').then((m) => ({ default: m.ServiceItemStream })),
-)

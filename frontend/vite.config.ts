@@ -15,6 +15,13 @@ const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
 export default defineConfig({
   test: {
     globals: true,
+    // 写死 forks 而不是靠 vitest 的默认池：本仓有大量 jsdom 用例（文件头
+    // `// @vitest-environment jsdom`），它们是拿进程级全局（globalThis 上的 DOM、
+    // 定时器模拟）当作测试环境用的。进程池（fork）一个文件一个子进程、状态不
+    // 外泄；vitest 若把默认改回 threads（共享一个进程的全局），这类用例就会
+    // 互相踩成随机红。代价是每个文件多一次 fork，启动略慢，相对整条 coverage
+    // 的时长可忽略。
+    pool: 'forks',
     // CI runner 只有 2~4 核，vitest 默认按 CPU 数开 worker 会在覆盖率阶段
     // 互相抢内存而 OOM/超时。CI 上封顶 4 个 worker；本地不限。
     ...(process.env.CI ? { maxWorkers: 4 } : {}),
@@ -198,8 +205,15 @@ export default defineConfig({
     allowedHosts: ["app.xlaw.top", "mac.xlaw.top", "fc.xlaw.top"],
     // 产物/覆盖率目录不参与文件监听：它们由构建与覆盖率命令写入，
     // 监听只会白耗 inotify 句柄并触发无意义的 HMR 抖动。
+    // node_modules/.vite 是 vite 自己的依赖预打包缓存：pnpm install 或 optimizeDeps
+    // 重新打包时它会大量写入，不排除就会触发一波无意义的整页 reload。
     watch: {
-      ignored: ['**/dist/**', '**/coverage/**', '**/dist-sourcemaps/**'],
+      ignored: ['**/dist/**', '**/coverage/**', '**/dist-sourcemaps/**', '**/node_modules/.vite/**'],
+    },
+    // 启动时就把入口图（main.tsx 及其静态依赖）转译完并缓存：否则第一次打开
+    // 页面要现场过一遍 react / router / 壳层，看到一串瀑布式请求后才出界面。
+    warmup: {
+      clientFiles: ['./src/main.tsx'],
     },
     proxy: {
       '/api': {
