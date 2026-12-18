@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
+import tempfile
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, runtime_checkable
 
 from django.core.exceptions import SuspiciousFileOperation
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.files.base import ContentFile
+from django.core.files import File
 from django.db import DatabaseError
 
 from apps.core.exceptions import BusinessException, ValidationException
@@ -108,24 +110,28 @@ class PDFMergeWorkflowBase:
         progress_callback: Callable[[int, int, str], None] | None = None,
     ) -> str:
         items = self.validator.get_items(evidence_list)
+        temp_files: list[Any] = []
         try:
             import pikepdf
 
             merged_pdf = pikepdf.Pdf.new()
-            temp_files: list[Any] = []
             total_files = items.count()
             if progress_callback:
                 progress_callback(0, total_files, "开始合并")
             self._merge_all_items(merged_pdf, items, temp_files, total_files, progress_callback)
-            output_buffer = io.BytesIO()
-            merged_pdf.save(output_buffer)
-            output_buffer.seek(0)
+            # 中间 PDF 落临时文件而非 BytesIO：避免 pikepdf 内存对象图与整份字节副本同时驻留。
+            merged_path = self._create_temp_pdf(temp_files)
+            merged_pdf.save(merged_path)
+            merged_pdf.close()
             if progress_callback:
                 progress_callback(total_files, total_files, "正在添加页码")
-            pdf_with_pages = self.add_page_numbers(output_buffer, evidence_list.start_page)
+            # add_page_numbers 的公开入参契约是 BytesIO，只在这里读一次临时文件。
+            pdf_with_pages = self.add_page_numbers(io.BytesIO(merged_path.read_bytes()), evidence_list.start_page)
+            pages_path = self._create_temp_pdf(temp_files)
+            pages_path.write_bytes(pdf_with_pages)
+            del pdf_with_pages
             file_name = self.generate_merged_filename(evidence_list)
-            self._save_merged_pdf(evidence_list, file_name, pdf_with_pages)
-            self._cleanup_temp_files(temp_files)
+            self._save_merged_pdf(evidence_list, file_name, pages_path)
             return str(evidence_list.merged_pdf.path)
         except (ValidationException, BusinessException):
             raise
@@ -133,6 +139,9 @@ class PDFMergeWorkflowBase:
             raise BusinessException(
                 message=f"PDF 合并失败: {e!s}", code=PDF_MERGE_FAILED, errors={"original_error": str(e)}
             ) from e
+        finally:
+            # 成功与异常路径都清理：合并中途、加页码、落库任一步失败都不留临时文件。
+            self._cleanup_temp_files(temp_files)
 
     def _merge_all_items(
         self, merged_pdf: Any, items: Any, temp_files: Any, total_files: Any, progress_callback: Any
@@ -158,13 +167,22 @@ class PDFMergeWorkflowBase:
                     errors={"item_id": item.id, "file_name": item.file_name},
                 ) from e
 
-    def _save_merged_pdf(self, evidence_list: _EvidenceLike, file_name: str, pdf_with_pages: bytes) -> None:
+    def _create_temp_pdf(self, temp_files: list[Any]) -> Path:
+        """创建并登记一个临时 PDF 路径，由 _cleanup_temp_files 统一清理。"""
+        fd, temp_path = tempfile.mkstemp(prefix="pdf_merge_", suffix=".pdf")
+        os.close(fd)
+        temp_files.append(temp_path)
+        return Path(temp_path)
+
+    def _save_merged_pdf(self, evidence_list: _EvidenceLike, file_name: str, pdf_path: Path) -> None:
         old_file = evidence_list.merged_pdf
         old_name = old_file.name if old_file else None
-        total_pages = self.get_pdf_page_count(io.BytesIO(pdf_with_pages))
+        total_pages = self.get_pdf_page_count(str(pdf_path))
         new_name: str | None = None
+        # 直接从临时文件流式写入 storage：不再有 ContentFile 对整份字节的二次拷贝。
+        pdf_handle = open(pdf_path, "rb")
         try:
-            evidence_list.merged_pdf.save(file_name, ContentFile(pdf_with_pages))
+            evidence_list.merged_pdf.save(file_name, File(pdf_handle, name=file_name))
             new_name = evidence_list.merged_pdf.name
             evidence_list.total_pages = total_pages
             evidence_list.save(update_fields=["merged_pdf", "total_pages", "updated_at"])
@@ -175,6 +193,8 @@ class PDFMergeWorkflowBase:
                     old_file.storage.delete(new_name)
             evidence_list.merged_pdf = old_name
             raise
+        finally:
+            pdf_handle.close()
         # 写库成功后再删旧文件；新旧同名（存储就地覆盖）时不能删。
         if old_name and old_name != new_name:
             with contextlib.suppress(Exception):

@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 # 全局 OCR 引擎实例缓存(按模型档位区分,避免 fast/accurate 串用同一引擎)
 _ocr_engine_cache: dict[bool, Any] = {}
 
+#: provider 解析锁：见 ``OCRService.provider``（并发首访时只读一次 SystemConfig）。
+_provider_resolve_lock = threading.Lock()
+
 #: 引擎构建锁。**不是可选的性能优化，是正确性问题**：
 #: `pdf_splitting.parallel_ocr` 用线程池逐页识别，多个线程同时首次调用
 #: `get_ocr_engine()` 时都会看到「缓存未命中」，于是各自 `RapidOCR(...)` 一次——
@@ -138,8 +141,19 @@ class OCRService:
 
     @property
     def provider(self) -> str:
-        """获取当前 OCR 提供者"""
-        return self._provider or _get_ocr_provider()
+        """获取当前 OCR 提供者（首次解析后缓存在实例上，显式传入优先）。
+
+        缓存不只是省一次 SystemConfig 查询：``image_rotation.job_service.arun_ocr``
+        用线程池并发识别多页，多线程会同时读本属性；双检锁保证配置只解析一次，
+        各线程看到同一个结果（口径同 ``get_ocr_engine`` 的引擎缓存锁）。
+        """
+        provider = self._provider
+        if provider:
+            return provider
+        with _provider_resolve_lock:
+            resolved = self._provider or _get_ocr_provider()
+            self._provider = resolved
+        return resolved
 
     @property
     def ocr(self) -> Any:
