@@ -6,7 +6,7 @@ IP-based rate limiting before the request reaches the JWT handler.
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 import logging
 import time
 from typing import Any
@@ -25,9 +25,14 @@ _CACHE_PREFIX = "jwt_token_rl"
 class TokenRateLimitMiddleware:
     """对 /api/v1/token/ 路径的请求进行限速。双模：支持 sync 和 async 链。"""
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: Any) -> Any:
         # 非 token 路径直接放行（无 I/O，无需 async）

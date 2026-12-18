@@ -18,21 +18,25 @@ set_config + 显式 reset。
 不经过 WSGI/ASGI 的中间件栈，本模块对其完全不可见；worker 连接的
 statement_timeout 保持连接级默认（生产不注入）。
 
-仅 sync 中间件（async_capable=False）：DB 写操作走 psycopg 同步协议。ASGI 下
-Django 用 ``sync_to_async(thread_sensitive=True)`` 包装本中间件，与视图内
-thread-sensitive 的 ORM 调用共享同一执行线程——thread-local 的
-``django.db.connection`` 因此是同一个连接对象，set/reset 与视图查询严格落在
-同一连接上，不存在连接错配。Django 在 async 链中会自动给 sync 中间件传入
-sync 化的 get_response（async_to_sync 适配），__call__ 无需感知 async。
+双模（sync_capable=async_capable=True）：DB 写操作走 psycopg 同步协议，无法在
+事件循环线程里直接执行。sync 链路在当前线程 set/reset；async 链路的 set/reset
+与生效判定全部经 ``sync_to_async(..., thread_sensitive=True)`` 落到
+thread-sensitive 工作线程——与视图内 thread-sensitive 的 ORM 调用共享同一
+执行线程，thread-local 的 ``django.db.connection`` 因此是同一个连接对象，
+set/reset 与视图查询严格落在同一连接上，不存在连接错配，也避开在事件循环线程上
+读 thread-local 连接。声明 async_capable=True 是为了不把整条 ASGI 中间件栈拖回
+sync_to_async 单线程串行。
 """
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 from collections.abc import Callable
 from typing import Any, Final
 
+from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import connection
 from django.http import HttpRequest, HttpResponse
@@ -76,16 +80,22 @@ class DbStatementTimeoutMiddleware:
     """
 
     sync_capable = True
-    async_capable = False
+    async_capable = True
 
     timeout_ms: int
+    _is_async: bool
     get_response: Callable[..., Any]
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
         self.timeout_ms = _resolve_timeout_ms()
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
+        if self._is_async:
+            return self._adispatch(request)
         if not self._should_apply():
             return self.get_response(request)
         if not self._apply():
@@ -95,6 +105,18 @@ class DbStatementTimeoutMiddleware:
             return self.get_response(request)
         finally:
             self._reset()
+
+    async def _adispatch(self, request: HttpRequest) -> Any:
+        """async 链：生效判定、SET、RESET 全部在 thread-sensitive 工作线程执行。"""
+        if not await sync_to_async(self._should_apply, thread_sensitive=True)():
+            return await self.get_response(request)
+        if not await sync_to_async(self._apply, thread_sensitive=True)():
+            # SET 失败（连接异常等）：不 reset，请求照常放行（与 sync 路径一致）。
+            return await self.get_response(request)
+        try:
+            return await self.get_response(request)
+        finally:
+            await sync_to_async(self._reset, thread_sensitive=True)()
 
     def _should_apply(self) -> bool:
         if settings.DEBUG:

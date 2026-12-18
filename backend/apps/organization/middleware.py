@@ -8,7 +8,7 @@ ApiTrailingSlashMiddleware: 去除 API 路径尾部斜杠。
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 from typing import Any, cast
 
 from django.conf import settings
@@ -24,9 +24,14 @@ from .services.wiring import build_org_access_computation_service
 class OrgAccessMiddleware:
     """为认证用户设置 request.org_access。双模：async 链使用 async cache + sync_to_async ORM。"""
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
         user = getattr(request, "user", None)
@@ -85,16 +90,26 @@ def get_or_compute_org_access(user: Any) -> dict[str, Any] | None:
 class ApiTrailingSlashMiddleware:
     """去除 /api/ 路径的尾部斜杠。双模：纯 CPU 无 I/O。"""
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
         path = request.path_info or ""
         if path.startswith("/api/") and path != "/api/" and path.endswith("/"):
             request.path_info = path.rstrip("/")
 
+        if self._is_async:
+            return self._adispatch(request)
         return cast(HttpResponse, self.get_response(request))
+
+    async def _adispatch(self, request: HttpRequest) -> HttpResponse:
+        return cast(HttpResponse, await self.get_response(request))
 
 
 def invalidate_user_org_cache(user_id: int) -> None:

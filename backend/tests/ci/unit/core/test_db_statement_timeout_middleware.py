@@ -1,8 +1,8 @@
 """测试 apps.core.middleware.db_statement_timeout.DbStatementTimeoutMiddleware
 
-覆盖：set/reset 严格配对、异常路径恢复、非 PG vendor 跳过、DEBUG 跳过、
-超时值解析（env 覆盖 / 非法值回退 / 0 关闭）、SET 失败不 reset、RESET 失败不影响响应、
-settings MIDDLEWARE 注册。
+覆盖：set/reset 严格配对（sync 与 async 链）、异常路径恢复、非 PG vendor 跳过、
+DEBUG 跳过、超时值解析（env 覆盖 / 非法值回退 / 0 关闭）、SET 失败不 reset、
+RESET 失败不影响响应、settings MIDDLEWARE 注册与双模能力声明。
 全部 mock connection，不依赖真实数据库。
 """
 
@@ -267,10 +267,10 @@ class TestRegistrationAndMode:
 
         assert _MIDDLEWARE_PATH in django_settings.MIDDLEWARE
 
-    def test_sync_only_capability(self) -> None:
-        # 显式 sync-only：ASGI 下由 Django 用 sync_to_async 包装，
-        # 与视图的 thread-sensitive ORM 共享线程 → 连接归属正确
-        assert DbStatementTimeoutMiddleware.async_capable is False
+    def test_dual_mode_capability(self) -> None:
+        # 双模：ASGI 下留在 async 链（不把整栈降级为 sync_to_async 单线程串行），
+        # set/reset 经 sync_to_async(thread_sensitive=True) 与视图 ORM 共用同一连接
+        assert DbStatementTimeoutMiddleware.async_capable is True
         assert DbStatementTimeoutMiddleware.sync_capable is True
 
     def test_concurrent_requests_pair_correctly(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,6 +283,113 @@ class TestRegistrationAndMode:
 
         assert conn1.executed[-1] == (_RESET_SQL, ())
         assert conn2.executed == [(_SET_SQL, ("5000",)), (_RESET_SQL, ())]
+
+
+# ============================================================
+# async 链：set/reset 同样严格配对
+# ============================================================
+
+
+class TestAsyncPath:
+    def _make_async(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        vendor: str = "postgresql",
+        debug: bool = False,
+        set_error: Exception | None = None,
+    ) -> tuple[DbStatementTimeoutMiddleware, _FakeConnection, list[str]]:
+        monkeypatch.delenv(mw_module.ENV_NAME, raising=False)
+        fake_conn = _FakeConnection(vendor=vendor, set_error=set_error)
+        order: list[str] = []
+
+        async def async_view(request: HttpRequest) -> HttpResponse:
+            order.append("view")
+            return HttpResponse("ok")
+
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=debug)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            middleware = DbStatementTimeoutMiddleware(async_view)  # type: ignore[arg-type]
+        return middleware, fake_conn, order
+
+    @pytest.mark.asyncio
+    async def test_async_path_sets_then_resets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn, order = self._make_async(monkeypatch)
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            response = await middleware(HttpRequest())
+
+        assert response.status_code == 200
+        assert order == ["view"]
+        assert fake_conn.executed == [
+            (_SET_SQL, (str(DEFAULT_WEB_STATEMENT_TIMEOUT_MS),)),
+            (_RESET_SQL, ()),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_async_exception_in_view_propagates_and_resets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn, _ = self._make_async(monkeypatch)
+
+        async def boom(request: HttpRequest) -> HttpResponse:
+            raise ValueError("view exploded")
+
+        middleware.get_response = boom
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+            pytest.raises(ValueError, match="view exploded"),
+        ):
+            await middleware(HttpRequest())
+
+        assert fake_conn.executed == [
+            (_SET_SQL, (str(DEFAULT_WEB_STATEMENT_TIMEOUT_MS),)),
+            (_RESET_SQL, ()),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_async_debug_skipped_entirely(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn, order = self._make_async(monkeypatch, debug=True)
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=True)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            response = await middleware(HttpRequest())
+
+        assert response.status_code == 200
+        assert order == ["view"]
+        assert fake_conn.executed == []
+
+    @pytest.mark.asyncio
+    async def test_async_non_pg_vendor_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn, _ = self._make_async(monkeypatch, vendor="sqlite")
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            response = await middleware(HttpRequest())
+
+        assert response.status_code == 200
+        assert fake_conn.executed == []
+
+    @pytest.mark.asyncio
+    async def test_async_set_failure_skips_reset_and_still_serves_request(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        middleware, fake_conn, order = self._make_async(monkeypatch, set_error=RuntimeError("conn broken"))
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            response = await middleware(HttpRequest())
+
+        assert response.status_code == 200
+        assert order == ["view"]
+        assert len(fake_conn.executed) == 1
+        assert fake_conn.executed[0][0] == _SET_SQL
 
 
 # ============================================================
