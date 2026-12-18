@@ -25,7 +25,7 @@
 #   [13] smoke-check          → backend (Smoke check minimal)
 #   [14] pip-audit            → backend (Dependency audit)
 #   [15] bandit               → backend (Static security scan)
-#   [16] unit-coverage        → backend-unit-coverage (≥85%)
+#   [16] unit-coverage        → backend-unit-coverage (≥78%)
 #   [17] integration-smoke    → backend-integration-smoke
 #   [18] property-smoke       → backend-property-smoke
 #   [19] apps-coverage        → backend-coverage (≥75%)
@@ -546,16 +546,21 @@ if [ "$RUN_BACKEND" = true ]; then
 
   if [ "$MODE" = "full" ]; then
     # [16] Unit coverage（对齐 backend-unit-coverage job）
-    header "16/22" "单元测试覆盖率 (≥85%)"
+    #
+    # 参数必须与 .github/workflows/backend-ci.yml 的同名 job 一致：CI 用
+    #   --timeout=300 --cov-fail-under=78
+    # 本地若沿用 60s 超时 / 85% 门槛，会在本机慢盘上先假红（同一份代码 CI 是绿的），
+    # 排查方向被带偏。改这里前先同步 workflow。
+    header "16/22" "单元测试覆盖率 (≥78%)"
     if $BACKEND_PYTEST -c pytest.ini \
-      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=60" \
+      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=300" \
       --reuse-db \
       --cov=apps.cases.services.case.case_admin_export_bridge \
       --cov=apps.cases.services.case.case_contract_export_bridge \
       --cov=apps.contracts.services.contract.admin_workflows.clone_workflow \
       --cov=apps.client.services.text_parser \
       --cov=apps.enterprise_data.services.clients.api_key_pool \
-      --cov-report=term-missing --cov-fail-under=85 \
+      --cov-report=term-missing --cov-fail-under=78 \
       tests/ci/unit/ 2>&1; then
       pass "unit-coverage"
     else
