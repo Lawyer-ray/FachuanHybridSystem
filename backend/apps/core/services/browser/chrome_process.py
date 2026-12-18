@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -29,12 +30,15 @@ def _detect_chrome_path() -> str:  # pragma: no cover
     if system == "darwin":
         return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if system == "linux":
-        import shutil
-
         for name in ("google-chrome", "google-chrome-stable", "chromium-browser", "chromium"):
             found = shutil.which(name)
-            if found:
-                return found
+            if not found:
+                continue
+            # snap 版 chromium 的沙箱禁止 --user-data-dir 指向 /tmp（CDP 启动必静默失败）
+            if os.path.realpath(found).startswith("/snap/"):
+                logger.warning("跳过 snap 版 Chromium（拒写 /tmp user-data-dir）: %s", found)
+                continue
+            return found
         return "google-chrome"
     return r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
@@ -157,10 +161,11 @@ def kill_chrome(  # pragma: no cover
         _cleanup_temp_user_data_dir(process)
         return
 
-    # 清理占用端口的孤儿进程
+    # 清理占用端口的孤儿进程（lsof 在 macOS /usr/sbin，Debian/Ubuntu /usr/bin，用 which 解析）
     try:
+        lsof = shutil.which("lsof") or "/usr/sbin/lsof"
         result = subprocess.run(
-            ["/usr/sbin/lsof", "-ti", f":{port}"],
+            [lsof, "-ti", f":{port}"],
             capture_output=True,
             text=True,
             timeout=5,
