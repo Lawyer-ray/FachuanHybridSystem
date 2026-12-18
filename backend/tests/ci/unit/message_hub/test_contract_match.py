@@ -40,8 +40,8 @@ def _contract(**kwargs):
 
 class TestExtractCaseNumbers:
     def test_full_width_parentheses(self):
-        assert extract_case_numbers("请查收（2026）粤0604民初29662号文书") == [
-            "（2026）粤0604民初29662号"
+        assert extract_case_numbers("请查收（2026）粤0604民初29662号文书") == [  # privacy-allow
+            "（2026）粤0604民初29662号"  # privacy-allow
         ]  # privacy-allow
 
     def test_half_width_parentheses(self):
@@ -280,9 +280,9 @@ class TestPrefilterCandidateIds:
         rows = [(1, "无关合同", "FIXED", Decimal("100"), None, Decimal("0"))]
         ids = self._run(
             rows,
-            mail_text="案号（2025）粤0604民初1234号",
-            mail_case_numbers=["（2025）粤0604民初1234号"],
-            numbers={1: ["（2025）粤0604民初1234号"]},
+            mail_text="案号（2025）粤0604民初1234号",  # privacy-allow
+            mail_case_numbers=["（2025）粤0604民初1234号"],  # privacy-allow
+            numbers={1: ["（2025）粤0604民初1234号"]},  # privacy-allow
         )
         assert ids == [1]
 
@@ -342,12 +342,12 @@ class TestPrefilterCandidateIds:
         ):
             base_qs.values_list.return_value = rows
             MockParty.objects.filter.return_value.values_list.return_value = []
-            MockNumber.objects.filter.return_value.values_list.return_value = [(200, "（2025）粤0604民初1号")]
+            MockNumber.objects.filter.return_value.values_list.return_value = [(200, "（2025）粤0604民初1号")]  # privacy-allow
             ids = prefilter_candidate_ids(
                 base_qs,
-                mail_text="案号（2025）粤0604民初1号",
+                mail_text="案号（2025）粤0604民初1号",  # privacy-allow
                 mail_amounts=[],
-                mail_case_numbers=["（2025）粤0604民初1号"],
+                mail_case_numbers=["（2025）粤0604民初1号"],  # privacy-allow
                 party_hit=lambda party: False,
             )
         assert len(ids) == PREFILTER_CANDIDATE_LIMIT
