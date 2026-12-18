@@ -1,0 +1,32 @@
+# Fachuan 共享 MCP 服务（streamable-http）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 占位符：@REPO@ 仓库根绝对路径；@PYTHON@ backend/.venv 解释器；@USER@ 运行用户。
+# 工具面是**进程启动时快照**：改了 mcp_server 代码必须 restart 本 unit
+# （否则 agent 拿着旧工具面，表现为「没有这个工具」且无报错）。
+# 端口见 .env：FACHUAN_MCP_HTTP_PORT（默认 8011）。
+
+[Unit]
+Description=Fachuan shared MCP server (streamable-http)
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend
+Environment=PYTHONPATH=apiSystem:.
+Environment=FACHUAN_MCP_TRANSPORT=streamable-http
+EnvironmentFile=@REPO@/backend/.env
+ExecStart=@PYTHON@ -m mcp_server
+Restart=always
+RestartSec=3
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

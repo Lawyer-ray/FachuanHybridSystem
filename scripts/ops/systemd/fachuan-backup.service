@@ -1,0 +1,25 @@
+# Fachuan 每日备份（数据库 pg_dump + media 全量 tar）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 由 fachuan-backup.timer 每天 02:30 触发；也可手动：
+#   sudo systemctl start fachuan-backup.service
+#   journalctl -u fachuan-backup.service -n 50       # 看结果
+#
+# 占位符：@REPO@ 仓库根绝对路径；@USER@ 运行用户（需能读 backend/.env 与 media/）。
+# 备份脚本自己解析 backend/.env 取数据库连接；默认备份目录是 $HOME/.fachuan-backups/db
+# （HOME 由 systemd 按 User= 的 passwd 记录设置）。要换目录/异机目标，在 .env 之外
+# 用 `sudo systemctl edit fachuan-backup.service` 追加 Environment=FACHUAN_DB_BACKUP_DIR=...
+# --cloud：云端同步失败即非 0 退出，失败会体现在 unit 状态里。
+
+[Unit]
+Description=Fachuan daily backup (database + media, scripts/backup-db.sh --cloud)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@REPO@
+ExecStart=/usr/bin/env bash @REPO@/scripts/backup-db.sh --cloud
+StandardOutput=journal
+StandardError=journal

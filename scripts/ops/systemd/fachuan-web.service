@@ -1,0 +1,40 @@
+# Fachuan Web（Django ASGI，uvicorn）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装：
+#   bash scripts/ops/install_systemd.sh --print       # 只打印渲染结果
+#   bash scripts/ops/install_systemd.sh --dry-run     # 渲染到临时目录 + systemd-analyze
+#   sudo bash scripts/ops/install_systemd.sh          # 安装到 /etc/systemd/system
+#
+# 占位符（由安装脚本替换）：
+#   @REPO@    仓库根绝对路径
+#   @PYTHON@  backend/.venv 的解释器（$REPO/backend/.venv/bin/python）
+#   @USER@    运行服务的系统用户（默认安装者 / sudo 的 $SUDO_USER，可用 --user 覆盖）
+
+[Unit]
+Description=Fachuan Web (Django ASGI via uvicorn, 127.0.0.1:8002)
+After=network.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend/apiSystem
+# .env 由应用自己也会读；这里再喂一份给进程环境（systemd 不支持引号转义，值请写裸值）
+EnvironmentFile=@REPO@/backend/.env
+Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+# worker 数默认 4（与 ExecStart 的 --workers 4 一致），多核机器可调大；
+# 调大前先核算 PostgreSQL max_connections（uvicorn workers + qcluster workers + 各自连接池）。
+Environment=WEB_CONCURRENCY=4
+ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers 4
+Restart=always
+RestartSec=3
+# 停服务时把整个进程组（worker 子进程）一起收掉，避免孤儿进程占着 8002
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

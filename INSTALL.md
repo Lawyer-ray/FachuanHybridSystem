@@ -401,6 +401,51 @@ pnpm dev                # http://localhost:5090；/api、/media 代理到 8002
 > 也可在仓库根目录 `make fachuan` 一条命令拉起后端 + 前端 + qcluster + 共享 MCP + Key Broker
 > （前置：`backend/.venv` 已 `uv sync`、`frontend/node_modules` 已 `pnpm install`、已装 `lsof`）。
 
+### 3.7 Ubuntu 生产部署（systemd + nginx）
+
+前面 §3.1–3.6 是**开发**形态（前台 `runserver`/`uvicorn`、`pnpm dev`）。常驻对外服务用 systemd
+托管进程 + nginx 做反代与受保护 media。
+
+**1) systemd 托管**（模板在 `scripts/ops/systemd/`，含 `@REPO@`/`@PYTHON@`/`@USER@` 占位符，
+由 `scripts/ops/install_systemd.sh` 渲染，**不要**手抄模板到 `/etc/systemd/system`）：
+
+```bash
+bash scripts/ops/install_systemd.sh --print          # 先看渲染结果（不安装）
+bash scripts/ops/install_systemd.sh --dry-run        # 渲染到临时目录 + systemd-analyze verify
+sudo bash scripts/ops/install_systemd.sh             # 安装到 /etc/systemd/system 并 enable --now
+journalctl -u fachuan-web.service -f                 # 看日志（qcluster/broker/mcp 同名参数）
+```
+
+装的是 `fachuan-web`（uvicorn，只绑 `127.0.0.1:8002`）、`fachuan-qcluster`、`fachuan-key-broker`、
+`fachuan-mcp`、`fachuan-backup.service` + `fachuan-backup.timer`（每天 02:30 跑
+`scripts/backup-db.sh --cloud`，`Persistent=true` 会在关机错过时补跑）。脚本**不跑**
+`migrate` / `collectstatic`，首次部署请自行执行（§3.4 的 10)–11)）。
+
+**2) nginx 示例**：`scripts/ops/nginx/fachuan.conf.example`（把 `@REPO@` 换成仓库根绝对路径，
+复制到 `sites-available` 后 `nginx -t && systemctl reload nginx`）。要点：
+* `location /api/v1/agent/` **关 `proxy_buffering`**：SSE 流被缓冲会把逐字输出卡成一坨；
+* `proxy_read_timeout 300s`：OCR/文书解析/agent 长流都可能跑几十秒；
+* `location /static/` alias 到 `backend/apiSystem/staticfiles/`（`collectstatic` 产物）；
+* 受保护 media：Django 鉴权后用 `X-Accel-Redirect` 交给 nginx，因此 `location /protected_media/`
+  设 `internal` 且 alias 到 `backend/apiSystem/media/`，并在 `.env` 设
+  `MEDIA_X_ACCEL_PREFIX=/protected_media/`（不设则退回由 Django 自己吐字节，慢且占 worker）；
+* 探活走 `location = /api/v1/health/live`（关访问日志，供监控高频打）。
+
+**3) `.env` 建议**（默认值见 `.env.example`；调大并发前先看 `backend/config/postgres/custom.conf` 的注释）：
+`UVICORN_WORKERS=4`、`DJANGO_Q_WORKERS=4`（OCR/PDF 重任务可 8–12）、`FACHUAN_AGENT_POOL_SIZE=4`
+（每个 agent 进程约 200MB+）、`FACHUAN_KEY_BROKER_WORKERS`、`FACHUAN_MCP_TRANSPORT=streamable-http`、
+`FACHUAN_OCR_THREADS`、`MEDIA_X_ACCEL_PREFIX=/protected_media/`。
+
+**4) PostgreSQL 调优**：`backend/config/postgres/custom.conf` 保留 `max_connections = 300`，并给出
+本地开发的温和调优（`shared_buffers`/`effective_cache_size`/`work_mem`/`random_page_cost` 等）。
+该文件在 Docker compose 里是**整份** `postgresql.conf`；Ubuntu 宿主装的 PG **别整份替换**主配置，
+只把想要的行抄进 `/etc/postgresql/<ver>/main/conf.d/fachuan.conf` 再 `systemctl reload postgresql`。
+文件末尾的注释给了 60GB 内存 / 40 核宿主的推荐值（`shared_buffers=8GB`、
+`effective_cache_size=32GB`、`work_mem=32MB`、`maintenance_work_mem=1GB`、`random_page_cost=1.1`）。
+
+**5) 文件描述符与进程数**：unit 已设 `LimitNOFILE=65536`、`TasksMax=4096`（长连接 + 每个 agent
+一个子进程，默认 1024 不够）；手工前跑时对应 `ulimit -n 65536`。
+
 ## 4. 本地开发（Windows）
 
 ### 4.1 安装 PostgreSQL

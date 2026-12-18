@@ -1,0 +1,30 @@
+# Fachuan Django-Q 集群（manage.py qcluster）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 占位符：@REPO@ 仓库根绝对路径；@PYTHON@ backend/.venv 解释器；@USER@ 运行用户。
+# worker 数由 .env 的 DJANGO_Q_WORKERS 控制（默认 4；OCR/PDF/浏览器任务重，可到 8-12）。
+
+[Unit]
+Description=Fachuan Django-Q cluster (manage.py qcluster)
+After=network.target postgresql.service redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend/apiSystem
+EnvironmentFile=@REPO@/backend/.env
+Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+ExecStart=@PYTHON@ manage.py qcluster
+Restart=always
+RestartSec=3
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
