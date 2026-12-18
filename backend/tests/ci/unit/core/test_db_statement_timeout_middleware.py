@@ -19,6 +19,7 @@ from apps.core.middleware import db_statement_timeout as mw_module
 from apps.core.middleware.db_statement_timeout import (
     _RESET_SQL,
     _SET_SQL,
+    DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS,
     DEFAULT_WEB_STATEMENT_TIMEOUT_MS,
     DbStatementTimeoutMiddleware,
 )
@@ -73,6 +74,7 @@ def _make(
     vendor: str = "postgresql",
     debug: bool = False,
     env: str | None = None,
+    health_env: str | None = None,
     set_error: Exception | None = None,
     reset_error: Exception | None = None,
 ) -> tuple[DbStatementTimeoutMiddleware, _FakeConnection]:
@@ -80,6 +82,11 @@ def _make(
         monkeypatch.setenv(mw_module.ENV_NAME, env)
     else:
         monkeypatch.delenv(mw_module.ENV_NAME, raising=False)
+    # 探针超时的 env 也必须显式置空，否则开发机 .env 里的值会左右用例结果
+    if health_env is not None:
+        monkeypatch.setenv(mw_module.ENV_HEALTH_NAME, health_env)
+    else:
+        monkeypatch.delenv(mw_module.ENV_HEALTH_NAME, raising=False)
     fake_conn = _FakeConnection(vendor=vendor, set_error=set_error, reset_error=reset_error)
     with (
         patch.object(mw_module, "settings", SimpleNamespace(DEBUG=debug)),
@@ -90,12 +97,13 @@ def _make(
     return middleware, fake_conn
 
 
-def _run(middleware: DbStatementTimeoutMiddleware, fake_conn: _FakeConnection) -> HttpResponse:
+def _run(middleware: DbStatementTimeoutMiddleware, fake_conn: _FakeConnection, *, path: str = "") -> HttpResponse:
     with (
         patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
         patch.object(mw_module, "connection", fake_conn),
     ):
         request = HttpRequest()
+        request.path = path
         response = middleware(request)
     assert isinstance(response, HttpResponse)
     return response
@@ -224,6 +232,80 @@ class TestTimeoutResolution:
 
 
 # ============================================================
+# 探针路径超时：/health* 与 /api/v1/health* 用更短的值
+# ============================================================
+
+
+class TestHealthProbeTimeout:
+    def test_default_health_timeout_is_1_5_seconds(self) -> None:
+        assert DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS == 1_500
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/v1/health/ready",
+            "/api/v1/health/live",
+            "/api/v1/health",
+            "/api/v1/health/detail",
+            "/health/",
+            "/health",
+        ],
+    )
+    def test_probe_path_uses_short_timeout(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        middleware, fake_conn = _make(monkeypatch)
+        response = _run(middleware, fake_conn, path=path)
+
+        assert response.status_code == 200
+        assert fake_conn.executed == [
+            (_SET_SQL, (str(DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS),)),
+            (_RESET_SQL, ()),
+        ]
+
+    @pytest.mark.parametrize(
+        "path",
+        ["/api/v1/contracts", "/admin/", "/api/v1/cases/", "/"],
+    )
+    def test_regular_path_keeps_60s(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        middleware, fake_conn = _make(monkeypatch)
+        _run(middleware, fake_conn, path=path)
+
+        assert fake_conn.executed[0] == (_SET_SQL, (str(DEFAULT_WEB_STATEMENT_TIMEOUT_MS),))
+
+    def test_health_env_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn = _make(monkeypatch, health_env="2500")
+        _run(middleware, fake_conn, path="/api/v1/health/ready")
+
+        assert fake_conn.executed[0] == (_SET_SQL, ("2500",))
+
+    def test_invalid_health_env_falls_back_to_default(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        with patch.object(mw_module.logger, "warning") as mock_warn:
+            middleware, fake_conn = _make(monkeypatch, health_env="abc")
+
+        assert middleware.health_timeout_ms == DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS
+        assert mock_warn.called
+        _run(middleware, fake_conn, path="/api/v1/health/ready")
+        assert fake_conn.executed[0] == (_SET_SQL, (str(DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS),))
+
+    def test_health_env_zero_disables_probe_path_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """探针超时置 0 只关探针路径，普通路径仍享受 60s 保护。"""
+        middleware, fake_conn = _make(monkeypatch, health_env="0")
+        _run(middleware, fake_conn, path="/api/v1/health/ready")
+        assert fake_conn.executed == []
+
+        _run(middleware, fake_conn, path="/api/v1/contracts")
+        assert fake_conn.executed == [
+            (_SET_SQL, (str(DEFAULT_WEB_STATEMENT_TIMEOUT_MS),)),
+            (_RESET_SQL, ()),
+        ]
+
+    def test_global_off_switch_also_disables_probe_path(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """总开关（DB_WEB_STATEMENT_TIMEOUT_MS=0）优先：关掉就全关，含探针。"""
+        middleware, fake_conn = _make(monkeypatch, env="0", health_env="2500")
+        _run(middleware, fake_conn, path="/api/v1/health/ready")
+        assert fake_conn.executed == []
+
+
+# ============================================================
 # SET / RESET 失败路径
 # ============================================================
 
@@ -297,9 +379,14 @@ class TestAsyncPath:
         *,
         vendor: str = "postgresql",
         debug: bool = False,
+        health_env: str | None = None,
         set_error: Exception | None = None,
     ) -> tuple[DbStatementTimeoutMiddleware, _FakeConnection, list[str]]:
         monkeypatch.delenv(mw_module.ENV_NAME, raising=False)
+        if health_env is not None:
+            monkeypatch.setenv(mw_module.ENV_HEALTH_NAME, health_env)
+        else:
+            monkeypatch.delenv(mw_module.ENV_HEALTH_NAME, raising=False)
         fake_conn = _FakeConnection(vendor=vendor, set_error=set_error)
         order: list[str] = []
 
@@ -376,6 +463,38 @@ class TestAsyncPath:
         assert fake_conn.executed == []
 
     @pytest.mark.asyncio
+    async def test_async_probe_path_uses_short_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """async 链与 sync 链共用同一个路径判定。"""
+        middleware, fake_conn, order = self._make_async(monkeypatch)
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            request = HttpRequest()
+            request.path = "/api/v1/health/ready"
+            response = await middleware(request)
+
+        assert response.status_code == 200
+        assert order == ["view"]
+        assert fake_conn.executed == [
+            (_SET_SQL, (str(DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS),)),
+            (_RESET_SQL, ()),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_async_regular_path_keeps_60s(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        middleware, fake_conn, _ = self._make_async(monkeypatch)
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+        ):
+            request = HttpRequest()
+            request.path = "/api/v1/contracts"
+            await middleware(request)
+
+        assert fake_conn.executed[0] == (_SET_SQL, (str(DEFAULT_WEB_STATEMENT_TIMEOUT_MS),))
+
+    @pytest.mark.asyncio
     async def test_async_set_failure_skips_reset_and_still_serves_request(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -399,6 +518,7 @@ class TestAsyncPath:
 
 def test_works_with_magicmock_connection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(mw_module.ENV_NAME, raising=False)
+    monkeypatch.delenv(mw_module.ENV_HEALTH_NAME, raising=False)
     cursor = MagicMock()
     conn = MagicMock()
     conn.vendor = "postgresql"

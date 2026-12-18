@@ -5,11 +5,29 @@ Targets: health checker, resource checkers
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _clear_readiness_cache() -> Iterator[None]:
+    """``HealthChecker.readiness_check`` 带 2s 级结果缓存（``health:ready:v1``）。
+
+    本文件内连续多个 readiness 用例（ready → cache degraded → llm 异常）依赖每次
+    都真实重算；不清缓存的话前一个用例的结果会被后一个直接命中，表现为
+    「单跑绿、整文件红」。
+    """
+    from django.core.cache import cache
+
+    from apps.core.infrastructure.health._checker_class import READINESS_CACHE_KEY
+
+    cache.delete(READINESS_CACHE_KEY)
+    yield
+    cache.delete(READINESS_CACHE_KEY)
 
 
 # ---------------------------------------------------------------------------

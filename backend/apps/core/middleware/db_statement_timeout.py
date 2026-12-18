@@ -50,21 +50,46 @@ ENV_NAME: Final[str] = "DB_WEB_STATEMENT_TIMEOUT_MS"
 # 60s 提供 2-3 个数量级余量；生产若出现合法长语句，调 env 即可，无需改代码。
 DEFAULT_WEB_STATEMENT_TIMEOUT_MS: Final[int] = 60_000
 
+# 探针路径专用超时（默认 1.5s）：``/health*`` 与 ``/api/v1/health*`` 是编排器 /
+# 负载均衡的同步探活口（K8s 探针默认 timeout 1s、间隔 1-10s），要的是「快失败」。
+# 走 60s 默认值时，DB 一锁就会把 Gunicorn 工作进程按在探针请求上直到探针超时，
+# 探针风暴叠上慢 SQL → 进程池耗尽 → 整个站点不可用。env 可覆盖；0/负数代表
+# 探针路径不设请求级保护（与总开关语义一致）。
+ENV_HEALTH_NAME: Final[str] = "DB_HEALTH_STATEMENT_TIMEOUT_MS"
+DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS: Final[int] = 1_500
+# 探针路径前缀，与 urls.py 的 ``/health/`` 和 ``/api/v1/health*`` 对齐。
+HEALTH_PATH_PREFIXES: Final[tuple[str, ...]] = ("/health", "/api/v1/health")
+
 # set_config 第三参 is_local=false → session 级（跨语句、跨事务生效），与 reset 配对。
 _SET_SQL: Final[str] = "SELECT set_config('statement_timeout', %s, false)"
 _RESET_SQL: Final[str] = "SELECT set_config('statement_timeout', '0', false)"
 
 
-def _resolve_timeout_ms() -> int:
-    """解析环境变量 DB_WEB_STATEMENT_TIMEOUT_MS；非法值回退默认并告警。"""
-    raw = (os.environ.get(ENV_NAME, "") or "").strip()
+def _resolve_env_ms(env_name: str, default_ms: int) -> int:
+    """解析毫秒类环境变量；非法值回退默认并告警。"""
+    raw = (os.environ.get(env_name, "") or "").strip()
     if not raw:
-        return DEFAULT_WEB_STATEMENT_TIMEOUT_MS
+        return default_ms
     try:
         return int(raw)
     except ValueError:
-        logger.warning("环境变量 %s=%r 不是合法整数，回退默认 %d ms", ENV_NAME, raw, DEFAULT_WEB_STATEMENT_TIMEOUT_MS)
-        return DEFAULT_WEB_STATEMENT_TIMEOUT_MS
+        logger.warning("环境变量 %s=%r 不是合法整数，回退默认 %d ms", env_name, raw, default_ms)
+        return default_ms
+
+
+def _resolve_timeout_ms() -> int:
+    """解析环境变量 DB_WEB_STATEMENT_TIMEOUT_MS；非法值回退默认并告警。"""
+    return _resolve_env_ms(ENV_NAME, DEFAULT_WEB_STATEMENT_TIMEOUT_MS)
+
+
+def _resolve_health_timeout_ms() -> int:
+    """解析环境变量 DB_HEALTH_STATEMENT_TIMEOUT_MS；非法值回退默认并告警。"""
+    return _resolve_env_ms(ENV_HEALTH_NAME, DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS)
+
+
+def _is_health_probe_path(path: str) -> bool:
+    """探针路径判定：``/health*`` 与 ``/api/v1/health*``。"""
+    return path.startswith(HEALTH_PATH_PREFIXES)
 
 
 class DbStatementTimeoutMiddleware:
@@ -73,7 +98,12 @@ class DbStatementTimeoutMiddleware:
     生效条件（三者同时满足，缺一跳过且不产生任何 SQL）：
     - settings.DEBUG 为 False（DEBUG 已由连接 options 全局注入，避免 reset 抹掉它）
     - default 连接 vendor 为 postgresql（sqlite/mysql 环境跳过）
-    - 超时值 > 0（DB_WEB_STATEMENT_TIMEOUT_MS=0 可作为线上快速关闭开关）
+    - 超时值 > 0（DB_WEB_STATEMENT_TIMEOUT_MS=0 可作为线上快速关闭开关，探针路径同样关闭）
+
+    探针路径（``/health*``、``/api/v1/health*``）用更短的 ``health_timeout_ms``（默认 1.5s，
+    ``DB_HEALTH_STATEMENT_TIMEOUT_MS`` 可覆盖），让探活在 DB 锁等待时快速失败而不是
+    把工作进程按到探针超时；其余路径仍用 ``timeout_ms``（默认 60s）。sync 与 async 链
+    共用同一个路径判定（``_timeout_for_path``）。
 
     流式响应（SSE/StreamingHttpResponse）说明：finally 在响应对象返回时执行 reset，
     流式生成器在响应阶段之后执行的后继查询不受保护（与现状一致，无破坏）。
@@ -83,12 +113,14 @@ class DbStatementTimeoutMiddleware:
     async_capable = True
 
     timeout_ms: int
+    health_timeout_ms: int
     _is_async: bool
     get_response: Callable[..., Any]
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
         self.timeout_ms = _resolve_timeout_ms()
+        self.health_timeout_ms = _resolve_health_timeout_ms()
         self._is_async = inspect.iscoroutinefunction(get_response)
         if self._is_async:
             inspect.markcoroutinefunction(self)
@@ -96,9 +128,9 @@ class DbStatementTimeoutMiddleware:
     def __call__(self, request: HttpRequest) -> Any:
         if self._is_async:
             return self._adispatch(request)
-        if not self._should_apply():
+        if not self._should_apply(request):
             return self.get_response(request)
-        if not self._apply():
+        if not self._apply(request):
             # SET 失败（连接异常等）：不 reset（未生效就无所谓残留），请求照常放行。
             return self.get_response(request)
         try:
@@ -108,9 +140,9 @@ class DbStatementTimeoutMiddleware:
 
     async def _adispatch(self, request: HttpRequest) -> Any:
         """async 链：生效判定、SET、RESET 全部在 thread-sensitive 工作线程执行。"""
-        if not await sync_to_async(self._should_apply, thread_sensitive=True)():
+        if not await sync_to_async(self._should_apply, thread_sensitive=True)(request):
             return await self.get_response(request)
-        if not await sync_to_async(self._apply, thread_sensitive=True)():
+        if not await sync_to_async(self._apply, thread_sensitive=True)(request):
             # SET 失败（连接异常等）：不 reset，请求照常放行（与 sync 路径一致）。
             return await self.get_response(request)
         try:
@@ -118,17 +150,29 @@ class DbStatementTimeoutMiddleware:
         finally:
             await sync_to_async(self._reset, thread_sensitive=True)()
 
-    def _should_apply(self) -> bool:
+    def _timeout_for_path(self, path: str) -> int:
+        """本路径生效的超时（ms）；<=0 表示不设请求级保护。
+
+        总开关（DB_WEB_STATEMENT_TIMEOUT_MS=0/负数）优先：关掉就全关，含探针路径；
+        否则探针路径用 ``health_timeout_ms``，其余路径用 ``timeout_ms``。
+        """
+        if self.timeout_ms <= 0:
+            return 0
+        if _is_health_probe_path(path):
+            return self.health_timeout_ms
+        return self.timeout_ms
+
+    def _should_apply(self, request: HttpRequest) -> bool:
         if settings.DEBUG:
             return False
         if connection.vendor != "postgresql":
             return False
-        return self.timeout_ms > 0
+        return self._timeout_for_path(request.path) > 0
 
-    def _apply(self) -> bool:
+    def _apply(self, request: HttpRequest) -> bool:
         try:
             with connection.cursor() as cursor:
-                cursor.execute(_SET_SQL, [str(self.timeout_ms)])
+                cursor.execute(_SET_SQL, [str(self._timeout_for_path(request.path))])
         except Exception:
             logger.exception("设置 statement_timeout 失败，本请求跳过请求级保护")
             return False
