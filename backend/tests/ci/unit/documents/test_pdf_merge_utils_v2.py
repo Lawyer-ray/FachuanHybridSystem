@@ -70,7 +70,10 @@ class TestConvertViaLibreoffice:
         with patch(
             "apps.documents.services.infrastructure.pdf_merge_utils._find_libreoffice", return_value="/usr/bin/soffice"
         ):
-            with patch("subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="soffice", timeout=60)):
+            with patch(
+                "apps.documents.services.infrastructure.pdf_merge_utils.run_soffice_convert",
+                side_effect=subprocess.TimeoutExpired(cmd="soffice", timeout=60),
+            ):
                 with patch("tempfile.mkdtemp", return_value=str(tmp_path / "out")):
                     os.makedirs(tmp_path / "out", exist_ok=True)
                     result = _convert_via_libreoffice(docx_path)
@@ -85,7 +88,10 @@ class TestConvertViaLibreoffice:
         with patch(
             "apps.documents.services.infrastructure.pdf_merge_utils._find_libreoffice", return_value="/usr/bin/soffice"
         ):
-            with patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="error")):
+            with patch(
+                "apps.documents.services.infrastructure.pdf_merge_utils.run_soffice_convert",
+                return_value=MagicMock(returncode=1, stderr="error"),
+            ):
                 with patch("tempfile.mkdtemp", return_value=str(tmp_path / "out")):
                     os.makedirs(tmp_path / "out", exist_ok=True)
                     result = _convert_via_libreoffice(docx_path)
@@ -100,7 +106,10 @@ class TestConvertViaLibreoffice:
         with patch(
             "apps.documents.services.infrastructure.pdf_merge_utils._find_libreoffice", return_value="/usr/bin/soffice"
         ):
-            with patch("subprocess.run", return_value=MagicMock(returncode=0, stderr="")):
+            with patch(
+                "apps.documents.services.infrastructure.pdf_merge_utils.run_soffice_convert",
+                return_value=MagicMock(returncode=0, stderr=""),
+            ):
                 with patch("tempfile.mkdtemp", return_value=str(tmp_path / "empty")):
                     os.makedirs(tmp_path / "empty", exist_ok=True)
                     result = _convert_via_libreoffice(docx_path)
@@ -132,7 +141,10 @@ class TestConvertViaLibreoffice:
                 "apps.documents.services.infrastructure.pdf_merge_utils._find_libreoffice",
                 return_value="/usr/bin/soffice",
             ):
-                with patch("subprocess.run", return_value=MagicMock(returncode=0, stderr="")):
+                with patch(
+                    "apps.documents.services.infrastructure.pdf_merge_utils.run_soffice_convert",
+                    return_value=MagicMock(returncode=0, stderr=""),
+                ):
                     with patch("tempfile.mkdtemp", return_value=output_dir):
                         with patch("tempfile.mkstemp", return_value=(real_fd, final_path)):
                             with patch.object(shutil_mod, "move"):
