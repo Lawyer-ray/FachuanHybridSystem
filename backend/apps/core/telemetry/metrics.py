@@ -15,6 +15,10 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
+# 单个指标请求最多回溯一天：分钟键列表与每个分钟键的缓存扫描成本都与 window_minutes 成正比，
+# 不夹取则一次请求即可按入参线性放大 Redis 往返与内存占用。
+MAX_WINDOW_MINUTES: int = 1440
+
 DEFAULT_BUCKETS_MS: tuple[int, ...] = (
     5,
     10,
@@ -329,7 +333,8 @@ def snapshot(
     top: int = 10,
     buckets_ms: tuple[int, ...] = DEFAULT_BUCKETS_MS,
 ) -> dict[str, Any]:
-    minutes = _last_minutes(window_minutes=window_minutes)
+    window = max(1, min(int(window_minutes or 10), MAX_WINDOW_MINUTES))
+    minutes = _last_minutes(window_minutes=window)
     top_n = max(1, min(int(top or 10), 50))
 
     req_merged, req_total = _collect_histogram_data(minutes, "req", buckets_ms)
@@ -340,7 +345,7 @@ def snapshot(
     httpx_rows = _build_histogram_rows(httpx_merged, "httpx", ("host", "host"))
 
     return {
-        "window_minutes": int(window_minutes or 10),
+        "window_minutes": window,
         "requests": _histogram_summary(req_total),
         "requests_top_slowest": _top_slowest(req_rows, top_n),
         "requests_top_errors": _top_errors(req_rows, top_n),

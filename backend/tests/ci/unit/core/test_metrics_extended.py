@@ -325,6 +325,33 @@ class TestSnapshot:
         assert "httpx_top_slowest" in result
 
 
+class TestSnapshotWindowMinutesUpperBound:
+    @patch("apps.core.telemetry.metrics._collect_cache_data", return_value={})
+    @patch("apps.core.telemetry.metrics._collect_histogram_data")
+    @patch("apps.core.telemetry.metrics._last_minutes", return_value=["m1"])
+    def test_huge_window_minutes_is_clamped_before_scanning(self, mock_minutes, mock_hist, mock_cache) -> None:
+        """window_minutes 无上界时分钟键扫描会随入参线性膨胀：一天 1440 分钟为硬上界。"""
+        empty_h = Histogram(buckets_ms=DEFAULT_BUCKETS_MS, counts={}, total_count=0, total_sum_ms=0)
+        mock_hist.return_value = ({}, empty_h)
+
+        result = snapshot(window_minutes=10**7)
+
+        assert mock_minutes.call_args.kwargs["window_minutes"] == 1440
+        assert result["window_minutes"] == 1440
+
+    @patch("apps.core.telemetry.metrics._collect_cache_data", return_value={})
+    @patch("apps.core.telemetry.metrics._collect_histogram_data")
+    @patch("apps.core.telemetry.metrics._last_minutes", return_value=["m1"])
+    def test_window_minutes_within_bound_is_kept(self, mock_minutes, mock_hist, mock_cache) -> None:
+        empty_h = Histogram(buckets_ms=DEFAULT_BUCKETS_MS, counts={}, total_count=0, total_sum_ms=0)
+        mock_hist.return_value = ({}, empty_h)
+
+        result = snapshot(window_minutes=5)
+
+        assert mock_minutes.call_args.kwargs["window_minutes"] == 5
+        assert result["window_minutes"] == 5
+
+
 class TestSnapshotPrometheus:
     @patch("apps.core.telemetry.metrics.snapshot")
     def test_returns_prometheus_format(self, mock_snapshot) -> None:
