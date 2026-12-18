@@ -7,7 +7,18 @@
 平台差异只落在**加速设备与 OCR 后端**这一层（不影响可用性判据）：macOS 走
 MPS 加速 + Apple Vision OCR（``OcrMacOptions``，认中文且不用下模型）；Linux/Ubuntu
 走 CPU + docling 里第一个能构造出来的 OCR options（RapidOCR / EasyOCR / Tesseract /
-OcrAuto），本机没有可用 OCR 后端时异常由既有降级路径兜住。
+OcrAuto），本机没有可用 OCR 后端时异常由既有降级路径兜住。这两项都可用环境变量强制
+覆盖：``FACHUAN_LAYOUT_DEVICE``（cpu / mps / cuda）与 ``FACHUAN_LAYOUT_OCR``（docling
+``pipeline_options`` 里的 OCR options 类名）。
+
+转换器进程级缓存：``get_docling_converter`` 按 (设备名, OCR option 名) 缓存
+``DocumentConverter``，同一配置在一次进程生命周期内只构造一次——构造要加载版面/表格/
+OCR 模型（数秒），而每个解析任务都会 ``create_parser`` 出一个新的 LayoutBackend，
+实例级缓存等于每个任务重建一次。
+
+离线权重由 docling 自己读：首次构造转换器时它去 HuggingFace 拉模型，需要离线部署时
+预先备好权重并设 ``HF_HUB_OFFLINE=1``（或走 docling 的 ``artifacts_path``），本模块
+不代管也不绕过这套机制；缓存只是让「权重加载」在一个进程里只发生一次。
 
 为什么所有 docling / ocrmac import 都写在方法体里：docling 是大依赖（首次 import
 还要数秒），私有环境与 CI 上根本没有。顶层 import 会让整个 document_parsing 包在
@@ -29,7 +40,9 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +133,49 @@ _OCR_OPTION_NAMES: tuple[str, ...] = (
 )
 
 
+#: 环境变量：强制加速设备（cpu / mps / cuda），未设时按平台（macOS mps，其它 cpu）
+_LAYOUT_DEVICE_ENV = "FACHUAN_LAYOUT_DEVICE"
+#: 环境变量：强制 OCR options 类名（docling ``pipeline_options`` 里的类名）
+_LAYOUT_OCR_ENV = "FACHUAN_LAYOUT_OCR"
+
+#: 设备名白名单（与 docling ``AcceleratorDevice`` 的成员名小写一一对应）
+_DEVICE_NAMES: tuple[str, ...] = ("cpu", "mps", "cuda")
+
+#: macOS 默认 OCR options 类名：系统 Vision 框架，认中文且不用下模型
+_MAC_OCR_OPTION = "OcrMacOptions"
+#: ``_MAC_OCR_OPTION`` 要显式给的语种（docling 的构造签名要求）
+_MAC_OCR_LANG: tuple[str, ...] = ("zh-Hans", "en-US")
+#: 非 macOS 且未指定 OCR options 时的占位名：构造时由 ``_platform_ocr_options`` 现挑
+_AUTO_OCR_OPTION = "auto"
+
+
+def _layout_device_name() -> str:
+    """当前要用的加速设备名（``cpu`` / ``mps`` / ``cuda``）。
+
+    默认保持历史行为：macOS 用 mps，其它平台用 cpu。``FACHUAN_LAYOUT_DEVICE`` 给了
+    合法名字就照它来；给了非法值记一条日志后按默认走（不让拼错的环境变量把解析打成降级）。
+    """
+    raw = (os.environ.get(_LAYOUT_DEVICE_ENV, "") or "").strip().lower()
+    if raw in _DEVICE_NAMES:
+        return raw
+    if raw:
+        logger.warning("%s=%r 不是合法设备名（可选 %s），按平台默认处理", _LAYOUT_DEVICE_ENV, raw, _DEVICE_NAMES)
+    return "mps" if _is_macos() else "cpu"
+
+
+def _layout_ocr_option_name() -> str:
+    """当前要用的 OCR options 名（缓存键的一半）。
+
+    ``FACHUAN_LAYOUT_OCR`` 给了就用它（原样当类名，构造时取不到即抛，由降级路径写明原因）；
+    否则 macOS 是 ``OcrMacOptions``，其它平台返回 ``auto``——具体哪个能构造出来要运行期试，
+    见 ``_platform_ocr_options``。
+    """
+    raw = (os.environ.get(_LAYOUT_OCR_ENV, "") or "").strip()
+    if raw:
+        return raw
+    return _MAC_OCR_OPTION if _is_macos() else _AUTO_OCR_OPTION
+
+
 def _platform_ocr_options(pipeline_options_module: Any) -> Any:
     """挑一个**本机真能构造出来**的非 macOS OCR options（拿不到就抛 RuntimeError）。
 
@@ -140,6 +196,102 @@ def _platform_ocr_options(pipeline_options_module: Any) -> Any:
         + "; ".join(failures)
         + "）：请安装对应 OCR 依赖，如 pip install rapidocr-onnxruntime 或系统装 tesseract"
     )
+
+
+#: 进程级转换器缓存：键 (设备名, OCR option 名) → DocumentConverter
+_converter_cache: dict[tuple[str, str], Any] = {}
+
+#: 转换器构造锁（双检）：并发首访时只构造一次，口径同 ``ocr_service.get_ocr_engine``
+_converter_cache_lock = threading.Lock()
+
+
+def _ocr_options_for(pipeline_options_module: Any, ocr_option_name: str) -> Any:
+    """按 option 名构造 OCR options；``auto`` 走 ``_platform_ocr_options`` 运行期挑选。
+
+    显式指定名字时取不到就抛 RuntimeError（不静默换成别的后端）：调用方在
+    ``FACHUAN_LAYOUT_OCR`` 里写的名字写错了，应该能在降级原因里看到。
+    """
+    if ocr_option_name == _AUTO_OCR_OPTION:
+        return _platform_ocr_options(pipeline_options_module)
+    if ocr_option_name == _MAC_OCR_OPTION:
+        # 只在真点了这个名字时才取：其它平台没人给 OcrMacOptions 保证
+        from docling.datamodel.pipeline_options import OcrMacOptions
+
+        return OcrMacOptions(lang=list(_MAC_OCR_LANG))
+    candidate = getattr(pipeline_options_module, ocr_option_name, None)
+    if not isinstance(candidate, type):
+        raise RuntimeError(f"docling 没有 OCR option: {ocr_option_name}")
+    return candidate()
+
+
+def _accelerator_device(accelerator_device_cls: Any, device_name: str) -> Any:
+    """设备名 → ``AcceleratorDevice`` 成员（本版 docling 没有该成员时退回 CPU）。"""
+    device = getattr(accelerator_device_cls, device_name.upper(), None)
+    if device is not None:
+        return device
+    fallback = getattr(accelerator_device_cls, "CPU", None)
+    if fallback is None:
+        raise RuntimeError(f"docling 的 AcceleratorDevice 里既没有 {device_name} 也没有 CPU")
+    logger.warning("本版 docling 不支持加速设备 %s，退回 CPU", device_name)
+    return fallback
+
+
+def _build_docling_converter(device_name: str, ocr_option_name: str) -> Any:
+    """真正构造 ``DocumentConverter``（调用方必须持有 ``_converter_cache_lock``）。
+
+    构造会加载版面/表格/OCR 模型，是最贵的一步——所以它只应该被
+    ``get_docling_converter`` 在缓存未命中时调一次。``images_scale=2.0`` 让表格/图片的
+    像素密度够高，表格结构识别更稳。
+    """
+    from docling.datamodel import pipeline_options as pipeline_options_module
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+
+    try:
+        # docling 2.28 起 AcceleratorOptions/Device 挪到了独立模块
+        from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
+    except ImportError:  # pragma: no cover - 旧版 docling 仍放在 pipeline_options
+        from docling.datamodel.pipeline_options import AcceleratorDevice, AcceleratorOptions
+
+    options = PdfPipelineOptions()
+    options.do_table_structure = True
+    options.do_ocr = True
+    options.ocr_options = _ocr_options_for(pipeline_options_module, ocr_option_name)
+    options.accelerator_options = AcceleratorOptions(device=_accelerator_device(AcceleratorDevice, device_name))
+    options.images_scale = 2.0
+
+    return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
+
+
+def get_docling_converter(device_name: str | None = None, ocr_option_name: str | None = None) -> Any:
+    """取（并缓存）Docling 转换器；同配置的多次解析复用同一个实例。
+
+    键是 ``(设备名, OCR option 名)``，两者默认取环境变量/平台值（``_layout_device_name`` /
+    ``_layout_ocr_option_name``）。换设备或换 OCR 后端就是换键→重建，不会把上一份配置的
+    模型拿来当新配置用。
+    """
+    key = (
+        device_name or _layout_device_name(),
+        ocr_option_name or _layout_ocr_option_name(),
+    )
+    cached = _converter_cache.get(key)
+    if cached is not None:
+        return cached
+    with _converter_cache_lock:
+        # 双检：等锁期间可能已被别的线程按同一键建好
+        cached = _converter_cache.get(key)
+        if cached is not None:
+            return cached
+        converter = _build_docling_converter(*key)
+        _converter_cache[key] = converter
+        return converter
+
+
+def reset_docling_converter_cache() -> None:
+    """清空进程级转换器缓存（测试与 env 切换后重建用）。"""
+    with _converter_cache_lock:
+        _converter_cache.clear()
 
 
 def _label_name(raw_label: Any) -> str:
@@ -386,8 +538,6 @@ class LayoutBackend:
 
     def __init__(self, **kwargs: Any) -> None:
         self._fallback_backend = LocalBackend()
-        #: Docling 转换器（首次调用时才构造：模型初始化与权重检查都要数秒）
-        self._converter: Any = None
 
     def get_supported_formats(self) -> list[str]:
         """Docling 版面路径处理 PDF；其它格式在 parse_document 里直接降级本地后端。"""
@@ -504,44 +654,8 @@ class LayoutBackend:
         return None
 
     def _docling_converter(self) -> Any:
-        """构造（并缓存）Docling 转换器；平台差异只在这层。
-
-        macOS：``OcrMacOptions`` 走系统 Vision 框架（中文识别质量与速度都更好，且不用
-        下 OCR 模型）+ MPS 加速。其它平台（Linux/Ubuntu）：CPU 加速，OCR 后端按
-        ``_platform_ocr_options`` 运行期挑一个能构造出来的。``images_scale=2.0`` 让
-        表格/图片的像素密度够高，表格结构识别更稳。
-        """
-        if self._converter is not None:
-            return self._converter
-
-        from docling.datamodel import pipeline_options as pipeline_options_module
-        from docling.datamodel.base_models import InputFormat
-        from docling.datamodel.pipeline_options import PdfPipelineOptions
-        from docling.document_converter import DocumentConverter, PdfFormatOption
-
-        try:
-            # docling 2.28 起 AcceleratorOptions/Device 挪到了独立模块
-            from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
-        except ImportError:  # pragma: no cover - 旧版 docling 仍放在 pipeline_options
-            from docling.datamodel.pipeline_options import AcceleratorDevice, AcceleratorOptions
-
-        options = PdfPipelineOptions()
-        options.do_table_structure = True
-        options.do_ocr = True
-        if _is_macos():
-            # 只在 macOS 上取这个名字：其它平台没人给 OcrMacOptions 保证
-            from docling.datamodel.pipeline_options import OcrMacOptions
-
-            options.ocr_options = OcrMacOptions(lang=["zh-Hans", "en-US"])
-            device = AcceleratorDevice.MPS
-        else:
-            options.ocr_options = _platform_ocr_options(pipeline_options_module)
-            device = AcceleratorDevice.CPU
-        options.accelerator_options = AcceleratorOptions(device=device)
-        options.images_scale = 2.0
-
-        self._converter = DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
-        return self._converter
+        """Docling 转换器（进程级缓存；设备/OCR 后端由 env 或平台决定，见模块级函数）。"""
+        return get_docling_converter()
 
     def _parse_with_docling(self, path: Path, *, return_markdown: bool) -> ParsedDocument:
         """真正走 Docling 的解析（只在 docling 可用且 file_type 是 PDF 时被调用）。"""
@@ -618,4 +732,4 @@ class LayoutBackend:
         return parsed
 
 
-__all__ = ["LayoutBackend", "build_layout_and_text"]
+__all__ = ["LayoutBackend", "build_layout_and_text", "get_docling_converter", "reset_docling_converter_cache"]

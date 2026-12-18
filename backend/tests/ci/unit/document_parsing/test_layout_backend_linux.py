@@ -129,3 +129,137 @@ class TestPlatformOcrOptions:
         reason = str(excinfo.value)
         assert "TesseractOcrOptions: tesseract 未安装" in reason
         assert "RapidOcrOptions: 不存在" in reason
+
+
+class TestLayoutEnvSelection:
+    """设备与 OCR options 的 env 解析（默认保持历史行为）。"""
+
+    def test_default_device_follows_platform(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_LAYOUT_DEVICE", raising=False)
+        _linux(monkeypatch, docling_installed=True)
+        assert layout_backend._layout_device_name() == "cpu"
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert layout_backend._layout_device_name() == "mps"
+
+    def test_env_device_overrides_platform(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setenv("FACHUAN_LAYOUT_DEVICE", "CUDA")
+        assert layout_backend._layout_device_name() == "cuda"
+
+    def test_invalid_env_device_falls_back_to_platform(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.setenv("FACHUAN_LAYOUT_DEVICE", "tpu")
+        assert layout_backend._layout_device_name() == "cpu"
+
+    def test_default_ocr_option_name_follows_platform(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_LAYOUT_OCR", raising=False)
+        _linux(monkeypatch, docling_installed=True)
+        assert layout_backend._layout_ocr_option_name() == "auto"
+
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert layout_backend._layout_ocr_option_name() == "OcrMacOptions"
+
+    def test_env_ocr_option_name_wins(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.setenv("FACHUAN_LAYOUT_OCR", "RapidOcrOptions")
+        assert layout_backend._layout_ocr_option_name() == "RapidOcrOptions"
+
+    def test_accelerator_device_maps_name_and_falls_back_to_cpu(self) -> None:
+        class _Device:
+            CPU = "cpu-member"
+            MPS = "mps-member"
+
+        assert layout_backend._accelerator_device(_Device, "mps") == "mps-member"
+        # 本版 docling 没有 cuda 成员：退回 CPU，不让 env 把解析打成降级
+        assert layout_backend._accelerator_device(_Device, "cuda") == "cpu-member"
+
+    def test_ocr_options_for_explicit_name_and_unknown_name(self) -> None:
+        class _RapidOcrOptions:
+            pass
+
+        fake_module = SimpleNamespace(RapidOcrOptions=_RapidOcrOptions)
+        assert isinstance(layout_backend._ocr_options_for(fake_module, "RapidOcrOptions"), _RapidOcrOptions)
+
+        with pytest.raises(RuntimeError, match="没有 OCR option"):
+            layout_backend._ocr_options_for(fake_module, "NoSuchOptions")
+
+    def test_ocr_options_auto_uses_platform_probe(self) -> None:
+        class _RapidOcrOptions:
+            pass
+
+        fake_module = SimpleNamespace(RapidOcrOptions=_RapidOcrOptions)
+        assert isinstance(layout_backend._ocr_options_for(fake_module, "auto"), _RapidOcrOptions)
+
+
+class TestConverterCache:
+    """进程级 DocumentConverter 缓存：同配置复用，env 变化重建。
+
+    ``_build_docling_converter``（构造 DocumentConverter 的那一步，要加载模型）打桩计数，
+    不 import 真 docling。
+    """
+
+    @pytest.fixture(autouse=True)
+    def _clean_cache(self) -> Any:
+        layout_backend.reset_docling_converter_cache()
+        yield
+        layout_backend.reset_docling_converter_cache()
+
+    def _count_builds(self, monkeypatch: Any) -> list[tuple[str, str]]:
+        calls: list[tuple[str, str]] = []
+
+        def _fake_build(device_name: str, ocr_option_name: str) -> Any:
+            calls.append((device_name, ocr_option_name))
+            return SimpleNamespace(device=device_name, ocr=ocr_option_name)
+
+        monkeypatch.setattr(layout_backend, "_build_docling_converter", _fake_build)
+        return calls
+
+    def test_two_backends_reuse_one_converter(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.delenv("FACHUAN_LAYOUT_DEVICE", raising=False)
+        monkeypatch.delenv("FACHUAN_LAYOUT_OCR", raising=False)
+        calls = self._count_builds(monkeypatch)
+
+        first = LayoutBackend()._docling_converter()
+        second = LayoutBackend()._docling_converter()
+
+        assert first is second
+        assert calls == [("cpu", "auto")]
+
+    def test_device_env_change_rebuilds_converter(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.delenv("FACHUAN_LAYOUT_OCR", raising=False)
+        monkeypatch.delenv("FACHUAN_LAYOUT_DEVICE", raising=False)
+        calls = self._count_builds(monkeypatch)
+
+        cpu_converter = LayoutBackend()._docling_converter()
+        monkeypatch.setenv("FACHUAN_LAYOUT_DEVICE", "cuda")
+        cuda_converter = LayoutBackend()._docling_converter()
+
+        assert cuda_converter is not cpu_converter
+        assert calls == [("cpu", "auto"), ("cuda", "auto")]
+
+    def test_ocr_env_change_rebuilds_converter(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.delenv("FACHUAN_LAYOUT_DEVICE", raising=False)
+        monkeypatch.delenv("FACHUAN_LAYOUT_OCR", raising=False)
+        calls = self._count_builds(monkeypatch)
+
+        LayoutBackend()._docling_converter()
+        monkeypatch.setenv("FACHUAN_LAYOUT_OCR", "EasyOcrOptions")
+        LayoutBackend()._docling_converter()
+
+        assert calls == [("cpu", "auto"), ("cpu", "EasyOcrOptions")]
+
+    def test_reset_cache_forces_rebuild(self, monkeypatch: Any) -> None:
+        _linux(monkeypatch, docling_installed=True)
+        monkeypatch.delenv("FACHUAN_LAYOUT_DEVICE", raising=False)
+        monkeypatch.delenv("FACHUAN_LAYOUT_OCR", raising=False)
+        calls = self._count_builds(monkeypatch)
+
+        LayoutBackend()._docling_converter()
+        layout_backend.reset_docling_converter_cache()
+        LayoutBackend()._docling_converter()
+
+        assert len(calls) == 2

@@ -3,9 +3,19 @@
 from __future__ import annotations
 
 import re
+import threading
+import time
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock, patch
 
-from apps.automation.services.ocr.ocr_service import OCRService, OCRTextResult, _ocr_engine_cache
+from apps.automation.services.ocr import ocr_service
+from apps.automation.services.ocr.ocr_service import (
+    OCRService,
+    OCRTextResult,
+    _ocr_engine_cache,
+    _ocr_serialize_enabled,
+)
 
 
 class TestOCRTextResult:
@@ -317,3 +327,92 @@ class TestOCRService:
             MockImage.open.return_value.convert.return_value = MagicMock()
             result = svc._extract_text_local(b"image")
             assert result.text == ""
+
+
+class TestLocalEngineSerialize:
+    """本地 RapidOCR 推理的并发串行开关（``FACHUAN_OCR_SERIALIZE``，默认 1 开）。"""
+
+    def _make_service(self, provider: str = "local") -> OCRService:
+        svc = OCRService.__new__(OCRService)
+        svc.use_v5 = False
+        svc._provider = provider
+        svc._ocr = None
+        svc._paddleocr_engine = None
+        return svc
+
+    def test_serialize_enabled_by_default(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_OCR_SERIALIZE", raising=False)
+        assert _ocr_serialize_enabled() is True
+
+    def test_serialize_disabled_by_env_zero(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_SERIALIZE", "0")
+        assert _ocr_serialize_enabled() is False
+
+    def test_lock_held_during_local_inference(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_OCR_SERIALIZE", raising=False)
+        svc = self._make_service()
+        lock_states: list[bool] = []
+
+        def fake_engine(image: Any) -> str:
+            lock_states.append(ocr_service._local_infer_lock.locked())
+            return "ok"
+
+        svc._ocr = fake_engine
+
+        assert svc._run_local_engine(b"img") == "ok"
+        assert lock_states == [True]
+        assert ocr_service._local_infer_lock.locked() is False
+
+    def test_no_lock_when_serialize_disabled(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_SERIALIZE", "0")
+        svc = self._make_service()
+        lock_states: list[bool] = []
+
+        def fake_engine(image: Any) -> str:
+            lock_states.append(ocr_service._local_infer_lock.locked())
+            return "ok"
+
+        svc._ocr = fake_engine
+
+        assert svc._run_local_engine(b"img") == "ok"
+        assert lock_states == [False]
+
+    def test_concurrent_inference_is_serialized(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_OCR_SERIALIZE", raising=False)
+        svc = self._make_service()
+        guard = threading.Lock()
+        state = {"active": 0, "max_active": 0}
+
+        def fake_engine(image: Any) -> str:
+            with guard:
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.02)
+            with guard:
+                state["active"] -= 1
+            return "ok"
+
+        svc._ocr = fake_engine
+        threads = [threading.Thread(target=svc._run_local_engine, args=(b"img",)) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert state["max_active"] == 1
+
+    def test_cloud_provider_path_does_not_take_local_lock(self) -> None:
+        """paddleocr_api 走云端时不进本地推理锁。"""
+        svc = self._make_service("paddleocr_api")
+        svc._paddleocr_engine = MagicMock()
+        svc._paddleocr_engine.recognize_bytes.return_value = SimpleNamespace(text="云端文本")
+        lock_states: list[bool] = []
+
+        def fake_engine(image: Any) -> str:
+            lock_states.append(ocr_service._local_infer_lock.locked())
+            return "ok"
+
+        svc._ocr = fake_engine
+
+        assert svc.recognize_bytes(b"img") == "云端文本"
+        assert lock_states == []
