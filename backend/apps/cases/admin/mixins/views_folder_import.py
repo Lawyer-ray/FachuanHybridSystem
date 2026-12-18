@@ -27,9 +27,6 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
         def has_view_permission(self, request: HttpRequest, obj: Any = None) -> bool:  # pragma: no cover
             raise NotImplementedError  # 同上
 
-        def has_change_permission(self, request: HttpRequest, obj: Any = None) -> bool:  # pragma: no cover
-            raise NotImplementedError  # 同上
-
     def open_folder_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """打开案件绑定的本地文件夹（Finder/资源管理器）"""
         import platform
@@ -156,7 +153,7 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
             if request.method == "POST":
                 # 执行导入（写库：创建 CaseLog+附件），必须要求 change 权限，
                 # 不能只凭 view 权限（B157-03）
-                if not self.has_change_permission(request):
+                if not self.has_change_permission(request):  # type: ignore[attr-defined]
                     return JsonResponse({"success": False, "error": "无权限"}, status=403)
                 body = json_mod.loads(request.body) if request.body else {}
                 subfolder = body.get("subfolder", "")
