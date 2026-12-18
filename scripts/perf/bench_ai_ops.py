@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import importlib.metadata
 import importlib.util
 import json
@@ -47,6 +48,11 @@ FONT_CANDIDATES = (
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
     "/System/Library/Fonts/Supplemental/Songti.ttc",
+    # Linux/Ubuntu：Noto CJK / 文泉驿 / 文鼎（缺字体时中文 golden 图会退化成豆腐块）
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-*.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSerifCJK-*.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-*.ttc",
+    "/usr/share/fonts/truetype/arphic/uming.ttc",
 )
 ANNOTATION_LINES = (
     "匿名测试文书 第 1 页",
@@ -162,28 +168,41 @@ def _run_text(command: list[str], timeout_s: float = 10.0) -> str:
 
 
 def _environment_snapshot() -> dict[str, Any]:
-    """CONTRACT §2.4 要求的测量窗口现场快照。"""
+    """CONTRACT §2.4 要求的测量窗口现场快照（macOS 字段保持原样，Linux 追加 meminfo 等）。"""
     uptime = _run_text(["uptime"])
-    ps_top = _run_text(["ps", "-Ao", "pid,%cpu,comm", "-r"]).splitlines()[:8]
-    vm_stat = _run_text(["vm_stat"])
-    vm_focus = [
-        line.strip()
-        for line in vm_stat.splitlines()
-        if "swap" in line.lower() or "compressor" in line.lower()
-    ]
-    pmset_batt = _run_text(["pmset", "-g", "batt"])
+    if sys.platform == "darwin":
+        ps_top = _run_text(["ps", "-Ao", "pid,%cpu,comm", "-r"]).splitlines()[:8]
+        vm_stat = _run_text(["vm_stat"])
+        vm_focus = [
+            line.strip()
+            for line in vm_stat.splitlines()
+            if "swap" in line.lower() or "compressor" in line.lower()
+        ]
+        pmset_batt = _run_text(["pmset", "-g", "batt"])
+        meminfo: list[str] = []
+        cpu_count = _run_text(["sysctl", "-n", "hw.ncpu"])
+    else:
+        ps_top = _run_text(["ps", "-eo", "pid,%cpu,comm", "--sort=-%cpu"]).splitlines()[:8]
+        meminfo = _run_text(["free", "-m"]).splitlines()[:3]
+        cpu_count = _run_text(["nproc"])
+        vm_focus = meminfo
+        pmset_batt = ""
     return {
         "uptime": uptime,
         "ps_top_cpu": ps_top,
         "vm_stat_swap_compressor": vm_focus,
         "pmset_batt": pmset_batt,
+        "meminfo": meminfo,
+        "cpu_count": cpu_count,
     }
 
 
 def _load_annotation_font(size: int = 44) -> ImageFont.ImageFont:
-    """加载中文字体，失败时退回 PIL 默认字体。"""
-    for font_path in FONT_CANDIDATES:
-        if Path(font_path).exists():
+    """加载中文字体（支持 glob 候选），失败时退回 PIL 默认字体。"""
+    for pattern in FONT_CANDIDATES:
+        for font_path in sorted(glob.glob(pattern)):
+            if not Path(font_path).exists():
+                continue
             try:
                 return ImageFont.truetype(font_path, size=size)
             except OSError:

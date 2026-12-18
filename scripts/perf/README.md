@@ -1,12 +1,14 @@
-# scripts/perf —— macOS 性能基准套件（Phase 0）
+# scripts/perf —— 性能基准套件（Phase 0，macOS / Linux）
 
-基准环境与组件契约见 `docs/analysis/macos-perf-2026-12-16/CONTRACT.md` §2。
+基准环境与组件契约见 `docs/analysis/macos-perf-2026-12-16/CONTRACT.md` §2（结果目录仍沿用该名以保持与历史基准可比；
+`host` 头在 Linux 上追加 `meminfo` / `cpu_count` / `loadavg`）。
 所有基准工具**只连隔离基准库** `perf_fachuan @ 127.0.0.1:18084`（临时 PG18 集群，
 全匿名数据），绝不触碰 `fachuan_dev` 或占用 8002/8003/5090/5091 等业务端口。
 
 ## 1. 拉起临时 PostgreSQL（若未运行）
 
 ```bash
+# Linux 上 pg_ctl 不在 PATH 时先加：export PATH=/usr/lib/postgresql/18/bin:$PATH
 pg_ctl -D "$TMPDIR/fachuan-perf-pg/data" \
   -o "-p 18084 -k /tmp/fachuan-perf-pgsock -c listen_addresses=127.0.0.1 -c shared_buffers=1GB -c effective_cache_size=6GB -c work_mem=4MB -c random_page_cost=4 -c jit=on -c fsync=off -c synchronous_commit=off" \
   -l "$TMPDIR/fachuan-perf-pg/pg.log" start

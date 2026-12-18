@@ -81,6 +81,8 @@ pid_alive() { # pid_alive <pid>
   [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
 }
 
+has_launchd() { command -v launchctl >/dev/null 2>&1; }
+
 wait_http() { # wait_http <url> <seconds> <name>
   local url="$1" seconds="${2:-40}" name="$3" waited=0
   while [ "${waited}" -lt "${seconds}" ]; do
@@ -150,6 +152,7 @@ start_proc() { # start_proc <name> <workdir> <logname> <command...>
 
 preflight() {
   [ -x "${PY}" ] || die "没找到 ${PY}，先在 backend/ 跑 uv sync"
+  command -v lsof >/dev/null 2>&1 || die "缺少 lsof（端口探测依赖）：Ubuntu/Debian 用 sudo apt-get install -y lsof，macOS 用 brew install lsof"
   [ -d "${FRONTEND}/node_modules" ] || die "前端没装依赖：cd frontend && pnpm install"
   if [ "${MIGRATE:-0}" = "1" ]; then
     say "先跑 migrate（MIGRATE=1）"
@@ -195,8 +198,10 @@ start_frontend() {
 
 start_qcluster() {
   # launchd 托管里已经有 qcluster 在跑 → 复用，绝不再起第二个（两个 worker 抢同一队列）
-  local launchd_pid
-  launchd_pid=$(launchctl list 2>/dev/null | awk '$3=="com.user.fachuan-qcluster" && $1!="-" {print $1}')
+  local launchd_pid=""
+  if has_launchd; then
+    launchd_pid=$(launchctl list 2>/dev/null | awk '$3=="com.user.fachuan-qcluster" && $1!="-" {print $1}')
+  fi
   if pid_alive "${launchd_pid}"; then
     STARTED_QCLUSTER_PID="${launchd_pid}"
     warn "已有 launchd 托管的 qcluster（pid=${launchd_pid}），复用；它不会被本命令停掉"
@@ -339,7 +344,7 @@ cmd_status() {
       printf '%-10s %-6s %-8s %s\n' "${name}" "${port}" 未起 "-"
     fi
   done
-  if pid_alive "$(launchctl list 2>/dev/null | awk '$3=="com.user.fachuan-qcluster" && $1!="-" {print $1}')"; then
+  if has_launchd && pid_alive "$(launchctl list 2>/dev/null | awk '$3=="com.user.fachuan-qcluster" && $1!="-" {print $1}')"; then
     printf '%-10s %-6s \033[0;33m%-8s\033[0m %s\n' qcluster - launchd "复用托管进程"
   elif pid_alive "$(cat "$(pidfile_of qcluster)" 2>/dev/null || true)"; then
     printf '%-10s %-6s \033[0;32m%-8s\033[0m %s\n' qcluster - 在线 "$(cat "$(pidfile_of qcluster)")"
