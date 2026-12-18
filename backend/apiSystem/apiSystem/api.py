@@ -456,12 +456,20 @@ def liveness_probe(request: HttpRequest) -> dict[str, Any]:
 
 
 @api_v1.get("/health/ready", tags=["系统"])
-def readiness_probe(request: HttpRequest) -> dict[str, Any]:
+def readiness_probe(request: HttpRequest) -> HttpResponse:
     """
     就绪探针 (Kubernetes readiness probe)
     检查应用是否可以接收流量
     """
-    return HealthChecker.readiness_check()
+    # 未就绪必须回 503（K8s / 负载均衡据此摘流量），ninja 默认会把 dict 渲染成 200；
+    # 两个分支都直接构造 HttpResponse，JSON body 形状因此保持一致。
+    result = HealthChecker.readiness_check()
+    status_code = 200 if result.get("status") == "ready" else 503
+    return HttpResponse(
+        json.dumps(result, ensure_ascii=False),
+        content_type="application/json",
+        status=status_code,
+    )
 
 
 # ============================================================

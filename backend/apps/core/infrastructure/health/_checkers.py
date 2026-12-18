@@ -21,6 +21,21 @@ logger = logging.getLogger(__name__)
 __all__ = ["check_database", "check_cache", "check_disk_space", "check_dependencies"]
 
 
+def _derived_dirs() -> dict[str, str]:
+    """从 settings 推导日志 / 数据 / 媒体 / 静态目录（不再硬编码容器 ``/app/*``）。
+
+    logs 目录与 ``logging.get_logging_config(settings.BASE_DIR.parent)`` 同源，
+    容器与 Ubuntu 原生部署都指向真实落盘位置。
+    """
+    backend_root = Path(str(settings.BASE_DIR)).parent
+    return {
+        "logs_dir": str(backend_root / "logs"),
+        "data_dir": str(backend_root / "data"),
+        "media_dir": str(getattr(settings, "MEDIA_ROOT", backend_root / "media")),
+        "static_dir": str(getattr(settings, "STATIC_ROOT", backend_root / "staticfiles")),
+    }
+
+
 def _collect_db_error_diagnostics(
     exc: Exception,
     connection: Any,
@@ -203,9 +218,10 @@ def check_disk_space() -> ComponentHealth:
             }
         )
 
+        derived_dirs = _derived_dirs()
         important_paths: list[tuple[str, str]] = [
-            ("logs_dir", "/app/logs"),
-            ("static_dir", str(getattr(settings, "STATIC_ROOT", "/tmp"))),  # nosec B108
+            ("logs_dir", derived_dirs["logs_dir"]),
+            ("static_dir", derived_dirs["static_dir"]),
         ]
 
         default_db = getattr(settings, "DATABASES", {}).get("default", {})
@@ -277,7 +293,14 @@ def check_dependencies() -> ComponentHealth:
 
         diagnostic_info["environment_variables"] = env_status
 
-        important_paths = ["/app/data", "/app/media", "/app/logs", "/app/staticfiles"]
+        # 路径一律从 settings 推导（见 _derived_dirs）。logs 目录由 logging 配置在启动时
+        # 创建，缺失即算问题；data / media / static 在 Ubuntu 原生部署下可能本就不存在，
+        # 仅在真实存在时纳入检查，避免把不存在的容器路径判成 DEGRADED。
+        derived_dirs = _derived_dirs()
+        important_paths = [derived_dirs["logs_dir"]]
+        for extra_dir in (derived_dirs["data_dir"], derived_dirs["media_dir"], derived_dirs["static_dir"]):
+            if Path(extra_dir).exists() and extra_dir not in important_paths:
+                important_paths.append(extra_dir)
 
         path_status: dict[str, Any] = {}
         for path in important_paths:
