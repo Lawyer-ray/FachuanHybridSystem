@@ -68,16 +68,7 @@ from .review_parse import (
     parse_findings,
     parse_review_output,
 )
-from .review_prompt import (
-    _FOREIGN_LAW_RULES,
-    _JURISDICTION_TEXT,
-    _STANCE_TEXT,
-    CONSEQUENCE_TEXT,
-    CONTRACT_TEXT_LIMIT,
-    RISK_SOURCE_TEXT,
-    STAGE_TEXT,
-    build_prompt,
-)
+from .review_prompt import CONSEQUENCE_TEXT, CONTRACT_TEXT_LIMIT, RISK_SOURCE_TEXT, STAGE_TEXT, build_prompt
 
 logger = logging.getLogger(__name__)
 

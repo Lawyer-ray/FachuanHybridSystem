@@ -275,7 +275,6 @@ class SupervisionCardExtractor:
                 existing.file_path = new_rel_path
                 existing.original_filename = filename
                 existing.save(update_fields=["file_path", "original_filename"])
-                rel_path = None  # 已入库，失败时不再按孤儿文件清理
                 if old_path and old_path != new_rel_path:
                     storage.delete_media_file(old_path)
                 return existing
@@ -287,7 +286,6 @@ class SupervisionCardExtractor:
                     category=MaterialCategory.SUPERVISION_CARD,
                     archive_item_code=supervision_code,
                 )
-                rel_path = None  # 已入库，失败时不再按孤儿文件清理
                 return material
 
         except Exception:

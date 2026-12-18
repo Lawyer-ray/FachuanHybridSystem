@@ -22,7 +22,6 @@ import asyncio
 import logging
 import re
 from datetime import datetime
-from typing import Any
 
 from asgiref.sync import sync_to_async
 

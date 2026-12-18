@@ -10,8 +10,6 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from asgiref.sync import sync_to_async
-
 logger = logging.getLogger("apps.litigation_ai")
 
 
