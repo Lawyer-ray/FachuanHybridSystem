@@ -32,6 +32,7 @@ from ..services.chat.regenerate import (
     continuation_prompt,
     mark_superseded,
     resolve_target,
+    unmark_superseded,
 )
 from ..services.chat_service import (
     MAX_ANSWERS,
@@ -180,26 +181,6 @@ def _stamped(session_id: str, event: dict[str, Any]) -> dict[str, Any]:
     if seq is not None:
         event["_seq"] = seq
     return event
-
-
-async def _unmark_superseded(message_ids: list[int]) -> None:
-    """重生成失败时撤销本次 ``mark_superseded`` 标记，恢复旧回答的可见性。
-
-    只撤销本次调用新标上的 id（``mark_superseded`` 幂等跳过已标行，不会再返回
-    它们），不会把之前成功重生成留下的 superseded 行连带恢复。
-    """
-    for pk in message_ids:
-        row = await AgentMessage.objects.filter(pk=pk).afirst()
-        if row is None:
-            continue
-        metadata = dict(row.metadata or {})
-        if metadata.get("superseded") is not True:
-            continue
-        metadata.pop("superseded", None)
-        metadata.pop("superseded_at", None)
-        metadata.pop("superseded_reason", None)
-        row.metadata = metadata
-        await row.asave(update_fields=["metadata"])
 
 
 def _live_session_error(exc: Exception) -> HttpError:
@@ -385,7 +366,7 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
         if not completed and marked:
             # stream_chat 失败（prepare_context/auth_failed、PiError、未预期异常）不会
             # 产出新回答；不撤销 superseded 会让旧回答被列表永久隐藏而新回答不存在。
-            await _unmark_superseded(marked)
+            await unmark_superseded(marked)
             logger.info(
                 "重生成未产出新回答，已回滚 superseded 标记 session=%s turn=%s lane=%s rolled_back=%s",
                 session_id,

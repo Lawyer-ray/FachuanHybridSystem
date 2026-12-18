@@ -61,8 +61,7 @@ class PageNumbering:
 
             footer._element.append(self._build_page_number_paragraph())
 
-    @staticmethod
-    def _build_page_number_paragraph() -> etree._Element:
+    def _build_page_number_paragraph(self) -> etree._Element:
         """构造一个居中 PAGE 域段落。"""
         # 创建居中段落
         p = OxmlElement("w:p")

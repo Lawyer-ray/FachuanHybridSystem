@@ -1011,6 +1011,27 @@ class FillingService:
             .order_by("-filled_at"),
         )
 
+    def filter_fill_history_by_case_access(
+        self,
+        qs: QuerySet[Any],
+        *,
+        user: Any,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool = False,
+    ) -> QuerySet[Any]:
+        """按案件访问权过滤填充历史。
+
+        安全审计（B114-268）：按模板查历史会跨案件返回同律所记录，须按案件访问权过滤。
+        ORM 查询走服务层（API 层不得出现 Model.objects）。
+        """
+        from apps.cases.models import Case
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        accessible_case_ids = (
+            CaseAccessPolicy().filter_queryset(Case.objects.all(), user, org_access, perm_open_access).values("id")
+        )
+        return qs.filter(case_id__in=accessible_case_ids)
+
     # ------------------------------------------------------------------
     # 重新填充
     # ------------------------------------------------------------------

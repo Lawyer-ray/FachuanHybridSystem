@@ -192,6 +192,33 @@ async def mark_superseded(*, session: AgentSession, turn_no: int, lane: str) -> 
     return await sync_to_async(_mark_superseded_sync, thread_sensitive=True)(session.pk, turn_no, lane)
 
 
+def _unmark_superseded_sync(message_ids: list[int]) -> None:
+    """同步事务内撤销本次 ``mark_superseded`` 新标上的 id。
+
+    只撤销本次调用新标上的 id（``mark_superseded`` 幂等跳过已标行，不会再返回
+    它们），不会把之前成功重生成留下的 superseded 行连带恢复。
+    """
+    for pk in message_ids:
+        row = AgentMessage.objects.filter(pk=pk).first()
+        if row is None:
+            continue
+        metadata = dict(row.metadata or {})
+        if metadata.get("superseded") is not True:
+            continue
+        metadata.pop("superseded", None)
+        metadata.pop("superseded_at", None)
+        metadata.pop("superseded_reason", None)
+        row.metadata = metadata
+        row.save(update_fields=["metadata"])
+
+
+async def unmark_superseded(message_ids: list[int]) -> None:
+    """重生成失败时撤销本次 ``mark_superseded`` 标记，恢复旧回答的可见性。"""
+    if not message_ids:
+        return
+    await sync_to_async(_unmark_superseded_sync, thread_sensitive=True)(message_ids)
+
+
 def continuation_prompt(prompt: str, prefix: str) -> str:
     """续写用的 prompt：原提问 + 已生成前缀 + 明确的续写指令。
 

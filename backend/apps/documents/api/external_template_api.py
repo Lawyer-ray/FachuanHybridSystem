@@ -280,17 +280,15 @@ async def get_fill_history(  # pragma: no cover
     elif template_id is not None:
         qs = await sync_to_async(service.get_fill_history_by_template)(template_id)
         # 安全审计（B114-268）：按模板查历史会跨案件返回同律所记录，须按案件访问权过滤
-        from apps.cases.models import Case
-        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
         from apps.core.security import get_request_access_context
 
         ctx = get_request_access_context(request)
-        accessible_case_ids = (
-            CaseAccessPolicy()
-            .filter_queryset(Case.objects.all(), ctx.user, ctx.org_access, ctx.perm_open_access)
-            .values("id")
+        qs = await sync_to_async(service.filter_fill_history_by_case_access)(
+            qs,
+            user=ctx.user,
+            org_access=ctx.org_access,
+            perm_open_access=ctx.perm_open_access,
         )
-        qs = qs.filter(case_id__in=accessible_case_ids)
     else:
         return {"success": False, "message": "请提供 case_id 或 template_id 参数"}
 
