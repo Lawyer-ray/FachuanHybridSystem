@@ -110,7 +110,11 @@ def render_page_to_image(
     try:
         page = doc.load_page(page_no)
         matrix = fitz.Matrix(dpi / 72, dpi / 72)
-        pix = page.get_pixmap(matrix=matrix)
+        # 函数内导入：pdf_splitting 侧依赖 apps.core，且 split 包 __init__ 会拉起 PdfSplitService，
+        # 模块级导入会让「导入 pdf_utils」连带把整条 pdf_splitting 链拉起来（并可能成环）
+        from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
+
+        pix = safe_get_pixmap(page, matrix=matrix)
         return pix.tobytes(fmt)  # type: ignore[no-any-return]
     finally:
         doc.close()

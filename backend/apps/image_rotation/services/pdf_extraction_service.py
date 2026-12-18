@@ -15,6 +15,8 @@ import base64
 import logging
 from typing import TYPE_CHECKING, Any
 
+from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
+
 if TYPE_CHECKING:
     from .orientation.service import OrientationDetectionService
 
@@ -265,7 +267,7 @@ class PDFExtractionService:
         mat = fitz.Matrix(zoom, zoom)
 
         # 渲染页面为 pixmap
-        pixmap = page.get_pixmap(matrix=mat, alpha=False)
+        pixmap = safe_get_pixmap(page, matrix=mat, alpha=False)
 
         # 转换为 PNG 字节
         return pixmap.tobytes("png")

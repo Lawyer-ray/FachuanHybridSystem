@@ -25,6 +25,7 @@ from apps.pdf_splitting.services.heartbeat import heartbeat_block
 
 from .clip_frame import clip_rect_for_page
 from .dual_engine import normalize_paddleocr_vl_blocks
+from .pixmap_limits import safe_get_pixmap
 from .split_models import OCRPageResult, OCRRuntimeProfile
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -309,7 +310,7 @@ def _ocr_pages_worker(
                         continue
                     try:
                         page = doc.load_page(page_no - 1)
-                        pix = page.get_pixmap(matrix=matrix)
+                        pix = safe_get_pixmap(page, matrix=matrix)
                         image_bytes = pix.tobytes("png")
                         text, layout = _recognize_page(ocr_service, image_bytes, page_no=page_no)
                         ocr_failed = not bool(text)
@@ -422,7 +423,11 @@ class OCRHandler:
                 page = doc.load_page(page_no - 1)
                 normalized = [value / _VL_LAYOUT_SIDE for value in region]
                 clip = clip_rect_for_page(page, normalized)
-                pix = page.get_pixmap(matrix=fitz.Matrix(runtime_profile.dpi / 72, runtime_profile.dpi / 72), clip=clip)
+                pix = safe_get_pixmap(
+                    page,
+                    matrix=fitz.Matrix(runtime_profile.dpi / 72, runtime_profile.dpi / 72),
+                    clip=clip,
+                )
                 image_bytes = pix.tobytes("png")
         except Exception:
             logger.exception("pdf_split_rescue_render_failed", extra={"page_no": page_no})
