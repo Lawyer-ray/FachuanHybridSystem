@@ -185,10 +185,18 @@ e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confir
 q: ## 启动 Django-Q 任务队列（文件变化自动重启）
 	cd backend && $(MAKE) qcluster-dev
 
+# install-hooks 用：git 公共目录下的 hooks 路径。
+# linked worktree 的 .git 是**文件**（指向主仓 worktrees/<name>），写 .git/hooks/pre-push 必失败；
+# --git-path hooks 由 git 自己解析到公共目录（主仓 .git/hooks），--path-format=absolute
+# 再把相对路径转成绝对（需要 git ≥ 2.31，旧版本回退到相对路径 + cd 到 $(CURDIR) 解析）。
+GIT_HOOKS_DIR := $(shell cd "$(CURDIR)" && { git rev-parse --path-format=absolute --git-path hooks 2>/dev/null || git rev-parse --git-path hooks 2>/dev/null; })
+
 install-hooks: ## 安装 git pre-push hook（推送前自动运行本地 CI）
-	@ln -sf ../../scripts/pre-push .git/hooks/pre-push
+	@test -n "$(GIT_HOOKS_DIR)" || { echo "$(YELLOW)✗ 解析不到 git hooks 目录（当前目录不是 git 仓库？）$(NC)"; exit 1; }
+	@mkdir -p "$(GIT_HOOKS_DIR)"
+	@ln -sf "$(CURDIR)/scripts/pre-push" "$(GIT_HOOKS_DIR)/pre-push"
 	@chmod +x scripts/pre-push
-	@echo "$(GREEN)✓ pre-push hook 已安装$(NC)"
+	@echo "$(GREEN)✓ pre-push hook 已安装$(NC)：$(GIT_HOOKS_DIR)/pre-push → $(CURDIR)/scripts/pre-push"
 	@echo "  推送时将自动运行 'make ci'，失败则阻止推送。"
 	@echo "  跳过: git push --no-verify"
 

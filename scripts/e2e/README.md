@@ -22,12 +22,33 @@
    - 前端 dev server `:5090`（`make frontend`）
    - Django `:8002`（`make backend`）
    - 共享 MCP `:8011`（`make mcp`；改过 `mcp_server` 代码后先 `make mcp`）
-2. 后端 venv 里有 playwright 与 Chromium：
+2. 后端 venv 里有 playwright 与 Chromium（Ubuntu 首次准备见下一节）：
    ```bash
    backend/.venv/bin/python -m pip install playwright
    backend/.venv/bin/python -m playwright install chromium
    ```
 3. 开发库已应用迁移（脚本会造材料包、会话与审计行）。
+
+### Ubuntu 首次准备（一次性）
+
+`playwright install chromium` 只下浏览器本体，不带系统库；缺库时脚本会在起浏览器
+那一步退出 2。另外拉开发栈 / 跑 CI 脚本的链路上还依赖几个外部命令。一次性补齐：
+
+```bash
+# 1) 浏览器 + 系统依赖（会调 sudo apt，一次性）
+backend/.venv/bin/python -m pip install playwright
+backend/.venv/bin/python -m playwright install --with-deps chromium
+
+# 不想让 playwright 动 apt 时，手动装这几样（Ubuntu 24.04 包名）：
+#   sudo apt-get install -y libnss3 libgbm1 libatk-bridge2.0-0t64 libcups2t64 libxkbcommon0
+
+# 2) 外部命令：lsof（端口探测，dev-stack.sh）、pg_isready（PostgreSQL 就绪，dev-stack.sh）、
+#    flock（并发锁，changelog-new.sh）、redis-cli（Redis 就绪自检）
+sudo apt-get install -y lsof util-linux postgresql-client redis-tools
+
+# 自检四个命令都装上（输出四个绝对路径，少一个就必须补）
+command -v lsof flock pg_isready redis-cli
+```
 
 ## 怎么跑
 
