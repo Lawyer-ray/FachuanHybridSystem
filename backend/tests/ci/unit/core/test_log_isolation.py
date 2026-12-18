@@ -162,14 +162,14 @@ class TestFileHandlerSwitch:
 
 
 class TestLogPermissions:
-    """logs 目录 0750 / 已落盘日志文件 0640：日志里带请求路径与脱敏后的账号片段。"""
+    """logs 目录 0700 / 已落盘日志文件 0600：仅属主可读（日志带请求路径与脱敏账号片段）。"""
 
-    def test_log_dir_mode_is_0750(self, tmp_path: Path):
+    def test_log_dir_mode_is_0700(self, tmp_path: Path):
         _config(tmp_path, test_run=False)
 
-        assert stat.S_IMODE((tmp_path / "logs").stat().st_mode) == 0o750
+        assert stat.S_IMODE((tmp_path / "logs").stat().st_mode) == 0o700
 
-    def test_existing_log_file_tightened_to_0640(self, tmp_path: Path):
+    def test_existing_log_file_tightened_to_0600(self, tmp_path: Path):
         log_dir = tmp_path / "logs"
         log_dir.mkdir()
         existing = log_dir / "error.log"
@@ -178,7 +178,7 @@ class TestLogPermissions:
 
         _config(tmp_path, test_run=False)
 
-        assert stat.S_IMODE(existing.stat().st_mode) == 0o640
+        assert stat.S_IMODE(existing.stat().st_mode) == 0o600
 
     def test_chmod_failure_degrades_without_breaking_config(self, tmp_path: Path, monkeypatch):
         """只读挂载 / 卷属主不是当前用户：chmod 报 OSError 时配置照常产出。"""

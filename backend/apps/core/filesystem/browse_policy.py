@@ -53,7 +53,9 @@ def open_folder_in_os(path: str) -> tuple[bool, str]:
     except subprocess.TimeoutExpired:
         return False, f"打开文件夹超时（{program} {OPEN_FOLDER_TIMEOUT_SECONDS} 秒未返回）"
     except OSError as e:
-        return False, f"打开文件夹失败: {e}"
+        # 不把异常原文回传前端（CodeQL py/stack-trace-exposure）；详情只落服务端日志
+        logger.warning("无法启动 %s 打开文件夹: %s", program, e)
+        return False, f"无法启动 {program} 打开文件夹（详情见服务端日志）"
 
     if completed.returncode != 0:
         return False, f"打开文件夹失败（{program} 退出码 {completed.returncode}）"

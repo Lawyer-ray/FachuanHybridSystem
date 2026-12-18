@@ -50,7 +50,9 @@ def _assert_no_sensitive(env: dict[str, Any]) -> None:
 
 
 def test_child_env_drops_host_secrets(host_env: None) -> None:
-    _assert_no_sensitive(child_env())
+    env = child_env()
+    assert "DB_PASSWORD" not in env
+    _assert_no_sensitive(env)
 
 
 def test_child_env_keeps_runtime_baseline(host_env: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -97,7 +99,9 @@ def test_child_env_values_are_strings() -> None:
 def test_pi_clean_env_is_whitelist(host_env: None) -> None:
     from apps.agent.pi.rpc_client import _clean_env
 
-    _assert_no_sensitive(_clean_env())
+    env = _clean_env()
+    assert "DB_PASSWORD" not in env
+    _assert_no_sensitive(env)
 
 
 def test_codex_build_env_is_whitelist(host_env: None, tmp_path: Path) -> None:

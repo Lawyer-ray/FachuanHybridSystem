@@ -104,16 +104,20 @@ def test_timeout_reports_failure() -> None:
     assert "超时" in reason
 
 
-def test_os_error_reports_failure() -> None:
+def test_os_error_reports_failure(caplog: pytest.LogCaptureFixture) -> None:
     with (
         patch.object(browse_policy.sys, "platform", "linux"),
         patch.dict("os.environ", {"DISPLAY": ":0"}),
         patch.object(browse_policy.shutil, "which", return_value="/usr/bin/xdg-open"),
         patch.object(browse_policy.subprocess, "run", side_effect=OSError("no such file")),
+        caplog.at_level("WARNING"),
     ):
         ok, reason = open_folder_in_os("/mnt/case")
     assert ok is False
-    assert "no such file" in reason
+    assert "无法启动 xdg-open" in reason
+    # 异常原文不返回外部用户，只进服务端日志（CodeQL py/stack-trace-exposure）
+    assert "no such file" not in reason
+    assert "no such file" in caplog.text
 
 
 @pytest.mark.parametrize(("platform", "program"), [("darwin", "open"), ("win32", "explorer")])

@@ -110,9 +110,8 @@ def render_page_to_image(
     try:
         page = doc.load_page(page_no)
         matrix = fitz.Matrix(dpi / 72, dpi / 72)
-        # 函数内导入：pdf_splitting 侧依赖 apps.core，且 split 包 __init__ 会拉起 PdfSplitService，
-        # 模块级导入会让「导入 pdf_utils」连带把整条 pdf_splitting 链拉起来（并可能成环）
-        from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
+        # 函数内导入：像素护栏在 core 内，不在模块级额外拉起 pymupdf 依赖
+        from apps.core.services.pdf_pixmap_limits import safe_get_pixmap
 
         pix = safe_get_pixmap(page, matrix=matrix)
         return pix.tobytes(fmt)  # type: ignore[no-any-return]

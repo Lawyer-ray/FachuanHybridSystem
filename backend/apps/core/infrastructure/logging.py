@@ -371,10 +371,10 @@ class JsonFormatter:
 # 会被测试日志隔离重定向到 file_test 的文件 handler 名
 _FILE_HANDLER_NAMES: frozenset[str] = frozenset({"file_api", "file_error", "file_sql"})
 
-#: logs 目录与已落盘日志文件的权限：目录 0750、文件 0640（日志里有请求路径与
-#: 脱敏后的账号片段，同机其它用户不该读）。
-_LOG_DIR_MODE = 0o750
-_LOG_FILE_MODE = 0o640
+#: logs 目录与已落盘日志文件的权限：目录 0700、文件 0600（日志里有请求路径与
+#: 脱敏后的账号片段，仅属主可读；不授予 group/other 权限，CodeQL py/overly-permissive-file 通过）。
+_LOG_DIR_MODE = 0o700
+_LOG_FILE_MODE = 0o600
 
 
 def _file_handlers_enabled() -> bool:
@@ -389,7 +389,7 @@ def _file_handlers_enabled() -> bool:
 
 
 def _prepare_log_dir(log_dir: str) -> None:
-    """建 logs 目录并收紧权限（目录 0750 + 已存在的日志文件 0640）。
+    """建 logs 目录并收紧权限（目录 0700 + 已存在的日志文件 0600）。
 
     ``os.makedirs(mode=...)`` 只作用于新建的那一层且会被 umask 削，故建完再显式
     chmod 一次（已存在的目录、已落盘的 api.log/error.log 及轮转件同样收一遍）。

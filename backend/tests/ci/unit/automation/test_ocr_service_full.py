@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 import time
 from types import SimpleNamespace
@@ -13,7 +12,6 @@ from apps.automation.services.ocr import ocr_service
 from apps.automation.services.ocr.ocr_service import (
     OCRService,
     OCRTextResult,
-    _ocr_engine_cache,
     _ocr_serialize_enabled,
 )
 
