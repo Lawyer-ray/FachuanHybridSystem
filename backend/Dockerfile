@@ -26,6 +26,8 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sou
 #   openssl/libssl3t64/
 #   openssl-provider-legacy CVE-2026-107494, CVE-2026-124709 3.5.9-1~deb13u1 → 3.5.10-1~deb13u1
 #   libzstd1              CVE-2026-124851  1.5.7+dfsg-1 → 1.5.7+dfsg-1+deb13u1
+# 2026-12-18 再补一对（Trivy DB 更新后新出现的 fixed 项）：
+#   passwd/login.defs     CVE-2026-150246  1:4.17.4-2 → 1:4.17.5-0+deb13u1
 # 写成显式 `--only-upgrade` 而不是 `apt-get upgrade`：只动这几个包，镜像体积与
 # 行为面可控，也不会因为某天某次全量 upgrade 顺手换掉 curl/xvfb 的行为。
 #
@@ -34,14 +36,22 @@ RUN sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sou
 # 应该是多少版本」在 Dockerfile 里一眼可见。补丁来源是 `Debian-Security:13/stable-security`
 # （实测 `apt-get install -s --only-upgrade openssl` 的输出），所以只要 `apt-get update`
 # 就能拿到，不需要额外加 debian-security 源。
+# 文档/OCR/浏览器运行依赖（Ubuntu 宿主机同口径）：
+# - fonts-noto-cjk：WeasyPrint/LibreOffice 中文 PDF（缺了静默变豆腐块）
+# - ffmpeg：聊天记录视频抽帧；libreoffice-writer：doc/docx→pdf；libarchive-tools：rar/7z 解压
+# - pango/cairo/gdk-pixbuf：WeasyPrint 运行库（不依赖 playwright 间接带）
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         curl ca-certificates \
-        fonts-liberation fonts-noto-color-emoji \
+        fonts-liberation fonts-noto-color-emoji fonts-noto-cjk \
         xvfb \
+        ffmpeg \
+        libreoffice-writer \
+        libarchive-tools \
+        libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
         libgl1 libglib2.0-0t64 \
     && apt-get install -y --no-install-recommends --only-upgrade \
-        libc6 libc-bin openssl libssl3t64 openssl-provider-legacy libzstd1 \
+        libc6 libc-bin openssl libssl3t64 openssl-provider-legacy libzstd1 passwd login.defs \
     && rm -rf /var/lib/apt/lists/*
 
 # 安装 uv（pip 方式，避免 astral.sh/ghcr.io 国内无法访问）

@@ -94,8 +94,15 @@ cd FachuanHybridSystem/backend
 
 # 2) 配置环境变量
 cp .env.example .env
-# 必须修改 DJANGO_SECRET_KEY，生成命令：
-#   python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+# .env.example 默认 DJANGO_DEBUG=False（生产口径 fail-closed），启动前二选一：
+#   (a) 本地试用：把 .env 的 DJANGO_DEBUG 改为 True（其余密钥可留空）
+#   (b) 保持 False：必须同时设置以下 4 项，否则启动即 RuntimeError：
+#       DJANGO_SECRET_KEY（≥50 字符）
+#         python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+#       CREDENTIAL_ENCRYPTION_KEY（Fernet）
+#         python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+#       CORS_ALLOWED_ORIGINS=http://localhost:8002,http://localhost:5090
+#       CSRF_TRUSTED_ORIGINS=http://localhost:8002,http://localhost:5090
 
 # 3) 构建并启动（Playwright Chromium 在镜像构建阶段已装好，不需要首次运行再下）
 docker compose up -d
@@ -268,9 +275,9 @@ sudo systemctl enable --now postgresql
 ### 3.2 安装 Valkey（推荐）
 
 ```bash
-# Ubuntu / Debian
-sudo apt install -y valkey
-sudo systemctl enable --now valkey
+# Ubuntu / Debian（包名是 valkey-server；valkey-cli 随 valkey-tools 一并安装）
+sudo apt install -y valkey-server
+sudo systemctl enable --now valkey-server
 
 # CentOS / RHEL（通过 EPEL 或源码编译）
 sudo yum install -y epel-release
@@ -307,6 +314,10 @@ sudo -u postgres psql -c "CREATE DATABASE fachuan_dev OWNER postgres;"
 
 如果数据库已存在，第二条 `CREATE DATABASE` 报错可忽略。
 
+> 版本说明：Docker/CI 固定 `postgres:16`，Ubuntu 26.04 apt 默认 PostgreSQL 18，两者均可运行本项目迁移。
+> 本机已有 PG 实例时不要覆盖 `postgres` 口令：用 `sudo -u postgres psql`（peer 认证）新建专用角色/库，
+> 并与 `backend/.env` 的 `DB_USER/DB_NAME/DB_PASSWORD` 保持一致。
+
 ### 3.4 安装项目依赖
 
 ```bash
@@ -317,22 +328,33 @@ cd FachuanHybridSystem/backend
 # 2) 安装 uv（若未安装）
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# 3) 安装系统依赖（OpenCV 需要，Docker 部署已内置）
+# 3) 安装系统依赖（Docker 部署已内置）：
+#    libgl1/libglib：OpenCV；ffmpeg：视频抽帧；libreoffice-writer：.doc/.docx 转 PDF；
+#    fonts-noto-cjk：中文 PDF（缺失会静默变豆腐块）；libarchive-tools：rar/7z 解压（bsdtar）；
+#    pango/cairo/gdk-pixbuf：WeasyPrint 运行库；cups-client/xdg-utils：打印预置与打开文件夹
+sudo apt-get install -y libgl1 ffmpeg libreoffice-writer fonts-noto-cjk libarchive-tools \
+  libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 cups-client xdg-utils
 # Ubuntu 22.04 用 libglib2.0-0，24.04+ 用 libglib2.0-0t64
-sudo apt-get install -y libgl1 libglib2.0-0t64 || sudo apt-get install -y libgl1 libglib2.0-0
+sudo apt-get install -y libglib2.0-0t64 || sudo apt-get install -y libglib2.0-0
 
-# 4) 创建虚拟环境并安装依赖
+# 4) 创建虚拟环境（Python 3.12）并安装依赖
+uv venv --python 3.12
 uv sync
 
 # 5) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包）
-#    国内网络慢可加 --with-deps 一并装系统库，或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
-uv run python -m playwright install chromium
+#    --with-deps 一并装 libnss3 等系统库（推荐）；国内网络慢可设下载镜像：
+#    PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+#    或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
+uv run python -m playwright install --with-deps chromium
 
 # 6) 激活虚拟环境
 source .venv/bin/activate
 
-# 7) 配置环境变量
+# 7) 配置环境变量（.env.example 默认 DJANGO_DEBUG=False）
 cp .env.example .env
+# 本地开发最简单：把 DJANGO_DEBUG 改为 True
+# 保持 False 则必须同时设置：DJANGO_SECRET_KEY(≥50 字符)、CREDENTIAL_ENCRYPTION_KEY(Fernet)、
+# CORS_ALLOWED_ORIGINS、CSRF_TRUSTED_ORIGINS（后两项如 http://localhost:8002,http://localhost:5090）
 
 # 8) 确保 PostgreSQL 已启动并可连接
 # systemctl start postgresql
@@ -353,12 +375,27 @@ uv run python manage.py collectstatic --noinput
 Web 与 qcluster 可按任意顺序启动；涉及异步任务时需保持 qcluster 运行。
 
 ```bash
-# 终端1
+# 终端1（backend/apiSystem）
 uv run python manage.py qcluster
 
-# 终端2
-uv run python manage.py runserver 0.0.0.0:8002
+# 终端2（backend/apiSystem；与 make run / Docker 相同的 ASGI 入口）
+uv run uvicorn apiSystem.asgi:application --host 0.0.0.0 --port 8002
 ```
+
+### 3.6 安装前端
+
+```bash
+# Node ≥ 22.13 + pnpm 12.6.0（Ubuntu 源不提供 pnpm）
+node -v                 # 需 ≥22.13；不足请用 NodeSource/nvm 安装
+command -v pnpm || sudo npm install -g pnpm@12.6.0
+
+cd frontend
+pnpm install
+pnpm dev                # http://localhost:5090；/api、/media 代理到 8002
+```
+
+> 也可在仓库根目录 `make fachuan` 一条命令拉起后端 + 前端 + qcluster + 共享 MCP + Key Broker
+> （前置：`backend/.venv` 已 `uv sync`、`frontend/node_modules` 已 `pnpm install`、已装 `lsof`）。
 
 ## 4. 本地开发（Windows）
 
@@ -380,8 +417,8 @@ choco install postgresql --yes
 
 ```powershell
 # WSL2 方式（推荐）
-wsl sudo apt install -y valkey
-wsl sudo service valkey start
+wsl sudo apt install -y valkey-server
+wsl sudo service valkey-server start
 wsl valkey-cli ping  # 返回 PONG 即成功
 
 # 或使用 Chocolatey（如有可用包）
