@@ -28,6 +28,12 @@ READY_URL="${FACHUAN_TUNNEL_READY_URL:-http://127.0.0.1:20241/ready}"
 LABEL="${FACHUAN_TUNNEL_LABEL:-com.user.cloudflared-fachuan}"
 THRESHOLD="${FACHUAN_TUNNEL_FAIL_THRESHOLD:-2}"
 
+# 平台守卫：本脚本全程 macOS 硬编码（PATH 里的 /opt/homebrew、~/Library/Logs 日志与
+# 状态目录、/bin/launchctl kickstart）。在 Ubuntu 上照跑会静默失败（日志/状态写到不存在
+# 的 ~/Library 路径、launchctl 不存在），所以先在这里明确报错退出 2，不做任何写操作。
+# Ubuntu 侧请用 systemd timer + cloudflared service，不要复用本脚本。
+[ "$(uname -s)" = "Darwin" ] || { echo "tunnel-watchdog 仅支持 macOS（launchd）；Ubuntu 请使用 systemd timer + cloudflared service" >&2; exit 2; }
+
 log() { echo "$(/bin/date '+%F %T') $*" >>"${LOG}"; }
 
 fails=0
