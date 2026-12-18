@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -361,9 +362,29 @@ def _contract_with_case(*, name: str, client_name: str, fixed: str, case_status:
 
 
 def _transfer_message(message: InboxMessage, *, payer: str, amount: str) -> InboxMessage:
-    message.body_text = f"【测试银行】{payer}12月2日16时37分向贵公司4501账户律师费存入人民币{amount}元。"  # privacy-allow
+    message.body_text = (
+        f"【测试银行】{payer}12月2日16时37分向贵公司4501账户律师费存入人民币{amount}元。"  # privacy-allow
+    )
     message.save(update_fields=["body_text"])
     return message
+
+
+def _clear_fingerprint_cache() -> None:
+    """清掉指绞的 20s 缓存（用例库里的 DB 变更不会跟着回滚缓存，模拟 TTL 到期）。"""
+    from django.core.cache import cache
+
+    from apps.contracts.services.payment.intake_eligibility import _fingerprint_cache_key
+
+    cache.delete(_fingerprint_cache_key())
+
+
+@pytest.fixture(autouse=True)
+def _reset_evidence_fingerprint_cache() -> Any:
+    """每个用例前后都清一次指绞缓存：locmem 缓存不随用例事务回滚，
+    上一个用例的指绞不能串给下一个用例（与 facets 的 _in_pytest 同因）。"""
+    _clear_fingerprint_cache()
+    yield
+    _clear_fingerprint_cache()
 
 
 @pytest.mark.django_db
@@ -382,6 +403,7 @@ class TestSnapshotFreshness:
         before = evidence_fingerprint()
         contract.fixed_amount = Decimal("9000")
         contract.save(update_fields=["fixed_amount"])
+        _clear_fingerprint_cache()
         assert evidence_fingerprint() != before
 
     def test_fingerprint_changes_when_case_closed_by_bulk_update(self, db):
@@ -395,6 +417,7 @@ class TestSnapshotFreshness:
         contract = _contract_with_case(name="结案项目", client_name="某电器公司", fixed="9000")
         before = evidence_fingerprint()
         Case.objects.filter(contract=contract).update(status="closed")
+        _clear_fingerprint_cache()
         assert evidence_fingerprint() != before
 
     def test_fingerprint_changes_when_party_added(self, db):
@@ -403,7 +426,10 @@ class TestSnapshotFreshness:
 
         contract = _contract(name="当事人项目", fixed="9000")  # privacy-allow
         before = evidence_fingerprint()
-        ContractParty.objects.create(contract=contract, client=_client("新增委托人公司"), role="PRINCIPAL")  # privacy-allow
+        ContractParty.objects.create(
+            contract=contract, client=_client("新增委托人公司"), role="PRINCIPAL"
+        )  # privacy-allow
+        _clear_fingerprint_cache()
         assert evidence_fingerprint() != before
 
     def test_fingerprint_stable_when_nothing_changes(self, db):
@@ -417,8 +443,12 @@ class TestSnapshotFreshness:
         from apps.contracts.services.payment.intake_service import refresh_stale_intakes
 
         # 两个项目的委托人都是同一家（真实数据里常见：一个客户多个案子）
-        closed_project = _contract_with_case(name="劳动纠纷二案", client_name="某电器公司", fixed="9000")  # privacy-allow
-        right_project = _contract_with_case(name="买卖合同纠纷", client_name="某电器公司", fixed="10000")  # privacy-allow
+        closed_project = _contract_with_case(
+            name="劳动纠纷二案", client_name="某电器公司", fixed="9000"
+        )  # privacy-allow
+        right_project = _contract_with_case(
+            name="买卖合同纠纷", client_name="某电器公司", fixed="10000"
+        )  # privacy-allow
 
         _transfer_message(message, payer="某电器公司", amount="9000")  # privacy-allow
         intake = _intake(
@@ -476,6 +506,7 @@ class TestSnapshotFreshness:
         )
 
         Case.objects.filter(contract=contract).update(status="closed")
+        _clear_fingerprint_cache()
         assert refresh_stale_intakes([intake]) == 1
 
         intake.refresh_from_db()
@@ -494,3 +525,50 @@ class TestSnapshotFreshness:
         assert refresh_stale_intakes([intake]) == 0
         intake.refresh_from_db()
         assert intake.match_snapshot == frozen
+
+
+@pytest.mark.django_db
+class TestFingerprintCache:
+    """指纹的 20s 短 TTL 缓存：4 条全表聚合不能首页每次加载都重跑。"""
+
+    def test_second_call_does_not_reaggregate(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.contracts.services.payment import intake_eligibility
+
+        _contract(name="缓存项目", fixed="9000")  # privacy-allow
+        calls = {"n": 0}
+        real_parts = intake_eligibility._contract_fingerprint_parts
+
+        def _counting_parts() -> list[Any]:
+            calls["n"] += 1
+            return real_parts()
+
+        monkeypatch.setattr(intake_eligibility, "_contract_fingerprint_parts", _counting_parts)
+        first = intake_eligibility.evidence_fingerprint()
+        second = intake_eligibility.evidence_fingerprint()
+
+        assert first == second
+        assert calls["n"] == 1, "第二次调用走了 DB 现算（缓存未命中）"
+
+    def test_cache_key_carries_db_name(self, db) -> None:
+        from django.db import connection
+
+        from apps.contracts.services.payment.intake_eligibility import _fingerprint_cache_key
+
+        assert str(connection.settings_dict.get("NAME") or "") in _fingerprint_cache_key()
+
+    def test_cache_backend_error_falls_back_to_db(self, db, monkeypatch: pytest.MonkeyPatch) -> None:
+        """缓存不可用时降级为 DB 现算，不能把指纹本身弄成异常。"""
+        from apps.contracts.services.payment import intake_eligibility
+
+        class _BrokenCache:
+            def get(self, key: str) -> Any:
+                raise OSError("cache down")
+
+            def set(self, key: str, value: Any, timeout: int | None = None) -> None:
+                raise OSError("cache down")
+
+        _contract(name="降级项目", fixed="9000")  # privacy-allow
+        monkeypatch.setattr(intake_eligibility, "cache", _BrokenCache())
+        fingerprint = intake_eligibility.evidence_fingerprint()
+
+        assert len(fingerprint) == 32
