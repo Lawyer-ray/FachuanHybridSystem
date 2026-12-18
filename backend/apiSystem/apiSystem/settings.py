@@ -163,9 +163,9 @@ _enable_gzip_middleware = _gzip_middleware_env not in ("0", "false", "no")
 
 MIDDLEWARE = [
     # 响应压缩放最外层：列表 JSON（中文文本）压缩率通常 5-8 倍。
-    # SSE/流式响应兼容——Django 的 compress_sequence 每个事件块后立即
-    # flush() 并 yield，不会缓冲整流（agent 的 stream_chat 可安全过压缩）。
-    *(["django.middleware.gzip.GZipMiddleware"] if _enable_gzip_middleware else []),
+    # 用 SSESafeGZipMiddleware：text/event-stream 不压缩（gzip 后的 SSE 代理层
+    # 无法按事件转发），其余响应仍走 Django 原生 GZipMiddleware 逻辑。
+    *(["apps.core.middleware.gzip_sse_safe.SSESafeGZipMiddleware"] if _enable_gzip_middleware else []),
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     # 请求级 statement_timeout（仅生产 + PostgreSQL 生效，DEBUG/非 PG 自动跳过）：

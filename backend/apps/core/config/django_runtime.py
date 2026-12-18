@@ -7,6 +7,7 @@ import os
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
@@ -322,7 +323,11 @@ def resolve_contract_folder_browse_roots() -> list[str]:
         return ["/Users", "/Volumes"]
     if sys.platform.startswith("win"):
         return ["C:\\"]
-    return ["/home", "/mnt"]
+    # Linux 浏览根只看运行用户自己的 home 与挂载点，不再放行整个 /home：
+    # 多用户/多服务共机的 Ubuntu 上 /home 下还有别人的家目录，浏览与绑定端点
+    # 一旦以 /home 为根即可枚举其他账户目录名；收窄到 Path.home() 后默认只能
+    # 触达本服务账号的家目录与 /mnt（需要更大范围时用 CONTRACT_FOLDER_BROWSE_ROOTS）。
+    return [str(Path.home().resolve()), "/mnt"]
 
 
 def resolve_web_worker_count() -> int:
