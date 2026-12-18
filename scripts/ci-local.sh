@@ -12,27 +12,29 @@
 #   [0]  guardrails-wired     → frontend-ci / guardrails-wired（护栏通电自检，见 pitfalls.md PIT-005）
 #   [1]  security-guard       → backend-security-guard
 #   [2]  repository-hygiene   → backend (Repository hygiene step)
-#   [3]  compileall           → backend (Compile Python step)
-#   [4]  pre-commit           → backend (Pre-commit step)
-#   [5]  ruff-changed         → backend (Lint ruff changed files)
-#   [6]  ruff-full            → backend-ruff-full / backend (core + apiSystem)
-#   [7]  mypy-changed         → backend (Type check mypy changed files)
-#   [8]  mypy-curated+full    → backend (Type check mypy curated gate + full-scan ratchet)
-#   [9]  structure-tests      → backend (Tests structure, real run)
+#   [3]  compileall           → backend-lint (Compile Python step)
+#   [4]  pre-commit           → backend-lint (Pre-commit step)
+#   [5]  ruff-changed         → backend-lint (Lint ruff changed files)
+#   [6]  ruff-full            → backend-lint (Lint ruff core + apiSystem)
+#   [7]  mypy-changed         → backend-lint (Type check mypy changed files)
+#   [8]  mypy-curated+full    → backend-lint (Type check mypy curated gate + full-scan ratchet)
+#   [9]  structure-tests      → backend-lint (Tests structure, real run)
 #   [10] mypy-strict          → backend-mypy-strict
 #   [11] mypy-extra           → backend-mypy (extra gate)
-#   [12] unit-tests           → backend (Tests unit)
+#   [12] unit-tests           → backend-unit-coverage (unit 树)
 #   [13] smoke-check          → backend (Smoke check minimal)
-#   [14] pip-audit            → backend (Dependency audit)
-#   [15] bandit               → backend (Static security scan)
-#   [16] unit-coverage        → backend-unit-coverage (≥78%)
+#   [14] pip-audit            → backend-security-scan (Dependency audit)
+#   [15] bandit               → backend-security-scan (Static security scan)
+#   [16] unit-coverage        → backend-unit-coverage (≥78%，含 --cov=apps)
 #   [17] integration-smoke    → backend-integration-smoke
 #   [18] property-smoke       → backend-property-smoke
-#   [19] apps-coverage        → backend-coverage (≥75%)
-#   [20] tsc                  → frontend (Type check)
-#   [21] eslint               → frontend (Lint)
-#   [22] vitest               → frontend (Test + coverage (vitest))
-#   [23] vite-build           → frontend (Build)
+#   [19] tsc                  → frontend (Type check)
+#   [20] eslint               → frontend (Lint)
+#   [21] vitest               → frontend (Test + coverage (vitest)，CI=true)
+#   [22] vite-build           → frontend (Build)
+#
+# 原 [19]「apps-coverage → backend-coverage (≥75%)」已删除：那个 CI job 不存在，
+# 且命令与 [16] 重复（见 [16] 处的说明）。
 
 set -euo pipefail
 
@@ -221,7 +223,7 @@ if [ "$RUN_BACKEND" = true ]; then
   cd "$BACKEND_DIR"
 
   # [1] Security guard（对齐 backend-security-guard）
-  header "1/23" "敏感信息扫描 (security guard)"
+  header "1/22" "敏感信息扫描 (security guard)"
   if [ -n "$BASE_MERGE" ]; then
     if $BACKEND_PYTHON devtools/security_guard.py --check sensitive --mode range --base "$BASE_MERGE" --head HEAD 2>&1; then
       pass "security-guard"
@@ -233,7 +235,7 @@ if [ "$RUN_BACKEND" = true ]; then
   fi
 
   # [2] Repository hygiene（对齐 backend job 的 Repository hygiene step）
-  header "2/23" "仓库卫生检查 (repository hygiene)"
+  header "2/22" "仓库卫生检查 (repository hygiene)"
   _hygiene_ok=true
 
   banned=$(git -C "$ROOT_DIR" -c core.quotePath=false ls-files | grep -E '(^|/)(\.DS_Store|__pycache__/|[^/]+\.pyc)$' || true)
@@ -269,7 +271,7 @@ if [ "$RUN_BACKEND" = true ]; then
   if $_hygiene_ok; then pass "repository-hygiene"; else fail "repository-hygiene"; fi
 
   # [3] Compile Python（对齐 backend job 的 Compile Python step）
-  header "3/23" "Python 编译检查 (compileall)"
+  header "3/22" "Python 编译检查 (compileall)"
   if $BACKEND_PYTHON -m compileall -q apps apiSystem 2>&1; then
     pass "compileall"
   else
@@ -364,7 +366,7 @@ if [ "$RUN_BACKEND" = true ]; then
   # `<repo>/backend/backend/devtools/...` → 那批 hook 全部「No such file」，pre-push
   # 因此恒红（make pr-ready 与手工在根目录跑都是绿的，排查时极易被当成偶发）。
   # 用子 shell 包住，避免把 cwd 改动泄漏给后面仍以 backend/ 为基准的步骤。
-  header "4/23" "Pre-commit hooks (changed files)"
+  header "4/22" "Pre-commit hooks (changed files)"
   if [ ! -f "$ROOT_DIR/.pre-commit-config.yaml" ]; then
     skip "pre-commit（无 .pre-commit-config.yaml）"
   elif [ -n "$BASE_MERGE" ]; then
@@ -384,7 +386,7 @@ if [ "$RUN_BACKEND" = true ]; then
   fi
 
   # [5] Ruff changed files（对齐 backend job 的 Lint ruff changed files step）
-  header "5/23" "Ruff 检查 (changed files)"
+  header "5/22" "Ruff 检查 (changed files)"
   if [ -n "$BASE_MERGE" ]; then
     ruff_changed=$(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD \
       | grep -E '^backend/apps/.*\.py$' | sed 's|^backend/||' || true)
@@ -403,7 +405,7 @@ if [ "$RUN_BACKEND" = true ]; then
   fi
 
   # [6] Ruff full（对齐 backend-ruff-full job + backend job 的 core + apiSystem step）
-  header "6/23" "Ruff 检查 (core + apiSystem 全量)"
+  header "6/22" "Ruff 检查 (core + apiSystem 全量)"
   if $BACKEND_PYTHON -m ruff check apps/core apiSystem --config ruff.toml 2>&1; then
     pass "ruff-full"
   else
@@ -411,7 +413,7 @@ if [ "$RUN_BACKEND" = true ]; then
   fi
 
   # [7] Mypy changed files（对齐 backend job 的 Type check mypy changed files step）
-  header "7/23" "Mypy 检查 (changed files)"
+  header "7/22" "Mypy 检查 (changed files)"
   if [ -n "$BASE_MERGE" ]; then
     mypy_changed=$(git -C "$ROOT_DIR" diff --name-only --diff-filter=ACMRT "$BASE_MERGE" HEAD \
       | grep -E '^backend/apps/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
@@ -432,7 +434,7 @@ if [ "$RUN_BACKEND" = true ]; then
   # [8] Mypy curated gate + apps 全量门（对齐 backend job 的 curated gate + full-scan ratchet step）
   # 2026-10-03：apps 全量错误清零后追加全量硬门禁（本地实测 0 错 / 2312 文件 / ~48s）。
   # curated 保留作快速反馈（含 apps 外的 apiSystem/apiSystem/api.py）。
-  header "8/23" "Mypy 检查 (curated gate + apps 全量)"
+  header "8/22" "Mypy 检查 (curated gate + apps 全量)"
   MYPY_CURATED=(
     apps/core/services/wiring.py
     apps/core/protocols/common/__init__.py
@@ -452,7 +454,7 @@ if [ "$RUN_BACKEND" = true ]; then
   # 2026-10-03：从 --full collect-only 升级为默认真跑（实测 ~18s，无需数据库），
   # 让 test_quality_ratchet / four_layer_architecture 等防回潮棘轮在本地
   # make ci 即生效，而不只依赖远端 CI。
-  header "9/23" "结构测试 (structure, real run)"
+  header "9/22" "结构测试 (structure, real run)"
   if $BACKEND_PYTEST -c pytest.ini --no-cov -q tests/ci/structure/ 2>&1; then
     pass "structure-tests"
   else
@@ -461,7 +463,7 @@ if [ "$RUN_BACKEND" = true ]; then
 
   if [ "$MODE" = "full" ]; then
     # [10] Mypy strict gate（对齐 backend-mypy-strict job）
-    header "10/23" "Mypy 检查 (strict gate)"
+    header "10/22" "Mypy 检查 (strict gate)"
     MYPY_STRICT=(
       "${MYPY_CURATED[@]}"
       apps/organization/services/access/organization_access_policy.py
@@ -473,7 +475,7 @@ if [ "$RUN_BACKEND" = true ]; then
     fi
 
     # [11] Mypy extra gate（对齐 backend-myp job）
-    header "11/23" "Mypy 检查 (extra gate)"
+    header "11/22" "Mypy 检查 (extra gate)"
     MYPY_EXTRA=(
       apps/core/security/auth.py
       apps/core/infrastructure/throttling.py
@@ -489,7 +491,7 @@ if [ "$RUN_BACKEND" = true ]; then
     fi
 
     # [12] Unit tests（对齐 backend job 的 Tests unit step）
-    header "12/23" "单元测试 (unit)"
+    header "12/22" "单元测试 (unit)"
     if $BACKEND_PYTEST -c pytest.ini --no-cov -q tests/ci/unit/ 2>&1; then
       pass "unit-tests"
     else
@@ -497,7 +499,7 @@ if [ "$RUN_BACKEND" = true ]; then
     fi
 
     # [13] Smoke check（对齐 backend job 的 Smoke check step）
-    header "13/23" "Smoke check (minimal)"
+    header "13/22" "Smoke check (minimal)"
     if $BACKEND_PYTHON apiSystem/manage.py smoke_check --skip-admin --skip-websocket --skip-q 2>&1; then
       pass "smoke-check"
     else
@@ -516,7 +518,7 @@ if [ "$RUN_BACKEND" = true ]; then
   # 导致本地 push 被已豁免的 advisory 拦下（v27.8.5 的 Pillow 批次即踩到此坑）。
   # 末尾 LOCAL_ONLY_AUDIT_IGNORES 是本地 TRAE 污染 python 底盘的构建工具漏洞，
   # CI 干净环境扫不到，故只在本脚本追加、不进 devtools 清单。
-  header "14/23" "依赖安全审计 (pip-audit)"
+  header "14/22" "依赖安全审计 (pip-audit)"
   LOCAL_ONLY_AUDIT_IGNORES="PYSEC-2026-3721 PYSEC-2026-3447"
   # 仅当本次有依赖文件变更时才扫描，避免每次 push 白跑网络请求；网络抖动自动重试一次
   _pip_audit_invoke() {
@@ -557,7 +559,7 @@ if [ "$RUN_BACKEND" = true ]; then
 
   # [15] Bandit（对齐 backend job 的 Static security scan step）
   # 2026-10-03：-lll 存量清零后升级为 -ll（MEDIUM 以上全拦）
-  header "15/23" "静态安全扫描 (bandit)"
+  header "15/22" "静态安全扫描 (bandit)"
   if $BACKEND_PYTHON -m bandit -r apps -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*" 2>&1; then
     pass "bandit"
   else
@@ -568,10 +570,16 @@ if [ "$RUN_BACKEND" = true ]; then
     # [16] Unit coverage（对齐 backend-unit-coverage job）
     #
     # 参数必须与 .github/workflows/backend-ci.yml 的同名 job 一致：CI 用
-    #   --timeout=300 --cov-fail-under=78
-    # 本地若沿用 60s 超时 / 85% 门槛，会在本机慢盘上先假红（同一份代码 CI 是绿的），
-    # 排查方向被带偏。改这里前先同步 workflow。
-    header "16/23" "单元测试覆盖率 (≥78%)"
+    #   --timeout=300 --cov=apps --cov-fail-under=78
+    # 本地若沿用 60s 超时 / 85% 门槛 / 漏掉 --cov=apps，会在本机先假红或量到
+    # 一份“没算全”的覆盖率（同一份代码 CI 是绿的），排查方向被带偏。
+    # 改这里前先同步 workflow。
+    #
+    # 这一项同时承载了原来的 [19]「全局覆盖率基线」：那边映射的
+    # backend-coverage job 根本不存在，命令也与本条重复。
+    # （CI 侧另加了 xdist -n 4 --dist loadscope 试点，本地不跟——macOS 上
+    #  xdist 的 FD 3 EXC_GUARD 会直接把进程打挂，见 scripts/pre-push 注释。）
+    header "16/22" "单元测试覆盖率 (≥78%)"
     if $BACKEND_PYTEST -c pytest.ini \
       -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=300" \
       --reuse-db \
@@ -580,6 +588,7 @@ if [ "$RUN_BACKEND" = true ]; then
       --cov=apps.contracts.services.contract.admin_workflows.clone_workflow \
       --cov=apps.client.services.text_parser \
       --cov=apps.enterprise_data.services.clients.api_key_pool \
+      --cov=apps \
       --cov-report=term-missing --cov-fail-under=78 \
       tests/ci/unit/ 2>&1; then
       pass "unit-coverage"
@@ -593,7 +602,7 @@ if [ "$RUN_BACKEND" = true ]; then
     #   pytest -c pytest.ini -o "addopts=--reuse-db ... --timeout=60"
     # 早期这里只传 --no-cov，于是本地每次重建全库、且沿用 30s 默认超时，
     # 建表阶段就 Timeout 报错——看起来像测试挂了，实际是脚本与 CI 不同步。
-    header "17/23" "集成测试 (integration smoke)"
+    header "17/22" "集成测试 (integration smoke)"
     if $BACKEND_PYTEST -c pytest.ini \
         -o "addopts=--reuse-db --import-mode=importlib -q --tb=short --strict-markers --timeout=60" \
         --no-cov -q tests/ci/integration/ 2>&1; then
@@ -603,31 +612,20 @@ if [ "$RUN_BACKEND" = true ]; then
     fi
 
     # [18] Property smoke（对齐 backend-property-smoke job）
-    header "18/23" "Property-based 测试"
+    header "18/22" "Property-based 测试"
     if HYPOTHESIS_PROFILE=default $BACKEND_PYTEST -c pytest.ini --no-cov -q tests/ci/property/ 2>&1; then
       pass "property-smoke"
     else
       fail "property-smoke"
     fi
-
-    # [19] Apps coverage（对齐 backend-coverage job）
-    # 2026-10-03：覆盖率棘轮 75 → 78（当前实测 83.41，余量充足）
-    header "19/23" "全局覆盖率基线 (≥78%)"
-    if $BACKEND_PYTEST -c pytest.ini \
-      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=60" \
-      --reuse-db \
-      --cov=apps \
-      --cov-report=term-missing --cov-fail-under=78 \
-      tests/ci/unit/ 2>&1; then
-      pass "apps-coverage"
-    else
-      fail "apps-coverage"
-    fi
+    # 原 [19]「全局覆盖率基线」已并入 [16]：它对齐的 backend-coverage job 在
+    # backend-ci.yml 里**不存在**，而它的命令（--cov=apps --cov-fail-under=78）
+    # 与 [16] 的 backend-unit-coverage 重复——两处各跑一遍 28000+ 用例，
+    # 既白花一倍时间，也让「覆盖率红在哪一项」这一问有两份答案。
   else
     skip "unit-coverage（需要 --full）"
     skip "integration-smoke（需要 --full）"
     skip "property-smoke（需要 --full）"
-    skip "apps-coverage（需要 --full）"
   fi
 
   cd "$ROOT_DIR"
@@ -649,41 +647,42 @@ if [ "$RUN_FRONTEND" = true ]; then
     pnpm install --frozen-lockfile 2>&1
   fi
 
-  # [20] TypeScript 检查（对齐 frontend job 的 Type check step）
-  header "20/23" "TypeScript 类型检查 (tsc)"
+  # [19] TypeScript 检查（对齐 frontend job 的 Type check step）
+  header "19/22" "TypeScript 类型检查 (tsc)"
   if pnpm exec tsc --project tsconfig.app.json --noEmit 2>&1; then
     pass "tsc"
   else
     fail "tsc"
   fi
 
-  # [21] ESLint 检查（对齐 frontend job 的 Lint step）
-  header "21/23" "ESLint 检查"
+  # [20] ESLint 检查（对齐 frontend job 的 Lint step）
+  header "20/22" "ESLint 检查"
   if pnpm lint 2>&1; then
     pass "eslint"
   else
     fail "eslint"
   fi
 
-  # [22] Vitest 单元测试（对齐 frontend job 的 Test + coverage (vitest) step）
+  # [21] Vitest 单元测试（对齐 frontend job 的 Test + coverage (vitest) step）
   # quick 跑 `pnpm test`（不带覆盖率，快）；full 跑 `pnpm test:coverage`，与 CI 完全同一条命令。
-  header "22/23" "前端单元测试 (vitest)"
+  header "21/22" "前端单元测试 (vitest)"
+  # CI=true：与 GitHub Actions 侧同口径（vitest 在 CI 下禁用 watch / 交互输出）。
   if [ "$MODE" = "full" ]; then
-    if pnpm test:coverage 2>&1; then
+    if CI=true pnpm test:coverage 2>&1; then
       pass "vitest-coverage"
     else
       fail "vitest-coverage"
     fi
   else
-    if pnpm test 2>&1; then
+    if CI=true pnpm test 2>&1; then
       pass "vitest"
     else
       fail "vitest"
     fi
   fi
 
-  # [23] Vite 构建（对齐 frontend job 的 Build step）
-  header "23/23" "Vite 生产构建"
+  # [22] Vite 构建（对齐 frontend job 的 Build step）
+  header "22/22" "Vite 生产构建"
   if pnpm build 2>&1; then
     pass "vite-build"
   else

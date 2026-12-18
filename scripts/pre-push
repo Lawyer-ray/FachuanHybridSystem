@@ -6,8 +6,13 @@
 #
 # 行为:
 #   - 纯删除操作（删除分支 / tag）时本地 sha 全为 0，无新代码可检查，直接放行
-#   - 其余推送默认 --quick（lint + typecheck，约 30 秒）
+#   - 其余推送默认 `ci-local.sh --quick --auto`：不会只跑「约 30 秒」——
+#     --quick 覆盖 lint / mypy / structure 测试 / bandit / pip-audit，实测要**数分钟**，
+#     推大分支时更长，属正常，不是卡死。
+#   - --auto 只是按改动范围剪掉「没改的那一侧」（只改 backend/ 就跳过前端，反之亦然），
+#     不降低已跑那一侧的强度；基准算不出来时宁可全跑。
 #   - 完整测试（28000+ 用例）留给 CI，手动: bash scripts/ci-local.sh --full
+#   - 确实要绕过本钩子: git push --no-verify（紧急路径，不要当常规用法）
 
 set -euo pipefail
 
@@ -32,8 +37,10 @@ fi
 # macOS 25+ 禁用 xdist 并行（FD 3 EXC_GUARD），28000+ 测试串行需 20+ 分钟
 # 完整测试留给 CI 环境，本地手动: bash scripts/ci-local.sh --full
 MODE="--quick"
-echo "▶ pre-push: 运行 quick 模式（lint + typecheck）"
+echo "▶ pre-push: 运行 quick 模式（lint + typecheck，需数分钟，可中断后重跑）"
+echo "  --auto 已启用：只跑改动的那一侧（只改后端就跳过前端检查）"
 echo "  完整测试: bash scripts/ci-local.sh --full"
+echo "  跳过本钩子: git push --no-verify"
 
 echo ""
 
