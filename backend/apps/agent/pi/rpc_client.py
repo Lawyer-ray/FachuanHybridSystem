@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from ..backends.process_group import terminate_process_group
+from ..backends.subprocess_env import child_env
 from ..backends.toolface import tool_prefix
 
 logger = logging.getLogger(__name__)
@@ -193,39 +194,24 @@ def resolve_extensions(primary: str | None = None, *, memory_injection: bool = T
 
 
 def _clean_env() -> dict[str, str]:
-    """构造子进程环境，剔除会干扰模型选择的继承变量。
+    """构造子进程环境：按白名单重建（见 ``backends.subprocess_env``）。
 
-    若 Django 本身跑在一个 pi 会话里（例如开发时用 pi 启动服务），
-    ``PI_PROVIDER`` / ``PI_MODEL`` / ``PI_SESSION_*`` 会被子进程继承，
-    覆盖我们生成的 models.json，导致 pi 去连完全无关的 provider
-    （实际表现为每次请求都 ``Connection error`` 并重试 3 次）。
-    这些变量一律不传给 agent 子进程。
+    白名单同时解决两个老症状：
+
+    1. 若 Django 本身跑在一个 pi 会话里（开发时用 pi 启动服务），宿主的
+       ``PI_PROVIDER`` / ``PI_MODEL`` / ``PI_SESSION_*`` 会被子进程继承，
+       覆盖我们生成的 models.json，导致 pi 去连完全无关的 provider（表现为
+       每次请求 ``Connection error`` 并重试 3 次）；
+    2. 代理变量会阻断内网 LLM 网关：开发机的 HTTP(S)_PROXY 指向本地代理，
+       而 NO_PROXY 往往只含 localhost，pi 连内网网关时绕一圈代理，同样
+       ``Connection error``。agent 只连内网服务，不需要代理。
+
+    ``PI_CODING_AGENT_DIR`` 及各种 FACHUAN_* token 不进白名单，由调用方经
+    ``PiRpcSession(extra_env=...)`` 显式注入——不剔它是因为：剔掉后 pi 会回落
+    到用户级 ``~/.pi/agent``，我们写的 models.json（含 fachuan provider）被
+    完全忽略，报 Unknown provider "fachuan"。
     """
-    noisy_prefixes = (
-        "PI_PROVIDER",
-        "PI_MODEL",
-        "PI_SESSION",
-        "PI_MCP",
-        "PI_THINKING",
-        "PI_REASONING",
-        # 注意：不剔 PI_CODING_AGENT_DIR——那正是我们用来指定隔离配置目录的
-        # 变量，剔掉后 pi 会回落到用户级 ~/.pi/agent，我们写的 models.json
-        # （含 fachuan provider）被完全忽略，报 Unknown provider "fachuan"。
-    )
-    # 代理会阻断内网 LLM 网关：开发机的 HTTP(S)_PROXY 指向本地代理，
-    # 而 NO_PROXY 往往只含 localhost，pi 连内网网关时会走代理绕一圈，
-    # 表现为 ``Connection error`` 并重试 3 次。agent 只连内网服务，不需要代理。
-    proxy_keys = {
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "ALL_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "all_proxy",
-    }
-    return {
-        key: value for key, value in os.environ.items() if not key.startswith(noisy_prefixes) and key not in proxy_keys
-    }
+    return child_env(allow=("NODE_EXTRA_CA_CERTS",))
 
 
 class PiRpcSession:

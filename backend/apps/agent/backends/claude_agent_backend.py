@@ -67,6 +67,7 @@ from asgiref.sync import sync_to_async
 
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery, StreamFrame
 from .gateway_cache import GatewaySettings, get_gateway_settings, resolve_gateway_target
+from .subprocess_env import child_env
 from .toolface import SERVER_NAME, TIER_FULL, TIER_LITE, TOOL_TIER_HEADER, endpoint_from_env, port_open, shared_enabled
 
 logger = logging.getLogger(__name__)
@@ -239,24 +240,30 @@ def build_env(*, base_url: str, api_key: str, model: str, config_dir: str | os.P
 
     CLI 路径不走 env：SDK 只认 ``ClaudeAgentOptions.cli_path``（见 :func:`resolve_cli_path`）。
     """
-    env = {
-        "ANTHROPIC_BASE_URL": anthropic_base_url(base_url),
-        "ANTHROPIC_API_KEY": api_key,
-        "ANTHROPIC_MODEL": model,
-        "CLAUDE_CONFIG_DIR": os.fspath(config_dir),
-        "DISABLE_TELEMETRY": "1",
-        "DISABLE_ERROR_REPORTING": "1",
-        # 代理变量置空：内网网关必须直连。
-        "HTTP_PROXY": "",
-        "HTTPS_PROXY": "",
-        "ALL_PROXY": "",
-        "http_proxy": "",
-        "https_proxy": "",
-        "all_proxy": "",
-        "NO_PROXY": "127.0.0.1,localhost",
-        "no_proxy": "127.0.0.1,localhost",
-    }
-    return env
+    # 口径与其余后端一致：按白名单重建（见 ``subprocess_env``），不把宿主凭据
+    # 写进本函数的输出。注意 SDK 自己的 ``env`` 是**叠加**语义（
+    # ``process_env = {**os.environ, ..., **options.env}``，只覆盖不删键），所以这里
+    # 的白名单只能保证「我们注入的键里没有凭据」，不能把宿主已有键拿掉。
+    return child_env(
+        {
+            "ANTHROPIC_BASE_URL": anthropic_base_url(base_url),
+            "ANTHROPIC_API_KEY": api_key,
+            "ANTHROPIC_MODEL": model,
+            "CLAUDE_CONFIG_DIR": os.fspath(config_dir),
+            "DISABLE_TELEMETRY": "1",
+            "DISABLE_ERROR_REPORTING": "1",
+            # 代理变量置空：内网网关必须直连。
+            "HTTP_PROXY": "",
+            "HTTPS_PROXY": "",
+            "ALL_PROXY": "",
+            "http_proxy": "",
+            "https_proxy": "",
+            "all_proxy": "",
+            "NO_PROXY": "127.0.0.1,localhost",
+            "no_proxy": "127.0.0.1,localhost",
+        },
+        allow=("NODE_EXTRA_CA_CERTS",),
+    )
 
 
 def make_config_dir() -> Path:

@@ -54,6 +54,7 @@ from .base import (
 )
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
 from .process_group import terminate_process_group
+from .subprocess_env import child_env
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -176,26 +177,28 @@ def build_env(
     mcp_url: str | None,
     mcp_headers: dict[str, str],
 ) -> dict[str, str]:
-    """桥子进程环境：隔离数据目录 + 剔代理 + 塞网关与 MCP 配置。"""
-    env = {k: v for k, v in os.environ.items() if k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}}
-    env.update(
-        {
-            "CLINE_DIR": str(run_dir / "data"),
-            "CLINE_SDK": sdk_specifier(),
-            "CLINE_MODEL": model,
-            "CLINE_BASE_URL": base_url,
-            "CLINE_API_KEY": api_key,
-            "CLINE_CWD": str(run_dir / "work"),
-            "CLINE_SYSTEM_PROMPT": "你是法穿（律师事务系统）的业务助手，只用中文回答。",
-            "CLINE_MCP_NAME": SERVER_NAME,
-            "NO_PROXY": "*",
-            "no_proxy": "*",
-        }
-    )
+    """桥子进程环境：白名单继承宿主 + 隔离数据目录 + 塞网关与 MCP 配置。
+
+    代理变量天然不在白名单里（内网网关经代理 502）；宿主凭据（DB 密码、
+    DJANGO_SECRET_KEY、内部 token）同样不传，见 ``subprocess_env``。
+    ``NODE_EXTRA_CA_CERTS`` 放行：桥是 Node 进程，内网自签证书靠它。
+    """
+    extra: dict[str, str] = {
+        "CLINE_DIR": str(run_dir / "data"),
+        "CLINE_SDK": sdk_specifier(),
+        "CLINE_MODEL": model,
+        "CLINE_BASE_URL": base_url,
+        "CLINE_API_KEY": api_key,
+        "CLINE_CWD": str(run_dir / "work"),
+        "CLINE_SYSTEM_PROMPT": "你是法穿（律师事务系统）的业务助手，只用中文回答。",
+        "CLINE_MCP_NAME": SERVER_NAME,
+        "NO_PROXY": "*",
+        "no_proxy": "*",
+    }
     if mcp_url:
-        env["CLINE_MCP_URL"] = mcp_url
-        env["CLINE_MCP_HEADERS"] = json.dumps(mcp_headers, ensure_ascii=False)
-    return env
+        extra["CLINE_MCP_URL"] = mcp_url
+        extra["CLINE_MCP_HEADERS"] = json.dumps(mcp_headers, ensure_ascii=False)
+    return child_env(extra, allow=("NODE_EXTRA_CA_CERTS",))
 
 
 @dataclass(frozen=True)
