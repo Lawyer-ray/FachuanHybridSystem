@@ -14,6 +14,13 @@ if [[ ! -x "${PYTHON_BIN}" ]]; then
   exit 1
 fi
 
+# 端口判据（listener_pids）全靠 lsof：缺了它探测静默返回「端口空着」，start 会以
+# 为没人占而重复拉起、stop 会以为没跑而直接返回。先查依赖，并给出安装命令。
+command -v lsof >/dev/null 2>&1 || {
+  echo "缺少 lsof：sudo apt-get install -y lsof（Ubuntu/Debian）或 brew install lsof（macOS）" >&2
+  exit 1
+}
+
 _read_env_val() {
   local key="$1"
   local file="${BACKEND_DIR}/.env"
