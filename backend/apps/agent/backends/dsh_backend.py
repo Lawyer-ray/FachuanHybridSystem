@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
@@ -50,6 +51,7 @@ from asgiref.sync import sync_to_async
 
 from ..errors import project_message
 from .base import BackendCapabilities, BackendError, BackendErrorKind, RunContext, SkillDelivery, StreamFrame
+from .concurrency_gate import ConcurrencyGate
 
 # 纯翻译函数住在 ``dsh_translate.py``（无 IO、无 self、无实例状态）。这里按**原名**
 # re-export：``tests/ci/unit/agent/test_dsh_backend.py`` 与 ``test_agent_error_codes.py``
@@ -126,9 +128,34 @@ _SILENT_EVENT_TYPES = frozenset(
     }
 )
 
-#: 后台线程里跑 ``Session.run()`` 的线程池上限。dsh 一轮就是一个常驻子进程，
-#: 线程只是「阻塞等待」，不占 CPU；上限取 8 与 pi 侧进程池默认（4）同量级留余量。
-_MAX_RUNNING_THREADS = 8
+#: 默认容量：同时能跑的 dsh 轮次（线程池）/ 本进程持有的子进程（池）/ 全机并发
+#: 闸门。dsh 一轮就是一个常驻子进程，线程只是「阻塞等待」，不占 CPU；默认取 8
+#: 与 pi 侧进程池默认（4）同量级留余量。
+_DEFAULT_MAX_RUNNING = 8
+
+#: 容量环境变量。多 worker 部署共用同一个 Redis 闸门时，它同时是**全机**上限。
+MAX_RUNNING_ENV = "FACHUAN_DSH_MAX_RUNNING"
+
+#: 全机并发闸门的名字（Redis 键 ``fachuan:concurrency:dsh_harness``）。
+_GATE_NAME = "dsh_harness"
+
+
+def _max_running_from_env() -> int:
+    """读 ``FACHUAN_DSH_MAX_RUNNING``；缺失 / 非整数 / 小于 1 回落默认值。
+
+    刻意**每次调用现读**而不是模块级常量：常量在 import 时就冻死了，测试没法覆盖，
+    运维改 env 也要记得 reload 才生效。读一次 env 只是一次字典查表。
+    """
+    raw = (os.environ.get(MAX_RUNNING_ENV, "") or "").strip()
+    if not raw:
+        return _DEFAULT_MAX_RUNNING
+    try:
+        value = int(raw)
+    except ValueError:
+        logger.warning("%s=%r 不是整数，回落默认 %d", MAX_RUNNING_ENV, raw, _DEFAULT_MAX_RUNNING)
+        return _DEFAULT_MAX_RUNNING
+    return max(1, value)
+
 
 #: 一轮结束后等待队列排空的超时（秒）。SDK 在 ``RunResult`` 返回前已经把本轮
 #: 的通知全部投递给 ``on_notification``，但 ``call_soon_threadsafe`` 的投递与
@@ -183,16 +210,27 @@ class _HarnessPool:
     前端构造）会共享子进程与 dsh home。加上 ``user_id`` 后这种碰撞只会退化为
     「多开一个进程」，不会串号。
 
-    ## 上限
+    ## 上限（两层，缺一不可）
 
-    ``_MAX_RUNNING_THREADS`` 是同时能跑的 run 数（线程池），这里的 ``max_size``
-    是同时能持有的子进程数。两者取同一量级：子进程比线程贵得多（每个是一份
-    node runtime）。超出即拒绝（``BUSY``），不排队——排队会把用户拖到
-    超时都看不到反馈，而 dsh 只是可选后端，快速失败让用户切回 pi 体验更好。
+    :func:`_max_running_from_env`（env ``FACHUAN_DSH_MAX_RUNNING``，默认 8）同时是
+    三者：线程池的 ``max_workers``、本类的 ``max_size``、:class:`ConcurrencyGate`
+    的容量。``max_size`` 只管**本进程**的在飞子进程（含后台关闭中的），闸门把同一
+    上限铺到**整个集群**（Redis ZSET 租约；无 Redis 时退化为进程内信号量）——
+    少了它，多 worker 部署下每个 worker 各 8 个子进程，全机就没有上限了。
+    子进程比线程贵得多（每个是一份 node runtime），所以超出即拒绝（``BUSY``），
+    不排队——排队会把用户拖到超时都看不到反馈，而 dsh 只是可选后端，快速失败让
+    用户切回 pi 体验更好。
+
+    ## 池位与闸门配额一一对应
+
+    每个成功 ``acquire`` 占住一格闸门，只有三种出口会还回去：``release`` 成功 pop
+    掉一个 harness、``reset`` 清池、以及 acquire 自己失败时的回滚。泄漏一格就等于
+    后面所有请求白拿 ``BUSY``，所以三条出口全部写在本类里、不交给调用方。
     """
 
-    def __init__(self, max_size: int = _MAX_RUNNING_THREADS) -> None:
-        self._max_size = max(1, max_size)
+    def __init__(self, max_size: int | None = None) -> None:
+        self._max_size = max(1, max_size if max_size is not None else _max_running_from_env())
+        self._gate = ConcurrencyGate(_GATE_NAME, self._max_size)
         self._harnesses: dict[tuple[int | None, str], DeepSeekHarness] = {}
         #: 已 pop 但仍在后台关闭中的 harness（同 key 再次 acquire 时等它关完再开新的）。
         self._closing: dict[tuple[int | None, str], threading.Thread] = {}
@@ -218,12 +256,33 @@ class _HarnessPool:
         """取（或新建并启动）本会话的 harness。
 
         Raises:
-            BackendError: ``BUSY``（池满）/ ``UNAVAILABLE``（runtime 起不来）。
+            BackendError: ``BUSY``（全机闸门已满 / 同会话在跑 / 池满）/
+                ``UNAVAILABLE``（runtime 起不来）。
 
         为什么启动放在池里而不是 ``stream`` 里：``start()`` 失败就是「后端不可用」，
         这个分类属于池的生命周期，应该在拿到 harness 之前就分好。
+
+        闸门**先于**池内查重占位：跨 worker 的容量上限是绝对上限，本进程已满时
+        再去碰 Redis 没意义；而只要这一格最终没换成 harness（同会话在跑 / 池满 /
+        启动失败 / 被取消），``finally`` 都会把它还回去。
         """
-        key = self.key_for(ctx)
+        if not self._gate.try_acquire():
+            raise BackendError(
+                BackendErrorKind.BUSY,
+                f"dsh 执行位已满（全机并发上限 {self._gate.size}），请稍后重试",
+                retryable=True,
+            )
+        opened = False
+        try:
+            harness = self._open_harness(self.key_for(ctx), config)
+            opened = True
+            return harness
+        finally:
+            if not opened:
+                self._gate.release()
+
+    def _open_harness(self, key: tuple[int | None, str], config: DeepSeekHarnessConfig) -> DeepSeekHarness:
+        """在已占到的闸门配额里查重 / 占池位 / 启动 harness。"""
         while True:
             with self._lock:
                 existing = self._harnesses.get(key)
@@ -273,6 +332,7 @@ class _HarnessPool:
         with self._lock:
             harness = self._harnesses.pop(key, None)
             if harness is None:
+                # 没占过池位（未知会话 / 重复释放）：也就没占过闸门，不能还。
                 return
             closer = threading.Thread(
                 target=self._close_in_background,
@@ -281,6 +341,10 @@ class _HarnessPool:
                 daemon=True,
             )
             self._closing[key] = closer
+        # 池位与闸门配额一一对应：pop 掉一个 harness 就还一格。后台关闭期间
+        # ``_closing`` 仍计入 max_size（本进程不会超），Redis 上那一格提前几百毫秒
+        # 归还，最坏只是短暂少算一个正在退出的子进程。
+        self._gate.release()
         closer.start()
 
     def _close_in_background(self, key: tuple[int | None, str], harness: DeepSeekHarness) -> None:
@@ -300,6 +364,8 @@ class _HarnessPool:
             self._harnesses.clear()
             closing = list(self._closing.values())
         for harness in harnesses:
+            # 清池即还配额：池里每一格都对应一格闸门（见 acquire / release）。
+            self._gate.release()
             try:
                 harness.close()
             except Exception:
@@ -560,7 +626,7 @@ class DshBackend:
         self._results = BoundedResultStore()
         self._tool_names = {}
         self._pool = pool if pool is not None else get_pool()
-        self._executor = ThreadPoolExecutor(max_workers=_MAX_RUNNING_THREADS, thread_name_prefix="dsh-run")
+        self._executor = ThreadPoolExecutor(max_workers=_max_running_from_env(), thread_name_prefix="dsh-run")
 
     def result_for(self, run_id: str) -> DshRunResult | None:
         """取某一轮的收尾事实；未跑过 / 本轮异常时为 ``None``。"""
