@@ -171,7 +171,10 @@ class TestThreadSensitiveAudit:
         # executor」收敛（`preservation_renewal_api` 的抽取改 ThreadPoolExecutor，其余 9 处
         # 改回默认 True）；余下 +5 来自并行会话（document_parsing 回调、enterprise_data、
         # agent 流式），此处只把锚点对齐现状，不改变判定口径。
-        _BASELINE = 65
+        # 2026-12-18 → 66：image_rotation `arun_ocr` 页级 OCR 是 CPU/网络密集长任务，改
+        # `thread_sensitive=False` + Semaphore 真并发（page.save 仍默认 True 留在主线程）；
+        # 单页一次调用，不涉及短 DB 查询/轮询。
+        _BASELINE = 66
         root = Path(__file__).resolve().parents[4] / "apps"
         found = self._count_thread_insensitive(root)
         total = sum(found.values())

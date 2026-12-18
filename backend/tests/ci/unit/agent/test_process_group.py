@@ -120,12 +120,13 @@ class TestRealProcessGroup:
     def test_already_exited_process_is_noop(self) -> None:
         """已退出的子进程（收尾路径常见）不得抛异常。"""
 
-        async def scenario() -> None:
+        async def scenario() -> int | None:
             proc = await asyncio.create_subprocess_exec(sys.executable, "-c", "pass", start_new_session=True)
             await proc.wait()
             await terminate_process_group(proc)
+            return proc.returncode
 
-        asyncio.run(scenario())
+        assert asyncio.run(scenario()) == 0
 
 
 class TestTestDoubleTolerance:
@@ -138,7 +139,9 @@ class TestTestDoubleTolerance:
         assert proc.kill.call_count == 1
 
     def test_object_without_kill_does_not_raise(self) -> None:
-        asyncio.run(terminate_process_group(SimpleNamespace(returncode=None)))
+        proc = SimpleNamespace(returncode=None)
+        asyncio.run(terminate_process_group(proc))
+        assert proc.returncode is None
 
     def test_exited_stub_falls_back_to_kill_only(self) -> None:
         proc = MagicMock()
