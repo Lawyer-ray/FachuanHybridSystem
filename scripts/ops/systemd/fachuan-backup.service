@@ -10,6 +10,13 @@
 # （HOME 由 systemd 按 User= 的 passwd 记录设置）。要换目录/异机目标，在 .env 之外
 # 用 `sudo systemctl edit fachuan-backup.service` 追加 Environment=FACHUAN_DB_BACKUP_DIR=...
 # --cloud：云端同步失败即非 0 退出，失败会体现在 unit 状态里。
+#
+# ⚠️ 首次 bootstrap 必须先选一（否则 nightly 每天都 fail，unit 状态变 failed）：
+#   (a) 先在 Admin「云存储账号」里配一个勾了「作为系统备份目标」的账号（脚本默认
+#       FACHUAN_BACKUP_TO_CLOUD 开启，没目标就会以非 0 退出）；或
+#   (b) 暂时不上云：sudo systemctl edit fachuan-backup.service 追加
+#       [Service] / Environment=FACHUAN_BACKUP_TO_CLOUD=0
+# 本地落地目录与保留份数仍照常生效，只是不做云端同步。
 
 [Unit]
 Description=Fachuan daily backup (database + media, scripts/backup-db.sh --cloud)

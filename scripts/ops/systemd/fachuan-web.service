@@ -7,9 +7,12 @@
 #   sudo bash scripts/ops/install_systemd.sh          # 安装到 /etc/systemd/system
 #
 # 占位符（由安装脚本替换）：
-#   @REPO@    仓库根绝对路径
-#   @PYTHON@  backend/.venv 的解释器（$REPO/backend/.venv/bin/python）
-#   @USER@    运行服务的系统用户（默认安装者 / sudo 的 $SUDO_USER，可用 --user 覆盖）
+#   @REPO@        仓库根绝对路径
+#   @PYTHON@      backend/.venv 的解释器（$REPO/backend/.venv/bin/python）
+#   @USER@        运行服务的系统用户（默认安装者 / sudo 的 $SUDO_USER，可用 --user 覆盖）
+#   @WEB_WORKERS@ uvicorn worker 数；安装脚本从 backend/.env 读 WEB_CONCURRENCY，
+#                 其次 UVICORN_WORKERS，两者都缺省时用 4（改 worker 数请改 .env
+#                 后重新渲染安装，不要把数字写回本模板）
 
 [Unit]
 Description=Fachuan Web (Django ASGI via uvicorn, 127.0.0.1:8002)
@@ -20,13 +23,16 @@ Wants=network-online.target
 Type=simple
 User=@USER@
 WorkingDirectory=@REPO@/backend/apiSystem
-# .env 由应用自己也会读；这里再喂一份给进程环境（systemd 不支持引号转义，值请写裸值）
+# .env 由应用自己也会读；这里再喂一份给进程环境（systemd 不支持引号转义，值请写裸值）。
+# 注：EnvironmentFile 的优先级高于下面的 Environment=，但两者取自同一个 .env
+# （@WEB_WORKERS@ 就是从这个文件渲染出来的），所以不会不一致。
 EnvironmentFile=@REPO@/backend/.env
 Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
-# worker 数默认 4（与 ExecStart 的 --workers 4 一致），多核机器可调大；
-# 调大前先核算 PostgreSQL max_connections（uvicorn workers + qcluster workers + 各自连接池）。
-Environment=WEB_CONCURRENCY=4
-ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers 4
+# worker 数：Environment 与 ExecStart 的 --workers 必须同值（拓扑判定与真实进程数对齐），
+# 两处都填同一个 @WEB_WORKERS@ 占位符。多核机器可调大，但调大前先核算
+# PostgreSQL max_connections：(uvicorn workers + qcluster workers) x 每 worker 线程/连接上限。
+Environment=WEB_CONCURRENCY=@WEB_WORKERS@
+ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers @WEB_WORKERS@
 Restart=always
 RestartSec=3
 # 停服务时把整个进程组（worker 子进程）一起收掉，避免孤儿进程占着 8002

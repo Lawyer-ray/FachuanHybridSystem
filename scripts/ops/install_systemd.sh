@@ -4,7 +4,7 @@
 #
 # 为什么要有这个脚本：systemd unit 里必须写**绝对路径**（仓库位置、venv 解释器、运行用户），
 # 而这三样每台机器都不同，把路径写死在仓库里等于把 unit 绑在某个开发者目录上。
-# 所以仓库里存的是带 @REPO@/@PYTHON@/@USER@ 占位符的模板，由本脚本渲染。
+# 所以仓库里存的是带 @REPO@/@PYTHON@/@USER@/@WEB_WORKERS@ 占位符的模板，由本脚本渲染。
 #
 # 用法：
 #   bash scripts/ops/install_systemd.sh --print            # 渲染结果打到 stdout（不安装）
@@ -20,6 +20,10 @@
 # 兼容 macOS 自带 bash 3.2：不用关联数组；变量引用一律 ${VAR}（避免后跟全角字符）。
 #
 # 退出码：0 成功；1 环境/参数错误或安装失败；--dry-run 下 systemd-analyze 的非零只警告不计失败。
+#
+# @WEB_WORKERS@：从 backend/.env 读 WEB_CONCURRENCY，其次 UVICORN_WORKERS，两者都缺省时用 4；
+# 非数字或 <1 的值会警告并回退 4。改 worker 数改 .env 后重新渲染安装即可，
+# 不要把数字写回 unit 模板（模板只存占位符）。
 
 set -euo pipefail
 
@@ -48,7 +52,7 @@ cleanup() {
 trap cleanup EXIT
 
 usage() {
-  sed -n '3,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # ── 参数解析 ────────────────────────────────────────────────
@@ -103,6 +107,44 @@ if [ ! -x "${PY}" ]; then
   warn "未找到解释器 ${PY}（渲染结果仍按该路径生成；正式安装前请先在 backend/ 运行 uv sync）"
 fi
 
+# ── worker 数 ───────────────────────────────────────────────
+# 从 backend/.env 读一个键的裸值（去引号与空白）；读不到就输出空串。
+read_env_value() {
+  local key="$1" line
+  [ -f "${ENV_FILE}" ] || return 0
+  line="$(grep -E "^[[:space:]]*${key}=" "${ENV_FILE}" | tail -n 1 || true)"
+  [ -n "${line}" ] || return 0
+  # 去掉值后的行内注释、引号与空白（.env 写法容忍度，不依赖严格的 parser）
+  printf '%s' "${line#*=}" | sed -e 's/#.*$//' -e 's/[[:space:]]//g' -e 's/"//g' -e "s/'//g"
+}
+
+# web worker 数：WEB_CONCURRENCY > UVICORN_WORKERS > 4。写进 unit 的 Environment 和 --workers，
+# 两处必须同值（否则 uvicorn 起的进程数与 WEB_CONCURRENCY 拓扑判定对不上）。
+resolve_web_workers() {
+  local raw
+  raw="$(read_env_value WEB_CONCURRENCY)"
+  [ -n "${raw}" ] || raw="$(read_env_value UVICORN_WORKERS)"
+  if [ -z "${raw}" ]; then
+    printf '4'
+    return 0
+  fi
+  case "${raw}" in
+    *[!0-9]*)
+      warn "backend/.env 的 worker 数 '${raw}' 不是纯数字，回退 4"
+      printf '4'
+      return 0
+      ;;
+  esac
+  if [ "${raw}" -lt 1 ]; then
+    warn "backend/.env 的 worker 数 ${raw} 小于 1，回退 4"
+    printf '4'
+    return 0
+  fi
+  printf '%s' "${raw}"
+}
+
+WEB_WORKERS="$(resolve_web_workers)"
+
 # ── 渲染 ────────────────────────────────────────────────────
 # sed 用 | 作分隔符（路径里含 /），替换串里的 \ & | 需转义
 escape_sed() {
@@ -120,9 +162,10 @@ render_unit() {
   sed -e "/^[[:space:]]*#/!s|@REPO@|${repo_esc}|g" \
       -e "/^[[:space:]]*#/!s|@PYTHON@|${py_esc}|g" \
       -e "/^[[:space:]]*#/!s|@USER@|${user_esc}|g" \
+      -e "/^[[:space:]]*#/!s|@WEB_WORKERS@|${WEB_WORKERS}|g" \
       "${src}" > "${dst}"
   # 兜底：指令行上残留任何占位符都说明模板写错了（例如拼错形式），装上去就是错路径
-  if sed -e 's/#.*$//' "${dst}" | grep -q -e '@REPO@' -e '@PYTHON@' -e '@USER@'; then
+  if sed -e 's/#.*$//' "${dst}" | grep -q -e '@REPO@' -e '@PYTHON@' -e '@USER@' -e '@WEB_WORKERS@'; then
     die "渲染后仍残留占位符: ${dst}"
   fi
   chmod 644 "${dst}"
@@ -151,6 +194,7 @@ render_all_into() {
 say "仓库根: ${REPO}"
 say "运行用户: ${DEST_USER}"
 say "解释器: ${PY}"
+say "web worker 数: ${WEB_WORKERS}（来自 backend/.env 的 WEB_CONCURRENCY / UVICORN_WORKERS，缺省 4）"
 
 case "${MODE}" in
   print)

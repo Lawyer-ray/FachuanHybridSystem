@@ -12,7 +12,28 @@
 #
 # 前置：后端由 fachuan-web.service 起在 127.0.0.1:8002（systemd unit 里只绑本地回环，
 # 所以**必须**有这层反代对外），且已跑过 `python manage.py collectstatic --noinput`。
-# HTTPS 请在 server 块外加证书配置（certbot 等），本示例只写 80 端口的内网形态。
+#
+# ── TLS / 协议分支（部署前先选定一种，两种配反了都是全站打不开）──────────────
+# 下面只写了 80 端口的内网形态。要上 HTTPS 时按这个骨架加 server 块：
+#   server {
+#       listen 80;
+#       server_name your.domain;
+#       return 301 https://$host$request_uri;      # 80 全跳 443
+#   }
+#   server {
+#       listen 443 ssl http2;
+#       server_name your.domain;
+#       ssl_certificate     /etc/letsencrypt/live/your.domain/fullchain.pem;
+#       ssl_certificate_key /etc/letsencrypt/live/your.domain/privkey.pem;
+#       ...  # 其余 location 与下面 80 端口那份相同（含 X-Forwarded-Proto $scheme）
+#   }
+# 证书用 certbot：sudo apt install certbot python3-certbot-nginx && sudo certbot --nginx
+#
+# 两分支对应的 .env（二选一，配错就是全站 301 到没人监听的 https）：
+#   (a) 有 TLS：本文件的 location 已传 X-Forwarded-Proto $scheme，.env 设
+#       DJANGO_SECURE_PROXY_SSL_HEADER=true（Django 才知道外部是 https）
+#   (b) 纯内网 HTTP（只有 80，无证书）：.env 必须设 SECURE_SSL_REDIRECT=false，
+#       否则非 DEBUG 下 Django 默认 true，请求会被 301 到 https://… 而本机没监听 443
 
 server {
     listen 80;
@@ -76,11 +97,27 @@ server {
 
     # 受保护 media：**只允许内部重定向**（Django 鉴权后发 X-Accel-Redirect）。
     # 对应 settings 的 MEDIA_X_ACCEL_PREFIX=/protected_media/：
-    # 非空时 /api/v1/media/... 只做鉴权，字节由 nginx 从这里送出，
+    # 非空时 /media/... 只做鉴权，字节由 nginx 从这里送出，
     # 外部直接请求 /protected_media/... 会被 internal 拦掉（404），不会绕过鉴权。
+    # 注意：对外 URL 是 /media/（settings.MEDIA_URL），不是 /api/v1/media/。
+    # alias 必须与 settings.MEDIA_ROOT 一致（默认 backend/apiSystem/media/），
+    # 不一致时 nginx 找不到文件回 404（且日志里只在 nginx error.log 看得到）。
     location /protected_media/ {
         internal;
         alias @REPO@/backend/apiSystem/media/;
+    }
+
+    # 受保护 media 的对外入口：**必须显式代理给 Django**（不能靠兜底 location / 隐式匹配）。
+    # 鉴权（JWT 头 / ?token= / 短时下载票据 / Session）在 Django 里做，通过后才回
+    # X-Accel-Redirect 让 nginx 从上面那个 internal location 吐字节。
+    # proxy_buffering off：未配 MEDIA_X_ACCEL_PREFIX 时由 Django 流式读文件，缓冲会把
+    # 大文件整份攒在内存再吐（且超时）；开了 X-Accel 也无害。
+    location /media/ {
+        proxy_pass http://127.0.0.1:8002;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
     }
 
     # 兜底：其余路径（Django admin 页面等）反代到后端。

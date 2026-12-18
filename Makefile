@@ -150,6 +150,7 @@ broker-health: ## 探活中央 Key Broker (/healthz)
 	@bash scripts/key_broker.sh health
 
 # ── 微信（本机）投递 helper 运维（:8014，launchd com.user.fachuan-wechat-helper；安装: bash deploy/install.sh）──
+# 注：deploy/ 不在本仓库（macOS 专用）；Ubuntu 生产部署走 scripts/ops/install_systemd.sh。
 # 它不属于上面那个公网栈：make stop / make start 不管它，停起用下面的独立目标。
 wechat-helper-build: ## 编译微信投递二进制到 scripts/wechat/bin/（产物不入库，装服务前先跑）
 	@$(MACOS_GUARD)
@@ -202,9 +203,14 @@ install-hooks: ## 安装 git pre-push hook（推送前自动运行本地 CI）
 
 # ============================================================
 # 公网栈（nginx + gunicorn，app.xlaw.top；详见 deploy/README.md）
+#
+# ⚠️ macOS 公网栈专用：deploy/ 下的脚本（install.sh / publish.sh / launchd plist）不在本仓库，
+#    下面这些目标（publish / start / stop / prod-restart / prod-logs）只在本机 macOS 有意义。
+#    Ubuntu 生产栈用 scripts/ops/install_systemd.sh 装 systemd unit + nginx 示例反代，
+#    完整步骤见 INSTALL.md §3.7（同一节也讲了 PG 调优与 .env 的反代配置）。
 # ============================================================
 
-publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效）
+publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效；macOS 专用，Ubuntu 见 INSTALL.md §3.7）
 	@bash deploy/publish.sh
 
 prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后端代码后执行）
@@ -222,7 +228,7 @@ stop: ## 停止公网栈服务（停后 app.xlaw.top 返回 502；重启 Mac 会
 	done
 	@echo "$(YELLOW)公网栈已停止。注意：直接 kill 进程会被 KeepAlive 立即拉活，停止必须用本命令（bootout 注销）$(NC)"
 
-start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.sh）
+start: ## 启动公网栈服务（macOS 专用；plist 未安装时先跑 bash deploy/install.sh）
 	@$(MACOS_GUARD)
 	@bash scripts/ensure_postgres.sh
 	@for svc in key-broker nginx gunicorn qcluster; do \
@@ -258,6 +264,8 @@ tunnel-logs: ## 跟随 cloudflared + 看门狗日志
 	@tail -f $(HOME)/.cloudflared/tunnel.log $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log
 
 # ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
+# 注：deploy/ 不在本仓库，安装脚本只在本机 macOS 上有；Ubuntu 用 fachuan-backup.timer
+# （scripts/ops/install_systemd.sh 装，首次无云目标的 bootstrap 二选一见 INSTALL.md §3.7）
 backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；云端失败即非 0 退出）
 	@bash scripts/backup-db.sh --cloud
 
