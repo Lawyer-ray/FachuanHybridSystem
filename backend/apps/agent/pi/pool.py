@@ -12,6 +12,14 @@
 MCP 已经共享为一份常驻（见 ``shared_mcp.py``），进程本身的造价可接受；
 「池」的作用退化为**限制并发数 + 统一进程构造**（配置渲染、临时目录、env 清洗）。
 
+## 全机并发闸门（ZSET 租约）
+
+Redis 可用时容量是**跨 worker 共享**的（ZSET 租约：member=lease_id，score=过期时间戳），
+不可用时降级为进程内信号量、容量按进程数折算。
+
+- ``FACHUAN_AGENT_POOL_LEASE_TTL_S``：租约 TTL（默认 3600s，必须盖住 detached 任务上限）；
+- ``FACHUAN_AGENT_PROCESS_COUNT`` / ``FACHUAN_LLM_PROCESS_COUNT``：降级路径的折算进程数（默认 1）。
+
 ## 生命周期
 
 每次 ``acquire()``：解析稳定目录（``session_store.layout``）→ 渲染 pi 配置
@@ -33,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -161,14 +170,22 @@ class PiProcessPool:
 
     def __init__(self, config: PoolConfig | None = None) -> None:
         self._config = config or PoolConfig()
-        self._semaphore = asyncio.Semaphore(max(1, self._config.size))
+        # 进程内信号量只在**降级路径**（Redis 不可用 / 闸门报错）生效，容量要按
+        # 进程数折算：2 个 worker 各开 ``size`` 个等于把全机容量翻倍（见 degraded_capacity）。
+        self._degraded_size = degraded_capacity(self._config.size)
+        self._semaphore = asyncio.Semaphore(self._degraded_size)
         self._closed = False
         #: 正在排队的请求数（用于告诉前端「前方 N 人」）
         self._waiting = 0
         self._waiting_lock = asyncio.Lock()
+        #: 本进程当前持有的 Redis 租约数（Redis 路径上「本进程已占满」的可见性来源）
+        self._active_leases = 0
+        #: 最近一次 Redis 占位是否撞到满员（跨 worker 容量满的零 RTT 信号，见 :meth:`saturated`）
+        self._lease_gate_full = False
 
     @property
     def size(self) -> int:
+        """全机并发容量（跨 worker 共享的总数，Redis 路径由 ZSET 执行）。"""
         return max(1, self._config.size)
 
     @property
@@ -178,54 +195,81 @@ class PiProcessPool:
 
     @property
     def saturated(self) -> bool:
-        """执行位是否已全部占满（新请求会排队）。"""
-        return self._semaphore.locked()
+        """执行位是否已全部占满（新请求会排队）。
+
+        三个来源取或，缺一个 Redis 路径就会恒为 False（旧实现只看进程内信号量）：
+
+        - 进程内信号量已锁：降级路径的真实占满；
+        - 本进程已占满全部 Redis 租约（``_active_leases``）；
+        - 最近一次 Redis 占位撞到满员（``_lease_gate_full``）——别的 worker 占着容量时
+          本进程无从零代价得知，只能记「上次占位被拒」这个乐观记忆，成功占位/释放时清掉。
+        """
+        return self._semaphore.locked() or self._lease_gate_full or self._active_leases >= self.size
 
     @contextlib.asynccontextmanager
     async def _slot(self) -> AsyncIterator[None]:
         """取一个执行位；满员时带排队超时，不无限挂死。
 
-        P2-2 全机并发闸门：Redis 可用时走分布式计数（跨 worker 共享
-        容量），不可用（或闸门操作本身失败）退化为进程内 asyncio.Semaphore。
+        全机并发闸门：Redis 可用时走分布式 ZSET 租约（跨 worker 共享容量），
+        不可用（或闸门操作本身失败）退化为进程内 asyncio.Semaphore。
 
         Raises:
             PoolQueueTimeoutError: 排队超过 ``queue_timeout``。
         """
-        # P2-2：Redis 分布式信号量路径。闸门占位/释放是同步网络 IO，
-        # 必须放线程里跑，否则每次闸门操作都阻塞整个事件循环（所有 SSE 一起卡）。
+        # Redis 分布式租约路径。占位/释放/续期都是同步网络 IO，必须放线程里跑，
+        # 否则每次闸门操作都阻塞整个事件循环（所有 SSE 一起卡）。
         redis_gate = _try_redis_slot(self.size)
         if redis_gate is not None and await self._acquire_redis_slot(redis_gate):
+            heartbeat = asyncio.create_task(self._renew_lease_loop(redis_gate))
             try:
                 yield
             finally:
+                # 先停心跳再归还：放心跳继续跑会在槽位已释放后 ZADD 回来（不复活已 ZREM
+                # 的成员，但会白发一次 RTT）。
+                heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await heartbeat
+                self._active_leases = max(0, self._active_leases - 1)
                 # to_thread 的线程不受 await 取消影响，release 必然执行完（同原同步语义）
                 await asyncio.to_thread(redis_gate.release)
+                # 释放后乐观地认为「又有空位了」；真满的话下次占位立刻再置回 True。
+                self._lease_gate_full = False
             return
 
         # 进程内信号量路径：本来就没有 Redis，或闸门刚刚报错降级（见 _acquire_redis_slot）
         timeout = self._config.queue_timeout
-        if timeout <= 0:
-            async with self._semaphore:
+        queued = self._semaphore.locked()
+        if queued:
+            await self._announce_queue()
+        try:
+            if timeout <= 0:
+                async with self._semaphore:
+                    yield
+                return
+            try:
+                await asyncio.wait_for(self._semaphore.acquire(), timeout=timeout)
+            except TimeoutError as exc:
+                raise PoolQueueTimeoutError(f"agent 执行位已满，排队超过 {timeout:.0f} 秒（容量 {self.size}）") from exc
+            try:
                 yield
-            return
-        try:
-            await asyncio.wait_for(self._semaphore.acquire(), timeout=timeout)
-        except TimeoutError as exc:
-            raise PoolQueueTimeoutError(f"agent 执行位已满，排队超过 {timeout:.0f} 秒（容量 {self.size}）") from exc
-        try:
-            yield
+            finally:
+                self._semaphore.release()
         finally:
-            self._semaphore.release()
+            if queued:
+                await self._leave_queue()
 
     async def _acquire_redis_slot(self, redis_gate: _RedisGate) -> bool:
-        """在分布式闸门上等到一个执行位。
+        """在分布式租约闸门上等到一个执行位。
 
         Returns:
-            ``True`` = 已拿到执行位（调用方必须在退出时 ``release``）；
+            ``True`` = 已拿到租约（调用方必须在退出时 ``release``）；
             ``False`` = 闸门不可用，调用方改走进程内信号量。
 
         Raises:
             PoolQueueTimeoutError: 等到 ``queue_timeout`` 仍无空位（真容量满）。
+
+        满员时如实登记排队（:meth:`_announce_queue`）并置 ``_lease_gate_full``：
+        Redis 路径下「前方 N 人」与 ``saturated`` 才不会恒为 0/False。
 
         S37-09（2026-11-23 二轮审计）：原实现把 ``try_acquire`` 的两个失败面
         （Redis 报错 / 容量满）当同一个 ``False``，每 0.2 秒重试一次直到
@@ -238,20 +282,54 @@ class PiProcessPool:
         """
         timeout = self._config.queue_timeout
         deadline = asyncio.get_event_loop().time() + (timeout if timeout > 0 else 3600)
+        queued = False
+        try:
+            while True:
+                try:
+                    if await asyncio.to_thread(redis_gate.try_acquire):
+                        self._active_leases += 1
+                        self._lease_gate_full = False
+                        return True
+                except _RedisGateUnavailable:
+                    self._lease_gate_full = False
+                    logger.warning(
+                        "Redis 执行位闸门不可用，本次降级为进程内信号量（容量 %s）",
+                        self._degraded_size,
+                        exc_info=True,
+                    )
+                    return False
+                self._lease_gate_full = True
+                if not queued:
+                    queued = True
+                    await self._announce_queue()
+                if timeout > 0 and asyncio.get_event_loop().time() >= deadline:
+                    raise PoolQueueTimeoutError(f"agent 执行位已满，排队超过 {timeout:.0f} 秒（全机容量 {self.size}）")
+                await asyncio.sleep(_POOL_POLL_INTERVAL_SECONDS)
+        finally:
+            if queued:
+                await self._leave_queue()
+
+    async def _renew_lease_loop(self, redis_gate: _RedisGate) -> None:
+        """持有期间的心跳：每 :data:`_POOL_LEASE_HEARTBEAT_SECONDS` 秒 renew 一次。
+
+        为什么不心跳不行：普通任务几百秒就结束，但 detached 任务上限 1800s
+        （``services/chat/detached.py``）。没有心跳就只能把租约 TTL 设得比任务上限长，
+        那么进程被 SIGKILL 后残留的槽位要等 TTL 才回收；有心跳后 TTL 只是
+        「心跳停止多久算死」，容量在进程猝死后一个 TTL 内自愈。
+        """
         while True:
+            await asyncio.sleep(_POOL_LEASE_HEARTBEAT_SECONDS)
             try:
-                if await asyncio.to_thread(redis_gate.try_acquire):
-                    return True
+                renewed = await asyncio.to_thread(redis_gate.renew)
             except _RedisGateUnavailable:
-                logger.warning(
-                    "Redis 执行位闸门不可用，本次降级为进程内信号量（容量 %s）",
-                    self.size,
-                    exc_info=True,
-                )
-                return False
-            if timeout > 0 and asyncio.get_event_loop().time() >= deadline:
-                raise PoolQueueTimeoutError(f"agent 执行位已满，排队超过 {timeout:.0f} 秒（全机容量 {self.size}）")
-            await asyncio.sleep(0.2)
+                logger.warning("Redis 执行位租约续期失败 lease=%s（下次心跳重试）", redis_gate.lease_id, exc_info=True)
+                continue
+            if not renewed:
+                # 自己的 member 已不在 ZSET（租约过期被回收 / 键被清空）：再续也续不回来
+                # （renew 只更新已存在的 member），停心跳并留痕——此时全机容量已不再
+                # 把这轮算进去，但正在进行的对话不该被强行打断。
+                logger.warning("Redis 执行位租约已失效 lease=%s（停止续期）", redis_gate.lease_id)
+                return
 
     async def _announce_queue(self) -> None:
         """登记排队并回调前端可见的排队位置。"""
@@ -335,9 +413,6 @@ class PiProcessPool:
         run_config_dir: Path | None = None
         session: PiRpcSession | None = None
         aborted = False
-        queued = self._semaphore.locked()
-        if queued:
-            await self._announce_queue()
         try:
             async with self._slot():
                 try:
@@ -431,8 +506,6 @@ class PiProcessPool:
                 _remove_temp_root(isolated_root)
             if run_config_dir is not None:
                 _remove_temp_root(run_config_dir)
-            if queued:
-                await self._leave_queue()
 
     async def close(self) -> None:
         """停用闸门（在途请求各自收尾，本类不再持有长期资源）。"""
@@ -445,29 +518,75 @@ class PiProcessPool:
         await self.close()
 
 
-# ── P2-2 全机并发闸门（Redis 计数信号量）────────────────────────────────────
+# ── 全机并发闸门（Redis ZSET 租约）────────────────────────────────────────────
 
-_GLOBAL_SEM_KEY = "agent:pool:global_count"
+#: 跨 worker 共享的执行位租约 ZSET：``member = lease_id``（uuid），``score = 过期时间戳(ms)``。
+_LEASE_KEY = "agent:pool:global_leases"
 
-#: 闸门计数 TTL（秒）：进程崩溃后计数靠它兜底归零。
-_GATE_TTL_SECONDS = 300
+#: 租约 TTL（秒）环境变量。默认 3600 秒，必须盖住 detached 任务上限
+#: （``services/chat/detached.py`` 的 ``DETACHED_TIMEOUT_S`` = 1800s）：TTL 比任务上限
+#: 短时，长任务还在跑租约已过期，槽位被别的 worker 回收走 → 全机容量超发。
+LEASE_TTL_ENV = "FACHUAN_AGENT_POOL_LEASE_TTL_S"
+DEFAULT_LEASE_TTL_SECONDS = 3600.0
 
-#: 占位脚本：INCR 与 EXPIRE 必须原子。分两次往返时「INCR 成功、EXPIRE 丢失」
-#: 会留下一个没有 TTL 的计数，永久泄漏成「容量永远满」。
+#: 持有期间的心跳间隔（秒）：远小于 TTL，一次续期失败还有多次重试机会。
+_POOL_LEASE_HEARTBEAT_SECONDS = 60.0
+
+#: 满员时的重试间隔（秒）。
+_POOL_POLL_INTERVAL_SECONDS = 0.2
+
+#: 降级（无 Redis）路径按进程数折算容量时读的进程数环境变量。
+#: 优先 ``FACHUAN_AGENT_PROCESS_COUNT``，没配时沿用 LLM 侧同口径的
+#: ``FACHUAN_LLM_PROCESS_COUNT``（生产两处进程数相同，不必配两遍）。
+PROCESS_COUNT_ENV = "FACHUAN_AGENT_PROCESS_COUNT"
+FALLBACK_PROCESS_COUNT_ENV = "FACHUAN_LLM_PROCESS_COUNT"
+
+#: 占位脚本（原子）：先清过期成员 → ZCARD 判满 → ZADD 自己 → 只在 TTL 变短时才 PEXPIRE。
+#:
+#: - 清理必须排在判满之前：进程被 SIGKILL 后没人续期的残留成员，靠这一步回收，
+#:   否则「容量永远满」；
+#: - ``PTTL < ttl_ms`` 才 PEXPIRE（同 ``redis_lease`` 的「只延长不缩短」）：短 TTL 的
+#:   占位若把整把键改到更早到期，长租约连同成员会一起蒸发，并发上限静默失守。
+#: ARGV: now_ms / ttl_ms / size / lease_id；返回 1=占到，0=满员。
 _GATE_ACQUIRE_SCRIPT = """
-local current = redis.call('INCR', KEYS[1])
-redis.call('EXPIRE', KEYS[1], ARGV[1])
-return current
+local now = tonumber(ARGV[1])
+local ttl_ms = tonumber(ARGV[2])
+local size = tonumber(ARGV[3])
+local lease_id = ARGV[4]
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) >= size then
+    return 0
+end
+redis.call('ZADD', KEYS[1], now + ttl_ms, lease_id)
+local ttl_left = redis.call('PTTL', KEYS[1])
+if ttl_left < ttl_ms then
+    redis.call('PEXPIRE', KEYS[1], ttl_ms)
+end
+return 1
 """
 
-#: 释放脚本：只减不落负（迟到的 release 落在已由 TTL 归零的计数上，
-#: 普通 DECR 会把它减成负数，等于抵押掉别的 worker 的执行位）。
+#: 释放脚本：只 ZREM 自己的 member（重复释放 / 迟到释放都不会误伤兄弟槽位）。
+#: ARGV: lease_id；返回被删掉的成员数（0 表示自己的租约早已被回收）。
 _GATE_RELEASE_SCRIPT = """
-local current = tonumber(redis.call('GET', KEYS[1]) or '0')
-if current > 0 then
-    return redis.call('DECR', KEYS[1])
+return redis.call('ZREM', KEYS[1], ARGV[1])
+"""
+
+#: 续期脚本：只更新**自己**那条 member 的 score（member 不在就返回 0，
+#: 不复活已被回收的租约——否则一次迟到的续期就把别人占走的容量又塞回来）。
+#: ARGV: lease_id / expire_at_ms / ttl_ms。
+_GATE_RENEW_SCRIPT = """
+local lease_id = ARGV[1]
+local expire_at = tonumber(ARGV[2])
+local ttl_ms = tonumber(ARGV[3])
+if not redis.call('ZSCORE', KEYS[1], lease_id) then
+    return 0
 end
-return 0
+redis.call('ZADD', KEYS[1], expire_at, lease_id)
+local ttl_left = redis.call('PTTL', KEYS[1])
+if ttl_left < ttl_ms then
+    redis.call('PEXPIRE', KEYS[1], ttl_ms)
+end
+return 1
 """
 
 #: 闸门操作可能抛的具体异常（连接断 / 超时 / ACL 变更 / 协议错）。
@@ -481,6 +600,45 @@ try:  # pragma: no cover - redis 随 RedisCache 一起装，这里只为类型�
     _GATE_ERRORS = (*_GATE_ERRORS, _RedisError)
 except ImportError:  # pragma: no cover
     pass
+
+
+def resolve_lease_ttl() -> float:
+    """租约 TTL（秒）：``FACHUAN_AGENT_POOL_LEASE_TTL_S``，缺省/非法时用 3600。"""
+    raw = (os.environ.get(LEASE_TTL_ENV, "") or "").strip()
+    if not raw:
+        return DEFAULT_LEASE_TTL_SECONDS
+    try:
+        value = float(raw)
+    except ValueError:
+        logger.warning("%s=%r 不是数字，按默认 %s 秒处理", LEASE_TTL_ENV, raw, DEFAULT_LEASE_TTL_SECONDS)
+        return DEFAULT_LEASE_TTL_SECONDS
+    if value <= 0:
+        logger.warning("%s=%r 不是正数，按默认 %s 秒处理", LEASE_TTL_ENV, raw, DEFAULT_LEASE_TTL_SECONDS)
+        return DEFAULT_LEASE_TTL_SECONDS
+    return value
+
+
+def process_count() -> int:
+    """本机进程数（口径同 ``key_pool.process_count``）：未配 / 非法时按 1 个进程处理。"""
+    for name in (PROCESS_COUNT_ENV, FALLBACK_PROCESS_COUNT_ENV):
+        raw = (os.environ.get(name) or "").strip()
+        if not raw:
+            continue
+        try:
+            return max(1, min(int(raw), 32))
+        except ValueError:
+            logger.warning("%s=%r 不是整数，按 1 个进程处理", name, raw)
+            return 1
+    return 1
+
+
+def degraded_capacity(size: int) -> int:
+    """降级路径（无 Redis）的进程内并发上限：全局容量按进程数折算，至少 1。
+
+    为什么要折算：Redis 不可用时容量只能在进程内按 ``size`` 各自计数，
+    3 个进程各开 ``size`` 个就等于把全机容量放大三倍。
+    """
+    return max(1, int(size) // process_count())
 
 
 class _RedisGateUnavailable(Exception):
@@ -499,15 +657,45 @@ def _redis_sync_client() -> Any:
 
 
 class _RedisGate:
-    """极简分布式计数闸门：单条 Lua 的 INCR+EXPIRE 占位、只减不落负的 DECR 释放。
+    """跨 worker 共享执行位的 ZSET 租约闸门（自包含实现，不依赖 ``redis_lease``）。
 
-    不是可重入锁——只做跨 worker 共享容量计数。进程崩溃后计数由 TTL 归零。
+    为什么不再是固定计数 INCR/DECR：计数没有身份。进程被 ``kill -9`` 后那个 +1 只能等
+    键 TTL（旧值 300s，比 detached 任务上限 1800s 还短）整块归零，期间全机容量凭空少一格；
+    而迟到的一次 DECR 又会把别的 worker 的占位抹掉。改成带身份的 ZSET 租约后：
+
+    - 占位：清过期成员 → ZCARD 判满 → ZADD 自己，全在一段 Lua 里原子完成；
+    - 释放：``ZREM`` 只删自己的 member，重复 / 迟到释放不误伤兄弟槽位；
+    - 续期：只更新自己 member 的 score；member 已不在时返回 0，不复活被回收的租约；
+    - 自愈：进程猝死后没人续期，成员到 TTL 自动被下一次占位清掉，容量自己回来。
+
+    不是可重入锁——只做跨 worker 共享容量。
     """
 
-    def __init__(self, key: str, size: int) -> None:
+    def __init__(
+        self,
+        key: str,
+        size: int,
+        *,
+        lease_ttl_s: float | None = None,
+        lease_id: str | None = None,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self._key = key
-        self._size = size
+        self._size = max(1, int(size))
+        self._ttl_ms = int(max(1.0, lease_ttl_s if lease_ttl_s is not None else resolve_lease_ttl()) * 1000)
+        self._lease_id = lease_id or uuid.uuid4().hex
+        # 注入时钟只为一件事：把「租约过期 / 续期后不再过期」写成确定性单测。
+        self._clock = clock or time.time
         self._acquired = False
+
+    @property
+    def lease_id(self) -> str:
+        """本租约的身份（ZSET member）；日志与排障只打它，不带业务信息。"""
+        return self._lease_id
+
+    @property
+    def ttl_ms(self) -> int:
+        return self._ttl_ms
 
     def try_acquire(self) -> bool:
         """试着占一个执行位。
@@ -521,41 +709,65 @@ class _RedisGate:
         S37-09（2026-11-23 二轮审计）：原实现是裸 except + return False——
         把「Redis 故障」和「容量满」混成同一个返回值，且一行日志都不留。
 
-        EVAL 只发一次：脚本报错时不知道 INCR 有没有落地，所以不盲补 DECR
+        EVAL 只发一次且整段原子：脚本报错时不知道 ZADD 有没有落地，所以不盲补 ZREM
         （补错了会少算一个在跑的 worker，反而放开超额）；真落地了也带 TTL，
-        5 分钟内自愈。这比「永久泄漏」和「超额放行」两者都轻。
+        一个 TTL 后自愈。这比「永久泄漏」和「超额放行」两者都轻。
         """
         client = _redis_sync_client()
         if client is None:
             raise _RedisGateUnavailable("Redis 客户端不可用")
+        now_ms = int(self._clock() * 1000)
         try:
-            current = int(client.eval(_GATE_ACQUIRE_SCRIPT, 1, self._key, _GATE_TTL_SECONDS))
+            granted = int(
+                client.eval(_GATE_ACQUIRE_SCRIPT, 1, self._key, now_ms, self._ttl_ms, self._size, self._lease_id)
+            )
         except _GATE_ERRORS as exc:
             raise _RedisGateUnavailable(str(exc)) from exc
-        if current > self._size:
-            # 容量满：把刚多占的一格还回去（归还失败不影响「满员」这个结论）
-            with contextlib.suppress(*_GATE_ERRORS):
-                client.eval(_GATE_RELEASE_SCRIPT, 1, self._key)
+        if granted != 1:
             return False
         self._acquired = True
         return True
 
+    def renew(self) -> bool:
+        """续期自己那条租约（score 推到 now+TTL，并把键 TTL 一起延长）。
+
+        Returns:
+            ``True`` = 续期成功；``False`` = 自己的 member 已不在 ZSET 里
+            （租约被 TTL 回收 / 键被清空），本进程已不再占位。
+
+        Raises:
+            _RedisGateUnavailable: Redis 连不上或续期脚本报错。
+        """
+        if not self._acquired:
+            return False
+        client = _redis_sync_client()
+        if client is None:
+            raise _RedisGateUnavailable("Redis 客户端不可用")
+        expire_at = int(self._clock() * 1000) + self._ttl_ms
+        try:
+            renewed = int(client.eval(_GATE_RENEW_SCRIPT, 1, self._key, self._lease_id, expire_at, self._ttl_ms))
+        except _GATE_ERRORS as exc:
+            raise _RedisGateUnavailable(str(exc)) from exc
+        return renewed == 1
+
     def release(self) -> None:
+        """归还执行位：只 ZREM 自己的 member（幂等，重复调用不发第二次）。"""
         if not self._acquired:
             return
         self._acquired = False
         client = _redis_sync_client()
-        if client:
-            try:
-                client.eval(_GATE_RELEASE_SCRIPT, 1, self._key)
-            except Exception:
-                # best-effort 释放并发槽位：Redis 抖动不应中断调用方，
-                # 但要留痕——否则槽位泄漏表现为「后面全部排队超时」，无从查起。
-                logger.warning("释放并发槽位失败 key=%s", self._key, exc_info=True)
+        if client is None:
+            return
+        try:
+            client.eval(_GATE_RELEASE_SCRIPT, 1, self._key, self._lease_id)
+        except _GATE_ERRORS:
+            # best-effort 释放并发槽位：Redis 抖动不应中断调用方，
+            # 但要留痕——否则槽位泄漏表现为「后面全部排队超时」，无从查起。
+            logger.warning("释放并发槽位失败 key=%s lease=%s", self._key, self._lease_id, exc_info=True)
 
 
 def _try_redis_slot(size: int) -> _RedisGate | None:
-    """Redis 可用返回分布式闸门；不可用返回 None（走进程内路径）。"""
+    """Redis 可用返回分布式租约闸门；不可用返回 None（走进程内路径）。"""
     if _redis_sync_client() is None:
         return None
-    return _RedisGate(_GLOBAL_SEM_KEY, size)
+    return _RedisGate(_LEASE_KEY, size)
