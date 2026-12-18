@@ -145,6 +145,14 @@ def register_performance_configs(registry: dict[str, ConfigField]) -> None:
         description="日缓存超时时间（秒）",
     )
     # Q_CLUSTER
+    # 默认值必须与运行时真正生效的解析器对齐：Q_CLUSTER 由
+    # django_runtime.resolve_q_cluster() 读 DJANGO_Q_* 环境变量生成
+    # （workers=4、timeout=600、retry=1200、max_attempts=3、queue_limit=50、bulk=10）。
+    # 此前 registry 写的是 timeout=60、retry=60、max_attempts=1 —— 与运行时矛盾
+    # （retry 不大于 timeout，django-q 会先重投再杀进程），既误导调参，又因为
+    # settings.py 直接吃 resolve_q_cluster() 而形同死配置。
+    # timeout/retry 上限放到 86400：单任务显式 timeout 存在 7200s 的合法取值
+    # （apps/doc_converter/services/converter_service.py 入队即用），旧上限 3600 挡不住它。
     registry["performance.q_cluster.workers"] = ConfigField(
         name="performance.q_cluster.workers",
         type=int,
@@ -156,17 +164,17 @@ def register_performance_configs(registry: dict[str, ConfigField]) -> None:
     registry["performance.q_cluster.timeout"] = ConfigField(
         name="performance.q_cluster.timeout",
         type=int,
-        default=60,
+        default=600,
         min_value=1,
-        max_value=3600,
+        max_value=86400,
         description="Q_CLUSTER 任务超时时间（秒）",
     )
     registry["performance.q_cluster.retry"] = ConfigField(
         name="performance.q_cluster.retry",
         type=int,
-        default=60,
+        default=1200,
         min_value=1,
-        max_value=3600,
+        max_value=86400,
         description="Q_CLUSTER 重试间隔（秒）",
     )
     registry["performance.q_cluster.queue_limit"] = ConfigField(
@@ -188,7 +196,7 @@ def register_performance_configs(registry: dict[str, ConfigField]) -> None:
     registry["performance.q_cluster.max_attempts"] = ConfigField(
         name="performance.q_cluster.max_attempts",
         type=int,
-        default=1,
+        default=3,
         min_value=1,
         max_value=10,
         description="Q_CLUSTER 最大尝试次数",
