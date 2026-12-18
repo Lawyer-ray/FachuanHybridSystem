@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from apps.automation.services.chat.owner_config_manager import OwnerConfigManager
 from apps.batch_printing.services.execution.mac_print_executor_service import MacPrintExecutorService
@@ -73,3 +74,24 @@ class TestMacPrintExecutorService:
                 raise AssertionError("应抛出 ValidationException")
             except ValidationException as e:
                 assert "未指定打印机" in str(e)
+
+    def test_print_pdf_lp_missing(self, tmp_path: Path) -> None:
+        """环境里没有 lp（未装 CUPS 打印客户端）：报可读的校验错误，不把 FileNotFoundError 冒成 500。"""
+        from unittest.mock import patch
+
+        import pytest
+
+        from apps.core.exceptions import ValidationException
+
+        pdf = tmp_path / "case.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+
+        with (
+            patch(
+                "apps.batch_printing.services.execution.mac_print_executor_service.subprocess.run",
+                side_effect=FileNotFoundError("lp"),
+            ),
+            pytest.raises(ValidationException) as ei,
+        ):
+            MacPrintExecutorService().print_pdf(printer_name="HP", options={}, pdf_path=pdf)
+        assert "未安装 CUPS 打印客户端 (lp)" in str(ei.value)

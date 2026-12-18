@@ -41,6 +41,10 @@ LimitNOFILE=65536
 TasksMax=4096
 StandardOutput=journal
 StandardError=journal
+# 加固：新建文件默认 0640/0750（同组可读），避免服务产生的日志/缓存/导出件对 world 可读；
+# 进程不可通过 setuid/setgid 提权（服务只跑业务逻辑，不需要任何特权）。
+UMask=0027
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

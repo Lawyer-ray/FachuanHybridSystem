@@ -43,17 +43,27 @@ class TestEnsureOutputPatternSafe:
 
 
 class TestProbeDurationByFfmpeg:
+    """探测时长必须用 _find_tool 解析出的 ffmpeg 绝对路径（与 iter_ffmpeg_progress 一致）。"""
+
     def test_parses_duration(self, svc: VideoFrameExtractService) -> None:
-        with patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner:
+        with (
+            patch.object(svc, "_find_tool", return_value="/usr/local/bin/ffmpeg"),
+            patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner,
+        ):
             mock_result = MagicMock()
             mock_result.stderr = "Duration: 01:30:45.50"
             mock_result.stdout = ""
             MockRunner.return_value.run.return_value = mock_result
             result = svc._probe_duration_by_ffmpeg("/some/video.mp4")
             assert result == 1 * 3600 + 30 * 60 + 45.5
+            # 传给子进程的是解析后的绝对路径，而不是裸 "ffmpeg"
+            assert MockRunner.return_value.run.call_args.kwargs["args"][0] == "/usr/local/bin/ffmpeg"
 
     def test_no_duration_match(self, svc: VideoFrameExtractService) -> None:
-        with patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner:
+        with (
+            patch.object(svc, "_find_tool", return_value="/usr/local/bin/ffmpeg"),
+            patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner,
+        ):
             mock_result = MagicMock()
             mock_result.stderr = "no duration here"
             mock_result.stdout = ""
@@ -62,10 +72,23 @@ class TestProbeDurationByFfmpeg:
             assert result == 0.0
 
     def test_exception_returns_zero(self, svc: VideoFrameExtractService) -> None:
-        with patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner:
+        with (
+            patch.object(svc, "_find_tool", return_value="/usr/local/bin/ffmpeg"),
+            patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner,
+        ):
             MockRunner.return_value.run.side_effect = RuntimeError("cannot run")
             result = svc._probe_duration_by_ffmpeg("/some/video.mp4")
             assert result == 0.0
+
+    def test_missing_ffmpeg_returns_zero_without_running(self, svc: VideoFrameExtractService) -> None:
+        """找不到 ffmpeg：直接 0，不去跑裸 `ffmpeg`（systemd 下 PATH 可能没有它）。"""
+        with (
+            patch.object(svc, "_find_tool", return_value=None),
+            patch("apps.chat_records.services.extraction.video_frame_extract_service.SubprocessRunner") as MockRunner,
+        ):
+            result = svc._probe_duration_by_ffmpeg("/some/video.mp4")
+        assert result == 0.0
+        MockRunner.return_value.run.assert_not_called()
 
 
 # ── probe ────────────────────────────────────────────────────────

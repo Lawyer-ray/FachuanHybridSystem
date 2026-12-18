@@ -55,6 +55,25 @@ def _detect_chrome_path() -> str:  # pragma: no cover
     return r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 
 
+def _is_root_user() -> bool:
+    """当前进程是否以 root 运行（Windows 没有 geteuid，视为非 root）。"""
+    geteuid = getattr(os, "geteuid", None)
+    return bool(geteuid is not None and geteuid() == 0)
+
+
+def _needs_headless() -> bool:
+    """Linux 桌面会话缺失（无 DISPLAY 且无 WAYLAND_DISPLAY）时必须走 headless。
+
+    systemd 服务里没有 X11/Wayland 连接，Chrome 带窗口起不来（会直接退出，
+    表现为 CDP 端点一直不 ready）；macOS/Windows 有窗口系统，行为不变。
+    """
+    import platform
+
+    if platform.system().lower() != "linux":
+        return False
+    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def is_cdp_ready(port: int = _DEFAULT_CDP_PORT) -> bool:  # pragma: no cover
     """检查 CDP 端点是否可用。"""
     try:
@@ -105,8 +124,14 @@ def launch_chrome(  # pragma: no cover
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-blink-features=AutomationControlled",
-        *(extra_args or []),
     ]
+    if _is_root_user():
+        # root 身份下 Chrome 无法启用 setuid 沙箱（无 /dev/shm 权限、namespace 受限），
+        # 不关沙箱会直接崩在启动阶段；只在 root 时补，普通用户仍保留沙箱。
+        cmd.append("--no-sandbox")
+    if _needs_headless():
+        cmd.append("--headless=new")
+    cmd.extend(extra_args or [])
 
     try:
         process = subprocess.Popen(
@@ -119,7 +144,11 @@ def launch_chrome(  # pragma: no cover
             process._temp_user_data_dir = str(user_data_dir)  # type: ignore[attr-defined]
         logger.info("Chrome 启动成功 (PID=%d, port=%d)", process.pid, port)
     except FileNotFoundError:
-        raise RuntimeError(f"Chrome 未找到: {chrome_path}") from None
+        raise RuntimeError(
+            f"Chrome 未找到: {chrome_path}"
+            "（未安装或路径不对；Ubuntu 装 google-chrome-stable / chromium，"
+            "snap 版 Chromium 不可用）"
+        ) from None
     except OSError as exc:
         raise RuntimeError(f"Chrome 启动失败: {exc}") from exc
 

@@ -271,3 +271,41 @@ class TestRequireAuthOn:
             patterns = media_urlpatterns()
         assert len(patterns) == 1
         assert patterns[0].callback is serve_protected_media
+
+
+# ── 7. 私有缓存头 + Range ────────────────────────────────────────────────────
+
+
+class TestCacheControlAndRange:
+    """受保护媒体必须私有禁缓存；流式分支要支持 Range（视频/PDF 拖动进度条）。"""
+
+    def test_streaming_branch_sets_private_no_store(self, media_root: Any, media_user: Any) -> None:
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(SAMPLE_REL, user=media_user)
+        assert response.status_code == 200
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_xaccel_branch_sets_private_no_store(self, media_root: Any, media_user: Any) -> None:
+        ghost = "test_media_protected/ghost.pdf"
+        with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
+            response = _get(ghost, user=media_user)
+        assert response.status_code == 200
+        assert response["Cache-Control"] == "private, no-store"
+
+    def test_range_request_returns_206(self, media_root: Any, media_user: Any) -> None:
+        request = RequestFactory().get("/media/", HTTP_RANGE="bytes=0-7")
+        request.user = media_user
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = serve_protected_media(request, SAMPLE_REL)
+        assert response.status_code == 206
+        assert response["Content-Range"] == f"bytes 0-7/{len(SAMPLE_CONTENT)}"
+        assert response["Cache-Control"] == "private, no-store"
+        assert b"".join(response.streaming_content) == SAMPLE_CONTENT[:8]
+
+    def test_unsatisfiable_range_returns_416(self, media_root: Any, media_user: Any) -> None:
+        request = RequestFactory().get("/media/", HTTP_RANGE="bytes=9999-10000")
+        request.user = media_user
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = serve_protected_media(request, SAMPLE_REL)
+        assert response.status_code == 416
+        assert response["Content-Range"] == f"bytes */{len(SAMPLE_CONTENT)}"

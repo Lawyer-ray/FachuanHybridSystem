@@ -12,7 +12,11 @@
    - ``MEDIA_X_ACCEL_PREFIX`` 非空（如 ``/protected_media/``）：只做鉴权，
      返回 ``X-Accel-Redirect`` 响应头，文件由 nginx internal location 发送，
      Django 全程不读文件（性能最佳，适合生产）；
-   - 为空：Django ``FileResponse`` 流式返回（通用回退，适合无 nginx 场景）。
+   - 为空：Django 流式返回（通用回退，适合无 nginx 场景），复用
+     ``apps.core.http.streaming.build_range_file_response``，支持 ``Range``/206。
+
+两个分支都下发 ``Cache-Control: private, no-store``：证件扫描件、快递 PDF 不允许
+浏览器或中间代理缓存。
 
 > **安全审计 M-2（2026Q4）**：query 参数只接受 60 秒一次性下载票据，
 > 不再接受 JWT——完整 JWT 会落入 nginx access log / 浏览器历史 / Referer。
@@ -53,10 +57,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from django.conf import settings
-from django.core.exceptions import SuspiciousFileOperation
-from django.core.files.storage import default_storage
 from django.http import (
-    FileResponse,
     HttpRequest,
     HttpResponse,
     HttpResponseBase,
@@ -67,7 +68,7 @@ from django.views.decorators.http import require_http_methods
 
 from apps.core.exceptions import PermissionDenied, ValidationException
 from apps.core.http.download import content_disposition
-from apps.core.http.streaming import _DANGEROUS_CONTENT_TYPES
+from apps.core.http.streaming import _DANGEROUS_CONTENT_TYPES, build_range_file_response
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.core.services.storage_service import _get_media_root, to_media_abs
 
@@ -78,6 +79,10 @@ _auth = JWTOrSessionAuth()
 # 危险扩展名：命中即强制附件下载（与其 guess 出的 Content-Type 一并兜底，
 # 覆盖 .xsl/.mjs 等本地 MIME 库可能映射不全的类型）
 _DANGEROUS_MEDIA_EXTENSIONS = frozenset({".html", ".htm", ".svg", ".xhtml", ".xml", ".js", ".mjs", ".xsl", ".xslt"})
+
+#: 受保护媒体一律私有禁缓存：敏感文件不允许落在浏览器磁盘缓存或中间代理上。
+#: X-Accel 模式下 nginx 沿用后端响应头，这个头同样会下发给客户端。
+_PRIVATE_CACHE_CONTROL = "private, no-store"
 
 
 def _is_dangerous_media(abs_path: Path, content_type: str) -> bool:
@@ -136,14 +141,23 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
         if force_download:
             # nginx 沿用后端返回的 Content-Type / Content-Disposition 头
             response["Content-Disposition"] = _attachment_disposition(abs_path.name)
+        response["Cache-Control"] = _PRIVATE_CACHE_CONTROL
         return response
 
-    # 流式回读统一走 storage API：相对路径经 Django storage 的 safe_join 收敛，
-    # 不以用户输入直接构造文件系统路径
+    # 流式回读复用 core/http/streaming 的 Range 实现（视频/PDF 拖动进度条要 206）。
+    # abs_path 已由 to_media_abs 收敛在 MEDIA_ROOT 内（越界在上面的 ValidationException
+    # 分支已拦成 404），所以这里直接给绝对路径；危险类型仍由 force_download 兜底
+    # （content_type 已降级成 octet-stream，as_attachment 让浏览器只下载不渲染）。
     try:
-        response = FileResponse(default_storage.open(rel_path), content_type=content_type)
-        if force_download:
-            response["Content-Disposition"] = _attachment_disposition(abs_path.name)
-        return response
-    except (FileNotFoundError, SuspiciousFileOperation, ValueError):
+        response = build_range_file_response(
+            request,
+            str(abs_path),
+            content_type=content_type,
+            as_attachment=force_download,
+            filename=abs_path.name if force_download else None,
+        )
+    except OSError:
+        # 存在性检查与 open() 之间的竞态（文件刚被删/权限变化）：按 404 处理
         return HttpResponseNotFound()
+    response["Cache-Control"] = _PRIVATE_CACHE_CONTROL
+    return response

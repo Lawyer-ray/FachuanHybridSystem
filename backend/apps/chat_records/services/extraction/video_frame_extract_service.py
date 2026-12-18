@@ -297,7 +297,12 @@ class VideoFrameExtractService:
             raise ValidationException("未检测到 ffmpeg,请先安装")
 
     def _probe_duration_by_ffmpeg(self, video_path: str) -> float:
-        cmd = ["ffmpeg", "-hide_banner", "-i", video_path]
+        # 与 iter_ffmpeg_progress 一致：用 _find_tool 解析出的绝对路径（systemd 下 PATH 可能
+        # 没有 /usr/local/bin、/opt/homebrew/bin）；解析不到直接返回 0，不硬跑一个裸 ffmpeg。
+        ffmpeg = self._find_tool("ffmpeg")
+        if not ffmpeg:
+            return 0.0
+        cmd = [ffmpeg, "-hide_banner", "-i", video_path]
         try:
             out = SubprocessRunner().run(args=cmd, timeout_seconds=10, check=False, text=True)
         except Exception:

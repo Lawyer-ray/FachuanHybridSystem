@@ -31,7 +31,15 @@ class MacPrintExecutorService:
             command.extend(["-o", f"{key}={text}"])
 
         command.append(str(pdf_path))
-        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=120)
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=120)
+        except FileNotFoundError:
+            # 环境里没有 lp（Linux 未装 cups-client / macOS 缺 CUPS 命令行工具）：报可读的
+            # 校验错误，不要把文件系统异常冒成 500
+            raise ValidationException(
+                message="未安装 CUPS 打印客户端 (lp)",
+                errors={"lp": "未找到 lp 可执行文件"},
+            ) from None
         if result.returncode != 0:
             raise ValidationException(
                 message="静默打印失败",

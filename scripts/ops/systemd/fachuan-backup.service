@@ -30,3 +30,11 @@ WorkingDirectory=@REPO@
 ExecStart=/usr/bin/env bash @REPO@/scripts/backup-db.sh --cloud
 StandardOutput=journal
 StandardError=journal
+# 加固：新建文件默认 0640/0750（备份产物多半含个人信息，不能对 world 可读）；
+# 进程不可通过 setuid/setgid 提权。
+UMask=0027
+NoNewPrivileges=true
+# 预建 /var/lib/fachuan-backups（属主 = User=）供备份落地。脚本默认仍写
+# $HOME/.fachuan-backups/db；要把备份放到这个受管目录，用
+# `sudo systemctl edit fachuan-backup.service` 追加 Environment=FACHUAN_DB_BACKUP_DIR=/var/lib/fachuan-backups。
+StateDirectory=fachuan-backups

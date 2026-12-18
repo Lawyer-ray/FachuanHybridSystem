@@ -27,6 +27,9 @@ LimitNOFILE=65536
 TasksMax=4096
 StandardOutput=journal
 StandardError=journal
+# 加固：新建文件默认 0640/0750；进程不可通过 setuid/setgid 提权。
+UMask=0027
+NoNewPrivileges=true
 
 [Install]
 WantedBy=multi-user.target

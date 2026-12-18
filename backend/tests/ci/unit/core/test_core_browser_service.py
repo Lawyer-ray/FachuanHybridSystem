@@ -166,6 +166,71 @@ class TestChromeProcess:
         assert is_cdp_ready(port=19999) is False
 
 
+class TestChromeProcessLaunchArgs:
+    """launch_chrome 启动参数加固：root 补 --no-sandbox、Linux 无显示补 --headless=new。"""
+
+    def _launch_cmd(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, *, euid: int, system: str, display: str | None
+    ) -> list[str]:
+        from apps.core.services.browser import chrome_process
+
+        monkeypatch.setattr("platform.system", lambda: system)
+        monkeypatch.setattr(chrome_process.os, "geteuid", lambda: euid, raising=False)
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        if display is None:
+            monkeypatch.delenv("DISPLAY", raising=False)
+        else:
+            monkeypatch.setenv("DISPLAY", display)
+
+        captured: dict[str, list[str]] = {}
+        process = MagicMock()
+        process.pid = 4321
+
+        def _fake_popen(cmd: list[str], **_kwargs: Any) -> MagicMock:
+            captured["cmd"] = list(cmd)
+            return process
+
+        monkeypatch.setattr(chrome_process.subprocess, "Popen", _fake_popen)
+        monkeypatch.setattr(chrome_process, "is_cdp_ready", lambda port=9222: True)
+        monkeypatch.setattr(chrome_process.time, "sleep", lambda _seconds: None)
+        chrome_process.launch_chrome(port=19999, user_data_dir=tmp_path, chrome_path="/usr/bin/google-chrome")
+        return captured["cmd"]
+
+    def test_root_on_linux_without_display(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        """root + 无 DISPLAY/WAYLAND_DISPLAY（systemd 场景）：两个加固参数都要出现。"""
+        cmd = self._launch_cmd(monkeypatch, tmp_path, euid=0, system="Linux", display=None)
+        assert "--no-sandbox" in cmd
+        assert "--headless=new" in cmd
+
+    def test_root_with_display_keeps_headed(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        """有 DISPLAY 就不该强加 headless，但 root 仍要关沙箱。"""
+        cmd = self._launch_cmd(monkeypatch, tmp_path, euid=0, system="Linux", display=":0")
+        assert "--no-sandbox" in cmd
+        assert "--headless=new" not in cmd
+
+    def test_non_root_keeps_sandbox(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        """普通用户不关沙箱（sandbox 是安全边界，只在 root 下不可用）。"""
+        cmd = self._launch_cmd(monkeypatch, tmp_path, euid=1000, system="Linux", display=":0")
+        assert "--no-sandbox" not in cmd
+
+    def test_darwin_without_display_not_forced_headless(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        """macOS 有窗口系统，没有 DISPLAY 也不该被塞 --headless=new。"""
+        cmd = self._launch_cmd(monkeypatch, tmp_path, euid=501, system="Darwin", display=None)
+        assert "--headless=new" not in cmd
+
+    def test_missing_chrome_error_mentions_install_hint(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+        """Chrome 不存在：报错要带安装提示，不只是一行路径。"""
+        from apps.core.services.browser import chrome_process
+
+        def _boom(cmd: list[str], **_kwargs: Any) -> Any:
+            raise FileNotFoundError(cmd[0])
+
+        monkeypatch.setattr(chrome_process.subprocess, "Popen", _boom)
+        with pytest.raises(RuntimeError) as ei:
+            chrome_process.launch_chrome(port=19999, user_data_dir=tmp_path, chrome_path="/usr/bin/google-chrome")
+        assert "google-chrome-stable" in str(ei.value)
+
+
 class TestJtnProfile:
     """jtn 预定义 Profile（OA 半自动页面专用）测试。"""
 

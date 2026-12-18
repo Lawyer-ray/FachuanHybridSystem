@@ -530,6 +530,9 @@ async def extract_renewal_draft_stream(
 
     response = StreamingHttpResponse(_lines(), content_type="application/x-ndjson")
     response["Cache-Control"] = "no-store"
+    # nginx 默认会把上游响应缓冲到 4k/8k 再往下发，进度行（stage/percent）会憋在缓冲区里，
+    # 前端进度条长时间不动甚至一次性蹦完。显式关掉本响应的缓冲。
+    response["X-Accel-Buffering"] = "no"
     return response
 
 
