@@ -53,6 +53,7 @@ from .base import (
     StreamFrame,
 )
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
+from .process_group import terminate_process_group
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -322,6 +323,8 @@ class ClineBackend:
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
                 cwd=str(run_dir / "work"),
+                # 自成进程组：桥与 cline 自己 spawn 的 node 子进程可被整组回收。
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise BackendError(
@@ -425,9 +428,7 @@ class ClineBackend:
         except (BrokenPipeError, ConnectionResetError):
             # 桥已经自己退出了（例如它判定模型不可用后 exit）——收尾阶段无需再写 stdin。
             pass
-        if proc.returncode is None:
-            proc.kill()
-        await proc.wait()
+        await terminate_process_group(proc)
 
     async def _resolve_gateway(self, ctx: RunContext) -> dict[str, Any]:
         settings = await sync_to_async(get_gateway_settings, thread_sensitive=True)(ctx.model)

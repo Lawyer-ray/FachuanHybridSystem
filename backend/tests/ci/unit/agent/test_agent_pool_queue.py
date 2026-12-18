@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,55 @@ class _StubSession:
         self.closed = True
 
 
+class _FakeGateRedis:
+    """内存版 redis 客户端：只实现闸门用到的 ``eval``（脚本按原文识别）。
+
+    记录每次 ``eval`` 的 (脚本, 参数)，用来断言 key 与 TTL 300 是跟着同一条
+    脚本一起发出去的（而不是原实现的 INCR + EXPIRE 两次往返）。
+    """
+
+    def __init__(self) -> None:
+        self.values: dict[str, int] = {}
+        self.ttl: dict[str, int] = {}
+        self.eval_calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.fail_on: str | None = None  # "acquire" / "release"
+        self.error: BaseException = RuntimeError("redis 不可用")
+
+    def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        assert numkeys == 1, f"闸门脚本只带一个 key，实际 numkeys={numkeys}"
+        if self.fail_on is not None and self._kind(script) == self.fail_on:
+            raise self.error
+        self.eval_calls.append((script, keys_and_args))
+        key = keys_and_args[0]
+        if script == pool_module._GATE_ACQUIRE_SCRIPT:
+            current = self.values.get(key, 0) + 1
+            self.values[key] = current
+            self.ttl[key] = int(keys_and_args[1])
+            return current
+        # 只减不落负：与 pool._GATE_RELEASE_SCRIPT 同语义
+        current = self.values.get(key, 0)
+        if current > 0:
+            current -= 1
+            self.values[key] = current
+        return current
+
+    def _kind(self, script: str) -> str:
+        if script == pool_module._GATE_ACQUIRE_SCRIPT:
+            return "acquire"
+        if script == pool_module._GATE_RELEASE_SCRIPT:
+            return "release"
+        raise AssertionError(f"未知闸门脚本：{script!r}")
+
+
+def _install_fake_gate_redis(monkeypatch: pytest.MonkeyPatch) -> _FakeGateRedis:
+    """让闸门拿到进程内 fake（``_redis_sync_client`` 每次调用才 import，替 event_bus 那层）。"""
+    from apps.agent.services import event_bus
+
+    fake = _FakeGateRedis()
+    monkeypatch.setattr(event_bus, "raw_redis_client", lambda: fake)
+    return fake
+
+
 @pytest.fixture(autouse=True)
 def _stub_pool_internals(monkeypatch: pytest.MonkeyPatch) -> Any:
     """替掉配置渲染与真进程，保留 acquire 的并发/排队逻辑不动。"""
@@ -40,6 +90,99 @@ def _stub_pool_internals(monkeypatch: pytest.MonkeyPatch) -> Any:
         pool_module, "layout", lambda: (Path("/tmp/stub-work"), Path("/tmp/stub-config"), Path("/tmp/stub-sessions"))
     )
     yield
+
+
+class TestRedisGate:
+    """全机并发闸门：INCR+EXPIRE 单条 Lua 原子占位，释放只减不落负。"""
+
+    KEY = "agent:pool:test_gate"
+
+    def test_acquire_sends_key_and_ttl_in_single_eval(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        gate = pool_module._RedisGate(self.KEY, 4)
+
+        assert gate.try_acquire() is True
+
+        assert len(fake.eval_calls) == 1
+        script, args = fake.eval_calls[0]
+        assert script == pool_module._GATE_ACQUIRE_SCRIPT
+        assert args == (self.KEY, 300)
+        assert fake.values[self.KEY] == 1
+        assert fake.ttl[self.KEY] == 300
+
+    def test_full_capacity_returns_false_and_returns_extra_slot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        fake.values[self.KEY] = 2  # 两个执行位都被别的 worker 占着
+        gate = pool_module._RedisGate(self.KEY, 2)
+
+        assert gate.try_acquire() is False  # 满员是正常排队信号，不是抛异常
+        assert fake.values[self.KEY] == 2  # 自己多占的那一格已归还
+
+        gate.release()  # 没占到槽位，释放不得再减
+        assert fake.values[self.KEY] == 2
+
+    def test_eval_error_raises_unavailable_without_leak(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        fake.fail_on = "acquire"
+        gate = pool_module._RedisGate(self.KEY, 4)
+
+        with pytest.raises(pool_module._RedisGateUnavailable):
+            gate.try_acquire()
+
+        assert fake.values.get(self.KEY, 0) == 0
+        gate.release()
+        assert fake.eval_calls == [], "脚本报错后不得盲补 DECR/释放（不知道 INCR 有没有落地）"
+
+    def test_release_never_goes_negative(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        gate = pool_module._RedisGate(self.KEY, 1)
+        assert gate.try_acquire() is True
+        fake.values.pop(self.KEY)  # 模拟计数已被 TTL 归零（进程崩溃后迟到的 release）
+
+        gate.release()
+
+        assert fake.values.get(self.KEY, 0) == 0
+        assert fake.eval_calls[-1][0] == pool_module._GATE_RELEASE_SCRIPT
+
+    def test_release_failure_is_best_effort(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        gate = pool_module._RedisGate(self.KEY, 1)
+        assert gate.try_acquire() is True
+        fake.fail_on = "release"
+
+        with caplog.at_level(logging.WARNING):
+            gate.release()  # Redis 抖动不应中断调用方
+
+        assert any("释放并发槽位失败" in r.message for r in caplog.records)
+
+    def test_acquire_release_loop_keeps_counter_accurate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = _install_fake_gate_redis(monkeypatch)
+        gate = pool_module._RedisGate(self.KEY, 2)
+
+        for _ in range(5):
+            assert gate.try_acquire() is True
+            assert fake.values[self.KEY] == 1
+            gate.release()
+            assert fake.values[self.KEY] == 0
+
+    def test_pool_degrades_when_gate_eval_fails(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """闸门脚本报错 → 降级进程内信号量；不得误报「容量已满」也不得泄漏计数。"""
+        fake = _install_fake_gate_redis(monkeypatch)
+        fake.fail_on = "acquire"
+
+        async def run() -> bool:
+            p = PiProcessPool(PoolConfig(size=1, queue_timeout=1))
+            async with p.acquire():
+                return True
+
+        with caplog.at_level(logging.WARNING):
+            assert asyncio.run(run()) is True
+        assert fake.values.get(pool_module._GLOBAL_SEM_KEY, 0) == 0
+        assert any("Redis 执行位闸门不可用" in r.message for r in caplog.records)
 
 
 class TestPoolQueueVisibility:

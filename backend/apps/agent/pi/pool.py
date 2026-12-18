@@ -191,7 +191,7 @@ class PiProcessPool:
         Raises:
             PoolQueueTimeoutError: 排队超过 ``queue_timeout``。
         """
-        # P2-2：Redis 分布式信号量路径。INCR/EXPIRE/DECR 是同步网络 IO，
+        # P2-2：Redis 分布式信号量路径。闸门占位/释放是同步网络 IO，
         # 必须放线程里跑，否则每次闸门操作都阻塞整个事件循环（所有 SSE 一起卡）。
         redis_gate = _try_redis_slot(self.size)
         if redis_gate is not None and await self._acquire_redis_slot(redis_gate):
@@ -449,6 +449,27 @@ class PiProcessPool:
 
 _GLOBAL_SEM_KEY = "agent:pool:global_count"
 
+#: 闸门计数 TTL（秒）：进程崩溃后计数靠它兜底归零。
+_GATE_TTL_SECONDS = 300
+
+#: 占位脚本：INCR 与 EXPIRE 必须原子。分两次往返时「INCR 成功、EXPIRE 丢失」
+#: 会留下一个没有 TTL 的计数，永久泄漏成「容量永远满」。
+_GATE_ACQUIRE_SCRIPT = """
+local current = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], ARGV[1])
+return current
+"""
+
+#: 释放脚本：只减不落负（迟到的 release 落在已由 TTL 归零的计数上，
+#: 普通 DECR 会把它减成负数，等于抵押掉别的 worker 的执行位）。
+_GATE_RELEASE_SCRIPT = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+if current > 0 then
+    return redis.call('DECR', KEYS[1])
+end
+return 0
+"""
+
 #: 闸门操作可能抛的具体异常（连接断 / 超时 / ACL 变更 / 协议错）。
 #:
 #: 不用裸宽捕获：异常棘轮禁止新增，而这里失败就该降级，
@@ -478,7 +499,7 @@ def _redis_sync_client() -> Any:
 
 
 class _RedisGate:
-    """极简分布式计数闸门：INCR/DECR + TTL 兜底回收。
+    """极简分布式计数闸门：单条 Lua 的 INCR+EXPIRE 占位、只减不落负的 DECR 释放。
 
     不是可重入锁——只做跨 worker 共享容量计数。进程崩溃后计数由 TTL 归零。
     """
@@ -495,30 +516,26 @@ class _RedisGate:
             ``True`` = 占到了；``False`` = 容量已满（**正常排队信号**）。
 
         Raises:
-            _RedisGateUnavailable: Redis 连不上或 INCR/EXPIRE 报错（**降级信号**）。
+            _RedisGateUnavailable: Redis 连不上或占位脚本报错（**降级信号**）。
 
         S37-09（2026-11-23 二轮审计）：原实现是裸 except + return False——
         把「Redis 故障」和「容量满」混成同一个返回值，且一行日志都不留。
+
+        EVAL 只发一次：脚本报错时不知道 INCR 有没有落地，所以不盲补 DECR
+        （补错了会少算一个在跑的 worker，反而放开超额）；真落地了也带 TTL，
+        5 分钟内自愈。这比「永久泄漏」和「超额放行」两者都轻。
         """
         client = _redis_sync_client()
         if client is None:
             raise _RedisGateUnavailable("Redis 客户端不可用")
-        incremented = False
         try:
-            current = int(client.incr(self._key))
-            incremented = True
-            client.expire(self._key, 300)  # 5 分钟兜底
+            current = int(client.eval(_GATE_ACQUIRE_SCRIPT, 1, self._key, _GATE_TTL_SECONDS))
         except _GATE_ERRORS as exc:
-            if incremented:
-                # INCR 已生效但 EXPIRE 没写下去：尽力归还这一格，
-                # 否则计数没有 TTL 兜底，会永久泄漏成「容量永远满」。
-                with contextlib.suppress(*_GATE_ERRORS):
-                    client.decr(self._key)
             raise _RedisGateUnavailable(str(exc)) from exc
         if current > self._size:
             # 容量满：把刚多占的一格还回去（归还失败不影响「满员」这个结论）
             with contextlib.suppress(*_GATE_ERRORS):
-                client.decr(self._key)
+                client.eval(_GATE_RELEASE_SCRIPT, 1, self._key)
             return False
         self._acquired = True
         return True
@@ -530,7 +547,7 @@ class _RedisGate:
         client = _redis_sync_client()
         if client:
             try:
-                client.decr(self._key)
+                client.eval(_GATE_RELEASE_SCRIPT, 1, self._key)
             except Exception:
                 # best-effort 释放并发槽位：Redis 抖动不应中断调用方，
                 # 但要留痕——否则槽位泄漏表现为「后面全部排队超时」，无从查起。

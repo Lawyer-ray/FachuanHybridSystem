@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..backends.process_group import terminate_process_group
 from ..backends.toolface import tool_prefix
 
 logger = logging.getLogger(__name__)
@@ -363,6 +364,8 @@ class PiRpcSession:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=env,
+            # 自成进程组：pi 自己 spawn 的 extension / 工具子进程随之可被整组回收。
+            start_new_session=True,
         )
         self._reader_task = asyncio.create_task(self._read_stdout())
         # stderr 必须有人消费：pi 的诊断全走 stderr，管道缓冲（约 64KB）写满后
@@ -404,8 +407,7 @@ class PiRpcSession:
             await asyncio.wait_for(proc.wait(), timeout=_SHUTDOWN_TIMEOUT)
         except (TimeoutError, ProcessLookupError):
             with contextlib.suppress(Exception):
-                proc.kill()
-                await proc.wait()
+                await terminate_process_group(proc)
         finally:
             self._events.put_nowait(None)
             for fut in list(self._pending_by_id.values()):

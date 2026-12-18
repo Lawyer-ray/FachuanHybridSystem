@@ -69,6 +69,7 @@ from .base import (
 )
 from .codex_gateway import GatewayProxy
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
+from .process_group import terminate_process_group
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -360,9 +361,7 @@ class _JsonRpc:
             # 子进程已退出：关 stdin 失败不影响收尾，后面统一 kill/wait。
             pass
         self._reader.cancel()
-        if self._proc.returncode is None:
-            self._proc.kill()
-        await self._proc.wait()
+        await terminate_process_group(self._proc)
 
 
 def _error_from_rpc(method: str, error: Any) -> BackendError:
@@ -532,6 +531,8 @@ class CodexBackend:
                 stderr=asyncio.subprocess.DEVNULL,
                 env=build_env(home, resolved["api_key"]),
                 cwd=str(work),
+                # 自成进程组：app-server 自己 spawn 的 shell / 工具子进程可被整组回收。
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise BackendError(
