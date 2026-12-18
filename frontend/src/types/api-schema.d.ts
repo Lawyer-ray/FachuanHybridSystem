@@ -797,6 +797,7 @@ export interface paths {
          *     is_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。
          *     空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方
          *     PartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。
+         *     limit 防单字符关键词一次返回全库客户（默认 100、上限 200）。
          */
         get: operations["apps_client_api_client_api_search_parties"];
         put?: never;
@@ -3147,7 +3148,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Payment
-         * @description 删除收款记录
+         * @description 删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）
          */
         delete: operations["apps_contracts_api_contractpayment_api_delete_payment"];
         options?: never;
@@ -12695,6 +12696,9 @@ export interface paths {
          * List Lpr Rates
          * @description 获取LPR利率列表.
          *
+         *     走 LPRRateService 的共享 payload 缓存（按 -effective_date 排序），内存中
+         *     过滤日期与切片 limit，不再每请求两次直查 DB。
+         *
          *     Args:
          *         request: HTTP请求
          *         start_date: 开始日期筛选
@@ -14630,6 +14634,8 @@ export interface paths {
          *
          *     为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会
          *     让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。
+         *
+         *     账号是部署级全所共用的，删除/注销会立刻影响所有律师，只允许管理员操作。
          */
         delete: operations["apps_agent_api_qoder_auth_api_qoder_account_remove"];
         options?: never;
@@ -14672,6 +14678,8 @@ export interface paths {
          * Qoder Byok Register
          * @description 把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。
          *
+         *     写的是全所共享的 qoder ``settings.json``，只允许管理员操作。
+         *
          *     Raises:
          *         HttpError 400: 平台没配（没有 base_url / key）。
          *         HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。
@@ -14679,7 +14687,7 @@ export interface paths {
         post: operations["apps_agent_api_qoder_auth_api_qoder_byok_register"];
         /**
          * Qoder Byok Unregister
-         * @description 取消接入（把 qoder 的 settings.json 里那条 provider 删掉）。
+         * @description 取消接入（把 qoder 的 settings.json 里那条 provider 删掉；仅管理员）。
          */
         delete: operations["apps_agent_api_qoder_auth_api_qoder_byok_unregister"];
         options?: never;
@@ -35702,6 +35710,7 @@ export interface operations {
             query?: {
                 keyword?: string;
                 is_our_client?: boolean | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -39102,7 +39111,9 @@ export interface operations {
     };
     apps_contracts_api_contractpayment_api_delete_payment: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm?: boolean;
+            };
             header?: never;
             path: {
                 payment_id: number;
@@ -54366,4 +54377,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: ad461ef4b043a5e96a5ae9abc1d7e1cc504b6931896f2065e481979b537d94b6
+// openapi-json-sha256: 7c90ce59e222030b1ced08c4f21ff65716bc3cd5162c8e39ad06ad404624481d

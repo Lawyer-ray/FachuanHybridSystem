@@ -43,15 +43,28 @@ def _make_client(**kwargs):
     )
 
 
+#: 连接/事务控制语句，不是业务数据查询：statement_timeout 中间件的 set_config、
+#: Django `transaction.atomic` 在测试事务内生成的 SAVEPOINT/RELEASE 等。
+#: 它们只随「嵌套事务层数」变化，不随数据行数增长，不算 N+1。
+_INFRA_SQL_PREFIXES = (
+    "SELECT SET_CONFIG",
+    "SET ",
+    "SAVEPOINT ",
+    "RELEASE SAVEPOINT ",
+    "ROLLBACK TO SAVEPOINT ",
+)
+
+
 def _count_queries(func):
     """Execute func and return (result, query_count).
 
-    连接配置语句（statement_timeout 中间件的 set_config 等）不计入业务查询预算。
+    连接/事务控制语句（statement_timeout 中间件的 set_config、Django
+    `transaction.atomic` 产生的 SAVEPOINT/RELEASE 等）不计入业务查询预算。
     """
     with CaptureQueriesContext(connection):
         result = func()
     business = [
-        q for q in connection.queries_log if not q["sql"].lstrip().upper().startswith(("SELECT SET_CONFIG", "SET "))
+        q for q in connection.queries_log if not q["sql"].lstrip().upper().startswith(_INFRA_SQL_PREFIXES)
     ]
     return result, len(business)
 

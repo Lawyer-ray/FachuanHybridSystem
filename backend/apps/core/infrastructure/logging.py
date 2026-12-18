@@ -180,7 +180,8 @@ class SensitiveDataFilter(logging.Filter):
     def _scrub_value(self, key: str, value: object) -> object:
         """根据 key 决定如何脱敏 value"""
         if isinstance(value, dict):
-            return {k: self._scrub_value(k, v) for k, v in value.items()}
+            # dict 的 key 不一定是 str（日志参数里常见 int/枚举 key），统一转字符串再查敏感键
+            return {k: self._scrub_value(str(k), v) for k, v in value.items()}
         if isinstance(value, str):
             lower_key = key.lower()
             if lower_key in self._SENSITIVE_KEYS:
