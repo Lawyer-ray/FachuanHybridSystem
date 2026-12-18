@@ -27,7 +27,7 @@ def _derived_dirs() -> dict[str, str]:
     logs 目录与 ``logging.get_logging_config(settings.BASE_DIR.parent)`` 同源，
     容器与 Ubuntu 原生部署都指向真实落盘位置。
     """
-    backend_root = Path(str(settings.BASE_DIR)).parent
+    backend_root = Path(str(settings.BASE_DIR)).parent  # type: ignore[misc]
     return {
         "logs_dir": str(backend_root / "logs"),
         "data_dir": str(backend_root / "data"),
