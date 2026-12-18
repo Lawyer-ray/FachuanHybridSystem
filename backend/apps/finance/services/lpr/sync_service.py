@@ -13,14 +13,11 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from django.db import transaction
 
 from apps.core.exceptions import BusinessException
-
-if TYPE_CHECKING:
-    from apps.finance.models.lpr_rate import LPRRate
 
 logger = logging.getLogger(__name__)
 
