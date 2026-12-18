@@ -15,6 +15,7 @@ OCR 服务 - 统一路由层
 
 import io
 import logging
+import os
 import re
 import threading
 from typing import Any
@@ -71,15 +72,36 @@ def get_ocr_engine(use_v5: bool = True) -> Any:  # 内部实现，外部请通�
         return _ocr_engine_cache[use_v5]
 
 
+def _resolve_ocr_threads() -> int:
+    """单个 RapidOCR 会话的 intra-op 线程数（默认 min(4, cpu)，可用 FACHUAN_OCR_THREADS 覆盖）。
+
+    不设时 onnxruntime 默认按全机核数开线程（本机 40 核 = 每个会话 40 线程）；
+    pdf_splitting 的线程池再乘以 worker 数会严重过订阅（40×N 线程抢 40 核）。
+    """
+    raw = (os.environ.get("FACHUAN_OCR_THREADS", "") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            logger.warning("FACHUAN_OCR_THREADS=%r 非整数，按默认值处理", raw)
+    return max(1, min(4, os.cpu_count() or 1))
+
+
 def _build_ocr_engine(use_v5: bool) -> Any:
     """真正构造引擎（调用方必须持有 `_ocr_engine_lock`）。"""
     from rapidocr import ModelType, OCRVersion, RapidOCR
 
+    threads = _resolve_ocr_threads()
+    engine_params: dict[str, Any] = {
+        "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+    }
     if use_v5:
         # 使用 PP-OCRv5 server 模型(精度更高)
-        logger.info("初始化 RapidOCR 引擎 (PP-OCRv5 server)")
+        logger.info("初始化 RapidOCR 引擎 (PP-OCRv5 server, intra_op=%d)", threads)
         return RapidOCR(
             params={
+                **engine_params,
                 "Det.ocr_version": OCRVersion.PPOCRV5,
                 "Det.model_type": ModelType.SERVER,
                 "Rec.ocr_version": OCRVersion.PPOCRV5,
@@ -87,8 +109,8 @@ def _build_ocr_engine(use_v5: bool) -> Any:
             }
         )
     # 使用默认 PP-OCRv4 模型
-    logger.info("初始化 RapidOCR 引擎 (PP-OCRv4)")
-    return RapidOCR()
+    logger.info("初始化 RapidOCR 引擎 (PP-OCRv4, intra_op=%d)", threads)
+    return RapidOCR(params=engine_params)
 
 
 def _get_ocr_provider() -> str:  # pragma: no cover

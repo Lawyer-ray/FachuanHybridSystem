@@ -10,7 +10,6 @@
 Requirements: 3.1, 3.2, 3.3, 3.4, 3.5
 """
 
-import contextlib
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -303,6 +302,20 @@ class TextExtractionService:
 
         return ServiceLocator.get_ocr_service().recognize(image_path)
 
+    def _recognize_local_bytes(self, image_bytes: bytes) -> str:  # pragma: no cover -- 引擎阶梯路由
+        """本地 OCR 阶梯（字节版）：与 ``_recognize_local`` 同口径，但不需要落盘临时图片。"""
+        try:
+            from apps.automation.services.ocr import MacVisionOCREngine, is_mac_vision_available
+
+            if is_mac_vision_available():
+                return MacVisionOCREngine().recognize_bytes(image_bytes)
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision OCR 失败，回退 RapidOCR: %s", e)
+
+        from apps.core.interfaces import ServiceLocator
+
+        return ServiceLocator.get_ocr_service().recognize_bytes(image_bytes)
+
     def _extract_pdf_with_ocr(self, file_path: str, max_pages: int | None = None) -> TextExtractionResult:
         """
         使用 OCR 从 PDF 提取文字
@@ -349,49 +362,29 @@ class TextExtractionService:
         Returns:
             识别的文字
         """
-        import uuid
-
         import pymupdf as fitz
-        from django.conf import settings
 
         all_text = []
-        temp_files = []
 
-        try:
-            with fitz.open(file_path) as doc:
-                for page_num in range(doc.page_count):
-                    if max_pages is not None and max_pages > 0 and page_num >= max_pages:
-                        break
-                    # 渲染页面为图片
-                    page = doc.load_page(page_num)
-                    pix = page.get_pixmap()
+        with fitz.open(file_path) as doc:
+            for page_num in range(doc.page_count):
+                if max_pages is not None and max_pages > 0 and page_num >= max_pages:
+                    break
+                # 200dpi 与 pdf_splitting 的 balanced 档对齐；PyMuPDF 默认 72dpi 下
+                # RapidOCR 检测召回明显下降。渲染进内存直接传字节，不再把临时 PNG
+                # 写进 MEDIA_ROOT 再删（减少磁盘 IO 与并发临时文件残留风险）。
+                page = doc.load_page(page_num)
+                pix = page.get_pixmap(dpi=200)
+                page_text = self._recognize_local_bytes(pix.tobytes("png"))
+                if page_text:
+                    all_text.append(page_text)
 
-                    # 保存临时图片
-                    temp_dir = Path(settings.MEDIA_ROOT) / "automation" / "temp"
-                    temp_dir.mkdir(parents=True, exist_ok=True)
-                    temp_name = f"ocr_temp_{uuid.uuid4().hex}_page{page_num}.png"
-                    temp_path = temp_dir / temp_name
-                    pix.save(temp_path.as_posix())
-                    temp_files.append(temp_path)
+                # 检查是否达到字数限制
+                current_length = sum(len(t) for t in all_text)
+                if self._text_limit and current_length >= self._text_limit:
+                    break
 
-                    # OCR 识别（macOS Vision → RapidOCR 阶梯）
-                    page_text = self._recognize_local(temp_path.as_posix())
-                    if page_text:
-                        all_text.append(page_text)
-
-                    # 检查是否达到字数限制
-                    current_length = sum(len(t) for t in all_text)
-                    if self._text_limit and current_length >= self._text_limit:
-                        break
-
-            return "\n".join(all_text)
-        finally:
-            # 清理临时文件（仅删除 MEDIA_ROOT 内的文件）
-            media_root = Path(settings.MEDIA_ROOT)
-            for temp_file in temp_files:
-                with contextlib.suppress(Exception):
-                    temp_file.relative_to(media_root)  # 边界检查：确保在 MEDIA_ROOT 内
-                    temp_file.unlink(missing_ok=True)
+        return "\n".join(all_text)
 
     def _extract_from_image(self, file_path: str) -> TextExtractionResult:
         """
