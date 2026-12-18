@@ -414,3 +414,154 @@ class TestLocalEngineSerialize:
 
         assert svc.recognize_bytes(b"img") == "云端文本"
         assert lock_states == []
+
+
+class TestMinScoreEnv:
+    """低置信度阈值读 ``FACHUAN_OCR_MIN_SCORE``（默认 0.50，解析失败回退）。"""
+
+    def _make_service(self) -> OCRService:
+        svc = OCRService.__new__(OCRService)
+        svc.use_v5 = False
+        svc._provider = "local"
+        svc._ocr = MagicMock()
+        svc._paddleocr_engine = None
+        return svc
+
+    def _result(self) -> Any:
+        mock_result = MagicMock()
+        mock_result.txts = ["低置信", "高置信"]
+        mock_result.boxes = [
+            [[0, 0], [10, 0], [10, 10], [0, 10]],
+            [[0, 30], [10, 30], [10, 40], [0, 40]],
+        ]
+        mock_result.scores = [0.62, 0.62]
+        return mock_result
+
+    def test_default_threshold_is_half(self, monkeypatch: Any) -> None:
+        monkeypatch.delenv("FACHUAN_OCR_MIN_SCORE", raising=False)
+        assert ocr_service._resolve_min_score() == 0.50
+        svc = self._make_service()
+        svc._ocr.return_value = self._result()
+        with patch("apps.automation.services.ocr.ocr_service.Image") as MockImage:
+            MockImage.open.return_value.convert.return_value = MagicMock()
+            result = svc._extract_text_local(b"image")
+        assert result.raw_texts == ["低置信", "高置信"], "0.62 > 0.50，默认不应被滤掉"
+
+    def test_env_raises_threshold(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_MIN_SCORE", "0.90")
+        svc = self._make_service()
+        svc._ocr.return_value = self._result()
+        with patch("apps.automation.services.ocr.ocr_service.Image") as MockImage:
+            MockImage.open.return_value.convert.return_value = MagicMock()
+            result = svc._extract_text_local(b"image")
+        assert result.text == ""
+
+    def test_env_lowers_threshold(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_MIN_SCORE", "0.10")
+        svc = self._make_service()
+        svc._ocr.return_value = self._result()
+        with patch("apps.automation.services.ocr.ocr_service.Image") as MockImage:
+            MockImage.open.return_value.convert.return_value = MagicMock()
+            result = svc._extract_text_local(b"image")
+        assert result.raw_texts == ["低置信", "高置信"]
+
+    def test_invalid_env_falls_back_to_default(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_MIN_SCORE", "0.5x")
+        assert ocr_service._resolve_min_score() == 0.50
+
+
+class TestDetParamOverrides:
+    """Det 阈值 env 覆盖：未设不传（默认行为不变），非数值忽略。"""
+
+    def test_no_env_returns_empty(self, monkeypatch: Any) -> None:
+        for env_name, _key in ocr_service._DET_PARAM_ENV:
+            monkeypatch.delenv(env_name, raising=False)
+        assert ocr_service._ocr_det_param_overrides() == {}
+
+    def test_env_values_are_mapped(self, monkeypatch: Any) -> None:
+        monkeypatch.setenv("FACHUAN_OCR_BOX_THRESH", "0.7")
+        monkeypatch.setenv("FACHUAN_OCR_UNCLIP_RATIO", "1.8")
+        monkeypatch.setenv("FACHUAN_OCR_THRESH", "0.2")
+        assert ocr_service._ocr_det_param_overrides() == {
+            "Det.box_thresh": 0.7,
+            "Det.unclip_ratio": 1.8,
+            "Det.thresh": 0.2,
+        }
+
+    def test_invalid_env_value_is_ignored(self, monkeypatch: Any) -> None:
+        for env_name, _key in ocr_service._DET_PARAM_ENV:
+            monkeypatch.delenv(env_name, raising=False)
+        monkeypatch.setenv("FACHUAN_OCR_BOX_THRESH", "abc")
+        assert ocr_service._ocr_det_param_overrides() == {}
+
+
+class TestWarmupOcrEngine:
+    """引擎预热：进程内只真正预热一次，失败吞掉不阻断。"""
+
+    def test_runs_engine_only_once_across_calls(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        fake_engine = MagicMock()
+        monkeypatch.setattr(ocr_service, "get_ocr_engine", lambda use_v5=True: fake_engine)
+
+        assert ocr_service.warmup_ocr_engine() is True
+        assert ocr_service.warmup_ocr_engine() is False
+        fake_engine.assert_called_once()
+
+    def test_passes_small_image_to_engine(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        engine = MagicMock()
+        received: list[Any] = []
+        engine.side_effect = lambda image: received.append(image)
+        monkeypatch.setattr(ocr_service, "get_ocr_engine", lambda use_v5=True: engine)
+
+        ocr_service.warmup_ocr_engine()
+
+        assert len(received) == 1
+        assert received[0].size == (32, 32)
+
+    def test_missing_engine_is_swallowed(self, monkeypatch: Any) -> None:
+        monkeypatch.setattr(ocr_service, "_warmup_done", False)
+
+        def _missing(use_v5: bool = True) -> Any:
+            raise ImportError("rapidocr 未安装")
+
+        monkeypatch.setattr(ocr_service, "get_ocr_engine", _missing)
+        assert ocr_service.warmup_ocr_engine() is False
+        assert ocr_service._warmup_done is True, "失败也不重试：下次调用直接返回"
+
+
+class TestOcrWarmupEnvGate:
+    """``FACHUAN_OCR_WARMUP`` 默认关：没显式要求就不在启动期加载模型。"""
+
+    def test_disabled_by_default(self, monkeypatch: Any) -> None:
+        from apps.automation.apps import ocr_warmup_requested
+
+        monkeypatch.delenv("FACHUAN_OCR_WARMUP", raising=False)
+        assert ocr_warmup_requested() is False
+
+    def test_only_value_one_enables(self, monkeypatch: Any) -> None:
+        from apps.automation.apps import ocr_warmup_requested
+
+        for raw, expected in (("1", True), ("0", False), ("true", False), ("", False)):
+            monkeypatch.setenv("FACHUAN_OCR_WARMUP", raw)
+            assert ocr_warmup_requested() is expected
+
+
+class TestOcrDefaultDpis:
+    """DPI 常量集中在 ``apps.automation.services.ocr.defaults``，值 = 当前生效值。"""
+
+    def test_constants_keep_current_values(self) -> None:
+        from apps.automation.services.ocr import defaults
+
+        assert defaults.TEXT_EXTRACTION_OCR_DPI == 200
+        assert defaults.PDF_TEXT_EXTRACTOR_DPI == 150
+        assert defaults.VLM_RENDER_DPI == 150
+
+    def test_services_reference_shared_constants(self) -> None:
+        from apps.automation.services.ocr import defaults, pdf_text_extractor
+        from apps.document_recognition.services import text_extraction_service, vlm_ocr_service
+
+        # 三个使用方都把常量引到自己的 module 命名空间：改 constants 就是改渲染口径
+        assert pdf_text_extractor.PDF_TEXT_EXTRACTOR_DPI == defaults.PDF_TEXT_EXTRACTOR_DPI
+        assert text_extraction_service.TEXT_EXTRACTION_OCR_DPI == defaults.TEXT_EXTRACTION_OCR_DPI
+        assert vlm_ocr_service.RENDER_DPI == defaults.VLM_RENDER_DPI

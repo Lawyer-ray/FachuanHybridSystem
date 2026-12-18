@@ -29,6 +29,21 @@ logger = logging.getLogger(__name__)
 # 全局 OCR 引擎实例缓存(按模型档位区分,避免 fast/accurate 串用同一引擎)
 _ocr_engine_cache: dict[bool, Any] = {}
 
+#: 低置信度过滤阈值默认值（``FACHUAN_OCR_MIN_SCORE`` 可覆盖，见 ``_resolve_min_score``）。
+DEFAULT_MIN_SCORE = 0.50
+
+#: Det 阈值/参数的 env 覆盖表：env 名 → RapidOCR params 键。
+#: 未设的键一律不传（RapidOCR 用自带默认值），保证默认行为逐字节不变。
+_DET_PARAM_ENV: tuple[tuple[str, str], ...] = (
+    ("FACHUAN_OCR_BOX_THRESH", "Det.box_thresh"),
+    ("FACHUAN_OCR_UNCLIP_RATIO", "Det.unclip_ratio"),
+    ("FACHUAN_OCR_THRESH", "Det.thresh"),
+)
+
+#: 预热标志：进程内只真正预热一次（见 ``warmup_ocr_engine``）。
+_warmup_done = False
+_warmup_lock = threading.Lock()
+
 #: provider 解析锁：见 ``OCRService.provider``（并发首访时只读一次 SystemConfig）。
 _provider_resolve_lock = threading.Lock()
 
@@ -103,6 +118,79 @@ def _resolve_ocr_threads() -> int:
     return max(1, min(4, os.cpu_count() or 1))
 
 
+def _resolve_min_score() -> float:
+    """低置信度过滤阈值（``FACHUAN_OCR_MIN_SCORE``，默认 0.50）。
+
+    置信度分布随模型阵营/扫描质量漂移，写死在代码里就变成「换模型先改源码」。
+    解析失败回退默认值并 warning：一个手滑的 env 不该把自己整页文字滤没。
+    """
+    raw = (os.environ.get("FACHUAN_OCR_MIN_SCORE", "") or "").strip()
+    if not raw:
+        return DEFAULT_MIN_SCORE
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("FACHUAN_OCR_MIN_SCORE=%r 非数值，回退默认值 %.2f", raw, DEFAULT_MIN_SCORE)
+        return DEFAULT_MIN_SCORE
+
+
+def _ocr_det_param_overrides() -> dict[str, float]:
+    """Det 阈值/参数的 env 覆盖；未设（或非数值）的键不返回 → 不传给 RapidOCR。"""
+    overrides: dict[str, float] = {}
+    for env_name, param_key in _DET_PARAM_ENV:
+        raw = (os.environ.get(env_name, "") or "").strip()
+        if not raw:
+            continue
+        try:
+            overrides[param_key] = float(raw)
+        except ValueError:
+            logger.warning("%s=%r 非数值，忽略该项（沿用 RapidOCR 默认值）", env_name, raw)
+    return overrides
+
+
+def _warmup_image() -> Any:
+    """预热用极小图（32x32 白图）：只为把 ONNX 会话与首次推理路径走通，不关心识别内容。"""
+    return Image.new("RGB", (32, 32), "white")
+
+
+def warmup_ocr_engine(use_v5: bool = True) -> bool:
+    """预热本地 OCR 引擎，把模型加载/首次推理的代价从第一个真实请求里挪到启动期。
+
+    进程内只真正预热一次（双检 + 模块标志 ``_warmup_done``）：预热本身在主线程
+    里跑一次推理，重复预热只是白付一次启动延迟。
+
+    失败按具体异常吞掉并记日志：预热只是加速，引擎缺失/加载报错要由后续真实
+    识别路径去暴露，不能让预热把服务启动打挂。
+
+    Args:
+        use_v5: 预热哪一档模型（与 ``get_ocr_engine`` 同口径，默认 PP-OCRv5）
+
+    Returns:
+        True = 本次真的跑了一次预热；False = 已预热过（或预热失败）。
+    """
+    global _warmup_done
+    if _warmup_done:
+        return False
+    with _warmup_lock:
+        if _warmup_done:
+            return False
+        # 先置位再预热：失败也不重试。把「模型加载失败」的代价摊到每次调用上，
+        # 比根本不预热还慢。
+        _warmup_done = True
+        try:
+            engine = get_ocr_engine(use_v5)
+            image = _warmup_image()
+            if _ocr_serialize_enabled():
+                with _local_infer_lock:
+                    engine(image)
+            else:
+                engine(image)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+            logger.warning("本地 OCR 引擎预热失败（不影响后续识别）: %s", e)
+            return False
+    return True
+
+
 def _build_ocr_engine(use_v5: bool) -> Any:
     """真正构造引擎（调用方必须持有 `_ocr_engine_lock`）。"""
     from rapidocr import ModelType, OCRVersion, RapidOCR
@@ -111,6 +199,8 @@ def _build_ocr_engine(use_v5: bool) -> Any:
     engine_params: dict[str, Any] = {
         "EngineConfig.onnxruntime.intra_op_num_threads": threads,
         "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        # env 没设时返回空字典 → params 逐字节不变
+        **_ocr_det_param_overrides(),
     }
     if use_v5:
         # 使用 PP-OCRv5 server 模型(精度更高)
@@ -466,7 +556,7 @@ class OCRService:
 
         从 chat_records 版本移植,包含:
         - 按位置排序(先按 y 坐标分行,再按 x 坐标排序)
-        - 过滤低置信度结果(< 0.50)
+        - 过滤低置信度结果(< ``FACHUAN_OCR_MIN_SCORE``，默认 0.50)
         - 过滤时间戳文本(如 HH:MM、日期格式)
 
         Args:
@@ -505,6 +595,7 @@ class OCRService:
                 indices.sort(key=lambda i: self._get_position_key(boxes[i]))
 
             # 清洗文本
+            min_score = _resolve_min_score()
             cleaned: list[str] = []
             for i in indices:
                 t = (txts[i] or "").strip()
@@ -514,7 +605,7 @@ class OCRService:
                 # 过滤低置信度
                 if scores and i < len(scores):
                     try:
-                        if float(scores[i]) < 0.50:
+                        if float(scores[i]) < min_score:
                             continue
                     except (TypeError, ValueError):
                         logger.exception("ocr_service._extract_text_local: 置信度数值转换失败")

@@ -10,10 +10,15 @@
 Requirements: 3.1, 3.2, 3.3, 3.4, 3.5
 """
 
+import hashlib
+import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 
+from django.conf import settings
+
+from apps.automation.services.ocr.defaults import TEXT_EXTRACTION_OCR_DPI
 from apps.core.exceptions import ValidationException
 from apps.document_recognition.services.vlm_ocr_service import is_available
 
@@ -64,6 +69,82 @@ class TextExtractionResult:
 #: 只探 1 页：本机本地 OCR 约 1s/页、VLM 约 6s/页，+1 页是可接受的代价；
 #: 关掉它等于放弃「VLM 编了一整页」这个唯一的独立证据。
 ANCHOR_PROBE_PAGES = 1
+
+#: OCR 页缓存的 schema 版本。payload 结构或语义变了必须 +1：旧缓存会被
+#: 新代码当命中读回来，无声地给出一份口径已作废的文本。
+OCR_CACHE_SCHEMA_VERSION = 1
+
+#: 页缓存根目录（相对 ``MEDIA_ROOT``）。与 ``pdf_splitting/ocr_cache`` 分开：
+#: 那边存版面结构化结果（boxes/layout），这里只要纯文本，两者的失效规则不同。
+OCR_CACHE_ROOT = "document_recognition/ocr_cache"
+
+#: 文件哈希的分块大小：整份 PDF 可能几十 MB，一次性读进内存不值得。
+_HASH_CHUNK_SIZE = 1024 * 1024
+
+
+def _file_sha256(file_path: str) -> str:
+    """分块 sha256（十六进制）。文件读不了时冒 OSError，由调用方降级。"""
+    digest = hashlib.sha256()
+    with Path(file_path).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(_HASH_CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _ocr_cache_profile_key() -> str:
+    """页缓存的档位标识：dpi + OCR provider + 模型档位 + schema 版本。
+
+    任一维度变了同一页的识别结果就是另一个东西，串用缓存等于把一份错误
+    结果当成已验证的历史结果。provider 取自 SystemConfig（首次访问读库，
+    之后走缓存），与 ``_recognize_local_bytes`` 实际路由用的是同一份配置。
+    """
+    from apps.automation.services.ocr.ocr_service import OCRService
+
+    service = OCRService()
+    model_tag = "v5" if service.use_v5 else "v4"
+    return f"dpi{TEXT_EXTRACTION_OCR_DPI}-{service.provider}-{model_tag}-schema{OCR_CACHE_SCHEMA_VERSION}"
+
+
+def _ocr_cache_dir(pdf_hash: str, profile_key: str) -> Path:
+    """一份文件 + 一个档位的缓存目录（整份文件哈希 → 页级复用）。"""
+    return Path(settings.MEDIA_ROOT) / OCR_CACHE_ROOT / pdf_hash / profile_key
+
+
+def _ocr_cache_page_path(cache_dir: Path, page_num: int) -> Path:
+    return cache_dir / f"page_{page_num:04d}.json"
+
+
+def _read_ocr_cache_page(cache_dir: Path, page_num: int) -> str | None:
+    """读一页缓存文本；未命中/损坏/schema 不符一律返回 None（= 去渲染 + 识别）。"""
+    path = _ocr_cache_page_path(cache_dir, page_num)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        # 残缺 JSON / 编码错 / 读不出来都当未命中：缓存只是加速，不值得为它报错。
+        logger.warning("OCR 页缓存读取失败，按未命中处理: %s (%s)", path, e)
+        return None
+    if not isinstance(payload, dict) or payload.get("schema") != OCR_CACHE_SCHEMA_VERSION:
+        logger.warning("OCR 页缓存 schema 不符，按未命中处理: %s", path)
+        return None
+    text = payload.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return text
+
+
+def _write_ocr_cache_page(cache_dir: Path, page_num: int, text: str) -> None:
+    """写一页缓存。空文本不写：空结果可能是引擎临时故障，缓存它等于把失败固化。"""
+    if not text.strip():
+        return
+    path = _ocr_cache_page_path(cache_dir, page_num)
+    payload = {"text": text, "dpi": TEXT_EXTRACTION_OCR_DPI, "schema": OCR_CACHE_SCHEMA_VERSION}
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except OSError as e:
+        logger.warning("OCR 页缓存写入失败（不影响本次识别结果）: %s (%s)", path, e)
 
 
 class TextExtractionService:
@@ -356,9 +437,25 @@ class TextExtractionService:
             logger.error("PDF OCR 提取异常: %s", e)
             return TextExtractionResult(text="", extraction_method="ocr", success=False)
 
+    def _ocr_cache_dir_for(self, file_path: str) -> Path | None:
+        """本次提取用的页缓存目录；算不出来（哈希/provider 不可用）返回 None = 跳过缓存。
+
+        缓存是纯加速设施：任何一步失败都只让这一次退回「渲染 + 识别」，
+        绝不能让缓存把本来可用的识别拖挂。
+        """
+        try:
+            return _ocr_cache_dir(_file_sha256(file_path), _ocr_cache_profile_key())
+        except (OSError, ValueError, ImportError, RuntimeError) as e:
+            logger.warning("OCR 页缓存不可用，本次跳过缓存: %s (%s)", file_path, e)
+            return None
+
     def _ocr_pdf_pages(self, file_path: str, max_pages: int | None = None) -> str:  # pragma: no cover
         """
-        对 PDF 所有页面进行 OCR
+        对 PDF 所有页面进行 OCR（逐页带磁盘缓存）
+
+        每页先读缓存，命中就跳过渲染与识别；未命中才渲染 + 识别，识别到文字
+        后回写缓存。缓存键 = 整份文件 sha256 + 档位（dpi/provider/模型/schema），
+        所以文件内容变了或识别档位变了都会自然未命中。
 
         Args:
             file_path: PDF 文件路径
@@ -368,18 +465,23 @@ class TextExtractionService:
         """
         import pymupdf as fitz
 
-        all_text = []
+        all_text: list[str] = []
+        cache_dir = self._ocr_cache_dir_for(file_path)
 
         with fitz.open(file_path) as doc:
             for page_num in range(doc.page_count):
                 if max_pages is not None and max_pages > 0 and page_num >= max_pages:
                     break
-                # 200dpi 与 pdf_splitting 的 balanced 档对齐；PyMuPDF 默认 72dpi 下
-                # RapidOCR 检测召回明显下降。渲染进内存直接传字节，不再把临时 PNG
-                # 写进 MEDIA_ROOT 再删（减少磁盘 IO 与并发临时文件残留风险）。
-                page = doc.load_page(page_num)
-                pix = page.get_pixmap(dpi=200)
-                page_text = self._recognize_local_bytes(pix.tobytes("png"))
+                page_text = _read_ocr_cache_page(cache_dir, page_num) if cache_dir else None
+                if page_text is None:
+                    # 200dpi 与 pdf_splitting 的 balanced 档对齐；PyMuPDF 默认 72dpi 下
+                    # RapidOCR 检测召回明显下降。渲染进内存直接传字节，不再把临时 PNG
+                    # 写进 MEDIA_ROOT 再删（减少磁盘 IO 与并发临时文件残留风险）。
+                    page = doc.load_page(page_num)
+                    pix = page.get_pixmap(dpi=TEXT_EXTRACTION_OCR_DPI)
+                    page_text = self._recognize_local_bytes(pix.tobytes("png"))
+                    if cache_dir:
+                        _write_ocr_cache_page(cache_dir, page_num, page_text)
                 if page_text:
                     all_text.append(page_text)
 
