@@ -1,9 +1,6 @@
 import { createApiClient, UPLOAD_TIMEOUT_MS } from '@/lib/api'
 import type { components } from '@/types/api-schema'
 
-// isEmptyDraft 直连 ../draft/state 而非 barrel：经 barrel 会因 resolve → ../api 的
-// 既有依赖形成 api ↔ draft 环（见 draft/index.ts 头注释）
-import { isEmptyDraft } from '../draft/state'
 import { PACK_SOURCE_TYPES } from '../constants'
 import type {
   AssignInfo,
@@ -74,32 +71,27 @@ export async function appendPackFiles(id: number, files: File[]): Promise<InboxM
     .json<InboxMessageDetail>()
 }
 
-/** 只打标（未拆分）时的最小回写载荷：后端把 draft_state 当不透明 JSON 存储，
- *  从未拆分过的包写 {status[, assign]} 即可，阅读器打开时会按材料重建完整草稿。
- *  用精确联合而非 Partial<DraftState> / unknown——只为这一条合法的窄载荷开口，
- *  其余调用方仍必须交完整 DraftState。 */
+/** 只打标（status / assign）时的最小 PATCH 载荷。 */
 export type PackStatusPatch = Pick<DraftState, 'status' | 'assign'>
 
-/** 保存拆分草稿（整份 DraftState，或 setPackStatusRemote 的最小打标载荷） */
-export async function saveDraft(id: number, draft: DraftState | PackStatusPatch): Promise<void> {
-  // 整份草稿（含 pageQualityByMi）原样回写；最小打标载荷只有 status/assign，本就没有该字段。
-  // 两者都能满足 DraftStateToSave —— 后者已改为完整 DraftState 形状（见 types.ts 注释：
-  // pageQualityByMi 现在要持久化，否则刷新一次提示就没了）。
+/** 保存拆分草稿（整份 DraftState） */
+export async function saveDraft(id: number, draft: DraftState): Promise<void> {
+  // 整份草稿（含 pageQualityByMi）原样回写；pageQualityByMi 要持久化，
+  // 否则刷新一次提示就没了（见 types.ts 注释）。
   await inboxApi.put(`messages/${id}/draft`, { json: { draft: draft } }).json()
 }
 
-/** 只打标材料包状态（不接归档 / 归案），保留已有 draft_state 的拆分内容 */
+/** 只打标材料包状态（不接归档 / 归案），保留已有 draft_state 的拆分内容。
+ *
+ * 曾经的实现是「先 GET 详情拿 draft_state、拼接后整份 PUT 回 /draft」的读-改-写：
+ *   GET 与 PUT 之间若落了别的草稿（阅读器防抖保存、另一 tab），本次 PUT 会拿旧
+ *   快照把新草稿整份覆盖，打标报成功但拆分结果静默丢失。故改由后端在锁内合并
+ *   status / assign（PATCH 只改这两个字段），前端不再经手整份草稿。 */
 export async function setPackStatusRemote(
   id: number,
   status: PackStatus,
   assign?: AssignInfo,
 ): Promise<void> {
-  const detail = await getPackDetail(id)
-  // draft_state 在未拆分过的包上是空占位 {}（判别见 draft/state.ts），守卫式
-  // 窄化而非 as 抹掉联合：空占位无内容可保留，只写 status / assign（与历史
-  // 行为一致）；有效草稿整份带上，不丢 mats/segs/infos。
-  const draft: DraftState | PackStatusPatch = isEmptyDraft(detail.draft_state)
-    ? { status }
-    : { ...detail.draft_state, status }
-  await saveDraft(id, assign ? { ...draft, assign } : draft)
+  const body: PackStatusPatch = assign ? { status, assign } : { status }
+  await inboxApi.patch(`messages/${id}/draft`, { json: body }).json()
 }

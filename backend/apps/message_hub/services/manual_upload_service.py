@@ -46,6 +46,7 @@ __all__ = [
     "rename_manual_message",
     "save_draft",
     "save_upload_files_as_metas",
+    "set_draft_status",
     "validate_manual_upload_file",
 ]
 
@@ -304,6 +305,26 @@ def save_draft(message_id: int, draft: dict[str, Any]) -> InboxMessage:
     message = InboxMessage.objects.get(pk=message_id)
     message.draft_state = _strip_nul(draft) or {}
     message.save(update_fields=["draft_state"])
+    return message
+
+
+def set_draft_status(
+    message_id: int, status: str, assign: dict[str, Any] | None = None
+) -> InboxMessage:
+    """只改草稿的 status / assign，draft_state 的其余字段原样保留。
+
+    与 save_draft 的整份覆盖不同，合并必须落在服务端并锁行：前端「GET 详情取整份
+    draft_state → 拼接 → 整份 PUT /draft」的读-改-写，在 GET 与 PUT 之间落地的
+    阅读器草稿保存会被这份旧快照整份覆盖——打标报成功，拆分结果静默丢失。
+    """
+    with transaction.atomic():
+        message = InboxMessage.objects.select_for_update().get(pk=message_id)
+        draft = dict(message.draft_state or {})
+        draft["status"] = status
+        if assign is not None:
+            draft["assign"] = assign
+        message.draft_state = _strip_nul(draft)
+        message.save(update_fields=["draft_state"])
     return message
 
 

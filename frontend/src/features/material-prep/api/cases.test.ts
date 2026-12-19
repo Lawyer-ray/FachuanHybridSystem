@@ -15,6 +15,7 @@ const { clients, toastMock } = vi.hoisted(() => ({
     prefix: string
     get: ReturnType<typeof vi.fn>
     post: ReturnType<typeof vi.fn>
+    delete: ReturnType<typeof vi.fn>
   }>,
   /** 切分降级提示走 toast.warning：归案本身照常成功，只是要说清有几份没切开 */
   toastMock: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
@@ -35,7 +36,7 @@ vi.mock('@/lib/api', () => ({
     const prefix = opts?.prefix ?? '/api/v1'
     const existing = clients.find((x) => x.prefix === prefix)
     if (existing) return existing
-    const client = { prefix, get: vi.fn(), post: vi.fn() }
+    const client = { prefix, get: vi.fn(), post: vi.fn(), delete: vi.fn() }
     clients.push(client)
     return client
   },
@@ -85,12 +86,12 @@ async function uploadedFileText(call: unknown[]): Promise<string> {
  */
 function ensurePrefix(prefix: string) {
   if (!clients.some((c) => c.prefix === prefix)) {
-    clients.push({ prefix, get: vi.fn(), post: vi.fn() })
+    clients.push({ prefix, get: vi.fn(), post: vi.fn(), delete: vi.fn() })
   }
 }
 
 /** 某一前缀所有实例收到的请求（跨「函数体内现建」的多个实例汇总） */
-function callsOf(prefix: string, method: 'get' | 'post'): unknown[][] {
+function callsOf(prefix: string, method: 'get' | 'post' | 'delete'): unknown[][] {
   return clients
     .filter((c) => c.prefix === prefix)
     .flatMap((c) => c[method].mock.calls as unknown[][])
@@ -104,11 +105,12 @@ function callsOf(prefix: string, method: 'get' | 'post'): unknown[][] {
  * 所以统一用 mockImplementation 批量挂，并在 beforeEach 里批量挂一次；
  * 断言一律走 callsOf（台账），不绑定具体实例。
  */
-function stubAll(prefix: string, handlers: { get?: (path: string, opts?: RequestOptions) => unknown; post?: (path: string, opts?: RequestOptions) => unknown }) {
+function stubAll(prefix: string, handlers: { get?: (path: string, opts?: RequestOptions) => unknown; post?: (path: string, opts?: RequestOptions) => unknown; delete?: (path: string, opts?: RequestOptions) => unknown }) {
   ensurePrefix(prefix)
   for (const c of clients.filter((x) => x.prefix === prefix)) {
     if (handlers.get) c.get.mockImplementation((path: string, opts?: RequestOptions) => handlers.get!(path, opts))
     if (handlers.post) c.post.mockImplementation((path: string, opts?: RequestOptions) => handlers.post!(path, opts))
+    if (handlers.delete) c.delete.mockImplementation((path: string, opts?: RequestOptions) => handlers.delete!(path, opts))
   }
 }
 
@@ -195,6 +197,26 @@ describe('currentLawyerId', () => {
 })
 
 describe('assignPack：target=new', () => {
+  it('建案失败时删掉刚建的委托合同：孤儿合同不留库，重试不会再堆一份', async () => {
+    stubAll('/api/v1/contracts', {
+      post: () => respond({ id: 9001 }),
+      delete: () => respond({ success: true }),
+    })
+    stubAll('/api/v1/cases', { post: () => fail(new Error('500')) })
+    const opts = {
+      messageId: 9,
+      target: 'new' as const,
+      caseName: '重试归案借款纠纷',
+      parties: { our: '某某银行', their: '谭某某' },
+      segments: [],
+    }
+
+    await expect(assignPack(opts)).rejects.toThrow('500')
+    await expect(assignPack(opts)).rejects.toThrow('500')
+    // 建案没成：刚建的合同挂不上案件就是孤儿，不删掉重试一次就又多一份同名合同
+    expect(callsOf('/api/v1/contracts', 'delete').map((c) => c[0])).toEqual(['contracts/9001', 'contracts/9001'])
+  })
+
   it('建客户 → 建合同 → 建案 → 逐段绑定，返回归案摘要', async () => {
     const res = await assignPack({
       messageId: 9,
@@ -215,13 +237,14 @@ describe('assignPack：target=new', () => {
       unsplitCount: 0,
     })
 
-    // 我方 + 两个对方各建一次客户；含「银行」字样的按法人主体建
+    // 我方 + 两个对方各建一次客户；含「银行」字样的按机构主体建档
+    // （不是 legal：这条链路拿不到法定代表人，见 party-org.ts 的口径说明）
     const clientBodies = callsOf('/api/v1/client', 'post').map(
       (c) => (c[1] as { json: { name: string; is_our_client: boolean; client_type: string } }).json,
     )
     expect(clientBodies.map((j) => j.name)).toEqual(['某某银行', '谭某某', '梁某某'])
     expect(clientBodies.map((j) => j.is_our_client)).toEqual([true, false, false])
-    expect(clientBodies.map((j) => j.client_type)).toEqual(['legal', 'natural', 'natural'])
+    expect(clientBodies.map((j) => j.client_type)).toEqual(['non_legal_org', 'natural', 'natural'])
 
     // 合同必须带代理阶段（不给的话详情页与左栏程序节点条画不出来）
     const [contractPath, contractReq] = callsOf('/api/v1/contracts', 'post')[0]!
@@ -254,6 +277,24 @@ describe('assignPack：target=new', () => {
       '3001/materials/upload',
       '3001/materials/bind',
     ])
+  })
+
+  it('机构当事人按机构建档且不写占位法定代表人：非白名单机构名不判成自然人，也不塞「某某」', async () => {
+    await assignPack({
+      messageId: 9,
+      target: 'new',
+      parties: { our: '某某商行', their: '甲某' },
+      segments: [],
+    })
+
+    const bodies = callsOf('/api/v1/client', 'post').map(
+      (c) => (c[1] as { json: { name: string; client_type: string; legal_representative?: string } }).json,
+    )
+    expect(bodies.map((j) => j.name)).toEqual(['某某商行', '甲某'])
+    expect(bodies.map((j) => j.client_type)).toEqual(['non_legal_org', 'natural'])
+    // 这条链路拿不到法定代表人：留空让律师补录，绝不写占位串——「某某」会随
+    // 授权委托书、法定代表人身份证明书、立案报文进对外文书。
+    expect(bodies.map((j) => j.legal_representative ?? '')).toEqual(['', ''])
   })
 
   it('合同建不出来不阻断归案，contractId 回落为 null', async () => {

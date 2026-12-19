@@ -129,6 +129,11 @@ class DraftIn(Schema):
     draft: dict = {}
 
 
+class DraftStatusIn(Schema):
+    status: str
+    assign: dict | None = None
+
+
 class RenameMessageIn(Schema):
     subject: str = ""
 
@@ -159,6 +164,21 @@ def update_draft(request: HttpRequest, message_id: int, payload: DraftIn) -> dic
 
     msg = _get_message_or_404(request, message_id)
     save_draft(msg.pk, payload.draft)
+    return {"ok": True, "message_id": msg.pk}
+
+
+@router.patch("/messages/{message_id}/draft")
+def update_draft_status(request: HttpRequest, message_id: int, payload: DraftStatusIn) -> dict[str, Any]:
+    """只打标材料包状态（status / assign），draft_state 的其余字段服务端合并。
+
+    前端曾走「GET 详情取整份 draft_state → 拼接 → 整份 PUT /draft」的读-改-写：
+    GET 与 PUT 之间落地的草稿（阅读器防抖保存、另一 tab）会被旧快照整份覆盖，
+    打标报成功但拆分结果静默丢失。
+    """
+    from apps.message_hub.services.manual_upload_service import set_draft_status
+
+    msg = _get_message_or_404(request, message_id)
+    set_draft_status(msg.pk, payload.status, payload.assign)
     return {"ok": True, "message_id": msg.pk}
 
 

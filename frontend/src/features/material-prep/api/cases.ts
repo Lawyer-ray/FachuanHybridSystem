@@ -8,6 +8,7 @@ import { bindProvenance } from './assign-provenance'
 import { clientApi, lookupClients } from './client'
 import { contractsApi } from './contracts'
 import { inboxApi } from './inbox-packs'
+import { looksLikeOrg } from './party-org'
 import { extractPdfPages } from './pdf-split'
 import { rotateImageBlob } from './rotate-image'
 
@@ -180,11 +181,8 @@ async function ensureClient(p: { name: string; isOur: boolean }): Promise<number
       .post('clients', {
         json: {
           name: p.name,
-          client_type: p.name.length > 12 || /公司|银行|支行|分行|律所/.test(p.name) ? 'legal' : 'natural',
+          client_type: looksLikeOrg(p.name) ? 'non_legal_org' : 'natural',
           is_our_client: p.isOur,
-          id_number: '',
-          address: '',
-          legal_representative: p.isOur ? '某某' : '',
         },
       })
       .json<{ id?: number }>()
@@ -262,6 +260,21 @@ interface CreatedCase {
   contractId: number | null
   /** 建客户失败而没进案件当事人的名字（我方/对方）：案件会缺该当事人，收尾必须点名 */
   missingParties: string[]
+}
+
+/**
+ * 建案（cases/full）没成时回滚本次刚建的委托合同。
+ *
+ * 客户也在前一步落了库，但它不会重复（ensureClient 建前先检索客户库、命中就复用）；
+ * 合同没有这种天然幂等：不删掉就是一条挂不上案件的孤儿，律师重试归案时再建一份。
+ */
+async function discardContract(contractId: number | null): Promise<void> {
+  if (contractId == null) return
+  try {
+    await contractsApi.delete(`contracts/${contractId}`)
+  } catch {
+    /* 补偿删除失败只能吞：建案失败本身必须原样抛给调用方 */
+  }
 }
 
 /**
@@ -349,8 +362,16 @@ async function createCaseForAssign(
       },
     })
     .json<{ id?: number; name?: string }>()
+    .catch(async (e: unknown) => {
+      // 案件没建成：刚建的合同留不得，回滚掉再把原错抛给调用方（让律师重试）
+      await discardContract(contractId)
+      throw e
+    })
   const caseId = Number(created?.id)
-  if (!Number.isFinite(caseId)) throw new Error('建案失败：后端未返回案件 id')
+  if (!Number.isFinite(caseId)) {
+    await discardContract(contractId)
+    throw new Error('建案失败：后端未返回案件 id')
+  }
   return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId, missingParties }
 }
 
