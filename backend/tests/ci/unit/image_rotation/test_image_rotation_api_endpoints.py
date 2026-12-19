@@ -49,13 +49,15 @@ class TestModuleConstants:
 class TestExtractPdfFast:
     @pytest.mark.asyncio
     async def test_no_data(self) -> None:
+        from apps.core.exceptions import ValidationException
         from apps.image_rotation.api.image_rotation_api import extract_pdf_fast
 
         req = MagicMock()
         req.body = json.dumps({"filename": "test.pdf"}).encode()
-        result = await extract_pdf_fast(req)
-        assert result["success"] is False
-        assert "缺少 data 参数" in result["message"]
+        # 缺参与同 router 的 detect_page_orientation 一致：抛 ValidationException(400)
+        with pytest.raises(ValidationException) as excinfo:
+            await extract_pdf_fast(req)
+        assert "缺少 data 参数" in str(excinfo.value.message)
 
     @pytest.mark.asyncio
     async def test_success(self) -> None:
@@ -70,15 +72,17 @@ class TestExtractPdfFast:
 
     @pytest.mark.asyncio
     async def test_exception_handling(self) -> None:
+        from apps.core.exceptions import ExternalServiceError
         from apps.image_rotation.api.image_rotation_api import extract_pdf_fast
 
         req = MagicMock()
         req.body = json.dumps({"data": "base64data"}).encode()
         with patch("apps.image_rotation.api.image_rotation_api._get_pdf_service") as mock_svc:
             mock_svc.return_value.extract_pages.side_effect = RuntimeError("boom")
-            result = await extract_pdf_fast(req)
-            assert result["success"] is False
-            assert "boom" in result["message"]
+            # 内部异常不得回显客户端，交由全局异常体系返回真实失败
+            with pytest.raises(ExternalServiceError) as excinfo:
+                await extract_pdf_fast(req)
+            assert "boom" not in str(excinfo.value.message)
 
 
 # ── detect_page_orientation ──────────────────────────────────────

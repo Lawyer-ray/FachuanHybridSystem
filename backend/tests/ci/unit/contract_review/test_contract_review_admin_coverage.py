@@ -190,7 +190,17 @@ class TestReviewTaskAdminGetReadonlyFields:
         admin = _make_admin()
         request = _make_request()
         fields = admin.get_readonly_fields(request, obj=None)
-        assert isinstance(fields, tuple)
+        assert fields == (
+            "id",
+            "original_file_link",
+            "output_file_link",
+            "error_message",
+            "current_step",
+            "review_report_html",
+            "selected_steps_display",
+            "created_at",
+            "updated_at",
+        )
 
     def test_get_readonly_fields_edit_completed(self):
         admin = _make_admin()
@@ -225,9 +235,9 @@ class TestReviewTaskAdminGetFieldsets:
         obj.party_d = ""
         obj.review_report = ""
         fieldsets = admin.get_fieldsets(request, obj)
-        assert isinstance(fieldsets, list)
+        assert [f[0] for f in fieldsets] == [None, "当事人", "处理步骤", "状态", "文件", "时间"]
         party_fieldset = next(f for f in fieldsets if f[0] == "当事人")
-        assert "party_a" in party_fieldset[1]["fields"]
+        assert party_fieldset[1]["fields"] == ("party_a", "party_b", "represented_party")
 
     def test_get_fieldsets_no_parties(self):
         admin = _make_admin()
@@ -239,7 +249,17 @@ class TestReviewTaskAdminGetFieldsets:
         obj.party_d = ""
         obj.review_report = ""
         fieldsets = admin.get_fieldsets(request, obj)
-        assert isinstance(fieldsets, list)
+        assert [f[0] for f in fieldsets] == [None, "当事人", "处理步骤", "状态", "文件", "时间"]
+        party_fieldset = next(f for f in fieldsets if f[0] == "当事人")
+        assert party_fieldset[1]["fields"] == ("party_a", "party_b", "represented_party")
+
+    def test_get_fieldsets_add_mode_default_party_fields(self):
+        admin = _make_admin()
+        request = _make_request()
+        fieldsets = admin.get_fieldsets(request, obj=None)
+        assert [f[0] for f in fieldsets] == [None, "当事人", "处理步骤", "状态", "文件", "时间"]
+        party_fieldset = next(f for f in fieldsets if f[0] == "当事人")
+        assert party_fieldset[1]["fields"] == ("party_a", "party_b", "represented_party")
 
 
 @pytest.mark.django_db
@@ -263,16 +283,21 @@ class TestReviewTaskAdminFileLink:
 
 @pytest.mark.django_db
 class TestReviewTaskAdminRedirectBack:
-    """测试 _redirect_back"""
+    """测试 _redirect_back：仅放行同源 Referer，跨源必须回落到 changelist"""
+
+    FALLBACK = "/admin/contract_review/reviewtask/"
 
     def test_redirect_back_with_referer(self):
         admin = _make_admin()
-        request = MagicMock()
-        request.META = {"HTTP_REFERER": "/admin/contract_review/reviewtask/"}
+        # 真实 RequestFactory 请求（get_host() == "testserver"），且 Referer 与
+        # 回落地址不同，避免断言与 fallback 逐字相同而恒真
+        request = RequestFactory().get(
+            "/admin/", HTTP_REFERER="/admin/contract_review/reviewtask/?q=1"
+        )
         result = admin._redirect_back(request)
         assert result.status_code == 302
-        # 有 Referer 时回到来源页
-        assert result.url == "/admin/contract_review/reviewtask/"
+        # 同源来源页被采纳
+        assert result.url == "/admin/contract_review/reviewtask/?q=1"
 
     def test_redirect_back_without_referer(self):
         admin = _make_admin()
@@ -281,7 +306,17 @@ class TestReviewTaskAdminRedirectBack:
         result = admin._redirect_back(request)
         assert result.status_code == 302
         # 无 Referer 时回落到 changelist
-        assert result.url == "/admin/contract_review/reviewtask/"
+        assert result.url == self.FALLBACK
+
+    def test_redirect_back_rejects_cross_origin_referer(self):
+        """跨源 Referer 必须被 url_has_allowed_host_and_scheme 拒绝（防开放重定向）"""
+        admin = _make_admin()
+        request = RequestFactory().get(
+            "/admin/", HTTP_REFERER="https://evil.example.com/x"
+        )
+        result = admin._redirect_back(request)
+        assert result.status_code == 302
+        assert result.url == self.FALLBACK
 
 
 @pytest.mark.django_db

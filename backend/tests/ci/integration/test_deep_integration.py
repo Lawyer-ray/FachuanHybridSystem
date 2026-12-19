@@ -9,6 +9,7 @@ These tests go beyond smoke-level (status 200) to verify:
 
 from __future__ import annotations
 
+import inspect
 import json
 from datetime import datetime, timedelta
 
@@ -146,11 +147,12 @@ class TestValidationErrors:
             data=json.dumps({"name": "", "client_type": "natural"}),
             content_type="application/json",
         )
-        # Should either reject or accept with empty name
-        if resp.status_code == 200:
-            data = resp.json()
-            # If accepted, verify the data
-            assert "id" in data
+        # 空名称按契约必须被拒：业务层 ValidationException(INVALID_NAME) → 400
+        assert resp.status_code == 400
+        _assert_error_body(resp)
+        assert resp.json()["code"] == "INVALID_NAME"
+        # 拒绝路径不得落地任何空名客户
+        assert not Client.objects.filter(name="").exists()
 
     @pytest.mark.django_db
     def test_create_case_missing_contract(self, authenticated_client):
@@ -322,19 +324,19 @@ class TestCaseBusinessLogic:
             ),
             content_type="application/json",
         )
-        if resp.status_code == 200:
-            data = resp.json()
-            assert Case.objects.filter(id=data["id"]).exists()
-            case = Case.objects.get(id=data["id"])
-            assert case.name == "持久化测试案件"
+        assert resp.status_code == 200, f"建案未返回 200: {resp.status_code} {resp.text}"
+        data = resp.json()
+        assert Case.objects.filter(id=data["id"]).exists()
+        case = Case.objects.get(id=data["id"])
+        assert case.name == "持久化测试案件"
 
     @pytest.mark.django_db
     def test_delete_case_removes_from_db(self, authenticated_client):
         case = _make_case()
         case_id = case.id
         resp = authenticated_client.delete(f"/api/v1/cases/cases/{case_id}")
-        if resp.status_code in (200, 204):
-            assert not Case.objects.filter(id=case_id).exists()
+        assert resp.status_code in (200, 204), f"删案未返回 200/204: {resp.status_code} {resp.text}"
+        assert not Case.objects.filter(id=case_id).exists()
 
     @pytest.mark.django_db
     def test_list_cases_returns_correct_fields(self, authenticated_client):
@@ -374,12 +376,12 @@ class TestCaseBusinessLogic:
             ),
             content_type="application/json",
         )
-        if resp.status_code == 200:
-            data = resp.json()
-            assert CaseLog.objects.filter(id=data["id"]).exists()
-            log = CaseLog.objects.get(id=data["id"])
-            assert log.content == "测试日志内容"
-            assert log.case_id == case.id
+        assert resp.status_code == 200, f"建日志未返回 200: {resp.status_code} {resp.text}"
+        data = resp.json()
+        assert CaseLog.objects.filter(id=data["id"]).exists()
+        log = CaseLog.objects.get(id=data["id"])
+        assert log.content == "测试日志内容"
+        assert log.case_id == case.id
 
 
 class TestClientBusinessLogic:
@@ -432,9 +434,9 @@ class TestClientBusinessLogic:
             data=json.dumps({"name": "更新后名称"}),
             content_type="application/json",
         )
-        if resp.status_code == 200:
-            client.refresh_from_db()
-            assert client.name == "更新后名称"
+        assert resp.status_code == 200, f"更新客户未返回 200: {resp.status_code} {resp.text}"
+        client.refresh_from_db()
+        assert client.name == "更新后名称"
 
     @pytest.mark.django_db
     def test_client_search_partial_match(self, authenticated_client):
@@ -491,9 +493,9 @@ class TestReminderBusinessLogic:
             data=json.dumps({"content": "更新后内容"}),
             content_type="application/json",
         )
-        if resp.status_code == 200:
-            reminder.refresh_from_db()
-            assert reminder.content == "更新后内容"
+        assert resp.status_code == 200, f"更新提醒未返回 200: {resp.status_code} {resp.text}"
+        reminder.refresh_from_db()
+        assert reminder.content == "更新后内容"
 
     @pytest.mark.django_db
     def test_delete_reminder_removes_from_db(self, authenticated_client):
@@ -513,13 +515,13 @@ class TestReminderBusinessLogic:
     def test_list_reminders_filtered_by_case(self, authenticated_client):
         case1 = _make_case(name="案件1")
         case2 = _make_case(name="案件2")
-        Reminder.objects.create(
+        r1 = Reminder.objects.create(
             case=case1,
             reminder_type="hearing",
             content="提醒1",
             due_at=datetime.now() + timedelta(days=1),
         )
-        Reminder.objects.create(
+        r2 = Reminder.objects.create(
             case=case2,
             reminder_type="deadline",
             content="提醒2",
@@ -528,27 +530,35 @@ class TestReminderBusinessLogic:
         resp = authenticated_client.get("/api/v1/reminders/list", {"case_id": case1.id})
         assert resp.status_code == 200
         data = resp.json()
-        assert all(r.get("case_id") == case1.id for r in data if "case_id" in r)
+        # ReminderOut 上线缆字段名是 case（不是 case_id）：按 id 断言单元素集，
+        # 并反证 case2 的提醒缺席，否则空响应或过滤失效都恒真通过
+        assert [r["id"] for r in data] == [r1.id]
+        assert data[0]["case"] == case1.id
+        assert r2.id not in [r["id"] for r in data]
 
 
 class TestContractBusinessLogic:
     """Verify contract-related business logic."""
 
     @pytest.mark.django_db
-    def test_create_contract_persists(self, authenticated_client):
+    def test_create_contract_persists(self, authenticated_client, lawyer):
         resp = authenticated_client.post(
             "/api/v1/contracts/contracts",
             data=json.dumps(
                 {
-                    "name": "持久化测试合同",
-                    "case_type": "civil",
+                    "payload": {
+                        "name": "持久化测试合同",
+                        "case_type": "civil",
+                        "fixed_amount": 10000.0,
+                        "lawyer_ids": [lawyer.id],
+                    }
                 }
             ),
             content_type="application/json",
         )
-        if resp.status_code == 200:
-            data = resp.json()
-            assert Contract.objects.filter(id=data["id"]).exists()
+        assert resp.status_code == 200, f"建合同未返回 200: {resp.status_code} {resp.text}"
+        data = resp.json()
+        assert Contract.objects.filter(id=data["id"]).exists()
 
     @pytest.mark.django_db
     def test_list_contracts_returns_data(self, authenticated_client):
@@ -681,22 +691,34 @@ class TestEdgeCases:
         assert isinstance(data, list)
 
     @pytest.mark.django_db
-    def test_concurrent_case_creation(self, authenticated_client, contract):
-        """Verify that creating multiple cases doesn't cause conflicts."""
+    def test_batch_case_creation_returns_unique_persisted_ids(self, authenticated_client, contract):
+        """Serial batch creation of 5 cases: every request must persist a unique row."""
         case_ids = []
         for i in range(5):
             resp = authenticated_client.post(
                 "/api/v1/cases/cases",
                 data=json.dumps(
                     {
-                        "name": f"并发测试案件{i}",
+                        "name": f"批量建案测试案件{i}",
                         "contract_id": contract.id,
                         "case_type": "civil",
                     }
                 ),
                 content_type="application/json",
             )
-            if resp.status_code == 200:
-                case_ids.append(resp.json()["id"])
-        # All should have unique IDs
-        assert len(case_ids) == len(set(case_ids))
+            assert resp.status_code == 200, f"第 {i} 次建案未成功: {resp.status_code} {resp.text}"
+            case_ids.append(resp.json()["id"])
+        # 5 次请求必须全部成功且真实落库，不得静默丢弃失败响应
+        assert len(case_ids) == 5
+        assert len(set(case_ids)) == 5
+        assert Case.objects.filter(id__in=case_ids, contract_id=contract.id).count() == 5
+
+    def test_batch_case_creation_requires_success_assertions(self) -> None:
+        """回归守卫（b-0343-f6）：批量建案用例不得静默丢弃非 200 响应。
+
+        先前只收集 200 的 id、末尾仅断言 id 互异，5 次全部失败（case_ids 为空）时
+        ``len([]) == len(set([]))`` 仍成立，用例恒绿。
+        """
+        source = inspect.getsource(TestEdgeCases.test_batch_case_creation_returns_unique_persisted_ids)
+        assert "assert len(case_ids) == 5" in source
+        assert "if resp.status_code == 200" not in source

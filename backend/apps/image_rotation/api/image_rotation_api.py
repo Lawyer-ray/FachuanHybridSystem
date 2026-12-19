@@ -107,7 +107,13 @@ async def extract_pdf_fast(request: HttpRequest) -> dict[str, Any]:  # pragma: n
     filename: str = payload.get("filename", "file.pdf")
     data: str = payload.get("data", "")
     if not data:
-        return {"success": False, "message": "缺少 data 参数"}
+        from apps.core.exceptions import ValidationException
+
+        # 与同 router 的 detect_page_orientation 一致：缺参走 ValidationException(400)，
+        # 不再把参数化失败伪装成 200 + success:false
+        raise ValidationException("缺少 data 参数", code="MISSING_DATA")
+    from apps.core.exceptions import ExternalServiceError
+
     try:
         service = _get_pdf_service()
         return cast(
@@ -115,8 +121,9 @@ async def extract_pdf_fast(request: HttpRequest) -> dict[str, Any]:  # pragma: n
             await sync_to_async(service.extract_pages)(data, filename),
         )
     except Exception as exc:
+        # 不得把 str(exc) 回显给客户端（内部异常细节外泄）；交全局异常体系返回真实失败
         logger.exception("extract_pdf_fast 失败: %s", exc)
-        return {"success": False, "message": str(exc)}
+        raise ExternalServiceError("PDF 页面提取失败，请稍后重试", code="PDF_EXTRACT_FAILED") from exc
 
 
 @router.post("/detect-page-orientation")

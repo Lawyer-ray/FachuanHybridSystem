@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -378,6 +379,24 @@ class TestReviewService:
         service._repository.update.assert_called_once()
         mock_submit.assert_called_once()
 
+    @patch("apps.core.tasking.submit_task")
+    def test_confirm_party_cas_claim_lost_raises(self, mock_submit, service):
+        """CAS 抢占失败（条件更新命中 0 行）：双击并发的第二个请求必须被拒，不入队、不写库。"""
+        from apps.contract_review.services.exceptions import ContractReviewError
+
+        mock_task = SimpleNamespace(status="parties_identified")
+        service._repository = MagicMock()
+        service._repository.get_by_id_required.return_value = mock_task
+        service._repository.get_by_id.return_value = mock_task
+        # filter_by_status(...).filter(...).update(...) 即 CAS，返回受影响行数；0 行表示已被抢占
+        service._repository.filter_by_status.return_value.filter.return_value.update.return_value = 0
+
+        with pytest.raises(ContractReviewError, match="不允许确认代表方"):
+            service.confirm_party(uuid.uuid4(), "party_a", MagicMock())
+
+        service._repository.update.assert_not_called()
+        mock_submit.assert_not_called()
+
     def test_get_task_status(self, service):
         mock_task = MagicMock()
         service._repository = MagicMock()
@@ -505,6 +524,10 @@ class TestPartyIdentifier:
 # ==================== ContractReviewer ====================
 
 
+class _LLMBoom(RuntimeError):
+    """LLM 抛出的私有异常类型：精确断言它才能区分「原样上抛」与「换壳包装」。"""
+
+
 class TestContractReviewer:
     """ContractReviewer LLM 交互测试"""
 
@@ -529,12 +552,13 @@ class TestContractReviewer:
 
     def test_review_contract_llm_error(self):
         reviewer, mock_llm = self._make_reviewer()
-        mock_llm.complete.side_effect = Exception("LLM down")
+        mock_llm.complete.side_effect = _LLMBoom("LLM down")
 
         # S27-03（2026-11-23 二轮审计）：LLM 失败**不得**吞成空结果回传（那会让任务
-        # 被标 COMPLETED 而产出空的审查稿）；必须抛出，让上游标 FAILED。
-        with pytest.raises(Exception):
+        # 被标 COMPLETED 而产出空的审查稿）；必须原样抛出（不换壳），让上游标 FAILED。
+        with pytest.raises(_LLMBoom):
             reviewer.review_contract(["text"], "party_a", "A", "B")
+        mock_llm.complete.assert_called_once()
 
     def test_review_contract_empty_response(self):
         reviewer, mock_llm = self._make_reviewer()
@@ -557,11 +581,12 @@ class TestContractReviewer:
 
     def test_generate_report_llm_error(self):
         reviewer, mock_llm = self._make_reviewer()
-        mock_llm.complete.side_effect = Exception("LLM error")
+        mock_llm.complete.side_effect = _LLMBoom("LLM error")
 
-        # S27-03：同上，报告生成失败必须抛出，不得返回空串后仍标 COMPLETED。
-        with pytest.raises(Exception):
+        # S27-03：同上，报告生成失败必须原样抛出（不换壳），不得返回空串后仍标 COMPLETED。
+        with pytest.raises(_LLMBoom):
             reviewer.generate_report(["text"], "party_a", "A", "B")
+        mock_llm.complete.assert_called_once()
 
     def test_parse_revision_response_markdown_block(self):
         from apps.contract_review.services.review.contract_reviewer import ContractReviewer
@@ -631,13 +656,34 @@ class TestTypoChecker:
 
     def test_check_typos_multiple_batches(self):
         checker, mock_llm = self._make_checker()
-        paragraphs = [f"段落{i}" for i in range(50)]
-        mock_resp = MagicMock()
-        mock_resp.content = "[]"
-        mock_llm.complete.return_value = mock_resp
+        paragraphs = [f"第{i}段合同正文" for i in range(50)]
+        batch_starts = [0, 20, 40]
+        finished = {start: threading.Event() for start in batch_starts[1:]}
+
+        def _fake_complete(*, prompt, **_kwargs):
+            start = next(s for s in batch_starts if f"[段落{s}] " in prompt)
+            if start == 0:
+                # 强制第一批最后完成，验证合并顺序取自批次顺序而非并发完成顺序
+                for event in finished.values():
+                    event.wait(timeout=5)
+            resp = MagicMock()
+            resp.content = json.dumps([{"original": f"错{start}", "corrected": f"正{start}", "paragraph_index": start}])
+            if start in finished:
+                finished[start].set()
+            return resp
+
+        mock_llm.complete.side_effect = _fake_complete
 
         results = checker.check_typos(paragraphs)
-        assert isinstance(results, list)
+
+        # batch_size=20 → 50 段分 3 次 LLM 调用，各批文本的 [段落N] 偏移标签正确
+        assert len(mock_llm.complete.call_args_list) == 3
+        prompts = [call.kwargs["prompt"] for call in mock_llm.complete.call_args_list]
+        for start in batch_starts:
+            assert any(f"[段落{start}] " in p for p in prompts)
+        # 3 批结果按批次顺序合并，而非按并发完成顺序
+        assert [r.paragraph_index for r in results] == batch_starts
+        assert [r.corrected for r in results] == [f"正{s}" for s in batch_starts]
 
     def test_parse_llm_response_markdown(self):
         from apps.contract_review.services.review.typo_checker import TypoChecker
@@ -800,6 +846,33 @@ class TestReviewApiConfirmParty:
         result = confirm_party(request, uuid.uuid4(), payload)
         assert result["task_id"] == mock_task.id
 
+    @patch("apps.contract_review.api.review_api._get_review_service")
+    def test_confirm_party_forbidden_when_not_owner(self, mock_get_svc):
+        """非属主且非超管：端点级 403 守卫必须拦住写操作"""
+        from django.http import HttpResponseForbidden
+
+        from apps.contract_review.api.review_api import confirm_party
+        from apps.contract_review.schemas.review_schemas import ConfirmPartyIn
+
+        mock_svc = MagicMock()
+        mock_task = MagicMock()
+        mock_task.id = uuid.uuid4()
+        mock_task.user_id = 1
+        mock_svc.get_task_status.return_value = mock_task
+        mock_get_svc.return_value = mock_svc
+
+        request = MagicMock()
+        request.user = MagicMock()
+        request.user.is_superuser = False
+        request.user.id = 2
+
+        payload = ConfirmPartyIn(represented_party="party_a")
+        result = confirm_party(request, mock_task.id, payload)
+
+        assert isinstance(result, HttpResponseForbidden)
+        assert result.status_code == 403
+        mock_svc.confirm_party.assert_not_called()
+
 
 class TestReviewApiGetStatus:
     """get_task_status API 测试"""
@@ -848,6 +921,30 @@ class TestReviewApiGetStatus:
 
         result = get_task_status(request, uuid.uuid4())
         assert result["output_filename"] is None
+
+    @patch("apps.contract_review.api.review_api._get_review_service")
+    def test_get_status_forbidden_when_not_owner(self, mock_get_svc):
+        """非属主且非超管：不得泄露任务状态与产物文件名"""
+        from django.http import HttpResponseForbidden
+
+        from apps.contract_review.api.review_api import get_task_status
+
+        mock_svc = MagicMock()
+        mock_task = MagicMock()
+        mock_task.id = uuid.uuid4()
+        mock_task.user_id = 1
+        mock_svc.get_task_status.return_value = mock_task
+        mock_get_svc.return_value = mock_svc
+
+        request = MagicMock()
+        request.user = MagicMock()
+        request.user.is_superuser = False
+        request.user.id = 2
+
+        result = get_task_status(request, mock_task.id)
+
+        assert isinstance(result, HttpResponseForbidden)
+        assert result.status_code == 403
 
 
 class TestReviewApiGetModels:
@@ -942,13 +1039,34 @@ class TestFormatApiDownloadNormalized:
     @patch("apps.contract_review.services.format_service.ReviewTask")
     def test_task_not_found(self, mock_model):
         from apps.contract_review.api.format_api import download_normalized
+        from apps.core.exceptions import NotFoundError
 
         mock_model.DoesNotExist = type("DoesNotExist", (Exception,), {})
         mock_model.objects.get.side_effect = mock_model.DoesNotExist
 
         request = MagicMock()
-        with pytest.raises(Exception):
+        # 任务不存在走 NotFoundError→404（format_service 模块 docstring 的契约），与 normalize_format 用例同口径
+        with pytest.raises(NotFoundError):
             download_normalized(request, uuid.uuid4())
+
+
+class TestFormatApiDownloadNormalizedAssertionGuard:
+    """锁定 download_normalized 用例的断言严格度：非 NotFoundError 异常必须让它失败。"""
+
+    def test_task_not_found_case_rejects_non_not_found_error(self, monkeypatch):
+        import apps.contract_review.api.format_api as format_api
+
+        def _raise_attribute_error(request, task_id):
+            raise AttributeError("非 404 异常")
+
+        monkeypatch.setattr(format_api, "download_normalized", _raise_attribute_error)
+        # 既有用例只接受 NotFoundError，注入 AttributeError 时它必须失败；
+        # 失败信号随 pytest 版本可能是异常透传或断言失败，两者都算通过。
+        try:
+            TestFormatApiDownloadNormalized().test_task_not_found()
+        except (AttributeError, pytest.fail.Exception):
+            return
+        pytest.fail("test_task_not_found 接受了非 NotFoundError 异常（断言过宽）")
 
 
 # ==================== Wiring ====================
@@ -979,18 +1097,27 @@ class TestProcessReview:
             mock_repo_cls.return_value = mock_repo
             # 任务不存在时静默返回，不抛异常
             assert process_review(str(uuid.uuid4())) is None
+            # process_review 返回类型恒为 None，`is None` 无法证伪「直接跳过」，
+            # 必须断言可观测副作用：没有 CAS claim、没有任何状态写入。
+            mock_repo.filter_by_status.assert_not_called()
+            mock_repo.update.assert_not_called()
 
-    def test_process_review_task_already_completed(self):
+    @pytest.mark.parametrize("status", ["completed", "failed", "processing"])
+    def test_process_review_task_already_completed(self, status):
         from apps.contract_review.services.review.review_service import process_review
 
         with patch("apps.contract_review.services.review.review_service.ReviewTaskRepository") as mock_repo_cls:
             mock_repo = MagicMock()
             mock_task = MagicMock()
-            mock_task.status = "completed"
+            mock_task.status = status
             mock_repo.get_by_id.return_value = mock_task
             mock_repo_cls.return_value = mock_repo
-            # 已完成的任务直接跳过，不重复处理
+            # 已完成/已失败/处理中的任务必须直接跳过，不重复处理
             assert process_review(str(uuid.uuid4())) is None
+            # 终态护栏的可观测语义：不得 CAS claim（filter_by_status 链式 update）、
+            # 不得写库，因此流水线不会被重跑。
+            mock_repo.filter_by_status.assert_not_called()
+            mock_repo.update.assert_not_called()
 
     # ---- 并行失败处理（回归：失败被吞仍 COMPLETED） --------------------------
 
@@ -1093,3 +1220,19 @@ class TestProcessReview:
         final_update = all_updates[-1]
         assert final_update["status"] == TaskStatus.COMPLETED
         assert final_update["output_file"] == "contract_review_outputs/测试合同_out.docx"
+
+    def test_process_review_cas_claim_lost_skips_pipeline(self):
+        """CAS 抢占失败（条件更新命中 0 行）：任务已被其他 worker 接管，直接退出、不入流水线。"""
+        from apps.contract_review.services.review.review_service import process_review
+
+        task_id = uuid.uuid4()
+        task = self._make_task(task_id)
+        patches = self._patch_pipeline(task, review_behavior=None, report_behavior=None)
+        repo = patches["ReviewTaskRepository"].return_value
+        # 条件更新返回 0 行：本次 worker 未抢到 PROCESSING，必须立刻早退
+        repo.filter_by_status.return_value.filter.return_value.update.return_value = 0
+
+        with patch.multiple("apps.contract_review.services.review.review_service", **patches):
+            assert process_review(str(task_id)) is None
+
+        repo.update.assert_not_called()
