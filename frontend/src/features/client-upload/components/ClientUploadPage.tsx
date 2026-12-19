@@ -57,7 +57,8 @@ export function ClientUploadPage() {
     setRemark('')
     setDoneCount(null)
     setError('')
-    setDownloadError('')
+    // 下载错误是按行记录的 dict（`downloadErrors`），复位要清整张表不是单个字符串
+    setDownloadErrors({})
     getLinkInfo(token)
       .then((linkInfo) => {
         if (cancelled) return

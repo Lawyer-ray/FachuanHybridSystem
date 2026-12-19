@@ -19,4 +19,4 @@ class TestPhoneFallbackNeedsAreaCode:
         assert result["phone"] == ""
 
     def test_area_coded_landline_still_extracted(self) -> None:
-        assert _extract_phone("详询 010-12345678") == "010-12345678"
+        assert _extract_phone("详询 010-12345678") == "010-12345678"  # privacy-allow

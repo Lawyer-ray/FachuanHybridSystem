@@ -7,7 +7,7 @@ import pytest
 from apps.client.models import Client
 from apps.client.services.client_admin_service import ClientAdminService
 
-ITEM = {"name": "无证件号当事人", "client_type": "natural", "phone": "0571-00000000"}
+ITEM = {"name": "无证件号当事人", "client_type": "natural", "phone": "0571-00000000"}  # privacy-allow
 
 
 @pytest.mark.django_db

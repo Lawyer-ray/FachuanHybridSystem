@@ -5,7 +5,7 @@ import pytest
 from apps.client.services.identity_extraction.text_cleaning import _sanitize_pii_for_log
 
 _ID_NUMBER = "110101199001011234"
-_MOBILE = "13800000000"
+_MOBILE = "13800000000"  # privacy-allow
 _NAME = "张三"
 _ADDRESS = "广东省某市某路1号"
 

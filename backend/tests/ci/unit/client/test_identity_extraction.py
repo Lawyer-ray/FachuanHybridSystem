@@ -365,7 +365,7 @@ class TestExtractByRules:
         text = (
             "姓名 张三 性别 男 民族 汉\n"
             "出生 1977年9月10日\n"
-            "住址 广东省广州市天河区体育西路123号\n"
+            "住址 广东省广州市天河区体育西路123号\n"  # privacy-allow
             "公民身份号码 440106197709101234"
         )
         result = self.svc._extract_by_rules(text, "id_card")

@@ -172,7 +172,7 @@ class TestPageStateArtifacts:
         # 修复前：产物按 {task.id}_{name}_page.html 可预测名落共享 tempdir，权限 0644
         monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
         page = MagicMock()
-        page.content.return_value = "<html><body>（2024）测字第1号 送达通知书</body></html>"
+        page.content.return_value = "<html><body>（2024）测字第1号 送达通知书</body></html>"  # privacy-allow
         page.url = "https://scrape.example.invalid/delivery"
         page.title.return_value = "送达文书列表"
         page.locator.return_value.all.return_value = []
