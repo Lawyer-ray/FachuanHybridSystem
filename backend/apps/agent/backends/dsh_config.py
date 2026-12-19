@@ -847,9 +847,12 @@ def build_config(
         logger.warning("没有启用的 LLMProvider，dsh 无法启动")
         return None
 
+    from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, is_keyless_provider
+
     base_url = settings.base_url
     keys = list(settings.api_keys)
-    if not base_url or not keys:
+    keyless = is_keyless_provider(base_url, keys)
+    if not base_url or (not keys and not keyless):
         logger.warning("LLMProvider 缺少 base_url 或 api_key，dsh 无法启动")
         return None
 
@@ -887,7 +890,9 @@ def build_config(
         effective_api_key = broker_token() or "broker-local"
     else:
         effective_base_url = base_url
-        effective_api_key = (api_key or "").strip() or _next_key(keys, provider=getattr(settings, "name", ""))
+        effective_api_key = (api_key or "").strip() or (
+            _next_key(keys, provider=getattr(settings, "name", "")) if keys else KEYLESS_API_KEY
+        )
 
     thinking_enabled = resolve_thinking(model, enable_thinking=settings.enable_thinking).enabled
     extra = dsh_patches(home, base_url=effective_base_url, models=declared, thinking=thinking_enabled)

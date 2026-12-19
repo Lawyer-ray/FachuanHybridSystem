@@ -453,8 +453,9 @@
     }
 
     function fetchOne(row, trigger) {
+        // 空 Key 行也允许探测：本机/内网免鉴权平台（Ollama、llama.cpp）没有 Key，
+        // 后端收到空 api_keys 会发一次匿名请求（LLMProviderService.fetch_remote_models）。
         var key = normalizeKey(row.key);
-        if (!key) { setRowMessage(row, "请先填写 Key", true); return; }
         var baseUrl = value("id_base_url");
         if (!baseUrl) { setRowMessage(row, "请先填写 API 地址", true); return; }
 
@@ -476,6 +477,8 @@
 
     function fetchAll() {
         var targets = state.rows.filter(function (row) { return normalizeKey(row.key); });
+        // 没有任何 Key 行时：把第一行当匿名探测目标（本机/内网免鉴权平台）。
+        if (!targets.length) targets = state.rows.slice(0, 1);
         if (!targets.length) { setGlobalStatus("请先填写至少一个 Key", true); return; }
         var baseUrl = value("id_base_url");
         if (!baseUrl) { setGlobalStatus("请先填写 API 地址", true); return; }
@@ -565,7 +568,10 @@
 
         var blank = state.rows.length - keyed.length;
         if (blank > 0) {
-            items.push({ level: "warn", text: "有 " + blank + " 行未填写 Key，保存时会被忽略。" });
+            items.push({
+                level: "warn",
+                text: "有 " + blank + " 行未填写 Key，保存时不写入 Key 列表（本机/内网免鉴权平台可留空直接保存）。"
+            });
         }
 
         var unscoped = keyed.filter(function (row) { return !row.unlimited && !row.models.length; });

@@ -368,9 +368,12 @@ def build_models_json(
     if provider is None:
         return None
 
+    from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, is_local_or_private_url
+
     base_url = str(getattr(provider, "base_url", "") or "").strip()
     keys, _scopes = _provider_keys_and_models(provider)
-    if not base_url or not keys:
+    keyless = not keys and bool(base_url) and is_local_or_private_url(base_url)
+    if not base_url or (not keys and not keyless):
         logger.warning("LLMProvider 缺少 base_url 或 api_key，pi 将使用自身配置")
         return None
 
@@ -385,7 +388,8 @@ def build_models_json(
             "fachuan": {
                 "baseUrl": base_url,
                 "api": "openai-completions",
-                "apiKey": (api_key or "").strip() or _next_key(keys, provider=getattr(provider, "name", "")),
+                "apiKey": (api_key or "").strip()
+                or (_next_key(keys, provider=getattr(provider, "name", "")) if keys else KEYLESS_API_KEY),
                 "models": [
                     _model_entry(
                         name, enable_thinking=bool(getattr(provider, "enable_thinking", False)), provider=provider

@@ -161,7 +161,12 @@ def resolve_gateway_target(
     """
     if settings is None:
         return None
-    if not settings.base_url or not settings.api_keys:
+    if not settings.base_url:
+        return None
+    from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, is_local_or_private_url
+
+    keyless = not settings.api_keys and is_local_or_private_url(settings.base_url)
+    if not settings.api_keys and not keyless:
         return None
     model = (model_hint or "").strip() or settings.default_model or (settings.models[0] if settings.models else "")
     if not model:
@@ -181,6 +186,10 @@ def resolve_gateway_target(
         )
     if (api_key or "").strip():
         chosen = (api_key or "").strip()
+    elif keyless:
+        # 本机/内网免鉴权平台：各子进程配置要求 apiKey 非空，给占位符；
+        # 真正发请求的代码（loopback 代理 / SDK 客户端）识别占位符后省略认证头。
+        chosen = KEYLESS_API_KEY
     else:
         # 延迟 import：pi.model_config 会连带拉起 pi 的 rpc / 池依赖，而本模块
         # 在 AppConfig 阶段就可能被 import（同 ``_load`` 的处理）。

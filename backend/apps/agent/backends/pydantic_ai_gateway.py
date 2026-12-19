@@ -21,13 +21,14 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from asgiref.sync import sync_to_async
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError
 
 from apps.core.infrastructure.cache import CACHE_ERRORS
+from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, api_key_is_placeholder
 
 from .base import BackendError, BackendErrorKind, RunContext
 from .gateway_cache import GatewaySettings, get_gateway_settings, resolve_gateway_target
@@ -536,14 +537,17 @@ def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: s
 
 def build_openai_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[Any, Any]:
     """为单个 OpenAI 兼容候选构造 ``(OpenAIChatModel, AsyncOpenAI)``，带思考多轮回传配置与 ``extra_body``。"""
-    from openai import AsyncOpenAI
+    from openai import AsyncOpenAI, omit
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
     from pydantic_ai.profiles.openai import OpenAIModelProfile
     from pydantic_ai.providers.openai import OpenAIProvider
 
+    # 本机/内网免鉴权平台：SDK 要求构造期非空 Key，请求期靠 settings 的 extra_headers
+    # 显式省略 Authorization（构造期 default_headers 的 omit 过不了 SDK 校验）。
+    effective_key = KEYLESS_API_KEY if api_key_is_placeholder(candidate.api_key) else candidate.api_key
     openai_client = AsyncOpenAI(
         base_url=candidate.base_url,
-        api_key=candidate.api_key,
+        api_key=effective_key,
         max_retries=0,
         http_client=http_client,
     )
@@ -558,6 +562,10 @@ def build_openai_model(candidate: ModelCandidate, *, http_client: Any) -> tuple[
     # 都能绕过它；``request_timeout`` 是 pydantic-ai 给整条请求（含流读取）卡的 deadline，
     # 超时抛 ``ModelRequestTimeout``（``should_fallback_error`` 认它 → 会降级到下一个候选）。
     settings = OpenAIChatModelSettings(max_retries=0, request_timeout=upstream_timeout_seconds())
+    if api_key_is_placeholder(candidate.api_key):
+        # 占位 Key 必须靠请求级 extra_headers 把 Authorization 省略掉：openai SDK 的
+        # _validate_headers 只认这次请求的 custom_headers，构造期默认头不认。
+        settings["extra_headers"] = cast("dict[str, str]", {"Authorization": omit})
     if candidate.thinking_wire:
         settings["extra_body"] = dict(candidate.thinking_wire)
 
@@ -576,17 +584,22 @@ def build_anthropic_model(candidate: ModelCandidate, *, http_client: Any) -> tup
     复用 ``claude_agent_backend.anthropic_base_url`` 去掉尾部 ``/v1``（SDK 自己拼
     ``/v1/messages``），并开启原生 Prompt Caching（指令 + 工具定义 + 对话消息）。
     """
-    from anthropic import AsyncAnthropic
+    from anthropic import AsyncAnthropic, omit
     from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
     from pydantic_ai.providers.anthropic import AnthropicProvider
 
     from .claude_agent_backend import anthropic_base_url
 
+    anthropic_kwargs: dict[str, Any] = {}
+    if api_key_is_placeholder(candidate.api_key):
+        # Anthropic SDK 即使 api_key="" 也会发空的 Authorization；显式 omit 两个鉴权头。
+        anthropic_kwargs["default_headers"] = {"X-Api-Key": omit, "Authorization": omit}
     anthropic_client = AsyncAnthropic(
         base_url=anthropic_base_url(candidate.base_url),
-        api_key=candidate.api_key,
+        api_key="" if api_key_is_placeholder(candidate.api_key) else candidate.api_key,
         max_retries=0,
         http_client=http_client,
+        **anthropic_kwargs,
     )
     settings = AnthropicModelSettings(
         max_retries=0,
@@ -636,7 +649,9 @@ def _health_key(plan: GatewayPlan, candidate: ModelCandidate) -> str:
     Broker 令牌不记：Broker 内部已独立维护上游 Key 冷却，拿令牌去记账只会把 Broker 自己
     误冷却。空串 = 不记。
     """
-    return "" if plan.via_broker else candidate.api_key
+    if plan.via_broker or api_key_is_placeholder(candidate.api_key):
+        return ""
+    return candidate.api_key
 
 
 def build_model_and_fallback(plan: GatewayPlan, *, http_client: Any) -> tuple[Any, Any | None, list[Any]]:
