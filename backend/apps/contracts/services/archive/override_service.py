@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import IntegrityError, transaction
+
 from apps.contracts.models.archive_override import ArchivePlaceholderOverride
 
 
@@ -22,17 +24,25 @@ def save_override(
 
     新的覆盖值会 **合并** 到已有值中，而不是整体替换，
     以保证多次局部编辑不会丢失之前保存的内容。
+
+    锁内读改写：`select_for_update` 行锁串行化并发合并，
+    无锁版本「先读后写整列」在并发下会丢其他写入方落下的键。
     """
-    obj, created = ArchivePlaceholderOverride.objects.get_or_create(
-        contract_id=contract_id,
-        template_subtype=template_subtype,
-    )
-    if not created:
+    lookup = {"contract_id": contract_id, "template_subtype": template_subtype}
+    with transaction.atomic():
+        obj = ArchivePlaceholderOverride.objects.select_for_update().filter(**lookup).first()
+        if obj is None:
+            try:
+                with transaction.atomic():
+                    obj = ArchivePlaceholderOverride.objects.create(**lookup, overrides=overrides)
+                return obj, True
+            except IntegrityError:
+                # 并发首次写入：唯一约束只留一行，落败方在锁内重读后再合并
+                obj = ArchivePlaceholderOverride.objects.select_for_update().filter(**lookup).first()
+                assert obj is not None, "唯一约束冲突后应能重读到 override 行"
         obj.overrides = {**obj.overrides, **overrides}
-    else:
-        obj.overrides = overrides
-    obj.save(update_fields=["overrides", "updated_at"])
-    return obj, created
+        obj.save(update_fields=["overrides", "updated_at"])
+        return obj, False
 
 
 def delete_override(contract_id: int, template_subtype: str) -> int:

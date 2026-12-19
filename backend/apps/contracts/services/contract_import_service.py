@@ -368,18 +368,17 @@ class ContractImportService:
 
         for cp_data in data.get("client_payment_records") or []:
             if cp_data.get("amount"):
-                image_path = cp_data.get("image_path")
+                image_path = cp_data.get("image_path") or ""
                 if image_path:
                     image_path = (
                         _normalize_import_media_path(str(image_path), contract_id=contract.pk, field="image_path") or ""
                     )
+                # 查重键带上 note/image_path：只按 (contract, amount) 会合并同合同等额两笔回款
                 ClientPaymentRecord.objects.get_or_create(
                     contract=contract,
                     amount=cp_data["amount"],  # type: ignore[misc]
-                    defaults={
-                        "image_path": image_path,
-                        "note": cp_data.get("note", ""),
-                    },
+                    image_path=image_path,
+                    note=cp_data.get("note") or "",
                 )
 
         # 还原关联案件

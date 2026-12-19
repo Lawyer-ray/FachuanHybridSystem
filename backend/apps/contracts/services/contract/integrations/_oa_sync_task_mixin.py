@@ -198,6 +198,16 @@ class _OASyncTaskMixin(_OAServiceContract):
             if callable(ensure_name_search_ready):
                 await ensure_name_search_ready()
             remaining_contracts_payload = self._serialize_missing_contracts(contracts)
+            # result_payload 只在开跑与终态各写一次：items 随进度增长、remaining_contracts
+            # 恒是整张缺 OA 合同表，每合同整包重写就是 O(N²) 写入量；循环内只写计数标量。
+            self._update_session(
+                session,
+                result_payload={
+                    "items": [],
+                    "summary": {},
+                    "remaining_contracts": remaining_contracts_payload,
+                },
+            )
 
             for index, contract in enumerate(contracts, start=1):
                 contract_name = str(contract.name or "").strip()
@@ -297,17 +307,6 @@ class _OASyncTaskMixin(_OAServiceContract):
                             "name": contract_name or "-",
                         }
                     ),
-                    result_payload={
-                        "items": items,
-                        "summary": _counts_summary(
-                            matched_count=matched_count,
-                            multiple_count=multiple_count,
-                            not_found_count=not_found_count,
-                            error_count=error_count,
-                            filled_count=filled_count if bot is not None else None,
-                        ),
-                        "remaining_contracts": remaining_contracts_payload,
-                    },
                 )
         finally:
             try:

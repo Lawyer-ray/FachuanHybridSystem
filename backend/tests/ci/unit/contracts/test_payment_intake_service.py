@@ -226,6 +226,34 @@ class TestReopenAndClose:
         assert intake.confirmed_contract_id is None
         assert not ContractPayment.objects.filter(pk=payment_id).exists()
 
+    def test_reopen_blocked_when_payment_has_invoice(self, lawyer, message):
+        """收款下已挂发票时不许撤销到账确认。
+
+        Invoice.payment 是 CASCADE，直接删收款会连带删掉发票行并经 post_delete
+        信号硬删 media 文件，必须先走发票侧撤销（reopen_invoice_intake）。
+        """
+        from apps.contracts.models import Invoice
+        from apps.core.exceptions import ValidationException
+
+        contract = _contract()
+        intake = _intake(message, suggested_contract=contract)
+        confirm_intake(intake_id=intake.pk, contract_id=None, user=lawyer)
+        payment_id = PaymentIntake.objects.get(pk=intake.pk).payment_id
+        invoice = Invoice.objects.create(
+            payment_id=payment_id,
+            file_path="invoices/intake-reopen-guard.pdf",
+            original_filename="测试发票.pdf",  # privacy-allow
+        )
+
+        with pytest.raises(ValidationException):
+            reopen_intake(intake_id=intake.pk, user=lawyer)
+
+        intake.refresh_from_db()
+        assert intake.status == IntakeStatus.CONFIRMED
+        assert intake.payment_id == payment_id
+        assert ContractPayment.objects.filter(pk=payment_id).exists()
+        assert Invoice.objects.filter(pk=invoice.pk).exists()
+
     def test_reopen_writes_revert_log(self, lawyer, message):
         from apps.contracts.models import ContractFinanceLog
 

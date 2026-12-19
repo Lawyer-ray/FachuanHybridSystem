@@ -36,7 +36,9 @@ class _OASessionMixin(_OAServiceContract):
         return self._serialize_missing_contracts(contracts)
 
     def create_or_get_active_session(self, *, started_by: Any | None) -> ContractOASyncSession:  # pragma: no cover
-        """创建或复用进行中的会话。"""
+        """创建或复用进行中的会话（全局单活动会话：只复用本发起人的，他人占用时回绝）。"""
+        started_by_user = started_by if getattr(started_by, "is_authenticated", False) else None
+        started_by_id = getattr(started_by_user, "pk", None)
         existing = (
             self._host.ContractOASyncSession.objects.filter(status__in=self._ACTIVE_STATUSES)
             .order_by("-created_at")
@@ -55,10 +57,12 @@ class _OASessionMixin(_OAServiceContract):
                     error_message="上一次同步任务异常中断，请重新发起",
                     completed_at=self._host.timezone.now(),
                 )
+            elif existing.started_by_id is not None and existing.started_by_id != started_by_id:
+                # 全局单活动会话仍只有一条，但不认领他人的会话：与 run_now 的回绝口径一致
+                raise ValueError("已有其他同步任务进行中，请稍后再试")
             else:
                 return existing
 
-        started_by_user = started_by if getattr(started_by, "is_authenticated", False) else None
         return self._host.ContractOASyncSession.objects.create(
             status=self._host.ContractOASyncStatus.PENDING,
             progress_message="等待启动",

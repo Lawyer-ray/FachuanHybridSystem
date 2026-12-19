@@ -249,12 +249,17 @@ class ImportPipeline:
         }
         payload["confirmed_work_log_suggestions"] = confirmed_logs
 
+        work_log_failures: list[dict[str, Any]] = []
         work_log_imported = self._import_work_log_suggestions(
             contract_id=contract_id,
             confirmed_logs=confirmed_logs,
             actor_id=(session.started_by_id if session.started_by_id else None),
+            failures=work_log_failures,
         )
         payload["import_result"]["work_log_imported"] = work_log_imported
+        # 逐条隔离是刻意的，但失败条必须计数回传：会话置 IMPORTED 后不可重试，只记日志就是静默丢失。
+        payload["import_result"]["work_log_failed"] = len(work_log_failures)
+        payload["import_result"]["work_log_failed_items"] = work_log_failures
 
         ContractFolderScanSession.objects.filter(id=session.id).update(
             status=ContractFolderScanStatus.IMPORTED,
@@ -271,6 +276,8 @@ class ImportPipeline:
             "imported_count": imported_count,
             "skipped_voided": skipped_voided,
             "work_log_imported": work_log_imported,
+            "work_log_failed": len(work_log_failures),
+            "work_log_failed_items": work_log_failures,
         }
 
     def _import_work_log_suggestions(
@@ -279,8 +286,13 @@ class ImportPipeline:
         contract_id: int,
         confirmed_logs: list[dict[str, str]],
         actor_id: int | None = None,
+        failures: list[dict[str, Any]] | None = None,
     ) -> int:
-        """将确认的工作日志建议写入 CaseLog 模型，自动跳过已有相同内容的日志。"""
+        """将确认的工作日志建议写入 CaseLog 模型，自动跳过已有相同内容的日志。
+
+        返回成功条数；``failures`` 传入列表时逐条收集失败明细（``{"index", "error"}``），
+        供调用方回传：失败条只落日志不上报，用户勾选的日志就是静默丢失。
+        """
         if not confirmed_logs:
             return 0
 
@@ -299,7 +311,7 @@ class ImportPipeline:
         existing_contents: set[str] = set(CaseLog.objects.filter(case_id=case_id).values_list("content", flat=True))
 
         imported = 0
-        for suggestion in confirmed_logs:
+        for index, suggestion in enumerate(confirmed_logs):
             content = str(suggestion.get("content") or "").strip()
             if not content:
                 continue
@@ -315,15 +327,18 @@ class ImportPipeline:
                 )
                 existing_contents.add(content)
                 imported += 1
-            except Exception:
+            except Exception as exc:
+                if failures is not None:
+                    failures.append({"index": index, "error": exc.__class__.__name__})
                 logger.exception(
                     "work_log_import_item_failed",
                     extra={"case_id": case_id, "content": content},
                 )
 
+        failed = len(failures) if failures is not None else 0
         logger.info(
             "work_log_imported",
-            extra={"contract_id": contract_id, "case_id": case_id, "count": imported},
+            extra={"contract_id": contract_id, "case_id": case_id, "count": imported, "failed": failed},
         )
         return imported
 
