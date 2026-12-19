@@ -195,3 +195,21 @@ private final class TokenChangeRecorder: @unchecked Sendable {
         return storage
     }
 }
+
+/// KeychainStore 真机钥匙串 round-trip（macOS 上验证 save→新实例 load，防止回归到 memoryFallback 掩盖失败）。
+final class KeychainStoreRoundTripTests: XCTestCase {
+    func testSaveLoadUpdateDeleteRoundTrip() throws {
+        let store = KeychainStore(service: "top.xlaw.fachuan.tests.\(UUID().uuidString)", account: "tokens")
+        defer { store.clear() }
+        XCTAssertNil(store.load())
+
+        try store.save(TokenPair(access: "a1", refresh: "r1"))
+        XCTAssertEqual(store.load(), TokenPair(access: "a1", refresh: "r1"))
+
+        try store.save(TokenPair(access: "a2", refresh: "r2"))
+        XCTAssertEqual(KeychainStore(service: store.service, account: store.account).load(), TokenPair(access: "a2", refresh: "r2"))
+
+        store.clear()
+        XCTAssertNil(store.load())
+    }
+}
