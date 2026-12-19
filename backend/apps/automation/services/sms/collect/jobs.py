@@ -92,7 +92,7 @@ def _save(job: CollectJob) -> None:
 
 def _inflight_key(user_id: int | None, content: str, digits: str) -> str:
     """在途键：按「用户 + 内容指纹」判重（内容可能很长，只进指纹）。"""
-    fingerprint = hashlib.sha1(f"{content}\x00{digits}".encode()).hexdigest()[:16]
+    fingerprint = hashlib.sha1(f"{content}\x00{digits}".encode(), usedforsecurity=False).hexdigest()[:16]
     return _INFLIGHT_KEY.format(user_id=user_id, fingerprint=fingerprint)
 
 

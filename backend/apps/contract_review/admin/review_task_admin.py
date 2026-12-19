@@ -55,6 +55,10 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         from apps.core.infrastructure.cache import CACHE_ERRORS
         from apps.core.tasking import submit_task
 
+        # 入队失败族：ORM broker 的 DatabaseError + Redis broker 的 RedisError / 网络错误等
+        # 星号展开不能在 except 里直接写（mypy 报「Exception type must be derived from
+        # BaseException」），需先落成模块级元组，同 pdf_splitting/services/job_service.py。
+        submit_errors: tuple[type[BaseException], ...] = (DatabaseError, *CACHE_ERRORS)
         count = 0
         failed_count = 0
         for task in queryset:
@@ -68,11 +72,10 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
                         str(task.id),
                         timeout=1800,
                     )
-                except (DatabaseError, *CACHE_ERRORS) as exc:
+                except submit_errors as exc:
                     # 入队失败必须退回原状态，否则留下无 job 的 CONFIRMED 僵尸任务。
-                    # 失败族用 (DatabaseError, *CACHE_ERRORS)：Redis broker 的 RedisError
-                    # 不继承 OSError/RuntimeError，手写窄元组接不住（同口径见
-                    # story_viz/services/job_service.py 的 _SUBMIT_ERRORS）。
+                    # 失败族见 submit_errors：Redis broker 的 RedisError 不继承
+                    # OSError/RuntimeError，手写窄元组接不住。
                     task.status = previous_status
                     task.save(update_fields=["status"])
                     failed_count += 1
@@ -538,8 +541,10 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             return self._redirect_back(request)
 
         # 原子占位（与 FormatNormalizeAdmin.execute_view 同口径）：抢不到说明已被别的写者持有
-        if not ReviewTask.objects.filter(id=task.id).exclude(status=TaskStatus.PROCESSING).update(
-            status=TaskStatus.PROCESSING
+        if (
+            not ReviewTask.objects.filter(id=task.id)
+            .exclude(status=TaskStatus.PROCESSING)
+            .update(status=TaskStatus.PROCESSING)
         ):
             self.message_user(request, "该任务正在处理中，请稍后刷新页面查看结果", level="warning")
             return self._redirect_back(request)

@@ -46,23 +46,14 @@ export async function searchCases(q: string, signal?: AbortSignal): Promise<Case
 // ───────────────────────── 归案（建案 + 材料落地）─────────────────────────
 
 /**
- * 归案：把材料包里的分段变成某个案件的真实材料。
- *
- * ═══ 为什么之前「点归案没反应」═══
- * 原实现只做两件事：把 assign 写进 draft_state、弹一句「已归案」。
- * 类型注释写着「办案端据此建案」—— 但办案端从来没有实现这个动作，
- * 于是「新建案件」这个选项形同虚设：用户以为建了，列表里什么也没有。
- *
- * 现在归案是**真动作**：
+ * 归案：把材料包里的分段变成某个案件的真实材料（**真动作**，不是只写 draft_state）：
  *   ① 目标案件已有 → 直接把分段绑成材料
  *   ② 目标是新案件 → 先建合同+案件，再把分段绑进去
  *   ③ 最后把材料包标成 done（已归案），让它从「待处理」消失
  */
 
-// ⚠️ contractsApi 在 ./contracts 声明（项目检索用），这里 import 复用 ——
-//    过去在单文件里重复声明一次是 SyntaxError，整个模块加载失败，页面直接白屏
-//    （实测：打开材料包看到「页面出错了」，控制台报
-//     Identifier 'contractsApi' has already been declared）。
+// ⚠️ contractsApi 在 ./contracts 声明并 import 复用 —— 同文件重复声明是 SyntaxError
+//    （实测整模块加载失败、页面白屏：Identifier 'contractsApi' has already been declared）。
 const casesApi = createApiClient({ prefix: '/api/v1/cases' })
 
 /** 照片分段按实际编码选扩展名/MIME：后端只认扩展名，PNG/JPEG 字节落成 .pdf 会打不开 */
@@ -120,33 +111,24 @@ async function cutSegmentBlob(
 /**
  * 一个分段该上传哪份字节。
  *
- * ═══ 为什么要切 ═══
- * 后端 CaseMaterial 只认「附件 + 类型名」，所以早先的做法是整包上传一次、
- * 每段建一条材料记录指向同一附件 —— 结果 36 段材料点开都是**完整的 164 页**，
- * 律师开庭时找不到具体材料。现在按分段页范围真切，每份材料就是它自己那几页。
+ * 后端 CaseMaterial 只认「附件 + 类型名」：早先整包上传一次、每段材料指向同一附件，
+ * 结果 36 段点开都是完整的 164 页。现在按分段页范围真切，每份材料就是它自己那几页。
  *
- * 两个不切的合法例外：
- * ① 该段恰好覆盖整份素材（1..pages 全部页）—— 切与不切内容完全一样，
- *    多跑一次切分只换来一次无谓往返，直接上传原始字节；
- * ② 来源素材是图片/Office 转出（`pages` 未知 / 为 0）—— 页范围不可信，
- *    宁可整包也不拿错的页号去切。
- * ②之外切不出来（端点报错、PDF 损坏）也算降级，要计数并提示：
- * 材料照样绑得上，但律师得知道有几份点开还是整卷。
+ * 两个不切的合法例外：① 该段覆盖整份素材（切了内容一样，省一次往返）；
+ * ② 页数未知 / 为 0（图片、Office 转出）—— 页范围不可信，宁可整包也不拿错页号切。
+ * ②之外切不出来（端点报错、PDF 损坏）也算降级，要计数并提示：材料照样绑得上，
+ * 但律师得知道有几份点开还是整卷。
  */
 async function segmentUploadBlob(
   seg: BundledSegment,
   original: Blob,
   source: BundleMat | undefined,
 ): Promise<{ blob: Blob; degraded: boolean; rotationSkipped: boolean }> {
-  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」。
-  //
-  // 真实后果（核查实测）：一份 164 页的卷宗，页数读取失败 → `pages: 1`，
-  // 于是任意 `pageStart=1,pageEnd=1` 的段都被判成「覆盖整份」→ 把 68MB
-  // 整卷当 1 页材料上传，而且 degraded:false 不提示。
-  // 现在 pagesUnknown 为真时直接走「不切页」分支（与页数=0 同口径），
-  // 结果与原来一致（整包传）但语义诚实，且不会被误当成真实页数。
-  // 来源素材缺失（sources 未传/partIndex 对不上）不能当成「页数未知」直接整包上传：
-  // 先按段页范围尝试切分，切不出来再降级为整包（degraded=true，调用方会提示）。
+  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」：实测一份 164 页
+  // 卷宗 pages 读失败→`pages: 1`，任意 `pageStart=1,pageEnd=1` 的段都被判成覆盖整份，
+  // 把 68MB 整卷当 1 页传且 degraded:false 不提示。pagesUnknown 为真时直接走「不切页」
+  // 分支（与页数=0 同口径）。来源素材缺失（sources 未传/partIndex 对不上）不能当成
+  // 「页数未知」：先按段页范围尝试切分，切不出来再降级整包（degraded=true，调用方会提示）。
   const unknownPageCount = source ? (source.pages ?? 0) <= 0 || source.pagesUnknown === true : false
   const coversWholeSource = !unknownPageCount && seg.pageStart === 1 && seg.pageEnd === source?.pages
   const rotations = seg.rotations ?? ''
@@ -241,18 +223,11 @@ interface BundledSegment {
   partIndex: number
   pageStart: number
   pageEnd: number
-  /**
-   * 草稿里的段 id（`Segment.id`）。归案时作为 `source_segment_ref` 传给后端，
-   * 起草 RAG 据此找回**律师核对过的那一段**预处理 Markdown；缺了它只能按包级
-   * 文件哈希匹配，段级对不上。
-   */
+  /** 草稿段 id（`Segment.id`）：归案时作为 `source_segment_ref` 传后端，起草 RAG 据此找回
+   * 律师核对过的那一段 Markdown；缺了只能按包级哈希匹配、段级对不上 */
   segmentRef: string
-  /**
-   * 人工转正角度编码（`页码:角度,...`，页码=源 PDF 绝对页号）。
-   *
-   * 归案要按段切页上传，切页在服务端做（浏览器没装 pdf-lib），所以旋转必须
-   * 跟着切页请求一起走——否则案件里那份材料还是倒的。
-   */
+  /** 人工转正角度编码（`页码:角度,...`，页码=源 PDF 绝对页号）：切页在服务端做，
+   * 旋转必须跟着切页请求走，否则案件里那份材料还是倒的 */
   rotations?: string
 }
 
@@ -308,9 +283,8 @@ async function createCaseForAssign(
   let contractId: number | null = null
   const me = await currentLawyerId()
 
-  // ① 客户：委托人（我方）+ 对方当事人
-  // ensureClient 失败只回 null：当事人就这样静默从案件里消失（案件照常建成），
-  // 所以每个没建出来的名字都记下来，由归案收尾点名提示。
+  // ① 客户：委托人（我方）+ 对方当事人。ensureClient 失败只回 null（当事人静默消失、
+  // 案件照常建成），所以每个没建出来的名字都记下来，由归案收尾点名提示。
   const missingParties: string[] = []
   const ourId = opts.parties.our ? await ensureClient({ name: opts.parties.our, isOur: true }) : null
   if (opts.parties.our && ourId == null) missingParties.push(opts.parties.our)

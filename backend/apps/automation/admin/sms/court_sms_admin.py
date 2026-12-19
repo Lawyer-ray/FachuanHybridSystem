@@ -148,7 +148,7 @@ class CourtSMSAdmin(CourtSMSAdminActions, CourtSMSAdminBase):  # pragma: no cove
         try:
             zip_buffer = new_court_sms_zip_buffer(existing_files)
         except ValidationException as exc:
-            messages.error(request, exc.message)
+            messages.error(request, str(exc.message))
             return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
 
         name_count: dict[str, int] = {}

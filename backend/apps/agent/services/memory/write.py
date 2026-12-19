@@ -366,11 +366,14 @@ def _active_duplicate_exists(memory: AgentMemory) -> bool:
     旧行一旦被恢复就是两条 pending/active 同指纹行——直接 save 会撞约束抛
     ``IntegrityError``（API 只 catch ValueError，结果 500）。
     """
-    owner_field = {
-        AgentMemory.Scope.LAWYER: "lawyer_id",
-        AgentMemory.Scope.TEAM: "team_id",
-        AgentMemory.Scope.LAW_FIRM: "law_firm_id",
-    }[memory.scope]
+    # scope 是 CharField（django-stubs 类型为 str），字典键按 str 标注并在查找时归一化；
+    # 键值仍来自 Scope 枚举，不会与模型层口径漂移。
+    owner_fields: dict[str, str] = {
+        str(AgentMemory.Scope.LAWYER): "lawyer_id",
+        str(AgentMemory.Scope.TEAM): "team_id",
+        str(AgentMemory.Scope.LAW_FIRM): "law_firm_id",
+    }
+    owner_field = owner_fields[str(memory.scope)]
     return (
         AgentMemory.objects.filter(
             content_hash=memory.content_hash,

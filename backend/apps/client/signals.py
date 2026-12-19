@@ -31,7 +31,7 @@ def _invalidate_client_list_cache(**kwargs: Any) -> None:
     """Client 建/改/硬删后失效整库列表缓存（b-0082-f7）；挂信号才盖得住 importer/admin 直写。"""
     from .services.client_internal_query_service import invalidate_client_list_cache
 
-    transaction.on_commit(invalidate_client_list_cache)  # type: ignore[misc]
+    transaction.on_commit(invalidate_client_list_cache)
 
 
 post_save.connect(
