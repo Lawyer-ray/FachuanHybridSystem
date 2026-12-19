@@ -27,15 +27,17 @@ class IdCardMergeService:
     SUPPORTED_FORMATS: ClassVar = {"image/jpeg", "image/png", "image/jpg"}
     SUPPORTED_EXTENSIONS: ClassVar = {".jpg", ".jpeg", ".png"}
     MIN_IMAGE_SIZE = 200
+    MAX_IMAGE_FILE_SIZE = 20 * 1024 * 1024  # 解码前拦：_read_uploaded_image 会整份 read() 进内存再 imdecode
+    MAX_IMAGE_PIXELS = 4000 * 4000
 
     def _load_and_validate_images(
         self, front_image: UploadedFile, back_image: UploadedFile
     ) -> dict[str, Any] | tuple[NDArray[np.uint8], NDArray[np.uint8]]:
         """验证并加载正反面图片，失败返回错误 dict，成功返回 (front, back) 元组。"""
         for image, name in [(front_image, "正面"), (back_image, "反面")]:
-            validation_error = self._validate_image_format(image)
+            validation_error = self._validate_image_format(image) or self._validate_image_upload_size(image, name)
             if validation_error:
-                logger.warning("%s图片格式验证失败", name, extra={"error": validation_error, "file_name": image.name})
+                logger.warning("%s图片校验失败", name, extra={"error": validation_error, "file_name": image.name})
                 return validation_error
         front_cv_image = self._read_uploaded_image(front_image)
         back_cv_image = self._read_uploaded_image(back_image)
@@ -163,8 +165,13 @@ class IdCardMergeService:
             image, supported_formats=self.SUPPORTED_FORMATS, supported_extensions=self.SUPPORTED_EXTENSIONS
         )
 
+    def _validate_image_upload_size(self, image: UploadedFile, name: str) -> dict[str, Any] | None:
+        return validation.validate_image_upload_size(image, name, max_size_bytes=self.MAX_IMAGE_FILE_SIZE)
+
     def _validate_image_size(self, image: NDArray[np.uint8], name: str) -> dict[str, Any] | None:
-        return validation.validate_image_size(image, name, min_image_size=self.MIN_IMAGE_SIZE)
+        return validation.validate_image_size(
+            image, name, min_image_size=self.MIN_IMAGE_SIZE, max_image_pixels=self.MAX_IMAGE_PIXELS
+        )
 
     def _read_uploaded_image(self, image: UploadedFile) -> NDArray[np.uint8] | None:
         return image_io.read_uploaded_image(image, logger=logger)

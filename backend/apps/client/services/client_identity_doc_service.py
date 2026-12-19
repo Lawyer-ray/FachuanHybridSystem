@@ -8,7 +8,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 from apps.client.models import Client, ClientIdentityDoc
 from apps.client.ports import FileUploadPort
@@ -74,7 +74,14 @@ class ClientIdentityDocService:
         self._ensure_doc_type_not_taken(client_id, doc_type)
 
         # 创建证件记录
-        doc = ClientIdentityDoc.objects.create(client=client, doc_type=doc_type, file_path=file_path)
+        try:
+            with transaction.atomic():
+                doc = ClientIdentityDoc.objects.create(client=client, doc_type=doc_type, file_path=file_path)
+        except IntegrityError:
+            # 并发上传同时通过预检时，后提交者撞唯一约束：转同一业务冲突，其它完整性错误原样上抛
+            if ClientIdentityDoc.objects.filter(client=client, doc_type=doc_type).exists():
+                raise self._doc_type_conflict() from None
+            raise
 
         # 重命名文件（对所有非空路径执行），在事务提交后执行文件系统操作
         if file_path:
@@ -85,11 +92,16 @@ class ClientIdentityDocService:
     def _ensure_doc_type_not_taken(self, client_id: int, doc_type: str) -> None:
         """同类型证件已登记则抛 Conflict（唯一约束 uniq_clientidentitydoc_client_doctype 的前置检查）。"""
         if ClientIdentityDoc.objects.filter(client_id=client_id, doc_type=doc_type).exists():
-            raise ConflictError(
-                message="该当事人已存在同类型证件，请先删除或替换原有证件",
-                code="IDENTITY_DOC_DUPLICATED",
-                errors={"doc_type": "该证件类型已存在"},
-            )
+            raise self._doc_type_conflict()
+
+    @staticmethod
+    def _doc_type_conflict() -> ConflictError:
+        """预检与并发兜底共用的 (client, doc_type) 唯一冲突业务错误。"""
+        return ConflictError(
+            message="该当事人已存在同类型证件，请先删除或替换原有证件",
+            code="IDENTITY_DOC_DUPLICATED",
+            errors={"doc_type": "该证件类型已存在"},
+        )
 
     def _rename_uploaded_file_by_id(self, doc_id: int) -> None:
         """事务提交后重命名文件（避免文件系统操作在事务内执行）。"""
@@ -227,6 +239,17 @@ class ClientIdentityDocService:
         user: Any = None,
     ) -> ClientIdentityDoc:
         """从上传文件添加当事人证件（文件 IO 在 Service 层处理）。"""
+        # 审计 b-0082-f4：文件 IO 不受 @transaction.atomic 回滚，落盘前必须先校验权限与当事人存在性
+        if user is not None:
+            from apps.client.services.client_access_policy import ClientAccessPolicy
+
+            ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限添加客户证件")
+        if not Client.objects.filter(id=client_id).exists():
+            raise NotFoundError(
+                message="当事人不存在",
+                code="CLIENT_NOT_FOUND",
+                errors={"client_id": "ID 为 %(id)s 的当事人不存在" % {"id": client_id}},
+            )
         # 先查重再落盘：否则重复上传会先写出文件、再撞唯一约束，留下无 DB 记录的孤儿文件
         self._ensure_doc_type_not_taken(client_id, doc_type)
         saved_path: Path = self.file_upload_port.save_file(
@@ -234,12 +257,16 @@ class ClientIdentityDocService:
             base_dir=f"client_docs/{client_id}",
             preserve_name=True,
         )
-        return self.add_identity_doc(
-            client_id=client_id,
-            doc_type=doc_type,
-            file_path=saved_path.as_posix(),
-            user=user,
-        )
+        try:
+            return self.add_identity_doc(
+                client_id=client_id,
+                doc_type=doc_type,
+                file_path=saved_path.as_posix(),
+                user=user,
+            )
+        except Exception:
+            delete_media_file(saved_path.as_posix())
+            raise
 
     def bind_merged_doc_safe(
         self, *, client_id: int, doc_type: str, file_path: str, user: Any = None

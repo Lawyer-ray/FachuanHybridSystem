@@ -15,10 +15,11 @@ def _make_service():
     return IdCardMergeService()
 
 
-def _mock_uploaded_file(name="test.jpg", content_type="image/jpeg"):
+def _mock_uploaded_file(name="test.jpg", content_type="image/jpeg", size=1024):
     f = MagicMock()
     f.name = name
     f.content_type = content_type
+    f.size = size
     return f
 
 
@@ -94,6 +95,31 @@ class TestLoadAndValidateImages:
                     result = svc._load_and_validate_images(front, back)
                     assert isinstance(result, tuple)
                     assert len(result) == 2
+
+
+class TestMergeImageLimits:
+    def test_oversized_image_rejected_before_read(self):
+        svc = _make_service()
+        oversized = 21 * 1024 * 1024  # 超过仓库统一 20MB 上传上限
+        with patch.object(svc, "_read_uploaded_image") as read_image:
+            front = svc._load_and_validate_images(_mock_uploaded_file(size=oversized), _mock_uploaded_file())
+            back = svc._load_and_validate_images(_mock_uploaded_file(), _mock_uploaded_file(size=oversized))
+        assert front["error"] == back["error"] == "FILE_TOO_LARGE"
+        read_image.assert_not_called()
+
+    def test_excessive_pixels_rejected(self):
+        svc = _make_service()
+        huge = np.broadcast_to(np.zeros((1, 1, 3), "uint8"), (4001, 4001, 3))  # 零拷贝伪造解压炸弹
+        with patch.object(svc, "_read_uploaded_image", return_value=huge):
+            result = svc._load_and_validate_images(_mock_uploaded_file(), _mock_uploaded_file())
+        assert result["error"] == "IMAGE_TOO_LARGE"
+
+    def test_image_at_limits_passes(self):
+        svc = _make_service()
+        at_limit = _mock_uploaded_file(size=20 * 1024 * 1024)  # 正好 20MB：不得被体积上限误伤
+        with patch.object(svc, "_read_uploaded_image", return_value=np.zeros((400, 400, 3), "uint8")) as read_image:
+            result = svc._load_and_validate_images(at_limit, at_limit)  # 400x400：不得被像素上限误伤
+        assert isinstance(result, tuple) and read_image.call_count == 2  # 正反面各读一次
 
 
 class TestMergeIdCard:

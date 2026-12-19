@@ -6,6 +6,9 @@ import cv2
 import numpy as np
 from numpy.typing import NDArray
 
+# 输出宽度硬上限：warpPerspective 按该尺寸整幅分配缓冲，不设上限则角点跨度可直接决定内存开销
+MAX_OUTPUT_WIDTH = 4000
+
 
 def perspective_transform(
     image: NDArray[np.uint8],
@@ -31,6 +34,10 @@ def perspective_transform(
     else:
         output_height = int(avg_height)
         output_width = int(output_height * id_card_aspect_ratio)
+
+    if output_width > MAX_OUTPUT_WIDTH:
+        output_height = max(1, int(output_height * MAX_OUTPUT_WIDTH / output_width))
+        output_width = MAX_OUTPUT_WIDTH
 
     output_width = max(output_width, min_output_width)
     output_height = max(output_height, int(min_output_width / id_card_aspect_ratio))

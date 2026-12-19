@@ -10,6 +10,7 @@ from django.db import transaction
 from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
+from apps.client.workflows.client_deletion_workflow import is_media_file_referenced
 from apps.core.services.storage_service import _get_media_root, delete_media_file
 
 logger = logging.getLogger(__name__)
@@ -17,12 +18,7 @@ logger = logging.getLogger(__name__)
 
 def _delete_media_file_if_unreferenced(file_path: str) -> None:
     """仅在没有其它记录引用同一物理文件时删除，避免误删共享文件。"""
-    from .models import ClientIdentityDoc, PropertyClueAttachment
-
-    if (
-        ClientIdentityDoc.objects.filter(file_path=file_path).exists()
-        or PropertyClueAttachment.objects.filter(file_path=file_path).exists()
-    ):
+    if is_media_file_referenced(file_path):
         return
     delete_media_file(file_path)
 

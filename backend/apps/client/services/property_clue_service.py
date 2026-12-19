@@ -264,6 +264,7 @@ class PropertyClueService:
         user: Any = None,
     ) -> PropertyClueAttachment:  # pragma: no cover
         """为财产线索添加附件。"""
+        self._ensure_change(user)
 
         if not file_path or not file_name:
             raise ValidationException(
@@ -314,6 +315,9 @@ class PropertyClueService:
         user: Any = None,
     ) -> PropertyClueAttachment:
         """从上传文件添加附件（文件 IO 在 Service 层处理）。"""
+        # 写权限校验必须先于落盘，避免无权限用户留下孤儿文件
+        self._ensure_change(user)
+
         saved_path: Path = self.file_upload_port.save_file(
             uploaded_file,
             base_dir=f"property_clue_attachments/{clue_id}",

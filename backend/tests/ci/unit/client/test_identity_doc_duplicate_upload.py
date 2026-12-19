@@ -35,3 +35,23 @@ class TestDuplicateIdentityDoc:
             )
         port.save_file.assert_not_called()
         assert ClientIdentityDoc.objects.filter(client=client).count() == 1
+
+
+class TestDuplicateIdentityDocRace:
+    """并发窗口：两个请求同时通过预检，后提交者撞唯一约束也不该以 IntegrityError 收场。"""
+
+    def test_concurrent_duplicate_turns_integrity_error_into_conflict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = ClientFactory(client_type="natural")
+        service = ClientIdentityDocService()
+        first = service.add_identity_doc(
+            client_id=client.pk, doc_type="id_card", file_path="client_docs/race/first.jpg"
+        )
+        # 模拟预检窗口：预检那一刻同类型证件行还不可见，随后落库才撞唯一约束
+        monkeypatch.setattr(ClientIdentityDocService, "_ensure_doc_type_not_taken", lambda *args, **kwargs: None)
+
+        with pytest.raises(ConflictError) as exc_info:
+            service.add_identity_doc(client_id=client.pk, doc_type="id_card", file_path="client_docs/race/second.jpg")
+
+        assert exc_info.value.code == "IDENTITY_DOC_DUPLICATED"
+        assert ClientIdentityDoc.objects.filter(client=client, doc_type="id_card").count() == 1
+        assert ClientIdentityDoc.objects.get(client=client, doc_type="id_card").pk == first.pk

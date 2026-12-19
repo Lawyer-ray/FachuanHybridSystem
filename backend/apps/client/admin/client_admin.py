@@ -359,18 +359,22 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
 
         # 读取文件内容回传任务（include_content=True），并挂为营业执照附件
         try:
-            _get_admin_service().save_gsxt_report(
+            _, task_uploaded = _get_admin_service().save_gsxt_report(
                 client=client, uploaded_file=uploaded, task_id=task_id, include_content=True
             )
         except ValidationException as e:
             self.message_user(request, str(e), messages.ERROR)
             return redirect(f"../../{client_id}/change/")
 
-        self.message_user(
-            request,
-            "报告已上传并保存为营业执照附件",
-            messages.SUCCESS,
-        )
+        if task_uploaded:
+            self.message_user(request, "报告已上传并保存为营业执照附件", messages.SUCCESS)
+        else:
+            logger.warning("gsxt_report_upload_failed client_id=%s task_id=%s", client_id, task_id)
+            self.message_user(
+                request,
+                "报告已保存为营业执照附件，但任务状态未更新，请重试",
+                messages.WARNING,
+            )
         return redirect(f"../../{client_id}/change/")
 
     def _check_oa_credential_view(self, request: HttpRequest) -> JsonResponse:  # pragma: no cover
@@ -385,8 +389,15 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         return JsonResponse({"has_credential": credential})
 
     def _conflict_check_view(self, request: HttpRequest, client_id: int) -> Any:  # pragma: no cover
-        """利益冲突检查：复用 OA 登录打开利冲预检页面，填入当事人名称并搜索，保持浏览器让律师查看。"""
+        """利益冲突检查：复用 OA 登录打开利冲预检页面，填入当事人名称并搜索，保持浏览器让律师查看。
+
+        仅接受 POST（附带 CSRF token），避免跨站 GET 在管理员已登录状态下触发外部 OA 登录与搜索。
+        """
         from django.shortcuts import redirect
+
+        # 安全审计：本视图启动外部 OA 登录与搜索（状态变更），必须限制为 POST 以受 CSRF 保护
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
 
         client = Client.objects.filter(pk=client_id).first()
         if client is None:
