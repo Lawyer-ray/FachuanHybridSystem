@@ -271,16 +271,26 @@ async def ask_user(
     question_id = uuid.uuid4().hex
 
     session = None
+    foreign_session = False
     if session_id:
         try:
             session = await AgentSession.objects.filter(session_id=session_id).afirst()
         except Exception:
             logger.warning("按 session_id 查会话失败（提问记录将缺会话关联）: %s", session_id, exc_info=True)
+        # session_id 来自未验签的 ``X-Fachuan-Session``，身份只来自 Authorization 验签
+        # 结果；不属于该用户的会话一律按无通道处理，既不挂记录也不往其 SSE 通道发布
+        # （b-0030-f1）。``user_id`` 为 ``None``（无验签身份）保持原行为。
+        if session is not None and user_id is not None and session.user_id != user_id:
+            logger.warning("提问的 session_id 不属于当前用户，按无通道处理: %s", session_id)
+            session = None
+            foreign_session = True
 
     record = await AgentQuestion.objects.acreate(
         question_id=uuid.UUID(question_id),
         session=session,
-        user_id=user_id,
+        # user_id 缺失时取会话归属：落 NULL 会让待答列表的 ``user_id=`` 过滤永不命中，
+        # 模型发起的提问于是查不到（b-0030-f2）
+        user_id=user_id if user_id is not None else getattr(session, "user_id", None),
         questions=normalized,
     )
 
@@ -288,7 +298,7 @@ async def ask_user(
     event: asyncio.Event | None = None
     delivered = 0
     has_remote = False
-    if session_id:
+    if session_id and not foreign_session:
         event = await _waiter.register(question_id)
         from .event_bus import get_bus
 
@@ -403,8 +413,12 @@ async def submit_answer(
         是否找到等待中的调用方。``False`` 意味着等待进程已不在（超时/进程重启），
         答案没人会读到——调用方应据此提示用户。
     """
-    found = await _waiter.resolve(question_id, answers, skipped)
-    _write_answer(question_id, answers, skipped)
+    # 补拉端点 ``GET /questions/pending`` 返回带横杠 UUID，而 waiter 键、Redis 答案键与
+    # SSE 帧统一用无横杠 hex（``ask_user`` 的 ``uuid.uuid4().hex``）。不归一的话带横杠入参
+    # 既唤醒不了等待者，又把答案写到等待方永不轮询的键上（与 ``approval/flow.py`` 同范式）。
+    normalized_id = question_id.replace("-", "")
+    found = await _waiter.resolve(normalized_id, answers, skipped)
+    _write_answer(normalized_id, answers, skipped)
 
     # 只读记录做存在性/状态校验，本函数不写库：答案落库由 ask_user 的等待方负责。
     try:
