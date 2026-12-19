@@ -13,13 +13,16 @@ from apps.client.services.client_admin_file_mixin import _DOC_TYPE_DISPLAY, Clie
 from apps.client.services.wiring import get_gsxt_report_port
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.upload_paths import MediaEntity
-from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs
+from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs, validate_upload
 
 if TYPE_CHECKING:
     from .client_identity_doc_service import ClientIdentityDocService
     from .client_internal_query_service import ClientInternalQueryService
 
 logger = logging.getLogger("apps.client")
+
+
+_GSXT_REPORT_MAX_SIZE_BYTES = 20 * 1024 * 1024  # 与 storage_service.save_uploaded_file 默认上限一致
 
 
 def _build_gsxt_report_rel_path(*, client: Client) -> str:
@@ -143,7 +146,10 @@ class ClientAdminService(ClientAdminFileMixin):
 
         include_content=True 时读取文件内容回传任务（admin 上传视图）；
         False 时文件已落盘、任务侧不重复存内容（inline 表单集路径）。
+
+        落盘前经 storage_service.validate_upload 校验：仅 PDF、且不超过 20MB。
         """
+        validate_upload(uploaded_file, allowed_extensions=[".pdf"], max_size_bytes=_GSXT_REPORT_MAX_SIZE_BYTES)
         rel_path = _build_gsxt_report_rel_path(client=client)
         saved_name = default_storage.save(rel_path, uploaded_file)
 
@@ -167,13 +173,12 @@ class ClientAdminService(ClientAdminFileMixin):
         errors: list[str] = []
         for i, item in enumerate(data_list, 1):
             try:
-                id_number = item.get("id_number")
-                before = Client.objects.filter(id_number=id_number).exists() if id_number else False
+                existed = svc.find_existing(item) is not None
                 svc.resolve_with_attachments(item)
-                if not before:
-                    success += 1
-                else:
+                if existed:
                     skipped += 1
+                else:
+                    success += 1
             except Exception as exc:
                 logger.exception("导入客户失败", extra={"index": i, "client_name": item.get("name", "?")})
                 errors.append(f"[{i}] {item.get('name', '?')} ({type(exc).__name__}): {exc}")

@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from django.db import IntegrityError, transaction
+
 from apps.client.models import Client, ClientIdentityDoc
 from apps.client.models.identity_doc import IdentityDocType
 from apps.client.services.importer.validator import ClientJsonImportValidator
@@ -54,19 +56,28 @@ class ClientResolveService:
         self._cache: dict[str, Client] = {}
         self._validator = ClientJsonImportValidator()
 
+    def find_existing(self, data: dict[str, Any]) -> Client | None:
+        """查找已落库的同一条当事人：优先 id_number，无证件号时按 (name, client_type, phone) 兜底。"""
+        id_number: str | None = data.get("id_number") or None
+        if not id_number:
+            name, client_type, phone = (data.get(k) or "" for k in ("name", "client_type", "phone"))
+            return Client.objects.filter(name=name, client_type=client_type, phone=phone).first()
+        if id_number in self._cache:
+            return self._cache[id_number]
+        existing = Client.objects.filter(id_number=id_number).first()
+        if existing:
+            self._cache[id_number] = existing
+        return existing
+
     def resolve(self, data: dict[str, Any]) -> Client:  # pragma: no cover
         id_number: str | None = data.get("id_number") or None
 
-        # 有 id_number 时先查缓存再查库
-        if id_number:
-            if id_number in self._cache:
-                return self._cache[id_number]
-            existing = Client.objects.filter(id_number=id_number).first()
-            if existing:
-                self._cache[id_number] = existing
-                # 安全审计：id_number 属于 PII，禁止写入日志
-                logger.info("复用已有当事人", extra={"client_id": existing.pk})
-                return existing
+        # 有 id_number 时先查缓存再查库；无 id_number 时按 (name, client_type, phone) 兜底查重
+        existing = self.find_existing(data)
+        if existing:
+            # 安全审计：id_number 属于 PII，禁止写入日志
+            logger.info("复用已有当事人", extra={"client_id": existing.pk})
+            return existing
 
         # 校验
         try:
@@ -83,12 +94,24 @@ class ClientResolveService:
         # 空字符串 id_number 转 None，避免 unique 冲突
         if not client_data.get("id_number"):
             client_data["id_number"] = None
-        client = Client.objects.create(**client_data)
 
+        created = True
         if id_number:
+            defaults = {k: v for k, v in client_data.items() if k != "id_number"}
+            try:
+                # id_number 是 unique 字段：上面「先查」与本处「建」之间无锁，并发导入
+                # 会各自看到「不存在」而撞上唯一约束；捕获并重查后拿到对端刚建好的那一行。
+                with transaction.atomic():
+                    client, created = Client.objects.get_or_create(id_number=id_number, defaults=defaults)
+            except IntegrityError:
+                # 唯一约束冲突 = 另一端已插入同 id_number 的当事人，直接取回来
+                client, created = Client.objects.get(id_number=id_number), False
             self._cache[id_number] = client
+        else:
+            client = Client.objects.create(**client_data)
 
-        logger.info("创建新当事人", extra={"client_id": client.pk, "client_name": client.name})
+        if created:
+            logger.info("创建新当事人", extra={"client_id": client.pk, "client_name": client.name})
         return client
 
     def resolve_with_attachments(self, data: dict[str, Any]) -> Client:
@@ -97,8 +120,6 @@ class ClientResolveService:
         整体包在事务里：中途任一步失败会留下「客户已建、证件/线索残缺」的
         半成品（client admin 的 JSON 导入路径没有外层 atomic）。
         """
-        from django.db import transaction
-
         from apps.client.models import PropertyClue, PropertyClueAttachment
 
         with transaction.atomic():

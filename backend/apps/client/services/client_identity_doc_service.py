@@ -13,7 +13,7 @@ from django.db import transaction
 from apps.client.models import Client, ClientIdentityDoc
 from apps.client.ports import FileUploadPort
 from apps.client.services.wiring import get_file_upload_port
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import ConflictError, NotFoundError, ValidationException
 from apps.core.services.storage_service import (
     _get_media_root,
     delete_media_file,
@@ -71,6 +71,7 @@ class ClientIdentityDocService:
                 code="CLIENT_NOT_FOUND",
                 errors={"client_id": "ID 为 %(id)s 的当事人不存在" % {"id": client_id}},
             )
+        self._ensure_doc_type_not_taken(client_id, doc_type)
 
         # 创建证件记录
         doc = ClientIdentityDoc.objects.create(client=client, doc_type=doc_type, file_path=file_path)
@@ -80,6 +81,15 @@ class ClientIdentityDocService:
             transaction.on_commit(lambda doc_id=doc.pk: self._rename_uploaded_file_by_id(doc_id))  # type: ignore[misc]
 
         return doc
+
+    def _ensure_doc_type_not_taken(self, client_id: int, doc_type: str) -> None:
+        """同类型证件已登记则抛 Conflict（唯一约束 uniq_clientidentitydoc_client_doctype 的前置检查）。"""
+        if ClientIdentityDoc.objects.filter(client_id=client_id, doc_type=doc_type).exists():
+            raise ConflictError(
+                message="该当事人已存在同类型证件，请先删除或替换原有证件",
+                code="IDENTITY_DOC_DUPLICATED",
+                errors={"doc_type": "该证件类型已存在"},
+            )
 
     def _rename_uploaded_file_by_id(self, doc_id: int) -> None:
         """事务提交后重命名文件（避免文件系统操作在事务内执行）。"""
@@ -154,8 +164,15 @@ class ClientIdentityDocService:
             )
         return doc
 
-    def update_expiry_date(self, doc_id: int, expiry_date: date) -> None:
-        """更新证件到期日期"""
+    def update_expiry_date(self, doc_id: int, expiry_date: date, user: Any = None) -> None:
+        """更新证件到期日期。
+
+        传入 user 时校验客户修改权限（安全审计 b-0082-f13）；异步任务等内部调用不传 user。
+        """
+        if user is not None:
+            from apps.client.services.client_access_policy import ClientAccessPolicy
+
+            ClientAccessPolicy().ensure_has_perm(user, "client.change_client", "无权限修改客户证件")
         doc = self.get_identity_doc(doc_id)
         doc.expiry_date = expiry_date
         doc.save(update_fields=["expiry_date"])
@@ -210,6 +227,8 @@ class ClientIdentityDocService:
         user: Any = None,
     ) -> ClientIdentityDoc:
         """从上传文件添加当事人证件（文件 IO 在 Service 层处理）。"""
+        # 先查重再落盘：否则重复上传会先写出文件、再撞唯一约束，留下无 DB 记录的孤儿文件
+        self._ensure_doc_type_not_taken(client_id, doc_type)
         saved_path: Path = self.file_upload_port.save_file(
             uploaded_file,
             base_dir=f"client_docs/{client_id}",

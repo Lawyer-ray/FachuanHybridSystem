@@ -469,6 +469,13 @@ class TestExtractBusinessLicense:
         assert result is not None
         assert result["registration_date"] == "2020-01-15"
 
+    def test_registration_date_out_of_range_returns_none(self):
+        svc = _make_service()
+        text = "成立日期：2020年13月45日\n统一社会信用代码：91440101MA5D12345X"
+        result = svc._extract_business_license(text)
+        assert result is not None
+        assert result["registration_date"] is None
+
     def test_business_scope_found(self):
         svc = _make_service()
         text = "经营范围：技术开发\n统一社会信用代码：91440101MA5D12345X"

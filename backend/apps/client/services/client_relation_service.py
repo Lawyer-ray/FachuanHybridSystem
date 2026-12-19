@@ -16,6 +16,10 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from apps.client.models import Client
 
+#: 每组明细最多回多少行。明细只是界面展示用，一组不设限时关联多的当事人
+#: 会把全部行一次性序列化进响应；完整数量由 ``build_blockers`` 的 count 给出（口径不变）。
+DETAIL_LIMIT = 200
+
 #: (kind, label, 反向关系名)。顺序沿用删除守卫的提示顺序，错误文案不因重构而变。
 BLOCKER_SPECS: tuple[tuple[str, str, str], ...] = (
     ("contract", "合同", "contracts"),
@@ -49,7 +53,11 @@ class ClientRelationService:
         return blockers
 
     def build(self, client: Client) -> dict[str, Any]:
-        """影响面明细 + 可删性。deletable 与 blockers 同源，不会自相矛盾。"""
+        """影响面明细 + 可删性。deletable 与 blockers 同源，不会自相矛盾。
+
+        每组明细最多 ``DETAIL_LIMIT`` 行（取排序后的前若干行）；判断能不能删只看
+        ``blockers``——它走独立的 count，不受明细截断影响。
+        """
         blockers = self.build_blockers(client)
         return {
             "cases": self._cases(client),
@@ -62,7 +70,7 @@ class ClientRelationService:
         }
 
     def _cases(self, client: Client) -> list[dict[str, Any]]:
-        parties = client.case_parties.select_related("case").order_by("-case__start_date", "-id")
+        parties = client.case_parties.select_related("case").order_by("-case__start_date", "-id")[:DETAIL_LIMIT]
         return [
             {
                 "id": party.case_id,
@@ -83,7 +91,7 @@ class ClientRelationService:
             # 主办律师（ContractAssignment.is_primary）随合同一次取回：合同行要回
             # 「这单是谁接的」，逐行回查等于 N+1。
             .prefetch_related("contract__assignments__lawyer")
-            .order_by("-contract__specified_date", "-id")
+            .order_by("-contract__specified_date", "-id")[:DETAIL_LIMIT]
         )
         return [
             {
@@ -100,7 +108,7 @@ class ClientRelationService:
     def _supplementary_agreements(self, client: Client) -> list[dict[str, Any]]:
         parties = client.supplementary_agreements.select_related("supplementary_agreement").order_by(
             "-supplementary_agreement__created_at", "-id"
-        )
+        )[:DETAIL_LIMIT]
         return [
             {
                 "id": party.supplementary_agreement_id,
@@ -112,11 +120,11 @@ class ClientRelationService:
     def _gsxt_tasks(self, client: Client) -> list[dict[str, Any]]:
         return [
             {"id": task.id, "name": task.company_name}
-            for task in client.gsxt_report_tasks.all().order_by("-created_at", "-id")
+            for task in client.gsxt_report_tasks.all().order_by("-created_at", "-id")[:DETAIL_LIMIT]
         ]
 
     def _property_clues(self, client: Client) -> list[dict[str, Any]]:
         return [
             {"id": clue.id, "name": (clue.content or "").strip()[:50] or clue.get_clue_type_display()}
-            for clue in client.property_clues.all().order_by("-created_at", "-id")
+            for clue in client.property_clues.all().order_by("-created_at", "-id")[:DETAIL_LIMIT]
         ]

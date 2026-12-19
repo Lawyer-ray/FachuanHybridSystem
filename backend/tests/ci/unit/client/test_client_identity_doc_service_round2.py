@@ -68,6 +68,22 @@ class TestUpdateExpiryDate:
         doc.refresh_from_db()
         assert doc.expiry_date == date(2027, 1, 31)
 
+    def test_user_without_perm_denied(self) -> None:
+        """b-0082-f13：无 client.change_client 权限的用户不得改证件到期日。"""
+        doc = ClientIdentityDocFactory(expiry_date=date(2020, 1, 1))
+        user = _lawyer()  # 普通用户无权限
+        with pytest.raises(ForbiddenError, match="无权限修改客户证件"):
+            ClientIdentityDocService().update_expiry_date(doc.pk, date(2000, 1, 1), user=user)
+        doc.refresh_from_db()
+        assert doc.expiry_date == date(2020, 1, 1)
+
+    def test_superuser_allowed(self) -> None:
+        doc = ClientIdentityDocFactory(expiry_date=None)
+        admin = _lawyer(is_superuser=True)
+        ClientIdentityDocService().update_expiry_date(doc.pk, date(2027, 1, 31), user=admin)
+        doc.refresh_from_db()
+        assert doc.expiry_date == date(2027, 1, 31)
+
 
 @pytest.mark.django_db
 class TestUpsertIdentityDocFile:

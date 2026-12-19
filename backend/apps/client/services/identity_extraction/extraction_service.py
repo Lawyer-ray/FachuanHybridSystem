@@ -237,11 +237,13 @@ class IdentityExtractionService:
         except (OCRExtractionError, LLMExtractionError, ServiceUnavailableError):
             raise
         except Exception as e:
+            # 底层异常原文（绝对路径/库版本/上游地址）只进日志：message 与 errors 都会被
+            # safe_extract 写进 result['error'] 再由 API 原样回给客户端。
             logger.exception("证件信息提取失败: %s", e)
             raise ValidationException(
-                message=_("证件信息提取失败: %(error)s") % {"error": str(e)},
+                message=_("证件信息提取失败，请稍后重试"),
                 code="EXTRACTION_FAILED",
-                errors={"extraction": str(e)},
+                errors={"extraction": _("证件信息提取失败，请稍后重试")},
             ) from e
 
     def safe_extract(
@@ -311,7 +313,8 @@ class IdentityExtractionService:
                 try:
                     raw_text = self._recognizer.classification(image_bytes) or ""
                 except Exception as e:
-                    raise OCRExtractionError(_("OCR 提取失败: %(e)s") % {"e": e}) from e
+                    logger.exception("OCR 提取失败: %s", e)
+                    raise OCRExtractionError(_("OCR 提取失败，请稍后重试")) from e
                 if raw_text.strip():
                     return raw_text.strip()
                 raise OCRExtractionError(_("OCR 未能提取到有效文字"))
@@ -324,7 +327,7 @@ class IdentityExtractionService:
             raise
         except Exception as e:
             logger.exception("OCR 提取失败: %s", e)
-            raise OCRExtractionError(_("OCR 提取失败: %(e)s") % {"e": e}) from e
+            raise OCRExtractionError(_("OCR 提取失败，请稍后重试")) from e
 
     def _is_pdf_file(self, file_bytes: bytes) -> bool:  # pragma: no cover
         return ocr._is_pdf_file(file_bytes)

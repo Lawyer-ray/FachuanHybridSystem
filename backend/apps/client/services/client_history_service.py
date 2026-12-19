@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, cast
 
 from django.core.exceptions import FieldDoesNotExist
@@ -35,37 +36,53 @@ _ACTION_UPDATED = "updated"
 
 _MAX_PAGE_SIZE = 100
 
+#: 客户端分块，单请求的常驻内存与快照总数无关。
+_ITERATOR_CHUNK_SIZE = 500
+
 
 class ClientHistoryService:
     def list_history(self, *, client_id: int, page: int = 1, page_size: int = 20) -> dict[str, Any]:
-        records = list(
-            Client.history.model.objects.filter(id=client_id)
-            .select_related("history_user")
-            .order_by("history_date", "history_id")
-        )
-        items = self._build_items(records)
-        items.reverse()
-
         page = max(1, page)
         page_size = max(1, min(page_size, _MAX_PAGE_SIZE))
         start = (page - 1) * page_size
-        return {"items": items[start : start + page_size], "total": len(items)}
+        end = start + page_size
 
-    def _build_items(self, records: list[Any]) -> list[dict[str, Any]]:
+        # 最新在前单趟流式读：分页作用在摊平后的明细上，故 total 与明细窗口同时累加，
+        # 只保留窗口内的明细，不再把全部快照 list() 进内存。
+        records = (
+            Client.history.model.objects.filter(id=client_id)
+            .select_related("history_user")
+            .order_by("-history_date", "-history_id")
+            .iterator(chunk_size=_ITERATOR_CHUNK_SIZE)
+        )
+
         items: list[dict[str, Any]] = []
-        previous: Any | None = None
+        total = 0
+        for group in self._diff_groups(records):
+            # 单条快照按 TRACKED_FIELDS 摊平，而既有出参是整表反转，故这里同样倒序
+            for item in reversed(group):
+                if start <= total < end:
+                    items.append(item)
+                total += 1
+        return {"items": items, "total": total}
+
+    def _diff_groups(self, records: Iterator[Any]) -> Iterator[list[dict[str, Any]]]:
+        """由新到旧产出「单条快照的明细」；更旧一行的延迟到拿到后才摊平（作为 previous）。"""
+        newer: Any | None = None
         for record in records:
             if record.history_type == "-":
                 # 契约没有 deleted action；历史快照本身在硬删除时已清理，这里只兜底跳过
                 continue
-            if record.history_type == "+":
-                items.append(self._item(record, _ACTION_CREATED))
-                previous = record
-                continue
+            if newer is not None:
+                yield self._record_items(newer, previous=record)
+            newer = record
+        if newer is not None:
+            yield self._record_items(newer, previous=None)
 
-            items.extend(self._field_diffs(previous, record))
-            previous = record
-        return items
+    def _record_items(self, record: Any, *, previous: Any | None) -> list[dict[str, Any]]:
+        if record.history_type == "+":
+            return [self._item(record, _ACTION_CREATED)]
+        return self._field_diffs(previous, record)
 
     def _field_diffs(self, previous: Any | None, record: Any) -> list[dict[str, Any]]:
         diffs: list[dict[str, Any]] = []

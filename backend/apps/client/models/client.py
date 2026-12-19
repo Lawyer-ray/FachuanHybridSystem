@@ -51,7 +51,6 @@ class Client(models.Model):
         max_length=64, blank=True, default="", verbose_name="法定代表人/负责人身份证号码"
     )
     is_our_client = models.BooleanField(default=False, verbose_name="是否为我方当事人")
-    # 归档（软下架）：非空即已归档。列表默认过滤，删除守卫/关联口径不受影响。
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
     updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 

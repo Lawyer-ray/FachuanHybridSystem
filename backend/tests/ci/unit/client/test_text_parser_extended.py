@@ -222,6 +222,10 @@ class TestExtractCreditCode:
         result = _extract_credit_code("身份证91110000MA01ABCD12")
         assert result is None
 
+    def test_fallback_skips_id_number_with_x_check_digit(self):
+        # 末位校验位为 X 的 18 位身份证不是统一社会信用代码
+        assert _extract_credit_code("证件号码：11010119900101123X") is None
+
     def test_none_when_absent(self):
         assert _extract_credit_code("随机文字") is None
 
@@ -407,6 +411,12 @@ class TestParseSingleParty:
     def test_id_number_sets_natural_type(self):
         text = "原告：张三\n身份证号码：110101199001011234"
         result = _parse_single_party(text, use_smart_name=True)
+        assert result["client_type"] == "natural"
+
+    def test_id_number_with_x_check_digit_stays_natural(self):
+        text = "姓名：示例\n证件号码：11010119900101123X"
+        result = _parse_single_party(text, use_smart_name=True)
+        assert result["id_number"] == "11010119900101123X"
         assert result["client_type"] == "natural"
 
     def test_legal_rep_upgrades_natural_to_legal(self):

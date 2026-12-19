@@ -9,10 +9,11 @@ OA 律所ID 同步（OA「客户信息」tab 的委托人才是我方当事人�
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 
-from django.db import transaction
+from django.db import connection, transaction
 
 from apps.client.models import Client
 
@@ -41,6 +42,22 @@ _LEGAL_ENTITY_MARKERS: tuple[str, ...] = (
 )
 
 _VALID_CLIENT_TYPES = {str(value) for value, _ in Client.CLIENT_TYPE_CHOICES}
+
+
+def _acquire_name_lock(name: str) -> None:
+    """同一名称的「查 → 建」串行化（必须在外层 ``transaction.atomic()`` 内调用）。
+
+    ``Client.name`` 没有唯一约束（唯一键只在 ``id_number``），两路并发解析同一个
+    全新名称时双方都查不到对方未提交的 insert，双双建库留下同名重复当事人。
+    事务级咨询锁让后到者等前者提交后再 ``_find``，从而复用已有行；非 PostgreSQL
+    （本地 sqlite）没有咨询锁，跳过。
+    """
+    if connection.vendor != "postgresql":
+        return
+    digest = hashlib.sha256(f"client_party_resolve:{name.lower()}".encode()).digest()
+    key = int.from_bytes(digest[:8], "big", signed=True)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", [key])
 
 
 @dataclass(frozen=True)
@@ -76,25 +93,27 @@ class ClientPartyResolveService:
         if not name:
             return None
 
-        client = self._find(name=name, id_number=id_number)
-        if client is None:
-            if not allow_create:
-                return None
-            client = self._create(
-                name=name,
-                is_our_client=is_our_client,
-                client_type=client_type,
-                id_number=id_number,
-                phone=phone,
-                address=address,
-                legal_representative=legal_representative,
-            )
+        with transaction.atomic():
+            _acquire_name_lock(name)
+            client = self._find(name=name, id_number=id_number)
             if client is None:
-                return None
-            return ResolvedParty(client_id=client.pk, name=client.name, created=True)
+                if not allow_create:
+                    return None
+                client = self._create(
+                    name=name,
+                    is_our_client=is_our_client,
+                    client_type=client_type,
+                    id_number=id_number,
+                    phone=phone,
+                    address=address,
+                    legal_representative=legal_representative,
+                )
+                if client is None:
+                    return None
+                return ResolvedParty(client_id=client.pk, name=client.name, created=True)
 
-        self._promote_our_client(client, is_our_client=is_our_client)
-        return ResolvedParty(client_id=client.pk, name=client.name, created=False)
+            self._promote_our_client(client, is_our_client=is_our_client)
+            return ResolvedParty(client_id=client.pk, name=client.name, created=False)
 
     def _find(self, *, name: str, id_number: str) -> Client | None:
         """证件号优先（唯一键），其次名称精确匹配（忽略大小写）。"""

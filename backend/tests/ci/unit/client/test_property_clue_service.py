@@ -205,3 +205,23 @@ def test_refetch_with_attachments_prefetches() -> None:
     mock_model.objects.prefetch_related.assert_called_once_with("attachments")
     mock_model.objects.prefetch_related.return_value.get.assert_called_once_with(pk=3)
     assert result is clue
+
+
+# ── list_clues_by_client 硬上限（审计 b-0084-f8） ──────────────────────
+
+
+class TestListCluesByClientLimit:
+    def test_caps_result_at_limit(self, db: object) -> None:
+        """单当事人线索超过上限时只返回一批，不做无界全量查询。"""
+        from apps.client.models import PropertyClue
+        from apps.testing.factories import ClientFactory
+
+        client = ClientFactory()
+        total = 203
+        PropertyClue.objects.bulk_create(
+            [PropertyClue(client=client, clue_type=PropertyClue.BANK, content=f"线索-{i}") for i in range(total)]
+        )
+
+        result = PropertyClueService().list_clues_by_client(client_id=client.id)
+
+        assert len(result) == 200

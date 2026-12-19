@@ -204,6 +204,10 @@ class TestExtractName:
     def test_no_name(self):
         assert self.svc._extract_name(["性别：男", "民族：汉"]) is None
 
+    def test_name_stops_at_next_label_when_labels_glued(self):
+        # OCR 去掉行内空格后同一视觉行的多个标签粘成一行，姓名不能吞掉后续汉字
+        assert self.svc._extract_name(["姓名张三性别男民族汉"]) == "张三"
+
 
 class TestExtractGender:
     def setup_method(self):
@@ -231,6 +235,9 @@ class TestExtractEthnicity:
 
     def test_no_ethnicity(self):
         assert self.svc._extract_ethnicity(["无信息"]) is None
+
+    def test_ethnicity_stops_at_next_label_when_labels_glued(self):
+        assert self.svc._extract_ethnicity(["民族汉出生1990年1月1日"]) == "汉"
 
 
 class TestExtractBirthDate:
@@ -353,6 +360,19 @@ class TestExtractByRules:
         assert result["legal_representative"] == "张三"
         assert result["address"] == "北京市朝阳区"
         assert result["phone"] == "010-12345678"
+
+    def test_glued_single_line_labels(self):
+        text = (
+            "姓名 张三 性别 男 民族 汉\n"
+            "出生 1977年9月10日\n"
+            "住址 广东省广州市天河区体育西路123号\n"
+            "公民身份号码 440106197709101234"
+        )
+        result = self.svc._extract_by_rules(text, "id_card")
+        assert result is not None
+        assert result["name"] == "张三"
+        assert result["gender"] == "男"
+        assert result["ethnicity"] == "汉"
 
     def test_unsupported_type_returns_none(self):
         assert self.svc._extract_by_rules("text", "passport") is None
@@ -636,6 +656,18 @@ class TestNarrativeAddressByBoundary:
 
     def test_no_start_marker(self):
         assert self.svc._extract_narrative_address_by_boundary("被告：王五，男。") is None
+
+    def test_truncates_at_sentence_end_without_field_boundary(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号。本案受理费由被告负担，判决如下：被告应支付款项若干元。"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "某市某区某路1号"
+
+    def test_truncates_at_next_party_label_without_field_boundary(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号被告：李某，男，汉族，住某市某区某路2号"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "某市某区某路1号"
+
+    def test_over_length_without_field_boundary_returns_none(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号" + "某" * 200
+        assert self.svc._extract_narrative_address_by_boundary(flat) is None
 
 
 class TestFieldConfidence:
