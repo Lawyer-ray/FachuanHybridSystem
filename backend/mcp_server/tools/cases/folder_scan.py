@@ -43,12 +43,15 @@ def list_scan_subfolders(case_id: int) -> dict[str, Any]:
     return client.get(f"/cases/{case_id}/folder-scan/subfolders")  # type: ignore[no-any-return]
 
 
-def get_scan_status(case_id: int, session_id: int) -> dict[str, Any]:
-    """查询文件夹扫描任务状态。status: pending/running/classifying/completed/staged/failed/cancelled（staged=文件已导入为案件附件）。"""
+def get_scan_status(case_id: int, session_id: str) -> dict[str, Any]:
+    """查询文件夹扫描任务状态。status: pending/running/classifying/completed/staged/failed/cancelled（staged=文件已导入为案件附件）。
+
+    session_id 是 start_folder_scan 返回的 UUID 文本（后端路由形参为 UUID）。
+    """
     return client.get(f"/cases/{case_id}/folder-scan/{session_id}")  # type: ignore[no-any-return]
 
 
-def create_scan_stage(case_id: int, session_id: int, items: list[dict[str, Any]]) -> dict[str, Any]:
+def create_scan_stage(case_id: int, session_id: str, items: list[dict[str, Any]]) -> dict[str, Any]:
     """为文件夹扫描任务写入阶段条目。
 
     后端 ``CaseFolderScanStageIn`` 只接受 ``items`` 数组。早前工具传
@@ -56,7 +59,7 @@ def create_scan_stage(case_id: int, session_id: int, items: list[dict[str, Any]]
 
     Args:
         case_id: 案件 ID。
-        session_id: 扫描会话 ID。
+        session_id: start_folder_scan 返回的扫描会话 ID（UUID 文本）。
         items: 阶段条目数组（每项包含子文件夹与阶段的对应关系）。
     """
     return client.post(f"/cases/{case_id}/folder-scan/{session_id}/stage", json={"items": items})  # type: ignore[no-any-return]
