@@ -14,21 +14,17 @@ import { rotateImageBlob } from './rotate-image'
 
 /**
  * 案件检索 / 建案 / 归案落地（/api/v1/cases）。
- *
- * 归案（建案 + 材料落地）整条链路放在这里：它跨越 cases / client / contracts
- * 三个后端域，而「材料包里的分段 → 案件里的材料」这个动作只有一个入口
- * （AssignModal → use-assign-launch），拆开就只剩互相调用的碎片。
+ * 归案（建案 + 材料落地）跨 cases / client / contracts 三个后端域，唯一入口是
+ * AssignModal → use-assign-launch（拆开就只剩互相调用的碎片）。
  */
 
-/** 搜索真实案件（归案 modal 用）；模块级建一次客户端，避免每次检索重复 create */
-// 路径必须带后端挂载前缀：api_v1.add_router('/cases', …) + @router.get('/cases/search')
-// → 真实地址 /api/v1/cases/cases/search（生成物 api-schema.d.ts 里唯一存在的 search 路径）
+/** 搜索真实案件（归案 modal 用）；模块级建一次客户端，避免每次检索重复 create。
+ * 路径必须带后端挂载前缀：`/api/v1/cases/cases/search`（见 api-schema.d.ts）。 */
 const coreApi = createApiClient() // prefix = API_BASE_URL(/api/v1)
 
 // ────────────────────── 归案自动建合同的产品口径 ──────────────────────
-// 这些值由前端单方面决定并直接写进后端库，属「临时兜底」而非契约字段：
-// 后端没给归案时填什么，故前端选了一组固定值让 OA 立案有据可依。
-// 真要改口径（尤其费率）必须产品确认后再改，不要就地调数字。
+// 前端单方面决定并直接写进后端库（「临时兜底」而非契约字段）；真要改口径
+// （尤其费率）必须产品确认后再改，不要就地调数字。
 
 /** 归案建合同用的案件类型（合同与案件同一口径） */
 const ASSIGN_CASE_TYPE = 'civil'
@@ -47,13 +43,10 @@ export async function searchCases(q: string, signal?: AbortSignal): Promise<Case
 // ───────────────────────── 归案（建案 + 材料落地）─────────────────────────
 
 /**
- * 归案：把材料包里的分段变成某个案件的真实材料（**真动作**，不是只写 draft_state）：
- *   ① 目标案件已有 → 直接把分段绑成材料
- *   ② 目标是新案件 → 先建合同+案件，再把分段绑进去
- *   ③ 最后把材料包标成 done（已归案），让它从「待处理」消失
+ * 归案（**真动作**，不是只写 draft_state）：目标案件已有 → 直接把分段绑材料；
+ * 目标是新案件 → 先建合同+案件再绑段；最后把材料包标成 done。
  */
-
-// ⚠️ contractsApi 在 ./contracts 声明并 import 复用 —— 同文件重复声明是 SyntaxError
+// ⚠️ contractsApi 在 ./contracts 声明并 import 复用；同文件重复声明是 SyntaxError
 //    （实测整模块加载失败、页面白屏：Identifier 'contractsApi' has already been declared）。
 const casesApi = createApiClient({ prefix: '/api/v1/cases' })
 
@@ -77,11 +70,7 @@ async function uploadSegment(caseId: number, blob: Blob, name: string, type = 'a
   }
 }
 
-/**
- * 取材料包里某个来源素材的整份原始字节。
- *
- * 归案时拿它当切页的输入；切分失败时也拿它整包兜底上传。
- */
+/** 取来源素材的整份原始字节：归案时当切页输入，切分失败时整包兜底上传。 */
 async function fetchOriginalBlob(messageId: number, partIndex: number): Promise<Blob | null> {
   try {
     // 走既有 inboxApi（已带 JWT 与超时），不手搓 fetch
@@ -110,26 +99,20 @@ async function cutSegmentBlob(
 }
 
 /**
- * 一个分段该上传哪份字节。
- *
- * 后端 CaseMaterial 只认「附件 + 类型名」：早先整包上传一次、每段材料指向同一附件，
- * 结果 36 段点开都是完整的 164 页。现在按分段页范围真切，每份材料就是它自己那几页。
- *
- * 两个不切的合法例外：① 该段覆盖整份素材（切了内容一样，省一次往返）；
- * ② 页数未知 / 为 0（图片、Office 转出）—— 页范围不可信，宁可整包也不拿错页号切。
- * ②之外切不出来（端点报错、PDF 损坏）也算降级，要计数并提示：材料照样绑得上，
- * 但律师得知道有几份点开还是整卷。
+ * 一个分段该上传哪份字节。后端 CaseMaterial 只认「附件 + 类型名」：早先整包上传、
+ * 每段材料指向同一附件，36 段点开都是 164 页；现在按段页范围真切。
+ * 不切的合法例外：① 覆盖整份素材（切了内容一样，省一次往返）；② 页数未知/为 0。
+ * ②之外切不出来（报错/PDF 损坏）也算降级，要计数并提示（材料绑得上但会整卷）。
  */
 async function segmentUploadBlob(
   seg: BundledSegment,
   original: Blob,
   source: BundleMat | undefined,
 ): Promise<{ blob: Blob; degraded: boolean; rotationSkipped: boolean }> {
-  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」：实测一份 164 页
-  // 卷宗 pages 读失败→`pages: 1`，任意 `pageStart=1,pageEnd=1` 的段都被判成覆盖整份，
-  // 把 68MB 整卷当 1 页传且 degraded:false 不提示。pagesUnknown 为真时直接走「不切页」
-  // 分支（与页数=0 同口径）。来源素材缺失（sources 未传/partIndex 对不上）不能当成
-  // 「页数未知」：先按段页范围尝试切分，切不出来再降级整包（degraded=true，调用方会提示）。
+  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」：实测 164 页卷宗
+  // pages 读失败→`pages: 1`，任意 1..1 的段被当覆盖整份，68MB 整卷当 1 页传且不提示。
+  // pagesUnknown 为真走「不切页」（同页数=0）；来源素材缺失不能当页数未知（先试切分，
+  // 切不出来再降级整包 degraded=true）。
   const unknownPageCount = source ? (source.pages ?? 0) <= 0 || source.pagesUnknown === true : false
   const coversWholeSource = !unknownPageCount && seg.pageStart === 1 && seg.pageEnd === source?.pages
   const rotations = seg.rotations ?? ''
@@ -262,12 +245,8 @@ interface CreatedCase {
   missingParties: string[]
 }
 
-/**
- * 建案（cases/full）没成时回滚本次刚建的委托合同。
- *
- * 客户也在前一步落了库，但它不会重复（ensureClient 建前先检索客户库、命中就复用）；
- * 合同没有这种天然幂等：不删掉就是一条挂不上案件的孤儿，律师重试归案时再建一份。
- */
+/** 建案（cases/full）没成时回滚刚建的委托合同。
+ * 客户有幂等（ensureClient 先检索、命中就复用）；合同没有——不删就是孤儿。 */
 async function discardContract(contractId: number | null): Promise<void> {
   if (contractId == null) return
   try {
@@ -277,13 +256,8 @@ async function discardContract(contractId: number | null): Promise<void> {
   }
 }
 
-/**
- * 归案的第 ①②③ 段：客户（委托人 + 对方）→ 合同 → 案件。
- *
- * 三步串成一条链是因为后一步要用前一步的 id（当事人挂客户、案件挂当事人），
- * 不能并发。合同失败**不阻断**归案：只是 OA 立案用不了，材料照样落得下去。
- * `target='existing'` 时一步都不建，只按 id 取回案件名（结果里要回报）。
- */
+/** 归案的第 ①②③ 段：客户 → 合同 → 案件（后一步要用前一步的 id，不能并发）。
+ * 合同失败**不阻断**归案（只是 OA 立案用不了）；`target='existing'` 一步都不建。 */
 async function createCaseForAssign(
   opts: Pick<AssignPackOptions, 'target' | 'caseId' | 'caseName' | 'court' | 'cause' | 'targetAmount' | 'parties'>,
 ): Promise<CreatedCase> {
@@ -375,14 +349,8 @@ async function createCaseForAssign(
   return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId, missingParties }
 }
 
-/**
- * 归案的第 ④ 段：把分段绑成案件材料——**每段上传它自己那几页的 PDF**。
- *
- * 同一来源素材会被多个分段读到（切页输入），所以按 partIndex 缓存原始字节，
- * 一份 164 页的卷宗只下载一次。逐段串行处理即可（切分很快），不引并发。
- * 单段出问题只影响自己：取不到字节就跳过、上传拿不到附件 id 就跳过、
- * 绑定请求失败继续下一份（已绑上的不回滚）。
- */
+/** 归案的第 ④ 段：把分段绑成案件材料（每段上传它自己那几页的 PDF）。
+ * 按 partIndex 缓存原始字节（一份卷宗只下载一次）；逐段串行，单段失败只影响自己。 */
 async function bindSegments(
   opts: Pick<AssignPackOptions, 'messageId' | 'segments' | 'sources'>,
   caseId: number,

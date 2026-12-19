@@ -162,8 +162,8 @@ export function OfficeView({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-    // onPluginMessage 走 ref（同 onDirtyChange）：只是回调出口，换函数不需要重装监听
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // onPluginMessage 走 ref（同 onDirtyChange）：只是回调出口，换函数不需要重装监听；
+    // 依赖数组已不含普通闭包变量，因此这里不再需要 eslint-disable
   }, [])
 
   useEffect(() => {
