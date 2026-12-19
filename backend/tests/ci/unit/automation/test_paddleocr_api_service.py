@@ -1120,17 +1120,38 @@ class TestDownloadImages:
         assert out[0].data is None
 
     def test_same_key_across_pages_keeps_own_bytes(self):
-        """跨页同名 key 是两张不同的图，回填字节不能串。"""
-        client_cls = MagicMock()
-        client_cls.return_value.__enter__.return_value.get.side_effect = lambda url: MagicMock(
-            status_code=200, content=url.encode()
-        )
-        imgs = [self._image("imgs/seal.jpg", url=f"https://cdn.test/p{i}.jpg") for i in (1, 2)]
-        with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", client_cls):
+        """跨页同名 key 是两张不同的图，回填字节不能串。
+
+        URL 必须用公网 IP（93.184.216.34）：download_images 现在先过
+        ``validate_outbound_url``（https + 公网地址，否则直接拒），而 ``cdn.test``
+        这种名字解析不出来会被当成「主机名无法解析」拒掉，用例就变成在测拒绝分支。
+        """
+        class _Resp(_StreamResp):
+            status_code = 200
+
+            def __init__(self, body: bytes) -> None:
+                self.content = body
+
+        class _Client:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return None
+
+            def stream(self, method, url):
+                return _Resp(url.encode())
+
+        urls = [f"https://93.184.216.34/p{i}.jpg" for i in (1, 2)]
+        imgs = [self._image("imgs/seal.jpg", url=u) for u in urls]
+        with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
             # 串行与线程池两条分支都要按入参对齐，不能按 key 对齐
             for max_workers in (1, 4):
                 out = self._engine().download_images(imgs, max_workers=max_workers)
-                assert [i.data for i in out] == [b"https://cdn.test/p1.jpg", b"https://cdn.test/p2.jpg"]
+                assert [i.data for i in out] == [url.encode() for url in urls]
 
     def test_multiple_images_concurrent_path(self):
         """两张以上会走线程池分支，返回值顺序必须与入参一致。"""

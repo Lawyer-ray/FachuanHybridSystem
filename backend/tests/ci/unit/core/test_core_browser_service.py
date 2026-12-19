@@ -704,7 +704,12 @@ class TestBrowserServiceInstanceCache:
             created.append(browser)
             return browser
 
+        # 两个线程必须同时活着：一个先退出时 CPython 会回收它的 ident，后起的线程
+        # 可能拿到同一个 ident → 命中前者的缓存键 → created 只有 2（CI 实测偶发 2 == 3）。
+        barrier = threading.Barrier(2)
+
         def _worker(tag: int) -> None:
+            barrier.wait(timeout=5)
             results[tag] = service._get_or_create_browser(profile)[1]
 
         try:

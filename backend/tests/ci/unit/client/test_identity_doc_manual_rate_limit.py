@@ -22,11 +22,12 @@ from apps.core.infrastructure.throttling import get_rate_limit_config
 _factory = RequestFactory()
 
 
-def _manual_payload() -> MergeIdCardManualIn:
+def _manual_payload(owner_id: str = "u1") -> MergeIdCardManualIn:
+    """路径必须落在 ``temp/{owner_id}/`` 下：merge_id_card_manual 会用当前用户 id 校验归属段。"""
     corners = [[0, 0], [100, 0], [100, 60], [0, 60]]
     return MergeIdCardManualIn(
-        front_image_path="temp/front.jpg",
-        back_image_path="temp/back.jpg",
+        front_image_path=f"temp/{owner_id}/front.jpg",
+        back_image_path=f"temp/{owner_id}/back.jpg",
         front_corners=corners,
         back_corners=corners,
     )
@@ -38,9 +39,11 @@ def test_merge_id_card_manual_rate_limited_after_bucket_exhausted() -> None:
     # 用 fallback_requests=100 / fallback_window=60 求值。
     limit, _window = get_rate_limit_config("TASK", fallback_requests=100, fallback_window=60)
     request = _factory.post("/api/v1/client/identity-docs/merge-id-card-manual")
-    # 限流 key 是 user:<id>（rate_limit_by_user），用随机 id 隔离混跑带来的桶污染
-    request.user = SimpleNamespace(id=uuid4().hex, is_authenticated=True)
-    payload = _manual_payload()
+    # 限流 key 是 user:<id>（rate_limit_by_user），用随机 id 隔离混跑带来的桶污染；
+    # 同一 id 也要写进 payload 路径（temp/{user_id}/），否则归属校验先抛 ValidationException。
+    owner_id = uuid4().hex
+    request.user = SimpleNamespace(id=owner_id, is_authenticated=True)
+    payload = _manual_payload(owner_id)
 
     with patch("apps.client.api.clientidentitydoc_api._get_id_card_merge_service") as mock_factory:
         mock_service = mock_factory.return_value

@@ -19,7 +19,10 @@ def test_repeated_recovery_enqueues_same_pending_sms_only_once() -> None:
         patch("apps.automation.models.CourtSMS") as mock_model,
         patch("apps.core.tasking.submit_task") as mock_submit,
     ):
-        mock_model.objects.filter.return_value.order_by.return_value = [sms]
+        # 实际链路 filter(...) → select_related("scraper_task") → order_by(...)：
+        # 只接 filter→order_by 的话迭代到的是 select_related 的 MagicMock（空），
+        # recovered_count 恒 0。
+        mock_model.objects.filter.return_value.select_related.return_value.order_by.return_value = [sms]
         cmd = Command()
         assert cmd._recover_incomplete_tasks(max_age, verbose=False) == 1
         assert cmd._recover_incomplete_tasks(max_age, verbose=False) == 0
