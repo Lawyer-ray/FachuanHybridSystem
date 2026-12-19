@@ -22,7 +22,7 @@ from apps.contract_review.services.formatting.docx_revision_tool import enable_t
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.upload_paths import MediaEntity
 from apps.core.llm.service import LLMService, get_llm_service
-from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs
+from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs, validate_upload
 
 from ..exceptions import ContractReviewError, ExtractionError
 from ..extraction.content_extractor import ContentExtractor
@@ -212,6 +212,9 @@ def _resolve_task_file(file_path: str, error_message: str) -> Path:  # pragma: n
 class ReviewService:  # pragma: no cover
     """合同审查主编排服务"""
 
+    # 单文件上限：与 storage_service.save_uploaded_file 的默认 20MB 口径对齐
+    MAX_UPLOAD_BYTES: int = 20 * 1024 * 1024
+
     def __init__(self) -> None:  # pragma: no cover
         self._repository = ReviewTaskRepository()
 
@@ -225,6 +228,9 @@ class ReviewService:  # pragma: no cover
         filename = file.name or "unknown.docx"
         if not filename.lower().endswith(".docx"):
             raise ContractReviewError("仅支持 .docx 格式文件")
+        # 落盘前先拦超限文件：否则任意大小 docx 都会被 default_storage.save 落盘，
+        # 并在请求线程里被 python-docx 整份解析。
+        validate_upload(file, max_size_bytes=self.MAX_UPLOAD_BYTES)
 
         # 保存文件（落库协议：media 相对路径）
         task_id = uuid.uuid4()

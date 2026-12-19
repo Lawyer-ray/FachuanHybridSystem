@@ -11,6 +11,8 @@ ACL 与编辑器 key 轮换随之分流（服务层 `kind` 参数）。两个都
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from ninja import Schema
 
 
@@ -78,7 +80,11 @@ class DirectEditApplyOut(Schema):
 class TaskEditApplyIn(Schema):
     """在审查任务的产物上落一处修订痕迹。"""
 
-    task_id: str
+    task_id: UUID
+    """审查任务 ID——非法 UUID 在这里（ninja 入参校验）就 422，
+    不能是裸 str：裸 str 会直落 `ReviewTask.objects.filter(id=task_id)`，
+    UUIDField 抛 django ValidationError，全局处理器没注册它，兜底 500。
+    与 `format_schemas.FormatNormalizeIn.task_id` 同口径。"""
     selection: str
     """必须是编辑器里当前选中的原文"""
     suggested: str

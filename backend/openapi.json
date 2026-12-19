@@ -63437,6 +63437,7 @@
         "description": "在审查任务的产物上落一处修订痕迹。",
         "properties": {
           "task_id": {
+            "format": "uuid",
             "title": "Task Id",
             "type": "string"
           },

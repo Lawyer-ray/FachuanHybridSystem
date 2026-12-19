@@ -28970,7 +28970,10 @@ export interface components {
          * @description 在审查任务的产物上落一处修订痕迹。
          */
         TaskEditApplyIn: {
-            /** Task Id */
+            /**
+             * Task Id
+             * Format: uuid
+             */
             task_id: string;
             /** Selection */
             selection: string;
@@ -54377,4 +54380,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 51d554799b34d7f6dbb48fe63ca43874bd33600293431e19c8b6e1f599963e09
+// openapi-json-sha256: 925c470eef3a2511af77b9fe37f1bc73e1bda6c6983b73c22755d0f545f93bf6

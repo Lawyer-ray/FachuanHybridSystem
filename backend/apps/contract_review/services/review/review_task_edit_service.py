@@ -27,6 +27,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from django.conf import settings
 from django.utils import timezone
@@ -69,7 +70,7 @@ def _task_output_path(task: ReviewTask) -> Path:
 
 def apply_to_task(
     *,
-    task_id: str,
+    task_id: UUID,
     selection: str,
     suggested: str,
     user: Any | None = None,

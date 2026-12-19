@@ -165,24 +165,26 @@
 
 {% block content %}
 <div id="content-main">
+    {# b-0090-f2：四个破坏性动作只认 POST，按钮统一挂到这个带 csrf 令牌的 form 上 #}
+    <form method="post" id="format-normalize-post">{% csrf_token %}</form>
     <!-- 操作按钮 -->
     <div style="margin-bottom: 20px; text-align: right;">
         <a href="{% url 'admin:contract_review_formatnormalize_upload' %}" class="btn btn-primary">
             上传新合同
         </a>
         {% if pending_count > 0 %}
-        <a href="{% url 'admin:contract_review_formatnormalize_batch_execute' %}"
+        <button type="submit" form="format-normalize-post" formaction="{% url 'admin:contract_review_formatnormalize_batch_execute' %}"
            class="btn btn-success"
            onclick="return confirm('确定要批量格式化所有 {{ pending_count }} 个待处理任务吗？')">
             批量格式化 ({{ pending_count }} 个待处理)
-        </a>
+        </button>
         {% endif %}
         {% if tasks|length > 0 %}
-        <a href="{% url 'admin:contract_review_formatnormalize_batch_delete' %}"
+        <button type="submit" form="format-normalize-post" formaction="{% url 'admin:contract_review_formatnormalize_batch_delete' %}"
            class="btn btn-danger"
            onclick="return confirm('确定要彻底删除所有 {{ tasks|length }} 个任务和相关文件吗？此操作不可恢复！')">
             批量删除 ({{ tasks|length }} 个任务)
-        </a>
+        </button>
         {% endif %}
     </div>
 
@@ -217,22 +219,22 @@
 
                 <div class="task-actions">
                     {% if not task.output_file %}
-                        <a href="{% url 'admin:contract_review_formatnormalize_execute' task_id=task.id %}"
+                        <button type="submit" form="format-normalize-post" formaction="{% url 'admin:contract_review_formatnormalize_execute' task_id=task.id %}"
                            class="btn btn-primary btn-sm"
                            onclick="return confirm('确定要格式化此合同吗？')">
                             格式化
-                        </a>
+                        </button>
                     {% else %}
                         <a href="/media/{{ task.output_file }}"
                            class="btn btn-success btn-sm"
                            download>
                             下载格式化文件
                         </a>
-                        <a href="{% url 'admin:contract_review_formatnormalize_execute' task_id=task.id %}"
+                        <button type="submit" form="format-normalize-post" formaction="{% url 'admin:contract_review_formatnormalize_execute' task_id=task.id %}"
                            class="btn btn-warning btn-sm"
                            onclick="return confirm('确定要重新格式化吗？')">
                             重新格式化
-                        </a>
+                        </button>
                     {% endif %}
 
                     <a href="/media/{{ task.original_file }}"
@@ -241,11 +243,11 @@
                         下载原始文件
                     </a>
 
-                    <a href="{% url 'admin:contract_review_formatnormalize_delete' task_id=task.id %}"
+                    <button type="submit" form="format-normalize-post" formaction="{% url 'admin:contract_review_formatnormalize_delete' task_id=task.id %}"
                        class="btn btn-danger btn-sm"
                        onclick="return confirm('确定要彻底删除此任务和所有相关文件吗？此操作不可恢复！')">
                         删除
-                    </a>
+                    </button>
                 </div>
             </div>
             {% endfor %}

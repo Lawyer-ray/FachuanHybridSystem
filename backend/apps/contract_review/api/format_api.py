@@ -8,6 +8,7 @@ from ninja import Router
 
 from apps.contract_review.schemas.format_schemas import FormatNormalizeIn, FormatNormalizeOut
 from apps.contract_review.services.format_service import FormatTaskService
+from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -19,6 +20,7 @@ def _get_format_task_service() -> FormatTaskService:
 
 
 @router.post("/normalize", response=FormatNormalizeOut)
+@rate_limit_from_settings("TASK", by_user=True)
 async def normalize_format(  # pragma: no cover
     request: HttpRequest,
     payload: FormatNormalizeIn,
@@ -33,6 +35,7 @@ async def normalize_format(  # pragma: no cover
 
 
 @router.get("/{task_id}/download-normalized")
+@rate_limit_from_settings("EXPORT", by_user=True)
 def download_normalized(request: HttpRequest, task_id: UUID) -> FileResponse:  # pragma: no cover
     """下载格式规范化后的文件"""
     service = _get_format_task_service()

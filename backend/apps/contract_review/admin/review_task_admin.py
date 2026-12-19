@@ -7,9 +7,10 @@ from typing import Any
 from uuid import UUID
 
 from django.contrib import admin
+from django.core.exceptions import PermissionDenied
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseNotAllowed
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.utils.html import format_html
@@ -51,6 +52,7 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
     def retry_selected_tasks(self, request: HttpRequest, queryset: Any) -> None:  # pragma: no cover
         from django.db import DatabaseError
 
+        from apps.core.infrastructure.cache import CACHE_ERRORS
         from apps.core.tasking import submit_task
 
         count = 0
@@ -66,8 +68,11 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
                         str(task.id),
                         timeout=1800,
                     )
-                except (DatabaseError, OSError, RuntimeError, ImportError, ValueError) as exc:
-                    # 入队失败必须退回原状态，否则留下无 job 的 CONFIRMED 僵尸任务
+                except (DatabaseError, *CACHE_ERRORS) as exc:
+                    # 入队失败必须退回原状态，否则留下无 job 的 CONFIRMED 僵尸任务。
+                    # 失败族用 (DatabaseError, *CACHE_ERRORS)：Redis broker 的 RedisError
+                    # 不继承 OSError/RuntimeError，手写窄元组接不住（同口径见
+                    # story_viz/services/job_service.py 的 _SUBMIT_ERRORS）。
                     task.status = previous_status
                     task.save(update_fields=["status"])
                     failed_count += 1
@@ -123,6 +128,9 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         fail_count = 0
 
         for task in queryset:
+            if task.status == TaskStatus.PROCESSING:
+                self.message_user(request, f"任务 {task.contract_title or task.id} 正在处理中，已跳过", level="warning")
+                continue
             if not task.original_file:
                 self.message_user(request, f"任务 {task.contract_title or task.id} 没有原始文件", level="warning")
                 fail_count += 1
@@ -367,6 +375,11 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         ]
         return custom + super().get_urls()
 
+    def _ensure_task_access(self, request: HttpRequest, task: ReviewTask) -> None:
+        """行级归属校验：admin_view 只校验 is_staff，口径同 review_api._check_task_access。"""
+        if not request.user.is_superuser and task.user_id != request.user.id:
+            raise PermissionDenied("无权访问该审查任务")
+
     def report_view(self, request: HttpRequest, task_id: UUID) -> HttpResponse:  # pragma: no cover
         import markdown
 
@@ -376,6 +389,7 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             from django.http import Http404
 
             raise Http404("任务不存在") from None
+        self._ensure_task_access(request, task)
         text = task.review_report or ""
         text = re.sub(r"^```\w*\n?", "", text.strip())
         text = re.sub(r"\n?```$", "", text)
@@ -406,6 +420,7 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             from django.http import Http404
 
             raise Http404("任务不存在") from None
+        self._ensure_task_access(request, task)
 
         # 检查缓存是否存在（落库为 media 相对路径，存量绝对路径同样兼容）
         cache_path: Path | None = None
@@ -466,11 +481,14 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
     def format_normalize_view(self, request: HttpRequest) -> HttpResponse:  # pragma: no cover
         """格式调整页面"""
-        # 获取所有有原始文件的任务
+        # 只列出自己有原始文件的任务（superuser 才可见全部）
         tasks = ReviewTask.objects.filter(
             original_file__isnull=False,
             original_file__gt="",
-        ).order_by("-created_at")[:50]
+        )
+        if not request.user.is_superuser:
+            tasks = tasks.filter(user_id=request.user.id)
+        tasks = tasks.order_by("-created_at")[:50]
 
         context = {
             **self.admin_site.each_context(request),
@@ -485,8 +503,11 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
         )
 
     def format_normalize_task_view(self, request: HttpRequest, task_id: UUID) -> HttpResponse:  # pragma: no cover
-        """对单个任务执行格式调整"""
+        """对单个任务执行格式调整（写操作，必须 POST）"""
         from apps.contract_review.services.format_normalizer import normalize_to_media
+
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
 
         try:
             task = ReviewTask.objects.get(id=task_id)
@@ -494,6 +515,7 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             from django.http import Http404
 
             raise Http404("任务不存在")
+        self._ensure_task_access(request, task)
 
         if not task.original_file:
             from django.contrib import messages
@@ -513,6 +535,13 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
             from django.contrib import messages
 
             messages.error(request, f"原始文件不存在: {original_path}")
+            return self._redirect_back(request)
+
+        # 原子占位（与 FormatNormalizeAdmin.execute_view 同口径）：抢不到说明已被别的写者持有
+        if not ReviewTask.objects.filter(id=task.id).exclude(status=TaskStatus.PROCESSING).update(
+            status=TaskStatus.PROCESSING
+        ):
+            self.message_user(request, "该任务正在处理中，请稍后刷新页面查看结果", level="warning")
             return self._redirect_back(request)
 
         try:
@@ -538,6 +567,8 @@ class ReviewTaskAdmin(admin.ModelAdmin):  # pragma: no cover
 
         except Exception as e:
             logger.exception("格式规范化失败: %s", e)
+            # 占位后失败必须落库，否则任务永久停在 processing（与其他两个入口同口径）
+            persist_task_failure(task, e)
             from django.contrib import messages
 
             messages.error(request, f"格式规范化失败: {e!s}")

@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from django.contrib.admin.sites import AdminSite
 from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.test import RequestFactory
 
 from apps.contract_review.admin.review_task_admin import ReviewTaskAdmin
@@ -358,3 +359,35 @@ class TestReportViewSanitization:
         assert "<script>" not in rendered
         assert "onclick" not in rendered
         assert "<h1>" in rendered
+
+
+@pytest.mark.django_db
+class TestReviewTaskAdminRowLevelAccess:
+    """审计 b-0090-f7：admin_view 只校验 is_staff，自定义任务视图必须自校验归属（同 review_api）。"""
+
+    def _make_task_and_non_owner_staff(self):
+        owner = User.objects.create_user(username="rt_row_owner", password="testpass123")
+        staff = User.objects.create_user(username="rt_row_staff", password="testpass123", is_staff=True)
+        task = ReviewTask.objects.create(user=owner, original_file="他人合同.docx", review_report="# 评估")
+        return task, staff
+
+    @pytest.mark.parametrize(
+        ("view", "method"),
+        [("report_view", "get"), ("report_pdf_view", "get"), ("format_normalize_task_view", "post")],
+    )
+    def test_denies_staff_other_than_owner(self, view, method):
+        """非归属 staff 读他人评估报告 / 触发格式规范化 → PermissionDenied"""
+        task, staff = self._make_task_and_non_owner_staff()
+        request = getattr(RequestFactory(), method)(f"/admin/contract_review/reviewtask/{task.id}/report/")
+        request.user = staff
+        with pytest.raises(PermissionDenied):
+            getattr(_make_admin(), view)(request, task.id)
+
+    def test_normalize_requires_post_and_list_hides_others_tasks(self):
+        """GET 不触发状态改写（405）；格式调整列表不含他人任务"""
+        task, staff = self._make_task_and_non_owner_staff()
+        request = RequestFactory().get(f"/admin/contract_review/reviewtask/{task.id}/format-normalize/")
+        request.user = staff
+        admin = _make_admin()
+        assert admin.format_normalize_task_view(request, task.id).status_code == 405
+        assert task.id not in [t.id for t in admin.format_normalize_view(request).context_data["tasks"]]
