@@ -241,6 +241,7 @@ class DetachedTurn:
         self.tool_calls = 0
         self.first_token_at: float | None = None
         self.citations = CitationCollector()
+        self.work: dict[str, Any] | None = None
 
         # 终态（主路径的 except 分支 / detached 任务的异常处理都会写）
         self.follow_ok = True
@@ -310,13 +311,17 @@ class DetachedTurn:
             # 自动压缩完成：Django 消息表是回放权威，必须留痕；否则律师重开会话
             # 只看到 AI「失忆」，没有任何解释。
             await persist._persist_compaction_message(self.session, "自动压缩上下文")
+        elif kind == "activity" and event.get("status") == "work" and self.agent_kind == "pydantic-ai":
+            self.work = event.get("work")
+        elif kind == "citations" and self.agent_kind == "pydantic-ai":
+            self.citations.accept(event["citations"])
         elif kind == "tool_result":
             # 工具结果也带 agent_kind：双答时两栏的证据必须能对回各自的栏
             await persist._persist_tool_message(self.session, event, self.agent_kind, turn_no=self.turn_no)
             # 检索类工具结果 → 本轮新增引用（一次工具调用一帧，只带新增）。
             # ``is_error`` 的结果不产引用：失败调用的 result 是错误文案，里面不会
             # 有命中，强行解析只会造出没有来源的角标。
-            if not event.get("is_error"):
+            if not event.get("is_error") and self.agent_kind != "pydantic-ai":
                 new_refs = self.citations.ingest(
                     tool_name=str(event.get("name") or ""),
                     result=event.get("result"),
@@ -544,8 +549,12 @@ class DetachedTurn:
         # 助手文本落库放在收尾：取消/出错路径已流出的部分回答同样要保住。
         assistant_text = "".join(self.parts).strip()
         assistant_metadata: dict[str, Any] = {}
+        if not assistant_text and self.work and (self.work.get("artifacts") or self.work.get("renewal")):
+            assistant_text = "已保留本轮工作记录，请查看下方详情。"
         if assistant_text:
             assistant_metadata = {"model": used_model or ""}
+            if self.work:
+                assistant_metadata["work"] = self.work
             if self.output_tokens > 0:
                 assistant_metadata["output_tokens"] = self.output_tokens
             if cancelled or not follow_ok:
@@ -588,7 +597,7 @@ class DetachedTurn:
         if self.memo is not None:
             # 交回调用方落库（persist_assistant=False）：正文与 metadata 都要给，
             # 否则调用方只能自己重算一遍 token 与截断标记，两处必然漂移。
-            self.memo.parts = list(self.parts)
+            self.memo.parts = list(self.parts) if self.parts else ([assistant_text] if assistant_text else [])
             self.memo.metadata = assistant_metadata
         if assistant_text and not self.persist_assistant:
             logger.debug("助手正文交由调用方落库 session=%s run=%s", self.session_id, self.run_id)

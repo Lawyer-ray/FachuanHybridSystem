@@ -187,6 +187,9 @@ describe('任务 / 用量 / 附件', () => {
     expect(last()).toMatchObject({ method: 'post', path: 'agent/tasks' })
     expect((last().opts as { json: unknown }).json).toEqual({ message: '跑个调研', title: '' })
 
+    await submitAgentTask('核对材料', '', undefined, 'custom')
+    expect((last().opts as { json: unknown }).json).toEqual({ message: '核对材料', title: '', bot_id: 'custom' })
+
     await submitAgentTask('跑个调研', '标题', { origin: 'contract', refId: 448 })
     expect((last().opts as { json: unknown }).json).toEqual({
       message: '跑个调研',

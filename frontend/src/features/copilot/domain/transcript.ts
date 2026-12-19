@@ -16,6 +16,7 @@ import type {
   SelectionQuote,
 } from '../types'
 import { narrowCitations } from './knowledge'
+import { narrowWork } from './work'
 import { laneUsageFromMetadata, pickLaneUsage } from './usage'
 
 /**
@@ -211,6 +212,7 @@ export function historyToMessages(rows: AgentHistoryMessage[]): ChatMessage[] {
           ? (pickLaneUsage(laneUsageFromMetadata(row.metadata), row.agent_kind ?? '') ?? undefined)
           : undefined,
       citations: row.role === 'assistant' ? historyCitationsOf(row.metadata) : undefined,
+      work: row.role === 'assistant' ? narrowWork(row.metadata?.work) : undefined,
       truncated: row.metadata?.truncated === true || undefined,
       // 评分：只认 up/down。空串（未评分）与旧后端的缺失都落 undefined——
       // 脏数据不能凭空造出一个点赞，否则刷新后律师会看到自己没点过的反馈。

@@ -341,6 +341,7 @@ async def fork_session(*, session_id: str, user_id: int | None) -> AgentSession 
         contract_id=original.contract_id,
         agent_kind=original.agent_kind,
         llm_model=original.llm_model,
+        bot_id=original.bot_id,
         metadata={"forked_from": str(original.session_id)},
     )
 

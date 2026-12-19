@@ -424,22 +424,30 @@ class CitationCollector:
             logger.warning("引用投影失败（不影响对话）tool=%s", tool_name, exc_info=True)
             return []
 
+        return self.allocate(hits)
+
+    def allocate(self, hits: Iterable[dict[str, Any]]) -> list[CitationRef]:
+        """分配器也供模型侧材料定位使用；当前栏和历史沿用同一编号。"""
         new_refs: list[CitationRef] = []
         for params in hits:
             if self._next_no > MAX_CITES_PER_TURN:
                 if not self._capped:
                     self._capped = True
-                    logger.info(
-                        "本轮引用已达上限 %s 条，后续命中不再编号 tool=%s",
-                        MAX_CITES_PER_TURN,
-                        normalize_tool_name(tool_name),
-                    )
+                    logger.info("本轮引用已达上限 %s 条，后续命中不再编号", MAX_CITES_PER_TURN)
                 break
             ref = CitationRef(cite_no=self._next_no, **params)
             self._next_no += 1
             self._all.append(ref)
             new_refs.append(ref)
         return new_refs
+
+    def accept(self, wire: list[dict[str, Any]]) -> None:
+        """运行时已在回送模型前分配编号，原样接收，不按异步返回顺序重新编号。"""
+        for item in wire:
+            ref = CitationRef.model_validate(item)
+            if ref.cite_no == self._next_no and self._next_no <= MAX_CITES_PER_TURN:
+                self._all.append(ref)
+                self._next_no += 1
 
     @property
     def all(self) -> list[CitationRef]:

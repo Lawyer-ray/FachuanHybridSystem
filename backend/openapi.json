@@ -31947,6 +31947,47 @@
         ]
       }
     },
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+      "get": {
+        "operationId": "apps_agent_api_attachment_api_download_session_attachment",
+        "summary": "下载本会话的原件或生成文件",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Attachment Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "Agent 附件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/attachments/{attachment_id}/content": {
       "get": {
         "operationId": "apps_agent_api_attachment_api_get_attachment_content",
@@ -69348,6 +69389,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
           }
         },
         "required": [

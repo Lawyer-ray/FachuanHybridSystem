@@ -14,12 +14,15 @@ from ninja.errors import HttpError
 
 from apps.core.security.auth import JWTOrSessionAuth
 
+from ..backends import available_kinds as available_backend_kinds
+from ..backends.defaults import default_agent_kind
 from ..models import AgentSession
 from ..schemas import TaskIn, TaskOut
+from ..services.bot_service import resolve_for_session
 from ..services.session_service import create_session as create_session_record
 from ..services.session_service import get_session as get_session_record
 from ..services.task_runner import cancel_agent_task, submit_task_async
-from ._helpers import _user_id
+from ._helpers import _current_user, _user_id
 
 router = Router(tags=["Agent 任务"], auth=JWTOrSessionAuth())
 
@@ -34,12 +37,23 @@ async def submit_task(request: Any, payload: TaskIn) -> Any:  # pragma: no cover
     """
     if not payload.message.strip():
         raise HttpError(400, "任务内容不能为空")
+    bot_id = (payload.bot_id or "").strip()
+    binding = None
+    if bot_id:
+        binding = await resolve_for_session(
+            bot_id, user=_current_user(request), case_id=payload.case_id, contract_id=payload.contract_id
+        )
+        if (binding.kind or default_agent_kind()) not in available_backend_kinds():
+            raise HttpError(400, "Bot 后端不可用")
     session = await create_session_record(
         title=payload.title.strip() or payload.message.strip()[:30],
         user_id=_user_id(request),
         origin=AgentSession.Origin.TASK,
-        case_id=payload.case_id,
-        contract_id=payload.contract_id,
+        case_id=binding.case_id if binding else payload.case_id,
+        contract_id=binding.contract_id if binding else payload.contract_id,
+        agent_kind=binding.kind if binding else "",
+        llm_model=binding.model if binding else "",
+        bot_id=bot_id or None,
     )
     # 入队并在 service 层回写 task_id（API 层不碰 ORM）
     task_id = await submit_task_async(

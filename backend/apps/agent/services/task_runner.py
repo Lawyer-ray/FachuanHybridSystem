@@ -154,7 +154,11 @@ def _drain_stream(session: AgentSession, user_message: str, user_id: int | None)
     async def _run() -> int:
         chars = 0
         try:
-            async for event in stream_chat(session=session, user_message=user_message, user_id=user_id):
+            async for event in stream_chat(
+                session=session, user_message=user_message, user_id=user_id, background=True
+            ):
+                if event.get("type") == "error":
+                    raise RuntimeError("后台执行失败，请查看会话记录")
                 if event.get("type") == "delta":
                     chars += len(str(event.get("content") or ""))
         finally:

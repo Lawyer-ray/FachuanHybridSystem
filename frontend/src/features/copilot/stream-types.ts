@@ -12,7 +12,7 @@
  */
 
 import type { ErrorInput } from './domain'
-import type { AgentStreamEvent, CitationRef, DoneFinishReason } from './types'
+import type { AgentStreamEvent, CitationRef, DoneFinishReason, WorkReport } from './types'
 
 /**
  * done 帧的 `finish_reason`：这一轮怎么结束的。
@@ -138,6 +138,7 @@ export interface StreamHandlers {
    * B 栏的回答下面（点开的那份不是那句话的出处）。
    */
   onCitations?(citations: CitationRef[], origin: EventOrigin): void
+  onWork?(work: WorkReport, origin: EventOrigin): void
   /** 排队事件：前方名次（1 起，含自己在队列中的位置） */
   onQueued(position: number): void
   /** 上下文压缩进行/完成（自动压缩原本无声，律师会以为 AI「失忆」） */

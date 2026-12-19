@@ -38,6 +38,7 @@ export interface CitationRef {
   clause?: string
   /** 定位：切片 id（后端检索块的主键，用于精确回溯） */
   chunkId?: number
+  attachmentId?: string
   /** 原文片段（角标点开时显示；缺失时角标仍可点，只是显示「原文未随本轮保存」） */
   text?: string
   /**
@@ -101,6 +102,7 @@ export function narrowCitations(raw: unknown): CitationRef[] {
     const page = positiveIntOf(row.page)
     const clause = nonEmptyStringOf(row.clause)
     const chunkId = positiveIntOf(row.chunk_id)
+    const attachmentId = nonEmptyStringOf(row.attachment_id)
     const text = nonEmptyStringOf(row.text)
     const keywords = stringListOf(row.keywords)
     parsed.push({
@@ -111,6 +113,7 @@ export function narrowCitations(raw: unknown): CitationRef[] {
       ...(page !== undefined ? { page } : {}),
       ...(clause !== undefined ? { clause } : {}),
       ...(chunkId !== undefined ? { chunkId } : {}),
+      ...(kind === 'file' && attachmentId ? { attachmentId } : {}),
       ...(text !== undefined ? { text } : {}),
       ...(keywords !== undefined ? { keywords } : {}),
     })

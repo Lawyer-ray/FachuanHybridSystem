@@ -81,7 +81,7 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
     await get().switchSession(null)
   },
 
-  switchSession: async (id) => {
+  switchSession: async (id, recipient) => {
     bumpSessionEpoch()
     const prev = get()
     // 同会话且**视图已就绪**才跳过：不重复拉取、不播切换动画
@@ -125,6 +125,8 @@ export const createSessionSlice: Slice<SessionSlice> = (set, get) => ({
         // 切到已绑定 Bot 的会话时由会话自己的 `bot_id` 回填——这里只负责清。
         selectedBotId: null,
       })
+      // View Transition 的回调可能延迟到下一帧；在同一更新内设置收件人以免随后被清空。
+      if (id === null && recipient) get().selectBot(recipient)
     })
     storeSession(id)
     if (!id) return

@@ -14004,6 +14004,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 下载本会话的原件或生成文件 */
+        get: operations["apps_agent_api_attachment_api_download_session_attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/attachments/{attachment_id}/content": {
         parameters: {
             query?: never;
@@ -32110,6 +32127,8 @@ export interface components {
             case_id?: number | null;
             /** Contract Id */
             contract_id?: number | null;
+            /** Bot Id */
+            bot_id?: string | null;
         };
         /**
          * PiApprovalOut
@@ -52082,6 +52101,27 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_attachment_api_download_session_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_agent_api_attachment_api_get_attachment_content: {
         parameters: {
             query?: never;
@@ -54383,4 +54423,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: ff28c013b0cdff108f0d6298cd78d59af38fbb28f46b40c1e623fa0353e5b00b
+// openapi-json-sha256: c6d67ffaaaa8c7964a7612eb4b8a1aeb49a557b1cdf0e8ad274a26fd63ad9152
