@@ -31,7 +31,10 @@ def _make_session_model() -> tuple[MagicMock, MagicMock]:
 
 
 class TestSubmitSessionJob:
-    def test_normal_path_submits_wrapped(self):
+    def test_normal_path_submits_wrapped(self, db: Any):
+        # 包装层 `_run` 会调 db_worker(fn)（线程收尾关连接，见
+        # apps/core/infrastructure/db_workers.py），要允许 DB 访问；不给 db fixture 时
+        # pytest-django 的 blocker 会在 close_if_unusable_or_obsolete 里抛 RuntimeError。
         session_model, _ = _make_session_model()
         fn = MagicMock()
         with patch.object(mod, "_executor") as executor:

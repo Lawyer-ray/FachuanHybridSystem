@@ -75,6 +75,7 @@ from .dual_engine import (
 )
 from .dual_engine_judgement import judge_disagreements
 from .dual_engine_judgement import summarize as judge_summary
+from .limiter import global_limiter
 from .page_rotation import page_angle
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -489,12 +490,14 @@ def _run_single_engine(
 ) -> tuple[dict[int, str], list[Any], dict[int, int], str]:
     """跑单个引擎。返回 ``(逐页文本, 归一化块, 逐页方向角, 错误信息)``，错误信息为空即成功。"""
     try:
-        backend = factory()
-        if engine == ENGINE_MINERU:
-            return _run_mineru(backend, upload_path)
-        if engine == ENGINE_PADDLEOCR_VL:
-            return _run_paddleocr_vl(backend, upload_path, page_numbers=page_numbers, total_pages=total_pages)
-        return {}, [], {}, f"未知引擎: {engine}"
+        # 双引擎的一趟也是一次整本上传，持进程级并发闸（与逐页 OCR / 云端批共用，见 limiter.py）。
+        with global_limiter().slot():
+            backend = factory()
+            if engine == ENGINE_MINERU:
+                return _run_mineru(backend, upload_path)
+            if engine == ENGINE_PADDLEOCR_VL:
+                return _run_paddleocr_vl(backend, upload_path, page_numbers=page_numbers, total_pages=total_pages)
+            return {}, [], {}, f"未知引擎: {engine}"
     except Exception as exc:
         logger.exception("pdf_split_dual_engine_engine_error", extra={"engine": engine})
         return {}, [], {}, f"{type(exc).__name__}: {_sanitize(str(exc))}"

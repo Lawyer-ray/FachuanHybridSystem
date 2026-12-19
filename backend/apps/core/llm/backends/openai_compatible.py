@@ -465,7 +465,13 @@ class OpenAICompatibleBackend:
         if cached is not None:
             return cached
         transport = httpx.HTTPTransport(verify=self._ssl_verify())
-        http_client = httpx.Client(transport=transport, timeout=timeout_val)
+        # 显式连接池：与 Broker 入口 512/256 对齐，避免直连路径在第 101 条连接起排队
+        # （httpx 默认 max_connections=100 / keepalive=20）
+        http_client = httpx.Client(
+            transport=transport,
+            timeout=timeout_val,
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
+        )
         client = openai.OpenAI(
             api_key=api_key,
             base_url=base_url,
@@ -497,7 +503,11 @@ class OpenAICompatibleBackend:
         if cached is not None:
             return cached
         transport = httpx.AsyncHTTPTransport(verify=self._ssl_verify())
-        http_async_client = httpx.AsyncClient(transport=transport, timeout=timeout_val)
+        http_async_client = httpx.AsyncClient(
+            transport=transport,
+            timeout=timeout_val,
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
+        )
         client = openai.AsyncOpenAI(
             api_key=api_key,
             base_url=base_url,

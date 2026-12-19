@@ -45,14 +45,15 @@ def chrome_devtools_probe_view(request: HttpRequest) -> HttpResponse:
 
 
 def health_view(request: HttpRequest) -> HttpResponse:
-    """健康检查端点，用于 liveness probe"""
-    from django.db import connection
+    """纯 liveness 探针：只表示 web 进程还能响应，恒返回 200 "ok"。
 
-    try:
-        connection.ensure_connection()
-        return HttpResponse("ok")
-    except Exception:
-        return HttpResponse("db unavailable", status=503)
+    刻意不查数据库（也不 import connection）：systemd / nginx / 负载均衡的
+    liveness 探针看到 5xx 就会重启进程或摘掉流量，而 DB 抖动期间 web 进程本身
+    是健康的。带依赖的就绪判断在别处：
+    - ``/api/v1/health/live``：只查应用存活，不查 DB；
+    - ``/api/v1/health/ready``：查 DB + Cache + LLM，供 readiness 探针使用。
+    """
+    return HttpResponse("ok")
 
 
 def index_view(request: HttpRequest) -> HttpResponse:

@@ -39,6 +39,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.pdf_splitting.models import PdfSplitJob
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -88,7 +89,7 @@ def _periodic(beat: Callable[[], None], *, interval: float, name: str, log_extra
     stop = threading.Event()
     thread = threading.Thread(
         target=_heartbeat_loop,
-        args=(beat, interval, stop, log_extra),
+        args=(db_worker(beat), interval, stop, log_extra),
         name=name,
         # daemon：即使主流程被强杀（worker 超时/OOM），也不留线程吊住进程退出。
         daemon=True,

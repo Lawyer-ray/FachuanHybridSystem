@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from asgiref.sync import sync_to_async
 from ninja import Router
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.enterprise_data.schemas import EnterpriseProvidersOut, EnterpriseQueryOut
 from apps.enterprise_data.services import EnterpriseDataService
@@ -33,9 +33,7 @@ async def search_companies(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().search_companies, thread_sensitive=False)(
-        keyword=keyword, provider=provider, include_raw=include_raw
-    )
+    result = await parallel_db(_service().search_companies)(keyword=keyword, provider=provider, include_raw=include_raw)
     return EnterpriseQueryOut(**result)
 
 
@@ -46,7 +44,7 @@ async def get_company_profile(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().get_company_profile, thread_sensitive=False)(
+    result = await parallel_db(_service().get_company_profile)(
         company_id=company_id, provider=provider, include_raw=include_raw
     )
     return EnterpriseQueryOut(**result)
@@ -60,7 +58,7 @@ async def get_company_risks(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().get_company_risks, thread_sensitive=False)(
+    result = await parallel_db(_service().get_company_risks)(
         company_id=company_id,
         risk_type=risk_type,
         provider=provider,
@@ -76,7 +74,7 @@ async def get_company_shareholders(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().get_company_shareholders, thread_sensitive=False)(
+    result = await parallel_db(_service().get_company_shareholders)(
         company_id=company_id, provider=provider, include_raw=include_raw
     )
     return EnterpriseQueryOut(**result)
@@ -89,7 +87,7 @@ async def get_company_personnel(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().get_company_personnel, thread_sensitive=False)(
+    result = await parallel_db(_service().get_company_personnel)(
         company_id=company_id, provider=provider, include_raw=include_raw
     )
     return EnterpriseQueryOut(**result)
@@ -102,9 +100,7 @@ async def get_person_profile(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().get_person_profile, thread_sensitive=False)(
-        hcgid=hcgid, provider=provider, include_raw=include_raw
-    )
+    result = await parallel_db(_service().get_person_profile)(hcgid=hcgid, provider=provider, include_raw=include_raw)
     return EnterpriseQueryOut(**result)
 
 
@@ -119,7 +115,7 @@ async def search_bidding_info(  # pragma: no cover
     provider: str | None = None,
     include_raw: bool = False,
 ) -> EnterpriseQueryOut:
-    result = await sync_to_async(_service().search_bidding_info, thread_sensitive=False)(
+    result = await parallel_db(_service().search_bidding_info)(
         keyword=keyword,
         search_type=search_type,
         bid_type=bid_type,

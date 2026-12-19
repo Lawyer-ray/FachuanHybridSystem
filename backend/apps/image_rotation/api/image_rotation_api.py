@@ -16,6 +16,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.http import HttpRequest
 from ninja import Router
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -107,7 +108,13 @@ async def extract_pdf_fast(request: HttpRequest) -> dict[str, Any]:  # pragma: n
     filename: str = payload.get("filename", "file.pdf")
     data: str = payload.get("data", "")
     if not data:
-        return {"success": False, "message": "缺少 data 参数"}
+        from apps.core.exceptions import ValidationException
+
+        # 与同 router 的 detect_page_orientation 一致：缺参走 ValidationException(400)，
+        # 不再把参数化失败伪装成 200 + success:false
+        raise ValidationException("缺少 data 参数", code="MISSING_DATA")
+    from apps.core.exceptions import ExternalServiceError
+
     try:
         service = _get_pdf_service()
         return cast(
@@ -115,8 +122,9 @@ async def extract_pdf_fast(request: HttpRequest) -> dict[str, Any]:  # pragma: n
             await sync_to_async(service.extract_pages)(data, filename),
         )
     except Exception as exc:
+        # 不得把 str(exc) 回显给客户端（内部异常细节外泄）；交全局异常体系返回真实失败
         logger.exception("extract_pdf_fast 失败: %s", exc)
-        return {"success": False, "message": str(exc)}
+        raise ExternalServiceError("PDF 页面提取失败，请稍后重试", code="PDF_EXTRACT_FAILED") from exc
 
 
 @router.post("/detect-page-orientation")
@@ -217,10 +225,10 @@ async def extract_text(request: HttpRequest) -> dict[str, Any]:  # pragma: no co
         async with _image_sem():
             try:
                 image_bytes = _decode_image_data(img.get("data", ""))
-                # thread_sensitive=False：外层 Semaphore(8)+gather 的并发才有意义；
+                # OCR 会读取系统配置；parallel_db 归还连接并保留 Semaphore(8)+gather 的并发。
                 # 默认值会把所有调用串到单一共享线程（PaddleOCR 路径内部
                 # time.sleep 轮询最长 120s，会造成进程级队头阻塞）。
-                text_result = await sync_to_async(ocr.extract_text, thread_sensitive=False)(image_bytes)
+                text_result = await parallel_db(ocr.extract_text)(image_bytes)
                 return {
                     "filename": img.get("filename", ""),
                     "ocr_text": text_result.text,

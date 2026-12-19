@@ -13,7 +13,7 @@ import type { TurnHandlerContext } from './context'
 
 export function createContentHandlers(
   ctx: TurnHandlerContext,
-): Pick<StreamHandlers, 'onThinking' | 'onDelta' | 'onCitations'> {
+): Pick<StreamHandlers, 'onThinking' | 'onDelta' | 'onCitations' | 'onWork'> {
   const { set, targetOf } = ctx
 
   const onThinking: StreamHandlers['onThinking'] = (chunk, origin) => {
@@ -64,5 +64,9 @@ export function createContentHandlers(
     }))
   }
 
-  return { onThinking, onDelta, onCitations }
+  const onWork: StreamHandlers['onWork'] = (work, origin) => {
+    const id = targetOf(origin.kind)
+    set((s) => ({ messages: s.messages.map((m) => m.id === id ? { ...m, work } : m) }))
+  }
+  return { onThinking, onDelta, onCitations, onWork }
 }

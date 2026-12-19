@@ -60,3 +60,17 @@ def require_request_auth() -> bool:
     if not http_transport_enabled():
         return False
     return os.getenv("FACHUAN_MCP_REQUIRE_AUTH", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def mcp_file_roots() -> list[Path]:
+    """MCP 工具被允许读取本机文件的根目录白名单（``FACHUAN_MCP_FILE_ROOTS``，``os.pathsep`` 分隔）。
+
+    为什么要有白名单：共享 MCP 进程里传给工具的 file_paths 由模型生成，等于让任何能
+    发请求的人读服务器上任意文件；收件箱附件与上传件都在约定目录下，故默认只放这两类。
+    显式配置了环境变量就**只**认配置值（不叠加默认），测试据此把根收敛到 ``tmp_path``。
+    """
+    configured = os.getenv("FACHUAN_MCP_FILE_ROOTS", "").strip()
+    if configured:
+        return [Path(entry.strip()).expanduser() for entry in configured.split(os.pathsep) if entry.strip()]
+    home = Path(os.getenv("FACHUAN_AGENT_HOME", "").strip() or Path.home() / ".fachuan-agent").expanduser()
+    return [home / "inbox", home / "uploads", Path.cwd() / "inbox", Path.cwd() / "uploads"]

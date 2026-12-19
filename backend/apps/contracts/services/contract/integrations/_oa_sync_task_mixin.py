@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
 
 from apps.contracts.models import Contract, ContractOASyncSession
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
 logger = logging.getLogger(__name__)
@@ -449,8 +450,7 @@ class _OASyncTaskMixin(_OAServiceContract):
         if user is not None and getattr(user, "pk", None):
             try:
                 fallback = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        self._search_candidates_via_case_guid,
+                    parallel_db(self._search_candidates_via_case_guid)(
                         keywords=keywords,
                         user=user,
                         contract_name=contract_name,

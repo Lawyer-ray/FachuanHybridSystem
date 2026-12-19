@@ -137,6 +137,20 @@ class TestSupersede:
         assert [m.pk for m in seen] == [new.pk]
         assert AgentMemory.objects.filter(pk=old.pk).exists()
 
+    @pytest.mark.django_db
+    def test_self_supersede_rejected_and_note_stays_injected(self, lawyer: Lawyer) -> None:
+        # 同内容重复写入会命中同一行，此时 note 就是那条已存在的笔记：supersede_id
+        # 传它自己的 id 会落成自引用 FK，该行 superseded_by 非空后永久退出注入。
+        note = memory_service.create_note(lawyer, content="对方要求三个月内付清", contract_id=CONTRACT_ID)
+        with pytest.raises(ValueError, match="不能推翻同一条笔记"):
+            memory_service.create_note(
+                lawyer, content="对方要求三个月内付清", contract_id=CONTRACT_ID, supersede_id=str(note.pk)
+            )
+        note.refresh_from_db()
+        assert note.supersedes_id is None
+        seen = list(memory_service.anchor_visible_queryset(lawyer, contract_id=CONTRACT_ID, case_id=None))
+        assert [m.pk for m in seen] == [note.pk]
+
 
 class TestConfirm:
     @pytest.mark.django_db

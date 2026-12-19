@@ -168,6 +168,31 @@ class TestMergeIdCardManual:
                     )
                     assert result["success"] is False
 
+    def test_non_temp_media_path_rejected(self):
+        # 服务层必须自己兜住 temp/ 白名单：admin 手动合并视图与脚本直调都不过 API 校验
+        svc = _make_service()
+        corners = [[0, 0], [100, 0], [100, 63], [0, 63]]
+        with patch.object(svc, "_validate_corners", return_value=None):
+            result = svc.merge_id_card_manual("client_docs/scan-front.jpg", "client_docs/scan-back.jpg", corners, corners)
+        assert result["success"] is False
+        assert result["error"] == "INVALID_IMAGE_PATH"
+
+    def test_temp_media_path_allowed(self):
+        svc = _make_service()
+        corners = [[0, 0], [100, 0], [100, 63], [0, 63]]
+        with patch.object(svc, "_validate_corners", return_value=None):
+            result = svc.merge_id_card_manual("temp/front.jpg", "temp/back.jpg", corners, corners)
+        # temp/ 放行，落到存在性检查（测试文件不存在）而非路径不合法
+        assert result["error"] == "INVALID_CORNERS"
+
+    def test_cleanup_temp_file_only_for_temp_dir(self):
+        svc = _make_service()
+        with patch("apps.client.services.id_card_merge.facade.delete_media_file") as mock_delete:
+            svc._cleanup_temp_file("case_documents/temp/front.jpg")
+            svc._cleanup_temp_file("temp/../client_docs/front.jpg")
+            svc._cleanup_temp_file("temp/front.jpg")
+        mock_delete.assert_called_once_with("temp/front.jpg")
+
 
 class TestResolveImagePath:
     def test_strips_leading_slash(self):

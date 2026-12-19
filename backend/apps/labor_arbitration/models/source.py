@@ -83,6 +83,7 @@ class ArbitrationDocumentSource(models.Model):
         重复提交导致同一 detail_url 并发插入冲突。
         """
         from apps.core.tasking import submit_task
+        from apps.core.tasking.submission import long_cluster_name
 
         with transaction.atomic():
             # 先条件占用 RUNNING 再入队：并发触发仅一次入队；入队失败回滚状态；
@@ -101,6 +102,7 @@ class ArbitrationDocumentSource(models.Model):
                 limit,
                 task_name=f"labor_crawl_{self.id}",
                 timeout=1800,
+                cluster=long_cluster_name(),
             )
         self.last_crawl_status = CrawlStatus.RUNNING
         return task_id

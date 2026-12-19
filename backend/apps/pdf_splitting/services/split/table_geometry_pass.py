@@ -56,6 +56,7 @@ from .md_table import grid_col_count as _grid_col_count
 from .md_table import grid_row_count as _grid_row_count
 from .md_table import parse_grid as _parse_grid
 from .page_rotation import derotate_pixel_box, normalize_theta, rotated_frame_size
+from .pixmap_limits import safe_get_pixmap
 from .table_geometry import (
     _BOX_AXES,
     _RECT_PRECISION,
@@ -727,7 +728,7 @@ def _measure_page_crop(pdf_path: Path, *, page: _CandidatePage, engine: TableMea
             page_obj = doc[page.page_no - 1]
             clip = clip_rect_for_page(page_obj, crop)
             scale = _FALLBACK_CROP_DPI / 72
-            pixmap = page_obj.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip)
+            pixmap = safe_get_pixmap(page_obj, matrix=fitz.Matrix(scale, scale), clip=clip)
             image_bytes = pixmap.tobytes("png")
             crop_size = (int(pixmap.width), int(pixmap.height))
     except (RuntimeError, ValueError, OSError, IndexError):
@@ -1122,7 +1123,7 @@ def _render_page_image(pdf_path: Path, *, page_no: int) -> bytes | None:
     scale = _LOCAL_LINES_RENDER_DPI / 72
     try:
         with fitz.open(pdf_path) as doc:
-            pixmap = doc[page_no - 1].get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY)
+            pixmap = safe_get_pixmap(doc[page_no - 1], matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY)
             return pixmap.tobytes("png")  # type: ignore[no-any-return]
     except (RuntimeError, ValueError, OSError, IndexError):
         logger.warning("pdf_split_table_geometry_page_render_failed", extra={"page": page_no})

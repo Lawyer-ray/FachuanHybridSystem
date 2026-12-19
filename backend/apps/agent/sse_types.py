@@ -90,6 +90,40 @@ class MetaEvent(_RunScoped):
     agents: list[str] = []
 
 
+class WorkStep(BaseModel):
+    label: str
+    state: Literal["pending", "received", "check"]
+
+
+class Delivery(BaseModel):
+    artifact_id: str
+    filename: str
+    size: int
+
+
+class CheckedQuote(BaseModel):
+    cite_no: int
+    quote: str
+
+
+class RenewalCheck(BaseModel):
+    dates: list[str] = Field(default_factory=list)
+    conflicts: list[str] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    blocked: bool = False
+    degraded: bool = False
+
+
+class WorkReport(BaseModel):
+    topic: str
+    steps: list[WorkStep]
+    artifacts: list[Delivery]
+    quotes: list[CheckedQuote]
+    renewal: RenewalCheck | None = None
+    notice: str = ""
+    resumed: bool = False
+
+
 class ActivityEvent(_RunScoped):
     """活动状态（queued / thinking / degraded）"""
 
@@ -98,6 +132,7 @@ class ActivityEvent(_RunScoped):
     #: 本轮参与的栏（``status="queued"`` 时前端据此预置占位栏）
     agents: list[str] = []
     position: int | None = None
+    work: WorkReport | None = None
     #: 仅 ``status="degraded"``：降级原因（多答只跑了主后端时，律师需要知道
     #: 「另外两栏没跑」而不是看到两个空白栏头）。空串 = 正常路径。
     reason: str = ""
@@ -314,6 +349,8 @@ class CitationRef(BaseModel):
     clause: str | None = None
     #: 定位：检索切片主键（精确回溯用；本仓库当前检索工具都不返回，留作扩展位）。
     chunk_id: int | None = None
+    #: 会话附件标识；不返回物理路径、票据或固定下载地址。
+    attachment_id: str | None = None
     #: 原文片段（角标点开时显示；空串 = 未随本轮保存，角标仍可点）。
     text: str = ""
 

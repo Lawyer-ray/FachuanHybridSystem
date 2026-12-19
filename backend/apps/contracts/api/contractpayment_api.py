@@ -105,11 +105,10 @@ async def update_payment(
 
 
 @router.delete("/finance/payments/{payment_id}")
-async def delete_payment(request: HttpRequest, payment_id: int) -> Any:  # pragma: no cover
-    """删除收款记录"""
+async def delete_payment(request: HttpRequest, payment_id: int, confirm: bool = False) -> Any:  # pragma: no cover
+    """删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）"""
     service = _get_payment_service()
     ctx = await sync_to_async(extract_request_context)(request)
-    confirm = request.GET.get("confirm") == "true"
 
     return await sync_to_async(service.delete_payment)(
         payment_id=payment_id,

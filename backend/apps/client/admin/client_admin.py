@@ -8,7 +8,7 @@ from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.forms import ModelForm
-from django.http import Http404, HttpRequest, JsonResponse
+from django.http import Http404, HttpRequest, HttpResponseNotAllowed, JsonResponse
 from django.utils.html import format_html
 from simple_history.admin import SimpleHistoryAdmin
 
@@ -276,6 +276,10 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         """获取企业信用报告视图。"""
         from django.shortcuts import redirect
 
+        # 安全审计：本视图落库并启动外部登录（状态变更），必须限制为 POST 以受 CSRF 保护
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+
         client = Client.objects.filter(pk=client_id).first()
         if client is None:
             raise Http404("当事人不存在")
@@ -354,12 +358,13 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
         uploaded: Any = request.FILES["report_file"]
 
         # 读取文件内容回传任务（include_content=True），并挂为营业执照附件
-        _get_admin_service().save_gsxt_report(
-            client=client,
-            uploaded_file=uploaded,
-            task_id=task_id,
-            include_content=True,
-        )
+        try:
+            _get_admin_service().save_gsxt_report(
+                client=client, uploaded_file=uploaded, task_id=task_id, include_content=True
+            )
+        except ValidationException as e:
+            self.message_user(request, str(e), messages.ERROR)
+            return redirect(f"../../{client_id}/change/")
 
         self.message_user(
             request,

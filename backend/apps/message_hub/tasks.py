@@ -231,6 +231,7 @@ def sync_all_sources(*_args: object) -> None:
         return
 
     from apps.core.tasking import submit_task
+    from apps.core.tasking.submission import long_cluster_name
 
     court_types = {SourceType.COURT_INBOX, SourceType.COURT_SCHEDULE}
     # 归位预算必须加在提交超时里：钩子挂在 sync_source_by_id 尾部，超时是整个任务的墙钟
@@ -244,6 +245,7 @@ def sync_all_sources(*_args: object) -> None:
             source_id,
             group="message_hub",
             timeout=fetch_timeout + returned_budget,
+            cluster=long_cluster_name(),
         )
     logger.info("已为 %d/%d 个到点来源提交同步任务", len(due), len(rows))
 

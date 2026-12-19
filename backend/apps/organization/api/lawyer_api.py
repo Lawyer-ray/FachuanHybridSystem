@@ -9,8 +9,9 @@ from typing import Any, cast
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
-from ninja import File, Router
+from ninja import File, Query, Router
 from ninja.files import UploadedFile
+from pydantic import PositiveInt
 
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.organization.api.utils_api import get_request_user
@@ -42,22 +43,29 @@ async def list_lawyers(  # pragma: no cover
     search: str | None = None,
     law_firm_id: int | None = None,
     slim: bool = False,
+    ids: list[PositiveInt] | None = Query(None, min_length=1, max_length=100),
+    before_id: int | None = Query(None, ge=1),
+    limit: int = Query(500, ge=1, le=500),
 ) -> Any:
-    """律师列表。
+    """按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。
 
-    - slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做
-      「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。
-      全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。
+    slim=true 仅返回 id、real_name、phone、license_no、law_firm_name。
+    项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和
+    before_id 翻页，传上一页最后一个 ID，不查总数。
     """
-    # 显式放开 service 层默认 page_size=20 的截断：前端办案页需要全量律师
-    # （量级=律所人数，几十~几百），此前只拿前 20 条导致执业证号/律所补不全
-    filters = LawyerListFiltersDTO(search=search, law_firm_id=law_firm_id)
-    rows = await sync_to_async(
-        lambda: list(_lawyer_service.list_lawyers(filters=filters, user=get_request_user(request), page_size=500))
-    )()
-    if not slim:
-        return rows
-    return [LawyerSlimOut.from_orm(r) for r in rows]
+    filters = LawyerListFiltersDTO(
+        search=search,
+        law_firm_id=law_firm_id,
+        ids=tuple(ids) if ids is not None else None,
+        before_id=before_id,
+        slim=slim,
+    )
+
+    def load() -> list[Any]:
+        rows = _lawyer_service.list_lawyers(filters=filters, user=get_request_user(request), page_size=limit)
+        return [LawyerSlimOut.from_orm(row) for row in rows] if slim else list(rows)
+
+    return await sync_to_async(load)()
 
 
 # ============================================================

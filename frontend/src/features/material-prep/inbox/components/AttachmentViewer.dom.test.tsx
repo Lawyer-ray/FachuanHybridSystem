@@ -183,7 +183,9 @@ describe('AttachmentViewer：切换附件时的竞态', () => {
     await waitFor(() => expect(pdfMock.loadPdfDocument).toHaveBeenCalledTimes(2))
 
     slowDoc.resolve({ numPages: 9 })
-    await Promise.resolve()
+    // 等新附件文档落地并触发首帧渲染：旧文档若没被 alive 守卫拦住，会在此窗口
+    // 额外回报 9 / 触发第二次 render；不能只做一次微任务就断言（CI 下偶发 0 次调用）。
+    await waitFor(() => expect(pdfMock.renderPdfPage).toHaveBeenCalledTimes(1))
 
     // 旧文档的总页数 9 一次都不该被回报（否则「共 9 页」会挂在只有 3 页的新附件上）
     expect(onDocLoaded.mock.calls.map((c) => c[0])).not.toContain(9)

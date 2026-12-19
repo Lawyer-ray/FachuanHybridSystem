@@ -33,6 +33,31 @@ logger = logging.getLogger("apps.batch_printing")
 _ALLOWED_SUFFIX = {".pdf", ".docx"}
 _MAX_FILE_SIZE = LARGE_FILE_MAX_SIZE
 
+#: 批量打印任务的 django-q 硬超时估算用的三个常数（秒）。
+#:
+#: 为什么必须显式传 timeout：`execute_job` 逐个文件跑 subprocess（prepare + lp，
+#: 单次最长 120s，见 `mac_print_executor_service` / `file_prepare_service`），
+#: 整批很容易超过集群默认 600s；一旦撞上硬超时，django-q 直接销毁 worker，
+#: job 就永远停在 processing（`tasks.py` 的 except 拿不到这一次机会）。
+_JOB_TIMEOUT_BASE_SECONDS = 120
+_JOB_TIMEOUT_PER_FILE_SECONDS = 240
+_JOB_TIMEOUT_MAX_SECONDS = 7200
+
+
+def estimate_job_timeout_seconds(total_count: int) -> int:
+    """按文件数估算 django-q 硬超时（秒）：固定开销 + 每文件预算，上限 7200。
+
+    每文件 240s = prepare + lp 各 120s 上限；上限 7200s 与 `doc_converter`
+    的转换任务同一量级，再长就交给 `recovery.sweep_stale_jobs` 按心跳兜底收口。
+
+    重复投递不会多打一串纸：`execute_job` 开头就靠
+    `PENDING → PROCESSING` 的原子抢占早退（已经 processing 的 job 直接 return）。
+    """
+    return min(
+        _JOB_TIMEOUT_MAX_SECONDS,
+        _JOB_TIMEOUT_BASE_SECONDS + max(0, int(total_count)) * _JOB_TIMEOUT_PER_FILE_SECONDS,
+    )
+
 
 class BatchPrintJobService:
     def __init__(
@@ -84,6 +109,7 @@ class BatchPrintJobService:
         job: BatchPrintJob | None = None
         storage: BatchPrintStorage | None = None
         task_submitted = False
+        total_count = 0
         try:
             # 建 job / 落盘 / 明细与 total_count 同一事务：进程崩在提交前不会留孤儿 PENDING 任务。
             with transaction.atomic():
@@ -136,13 +162,15 @@ class BatchPrintJobService:
                     )
 
                 BatchPrintItem.objects.bulk_create(items)
-                BatchPrintJob.objects.filter(id=job.id).update(total_count=len(items))
+                total_count = len(items)
+                BatchPrintJob.objects.filter(id=job.id).update(total_count=total_count)
 
             assert job is not None
             task_id = build_task_submission_service().submit(
                 "apps.batch_printing.tasks.execute_batch_print_job",
                 args=[str(job.id)],
                 task_name=f"batch_print_{job.id}",
+                timeout=estimate_job_timeout_seconds(total_count),
             )
             task_submitted = True
             BatchPrintJob.objects.filter(id=job.id).update(task_id=str(task_id))
@@ -300,6 +328,9 @@ class BatchPrintJobService:
         claimed = BatchPrintJob.objects.filter(id=job.id, status=BatchPrintJobStatus.PENDING).update(
             status=BatchPrintJobStatus.PROCESSING,
             started_at=timezone.now(),
+            # 心跳起点：`recovery.sweep_stale_jobs` 靠 `updated_at` 判活，而 auto_now
+            # 只对 save() 生效，.update() 不写它。
+            updated_at=timezone.now(),
             error_message="",
         )
         if not claimed:
@@ -370,6 +401,9 @@ class BatchPrintJobService:
                     success_count=success,
                     failed_count=failed,
                     progress=progress,
+                    # 进度回写同时刷心跳（同上：auto_now 不经 save() 不触发）。
+                    # 不写这个字段，`recovery.sweep_stale_jobs` 会把活任务当卡死。
+                    updated_at=timezone.now(),
                 )
 
         job.refresh_from_db(fields=["cancel_requested"])
@@ -382,9 +416,11 @@ class BatchPrintJobService:
         else:
             final_status = BatchPrintJobStatus.FAILED
 
+        finished_at = timezone.now()
         BatchPrintJob.objects.filter(id=job.id).update(
             status=final_status,
-            finished_at=timezone.now(),
+            finished_at=finished_at,
+            updated_at=finished_at,
             progress=100 if processed else 0,
             summary_payload={
                 "processed_count": processed,

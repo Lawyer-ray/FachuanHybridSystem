@@ -51,7 +51,9 @@ vi.mock('@/features/home', async () => {
     preloadHomePage: stubs.preloadHomePage,
   }
 })
-vi.mock('@/features/workbench', async () => {
+// 页面声明与预取现在走各 feature 的 `lazy` 出口（`app/preload.ts` 注释里有原因：
+// 桶出口还静态导着弹窗 / 展示件 / api 端点，会把它们钉进首屏 chunk）。
+vi.mock('@/features/workbench/lazy', async () => {
   const { lazy } = await import('react')
   return {
     WorkbenchPageLazy: lazy(() => stubs.casesChunk.promise),
@@ -64,10 +66,10 @@ vi.mock('@/features/workbench', async () => {
     EditProjectPageLazy: lazy(() =>
       Promise.resolve({ default: () => <main>project-edit-page</main> }),
     ),
-    // AppNavbar 现在从桶出口静态取 NewProjectDialog（跨域深引豁免已删除），
-    // mock 工厂必须跟上真实模块形状；壳层只验证「点导航能挂载对话框」，
-    // 对话框自身行为由 workbench 域测试覆盖，不要删这个 stub。
-    NewProjectDialog: () => null,
+    // AppNavbar 从同一个 `lazy` 出口取新建项目对话框（`NewProjectDialogLazy`，
+    // 未点开不挂载）；壳层只验证「点导航能挂载对话框」，对话框自身行为由
+    // workbench 域测试覆盖，不要删这个 stub。
+    NewProjectDialogLazy: () => null,
   }
 })
 vi.mock('@/features/material-prep', () => ({ DeskPage: () => <main>desk-page</main> }))

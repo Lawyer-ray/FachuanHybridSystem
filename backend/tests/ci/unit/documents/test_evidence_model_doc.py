@@ -217,8 +217,12 @@ class TestDocumentsEvidenceListOrderRangeDisplay:
         el.item_count = None
         mock_items = MagicMock()
         mock_items.count.return_value = 2
-        type(el).items = mock_items  # type: ignore[assignment]
-        with patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=1):
+        # patch.object 而非 `type(el).items = ...`：后者直接改模型类描述符且不还原，
+        # 同进程后续 EvidenceList 用例全部读到这个 mock 的 count()（xdist 串跑成片失败）。
+        with (
+            patch.object(type(el), "items", mock_items),
+            patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=1),
+        ):
             assert el.order_range_display == "1-2"
 
 

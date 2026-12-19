@@ -1,0 +1,21 @@
+# Fachuan 备份定时器 —— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 配合 fachuan-backup.service 使用；安装后：
+#   sudo systemctl enable --now fachuan-backup.timer
+#   systemctl list-timers fachuan-backup.timer
+#
+# 本文件不含占位符（由 install_systemd.sh 原样复制，chmod 644）。
+# 与 macOS launchd 侧保持同一时刻 02:30（详见 scripts/backup-db.sh 头部注释）。
+
+[Unit]
+Description=Fachuan daily backup timer (02:30)
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+# 机器在 02:30 关机/休眠时，开机后补跑一次漏掉的窗口
+Persistent=true
+Unit=fachuan-backup.service
+
+[Install]
+WantedBy=timers.target

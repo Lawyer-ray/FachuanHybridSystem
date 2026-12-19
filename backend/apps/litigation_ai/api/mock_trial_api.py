@@ -7,6 +7,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Status
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -168,13 +169,13 @@ async def export_report(request: HttpRequest, session_id: str) -> Any:  # pragma
     from apps.litigation_ai.services.flow.session_repository import LitigationSessionRepository
 
     repo = LitigationSessionRepository()
-    session = await sync_to_async(repo.get_session_sync, thread_sensitive=False)(session_id)
+    session = await sync_to_async(repo.get_session_sync)(session_id)
     if not session:
         return Status(404, {"message": "会话不存在"})
 
     from apps.litigation_ai.services.wiring import get_case_service
 
-    case_dto = await sync_to_async(get_case_service().get_case, thread_sensitive=False)(session.case_id)
+    case_dto = await sync_to_async(get_case_service().get_case)(session.case_id)
     if not case_dto:
         return Status(404, {"message": "案件不存在"})
 
@@ -187,7 +188,7 @@ async def export_report(request: HttpRequest, session_id: str) -> Any:  # pragma
     # 生成导出文件
     export_service = MockTrialExportService()
     try:
-        file_path = await sync_to_async(export_service.export_to_docx, thread_sensitive=False)(
+        file_path = await parallel_db(export_service.export_to_docx)(
             session_id=session_id,
             report_data=report_data,
             case_info=case_info,

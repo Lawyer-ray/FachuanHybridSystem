@@ -328,6 +328,7 @@ export function mergeAgentAnswers(answers: ChatMessage[], agents: readonly strin
       ...(prev.streaming || answer.streaming ? { streaming: true } : {}),
       // 两段都没有引用时不写空数组：`citations` 缺失 = 旧数据/没引，与 `[]` 不同义
       ...(citations.length > 0 ? { citations } : {}),
+      ...(answer.work ? { work: answer.work } : {}),
       ...(prev.truncated || answer.truncated ? { truncated: true } : {}),
       ...(prev.failed || answer.failed ? { failed: true } : {}),
     })

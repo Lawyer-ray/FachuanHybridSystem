@@ -80,6 +80,7 @@ from .qoder_accounts import (
 )
 from .qoder_login import config_dir as login_config_dir
 from .qoder_login import is_authenticated
+from .subprocess_env import child_env
 from .ticks import with_ticks
 from .toolface import (
     SERVER_NAME,
@@ -457,8 +458,11 @@ def build_env(*, config_dir: Path | None, direct: bool = False) -> dict[str, str
     200。所以「这一轮会打到内网网关」时不能沿用宿主代理。
 
     ``env`` 的值写 ``None`` 在 SDK 里表示「从子进程环境里删掉该变量」。
+
+    注入值本身按白名单口径构造（``subprocess_env.child_env``）；但 SDK 是把 ``env``
+    叠加在宿主 ``os.environ`` 之上，所以本函数的输出不能把宿主已有的键拿掉。
     """
-    env: dict[str, str | None] = {
+    extra: dict[str, str] = {
         # 遥测/错误上报一律关：律师对话属于敏感数据。
         "QODER_DISABLE_TELEMETRY": "1",
         "DISABLE_TELEMETRY": "1",
@@ -472,12 +476,16 @@ def build_env(*, config_dir: Path | None, direct: bool = False) -> dict[str, str
         "QODER_SDK_CUSTOM_BASE_URL_BYOK": "1",
     }
     if config_dir is not None:
-        env["QODER_CONFIG_DIR"] = os.fspath(config_dir)
+        extra["QODER_CONFIG_DIR"] = os.fspath(config_dir)
+    if direct:
+        extra["NO_PROXY"] = "127.0.0.1,localhost"
+        extra["no_proxy"] = "127.0.0.1,localhost"
+    # 白名单继承宿主（不把 DB 密码 / 内部 token 写进注入值）；代理变量本就不在白名单
+    # 里，但 SDK 的叠加语义不会因「键缺失」而删键，所以 direct 时必须显式置 ``None``。
+    env: dict[str, str | None] = dict(child_env(extra, allow=("NODE_EXTRA_CA_CERTS",)))
     if direct:
         for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
             env[key] = None
-        env["NO_PROXY"] = "127.0.0.1,localhost"
-        env["no_proxy"] = "127.0.0.1,localhost"
     return env
 
 

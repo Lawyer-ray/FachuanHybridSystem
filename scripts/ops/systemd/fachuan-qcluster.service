@@ -1,0 +1,35 @@
+# Fachuan Django-Q 集群（manage.py qcluster）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 占位符：@REPO@ 仓库根绝对路径；@PYTHON@ backend/.venv 解释器；@USER@ 运行用户。
+# DJANGO_Q_WORKERS 默认 4；扩容前单独核算队列连接峰值和 OCR/PDF 内存（见本目录 README）。
+
+[Unit]
+Description=Fachuan Django-Q cluster (manage.py qcluster)
+After=network.target postgresql.service redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend/apiSystem
+EnvironmentFile=@REPO@/backend/.env
+Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+Environment=PGAPPNAME=fachuan-qcluster
+ExecStart=@PYTHON@ manage.py qcluster
+Restart=always
+RestartSec=3
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+# 加固：新建文件默认 0640/0750（OCR/PDF 中间产物与导出件不对 world 可读）；
+# 进程不可通过 setuid/setgid 提权。
+UMask=0027
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

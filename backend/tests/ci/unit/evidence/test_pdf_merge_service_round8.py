@@ -231,6 +231,129 @@ class TestMergeEvidenceFiles:
         assert progress.call_count >= 2
 
 
+# ── merge_evidence_files：临时文件路径 ───────────────────────────
+
+
+def _fake_pikepdf(merged_bytes: bytes, saved_paths: list[str]) -> MagicMock:
+    """最小 pikepdf 替身：save 真实写文件，便于断言落盘内容与临时文件清理。"""
+    pikepdf_module = MagicMock()
+    merged_pdf = MagicMock()
+    merged_pdf.save.side_effect = lambda target: (
+        saved_paths.append(str(target)),
+        Path(target).write_bytes(merged_bytes),
+    )
+    pikepdf_module.Pdf.new.return_value = merged_pdf
+    opened = MagicMock()
+    opened.pages = ["page"]
+    pikepdf_module.open.return_value.__enter__.return_value = opened
+    return pikepdf_module
+
+
+class TestMergeEvidenceFilesTempFiles:
+    """合并改走临时文件后：内容正确、临时文件已清、旧文件删除语义不变。"""
+
+    def _evidence_list(self, storage: MagicMock, saved: list[tuple[str, bytes]]) -> MagicMock:
+        evidence_list = MagicMock()
+        evidence_list.start_page = 3
+        evidence_list.case.name = "Test"
+        evidence_list.title = "证据清单一"
+        evidence_list.export_version = 1
+        merged_field = MagicMock()
+        merged_field.name = "old_merged.pdf"
+        merged_field.storage = storage
+        merged_field.path = "/media/merged_final.pdf"
+        merged_field.save.side_effect = lambda name, content: (
+            saved.append((name, content.read())),
+            setattr(merged_field, "name", name),
+        )
+        evidence_list.merged_pdf = merged_field
+        return evidence_list
+
+    def test_merge_writes_temp_files_then_cleans_them(self) -> None:
+        wf = PDFMergeWorkflow()
+        storage = MagicMock()
+        saved: list[tuple[str, bytes]] = []
+        evidence_list = self._evidence_list(storage, saved)
+
+        item = MagicMock()
+        item.file.path = "/tmp/test.pdf"
+        item.file_name = "test.pdf"
+        item.id = 1
+        items_qs = MagicMock()
+        items_qs.count.return_value = 1
+        items_qs.__iter__ = MagicMock(return_value=iter([item]))
+        wf._validator = MagicMock()
+        wf._validator.get_items.return_value = items_qs
+
+        saved_paths: list[str] = []
+        recorded: dict[str, object] = {}
+        fake_pikepdf = _fake_pikepdf(b"%PDF-merged", saved_paths)
+
+        def fake_add_page_numbers(pdf_input: io.BytesIO, start_page: int = 1) -> bytes:
+            recorded["merged_bytes"] = pdf_input.getvalue()
+            recorded["start_page"] = start_page
+            recorded["merged_temp_existed"] = Path(saved_paths[0]).exists()
+            return b"%PDF-1.4-pages"
+
+        with patch.dict("sys.modules", {"pikepdf": fake_pikepdf}):
+            with patch.object(wf, "add_page_numbers", side_effect=fake_add_page_numbers):
+                with patch.object(wf, "get_pdf_page_count", return_value=2) as mock_page_count:
+                    with patch(
+                        "apps.evidence.services.infrastructure.pdf_merge_service.FilenameTemplateService"
+                    ) as MockFTS:
+                        MockFTS.render_generated_doc.return_value = "result"
+                        with patch("apps.evidence.services.infrastructure.pdf_merge_service.timezone") as mock_tz:
+                            mock_tz.now.return_value.strftime.return_value = "20260101"
+                            result = wf.merge_evidence_files(evidence_list)
+
+        assert result == "/media/merged_final.pdf"
+        # 合并中间 PDF 真的落到了临时文件，add_page_numbers 读到它；
+        assert recorded == {"merged_bytes": b"%PDF-merged", "start_page": 3, "merged_temp_existed": True}
+        # 最终内容正确（从加页码后的临时文件流式写入 storage）
+        assert saved == [("result.pdf", b"%PDF-1.4-pages")]
+        assert evidence_list.total_pages == 2
+        evidence_list.save.assert_called_once_with(update_fields=["merged_pdf", "total_pages", "updated_at"])
+        # 旧文件写库成功后才删
+        storage.delete.assert_called_once_with("old_merged.pdf")
+        # pikepdf 对象图落盘后立即释放，不等到函数返回
+        fake_pikepdf.Pdf.new.return_value.close.assert_called_once()
+        # 中间合并 PDF 与加页码后 PDF 两份临时文件都已清理
+        merged_temp_path = saved_paths[0]
+        pages_temp_path = mock_page_count.call_args[0][0]
+        assert merged_temp_path != pages_temp_path
+        assert not Path(merged_temp_path).exists()
+        assert not Path(pages_temp_path).exists()
+
+    def test_temp_file_cleaned_up_when_add_page_numbers_fails(self) -> None:
+        wf = PDFMergeWorkflow()
+        storage = MagicMock()
+        saved: list[tuple[str, bytes]] = []
+        evidence_list = self._evidence_list(storage, saved)
+
+        item = MagicMock()
+        item.file.path = "/tmp/test.pdf"
+        item.file_name = "test.pdf"
+        item.id = 1
+        items_qs = MagicMock()
+        items_qs.count.return_value = 1
+        items_qs.__iter__ = MagicMock(return_value=iter([item]))
+        wf._validator = MagicMock()
+        wf._validator.get_items.return_value = items_qs
+
+        saved_paths: list[str] = []
+        fake_pikepdf = _fake_pikepdf(b"%PDF-merged", saved_paths)
+
+        with patch.dict("sys.modules", {"pikepdf": fake_pikepdf}):
+            with patch.object(wf, "add_page_numbers", side_effect=RuntimeError("bad pdf")):
+                with pytest.raises(BusinessException, match="PDF 合并失败"):
+                    wf.merge_evidence_files(evidence_list)
+
+        # 异常路径也清理中间临时文件，且没写任何东西到 storage
+        assert saved == []
+        storage.delete.assert_not_called()
+        assert not Path(saved_paths[0]).exists()
+
+
 # ── _merge_all_items ──────────────────────────────────────────────────
 
 
@@ -276,38 +399,63 @@ class TestMergeAllItems:
 # ── _save_merged_pdf ──────────────────────────────────────────────────
 
 
+def _pages_pdf(tmp_path: Path, data: bytes = b"%PDF") -> Path:
+    """_save_merged_pdf 现在接收临时文件路径，不再接收整份字节。"""
+    pdf_path = tmp_path / "pages.pdf"
+    pdf_path.write_bytes(data)
+    return pdf_path
+
+
 class TestSaveMergedPdf:
-    def test_saves_and_updates(self):
+    def test_saves_and_updates(self, tmp_path: Path):
         wf = PDFMergeWorkflow()
         evidence_list = MagicMock()
         evidence_list.merged_pdf = MagicMock()
 
-        with patch.object(wf, "get_pdf_page_count", return_value=5):
-            wf._save_merged_pdf(evidence_list, "file.pdf", b"%PDF")
+        with patch.object(wf, "get_pdf_page_count", return_value=5) as mock_page_count:
+            wf._save_merged_pdf(evidence_list, "file.pdf", _pages_pdf(tmp_path))
         evidence_list.merged_pdf.save.assert_called_once()
         assert evidence_list.total_pages == 5
         evidence_list.save.assert_called_once()
+        # 页数从临时文件路径读，不再为读页数复制一份 BytesIO
+        assert mock_page_count.call_args[0][0].endswith("pages.pdf")
 
-    def test_no_existing_merged_pdf(self):
+    def test_saves_file_content_from_temp_path(self, tmp_path: Path):
+        wf = PDFMergeWorkflow()
+        evidence_list = MagicMock()
+        evidence_list.merged_pdf = MagicMock()
+        captured: list[tuple[str, bytes]] = []
+        # 只能在 storage.save 调用当时读：_save_merged_pdf 返回前就关句柄
+        evidence_list.merged_pdf.save.side_effect = lambda name, content: captured.append((name, content.read()))
+        pdf_path = _pages_pdf(tmp_path, b"%PDF-pages")
+
+        with patch.object(wf, "get_pdf_page_count", return_value=2):
+            wf._save_merged_pdf(evidence_list, "file.pdf", pdf_path)
+        assert captured == [("file.pdf", b"%PDF-pages")]
+
+    def test_no_existing_merged_pdf(self, tmp_path: Path):
         wf = PDFMergeWorkflow()
         evidence_list = MagicMock()
         # merged_pdf is a MagicMock (truthy) but no delete needed
         evidence_list.merged_pdf = MagicMock()
 
         with patch.object(wf, "get_pdf_page_count", return_value=3):
-            wf._save_merged_pdf(evidence_list, "file.pdf", b"%PDF")
+            wf._save_merged_pdf(evidence_list, "file.pdf", _pages_pdf(tmp_path))
         evidence_list.merged_pdf.save.assert_called_once()
 
-    def test_delete_existing_merged_pdf(self):
+    def test_delete_existing_merged_pdf(self, tmp_path: Path):
         wf = PDFMergeWorkflow()
         evidence_list = MagicMock()
         existing = MagicMock()
-        existing.delete.return_value = None
+        existing.name = "old.pdf"
+        existing.save.side_effect = lambda name, content: setattr(existing, "name", "new_file.pdf")
         evidence_list.merged_pdf = existing
 
         with patch.object(wf, "get_pdf_page_count", return_value=1):
-            wf._save_merged_pdf(evidence_list, "file.pdf", b"%PDF")
+            wf._save_merged_pdf(evidence_list, "file.pdf", _pages_pdf(tmp_path))
         evidence_list.merged_pdf.save.assert_called_once()
+        # 写库成功后旧文件才被删
+        existing.storage.delete.assert_called_once_with("old.pdf")
 
 
 # ── add_page_numbers ──────────────────────────────────────────────────

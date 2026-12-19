@@ -500,3 +500,7 @@ class RunContext:
     #: ``True`` 时 ``pydantic-ai`` 走独立的后台并发槽池（``get_background_run_slots``），
     #: 绝不挤占前台 ``/bot`` 交互对话的并发执行位。常规对话恒为 ``False``。
     background: bool = False
+    #: 服务端从当前律师可见的 Bot 配置解析；不接受消息正文里的权限指令。
+    ask_all: bool = False
+    bot_instructions: str = ""
+    observe_only: bool = False

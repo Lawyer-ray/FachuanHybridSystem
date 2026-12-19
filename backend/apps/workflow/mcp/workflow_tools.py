@@ -74,7 +74,7 @@ async def _resolve_mcp_access(
 
         from apps.organization.models import Lawyer
 
-        resolved = await sync_to_async(Lawyer.objects.get, thread_sensitive=False)(id=user_id)
+        resolved = await sync_to_async(Lawyer.objects.get)(id=user_id)
     except Exception:
         logger.warning("MCP Bearer 身份重建失败,回退匿名(维持既有行为)", exc_info=True)
         return None, org_access, perm_open_access
@@ -83,7 +83,7 @@ async def _resolve_mcp_access(
 
     from apps.organization.middleware import get_or_compute_org_access
 
-    resolved_org = await sync_to_async(get_or_compute_org_access, thread_sensitive=False)(resolved)
+    resolved_org = await sync_to_async(get_or_compute_org_access)(resolved)
     from django.conf import settings
 
     return resolved, resolved_org, bool(getattr(settings, "PERM_OPEN_ACCESS", False))
@@ -144,7 +144,7 @@ async def start_workflow(
         from apps.cases.services.case.case_access_policy import CaseAccessPolicy
         from apps.core.exceptions import ForbiddenError
 
-        has_access = await sync_to_async(CaseAccessPolicy().has_access, thread_sensitive=False)(
+        has_access = await sync_to_async(CaseAccessPolicy().has_access)(
             case_id=case_id,
             user=user,
             org_access=org_access,
@@ -256,7 +256,7 @@ async def list_workflows(
                 perm_open_access=perm_open_access,
             )
 
-        accessible_case_ids = await sync_to_async(_accessible_case_ids, thread_sensitive=False)()
+        accessible_case_ids = await sync_to_async(_accessible_case_ids)()
         qs = qs.filter(case_id__in=accessible_case_ids)
 
     ordered = qs.order_by("-started_at")

@@ -197,7 +197,10 @@ export interface BizHint {
   refId: number
 }
 
+export type WorkReport = NonNullable<Extract<AgentStreamEvent, { type: 'activity' }>['work']>
+
 export interface ChatMessage extends ToolRunState {
+  work?: WorkReport
   id: string
   role: 'user' | 'assistant' | 'tool'
   /**

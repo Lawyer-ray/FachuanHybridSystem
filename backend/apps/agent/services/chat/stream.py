@@ -30,6 +30,8 @@ from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
 
+from apps.core.infrastructure.pooled_http import release_request_slot
+
 from ...backends import BackendError, BackendErrorKind, RunContext
 from ...backends import get as get_backend
 from ...backends.builtin import ensure_registered
@@ -38,6 +40,7 @@ from ...models import AgentBot, AgentMessage, AgentSession
 from ...pi.pool import PoolQueueTimeoutError
 from ...pi.rpc_client import PiError, PiNotAvailableError
 from ...sse_types import FinishReason
+from ..bot_service import BotProfile, profile_for_turn
 from ..event_bus import get_bus, redis_cache_enabled
 from ..history import render_transcript
 from ..session_cleanup import has_pi_session
@@ -150,6 +153,7 @@ class ContextPrep:
     #: ``content`` 必须保持原文（审计看到的是律师原话），而「模型当时到底读了哪条
     #: 技能、哪个版本」只有这份留痕能回答——前端也靠它显示「已引用选段」式的提示。
     expanded_skill: dict[str, Any] | None = None
+    bot: BotProfile | None = None
 
 
 async def probe_pi_session(session_id: str) -> bool:
@@ -162,7 +166,7 @@ async def probe_pi_session(session_id: str) -> bool:
     return await sync_to_async(has_pi_session, thread_sensitive=True)(session_id)
 
 
-def _skill_index(user_id: int | None) -> tuple[str, list[str], list[str]]:
+def _skill_index(user_id: int | None, pinned: tuple[str, ...] = ()) -> tuple[str, list[str], list[str]]:
     """同步渲染技能索引块 → ``(block, names, not_injected)``。
 
     必须在 worker 线程里调：``resolve_for_user`` 是同步 ORM，直接在异步上下文跑会
@@ -179,6 +183,13 @@ def _skill_index(user_id: int | None) -> tuple[str, list[str], list[str]]:
     from ..skills.resolve import resolve_for_user
 
     entries = resolve_for_user(user_id)
+    if pinned:
+        # 先按 ACL、启用状态、同名覆盖决出可交付版本，再优先排入有限的索引预算。
+        order = {key: i for i, key in enumerate(pinned)}
+        entries = [
+            {**e, "description": "【本 Bot 优先技能】" + (e.get("description") or "")} if e["key"] in order else e
+            for e in sorted(entries, key=lambda e: order.get(e["key"], len(order)))
+        ]
     block, not_injected = render_skill_block(entries)
     not_injected_names = [str(ref.get("name") or "") for ref in not_injected]
     if not block:
@@ -223,11 +234,18 @@ async def prepare_context(*, session: AgentSession, user_id: int | None, user_me
             prompt_text = render_transcript(history, expanded.prompt)
             logger.info("pi session 缺失，本轮以 transcript 回退 session=%s 历史=%s 条", session_id, len(history))
 
+    bot = None
+    if getattr(session, "bot_id", None):
+        bot = await sync_to_async(profile_for_turn)(session, user_id)
     skill_block = ""
     skill_names: list[str] = []
     not_injected: list[str] = []
     try:
-        skill_block, skill_names, not_injected = await sync_to_async(_skill_index, thread_sensitive=True)(user_id)
+        read_index = sync_to_async(_skill_index, thread_sensitive=True)
+        if bot and bot.skills:
+            skill_block, skill_names, not_injected = await read_index(user_id, bot.skills)
+        else:
+            skill_block, skill_names, not_injected = await read_index(user_id)
     except (ImportError, RuntimeError):
         # 索引块是增强能力，不是准入：渲染失败不能把整轮对话弄挂（一次事故就会
         # 让律师在此期间完全无法提问）。降级为空块 + 告警，下一轮重试。
@@ -248,6 +266,7 @@ async def prepare_context(*, session: AgentSession, user_id: int | None, user_me
         prompt_text=prompt_text,
         skill_block=skill_block,
         expanded_skill=expanded.skill,
+        bot=bot,
     )
 
 
@@ -583,6 +602,9 @@ async def stream_chat(
     session_id = str(session.session_id)
     user_token = context.user_token
     prompt_text = context.prompt_text
+    bot = context.bot
+    if bot and not model and backend.kind == session.agent_kind:
+        model = bot.model or None
 
     # 轮次号必须**先于**用户消息落库算出来：用户消息也要带本轮号，否则转录分组
     # 只能回到「一段连续非 user 算一轮」的推断（PIT 级脆弱判据）。
@@ -661,7 +683,22 @@ async def stream_chat(
         yield {"type": "activity", "status": "thinking", "agent": backend.kind, "run_id": run_id}
         # 直接用注册表里那个后端实例：收尾事实按 ``run_id`` 归集在它身上
         # （``result_for(run_id)``），并发会话各取各的，不会互相覆盖。
-        effective_tool_selection = await _resolve_effective_tool_selection(session, tool_selection)
+        if bot is None:
+            effective_tool_selection = await _resolve_effective_tool_selection(session, tool_selection)
+        elif bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY:
+            effective_tool_selection = enforce_readonly_tool_selection(tool_selection)
+        else:
+            effective_tool_selection = tool_selection
+        ask_all = bool(bot and bot.tier == AgentBot.ApprovalTier.ASK_ALL)
+        if (
+            bot
+            and (ask_all or bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY)
+            and session.agent_kind == "pydantic-ai"
+            and backend.kind != session.agent_kind
+        ):
+            raise BackendError(BackendErrorKind.AUTH, "受限 Bot 不能切换到其他执行后端")
+        # 读取授权后可能长时间等待首个模型事件，不能一直占着数据库连接。
+        await release_request_slot()
         ctx = RunContext(
             run_id=run_id,
             session=session,
@@ -683,6 +720,9 @@ async def stream_chat(
             # 技能索引（本轮每用户事实，见 ``ContextPrep.skill_block``）。隔离与否
             # 不在这里判：后端拿到 ctx 后自己决定（``base.py`` 的不变量）。
             skill_block=context.skill_block,
+            bot_instructions=bot.instructions if bot else "",
+            ask_all=ask_all,
+            observe_only=bool(bot and bot.tier == AgentBot.ApprovalTier.OBSERVE_ONLY),
             # 发布前试跑：绕过 isolated 的强制空块（常规路径恒 None）。
             skill_block_override=skill_block_override,
             background=background,
@@ -757,8 +797,8 @@ async def stream_chat(
             # 路径上的 await 会把「用户按停止」变成「等半天没反应」——改成派一个
             # 后台任务去关：既不会卡住前端，也不会因 GC 时机不确定而泄漏子进程。
             # 已交接（``state.detached``）时**不关**：那个流正由后台任务接着跑。
-            if not stream_exhausted and not state.detached:
-                task = asyncio.ensure_future(watched.aclose())
+            if not stream_exhausted and not state.detached and detached.stream_is_live(watched):
+                task = asyncio.create_task(persist.run_background_db(watched.aclose))
                 task.add_done_callback(persist._log_task_failure)
 
     except (GeneratorExit, asyncio.CancelledError):
@@ -808,15 +848,14 @@ async def stream_chat(
         # 注意：生成器的 finally 里**不能 yield**。客户端断开时本协程会收到
         # GeneratorExit，此时再 yield 会抛 RuntimeError（"async generator ignored
         # GeneratorExit"），表现为 SSE 被截断、curl 返回 CURLE_PARTIAL_FILE(18)。
-        if external_queue is not None:
-            await bus.unregister(str(session.session_id), external_queue)
-
-        # 收尾（取后端收尾事实 → AgentRun → 助手正文 → 记忆抽取入队）只有这一份，
-        # 主路径与断线续跑共用；上下文水位由它交回来给下面的 done 帧用。
-        # 已交接给后台任务时它是空操作——那一轮的收尾由后台任务独占执行。
-        _, context_used, context_total = await state.finish(
-            cancelled=cancelled, follow_ok=follow_ok, error_kind=error_kind
-        )
+        try:
+            if external_queue is not None:
+                await bus.unregister(str(session.session_id), external_queue)
+        finally:
+            # 退订期间被取消也要落库。已交接时这里是空操作，收尾由后台任务独占。
+            _, context_used, context_total = await state.finish(
+                cancelled=cancelled, follow_ok=follow_ok, error_kind=error_kind
+            )
 
     if follow_ok:
         # 线上**唯一**的那条 done（每栏各一条）。三个字段不能省：

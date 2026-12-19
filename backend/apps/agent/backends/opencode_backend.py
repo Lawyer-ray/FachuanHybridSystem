@@ -76,6 +76,7 @@ from .base import (
     StreamFrame,
 )
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
+from .process_group import terminate_process_group
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -603,8 +604,7 @@ class _AcpConnection:
         try:
             await asyncio.wait_for(self._proc.wait(), timeout=5.0)
         except TimeoutError:
-            self._proc.kill()
-            await self._proc.wait()
+            await terminate_process_group(self._proc)
 
 
 def _error_from_jsonrpc(method: str, error: Any) -> BackendError:
@@ -877,6 +877,8 @@ class OpenCodeBackend:
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(run_dir / "work"),
                 env=build_env(run_dir),
+                # 自成进程组：ACP 会话自己 spawn 的子进程可被整组回收。
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise BackendError(

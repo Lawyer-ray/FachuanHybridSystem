@@ -1,0 +1,21 @@
+# Fachuan Cloudflare Tunnel 看门狗定时器 —— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 配合 fachuan-tunnel-watchdog.service 使用；安装后：
+#   sudo systemctl enable --now fachuan-tunnel-watchdog.timer
+#   systemctl list-timers fachuan-tunnel-watchdog.timer
+#
+# 本文件不含占位符（由 install_systemd.sh 原样复制，chmod 644）。
+# 每 60 秒跑一次（与脚本里"连续 2 次失败≈2 分钟才重启"的阈值配套，见 tunnel-watchdog.sh）。
+# Persistent=false：看门狗是一次性巡检，机器停机期间漏掉的窗口不必开机补跑。
+
+[Unit]
+Description=Fachuan tunnel watchdog timer (every 60s)
+
+[Timer]
+OnCalendar=*:*:00
+Persistent=false
+Unit=fachuan-tunnel-watchdog.service
+
+[Install]
+WantedBy=timers.target

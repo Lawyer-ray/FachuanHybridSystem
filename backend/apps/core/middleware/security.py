@@ -4,13 +4,15 @@
 提供安全头、权限策略、ServiceLocator 作用域等中间件。
 所有中间件均为双模：sync 链直接执行，async 链返回协程由 Django handler await。
 
-不设置 async_capable=True，让 Django 用 sync_to_async 包装中间件。
-__call__ 在线程中运行，async 路径返回协程由 Django handler await。
+三个类都声明 sync_capable/async_capable=True，使 Django 在 ASGI 下不把中间件栈
+降级为 sync_to_async(thread_sensitive=True) 单线程串行；async 链上实例用
+inspect.markcoroutinefunction 标记，Django 的 convert_exception_to_response 才会
+按协程函数处理它（仅设置 async_capable 不够）。
 """
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
@@ -19,13 +21,18 @@ from django.http import HttpRequest, HttpResponse
 
 
 def _init_dual_mode(mw: Any, get_response: Callable[..., Any]) -> None:
-    """初始化双模中间件：检测 async 链并缓存结果。"""
+    """初始化双模中间件：检测 async 链并缓存结果，async 链上把实例标记为协程函数。"""
     mw.get_response = get_response
-    mw._is_async = asyncio.iscoroutinefunction(get_response)
+    mw._is_async = inspect.iscoroutinefunction(get_response)
+    if mw._is_async:
+        inspect.markcoroutinefunction(mw)
 
 
 class SecurityHeadersMiddleware:
     """按路径设置 Content-Security-Policy 响应头的中间件"""
+
+    sync_capable = True
+    async_capable = True
 
     _DOCS_SUFFIXES = ("/docs", "/schema", "/redoc", "/swagger")
     _is_async: bool
@@ -67,6 +74,9 @@ class SecurityHeadersMiddleware:
 
 class PermissionsPolicyMiddleware:
     """设置 Permissions-Policy 响应头的中间件"""
+
+    sync_capable = True
+    async_capable = True
 
     _is_async: bool
     get_response: Callable[..., Any]
@@ -127,6 +137,9 @@ class ServiceLocatorScopeMiddleware:
     每个 HTTP 请求在独立的 ServiceLocator scope 中执行，
     确保请求间服务实例不互相污染（基于 ContextVar 实现）。
     """
+
+    sync_capable = True
+    async_capable = True
 
     _is_async: bool
     get_response: Callable[..., Any]

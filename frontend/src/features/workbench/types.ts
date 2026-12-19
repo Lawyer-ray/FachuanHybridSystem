@@ -8,10 +8,7 @@
  * - display / code 混用陷阱：
  *   · 合同的 fee_mode、representation_stages 返回的是**中文标签**（"固定收费"/"一审"），非代码值；
  *   · /cases/cases 的 status（"在办"）、current_stage、parties[].legal_status 也是**中文标签**。
- * - /organization/lawyers 内部硬分页 page_size=20，律师多于 20 人时拿不全
- *   （本页仅用它补执业证号/律所，缺失时静默降级，不阻塞主列表）。
- *   生成物 LawyerOut（organization 全量形状）已含 license_no / law_firm_detail，
- *   LawyerListItem 取其消费投影。
+ * - /organization/lawyers 只按本页 assignments 补资料，不依赖目录首页或律所规模。
  */
 
 import type { components } from '@/types/api-schema'
@@ -108,7 +105,7 @@ export type ReminderOut = Schemas['ReminderOut']
  * law_firm_detail 全对象），也不含 avatar_url / license_pdf_url 两个文件
  * 签 URL——全量 500 人时省掉 1000 次存储签名。
  *
- * 生成物里还没有 LawyerSlimOut（openapi 是快照），这里显式声明形状。
+ * 兼容旧数据中空字段为 null 的形状。
  */
 export interface LawyerListItem {
   id: number

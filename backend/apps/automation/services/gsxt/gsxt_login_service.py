@@ -17,6 +17,7 @@ from typing import Any, Protocol
 
 from django.utils import timezone
 
+from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 from apps.core.services.browser import create_browser_async
 
 logger = logging.getLogger("apps.automation")
@@ -450,7 +451,7 @@ async def _run_full_flow(credential: GsxtCredentialProtocol, task_id: int) -> No
 
 def _run_in_thread(credential: GsxtCredentialProtocol, task_id: int) -> None:  # pragma: no cover
     """在独立线程中运行完整流程。"""
-    asyncio.run(_run_full_flow(credential, task_id))
+    run_coro_sync(_run_full_flow(credential, task_id))
 
 
 # gsxt 走固定 CDP endpoint（:9222）并复用同一个浏览器标签页：两次流程并发执行会

@@ -19,6 +19,7 @@
  */
 
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { fetchBots } from '../bot-api'
@@ -67,17 +68,36 @@ export function useRecipient(): RecipientHost {
   const selectedBotId = useCopilot((s) => s.selectedBotId)
   const selectBot = useCopilot((s) => s.selectBot)
   const queryClient = useQueryClient()
+  const pick = (id: string | null) => {
+    const state = useCopilot.getState()
+    if (id === state.selectedBotId) return
+    if (state.sending || state.streaming || state.uploadingAttachments) {
+      toast.info('请等本轮结束再切换收件人')
+      return
+    }
+    if (state.sessionId) {
+      void state.switchSession(null, id)
+      toast.info('已为新收件人开启新对话，原会话保留在历史中')
+      return
+    }
+    selectBot(id)
+  }
   const [wizardOpen, setWizardOpen] = useState(false)
   const { data: bots } = useQuery({ ...botsQueryOptions(), enabled: Boolean(selectedBotId) })
 
   return {
     selectedBotName: bots?.find((bot) => bot.bot_id === selectedBotId)?.name,
-    onSelectBot: selectBot,
-    onCreateBot: () => setWizardOpen(true),
+    onSelectBot: pick,
+    onCreateBot: () => {
+      const state = useCopilot.getState()
+      if (state.backends.length === 0) void state.loadBackends()
+      setWizardOpen(true)
+    },
     wizardOpen,
     onCloseWizard: () => setWizardOpen(false),
     onBotCreated: (bot) => {
-      selectBot(bot.bot_id)
+      queryClient.setQueryData<BotOut[]>(BOTS_QUERY_KEY, (old) => [bot, ...(old ?? []).filter((b) => b.bot_id !== bot.bot_id)])
+      pick(bot.bot_id)
       // 弹层打开时已把清单缓存到新（staleTime 60s）：不失效的话，紧随其后的
       // selectBot 让 enabled 变 true 只会命中旧缓存，chip 查不到新 Bot 的名字，
       // 60s 内重开收件人菜单也看不到它

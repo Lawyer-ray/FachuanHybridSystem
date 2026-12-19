@@ -196,6 +196,42 @@ class TestZipPackager:
             assert "archive/dir1/a.txt" in zf.namelist()
             assert "archive/dir2/b.txt" in zf.namelist()
 
+    def test_create_writes_temp_file_and_cleans_it_up(self, tmp_path, monkeypatch):
+        """ZIP 先落临时文件再读回（避开 BytesIO.getvalue 的双份峰值），读完即删。"""
+        import tempfile as tempfile_module
+
+        from apps.documents.services.generation.pipeline.packager import ZipPackager
+
+        monkeypatch.setattr(tempfile_module, "tempdir", str(tmp_path))
+        packager = ZipPackager()
+        structure = {"name": "root", "children": [{"name": "sub", "children": []}]}
+        documents = [("sub", b"payload", "contract.docx")]
+
+        result = packager.create(structure, documents)
+
+        with zipfile.ZipFile(io.BytesIO(result)) as zf:
+            assert zf.namelist() == ["root/", "root/sub/", "root/sub/contract.docx"]
+            assert zf.read("root/sub/contract.docx") == b"payload"
+        assert list(tmp_path.iterdir()) == []
+
+    def test_create_removes_temp_file_when_packing_fails(self, tmp_path, monkeypatch):
+        """打包半途抛错也不得在临时目录留垃圾 ZIP。"""
+        import tempfile as tempfile_module
+
+        from apps.documents.services.generation.pipeline.packager import ZipPackager
+
+        monkeypatch.setattr(tempfile_module, "tempdir", str(tmp_path))
+        packager = ZipPackager()
+
+        def _boom(*_args, **_kwargs):
+            raise OSError("磁盘满")
+
+        monkeypatch.setattr(packager, "_write_entries", _boom)
+
+        with pytest.raises(OSError, match="磁盘满"):
+            packager.create({"name": "root"}, [("", b"data", "f.txt")])
+        assert list(tmp_path.iterdir()) == []
+
 
 class TestDocxRenderer:
     def test_render(self, tmp_path):

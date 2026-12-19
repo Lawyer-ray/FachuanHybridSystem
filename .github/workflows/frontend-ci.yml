@@ -34,14 +34,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version-file: frontend/.nvmrc
 
       - name: Guardrails wired (check scripts must run somewhere)
         run: node scripts/check-guardrails-wired.mjs
 
   frontend:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # tsc + eslint + vitest+coverage + vite build 已经串行跑在同一步里，10 分钟的额度
+    # 只剩不到 20% 余量，一次慢一点的 runner 就直接被取消（而不是报错，排查起来更迷惑）。
+    # 拆 job 并行会重复一遍 pnpm install，不划算，先把额度放到 20 分钟。
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: frontend
@@ -57,7 +60,9 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          # 版本只看 `frontend/.nvmrc` 一处：两处 setup-node 都读它，
+          # 改版本时不会漏改一处（漏了就是两个 job 跑在不同 Node 上）。
+          node-version-file: frontend/.nvmrc
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
 

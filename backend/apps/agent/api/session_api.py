@@ -434,9 +434,14 @@ async def create_session(request: Any, payload: SessionIn) -> SessionOut:  # pra
     没带 ``bot_id`` 的路径与引入 Bot 之前逐字一致。
     """
     bot_id = (payload.bot_id or "").strip()
+    origin, case_id, contract_id = payload.origin, payload.case_id, payload.contract_id
     if bot_id:
-        bot_agent_kind, bot_model = await resolve_for_session(bot_id, user=_current_user(request))
-        agent_kind = bot_agent_kind.strip() or default_agent_kind()
+        binding = await resolve_for_session(
+            bot_id, user=_current_user(request), origin=origin, case_id=case_id, contract_id=contract_id
+        )
+        agent_kind = binding.kind or default_agent_kind()
+        bot_model = binding.model
+        origin, case_id, contract_id = binding.origin, binding.case_id, binding.contract_id
     else:
         bot_model = ""
         agent_kind = (payload.agent_kind or "").strip() or default_agent_kind()
@@ -448,9 +453,9 @@ async def create_session(request: Any, payload: SessionIn) -> SessionOut:  # pra
     session = await create_session_record(
         title=payload.title,
         user_id=_user_id(request),
-        origin=payload.origin,
-        case_id=payload.case_id,
-        contract_id=payload.contract_id,
+        origin=origin,
+        case_id=case_id,
+        contract_id=contract_id,
         agent_kind=agent_kind,
         llm_model=bot_model,
         bot_id=bot_id or None,

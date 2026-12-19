@@ -76,3 +76,6 @@ class LawyerUpdateDTO:
 class LawyerListFiltersDTO:
     search: str | None = None
     law_firm_id: int | None = None
+    ids: tuple[int, ...] | None = None
+    before_id: int | None = None
+    slim: bool = False

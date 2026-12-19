@@ -19,6 +19,8 @@ from itertools import count
 from typing import Any
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from django.utils import timezone
 from ninja import NinjaAPI
@@ -304,6 +306,31 @@ class TestRunHistory:
         assert paged["total"] == 3
         assert [item["id"] for item in paged["items"]] == [second.id]
 
+    def test_query_count_does_not_grow_with_row_count(self, client: TestClient) -> None:
+        """每行的最近裁决靠 prefetch 一次取回：行数涨了，整页的 SQL 条数不能跟着涨。
+
+        少了 `prefetch_related("decisions")`，10 行比 3 行会多出 7 条查询。
+        """
+        case = CaseFactory()
+        operator = LawyerFactory()
+        CaseAssignment.objects.create(case=case, lawyer=operator)
+        for _ in range(3):
+            _run(_artifact(case))
+
+        with CaptureQueriesContext(connection) as few_rows:
+            first = client.get(f"/doc-verify/runs?case_id={case.id}", auth=operator)
+        assert first.status_code == 200, first.content
+
+        for _ in range(7):
+            _run(_artifact(case))
+
+        with CaptureQueriesContext(connection) as many_rows:
+            second = client.get(f"/doc-verify/runs?case_id={case.id}", auth=operator)
+        assert second.status_code == 200, second.content
+        # 两页都取满整页，否则行数差异看不出来
+        assert [len(first.json()["items"]), len(second.json()["items"])] == [3, 10]
+        assert len(many_rows.captured_queries) == len(few_rows.captured_queries)
+
     def test_limit_is_clamped_to_at_least_one(self, client: TestClient) -> None:
         case = CaseFactory()
         operator = LawyerFactory()
@@ -412,6 +439,32 @@ class TestRunFromMaterial:
 
         assert response.status_code == 404
         assert response.json()["code"] == "INBOX_MESSAGE_NOT_FOUND"
+
+    def test_invisible_message_is_404(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        """存在但对当前 operator 不可见的消息，结论必须与「消息不存在」逐字一致。
+
+        这条守的是 `load_material_bytes` 的 `can_view_message` 判定：少了它，任何登录
+        用户都能拿别人的 message_id 读走其材料（见模块 docstring 的安全承诺）。
+        取字节的依赖一并替掉，判定被删时这条会走成 200 而不是被下游 404 掩掉。
+        """
+        operator = LawyerFactory()
+        uploader = LawyerFactory()
+        artifact = _artifact()
+        message = _message(uploader)  # 别人上传的消息
+        _patch_deps(monkeypatch)
+        _stub_fetcher(monkeypatch)
+
+        response = client.post(
+            "/doc-verify/runs/from-material",
+            json={"artifact_id": artifact.id, "message_id": message.id, "part_index": 0},
+            auth=operator,
+        )
+
+        assert response.status_code == 404, response.content
+        body = response.json()
+        assert body["code"] == "INBOX_MESSAGE_NOT_FOUND"
+        assert body["errors"]["reason"] == "消息不存在或无权访问"
+        assert VerificationRun.objects.filter(artifact=artifact).count() == 0
 
     def test_foreign_case_is_403(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
         operator = LawyerFactory()

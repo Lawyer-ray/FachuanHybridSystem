@@ -16,6 +16,7 @@ from apps.core.constants import LARGE_FILE_MAX_SIZE
 from apps.core.dependencies.core import build_task_submission_service
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.services.storage_service import sanitize_upload_filename, validate_upload
+from apps.core.tasking.submission import long_cluster_name
 
 from ..models import DocConverterItem, DocConverterJob, DocConverterJobStatus
 
@@ -68,6 +69,7 @@ class DocConverterService:
                 args=[job_id_str],
                 task_name=f"doc_converter_{job_id_str}",
                 timeout=7200,
+                cluster=long_cluster_name(),
             )
             DocConverterJob.objects.filter(id=job_id_str).update(
                 task_id=str(task_id),

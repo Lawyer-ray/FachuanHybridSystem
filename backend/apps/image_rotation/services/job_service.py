@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import uuid
 from typing import Any
 
@@ -10,6 +11,7 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 
 from apps.core.exceptions import NotFoundError
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.protocols import IOcrService
 
 from ..models import ImageRotationJob, ImageRotationJobStatus, ImageRotationPage
@@ -165,7 +167,12 @@ async def arun_ocr(
     ocr_service: IOcrService | None = None,
     user: Any = None,
 ) -> list[ImageRotationPage]:
-    """异步版本：并发对任务所有页面重跑 OCR + 建议重命名."""
+    """异步版本：有界并发对任务所有页面重跑 OCR + 建议重命名.
+
+    OCR 是 CPU/网络密集型，不能跑在 ``sync_to_async`` 默认的 thread_sensitive=True
+    里（那样所有页会在同一个线程上串行）；这里用 ``parallel_db`` 并发处理每页，
+    归还 provider 解析时借用的连接。读取源图与 ``page.save`` 仍走默认线程。
+    """
     from apps.core.interfaces import ServiceLocator
     from apps.image_rotation.services.auto_rename_service import AutoRenameService
 
@@ -181,20 +188,24 @@ async def arun_ocr(
 
     rename_service = AutoRenameService()
 
+    page_concurrency = min(4, os.cpu_count() or 1)
+    semaphore = asyncio.Semaphore(page_concurrency)
+
     async def _process_page(page: ImageRotationPage) -> None:
-        try:
-            image_bytes = await sync_to_async(page.source_image.read)()
-            text_result = await sync_to_async(ocr_service.extract_text)(image_bytes)
-            page.ocr_text = text_result.text
+        async with semaphore:
+            try:
+                image_bytes = await sync_to_async(page.source_image.read)()
+                text_result = await parallel_db(ocr_service.extract_text)(image_bytes)
+                page.ocr_text = text_result.text
 
-            if text_result.text.strip():
-                suggestion = rename_service.suggest_rename(page.original_filename, text_result.text)
-                if suggestion.success:
-                    page.suggested_filename = suggestion.suggested_filename
+                if text_result.text.strip():
+                    suggestion = rename_service.suggest_rename(page.original_filename, text_result.text)
+                    if suggestion.success:
+                        page.suggested_filename = suggestion.suggested_filename
 
-            await sync_to_async(page.save)(update_fields=["ocr_text", "suggested_filename", "updated_at"])
-        except Exception:
-            logger.exception("OCR 重识别失败: page %s", page.id)
+                await sync_to_async(page.save)(update_fields=["ocr_text", "suggested_filename", "updated_at"])
+            except Exception:
+                logger.exception("OCR 重识别失败: page %s", page.id)
 
     await asyncio.gather(*[_process_page(page) for page in pages])
     return pages

@@ -16,6 +16,7 @@ from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.utils.html import format_html
+from django.views.decorators.http import require_POST
 
 from apps.contract_review.models import FormatNormalize, ReviewTask
 from apps.core.admin.filters import date_filter
@@ -140,7 +141,7 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             ),
             path(
                 "<uuid:task_id>/execute/",
-                self.admin_site.admin_view(self.execute_view),
+                self.admin_site.admin_view(require_POST(self.execute_view)),
                 name="contract_review_formatnormalize_execute",
             ),
             path(
@@ -150,17 +151,17 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             ),
             path(
                 "<uuid:task_id>/delete/",
-                self.admin_site.admin_view(self.delete_view),
+                self.admin_site.admin_view(require_POST(self.delete_view)),
                 name="contract_review_formatnormalize_delete",
             ),
             path(
                 "batch-execute/",
-                self.admin_site.admin_view(self.batch_execute_view),
+                self.admin_site.admin_view(require_POST(self.batch_execute_view)),
                 name="contract_review_formatnormalize_batch_execute",
             ),
             path(
                 "batch-delete/",
-                self.admin_site.admin_view(self.batch_delete_view),
+                self.admin_site.admin_view(require_POST(self.batch_delete_view)),
                 name="contract_review_formatnormalize_batch_delete",
             ),
         ]
@@ -183,7 +184,7 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                 original_file__isnull=False,
                 original_file__gt="",
             )
-            .filter(Q(output_file__isnull=True) | Q(output_file=""))
+            .filter(Q(output_file__isnull=True) | Q(output_file=""), ~Q(status="processing"))
             .count()
         )
 
@@ -240,7 +241,8 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                     selected_steps=[numbering_type, "use_llm" if use_llm else "no_llm", f"llm_{llm_backend}"],
                 )
                 messages.success(request, f"文件上传成功: {uploaded_file.name}")
-                return HttpResponseRedirect(f"/admin/contract_review/formatnormalize/{task.id}/execute/")
+                # b-0090-f2：execute_view 只接受 POST，上传成功后用同一个 POST 请求直接触发规范化
+                return self.execute_view(request, task.id)
             except Exception as e:
                 logger.exception("文件上传失败: %s", e)
                 messages.error(request, f"文件上传失败: {e!s}")
@@ -393,9 +395,11 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
 
         from apps.contract_review.services.format_normalizer import normalize_to_media
 
-        # 获取所有待处理的任务（output_file 是非 null CharField，空值为空串）
+        # 获取所有待处理的任务（output_file 是非 null CharField，空值为空串）；
+        # processing 的任务已由 execute_view 的后台线程持有，不并入批量循环。
         pending_tasks = ReviewTask.objects.filter(
             Q(output_file__isnull=True) | Q(output_file=""),
+            ~Q(status="processing"),
             original_file__isnull=False,
             original_file__gt="",
         )
@@ -418,6 +422,10 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
                 if not original_path.exists():
                     logger.warning("任务 %s 的原始文件不存在: %s", task.id, original_path)
                     error_count += 1
+                    continue
+
+                # 原子占位（与 execute_view 同口径）：抢不到说明已被别的写者置成 processing
+                if not ReviewTask.objects.filter(id=task.id).exclude(status="processing").update(status="processing"):
                     continue
 
                 # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）

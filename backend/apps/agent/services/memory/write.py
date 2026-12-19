@@ -16,6 +16,8 @@ from typing import TYPE_CHECKING
 from django.db import transaction
 from django.utils import timezone
 
+from apps.core.exceptions import ConflictError
+
 from ...models import AgentMemory, AgentSession, content_hash_of
 from . import scopes, search, snapshot
 
@@ -226,6 +228,11 @@ def create_note(
 
         if supersede_id:
             old = _editable_note(lawyer, supersede_id)
+            # 同内容重复写入会命中同一行（note 就是那行），此时 supersede_id 指向自身
+            # 会写成自引用 FK：注入侧按 superseded_by__isnull=True 过滤，这条笔记从此
+            # 不再进入任何会话且无清除路径。宁可报错让调用方换措辞。
+            if old.pk == note.pk:
+                raise ValueError("不能推翻同一条笔记，请改写措辞后再保存")
             note.supersedes = old
             note.save(update_fields=["supersedes"])
 
@@ -351,8 +358,39 @@ def forget_memory(lawyer: Lawyer, memory_id: str) -> None:
         snapshot._invalidate_firm_snapshots(lawyer)
 
 
+def _active_duplicate_exists(memory: AgentMemory) -> bool:
+    """同一归属下是否已有同指纹的 pending/active 行。
+
+    判定口径与部分唯一约束（``uniq_agent_memory_{lawyer,team,firm}_content``）
+    一致：``deleted`` 不在约束谓词内，所以「软删旧行 → 重建同内容新行」之后，
+    旧行一旦被恢复就是两条 pending/active 同指纹行——直接 save 会撞约束抛
+    ``IntegrityError``（API 只 catch ValueError，结果 500）。
+    """
+    # scope 是 CharField（django-stubs 类型为 str），字典键按 str 标注并在查找时归一化；
+    # 键值仍来自 Scope 枚举，不会与模型层口径漂移。
+    owner_fields: dict[str, str] = {
+        str(AgentMemory.Scope.LAWYER): "lawyer_id",
+        str(AgentMemory.Scope.TEAM): "team_id",
+        str(AgentMemory.Scope.LAW_FIRM): "law_firm_id",
+    }
+    owner_field = owner_fields[str(memory.scope)]
+    return (
+        AgentMemory.objects.filter(
+            content_hash=memory.content_hash,
+            status__in=[AgentMemory.Status.PENDING, AgentMemory.Status.ACTIVE],
+            **{owner_field: getattr(memory, owner_field)},
+        )
+        .exclude(pk=memory.pk)
+        .exists()
+    )
+
+
 def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
-    """恢复已删除的记忆。"""
+    """恢复已删除的记忆。
+
+    ``ConflictError``: 同归属下已有相同内容的 pending/active 记忆（409）——
+    不先判这一步就恢复会撞部分唯一约束。
+    """
     parsed_id = _parse_memory_uuid(memory_id)
     if parsed_id is None:
         raise ValueError("找不到可恢复的记忆")
@@ -361,6 +399,8 @@ def restore_memory(lawyer: Lawyer, memory_id: str) -> AgentMemory:
         raise ValueError("找不到可恢复的记忆")
     if memory.scope != AgentMemory.Scope.LAWYER and not scopes._can_curate(lawyer, memory):
         raise ValueError("只有管理员可以恢复团队/律所记忆")
+    if _active_duplicate_exists(memory):
+        raise ConflictError("相同内容的记忆已处于待确认或生效状态，无法恢复这条已删除的记忆")
     memory.status = AgentMemory.Status.ACTIVE
     memory.save(update_fields=["status", "updated_at"])
     if memory.scope == AgentMemory.Scope.LAWYER:

@@ -1,0 +1,171 @@
+# Fachuan 生产部署 nginx 反向代理示例（Ubuntu）
+#
+# 这是**示例**，不是可直接生效的配置：@REPO@ 占位符与 scripts/ops/systemd/ 相同，
+# 替换为机器上的仓库根绝对路径。
+# 复制与启用：
+#   REPO=$(cd "$(dirname <本文件>)"/../../.. && pwd)            # 或在你的仓库根执行 pwd
+#   sudo cp scripts/ops/nginx/fachuan.conf.example /etc/nginx/sites-available/fachuan.conf
+#   sudo sed -i "s|@REPO@|${REPO}|g" /etc/nginx/sites-available/fachuan.conf
+#   sudo ln -sf /etc/nginx/sites-available/fachuan.conf /etc/nginx/sites-enabled/fachuan.conf
+#   sudo nginx -t && sudo systemctl reload nginx
+#
+# 前置：后端由 fachuan-web.service 起在 127.0.0.1:8002（systemd unit 里只绑本地回环，
+# 所以**必须**有这层反代对外），且已跑过 `python manage.py collectstatic --noinput`。
+#
+# ── TLS / 协议分支（部署前先选定一种，两种配反了都是全站打不开）──────────────
+# 下面只写了 80 端口的内网形态。要上 HTTPS 时按这个骨架加 server 块：
+#   server {
+#       listen 80;
+#       server_name your.domain;
+#       return 301 https://$host$request_uri;      # 80 全跳 443
+#   }
+#   server {
+#       listen 443 ssl http2;
+#       server_name your.domain;
+#       ssl_certificate     /etc/letsencrypt/live/your.domain/fullchain.pem;
+#       ssl_certificate_key /etc/letsencrypt/live/your.domain/privkey.pem;
+#       ...  # 其余 location 与下面 80 端口那份相同（含 X-Forwarded-Proto $scheme）
+#   }
+# 证书用 certbot：sudo apt install certbot python3-certbot-nginx && sudo certbot --nginx
+#
+# 两分支对应的 .env（二选一，配错就是全站 301 到没人监听的 https）：
+#   (a) 有 TLS：本文件的 location 已传 X-Forwarded-Proto $scheme，.env 设
+#       DJANGO_SECURE_PROXY_SSL_HEADER=true（Django 才知道外部是 https）
+#   (b) 纯内网 HTTP（只有 80，无证书）：.env 必须设 SECURE_SSL_REDIRECT=false，
+#       否则非 DEBUG 下 Django 默认 true，请求会被 301 到 https://… 而本机没监听 443
+
+# 与 server 并列放在 http 内；HTTP/HTTPS 共用一份。keepalive 是每个 nginx worker
+# 可保留的空闲连接数，不限制并发；空闲超时略短于 uvicorn 默认的 5s，不影响活动长流。
+upstream fachuan_web {
+    server 127.0.0.1:8002;
+    keepalive 32;
+    keepalive_timeout 4s;
+}
+
+server {
+    listen 80;
+    server_name _;                     # 生产环境换成你的域名
+
+    client_max_body_size 200m;         # 案卷/扫描件上传上限，按实际调整
+
+    # gzip：只压文本类静态内容。刻意**不含** text/event-stream ——
+    # SSE 流一旦被压缩，nginx 会攒够缓冲区才吐，agent 的逐字输出会卡成一坨。
+    gzip on;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_vary on;                      # 缓存按 Accept-Encoding 区分压缩与原文
+    gzip_types application/json application/javascript text/css image/svg+xml;
+    gzip_static on;                    # 需 --with-http_gzip_static_module；不看 gzip_min_length
+
+    # 可选：同域托管前端时一起启用下面各块；默认仍由下方 / 兜底反代。
+    # frontend 下 pnpm build 同时生成 .gz / .br，发布时与原文件一同更新。
+    # 仅在已加载 ngx_http_brotli_static_module 时去掉内层 #，再用 nginx -t 验证。
+    # 无模块时保留内层注释，按 Accept-Encoding 回退 gzip / 原文。不要用 always。
+    # root @REPO@/frontend/dist;
+    # location /assets/ {
+    #     try_files $uri =404;
+    #     expires 1y;                 # 仅含内容哈希的构建资源
+    #     # brotli_static on;
+    # }
+    # location /pdfjs/ { try_files $uri =404; }
+    # location /demo-materials/ { try_files $uri =404; }
+    # location = /index.html {
+    #     expires -1;                 # 每次复验，避免引用上一版的 chunk
+    #     # brotli_static on;
+    # }
+    # location = / { rewrite ^ /index.html last; }
+    # 只对白名单内的 SPA 路由兜底（同步 frontend/src/app/paths.ts），
+    # 不截获 /admin/、/social/、/api/、/health/ 及受保护的媒体。
+    # location ~ ^/(login|social-callback|u|inbox|material-prep|projects|bot|settings|assistant|demo|clients)(/|$) {
+    #     rewrite ^ /index.html last;
+    # }
+
+    # 健康探针：不打访问日志，供监控/LB 高频探测
+    location = /api/v1/health/live {
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        access_log off;
+    }
+
+    # agent 流式接口（SSE / 长流）：必须关缓冲，否则逐字输出变成整段超时后一次性返回
+    location /api/v1/agent/ {
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        gzip off;
+        chunked_transfer_encoding on;
+        proxy_read_timeout 300s;        # agent 长流 / 长任务
+        proxy_send_timeout 300s;
+    }
+
+    # 其余 API：OCR、文书解析、批量导出同样可能跑几十秒，超时放宽到 300s
+    location /api/ {
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    # Django admin 静态资源：collectstatic 产物，由 nginx 直接吐（不经 Django）
+    location /static/ {
+        alias @REPO@/backend/apiSystem/staticfiles/;
+        access_log off;
+        expires 7d;
+    }
+
+    # 受保护 media：**只允许内部重定向**（Django 鉴权后发 X-Accel-Redirect）。
+    # 对应 settings 的 MEDIA_X_ACCEL_PREFIX=/protected_media/：
+    # 非空时 /media/... 只做鉴权，字节由 nginx 从这里送出，
+    # 外部直接请求 /protected_media/... 会被 internal 拦掉（404），不会绕过鉴权。
+    # 注意：对外 URL 是 /media/（settings.MEDIA_URL），不是 /api/v1/media/。
+    # alias 必须与 settings.MEDIA_ROOT 一致（默认 backend/apiSystem/media/），
+    # 不一致时 nginx 找不到文件回 404（且日志里只在 nginx error.log 看得到）。
+    location /protected_media/ {
+        internal;
+        alias @REPO@/backend/apiSystem/media/;
+    }
+
+    # 受保护 media 的对外入口：**必须显式代理给 Django**（不能靠兜底 location / 隐式匹配）。
+    # 鉴权（JWT 头 / ?token= / 短时下载票据 / Session）在 Django 里做，通过后才回
+    # X-Accel-Redirect 让 nginx 从上面那个 internal location 吐字节。
+    # proxy_buffering off：未配 MEDIA_X_ACCEL_PREFIX 时由 Django 流式读文件，缓冲会把
+    # 大文件整份攒在内存再吐（且超时）；开了 X-Accel 也无害。
+    location /media/ {
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+    }
+
+    # 兜底：其余路径（Django admin 页面等）反代到后端。
+    # 前端同域托管见上方可选 SPA 块；不要在这里拦截后端页面。
+    location / {
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 300s;
+    }
+}

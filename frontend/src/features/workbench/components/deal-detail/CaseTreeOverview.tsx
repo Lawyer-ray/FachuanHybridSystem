@@ -71,7 +71,9 @@ export function CaseTreeOverview({ cases, onJump }: { cases: DealCase[]; onJump:
 
       {/* 窄屏横向滚动而不是把列压扁：压扁到 80px 一格时，案号会截成两三个字，
           图就只剩花边。宽度下限由网格自己的 `minmax(190px, …)` 撑着，这里只负责滚动。 */}
-      <div role="tree" aria-label="项目总览" className="overflow-x-auto px-5 pb-[11px] max-[680px]:px-2">
+      {/* 区域名用 group 不用 tree：tree 的必备后代是 treeitem/group，这里一个都没有，
+          读屏器只会念「树，0 项」；也没有树要求的 ↑↓←→ 漫游焦点（那是缩进树时代的残留）。 */}
+      <div role="group" aria-label="项目总览" className="overflow-x-auto px-5 pb-[11px] max-[680px]:px-2">
         <div>
           <OverviewStageAxis columns={columns} />
           {lanes.map((lane) => (

@@ -7,6 +7,9 @@ as_sync_context）与 ``BaseCourtDocumentScraper`` 的文书记录保存方法�
 
 from __future__ import annotations
 
+import json
+import stat
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -162,6 +165,29 @@ class TestPageStateWithoutPage:
         scraper = _make_scraper()
         result = scraper._save_page_state("after_click")
         assert result == {"name": "after_click", "screenshot": None, "html": None, "analysis": None}
+
+
+class TestPageStateArtifacts:
+    def test_artifacts_owner_only_and_unpredictable(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        # 修复前：产物按 {task.id}_{name}_page.html 可预测名落共享 tempdir，权限 0644
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        page = MagicMock()
+        page.content.return_value = "<html><body>（2024）测字第1号 送达通知书</body></html>"  # privacy-allow
+        page.url = "https://scrape.example.invalid/delivery"
+        page.title.return_value = "送达文书列表"
+        page.locator.return_value.all.return_value = []
+        page.screenshot.side_effect = lambda path, **_: Path(path).write_bytes(b"png")
+        scraper = _make_scraper(task_id=42)
+        scraper.page = page
+        result = scraper._save_page_state("after_click")
+
+        html_path = Path(result["html"])
+        [analysis_path] = tmp_path.glob("*.json")
+        for artifact in (html_path, analysis_path, Path(result["screenshot"])):
+            assert stat.S_IMODE(artifact.stat().st_mode) == 0o600
+        assert html_path.name != "42_after_click_page.html"
+        assert analysis_path.name != "42_after_click_analysis.json"
+        assert json.loads(analysis_path.read_text(encoding="utf-8"))["url"] == page.url
 
 
 class TestSaveDebugInfo:

@@ -212,6 +212,8 @@ class TestSyncAllSources:
         with (
             patch("apps.message_hub.models.MessageSource") as MockSource,
             patch("apps.core.tasking.submit_task") as mock_submit_task,
+            # 钉住长任务分池开关：默认未启用，sync 任务进默认队列（cluster=None）
+            patch("apps.core.tasking.submission.long_cluster_name", return_value=None),
             patch("apps.message_hub.tasks.cache") as mock_cache,
         ):
             mock_cache.add.return_value = lock_acquired
@@ -248,7 +250,7 @@ class TestSyncAllSources:
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 1, group="message_hub", timeout=2400
+            "apps.message_hub.tasks.sync_source_by_id", 1, group="message_hub", timeout=2400, cluster=None
         )
 
     def test_court_source_gets_long_timeout(self, db):
@@ -257,7 +259,7 @@ class TestSyncAllSources:
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=3600
+            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=3600, cluster=None
         )
 
     def test_zero_interval_source_never_auto_synced(self, db):

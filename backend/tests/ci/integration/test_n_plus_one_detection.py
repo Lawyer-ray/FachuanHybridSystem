@@ -43,16 +43,31 @@ def _make_client(**kwargs):
     )
 
 
+#: 连接/事务控制语句，不是业务数据查询：statement_timeout 中间件的 set_config、
+#: Django `transaction.atomic` 在测试事务内生成的 SAVEPOINT/RELEASE 等。
+#: 它们只随「嵌套事务层数」变化，不随数据行数增长，不算 N+1。
+_INFRA_SQL_PREFIXES = (
+    "SELECT SET_CONFIG",
+    "SET ",
+    "SAVEPOINT ",
+    "RELEASE SAVEPOINT ",
+    "ROLLBACK TO SAVEPOINT ",
+)
+
+
 def _count_queries(func):
     """Execute func and return (result, query_count).
 
-    连接配置语句（statement_timeout 中间件的 set_config 等）不计入业务查询预算。
+    只统计本次捕获区间内的查询：`connection.queries_log` 不会被
+    CaptureQueriesContext 清理（捕获期间 reset_queries 已断开），直接读它会把
+    同一用例里上一次测量的查询也算进来，基线对比因此失真。
+
+    连接/事务控制语句（statement_timeout 中间件的 set_config、Django
+    `transaction.atomic` 产生的 SAVEPOINT/RELEASE 等）不计入业务查询预算。
     """
-    with CaptureQueriesContext(connection):
+    with CaptureQueriesContext(connection) as ctx:
         result = func()
-    business = [
-        q for q in connection.queries_log if not q["sql"].lstrip().upper().startswith(("SELECT SET_CONFIG", "SET "))
-    ]
+    business = [q for q in ctx.captured_queries if not q["sql"].lstrip().upper().startswith(_INFRA_SQL_PREFIXES)]
     return result, len(business)
 
 
@@ -139,10 +154,18 @@ def test_create_case_query_budget(authenticated_client, contract):
 @pytest.mark.django_db
 def test_list_cases_scales_linearly(authenticated_client):
     """Query count should not grow linearly with number of cases."""
-    # Create 20 cases
-    for i in range(20):
-        _make_case(name=f"规模测试{i}")
+    # 首次请求带 session/user 等一次性查询，先预热，基线才可比
+    _count_queries(lambda: authenticated_client.get("/api/v1/cases/cases"))
 
+    for i in range(5):
+        _make_case(name=f"规模基线{i}")
+    _, count_5 = _count_queries(lambda: authenticated_client.get("/api/v1/cases/cases"))
+
+    for i in range(5, 20):
+        _make_case(name=f"规模测试{i}")
     _, count_20 = _count_queries(lambda: authenticated_client.get("/api/v1/cases/cases"))
-    # Should use roughly same queries as 5 cases (prefetch batch, not per-item)
+
+    # 5 条与 20 条走同一批 prefetch：行数翻 4 倍，查询数差值只允许小幅抖动
+    growth = count_20 - count_5
+    assert growth <= 2, f"查询数随行数增长：5 条 {count_5} 条查询 → 20 条 {count_20} 条查询（增 {growth}，允许 <= 2）"
     assert count_20 <= 25, f"20 cases used {count_20} queries (budget: 25)"

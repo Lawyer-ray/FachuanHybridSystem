@@ -20,9 +20,11 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
+from apps.automation.services.sms.document_entry_resolver import EntryResolutionError, validate_outbound_url
 from apps.core.services.system_config_service import SystemConfigService
 from apps.document_parsing.services.credential_pool import failure_reason_of_active_exception, get_credential_pool
 
@@ -84,6 +86,31 @@ _MODEL_URL_KEY_MAP: dict[str, str] = dict.fromkeys(_MODEL_API_NAME_MAP, _UNIFIED
 _FILE_TYPE_PDF = 0
 _FILE_TYPE_IMAGE = 1
 
+# 上游结果体里的错误/追踪元数据键：这些键的值是错误文案或请求标识，不是 OCR 正文。
+# 无容器的 JSONL 行会走 `_collect_text_fragments` 递归取值，而 `_looks_like_json_noise`
+# 对普通英文短句（如 `task queue full`）不判噪声，所以 `{"errorCode": 10010,
+# "errorMsg": "task queue full"}` 这类错误信封会把错误文案当识别正文写进 raw_texts，
+# 下游无法与真实内容区分（同类污染见 `_parse_layout_response` 的注释）。
+# 用黑名单而不是正文键白名单：像 `{"images": {...}}` 这种没有 text/value/content
+# 键的结构仍需被通用提取收拢（`_parse_ocr_response` 兜底路径与其单测固定了这一点）。
+_RESULT_METADATA_KEYS = frozenset(
+    {
+        "logId",
+        "log_id",
+        "requestId",
+        "request_id",
+        "errorCode",
+        "error_code",
+        "errorMsg",
+        "error_msg",
+        "errorDetail",
+        "error_detail",
+        "code",
+        "msg",
+        "message",
+    }
+)
+
 # ── 轮询总超时预算 ────────────────────────────────────────────
 #
 # 历史值 120s 是纯经验拍出来的，实测单页 PaddleOCR-VL-1.6 就要 ~29s，
@@ -130,6 +157,10 @@ _HTTP_SUBMIT_READ_TIMEOUT_SECONDS = 120.0
 # 但也不能无限容忍——连续失败往往意味着端点真的挂了，所以超阈值才抛，
 # 并且必须是「连续」而非「累计」，偶发抖动不会把额度耗光。
 _MAX_CONSECUTIVE_POLL_FAILURES = 5
+
+
+# 单张图片的响应体上限。图片 URL 来自上游响应（外部可控），不限量会把 worker 内存打满。
+_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 
 def _read_extract_progress(poll_data: dict[str, Any]) -> tuple[int, int | None] | None:
@@ -567,8 +598,9 @@ class PaddleOCRApiEngine:
                         # 走到这里才算这个 Key 真的可用；finally 据此决定是否让它进冷却。
                         parsed = self._parse_job_result(result_resp.text, model)
                         token_ok = True
-                        if parsed.layout_results:
-                            processed_pages = len(parsed.layout_results)
+                        # 页数修正：数得出服务端实际跑了几页就按它记账；数不出来保留调用方给的页数。
+                        if parsed.pages:
+                            processed_pages = parsed.pages
                         return parsed
 
                     # 进度：done 时已无意义，只在处理中读取，避免把最后一跳重复报给调用方
@@ -615,7 +647,10 @@ class PaddleOCRApiEngine:
         所以两者都必须支持：先试完整 JSON，失败再按 JSONL 逐行解析。
         只按单行解会让 PDF 路径的 ``layout_results`` 恒为空，双引擎比对拿不到 VL 数据。
         """
-        text = raw_text.strip()
+        # ``str.strip()`` 不剥 U+FEFF（BOM 不是空白），BOM 前缀会让 ``startswith("{")``
+        # 判负：完整 JSON 被当成 JSONL 逐行解、首行 json.loads 直接抛错，整份结果
+        # 静默变空文本。所以先手动去掉 BOM 再判形态，并把同一份文本交给 JSONL 分支。
+        text = raw_text.lstrip("\ufeff").strip()
         if text.startswith("{"):
             try:
                 parsed = json.loads(text)
@@ -623,7 +658,7 @@ class PaddleOCRApiEngine:
                 parsed = None
             if isinstance(parsed, dict) and isinstance(parsed.get("result"), dict):
                 return self._parse_response(parsed, model)
-        return self._parse_jsonl_response(raw_text, model)
+        return self._parse_jsonl_response(text, model)
 
     def _parse_jsonl_response(self, jsonl_text: str, model: str) -> PaddleOCRApiResult:
         """解析 JSONL 格式的 PaddleOCR API 结果。
@@ -647,18 +682,24 @@ class PaddleOCRApiEngine:
         all_tables: list[ParsedTableResult] = []
         # 逐页的那一份按行序拼接：外层下标就是送检页序，交给调用方按页对齐。
         all_table_pages: list[list[ParsedTableResult]] = []
+        all_pages = 0  # 页数逐行累加：JSONL 每行只带一部分页，只数一行会漏报日额度
         # 方向同样逐页累加。**裸片段行不补位**：补了会让页序与 table_pages/layout_results
         # 错位一格，而错位一格就意味着把 A 页的 angle 用到 B 页上。
         all_orientations: list[ParsedPageOrientation] = []
-        for line in jsonl_text.strip().split("\n"):
+        # 坏行按既定取舍跳过（一行坏数据不能弄挂整个任务），但丢弃必须留痕：
+        # 没有计数与告警时，坏行/带 BOM 的行会让结果安静地变成空文本。
+        skipped_lines = 0
+        for line in jsonl_text.lstrip("\ufeff").strip().split("\n"):
             line = line.strip()
             if not line:
                 continue
             try:
                 item = json.loads(line)
             except json.JSONDecodeError:
+                skipped_lines += 1
                 continue
             if not isinstance(item, dict):
+                skipped_lines += 1
                 continue
 
             # 统一收敛到 `result`：有外层就剥掉，没有就当它本身就是 result。
@@ -688,12 +729,20 @@ class PaddleOCRApiEngine:
             # 逐页结构与图片同样要合并：下游（双引擎比对）靠它们拿页码与 block 坐标，
             # 只汇总文本会让 PDF 路径的 layout_results 永远为空。
             all_layout_results.extend(parsed.layout_results)
+            all_pages += parsed.pages
             all_images.extend(parsed.images)
             all_tables.extend(parsed.tables)
             all_table_pages.extend(parsed.table_pages)
             all_orientations.extend(parsed.page_orientations)
 
         merged = "\n".join(all_texts)
+        if skipped_lines:
+            logger.warning(
+                "PaddleOCR API (JSONL) 丢弃 %d 行无法解析的结果体: model=%s, text_len=%d",
+                skipped_lines,
+                model,
+                len(merged),
+            )
         logger.info(
             "PaddleOCR API (JSONL) 识别完成: model=%s, text_len=%d, layout_pages=%d, images=%d",
             model,
@@ -710,6 +759,7 @@ class PaddleOCRApiEngine:
             tables=all_tables,
             table_pages=all_table_pages,
             page_orientations=all_orientations,
+            pages=all_pages,
         )
 
     def _parse_response(self, data: dict[str, Any], model: str) -> PaddleOCRApiResult:
@@ -777,7 +827,7 @@ class PaddleOCRApiEngine:
                     fragments.extend(self._collect_text_fragments(value[key]))
 
             for key, item in value.items():
-                if key in visited_keys:
+                if key in visited_keys or key in _RESULT_METADATA_KEYS:
                     continue
                 # rec_scores / rec_polys / width / height 等数值元数据是字典里的标量，
                 # str() 后拼进正文只会污染 OCR 文本（直接传顶层标量的旧行为保留）。
@@ -862,7 +912,8 @@ class PaddleOCRApiEngine:
             rec_texts_hit,
             len(ocr_results),
         )
-        return PaddleOCRApiResult(text=merged, raw_texts=all_texts, model=model)
+        # 一条 ocrResults 就是服务端跑的一页：没有 layout_results 的模型靠它数页数。
+        return PaddleOCRApiResult(text=merged, raw_texts=all_texts, model=model, pages=len(ocr_results))
 
     def _parse_layout_response(self, result: dict[str, Any], model: str) -> PaddleOCRApiResult:
         """解析版面分析端点响应（PaddleOCR-VL / VL-1.5 / VL-1.6）。
@@ -911,6 +962,7 @@ class PaddleOCRApiEngine:
             model=model,
             images=images,
             layout_results=layout_results_out,
+            pages=len(layout_results_out),
         )
 
     def extract_text(self, image_bytes: bytes) -> PaddleOCRApiResult:
@@ -957,6 +1009,8 @@ class PaddleOCRApiEngine:
         - **失败不抛**。单张图 404/超时不应该让整份识别结果作废：该图 ``data`` 保持
           None，调用方按「有 URL 没字节」降级处理（例如只存 URL 留待后补）。
         - **并发下载**。一页可能有十几张印章/照片，串行下载会让识别总耗时翻倍。
+        - **只下可信目标**。URL 取自上游响应（外部可控），所以只放行 https + 公网地址、
+          不跟随重定向、单张响应体上限 10 MB，任一不满足就当作下载失败（``data`` 为 None）。
         - 签名 URL 会过期，所以下载必须紧跟在识别之后，不能留到第二天补。
 
         Args:
@@ -975,10 +1029,15 @@ class PaddleOCRApiEngine:
         if not pending:
             return list(images)
 
-        downloaded: dict[str, bytes] = {}
-
         def _fetch(image: PaddleOCRApiImage) -> tuple[str, bytes | None]:
             """下载单张图；任何失败都归为 None，由调用方降级处理。"""
+            try:
+                if urlparse(image.url).scheme != "https":
+                    raise EntryResolutionError("仅允许 https")
+                validate_outbound_url(image.url)
+            except EntryResolutionError as exc:
+                logger.warning("PaddleOCR 图片 URL 被拒: key=%s err=%s", image.key, exc)
+                return image.key, None
             try:
                 with httpx.Client(
                     timeout=httpx.Timeout(
@@ -988,17 +1047,23 @@ class PaddleOCRApiEngine:
                         pool=_HTTP_POOL_TIMEOUT_SECONDS,
                     ),
                     transport=httpx.HTTPTransport(retries=_HTTP_CONNECT_RETRIES),
-                    follow_redirects=True,
+                    follow_redirects=False,
                 ) as client:
-                    resp = client.get(image.url)
-                if resp.status_code != 200:
-                    logger.warning(
-                        "PaddleOCR 图片下载失败: key=%s status=%d",
-                        image.key,
-                        resp.status_code,
-                    )
-                    return image.key, None
-                return image.key, resp.content
+                    with client.stream("GET", image.url) as resp:
+                        if resp.status_code != 200:
+                            logger.warning(
+                                "PaddleOCR 图片下载失败: key=%s status=%d",
+                                image.key,
+                                resp.status_code,
+                            )
+                            return image.key, None
+                        body = bytearray()
+                        for chunk in resp.iter_bytes():
+                            body += chunk
+                            if len(body) > _MAX_IMAGE_BYTES:
+                                logger.warning("PaddleOCR 图片响应体超限: key=%s", image.key)
+                                return image.key, None
+                        return image.key, bytes(body)
             except httpx.HTTPError as exc:
                 # 超时/连接错都是可容忍的：图丢了不阻断识别结果落地。
                 logger.warning("PaddleOCR 图片下载异常: key=%s err=%s", image.key, exc)
@@ -1007,17 +1072,17 @@ class PaddleOCRApiEngine:
         # 并发上限取 min(max_workers, 待下载数)：一张图时不必开线程池。
         workers = max(1, min(max_workers, len(pending)))
         if workers == 1:
-            for image in pending:
-                key, data = _fetch(image)
-                if data is not None:
-                    downloaded[key] = data
+            fetched = [_fetch(image) for image in pending]
         else:
             from concurrent.futures import ThreadPoolExecutor
 
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                for key, data in pool.map(_fetch, pending):
-                    if data is not None:
-                        downloaded[key] = data
+                fetched = list(pool.map(_fetch, pending))
+
+        # 以下标而不是 key 为键：key 是页内相对路径，跨页同名 key 是两张不同的图
+        downloaded: dict[int, bytes] = {
+            slot: data for slot, (_key, data) in enumerate(fetched) if data is not None
+        }
 
         logger.info(
             "PaddleOCR 图片下载完成: 成功 %d/%d",
@@ -1025,15 +1090,17 @@ class PaddleOCRApiEngine:
             len(pending),
         )
         #
-        # 回填字节：同一 key 可能对应多张（同页重复引用），统一按 key 查下载结果。
+        # 回填字节按图对齐（键 = 同一张图在 ``pending`` 里的槽位），不按 key：
+        # 跨页同名 key 是两张不同的图，按 key 查会把后一张的字节发给前一张。
         # 未下载成功的图保持 data=None，但**保留 url**——上层可存 URL 等后补，
         # 比直接丢掉信息好。
+        pending_slot = {id(img): slot for slot, img in enumerate(pending)}
         result: list[PaddleOCRApiImage] = []
         for img in images:
             if img.data is not None:
                 result.append(img)
                 continue
-            payload = downloaded.get(img.key)
+            payload = downloaded.get(pending_slot.get(id(img), -1))
             if payload is None:
                 result.append(img)
             else:
@@ -1213,8 +1280,8 @@ class PaddleOCRApiEngine:
                         self._validate_result_download(jsonl_resp)
                         parsed = self._parse_job_result(jsonl_resp.text, model)
                         token_ok = True
-                        if parsed.layout_results:
-                            processed_pages = len(parsed.layout_results)
+                        if parsed.pages:
+                            processed_pages = parsed.pages
                         return parsed
 
                     progress = _read_extract_progress(poll_data)

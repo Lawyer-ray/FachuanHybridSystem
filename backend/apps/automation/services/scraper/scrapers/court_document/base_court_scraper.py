@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -17,6 +18,10 @@ from django.conf import settings
 from django.db import DatabaseError
 
 from apps.automation.services.scraper.scrapers.base import BaseScraper
+from apps.automation.services.scraper.scrapers.court_document.errors import (
+    COURT_DOCUMENT_DB_SAVE_FAILED,
+    CourtDocumentDownloadError,
+)
 from apps.core.filesystem.upload_paths import MediaEntity
 from apps.core.services.storage_service import resolve_media_path, to_media_abs
 
@@ -63,6 +68,14 @@ def as_sync_context(context: BrowserContext | None) -> BrowserContext:
     """同步方法内把 BaseScraper.context 收窄为 sync BrowserContext。"""
     assert context is not None, "浏览器上下文未初始化（context is None）"
     return context
+
+
+def write_page_state_artifact(prefix: str, suffix: str, text: str) -> Path:
+    """写单个调试产物：mkstemp 创建即 0600、O_EXCL、随机名（不可预测、不跟随符号链接）。"""
+    fd, path_str = tempfile.mkstemp(prefix=prefix, suffix=suffix)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    return Path(path_str)
 
 
 class BaseCourtDocumentScraper(BaseScraper):
@@ -218,18 +231,14 @@ class BaseCourtDocumentScraper(BaseScraper):
         # 保存截图
         screenshot_path = self.screenshot(name)
 
-        debug_dir = Path(tempfile.gettempdir())
-
         # 保存 HTML
-        html_path = debug_dir / f"{self.task.id}_{name}_page.html"
-        with open(html_path, "w", encoding="utf-8") as f:
-            f.write(self.page.content())
+        html_path = write_page_state_artifact(f"{self.task.id}_{name}_page_", ".html", self.page.content())
 
         # 保存元素分析
         analysis = self._analyze_page_elements()
-        analysis_path = debug_dir / f"{self.task.id}_{name}_analysis.json"
-        with open(analysis_path, "w", encoding="utf-8") as f:
-            json.dump(analysis, f, ensure_ascii=False, indent=2)
+        analysis_path = write_page_state_artifact(
+            f"{self.task.id}_{name}_analysis_", ".json", json.dumps(analysis, ensure_ascii=False, indent=2)
+        )
 
         logger.info("[DEBUG] 页面状态已保存: %s", name)
         logger.info("  - 截图: %s", screenshot_path)
@@ -378,7 +387,8 @@ class BaseCourtDocumentScraper(BaseScraper):
             - document_ids: 成功保存的文书 ID 列表
 
         Raises:
-            无异常抛出,所有错误通过日志记录
+            CourtDocumentDownloadError: 整批一份都没落库（success == 0 且 total > 0）时抛出；
+                单份失败仍隔离不抛，只有「全批 0 条入册」才升级为任务级失败。
         """
         start_time = time.time()
         total = len(documents_with_results)
@@ -414,5 +424,14 @@ class BaseCourtDocumentScraper(BaseScraper):
                 "elapsed_time_ms": elapsed_time,
             },
         )
+
+        if total > 0 and success_count == 0:
+            raise CourtDocumentDownloadError(
+                COURT_DOCUMENT_DB_SAVE_FAILED,
+                f"{total} 份文书全部落库失败（0/{total}），文件已下载但一条文书记录也没建，逐条真因见上文错误日志",
+                retriable=True,
+                degradable=False,
+                context={"total": total, "success": success_count, "failed": failed_count},
+            )
 
         return {"total": total, "success": success_count, "failed": failed_count, "document_ids": document_ids}

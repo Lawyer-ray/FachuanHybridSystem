@@ -120,6 +120,8 @@ def _approval_message(tool_name: str, level: RiskLevel) -> str:
     short = short_tool_name(tool_name)
     if level == RiskLevel.CRITICAL:
         return f"即将执行批量破坏性操作：{short}。这会影响多条数据且不可撤回，请再次确认。"
+    if level in (RiskLevel.LOW, RiskLevel.MEDIUM):
+        return f"Bot 已设置每次都问：是否允许调用 {short}？"
     return f"即将执行不可撤回操作：{short}，请确认是否继续。"
 
 
@@ -187,6 +189,7 @@ async def request_approval(
     tool_call_id: str = "",
     timeout: float | None = None,
     offline_timeout: float = OFFLINE_TIMEOUT,
+    force_ask: bool = False,
 ) -> tuple[bool, str, str]:
     """发起一次审批并阻塞等待。
 
@@ -220,14 +223,14 @@ async def request_approval(
         lambda: lookup_approval_policy(user_id=user_id, tool_name=tool_name),
         thread_sensitive=True,
     )()
-    if policy == "allow" and level == RiskLevel.HIGH:
+    if not force_ask and policy == "allow" and level == RiskLevel.HIGH:
         logger.info("策略允许（high→allow）tool=%s user=%s", tool_name, user_id)
         return True, "", "策略允许（用户配置 high 级免审批）"
-    if policy == "deny" and level in (RiskLevel.HIGH, RiskLevel.MEDIUM):
+    if policy == "deny" and (force_ask or level in (RiskLevel.HIGH, RiskLevel.MEDIUM)):
         logger.info("策略拒绝 tool=%s user=%s", tool_name, user_id)
         return False, "", f"策略拒绝（用户配置 {level.value} 级禁止）"
 
-    if level in (RiskLevel.LOW, RiskLevel.MEDIUM):
+    if not force_ask and level in (RiskLevel.LOW, RiskLevel.MEDIUM):
         # 中级放行但要留痕：出事时能查到「agent 自己改过金额」
         if level == RiskLevel.MEDIUM:
             logger.info(

@@ -24,12 +24,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router
 
 from apps.contracts.schemas.fee_clause_schemas import FeeClauseDraftIn, FeeClauseDraftOut
 from apps.contracts.services.contract.fee_clause import FeeClauseInput, draft_sync
+from apps.core.infrastructure.db_workers import parallel_db
 
 router = Router(tags=["合同收费条款"])
 
@@ -54,7 +54,7 @@ async def draft_fee_clause(request: HttpRequest, payload: FeeClauseDraftIn) -> A
         target_amount=payload.target_amount,
         extra_requirements=list(payload.extra_requirements or []),
     )
-    result = await sync_to_async(draft_sync, thread_sensitive=False)(fee_input)
+    result = await parallel_db(draft_sync)(fee_input)
 
     return FeeClauseDraftOut(
         text=result.text,

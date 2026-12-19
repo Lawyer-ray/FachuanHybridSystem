@@ -56,7 +56,7 @@ function makeContract(id: number, name: string): ContractListItem {
     total_invoiced: 0,
     unpaid_amount: null,
     contract_parties: [],
-    assignments: [],
+    assignments: [{ id: 1, lawyer_id: 1, lawyer_name: '测试律师', is_primary: true, order: 0 }],
     primary_lawyer: null,
     reminders: [],
     payments: [],
@@ -242,6 +242,19 @@ describe('useWorkbenchData 结果映射', () => {
     const { result } = setup()
     await waitFor(() => expect(result.current.error).toBe('网络中断'))
     expect(result.current.deals).toEqual([])
+  })
+
+  it('只补当前页指派人，跨合同去重，未指派的项目不拉通讯录', async () => {
+    const a = makeContract(1, '测试项目')
+    const b = makeContract(2, '测试项目二')
+    listPageMock.mockResolvedValueOnce(makePage({ items: [a, b] }))
+      .mockResolvedValueOnce(makePage({ page: 2, items: [{ ...b, assignments: [] }] }))
+    const { result, rerender } = setup()
+    await waitFor(() => expect(result.current.deals[0]?.team[0]?.phone).toBe(lawyers[0]?.phone))
+    expect(lawyersMock).toHaveBeenCalledWith({ ids: [1], signal: expect.anything() })
+    rerender({ filter: baseFilter, page: 2 })
+    await waitFor(() => expect(result.current.page).toBe(2))
+    expect(lawyersMock).toHaveBeenCalledTimes(1)
   })
 
   it('refetch：同时触发列表与律师两个查询重取', async () => {

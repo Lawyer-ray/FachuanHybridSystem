@@ -59,114 +59,98 @@ class TestGetContract:
 class TestGetContractStages:
     def test_found(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.representation_stages = ["stage1", "stage2"]
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.get_contract_stages(1) == ["stage1", "stage2"]
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.values_list.return_value.first.return_value = ["stage1", "stage2"]
+            assert adapter.get_contract_stages(1) == ["stage1", "stage2"]
 
     def test_not_found(self):
         adapter = _make_adapter()
-        adapter.contract_service.query_service.get_contract_internal.side_effect = NotFoundError("nf")
-        assert adapter.get_contract_stages(1) == []
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.values_list.return_value.first.return_value = None
+            assert adapter.get_contract_stages(1) == []
 
 
 class TestValidateContractActive:
     def test_active(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.status = "active"
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.validate_contract_active(1) is True
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.exists.return_value = True
+            assert adapter.validate_contract_active(1) is True
 
     def test_unsigned(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.status = "unsigned"
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.validate_contract_active(1) is True
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.exists.return_value = True
+            assert adapter.validate_contract_active(1) is True
 
     def test_inactive(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.status = "terminated"
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.validate_contract_active(1) is False
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.exists.return_value = False
+            assert adapter.validate_contract_active(1) is False
 
     def test_not_found(self):
         adapter = _make_adapter()
-        adapter.contract_service.query_service.get_contract_internal.side_effect = NotFoundError("nf")
-        assert adapter.validate_contract_active(999) is False
+        with patch("apps.contracts.services.contract.contract_service_adapter.Contract") as MockContract:
+            MockContract.objects.filter.return_value.exists.return_value = False
+            assert adapter.validate_contract_active(999) is False
 
 
 class TestGetContractAssignedLawyerId:
-    def test_primary_lawyer_attr(self):
+    def test_primary_lawyer_id(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_lawyer = MagicMock()
-        mock_lawyer.id = 42
-        mock_contract.primary_lawyer = mock_lawyer
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.get_contract_assigned_lawyer_id(1) == 42
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = (
+                42
+            )
+            assert adapter.get_contract_assigned_lawyer_id(1) == 42
 
-    def test_no_primary_lawyer_fallback_to_assignments(self):
+    def test_no_primary_flag_falls_back_to_order(self):
+        """主办标记缺失时按 order/id 取第一条（同一个 order_by，主办在前）。"""
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.primary_lawyer = None
-        mock_assignment = MagicMock()
-        mock_lawyer = MagicMock()
-        mock_lawyer.id = 77
-        mock_assignment.lawyer = mock_lawyer
-        mock_assignments_qs = MagicMock()
-        mock_assignments_qs.filter.return_value.select_related.return_value.first.return_value = mock_assignment
-        mock_assignments_qs.select_related.return_value.order_by.return_value.first.return_value = mock_assignment
-        mock_contract.assignments = mock_assignments_qs
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.get_contract_assigned_lawyer_id(1) == 77
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = (
+                77
+            )
+            assert adapter.get_contract_assigned_lawyer_id(1) == 77
+            MockAssign.objects.filter.return_value.order_by.assert_called_once_with("-is_primary", "order", "id")
 
     def test_no_assignments(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.primary_lawyer = None
-        mock_assignments_qs = MagicMock()
-        mock_assignments_qs.filter.return_value.select_related.return_value.first.return_value = None
-        mock_assignments_qs.select_related.return_value.order_by.return_value.first.return_value = None
-        mock_contract.assignments = mock_assignments_qs
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        assert adapter.get_contract_assigned_lawyer_id(1) is None
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = (
+                None
+            )
+            assert adapter.get_contract_assigned_lawyer_id(1) is None
 
     def test_not_found(self):
         adapter = _make_adapter()
-        adapter.contract_service.query_service.get_contract_internal.side_effect = NotFoundError("nf")
-        assert adapter.get_contract_assigned_lawyer_id(999) is None
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = (
+                None
+            )
+            assert adapter.get_contract_assigned_lawyer_id(999) is None
 
 
 class TestGetContractLawyers:
-    def test_with_all_lawyers_attr(self):
+    def test_returns_lawyer_dtos(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_lawyer = MagicMock()
-        mock_contract.all_lawyers = [mock_lawyer]
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        with patch("apps.contracts.services.contract.contract_service_adapter.LawyerDTO") as MockDTO:
-            MockDTO.from_model.return_value = {"name": "lawyer"}
-            result = adapter.get_contract_lawyers(1)
-            assert len(result) == 1
-
-    def test_no_all_lawyers_fallback(self):
-        adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.all_lawyers = None
         mock_assignment = MagicMock()
-        mock_lawyer = MagicMock()
-        mock_assignment.lawyer = mock_lawyer
-        mock_assignments_qs = MagicMock()
-        mock_assignments_qs.select_related.return_value.order_by.return_value = [mock_assignment]
-        mock_contract.assignments = mock_assignments_qs
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        with patch("apps.contracts.services.contract.contract_service_adapter.LawyerDTO") as MockDTO:
-            MockDTO.from_model.return_value = {"name": "lawyer"}
-            result = adapter.get_contract_lawyers(1)
-            assert len(result) == 1
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.select_related.return_value.order_by.return_value = [mock_assignment]
+            with patch("apps.contracts.services.contract.contract_service_adapter.LawyerDTO") as MockDTO:
+                MockDTO.from_model.return_value = {"name": "lawyer"}
+                result = adapter.get_contract_lawyers(1)
+                assert len(result) == 1
+
+    def test_orders_primary_first(self):
+        adapter = _make_adapter()
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.select_related.return_value.order_by.return_value = []
+            assert adapter.get_contract_lawyers(1) == []
+            MockAssign.objects.filter.return_value.select_related.return_value.order_by.assert_called_once_with(
+                "-is_primary", "order", "id"
+            )
 
 
 class TestGetPartyRolesByContractInternal:

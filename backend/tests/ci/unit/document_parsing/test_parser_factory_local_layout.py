@@ -5,11 +5,15 @@
 1. 开关关（默认）→ 没有云平台时**仍然**是 ``local``：默认行为一位都不许漂移；
 2. 开关开 + 没有云平台 + 本机 docling 可用 → ``layout``；
 3. 开关开 + 有云平台 → 仍按 priority 选云平台，本机版面不抢；
-4. 开关开但本机跑不了 Docling（非 macOS / 未安装）→ 安全回落 ``local``，不抛。
+4. 开关开但本机跑不了 Docling（未安装）→ 安全回落 ``local``，不抛。
+
+平台不再是前提：可用性只看 docling 装没装（macOS / Linux 同等对待），
+所以下面只打桩 ``_docling_module_missing`` 一个探测点。
 
 `SystemConfig` 与 provider 表只在打桩层出现：这几条是选路逻辑，不该为了读一个布尔去连库。
 """
 
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -30,17 +34,15 @@ def _resolve(
     *,
     providers: list[SimpleNamespace],
     switch_value: str | None,
-    is_macos: bool = True,
     docling_installed: bool = True,
 ) -> str:
-    """跑一次 ``resolve_auto_backend``，三处外部依赖全部打桩。
+    """跑一次 ``resolve_auto_backend``，外部依赖全部打桩。
 
     Args:
         providers: ``ParseProviderService.get_providers()`` 的返回值（provider 表的替代）。
         switch_value: ``DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT`` 的值；``None`` 模拟读配置抛错
             （pytest-django 无库访问 / 库不可用），验证「读不到按关处理」。
-        is_macos: 平台探测（Docling 版面路径的前提）。
-        docling_installed: ``importlib.util.find_spec("docling")`` 的反面。
+        docling_installed: ``importlib.util.find_spec("docling")`` 的反面（唯一可用性判据）。
     """
 
     def _get_value(self: SystemConfigService, key: str, default: str = "") -> str:
@@ -49,12 +51,11 @@ def _resolve(
             raise RuntimeError("Database access not allowed")
         return switch_value
 
-    # 平台探测打桩在 layout_backend 上而不是 parser_factory 上：这样 ``_local_layout_available``
+    # 安装探测打桩在 layout_backend 上而不是 parser_factory 上：这样 ``_local_layout_available``
     # 本身仍被执行，被测的是「auto 用的是不是那套探测」，而不是「auto 会不会调一个桩」。
     with (
         patch.object(parser_factory.ParseProviderService, "get_providers", return_value=list(providers)),
         patch.object(SystemConfigService, "get_value", _get_value),
-        patch.object(layout_backend, "_is_macos", return_value=is_macos),
         patch.object(layout_backend, "_docling_module_missing", return_value=not docling_installed),
     ):
         return resolve_auto_backend()
@@ -85,7 +86,6 @@ class TestSwitchReadFailures:
         with (
             patch.object(parser_factory.ParseProviderService, "get_providers", return_value=[]),
             patch.object(SystemConfigService, "get_value", side_effect=RedisError("redis 不可达")),
-            patch.object(layout_backend, "_is_macos", return_value=True),
             patch.object(layout_backend, "_docling_module_missing", return_value=False),
         ):
             assert resolve_auto_backend() == "local"
@@ -97,6 +97,11 @@ class TestSwitchOnFallsToLayout:
     @pytest.mark.parametrize("switch_value", ["1", "true", "TRUE", "yes", "on"])
     def test_no_provider_with_switch_on_returns_layout(self, switch_value: str) -> None:
         assert _resolve(providers=[], switch_value=switch_value) == "layout"
+
+    def test_linux_with_docling_installed_returns_layout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Linux 不再是门槛：docling 装了就该能选到 layout。"""
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert _resolve(providers=[], switch_value="1") == "layout"
 
     def test_create_parser_auto_returns_layout_backend(self) -> None:
         """端到端一小步：auto 选中 layout 时真的能造出 LayoutBackend（注册表键名对得上）。"""
@@ -138,12 +143,10 @@ class TestCloudPlatformStillWins:
 class TestLocalLayoutUnavailable:
     """开关开但本机跑不了 Docling：安全回落 local，绝不抛。"""
 
-    @pytest.mark.parametrize(
-        ("is_macos", "docling_installed"),
-        [(False, True), (True, False)],
-        ids=["非macOS", "docling未安装"],
-    )
-    def test_switch_on_without_local_layout_returns_local(self, is_macos: bool, docling_installed: bool) -> None:
-        assert (
-            _resolve(providers=[], switch_value="1", is_macos=is_macos, docling_installed=docling_installed) == "local"
-        )
+    @pytest.mark.parametrize("system_platform", ["darwin", "linux"], ids=["macOS", "Linux"])
+    def test_switch_on_with_docling_missing_returns_local(
+        self, monkeypatch: pytest.MonkeyPatch, system_platform: str
+    ) -> None:
+        """两个平台一样：docling 没装就回落 local，与平台无关。"""
+        monkeypatch.setattr(sys, "platform", system_platform)
+        assert _resolve(providers=[], switch_value="1", docling_installed=False) == "local"

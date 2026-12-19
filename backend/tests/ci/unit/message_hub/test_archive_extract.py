@@ -136,12 +136,17 @@ class TestBsdtarPath:
             result = _expand_with_bsdtar(tpath, "载荷.zip", _Path(td))
         assert [f.name for f in result] == ["a.txt", "d/b.txt"]
 
-    def test_bsdtar_failure_surface(self) -> None:
+    def test_bsdtar_failure_surface(self, monkeypatch: pytest.MonkeyPatch) -> None:
         import tempfile as _tf
         from pathlib import Path as _Path
 
         from apps.message_hub.services.archive_extract_service import _expand_with_bsdtar
 
+        # 不依赖本机是否装了 bsdtar：用一个真实存在但不认该载荷的命令模拟解压失败
+        monkeypatch.setattr(
+            "apps.message_hub.services.archive_extract_service.shutil.which",
+            lambda name: "/bin/tar" if name == "bsdtar" else None,
+        )
         with _tf.TemporaryDirectory() as td:
             tpath = _Path(td) / "arch.bin"
             tpath.write_bytes(b"garbage-not-an-archive")

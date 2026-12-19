@@ -162,13 +162,15 @@ class TestStartLoginGsxt:
 
 
 class TestRunInThread:
-    @patch(f"{_MOD}.asyncio.run")
+    @patch(f"{_MOD}.run_coro_sync")
     def test_runs_full_flow(self, mock_run):
         from apps.automation.services.gsxt.gsxt_login_service import _run_in_thread
 
         credential = MagicMock()
         _run_in_thread(credential, 42)
         mock_run.assert_called_once()
+        # 替身不执行协程，由本用例负责释放它。
+        mock_run.call_args.args[0].close()
 
 
 class TestGsxtLoginServiceFacade:

@@ -20,9 +20,17 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from simple_history.admin import SimpleHistoryAdmin
 
 from apps.core.admin.filters import date_filter
+from apps.reminders.services.calendar_providers import provider_available
 from apps.reminders.services.calendar_providers.mac_provider import get_auth_status
 
 from ..models import Reminder, ReminderType
+
+#: 本机日历 provider 不可用时的 400 提示语（与 calendar_sync_open_privacy_view 的
+#: 「仅支持 macOS」同口径：本机日历读取能力只有对应平台才有）。
+_PROVIDER_UNAVAILABLE_ERRORS: dict[str, str] = {
+    "mac": "仅支持 macOS",
+    "windows": "仅支持 Windows",
+}
 
 
 class ReminderAdminForm(forms.ModelForm[Reminder]):  # pragma: no cover
@@ -424,7 +432,17 @@ class ReminderAdmin(SimpleHistoryAdmin, admin.ModelAdmin):  # pragma: no cover
         if handler is None:
             return JsonResponse({"events": [], "error": f"不支持的来源: {source}"}, status=400)
 
-        events, error = handler(request=request, source=source, sync_service=sync_service)
+        # 本机日历（mac / windows）先看平台能力：不可用时直接 400 说明原因，
+        # 否则会走进 provider 构造并抛 ImportError/KeyError（500），前端只看到一片空白。
+        if source in _PROVIDER_UNAVAILABLE_ERRORS and not provider_available(source):
+            return JsonResponse({"events": [], "error": _PROVIDER_UNAVAILABLE_ERRORS[source]}, status=400)
+
+        try:
+            events, error = handler(request=request, source=source, sync_service=sync_service)
+        except KeyError:
+            # 来源在 handler 表里但 provider 注册表里没有（get_provider 抛 KeyError）：
+            # 按「该来源不可用」处理成 400，不让它冒成 500。
+            return JsonResponse({"events": [], "error": f"本机日历不可用: {source}"}, status=400)
         if error:
             return JsonResponse({"events": [], "error": error}, status=400)
         return JsonResponse({"events": events, "error": ""})
@@ -549,6 +567,15 @@ class ReminderAdmin(SimpleHistoryAdmin, admin.ModelAdmin):  # pragma: no cover
         provider_name = request.GET.get("provider", "").strip()
         if provider_name not in ("mac", "windows"):
             return JsonResponse({"calendars": []}, status=400)
+
+        # 平台能力校验：Linux 上 MacCalendarProvider.list_calendars() 找不到 osascript
+        # 会静默返回空列表（前端只看到空表、没有原因），所以先明确 400「仅支持 macOS」
+        # （同 privacy 入口口径）。
+        if not provider_available(provider_name):
+            return JsonResponse(
+                {"calendars": [], "error": _PROVIDER_UNAVAILABLE_ERRORS[provider_name]},
+                status=400,
+            )
 
         try:
             if provider_name == "mac":

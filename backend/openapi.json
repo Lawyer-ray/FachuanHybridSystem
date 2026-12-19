@@ -882,6 +882,57 @@
               "type": "boolean"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "ids",
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ids"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 500,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -910,7 +961,7 @@
             }
           }
         },
-        "description": "律师列表。\n\n- slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做\n  「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。\n  全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。",
+        "description": "按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。\n\nslim=true 仅返回 id、real_name、phone、license_no、law_firm_name。\n项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和\nbefore_id 翻页，传上一页最后一个 ID，不查总数。",
         "tags": [
           "律师管理"
         ],
@@ -2035,6 +2086,16 @@
               "title": "Is Our Client"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -2053,7 +2114,7 @@
             }
           }
         },
-        "description": "按关键字模糊检索当事人（仅返回检索填报所需的精简字段，不携带证件文档）。\n\nis_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。\n空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方\nPartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。",
+        "description": "按关键字模糊检索当事人（仅返回检索填报所需的精简字段，不携带证件文档）。\n\nis_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。\n空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方\nPartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。\nlimit 防单字符关键词一次返回全库客户（默认 100、上限 200）。",
         "tags": [
           "客户管理"
         ],
@@ -8705,6 +8766,16 @@
               "type": "integer"
             },
             "required": true
+          },
+          {
+            "in": "query",
+            "name": "confirm",
+            "schema": {
+              "default": false,
+              "title": "Confirm",
+              "type": "boolean"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -8712,7 +8783,7 @@
             "description": "OK"
           }
         },
-        "description": "删除收款记录",
+        "description": "删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）",
         "tags": [
           "合同收款"
         ],
@@ -29413,7 +29484,7 @@
             }
           }
         },
-        "description": "获取LPR利率列表.\n\nArgs:\n    request: HTTP请求\n    start_date: 开始日期筛选\n    end_date: 结束日期筛选\n    limit: 返回数量限制\n\nReturns:\n    LPR利率列表",
+        "description": "获取LPR利率列表.\n\n走 LPRRateService 的共享 payload 缓存（按 -effective_date 排序），内存中\n过滤日期与切片 limit，不再每请求两次直查 DB。\n\nArgs:\n    request: HTTP请求\n    start_date: 开始日期筛选\n    end_date: 结束日期筛选\n    limit: 返回数量限制\n\nReturns:\n    LPR利率列表",
         "tags": [
           "LPR利率"
         ],
@@ -31876,6 +31947,47 @@
         ]
       }
     },
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+      "get": {
+        "operationId": "apps_agent_api_attachment_api_download_session_attachment",
+        "summary": "下载本会话的原件或生成文件",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Attachment Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "Agent 附件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/attachments/{attachment_id}/content": {
       "get": {
         "operationId": "apps_agent_api_attachment_api_get_attachment_content",
@@ -33244,7 +33356,7 @@
             }
           }
         },
-        "description": "把一个账号从池子里移除（凭据 + CLI 配置目录一起删）。\n\n为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会\n让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。",
+        "description": "把一个账号从池子里移除（凭据 + CLI 配置目录一起删）。\n\n为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会\n让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。\n\n账号是部署级全所共用的，删除/注销会立刻影响所有律师，只允许管理员操作。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33300,7 +33412,7 @@
             }
           }
         },
-        "description": "把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。\n\nRaises:\n    HttpError 400: 平台没配（没有 base_url / key）。\n    HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。",
+        "description": "把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。\n\n写的是全所共享的 qoder ``settings.json``，只允许管理员操作。\n\nRaises:\n    HttpError 400: 平台没配（没有 base_url / key）。\n    HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33326,7 +33438,7 @@
             }
           }
         },
-        "description": "取消接入（把 qoder 的 settings.json 里那条 provider 删掉）。",
+        "description": "取消接入（把 qoder 的 settings.json 里那条 provider 删掉；仅管理员）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -36814,7 +36926,7 @@
         "type": "object"
       },
       "LawyerSlimOut": {
-        "description": "列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。\n\n办案主页等列表页要按 500 人全量映射团队信息，但只需要这四个字段；\n完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL\n（每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条\n累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。",
+        "description": "列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。\n\n办案主页等列表页按指派人 ID 补齐团队信息，只需要这四个字段；\n完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL\n（每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条\n累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。",
         "properties": {
           "id": {
             "anyOf": [
@@ -63417,6 +63529,7 @@
         "description": "在审查任务的产物上落一处修订痕迹。",
         "properties": {
           "task_id": {
+            "format": "uuid",
             "title": "Task Id",
             "type": "string"
           },
@@ -69276,6 +69389,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
           }
         },
         "required": [
@@ -73907,6 +74031,14 @@
       "description": "服务器资源使用与监控"
     },
     {
+      "name": "仪表盘",
+      "description": "工作台仪表盘统计"
+    },
+    {
+      "name": "全局搜索",
+      "description": "跨业务全局搜索"
+    },
+    {
       "name": "JWT认证",
       "description": "JWT 令牌获取与验证"
     },
@@ -73945,6 +74077,10 @@
     {
       "name": "客户导入",
       "description": "批量导入客户数据"
+    },
+    {
+      "name": "客户上传链接",
+      "description": "客户自助上传材料链接"
     },
     {
       "name": "案件管理",
@@ -74027,6 +74163,10 @@
       "description": "AI 合同审查"
     },
     {
+      "name": "回传件核对",
+      "description": "回传件与原件差异核对"
+    },
+    {
       "name": "文件模板",
       "description": "文档模板管理"
     },
@@ -74055,6 +74195,10 @@
       "description": "财产保全材料生成"
     },
     {
+      "name": "续封申请书",
+      "description": "财产保全续封申请书生成"
+    },
+    {
       "name": "案件模板下载",
       "description": "案件模板文件下载"
     },
@@ -74077,6 +74221,10 @@
     {
       "name": "案例检索",
       "description": "法律案例检索"
+    },
+    {
+      "name": "域外法查明",
+      "description": "东盟域外法条查明与核验"
     },
     {
       "name": "梳理聊天记录",
@@ -74123,6 +74271,10 @@
       "description": "OA 系统文书盖章申请"
     },
     {
+      "name": "OA归档",
+      "description": "OA 系统文书归档"
+    },
+    {
       "name": "要素式转换",
       "description": "传统文书转要素式文书"
     },
@@ -74137,6 +74289,14 @@
     {
       "name": "文档处理",
       "description": "文档内容提取与处理"
+    },
+    {
+      "name": "文档解析",
+      "description": "文档版面解析（MinerU / Textin）"
+    },
+    {
+      "name": "DOC 转 DOCX",
+      "description": "DOC 文档转 DOCX"
     },
     {
       "name": "自动命名",
@@ -74185,6 +74345,14 @@
     {
       "name": "收件箱",
       "description": "消息收件箱"
+    },
+    {
+      "name": "快递查询",
+      "description": "快递物流轨迹查询"
+    },
+    {
+      "name": "任务队列",
+      "description": "后台任务队列查询"
     },
     {
       "name": "案件工作人员",

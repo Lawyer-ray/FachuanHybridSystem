@@ -7,9 +7,15 @@ import hashlib
 import re
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+
+from apps.automation.services.scraper.scrapers.court_document.errors import (
+    ZXFW_IDENTITY_VERIFY_FAILED,
+    ZXFW_IDENTITY_VERIFY_REQUIRED,
+    CourtDocumentDownloadError,
+)
 
 
 def _make_scraper(url: str = "", config: dict | None = None):
@@ -341,7 +347,7 @@ class TestResolveAccountCredentials:
 
     def test_missing_raises(self):
         scraper = _make_scraper(config={})
-        with pytest.raises(ValueError, match="缺少账号或密码"):
+        with pytest.raises(CourtDocumentDownloadError, match="缺少账号或密码"):
             scraper._resolve_account_credentials(scraper.task.config)
 
     def test_from_sms_content(self):
@@ -357,7 +363,7 @@ class TestResolveAccountCredentials:
         scraper = _make_scraper(config={"court_sms_id": 99})
         with patch("apps.automation.models.CourtSMS") as MockSMS:
             MockSMS.objects.only.return_value.get.side_effect = Exception("not found")
-            with pytest.raises(ValueError, match="缺少账号或密码"):
+            with pytest.raises(CourtDocumentDownloadError, match="缺少账号或密码"):
                 scraper._resolve_account_credentials(scraper.task.config)
 
     def test_sms_empty_content_raises(self):
@@ -365,7 +371,7 @@ class TestResolveAccountCredentials:
         with patch("apps.automation.models.CourtSMS") as MockSMS:
             sms = SimpleNamespace(content="无关内容")
             MockSMS.objects.only.return_value.get.return_value = sms
-            with pytest.raises(ValueError, match="缺少账号或密码"):
+            with pytest.raises(CourtDocumentDownloadError, match="缺少账号或密码"):
                 scraper._resolve_account_credentials(scraper.task.config)
 
 
@@ -761,7 +767,7 @@ class TestLoginHbfyAccountSession:
         session.get.side_effect = [landing] + [captcha_img_ok] * 12
         session.post.side_effect = [check_fail] * 12
 
-        with pytest.raises(ValueError, match="验证码"):
+        with pytest.raises(CourtDocumentDownloadError, match="验证码"):
             scraper._login_account_session(session, "account", "password")
 
         # recognize 应被调用 12 次
@@ -798,6 +804,27 @@ class TestLoginHbfyAccountSession:
                 scraper._login_account_session(session, "account", "password")
 
         assert scraper.captcha_recognizer.recognize.call_count == 3
+
+
+class TestDaolvAccountFailureClassification:
+    """道律账号终态失败必须可分类（b-0049-f4）：裸 ValueError 会被任务层当可重试重跑。"""
+
+    def test_missing_credentials_is_not_retriable(self):
+        scraper = _make_scraper(config={})
+        with pytest.raises(CourtDocumentDownloadError) as excinfo:
+            scraper._resolve_account_credentials(scraper.task.config)
+        assert excinfo.value.code == ZXFW_IDENTITY_VERIFY_REQUIRED
+        assert excinfo.value.retriable is False
+
+    def test_login_failure_is_not_retriable(self):
+        scraper = _make_scraper()
+        session = MagicMock()
+        session.get.side_effect = [MagicMock(status_code=200)] + [MagicMock(status_code=200, content=b"img")] * 12
+        session.post.side_effect = [MagicMock(text="0")] * 12
+        with pytest.raises(CourtDocumentDownloadError) as excinfo:
+            scraper._login_account_session(session, "account", "secret")
+        assert excinfo.value.code == ZXFW_IDENTITY_VERIFY_FAILED
+        assert excinfo.value.retriable is False
 
 
 # ======================================================================

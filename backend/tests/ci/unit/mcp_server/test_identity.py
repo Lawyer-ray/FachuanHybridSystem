@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 from unittest import mock
 
@@ -24,14 +25,42 @@ with mock.patch.dict(
 ):
     from mcp_server.client import FachuanClient
 
-from mcp_server.identity import RequestAuthMiddleware, passthrough_authorization, request_authorization
+from mcp_server.identity import (
+    USER_ID_CLAIM,
+    RequestAuthMiddleware,
+    current_user_id,
+    passthrough_authorization,
+    request_authorization,
+    request_user_id,
+)
+
+
+def _mint_access_token(user_id: int = 7, lifetime_seconds: int = 300) -> str:
+    """本地铸一张真 access token（不查库：``user_id`` 直接写进载荷）。"""
+    from ninja_jwt.tokens import AccessToken
+
+    token: Any = AccessToken()
+    token[USER_ID_CLAIM] = user_id
+    token.set_exp(lifetime=timedelta(seconds=lifetime_seconds))
+    return str(token)
+
+
+def _capture_send(collected: list[dict[str, Any]]) -> Any:
+    """收集 ASGI 响应消息的 send（断言状态吗/响应体）。"""
+
+    async def send(message: dict[str, Any]) -> None:
+        collected.append(message)
+
+    return send
 
 
 @pytest.fixture(autouse=True)
 def _reset_request_authorization() -> Any:
     """ContextVar 是进程级状态，测试间必须清干净，否则会串到 client 测试里。"""
     token = request_authorization.set("")
+    id_token = request_user_id.set(None)
     yield
+    request_user_id.reset(id_token)
     request_authorization.reset(token)
 
 
@@ -95,6 +124,118 @@ class TestMiddleware:
             assert passthrough_authorization() == ""
 
         await RequestAuthMiddleware(app)({"type": "http", "headers": []}, None, None)
+
+
+# ===================================================================
+# HTTP 模式强制鉴权：只查前缀/长度的实现在这里全部 401
+# ===================================================================
+
+
+def _auth_scope(auth: str | None) -> dict[str, Any]:
+    headers = [] if auth is None else [(b"authorization", auth.encode("latin-1"))]
+    return {"type": "http", "headers": headers}
+
+
+class TestBearerVerificationRequired:
+    """共享 MCP（streamable-http）下：任意 ``Bearer x`` 曾能 200，等于无鉴权。"""
+
+    @pytest.fixture(autouse=True)
+    def _http_mode(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FACHUAN_MCP_TRANSPORT", "streamable-http")
+        monkeypatch.delenv("FACHUAN_MCP_REQUIRE_AUTH", raising=False)
+
+    @staticmethod
+    async def _call(auth: str | None) -> tuple[bool, list[dict[str, Any]]]:
+        """跑一次中间件，返回“下游是否放行”与响应消息。"""
+        reached: list[bool] = []
+
+        async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            reached.append(True)
+
+        messages: list[dict[str, Any]] = []
+        await RequestAuthMiddleware(app)(_auth_scope(auth), None, _capture_send(messages))
+        return bool(reached), messages
+
+    @pytest.mark.asyncio
+    async def test_valid_token_passes_and_carries_identity(self) -> None:
+        token = _mint_access_token(user_id=42)
+        reached, messages = await self._call(f"Bearer {token}")
+
+        assert reached, f"合法 token 被拒: {messages}"
+        assert messages == []
+        assert current_user_id() == 42, "身份必须来自验签结果"
+        assert passthrough_authorization() == f"Bearer {token}"
+
+    @pytest.mark.asyncio
+    async def test_tampered_signature_401(self) -> None:
+        """签名被改（非本系统签发）→ 401，下游不被调。"""
+        token = _mint_access_token(user_id=42)
+        tampered = token[:-4] + "AAAA"
+        reached, messages = await self._call(f"Bearer {tampered}")
+
+        assert not reached
+        assert messages[0]["status"] == 401
+        assert current_user_id() is None
+
+    @pytest.mark.asyncio
+    async def test_expired_token_401(self) -> None:
+        token = _mint_access_token(user_id=42, lifetime_seconds=-60)
+        reached, messages = await self._call(f"Bearer {token}")
+
+        assert not reached
+        assert messages[0]["status"] == 401
+        assert current_user_id() is None
+
+    @pytest.mark.asyncio
+    async def test_refresh_typed_token_401(self) -> None:
+        """token 类型不对（非 access）→ 401。"""
+        from ninja_jwt.tokens import AccessToken
+
+        token: Any = AccessToken()
+        token[USER_ID_CLAIM] = 42
+        token["token_type"] = "refresh"
+        reached, messages = await self._call(f"Bearer {token!s}")
+
+        assert not reached
+        assert messages[0]["status"] == 401
+
+    @pytest.mark.asyncio
+    async def test_missing_header_401(self) -> None:
+        """缺头：跌回服务账号的那条旧路径必须关闭。"""
+        reached, messages = await self._call(None)
+
+        assert not reached
+        assert messages[0]["status"] == 401
+        headers = dict(messages[0]["headers"])
+        assert headers[b"www-authenticate"] == b'Bearer realm="fachuan-mcp"'
+        assert "未认证" in messages[1]["body"].decode("utf-8")
+
+    @pytest.mark.parametrize("auth", ["", "Bearer", "Bearer ", "Bearer x", "Basic dXNlcjpwYXNz"])
+    @pytest.mark.asyncio
+    async def test_shape_only_or_foreign_scheme_401(self, auth: str) -> None:
+        reached, messages = await self._call(auth)
+
+        assert not reached, f"{auth!r} 不该放行"
+        assert messages[0]["status"] == 401
+
+    @pytest.mark.asyncio
+    async def test_require_auth_off_bypasses_verification(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """``FACHUAN_MCP_REQUIRE_AUTH=0`` 的本机调试绕过保持原样。"""
+        monkeypatch.setenv("FACHUAN_MCP_REQUIRE_AUTH", "0")
+        reached, messages = await self._call("Bearer not-a-jwt")
+
+        assert reached, f"关闭强制鉴权后不应 401: {messages}"
+        assert current_user_id() is None, "验签不过就不能给出身份"
+
+    @pytest.mark.asyncio
+    async def test_identity_derived_even_when_auth_not_required(self) -> None:
+        """stdio 默认模式下不强制鉴权，但带了合法 token 仍以验签结果为准。"""
+        token = _mint_access_token(user_id=99)
+
+        async def app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+            assert current_user_id() == 99
+
+        await RequestAuthMiddleware(app)(_auth_scope(f"Bearer {token}"), None, None)
 
 
 # ===================================================================

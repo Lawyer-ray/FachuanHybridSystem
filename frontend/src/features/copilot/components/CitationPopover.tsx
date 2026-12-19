@@ -25,6 +25,7 @@ import { Link } from 'react-router'
 import { projectDetail } from '@/app/paths'
 
 import { pageSpanNote, type CitationKind, type CitationRef } from '../domain'
+import { AttachmentDownload } from './AttachmentDownload'
 
 /** 卡片宽度：够放两行来源名 + 三行原文，又不至于在小栏里横着溢出 */
 const PANEL_WIDTH = 320
@@ -50,6 +51,7 @@ const KIND_LABEL: Record<CitationKind, string> = {
  * 不编一个页码。
  */
 function locationNote(citation: CitationRef): string {
+  if (citation.clause && (citation.kind === 'file' || citation.clause.startsWith('第'))) return citation.clause
   if (citation.clause !== undefined && citation.clause.length > 0) return `第 ${citation.clause} 条`
   if (citation.page !== undefined) return pageSpanNote(citation.page, citation.kind)
   return '未标注定位'
@@ -219,6 +221,9 @@ export function CitationPopover({
         <p className="mt-2 text-meta text-muted-foreground">原文未随本轮保存</p>
       )}
 
+      {citation.kind === 'file' && citation.attachmentId && (
+        <AttachmentDownload attachmentId={citation.attachmentId} label="下载引用原件" />
+      )}
       {target !== null && (
         <Link
           to={target.to}

@@ -7,11 +7,13 @@ import { Toaster } from '@/components/ui/sonner'
 import App from './App'
 import { useAuth } from '@/features/auth'
 import { setupGlobalErrorLogging } from '@/lib/error-logging'
+import { setupWebVitals } from '@/lib/web-vitals'
 import { errMessage, SessionExpiredError } from '@/lib/errors'
 import { setQueryCacheCleaner } from '@/lib/api'
 import './index.css'
 
 setupGlobalErrorLogging()
+void setupWebVitals()
 useAuth.getState().init()
 
 const queryClient = new QueryClient({

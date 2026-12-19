@@ -29,7 +29,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.files import File
 from django.db import transaction
 from django.utils import timezone
 
@@ -49,6 +49,26 @@ MAX_FILE_BYTES = 50 * 1024 * 1024
 SUPPORTED_SUFFIXES = frozenset({".pdf", ".docx", ".doc", ".txt", ".md"})
 
 _SKIP_NAMES = frozenset({".DS_Store", "Thumbs.db", "out.txt"})
+
+#: 算内容指纹时的分块大小。
+#:
+#: 以前一整份 `path.read_bytes()` 进内存再交给 `SimpleUploadedFile`：50 MiB 上限的
+#: 扫描件就是 50 MiB 驻留 + 存储写入时的第二份。改为分块读算 SHA-256、
+#: 附件交出打开的文件句柄（Django `File` 按 64 KiB 块流式写盘），整份 bytes
+#: 从不出现——哈希、大小、文件名与返回值口径完全不变。
+_HASH_CHUNK_BYTES = 1024 * 1024
+
+
+def _sha256_file(path: Path) -> str:
+    """分块算文件 SHA-256（与 `hashlib.sha256(path.read_bytes())` 同一结果）。"""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def ingest_directory(
@@ -170,17 +190,19 @@ def _ingest_one(
         logger.warning("归案跳过（超过 %d MiB）: %s", MAX_FILE_BYTES // 1024 // 1024, path)
         return None
 
-    raw = path.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
+    digest = _sha256_file(path)
     if CaseMaterial.objects.filter(case_id=case_id, source_file_hash=digest).exists():
         logger.info("归案跳过（同内容已登记）: %s", path.name)
         return None
 
-    attachment = CaseLogAttachment.objects.create(
-        log=log,
-        file=SimpleUploadedFile(name=path.name, content=raw),
-        original_filename=path.name,
-    )
+    # 交出打开的文件句柄而不是整份 bytes：`CaseLogAttachment.file` 落盘时由 storage
+    # 按块读（`File.chunks`），句柄在 `create` 内完成写盘，随后立刻关闭。
+    with path.open("rb") as handle:
+        attachment = CaseLogAttachment.objects.create(
+            log=log,
+            file=File(handle, name=path.name),
+            original_filename=path.name,
+        )
     task = _parse(path=path, parse_now=parse_now, backend=backend)
     with transaction.atomic():
         material = CaseMaterial.objects.create(

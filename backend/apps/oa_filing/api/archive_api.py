@@ -9,6 +9,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.oa_filing.schemas.archive_schemas import (
     ArchiveApplyIn,
     ArchiveLookupOut,
@@ -67,7 +68,7 @@ async def apply_archive(request: HttpRequest, payload: ArchiveApplyIn) -> Any:
 
         raise HttpError(400, "file_paths 不能为空")
     service = _get_task_executor_service()
-    return await sync_to_async(service.execute_archive, thread_sensitive=False)(
+    return await sync_to_async(service.execute_archive)(
         payload.file_paths,
         request.user,
         payload.site_name,
@@ -90,7 +91,7 @@ async def open_oa_page(request: HttpRequest, payload: OpenOAIn) -> dict[str, Any
     # 前置校验走 service（缺凭证 / 缺律所 OA 案号 → 400，插件缺失 → 503）；
     # thread_sensitive 用默认 True：纯短 DB 查询，理由同 get_archive_session。
     await sync_to_async(service.ensure_open_oa_ready)(payload.contract_id, request.user, payload.site_name)
-    await sync_to_async(service.open_oa_page, thread_sensitive=False)(
+    await parallel_db(service.open_oa_page)(
         payload.contract_id,
         request.user,
         payload.description,
@@ -103,7 +104,7 @@ async def open_oa_page(request: HttpRequest, payload: OpenOAIn) -> dict[str, Any
 async def open_invoice_page(request: HttpRequest, payload: OpenInvoiceIn) -> dict[str, Any]:
     """打开 OA 发票页面，输入案件编号并跳转到开票页面，保持浏览器打开。"""
     service = _get_task_executor_service()
-    await sync_to_async(service.open_invoice_page, thread_sensitive=False)(
+    await sync_to_async(service.open_invoice_page)(
         payload.contract_id,
         request.user,
         payload.site_name,
@@ -115,7 +116,7 @@ async def open_invoice_page(request: HttpRequest, payload: OpenInvoiceIn) -> dic
 async def open_stamp_page(request: HttpRequest, payload: OpenStampIn) -> dict[str, Any]:
     """打开 OA 盖章页面，登录→搜索案件→填表，保持浏览器打开。"""
     service = _get_task_executor_service()
-    await sync_to_async(service.open_stamp_page, thread_sensitive=False)(
+    await sync_to_async(service.open_stamp_page)(
         payload.case_id,
         request.user,
         payload.site_name,

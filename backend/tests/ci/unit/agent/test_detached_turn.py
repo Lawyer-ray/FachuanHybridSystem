@@ -19,15 +19,23 @@
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from collections.abc import AsyncGenerator
+from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from asgiref.sync import ThreadSensitiveContext, sync_to_async
+from django.db import connections
 
 from apps.agent.backends import BackendCapabilities, RunContext, register
 from apps.agent.backends import registry as registry_module
 from apps.agent.models import AgentMessage, AgentRun, AgentSession
-from apps.agent.services.chat import budget, detached, multi
+from apps.agent.services import running_registry
+from apps.agent.services.chat import budget, detached, multi, persist
 from apps.agent.services.chat import stream as stream_module
 
 #: 非真实 kind：真后端注册回注册表后 ``get_backend`` 会挑到它们并真的去连网关。
@@ -132,6 +140,113 @@ async def _assistant_rows(session: AgentSession) -> list[AgentMessage]:
 
 async def _runs(session: AgentSession) -> list[AgentRun]:
     return [run async for run in AgentRun.objects.filter(session=session).order_by("id")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_at", ["never", "drain", "save"])
+async def test_hand_off_owns_db_thread_until_saved(monkeypatch: pytest.MonkeyPatch, cancel_at: str) -> None:
+    """不连库：用真实 asgiref 线程代替 ORM，模拟先结束请求，再续跑/取消。"""
+    turn = detached.DetachedTurn(
+        session=AgentSession(pk=1, user_id=None), backend=None, run_id="test", turn_no=1, started=time.monotonic()
+    )
+    turn.parts.append("前")
+    started, resume, saving, commit = (asyncio.Event() for _ in range(4))
+    calls: list[tuple[str, threading.Thread]] = []
+    marker = ContextVar[str]("marker")
+    marker.set("turn")
+
+    def record(step: str) -> None:
+        calls.append((step, threading.current_thread()))
+
+    async def events() -> AsyncGenerator[dict[str, Any] | None, None]:
+        assert marker.get() == "turn"
+        await sync_to_async(record)("drain")
+        started.set()
+        await resume.wait()
+        yield {"type": "delta", "content": "后"}
+
+    async def record_run(**kwargs: Any) -> None:
+        await sync_to_async(record)("run")
+        saving.set()
+        await commit.wait()
+
+    async def save(**kwargs: Any) -> Any:
+        await sync_to_async(record)("save")
+        return SimpleNamespace(pk=42)
+
+    create = AsyncMock(side_effect=save)
+    enqueue = AsyncMock()
+    monkeypatch.setattr(running_registry, "_client", lambda: None)
+    monkeypatch.setattr(connections, "close_all", lambda: record("close"))
+    monkeypatch.setattr(persist, "_record_run", record_run)
+    monkeypatch.setattr(AgentMessage.objects, "acreate", create)
+    monkeypatch.setattr(detached, "parallel_db", lambda fn: enqueue)
+
+    async with ThreadSensitiveContext():
+        parent = await sync_to_async(threading.current_thread)()
+        turn.hand_off(turn.watch(events()))
+        await asyncio.wait_for(started.wait(), timeout=2)
+    assert turn.task is not None
+    if cancel_at == "drain":
+        turn.task.cancel()
+    else:
+        resume.set()
+    await asyncio.wait_for(saving.wait(), timeout=2)
+    if cancel_at == "save":
+        turn.task.cancel()
+        await asyncio.sleep(0)
+    commit.set()
+    if cancel_at == "never":
+        await turn.task
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await turn.task
+
+    assert [step for step, _ in calls] == ["drain", "run", "save", "close"]
+    assert parent is not calls[0][1]
+    assert len({thread for _, thread in calls}) == 1
+    create.assert_awaited_once()
+    assert create.await_args.kwargs["content"] == ("前" if cancel_at == "drain" else "前后")
+    assert bool(create.await_args.kwargs["metadata"].get("truncated")) == (cancel_at == "drain")
+    assert turn.assistant_message_id == 42
+    enqueue.assert_awaited_once_with(turn.session_id)
+
+
+@pytest.mark.asyncio
+async def test_background_db_cancel_queues_close_behind_inflight_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    """取消后线程里的同步操作仍在执行；另一个任务不应等它，也不应替它关连接。"""
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    order: list[str] = []
+    closed: list[threading.Thread] = []
+
+    def slow() -> None:
+        loop.call_soon_threadsafe(started.set)
+        release.wait(timeout=5)
+        order.append("slow")
+
+    def fail() -> None:
+        order.append("fail")
+        raise ValueError("offline")
+
+    def close() -> None:
+        order.append("close")
+        closed.append(threading.current_thread())
+
+    monkeypatch.setattr(connections, "close_all", close)
+    pending = asyncio.create_task(persist.run_background_db(sync_to_async(slow)))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=2)
+        pending.cancel()
+        with pytest.raises(ValueError, match="offline"):
+            await asyncio.wait_for(persist.run_background_db(sync_to_async(fail)), timeout=2)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    assert order == ["fail", "close", "slow", "close"]
+    assert closed[0] is not closed[1]
 
 
 class TestDetachedTurn:

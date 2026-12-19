@@ -8,6 +8,7 @@ from typing import Any
 from ..text_cleaning import _normalize_ocr_text, _prepare_text_for_llm
 from ..validators import _validate_credit_code
 from .confidence import _compute_business_license_field_confidence
+from .id_card import _format_date_parts
 
 
 def _extract_business_license(raw_text: str) -> dict[str, Any] | None:
@@ -67,7 +68,7 @@ def _extract_business_license(raw_text: str) -> dict[str, Any] | None:
     date_match = re.search(r"(?:成立日期|注册日期|营业期限)[:：]?\s*(\d{4})\D(\d{1,2})\D(\d{1,2})", text)
     if date_match:
         y_s, m_s, d_s = date_match.group(1), date_match.group(2), date_match.group(3)
-        registration_date = f"{y_s}-{int(m_s):02d}-{int(d_s):02d}"
+        registration_date = _format_date_parts(y_s, m_s, d_s)
 
     # 经营范围
     business_scope = None

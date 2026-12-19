@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
+from apps.automation.services.chat.base import ChatProvider
+from apps.automation.services.chat.factory import ChatProviderFactory
 from apps.core.exceptions import ConfigurationException, UnsupportedPlatformException
 from apps.core.models.enums import ChatPlatform
-from apps.automation.services.chat.factory import ChatProviderFactory
-from apps.automation.services.chat.base import ChatProvider
 
 
 class MockChatProvider(ChatProvider):
@@ -88,6 +88,11 @@ class TestChatProviderFactoryRegister:
 
 class TestChatProviderFactoryGetProvider:
     def test_get_provider_unregistered(self) -> None:
+        # `apps.automation.services.chat.__init__` 导入时会自动注册 FEISHU（真飞书提供者），
+        # 谁先 import 它决定了本用例看到的是「未注册」还是「构造 provider→查 SystemConfig」；
+        # 后者在无 db fixture 时会抛 Database access not allowed（CI xdist 实测）。
+        # 先把 FEISHU 注销，让「未注册」这个前提不依赖导入顺序。
+        ChatProviderFactory.unregister(ChatPlatform.FEISHU)
         with pytest.raises(UnsupportedPlatformException):
             ChatProviderFactory.get_provider(ChatPlatform.FEISHU)
 

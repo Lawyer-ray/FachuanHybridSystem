@@ -7,6 +7,10 @@ GREEN := \033[0;32m
 YELLOW := \033[0;33m
 NC := \033[0m
 
+UNAME_S := $(shell uname -s)
+# macOS 专属目标（launchctl / ~/Library/Logs）在 Linux 上明确报错，避免「假成功」误导
+MACOS_GUARD = [ "$(UNAME_S)" = "Darwin" ] || { echo "$(YELLOW)✗ 该目标仅支持 macOS（依赖 launchctl）；Ubuntu 请用 systemd 或直接运行对应脚本$(NC)"; exit 1; }
+
 guardrails: ## 护栏通电自检：检查脚本是否都挂进了必经链（见 docs/harness/pitfalls.md PIT-005）
 	@node scripts/check-guardrails-wired.mjs --list
 	@echo "── worktree 生命周期（未收尾的 worktree = 合并债）──"
@@ -30,7 +34,7 @@ approval-parity: ## 审批分级跨语言一致性：Node 真执行 approval-rul
 ci: ## 快速本地 CI（不需要数据库：ruff + mypy + tsc + eslint + build + bandit + pip-audit）
 	@bash scripts/ci-local.sh --quick
 
-ci-full: ## 完整本地 CI（需要 PostgreSQL：ci + 测试 + 覆盖率 + smoke check）
+ci-full: ## 完整本地 CI（需要 PostgreSQL；日常全量验证走 GitHub draft PR CI，仅本地复现时用）
 	@bash scripts/ci-local.sh --full
 
 ci-backend: ## 仅后端 CI（快速模式）
@@ -69,10 +73,15 @@ ci-backend-full: ## 仅后端 CI（完整模式，需要 PostgreSQL）
 frontend: ## 启动前端开发服务器（Vite，热重载，端口 5090）
 	cd frontend && pnpm dev
 
-# ── 本地面板后端（macOS 可选依赖；不装也能跑，只是拿不到坐标）──
-layout-deps: ## 安装本地面板后端依赖（仅 macOS：docling + ocrmac，约 2GB，装进 backend/.venv）
-	@uname | grep -q Darwin || { echo "$(YELLOW)✗ 仅支持 macOS$(NC)：本地面板后端依赖 Apple Vision"; exit 1; }
-	cd backend && uv pip install --python .venv/bin/python docling ocrmac
+# ── 本地面板后端（可选依赖；不装也能跑，只是拿不到坐标）──
+# macOS 装 docling + ocrmac（Apple Vision OCR）；Linux/Ubuntu 只装 docling，OCR 后端按运行期探测选。
+layout-deps: ## 安装本地面板后端依赖（docling，约 2GB，装进 backend/.venv；macOS 另装 ocrmac）
+	@if uname | grep -q Darwin; then \
+		cd backend && uv pip install --python .venv/bin/python docling ocrmac; \
+	else \
+		echo "$(YELLOW)⚠ Linux/Ubuntu：只装 docling（约 2GB）$(NC)；OCR 后端需自备，如 pip install rapidocr-onnxruntime 或系统装 tesseract"; \
+		cd backend && uv pip install --python .venv/bin/python docling; \
+	fi
 	@echo "$(GREEN)✓ 已装好$(NC)。提醒：uv sync 会把这几个包当外部依赖剪掉，重装环境后需再跑一次本 target。"
 	@echo "  冒烟：make layout-smoke FILE=<某份 PDF 路径>"
 
@@ -141,20 +150,26 @@ broker-health: ## 探活中央 Key Broker (/healthz)
 	@bash scripts/key_broker.sh health
 
 # ── 微信（本机）投递 helper 运维（:8014，launchd com.user.fachuan-wechat-helper；安装: bash deploy/install.sh）──
+# 注：deploy/ 不在本仓库（macOS 专用）；Ubuntu 生产部署走 scripts/ops/install_systemd.sh。
 # 它不属于上面那个公网栈：make stop / make start 不管它，停起用下面的独立目标。
 wechat-helper-build: ## 编译微信投递二进制到 scripts/wechat/bin/（产物不入库，装服务前先跑）
+	@$(MACOS_GUARD)
 	@bash scripts/wechat/build.sh
 
 wechat-helper-start: ## 启动微信投递 helper（plist 未安装时先跑 bash deploy/install.sh）
+	@$(MACOS_GUARD)
 	@launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-wechat-helper.plist 2>/dev/null && echo "✓ wechat-helper 已启动" || echo "- 启动失败或已在运行，检查: launchctl list | grep wechat-helper"
 
 wechat-helper-stop: ## 停止微信投递 helper（bootout 注销；直接 kill 会被 KeepAlive 拉活）
+	@$(MACOS_GUARD)
 	@launchctl bootout gui/$(shell id -u)/com.user.fachuan-wechat-helper 2>/dev/null && echo "✓ 已停止 wechat-helper" || echo "- wechat-helper 本就不在运行"
 
 wechat-helper-restart: ## 重启微信投递 helper（换了二进制或脚本后必跑）
+	@$(MACOS_GUARD)
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-wechat-helper
 
 wechat-helper-status: ## 看微信投递 helper 是否装载 + 探活
+	@$(MACOS_GUARD)
 	@launchctl list | grep -F com.user.fachuan-wechat-helper || echo "- com.user.fachuan-wechat-helper 未加载（首次: bash deploy/install.sh）"
 	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz && echo "" || echo "- 探活失败（日志: $(HOME)/Library/Logs/fachuan-wechat-helper.log）"
 
@@ -162,6 +177,7 @@ wechat-helper-health: ## 探活微信投递 helper（GET /healthz）
 	@curl -sf --noproxy '*' --max-time 3 http://127.0.0.1:8014/healthz; echo ""
 
 wechat-helper-logs: ## 跟随微信投递 helper 日志（tail -f）
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/Library/Logs/fachuan-wechat-helper.log
 
 e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confirm/guarded 四条链路（需 5090/8002/8011 在跑）
@@ -170,21 +186,35 @@ e2e-ui-action: ## 真机自证：无头浏览器 + MCP 真调，跑一遍 confir
 q: ## 启动 Django-Q 任务队列（文件变化自动重启）
 	cd backend && $(MAKE) qcluster-dev
 
+# install-hooks 用：git 公共目录下的 hooks 路径。
+# linked worktree 的 .git 是**文件**（指向主仓 worktrees/<name>），写 .git/hooks/pre-push 必失败；
+# --git-path hooks 由 git 自己解析到公共目录（主仓 .git/hooks），--path-format=absolute
+# 再把相对路径转成绝对（需要 git ≥ 2.31，旧版本回退到相对路径 + cd 到 $(CURDIR) 解析）。
+GIT_HOOKS_DIR := $(shell cd "$(CURDIR)" && { git rev-parse --path-format=absolute --git-path hooks 2>/dev/null || git rev-parse --git-path hooks 2>/dev/null; })
+
 install-hooks: ## 安装 git pre-push hook（推送前自动运行本地 CI）
-	@ln -sf ../../scripts/pre-push .git/hooks/pre-push
+	@test -n "$(GIT_HOOKS_DIR)" || { echo "$(YELLOW)✗ 解析不到 git hooks 目录（当前目录不是 git 仓库？）$(NC)"; exit 1; }
+	@mkdir -p "$(GIT_HOOKS_DIR)"
+	@ln -sf "$(CURDIR)/scripts/pre-push" "$(GIT_HOOKS_DIR)/pre-push"
 	@chmod +x scripts/pre-push
-	@echo "$(GREEN)✓ pre-push hook 已安装$(NC)"
+	@echo "$(GREEN)✓ pre-push hook 已安装$(NC)：$(GIT_HOOKS_DIR)/pre-push → $(CURDIR)/scripts/pre-push"
 	@echo "  推送时将自动运行 'make ci'，失败则阻止推送。"
 	@echo "  跳过: git push --no-verify"
 
 # ============================================================
 # 公网栈（nginx + gunicorn，app.xlaw.top；详见 deploy/README.md）
+#
+# ⚠️ macOS 公网栈专用：deploy/ 下的脚本（install.sh / publish.sh / launchd plist）不在本仓库，
+#    下面这些目标（publish / start / stop / prod-restart / prod-logs）只在本机 macOS 有意义。
+#    Ubuntu 生产栈用 scripts/ops/install_systemd.sh 装 systemd unit + nginx 示例反代，
+#    完整步骤见 INSTALL.md §3.7（同一节也讲了 PG 调优与 .env 的反代配置）。
 # ============================================================
 
-publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效）
+publish: ## 发布公网栈（前端构建 + collectstatic，构建即生效；macOS 专用，Ubuntu 见 INSTALL.md §3.7）
 	@bash deploy/publish.sh
 
 prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后端代码后执行）
+	@$(MACOS_GUARD)
 	@bash scripts/ensure_postgres.sh
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-key-broker 2>/dev/null || true
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.fachuan-gunicorn
@@ -192,12 +222,14 @@ prod-restart: ## 重启公网后端 key-broker + gunicorn + qcluster（发布后
 	@echo "$(GREEN)✓ key-broker + gunicorn + qcluster 已重启$(NC)"
 
 stop: ## 停止公网栈服务（停后 app.xlaw.top 返回 502；重启 Mac 会自启）
+	@$(MACOS_GUARD)
 	@for svc in nginx gunicorn qcluster key-broker; do \
 		launchctl bootout gui/$(shell id -u)/com.user.fachuan-$$svc 2>/dev/null && echo "✓ 已停止 $$svc" || echo "- $$svc 本就不在运行"; \
 	done
 	@echo "$(YELLOW)公网栈已停止。注意：直接 kill 进程会被 KeepAlive 立即拉活，停止必须用本命令（bootout 注销）$(NC)"
 
-start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.sh）
+start: ## 启动公网栈服务（macOS 专用；plist 未安装时先跑 bash deploy/install.sh）
+	@$(MACOS_GUARD)
 	@bash scripts/ensure_postgres.sh
 	@for svc in key-broker nginx gunicorn qcluster; do \
 		launchctl bootstrap gui/$(shell id -u) $(HOME)/Library/LaunchAgents/com.user.fachuan-$$svc.plist 2>/dev/null && echo "✓ 已启动 $$svc" || echo "- $$svc 启动失败或已在运行，检查: launchctl list | grep fachuan"; \
@@ -205,32 +237,40 @@ start: ## 启动公网栈服务（plist 未安装时先跑 bash deploy/install.s
 	@echo "$(GREEN)公网栈已启动$(NC)"
 
 prod-logs: ## 跟随公网栈日志（key-broker + gunicorn + nginx + qcluster）
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/Library/Logs/fachuan-key-broker.log $(HOME)/Library/Logs/fachuan-gunicorn.log $(HOME)/Library/Logs/fachuan-nginx-error.log $(HOME)/Library/Logs/fachuan-qcluster.log
 
 # ── Cloudflare Tunnel（app/mac/orca.xlaw.top + 法院短信转发入口；掉线时全站 Error 1033）──
 tunnel-check: ## 一条命令自检隧道：/ready + 活跃连接 + 边缘域名解析是否被 fake-ip 污染
+	@$(MACOS_GUARD)
 	@printf 'ready(20241): '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)OK$(NC)" || echo "$(YELLOW)DOWN → make tunnel-restart$(NC)"
 	@printf 'ingress:      '; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:5091/ && echo "$(GREEN)nginx 5091 OK$(NC)" || echo "$(YELLOW)nginx 未响应$(NC)"
 	@printf 'edge dns:     '; ip=$$(dig +short region1.v2.argotunnel.com | head -n1); case "$$ip" in 198.18.*) echo "$(YELLOW)$$ip 是 CorpLink fake-ip（见 docs/10-运维 11.10）$(NC)";; "") echo "$(YELLOW)解析失败$(NC)";; *) echo "$(GREEN)$$ip$(NC)";; esac
 	@printf 'watchdog:     '; launchctl list | grep -q com.user.fachuan-tunnel-watchdog && echo "$(GREEN)已装载$(NC)" || echo "$(YELLOW)未装载 → bash deploy/install.sh$(NC)"
 
 tunnel-status: ## 看隧道活跃连接 + 看门狗最近动作
+	@$(MACOS_GUARD)
 	@cloudflared tunnel info $$(awk '/^tunnel:/{print $$2}' $(HOME)/.cloudflared/config.yml) 2>&1 | tail -n 5
 	@echo "--- 看门狗日志（尾 5 行）---"
 	@tail -n 5 $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log 2>/dev/null || echo "- 无日志（未装载或尚未触发）"
 
 tunnel-restart: ## 重启 cloudflared 隧道（公网入口断约 10s；文档见 docs/10-运维 11.8）
+	@$(MACOS_GUARD)
 	@launchctl kickstart -k gui/$(shell id -u)/com.user.cloudflared-fachuan 2>/dev/null && echo "$(GREEN)✓ cloudflared 已重启$(NC)" || echo "$(YELLOW)! plist 未装载？检查 launchctl list | grep cloudflared$(NC)"
 	@sleep 8; curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:20241/ready && echo "$(GREEN)✓ 隧道已就绪$(NC)" || echo "$(YELLOW)! 8s 内未就绪，跑 make tunnel-status 看日志$(NC)"
 
 tunnel-logs: ## 跟随 cloudflared + 看门狗日志
+	@$(MACOS_GUARD)
 	@tail -f $(HOME)/.cloudflared/tunnel.log $(HOME)/Library/Logs/fachuan-tunnel-watchdog.log
 
 # ── 每日备份（launchd com.user.fachuan-backup，每天 02:30；安装: bash deploy/install.sh）──
+# 注：deploy/ 不在本仓库，安装脚本只在本机 macOS 上有；Ubuntu 用 fachuan-backup.timer
+# （scripts/ops/install_systemd.sh 装，首次无云目标的 bootstrap 二选一见 INSTALL.md §3.7）
 backup: ## 立刻跑一次备份（pg_dump + media 全量包 + 云端同步；云端失败即非 0 退出）
 	@bash scripts/backup-db.sh --cloud
 
 backup-status: ## 查看每日备份任务是否已装载 + 最近的备份文件
+	@$(MACOS_GUARD)
 	@launchctl list | grep -F com.user.fachuan-backup || echo "- com.user.fachuan-backup 未加载（首次: bash deploy/install.sh；日志: $(HOME)/Library/Logs/fachuan-backup.log）"
 	@bash scripts/backup-db.sh --list | head -n 8
 
@@ -244,18 +284,18 @@ help: ## 显示帮助信息
 	@echo "  ci          → backend-security-guard, backend-ruff-full, backend-mypy-curated, frontend"
 	@echo "  ci-full     → 上述 + backend-unit, backend-integration, backend-property, coverage"
 	@echo ""
-	@echo "推送前建议:  make ci-full"
+	@echo "全量验证:    丢给 GitHub draft PR 的 CI（gh pr create --draft）；make ci-full 仅用于本地复现"
 	@echo "日常开发:    make ci"
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
 
 .PHONY: help fachuan fachuan-bg fachuan-stop fachuan-status fachuan-logs layout-deps layout-smoke ci ci-full ci-backend ci-frontend ci-backend-full install-hooks frontend backend q publish prod-restart stop start prod-logs backup backup-status mcp mcp-status mcp-logs mcp-verify mcp-fingerprint mcp-bluegreen mcp-if-stale mcp-sources-sync broker broker-stop broker-status broker-logs broker-health e2e-ui-action guardrails approval-parity changelog-new wechat-helper-build wechat-helper-start wechat-helper-stop wechat-helper-restart wechat-helper-status wechat-helper-health wechat-helper-logs
 
-# ── macOS 性能基准（Phase 0；见 scripts/perf/README.md）──
-perf-smoke: ## macOS 性能基准冒烟（秒级）
+# ── 性能基准（Phase 0；macOS / Linux，见 scripts/perf/README.md）──
+perf-smoke: ## 性能基准冒烟（秒级）
 	@bash scripts/perf/perf_smoke.sh
 
-perf-bench: ## macOS 性能完整基准
+perf-bench: ## 性能完整基准
 	@backend/.venv/bin/python scripts/perf/bench_api.py --label $(or $(LABEL),baseline)
 
 .PHONY: perf-smoke perf-bench

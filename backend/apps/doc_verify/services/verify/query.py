@@ -114,7 +114,11 @@ def list_case_runs(
     要看的是「这案核过几次、结论怎么变」，只给待裁决清单等于把历史删掉一半。
     `total` 是**过滤后**的总数，不是本页条数：前端靠它知道还有几页。
     """
-    queryset = VerificationRun.objects.filter(artifact__case_id=case_id).select_related("artifact__case")
+    queryset = (
+        VerificationRun.objects.filter(artifact__case_id=case_id)
+        .select_related("artifact__case")
+        .prefetch_related("decisions")
+    )
     normalized_state = (state or "").strip()
     if normalized_state:
         if normalized_state not in set(VerifyState.values):

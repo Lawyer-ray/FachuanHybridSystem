@@ -109,7 +109,9 @@ export function DetailDrawer({
           'absolute top-0 right-0 bottom-0 flex h-full max-h-screen flex-col border-l border-border bg-card shadow-md',
           'animate-[drawer-in_.2s_cubic-bezier(.16,1,.3,1)]',
         )}
-        style={{ width }}
+        // 固定 px 宽度可能在窄视口（手机 360/375）下超过视口：aside 靠 right-0 贴右，
+        // 左边缘会落到负 x 被外层 overflow-hidden 硬裁且无法横向滚动，所以夹到视口宽度。
+        style={{ width, maxWidth: '100vw' }}
       >
         {/* 头 */}
         <header className="flex flex-none items-start gap-2 border-b border-border px-5 py-3.5">

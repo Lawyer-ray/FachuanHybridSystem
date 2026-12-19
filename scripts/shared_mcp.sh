@@ -86,6 +86,11 @@ port_open() {
 say() { printf '[mcp] %s\n' "$*"; }
 die() { printf '[mcp] 错误: %s\n' "$*" >&2; exit 1; }
 
+# 端口判据（pids_on_port / port_open）全靠 lsof：缺了它两条探测都静默返回「端口空着」，
+# 于是 status 说没跑、stop 说无需停止、蓝绿以为可以占端口——错得毫无声音。
+# 所以进任何子命令前先把依赖查掉，并给出可直接粘贴的安装命令。
+command -v lsof >/dev/null 2>&1 || die "缺少 lsof：sudo apt-get install -y lsof（Ubuntu/Debian）或 brew install lsof（macOS）"
+
 # ── 跨进程运维互斥锁（同一端口同一时刻只允许一个改运行态的操作）────────────
 # 为什么必须互斥：cmd_bluegreen 的每条判据都建立在「只有我在改运行态」这个前提上。
 # 两条并发 bluegreen 会看到同一个 side 端口「空着」（pick_side_port 的判据就是「当前

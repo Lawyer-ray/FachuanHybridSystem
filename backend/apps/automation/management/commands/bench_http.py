@@ -77,7 +77,9 @@ class Command(BaseCommand):
                             timings.append(ms)
                             statuses["error"] = statuses.get("error", 0) + 1
 
-                await asyncio.gather(*[one(i) for i in range(total)])
+                # 按 concurrency 分批提交：协程/Task 对象数上限为 concurrency，不随 total 增长
+                for start in range(0, total, concurrency):
+                    await asyncio.gather(*[one(i) for i in range(start, min(start + concurrency, total))])
             timings.sort()
             self.stdout.write(
                 json.dumps(_build_report(url, method, total, concurrency, statuses, timings), ensure_ascii=False)

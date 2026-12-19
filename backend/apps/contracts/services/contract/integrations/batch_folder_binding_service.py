@@ -14,7 +14,7 @@ from django.db.models import Count
 from apps.contracts.models import Contract, ContractTypeFolderRootPreset
 from apps.contracts.services.folder.folder_binding_service import FolderBindingService
 from apps.core.exceptions import ValidationException
-from apps.core.infrastructure.subprocess_runner import SubprocessRunner
+from apps.core.filesystem.browse_policy import open_folder_in_os
 from apps.core.models.enums import CaseType
 
 logger = logging.getLogger(__name__)
@@ -271,11 +271,9 @@ class ContractBatchFolderBindingService:
             return
         target = self._validate_selected_folder(root_path=root_path, selected_folder_path=folder_path)
         assert isinstance(target, Path)  # storage_type == "local" branch guarantees Path
-        SubprocessRunner(allowed_programs={"open"}).run(
-            args=["open", target.as_posix()],
-            timeout_seconds=5,
-            check=False,
-        )
+        opened, reason = open_folder_in_os(target.as_posix())
+        if not opened:
+            raise ValidationException(message=reason, code="OPEN_FOLDER_FAILED")
 
     # ------------------------------------------------------------------
     # 预览逻辑

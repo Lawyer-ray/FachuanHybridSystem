@@ -75,6 +75,8 @@ describe('OfficeView', () => {
       expect(getEditorConfig).toHaveBeenCalledWith('/api/v1/inbox/x', 'a.docx', 'review', 'v2', '')
     })
     await waitFor(() => expect(docEditor).toHaveBeenCalled())
+    // DocsAPI 已就绪 → 不该再往 head 里插一份 api.js（同页多实例共用一份）
+    expect(document.head.querySelectorAll('script[src*="documents/api.js"]').length).toBe(0)
 
     // config 原样交给 DS（含后端签名的 token，前端没见过密钥）
     const passed = docEditor.mock.calls[0] as unknown as [HTMLElement, Record<string, unknown>]

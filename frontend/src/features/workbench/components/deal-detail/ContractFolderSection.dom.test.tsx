@@ -8,7 +8,8 @@
  *    看着像树里的一项）；
  * 3. 改绑定是**选目录**而不是手抄路径：列表里点一行 → 提交的就是那一行；
  * 4. 换目录（「上一级」/「转到」）**不会先把列表清空**——否则就是肉眼可见的「闪一下」；
- * 5. `standalone`（专项页独卡）不画那条上分隔线：卡里只有一节时它会悬在卡片顶边。
+ * 5. `standalone`（专项页独卡）不画那条上分隔线：卡里只有一节时它会悬在卡片顶边；
+ * 6. 读绑定这段三态走 `AsyncState`：挂起时有 `role="status"` 播报，失败时有 `role="alert"`。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -76,6 +77,27 @@ describe('ContractFolderSection', () => {
     expect(api.listFolderEntries).not.toHaveBeenCalled()
     // 绑定选择器是弹窗里的懒加载：没打开就不该请求服务器目录
     expect(api.browseContractFolders).not.toHaveBeenCalled()
+  })
+
+  it('读绑定挂起：走 LoadingBlock（容器带 role="status"，读屏能播报正在加载）', async () => {
+    // 永不 resolve：停在 bindingQ 的 pending 分支
+    api.getContractFolderBinding.mockImplementation(() => new Promise(() => {}))
+    const { container } = wrap(<ContractFolderSection contractId={7} />)
+
+    expect(await screen.findByText(/正在读取绑定…/)).toBeTruthy()
+    expect(container.querySelector('[role="status"]')).not.toBeNull()
+  })
+
+  it('读绑定失败：错误容器带 role="alert"，点「重试」重新查一次绑定', async () => {
+    api.getContractFolderBinding.mockRejectedValueOnce(new Error('绑定服务不可用'))
+    api.getContractFolderBinding.mockResolvedValue(null)
+    const { container } = wrap(<ContractFolderSection contractId={7} />)
+
+    expect(await screen.findByText('文件夹绑定读取失败')).toBeTruthy()
+    expect(container.querySelector('[role="alert"]')).not.toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText(/还没有绑定合同文件夹/)).toBeTruthy()
   })
 
   it('已绑定：渲染目录树（这时才请求 folder-entries）', async () => {

@@ -10,7 +10,7 @@
  * ## 语义：绑「下一个新会话」，不是给当前会话换人
  *
  * `bot_id` 与 `agent_kind` 一样**只在建会话时生效**：后端拿 Bot 的
- * `agent_kind` / `model` 落到新会话上，此后会话自带这两个属性，改 Bot 影响不到
+ * `agent_kind` / `model` 落到新会话上。改 Bot 的后端影响不到
  * 已建的会话。所以这个槽有三种取值：
  *
  * - `null`：不指定（裸会话，后端走部署默认）——也是**每个新对话的初值**；
@@ -30,6 +30,7 @@
  * 另一个业务范围里莫名其妙地继承上一个案子的跑法。
  */
 
+import { storeAnswerAgents, storeAnswerModels } from '../persistence'
 import type { CopilotState } from '../types'
 import type { Slice } from './slice'
 
@@ -42,6 +43,13 @@ export const createBotSlice: Slice<BotSlice> = (set, get) => ({
     // 同一个值不写：这个槽同时被「用户点选」与「按会话回填」两条路径写，
     // 值没变时返回同一个 state 对象，zustand 靠引用相等跳过通知（同 withActiveRuns 口径）
     if (get().selectedBotId === id) return
+    // 新对话显式换收件人时，不让上次的多栏/模型偏好覆盖 Bot。会话回填不触碰用户逐栏选择。
+    if (id && !get().sessionId) {
+      storeAnswerAgents(null, [])
+      storeAnswerModels(null, {})
+      set({ selectedBotId: id, answerAgents: [], answerModels: {} })
+      return
+    }
     set({ selectedBotId: id })
   },
 })

@@ -11,6 +11,7 @@ from django.utils import timezone
 from ninja import Router
 
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -51,7 +52,7 @@ async def download_case_template(request: Any, case_id: int, template_id: int) -
         raise ValidationException(message="模板文件路径为空", code="TEMPLATE_FILE_EMPTY", errors={})
 
     context_builder = EnhancedContextBuilder()
-    context = await asyncio.to_thread(context_builder.build_context, {"case": case, "case_id": case.id})
+    context = await parallel_db(context_builder.build_context)({"case": case, "case_id": case.id})
     renderer = DocxRenderer()
     content = await asyncio.to_thread(renderer.render, file_path, context)
 

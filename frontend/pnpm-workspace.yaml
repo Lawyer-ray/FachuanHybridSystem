@@ -1,3 +1,7 @@
+# 依赖冷却期：新版本发布后 24h（1440 分钟）才允许装，给供应链投毒（偷 npm 账号后
+# 立刻发一版恶意包）留一个被发现 + 下架的窗口。紧急需要某个新版本时，在下面的
+# `minimumReleaseAgeExclude` 里列 `包名@版本` 豁免（已在用的 eslint 工具链就是）。
+minimumReleaseAge: 1440
 allowBuilds:
   '@swc/core': true
 minimumReleaseAgeExclude:

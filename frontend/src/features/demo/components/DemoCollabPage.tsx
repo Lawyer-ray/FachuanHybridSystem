@@ -318,7 +318,7 @@ export function DemoCollabPage() {
           <ProjectView
             note={note || '（客户尚未留言）'}
             aiState={aiState}
-            findingsCount={AI_FINDINGS.length}
+            findings={AI_FINDINGS}
             activity={activity}
             readOnly
             onBack={() => setClientProject(false)}
@@ -388,7 +388,7 @@ export function DemoCollabPage() {
         <ProjectView
           note={note || '（客户尚未留言）'}
           aiState={aiState}
-          findingsCount={AI_FINDINGS.length}
+          findings={AI_FINDINGS}
           activity={activity}
           onStartReview={() => {
             if (!playing) void actions.startReview()

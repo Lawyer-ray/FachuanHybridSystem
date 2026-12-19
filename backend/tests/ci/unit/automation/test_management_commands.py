@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -51,6 +52,32 @@ class TestClearTokenCacheCommand:
         with pytest.raises(CommandError):
             cmd.handle(all=False, site=None, account=[], blacklist=False, execute=False)
 
+    def test_missing_token_cache_manager_raises_command_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.automation.management.commands import clear_token_cache
+
+        monkeypatch.setattr(clear_token_cache, "TokenCacheManager", None)
+        cmd = clear_token_cache.Command()
+        cmd.stdout = MagicMock()
+        with pytest.raises(CommandError, match="TokenCacheManager"):
+            cmd.handle(all=False, site="test_site", account=[], blacklist=False, execute=False)
+
+
+class TestOptimizeTokenPerformanceCommand:
+    def test_missing_plugin_raises_command_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.automation.management.commands import optimize_token_performance
+
+        monkeypatch.setattr(optimize_token_performance, "history_recorder", None)
+        cmd = optimize_token_performance.Command()
+        cmd.stdout = MagicMock()
+        with pytest.raises(CommandError, match="court_automation"):
+            cmd.handle(
+                cleanup_days=30,
+                warm_cache=None,
+                health_check=False,
+                optimize_concurrency=False,
+                reset_metrics=False,
+            )
+
 
 class TestDownloadOcrModelsCommand:
     def test_handle_success(self) -> None:
@@ -78,8 +105,20 @@ class TestDownloadOcrModelsCommand:
 
         with patch("apps.automation.services.ocr.get_ocr_engine") as mock_ocr:
             mock_ocr.side_effect = RuntimeError("download failed")
-            cmd.handle()
+            with pytest.raises(CommandError):
+                cmd.handle()
             cmd.stdout.write.assert_called()
+
+    def test_run_from_argv_failure_exits_nonzero(self) -> None:
+        """模型初始化失败时命令必须以非 0 退出码结束，避免调用方误判为成功。"""
+        from apps.automation.management.commands.download_ocr_models import Command
+
+        with patch("apps.automation.services.ocr.get_ocr_engine") as mock_ocr:
+            mock_ocr.side_effect = RuntimeError("download failed")
+            with pytest.raises(SystemExit) as exc_info:
+                Command().run_from_argv(["manage.py", "download_ocr_models"])
+
+        assert exc_info.value.code != 0
 
 
 class TestBenchHttpCommand:
@@ -99,6 +138,41 @@ class TestBenchHttpCommand:
 
         report = _build_report("http://test.com", "GET", 0, 1, {}, [])
         assert report["latency_ms"]["min"] is None
+
+
+class TestBenchHttpBoundedDispatch:
+    def test_task_count_bounded_by_concurrency(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from django.core.management import call_command
+
+        from apps.automation.management.commands import bench_http
+
+        concurrency = 4
+        peak_tasks = 0
+
+        class _FakeAsyncClient:
+            status_code = 200
+
+            def __init__(self, *args: object, **kwargs: object) -> None: ...
+
+            async def __aenter__(self) -> _FakeAsyncClient:
+                return self
+
+            async def __aexit__(self, *exc: object) -> bool:
+                return False
+
+            async def request(self, method: str, url: str, **kwargs: object) -> _FakeAsyncClient:
+                nonlocal peak_tasks
+                await asyncio.sleep(0)
+                peak_tasks = max(peak_tasks, len(asyncio.all_tasks()))
+                return self
+
+        monkeypatch.setattr(bench_http.httpx, "AsyncClient", _FakeAsyncClient)
+        call_command(
+            "bench_http", "--url", "http://127.0.0.1:1/bench", "--requests", "200", "--concurrency", str(concurrency)
+        )
+
+        # 事件循环里只应有 1 个 run() 主任务 + 至多 concurrency 个在飞任务
+        assert peak_tasks <= concurrency + 1
 
 
 class TestBenchHttpParseFunctions:

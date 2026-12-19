@@ -81,6 +81,8 @@ export function ReviewView({
   evidence: EvidenceItem[] | null
 }) {
   const [mode, setMode] = useState<ReviewEditorMode>('review')
+  /** 版本链面板开合：与真实复审页一样「点开才看」，不占首屏 */
+  const [showVersions, setShowVersions] = useState(false)
   const total = revisions.length
   const pending = revisions.filter((r) => r.status === 'pending').length
 
@@ -119,6 +121,8 @@ export function ReviewView({
           ))}
           <button
             type="button"
+            aria-expanded={showVersions}
+            onClick={() => setShowVersions((open) => !open)}
             className="inline-flex h-[31px] items-center gap-1.5 rounded-card border border-border bg-card px-2.5 text-small text-secondary-foreground transition-colors hover:bg-secondary"
           >
             <GitBranch className="size-3.5" />
@@ -221,7 +225,29 @@ export function ReviewView({
               核验《外商经营法》第 8 条
             </button>
             <VerifyCard state={verify} />
-            {version >= 2 && (
+            {showVersions && (
+              <div className="rounded-ctl border border-border bg-muted px-2.5 py-2 text-meta">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-secondary-foreground">版本链</span>
+                  <button
+                    type="button"
+                    className="text-meta text-muted-foreground transition-colors hover:text-foreground"
+                    onClick={() => setShowVersions(false)}
+                  >
+                    收起
+                  </button>
+                </div>
+                <ol className="mt-1.5 space-y-1 text-muted-foreground">
+                  <li>V1 客户来稿</li>
+                  <li className={version >= 2 ? 'text-status-green-fg' : undefined}>
+                    {version >= 2
+                      ? `V2 律师修订版（${docClosed ? '已定稿' : '待保存'}）`
+                      : '尚未定稿，暂无下一版'}
+                  </li>
+                </ol>
+              </div>
+            )}
+            {version >= 2 && !showVersions && (
               <div data-demo={T.versionCard} className="rounded-ctl border border-status-green/30 bg-status-green-bg px-2.5 py-2 text-meta text-status-green-fg">
                 版本链：V1 客户来稿 → <b>V2 律师修订版</b>（{docClosed ? '已定稿' : '待保存'}）
               </div>

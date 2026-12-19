@@ -20,16 +20,42 @@ from pathlib import Path
 from typing import Any
 
 from mcp_server.client import client
+from mcp_server.config import mcp_file_roots
 
 #: `respondents[2].name` / `measures[0].freeze_start` / `court_name`
 _PATH_RE = re.compile(r"^(?P<field>[A-Za-z_]+)(?:\[(?P<index>\d+)\])?(?:\.(?P<key>[A-Za-z_]+))?$")
 
-#: file_paths 来自 LLM，不能直接信任：先在本进程拦住设备/系统文件（/dev/zero 会把
-#: 共享 MCP 进程读爆）、非普通文件、超大文件与过多文件；后端另有 10 份/20MB 校验，
-#: 但那时内容已经整份读进内存了。
+#: file_paths 来自 LLM，不能直接信任：先在本进程拦住白名单根之外、设备/系统文件
+#: （/dev/zero 会把共享 MCP 进程读爆）、非普通文件、超大文件与过多文件；后端另有
+#: 10 份/20MB 校验，但那时内容已经整份读进内存了。
 _MAX_FILE_COUNT = 20
-_MAX_FILE_BYTES = 50 * 1024 * 1024
+_MAX_FILE_BYTES = 20 * 1024 * 1024
+_MAX_TOTAL_BYTES = 40 * 1024 * 1024
 _FORBIDDEN_PATH_ROOTS = ("/dev", "/proc", "/sys")
+
+
+def _readable_file(raw: str) -> tuple[Path, int]:
+    """校验一条 ``file_paths``，返回 (已解析路径, 字节数)；不合法抛 ValueError，不读字节。
+
+    两重校验各司其职：直接用符号链接一律拒（原路径 ``is_symlink``），因为根内的链接
+    可以指向根外；解析后再要求落在 ``mcp_file_roots()`` 任一白名单根内，挡住跨目录逃逸。
+    字节数用 ``stat().st_size`` 取，读完才校验就把内存峰值交给了调用方。
+    """
+    path = Path(raw).expanduser()
+    if path.is_symlink():
+        raise ValueError(f"不允许读取符号链接：{raw}")
+    resolved = path.resolve()
+    if any(resolved.is_relative_to(root) for root in _FORBIDDEN_PATH_ROOTS):
+        raise ValueError(f"不允许读取系统路径：{raw}")
+    roots = [root.expanduser().resolve() for root in mcp_file_roots()]
+    if not any(resolved.is_relative_to(root) for root in roots):
+        raise ValueError(f"路径不在允许读取的目录内：{raw}")
+    if not resolved.is_file():
+        raise ValueError(f"不是可读的常规文件：{raw}")
+    size = resolved.stat().st_size
+    if size > _MAX_FILE_BYTES:
+        raise ValueError(f"单个文书不能超过 {_MAX_FILE_BYTES // (1024 * 1024)}MB：{path.name}")
+    return resolved, size
 
 
 def _content_type(name: str) -> str:
@@ -40,24 +66,24 @@ def _content_type(name: str) -> str:
 def extract_renewal_draft(file_paths: list[str]) -> dict[str, Any]:
     """从本机上的法院文书抽取《续封申请书》要素（可一次给多份，跨文书合并同一账户）。
 
-    file_paths 是**服务端可见的绝对路径**（如收件箱附件、案件文件夹里的文件）。
+    file_paths 是**服务端可见的绝对路径**（如收件箱附件、案件文件夹里的文件），且必须落在
+    服务端配置的允许目录内（不在目录内、符号链接、单份超 20MB 或合计超 40MB 直接报错）。
     返回的 draft 含 missing（缺哪些字段）与 warnings；degraded=true 表示 AI 未参与、
     字段由规则抽取，必须逐项核对。识别可能耗时数十秒（扫描件要过 OCR）。
     """
     if len(file_paths) > _MAX_FILE_COUNT:
         raise ValueError(f"一次最多读取 {_MAX_FILE_COUNT} 份文书，收到 {len(file_paths)} 份")
     files: list[tuple[str, tuple[str, bytes, str]]] = []
+    total_bytes = 0
     for raw in file_paths:
-        path = Path(raw).expanduser()
-        resolved = path.resolve()
-        if any(resolved.is_relative_to(root) for root in _FORBIDDEN_PATH_ROOTS):
-            raise ValueError(f"不允许读取系统路径：{raw}")
-        if not resolved.is_file():
-            raise ValueError(f"不是可读的常规文件：{raw}")
-        size = resolved.stat().st_size
-        if size > _MAX_FILE_BYTES:
-            raise ValueError(f"单个文书不能超过 {_MAX_FILE_BYTES // (1024 * 1024)}MB：{path.name}")
-        files.append(("files", (path.name, resolved.read_bytes(), _content_type(path.name))))
+        resolved, size = _readable_file(raw)
+        total_bytes += size
+        if total_bytes > _MAX_TOTAL_BYTES:
+            raise ValueError(
+                f"一次读取的文书合计不能超过 {_MAX_TOTAL_BYTES // (1024 * 1024)}MB："
+                f"累计到 {raw} 时为 {total_bytes} 字节"
+            )
+        files.append(("files", (resolved.name, resolved.read_bytes(), _content_type(resolved.name))))
     result: dict[str, Any] = client.upload("/documents/preservation-renewal/extract", files)
     return result
 
@@ -148,6 +174,7 @@ def update_renewal_draft(draft: dict[str, Any], changes: list[dict[str, Any]]) -
 
     result = finalize_draft(updated)
     return {**result.model_dump(mode="json"), "changed": applied}
+
 
 def resolve_renewal_window(
     asset_type: str,

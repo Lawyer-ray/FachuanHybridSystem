@@ -4,7 +4,8 @@ import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-quer
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { useToday } from '@/hooks/use-today'
 import { errMessage } from '@/lib/errors'
-import { listContractsPage, listLawyers } from '../api'
+import { listContractsPage } from '../api'
+import { useAssignedLawyers } from './use-assigned-lawyers'
 import { buildDeals } from '../domain'
 import type { ContractPageResponse, WorkbenchDeal, WorkbenchFilter } from '../types'
 
@@ -84,7 +85,7 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
     staleTime: 60_000,
     placeholderData: keepPreviousData,
   })
-  const lawyers = useQuery({ queryKey: workbenchKeys.lawyers, queryFn: listLawyers, staleTime: 60_000 })
+  const lawyers = useAssignedLawyers(pageQuery.data?.items ?? [])
 
   // useToday 跨零点/后台切回重算：整夜不关的办案页不会把「今日到期」
   // 口径冻结在昨天（旧 useMemo([]) 挂载即定格的缺陷）
@@ -92,8 +93,7 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
 
   // 不把律师表当列表的前置条件：buildDeals 的姓名取 assignment 自带的
   // lawyer_name（首屏必有），律师表只补 phone/license/firm——晚到只会让这三列
-  // 从空变成有值，不必让整张列表陪它等。此前 && lawyers.data 让首屏同时等两个
-  // 请求（其中一个是 500 人全量），是 /projects 首屏慢的主因。
+  // 从空变成有值，不必让整张列表陪它等。
   const deals = useMemo(
     () => (pageQuery.data ? buildDeals(pageQuery.data.items, lawyers.data ?? [], today) : []),
     [pageQuery.data, lawyers.data, today],
@@ -121,12 +121,12 @@ export function useWorkbenchData(filter: WorkbenchFilter, page: number): Workben
     facets: facetData ?? null,
     totalContracts,
     activeCount: statusCounts['active'] ?? 0,
-    // 只看合同页请求：律师表（500 人全量）与列表渲染无强依赖，不该阻塞首屏
+    // 只看合同页请求，补充信息不阻塞首屏
     isLoading: pageQuery.isPending,
     error: error ? errMessage(error, '办案数据加载失败') : null,
     refetch: () => {
       void pageQuery.refetch()
-      void lawyers.refetch()
+      if (lawyers.isEnabled) void lawyers.refetch()
     },
   }
 }

@@ -53,6 +53,7 @@ from PIL import Image
 from .disagreement_judge import BLOCKED_DOMAINS, DOMAIN_TEXT, is_enabled
 from .dual_engine import EngineDisagreement, disagreement_key
 from .field_verification import verify_field
+from .pixmap_limits import safe_get_pixmap
 
 logger = logging.getLogger("apps.pdf_splitting")
 
@@ -216,7 +217,7 @@ def _render_page(pdf_path: Path, page_no: int, dpi: int, angle: int) -> bytes:
     with fitz.open(pdf_path.as_posix()) as doc:
         if page_no < 1 or page_no > doc.page_count:
             raise ValueError(f"页号越界: {page_no}/{doc.page_count}")
-        pix = doc[page_no - 1].get_pixmap(dpi=dpi)
+        pix = safe_get_pixmap(doc[page_no - 1], dpi=dpi)
         # fitz 的 stub 把 tobytes 标成 Any；显式标注避免 no-any-return（不改行为）
         payload: bytes = pix.tobytes("png")
     if not angle:

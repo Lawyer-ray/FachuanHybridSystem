@@ -1,10 +1,10 @@
 # 🖨️ 批量打印（batch_printing）
 
-把批量上传的 PDF/DOCX 按文件名关键词匹配到「打印机 + 打印预置」，在 macOS 上通过 CUPS `lp` 命令静默批量打印。**平台强绑定 macOS**（依赖 CUPS 与 Apple 打印预置 plist 格式）。
+把批量上传的 PDF/DOCX 按文件名关键词匹配到「打印机 + 打印预置」，通过 CUPS `lp` 命令静默批量打印。**平台支持：macOS plist + Linux CUPS lpoptions**——macOS 解析 Apple 打印预置 plist（一条 plist 可含多条预置）；Linux 用 `lpstat -p` 列打印机、`lpoptions -p <printer>` 读当前默认选项，每台打印机只落一条「系统默认」预置（自定义命名预置不支持）；其他平台记 warning 并返回空，不做任何同步。两条分支都用 `lpoptions -p <printer> -l` 校验驱动支持选项。
 
 ## 功能概述
 
-- 自动发现 macOS 打印预置：解析 `~/Library/Preferences/com.apple.print.custompresets.forprinter.*.plist` 并快照入库，含 `lpoptions -l` 驱动参数校验
+- 自动发现本机打印预置并快照入库：macOS 解析 `~/Library/Preferences/com.apple.print.custompresets.forprinter.*.plist`，Linux 走 CUPS `lpstat -p` + `lpoptions -p <printer>`，含 `lpoptions -l` 驱动参数校验；快照来源记为 `mac_plist` / `cups_lpoptions`，同步只清理同来源的陈旧行
 - 关键词路由规则：按「文件名关键词 → 打印预置」配置规则，保存时自动同步预置所属打印机；执行时按优先级匹配
 - 批量上传 PDF/DOCX 创建打印任务；DOCX 经 LibreOffice headless 转 PDF 后打印
 - 逐文件执行 `lp -d 打印机 -o k=v ...` 静默打印，记录 CUPS 任务 ID；未命中任何规则的文件直接判失败
@@ -71,9 +71,9 @@ batch_printing/
 
 ## 外部集成
 
-- macOS `lp` / `lpoptions` 子进程（CUPS 打印）
+- `lp` / `lpoptions` / `lpstat` 子进程（CUPS 打印，macOS 与 Linux 通用）
 - LibreOffice soffice headless（DOCX → PDF，经 `apps.core.services.libreoffice`）
-- 读取用户 `~/Library/Preferences` 打印预置 plist
+- 读取用户 `~/Library/Preferences` 打印预置 plist（仅 macOS 发现分支使用）
 
 ## 依赖模块
 

@@ -127,9 +127,7 @@ def _post_files(
     client: TestAsyncClient, files: list[SimpleUploadedFile], *, user: Any, case_id: int | None = None
 ) -> Any:
     data = {"case_id": str(case_id)} if case_id is not None else None
-    return async_to_sync(client.post)(
-        f"{PREFIX}/extract", data=data, user=user, FILES=MultiValueDict({"files": files})
-    )
+    return async_to_sync(client.post)(f"{PREFIX}/extract", data=data, user=user, FILES=MultiValueDict({"files": files}))
 
 
 def _post_json(client: TestAsyncClient, path: str, payload: Any, *, user: Any) -> Any:
@@ -318,9 +316,7 @@ def test_render_failure_records_failed(
     assert not record.output_file
 
 
-def test_download_rejects_record_without_output(
-    client: TestAsyncClient, lawyer: Any, media_root: Any
-) -> None:
+def test_download_rejects_record_without_output(client: TestAsyncClient, lawyer: Any, media_root: Any) -> None:
     """只识别过（draft）的记录没有产物：404，而不是 500 或空文件。"""
     record = create_extract_record(
         draft=_draft(), original_names=["示例裁定书.pdf"], source_files=[], created_by=lawyer
@@ -543,9 +539,7 @@ def test_extract_rejects_foreign_case_id(client: TestAsyncClient, lawyer: Any, m
     assert not PreservationRenewalRecord.objects.exists(), "无权限的请求连失败留痕都不该落"
 
 
-def test_extract_stream_rejects_foreign_case_id(
-    client: TestAsyncClient, lawyer: Any, media_root: Any
-) -> None:
+def test_extract_stream_rejects_foreign_case_id(client: TestAsyncClient, lawyer: Any, media_root: Any) -> None:
     """流式端点同一口径：访问权在开流之前校验，无权直接 403 而不是流里回 error 行。"""
     other = LawyerFactory()
     case = CaseFactory()
@@ -560,6 +554,28 @@ def test_extract_stream_rejects_foreign_case_id(
 
     assert response.status_code == 403, response.content
     assert response.json().get("code")
+
+
+def test_extract_stream_disables_proxy_buffering(
+    client: TestAsyncClient, lawyer: Any, media_root: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NDJSON 流必须禁 nginx 缓冲（X-Accel-Buffering: no），否则进度行会憋在代理缓冲区里。"""
+    draft = _draft().model_copy(update={"facts_paragraph": "抽取层已给正文"})
+    monkeypatch.setattr(renewal_api, "_extract_draft_stream", lambda payload, on_stage: draft)
+
+    response = async_to_sync(client.post)(
+        f"{PREFIX}/extract/stream",
+        data={},
+        user=lawyer,
+        FILES=MultiValueDict({"files": [_pdf()]}),
+    )
+
+    assert response.status_code == 200, response.content
+    assert response["Content-Type"].startswith("application/x-ndjson")
+    assert response["Cache-Control"] == "no-store"
+    assert response["X-Accel-Buffering"] == "no"
+
+    # 只锁响应头：_lines() 是异步生成器，同步上下文里迭代它不产出数据（真实消费走 ASGI）
 
 
 def test_extract_writes_no_court_contacts(
@@ -591,9 +607,7 @@ def _docx_paragraphs(content: bytes) -> list[str]:
     return [paragraph.text for paragraph in Document(io.BytesIO(content)).paragraphs]
 
 
-def test_render_attached_never_prints_court_contacts(
-    lawyer: Any, media_root: Any
-) -> None:
+def test_render_attached_never_prints_court_contacts(lawyer: Any, media_root: Any) -> None:
     """正文到法院名称就结束：**不写收件人 / 电话 / 收件地址**（2026-12-03 用户定）。
 
     锁的是**文本级**断言：以前只有「contacts 必须被补齐」的字段级断言，把这行印进
@@ -620,9 +634,7 @@ def test_render_attached_never_prints_court_contacts(
         assert banned not in body, f"续封申请书正文不该出现「{banned}」"
 
 
-def test_render_attached_ignores_legacy_court_contacts_in_draft(
-    lawyer: Any, media_root: Any
-) -> None:
+def test_render_attached_ignores_legacy_court_contacts_in_draft(lawyer: Any, media_root: Any) -> None:
     """老草稿里残留的 ``court_contacts`` 一律不渲染：字段已从契约删除，历史数据不能漏进正文。"""
     from django.test import Client
 
@@ -645,9 +657,7 @@ def test_render_attached_ignores_legacy_court_contacts_in_draft(
     assert "示例书记员" not in body and "联系人" not in body
 
 
-def test_record_list_has_no_court_contacts(
-    client: TestAsyncClient, lawyer: Any, media_root: Any
-) -> None:
+def test_record_list_has_no_court_contacts(client: TestAsyncClient, lawyer: Any, media_root: Any) -> None:
     """留痕列表不再下发 ``contacts``；老 ``draft_json`` 里存过也不发、不报错。"""
     draft = _draft().model_dump(mode="json")
     draft["court_contacts"] = [{"role": ContactRole.CLERK.value, "name": "示例书记员"}]

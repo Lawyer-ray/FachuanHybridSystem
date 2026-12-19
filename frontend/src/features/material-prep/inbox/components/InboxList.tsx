@@ -8,6 +8,7 @@ import { groupByTime } from '../domain'
 import type { DeskViewMode } from '../../components/desk-toolbar-types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
 import { useReturnedFilings } from '../hooks/use-inbox'
+import { useInboxViewport } from '../hooks/use-inbox-viewport'
 import { INBOX_CARD_GRID_CLASS } from '../view-fit'
 import { AttachmentPreview } from './AttachmentPreview'
 import { InboxCardItem } from './InboxCardItem'
@@ -74,6 +75,7 @@ export function InboxList({
 }) {
   const groups = groupByTime(rows)
   const isCardWall = viewMode === 'grid'
+  const { rootRef, forRow } = useInboxViewport(rows, isCardWall)
 
   // 归位台账**一次按当前页取全**，不在行/卡里各自请求：一屏几十条就会是几十条并发。
   // ids 用 rows 记忆化：rows 本身已由 InboxView 的 useMemo 稳定，换页/换搜索才变 key。
@@ -121,7 +123,7 @@ export function InboxList({
   const narrowed = Boolean(search.trim()) || unreadOnly
 
   return (
-    <div className="@container min-h-0 flex-1 overflow-y-auto">
+    <div ref={rootRef} className="@container min-h-0 flex-1 overflow-y-auto">
       {error != null && (
         <div className="p-4">
           <ErrorBlock error={error} fallback={errMessage(error, '收件箱加载失败')} />
@@ -165,6 +167,7 @@ export function InboxList({
                 {group.rows.map((row) => (
                   <InboxCardItem
                     key={row.id}
+                    viewport={preview.target?.messageId === row.id ? undefined : forRow(row.id)}
                     row={row}
                     active={activeId === row.id}
                     onSelect={onSelect}
@@ -179,6 +182,7 @@ export function InboxList({
                 {group.rows.map((row) => (
                   <InboxRowItem
                     key={row.id}
+                    viewport={forRow(row.id)}
                     row={row}
                     active={activeId === row.id}
                     onSelect={onSelect}

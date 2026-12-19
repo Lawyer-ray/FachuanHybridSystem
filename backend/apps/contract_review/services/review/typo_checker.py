@@ -5,6 +5,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.llm.exceptions import LLMBackendUnavailableError
 from apps.core.llm.prompts.untrusted import UNTRUSTED_DOCUMENT_RULE, wrap_untrusted_document
 from apps.core.llm.service import LLMService
@@ -44,7 +45,9 @@ class TypoChecker:  # pragma: no cover
         # 按批次并行执行，结果按原始批次顺序合并
         results_by_start: dict[int, list[TypoResult]] = {}
         with ThreadPoolExecutor(max_workers=min(len(batches), 4)) as pool:
-            futures = {pool.submit(self._check_single_batch, text, model_name): start for start, text in batches}
+            futures = {
+                pool.submit(db_worker(self._check_single_batch), text, model_name): start for start, text in batches
+            }
             for future in as_completed(futures):
                 start = futures[future]
                 try:

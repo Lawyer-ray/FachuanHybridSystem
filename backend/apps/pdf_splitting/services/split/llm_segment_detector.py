@@ -20,6 +20,7 @@ import re
 import threading
 from typing import Any
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.llm.structured_output import parse_json_content
 from apps.core.services.storage_service import sanitize_upload_filename
 from apps.pdf_splitting.models import PdfSplitReviewFlag, PdfSplitSegmentType
@@ -283,7 +284,7 @@ class LLMSegmentDetector:
             except Exception as exc:  # 原样回传调用方；只捕 Exception，KI/SystemExit 让线程自然结束走超时路径
                 outcome["error"] = exc
 
-        worker = threading.Thread(target=_run, daemon=True, name="pdf-split-llm-wall")
+        worker = threading.Thread(target=db_worker(_run), daemon=True, name="pdf-split-llm-wall")
         worker.start()
         worker.join(wall)
         if worker.is_alive():

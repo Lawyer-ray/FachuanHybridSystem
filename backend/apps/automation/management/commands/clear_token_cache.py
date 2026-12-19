@@ -8,10 +8,21 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
-try:
-    from plugins.court_automation.token.cache_manager import TokenCacheManager
-except ImportError:
-    TokenCacheManager = None  # type: ignore[assignment,misc]
+
+def _load_token_cache_manager() -> Any:
+    """插件类加载器；插件缺席（CI 无私有子模块）返回 None，由 handle() 守卫报错。
+
+    走函数而非 `try: import ... except ImportError: X = None  # type: ignore`：
+    plugins 子模块本地在位 / CI 缺席两态下，同一行 ignore 必有一侧被报 unused-ignore。
+    """
+    try:
+        from plugins.court_automation.token.cache_manager import TokenCacheManager
+    except ImportError:
+        return None
+    return TokenCacheManager
+
+
+TokenCacheManager: Any = _load_token_cache_manager()
 
 
 class Command(BaseCommand):
@@ -25,6 +36,8 @@ class Command(BaseCommand):
         parser.add_argument("--execute", action="store_true", default=False, help="实际执行;不传则仅输出计划")
 
     def handle(self, *args, **options: Any) -> None:  # type: ignore[no-untyped-def]  # pragma: no cover
+        if TokenCacheManager is None:
+            raise CommandError("TokenCacheManager 不可用:court_automation 插件未安装或导入失败")
         manager = TokenCacheManager()
         site = options.get("site") or None
         accounts: list[Any] = list(options.get("account") or [])
@@ -44,7 +57,7 @@ class Command(BaseCommand):
             manager.clear_all_cache()
             self.stdout.write(self.style.SUCCESS("已执行:全量清理 token 缓存"))
             return
-        manager.invalidate_site_cache(site, accounts=accounts or None)  # type: ignore[arg-type]
+        manager.invalidate_site_cache(site, accounts=accounts or None)
         if do_blacklist:
             manager.invalidate_blacklist_cache()
         masked: list[Any] = []

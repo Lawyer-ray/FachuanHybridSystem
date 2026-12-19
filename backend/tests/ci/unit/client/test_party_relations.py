@@ -13,7 +13,7 @@ from apps.automation.models import GsxtReportTask
 from apps.cases.models import CaseParty
 from apps.client.models import Client, PropertyClue
 from apps.client.services.client_mutation_service import ClientMutationService
-from apps.client.services.client_relation_service import ClientRelationService
+from apps.client.services.client_relation_service import DETAIL_LIMIT, ClientRelationService
 from apps.contracts.models import ContractParty, SupplementaryAgreement, SupplementaryAgreementParty
 from apps.core.exceptions import ValidationException
 from apps.testing.factories import CaseFactory, ClientFactory, ContractFactory
@@ -108,6 +108,27 @@ def test_no_relations_is_deletable(authenticated_client):
     assert data["supplementary_agreements"] == []
     assert data["gsxt_tasks"] == []
     assert data["property_clues"] == []
+
+
+@pytest.mark.django_db
+def test_relation_details_are_capped_while_blockers_keep_full_count(authenticated_client):
+    """明细每组有上限，完整数量仍由 blockers 的 count 给出（deletable 口径不受截断影响）。"""
+    client = ClientFactory(name="明细上限客户", client_type=Client.NATURAL, is_our_client=True)
+    total = DETAIL_LIMIT + 5
+    PropertyClue.objects.bulk_create(
+        [PropertyClue(client=client, clue_type=PropertyClue.BANK, content=f"账户 {i}") for i in range(total)]
+    )
+    GsxtReportTask.objects.bulk_create([GsxtReportTask(client=client, company_name=f"企业 {i}") for i in range(total)])
+
+    data = authenticated_client.get(_url(client.pk)).json()
+
+    assert len(data["property_clues"]) == DETAIL_LIMIT
+    assert len(data["gsxt_tasks"]) == DETAIL_LIMIT
+    assert data["deletable"] is False
+    assert {(item["kind"], item["count"]) for item in data["blockers"]} == {
+        ("gsxt", total),
+        ("clue", total),
+    }
 
 
 @pytest.mark.django_db

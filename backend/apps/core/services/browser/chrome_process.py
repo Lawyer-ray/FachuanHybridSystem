@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -21,6 +22,18 @@ logger = logging.getLogger("apps.core")
 _DEFAULT_CDP_PORT: Final[int] = 9222
 
 
+def _is_snap_chromium(path: str) -> bool:
+    """是否 snap 版 Chromium（含 /usr/bin/chromium-browser 这类 snap 过渡包装脚本）。"""
+    if os.path.realpath(path).startswith("/snap/"):
+        return True
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(512)
+    except OSError:
+        return False
+    return head.startswith(b"#!") and b"snap" in head.lower()
+
+
 def _detect_chrome_path() -> str:  # pragma: no cover
     """自动检测 Chrome 可执行文件路径。"""
     import platform
@@ -29,14 +42,36 @@ def _detect_chrome_path() -> str:  # pragma: no cover
     if system == "darwin":
         return "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
     if system == "linux":
-        import shutil
-
         for name in ("google-chrome", "google-chrome-stable", "chromium-browser", "chromium"):
             found = shutil.which(name)
-            if found:
-                return found
+            if not found:
+                continue
+            # snap 版 chromium 的沙箱禁止 --user-data-dir 指向 /tmp（CDP 启动必静默失败）
+            if _is_snap_chromium(found):
+                logger.warning("跳过 snap 版 Chromium（拒写 /tmp user-data-dir）: %s", found)
+                continue
+            return found
         return "google-chrome"
     return r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+
+def _is_root_user() -> bool:
+    """当前进程是否以 root 运行（Windows 没有 geteuid，视为非 root）。"""
+    geteuid = getattr(os, "geteuid", None)
+    return bool(geteuid is not None and geteuid() == 0)
+
+
+def _needs_headless() -> bool:
+    """Linux 桌面会话缺失（无 DISPLAY 且无 WAYLAND_DISPLAY）时必须走 headless。
+
+    systemd 服务里没有 X11/Wayland 连接，Chrome 带窗口起不来（会直接退出，
+    表现为 CDP 端点一直不 ready）；macOS/Windows 有窗口系统，行为不变。
+    """
+    import platform
+
+    if platform.system().lower() != "linux":
+        return False
+    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
 
 def is_cdp_ready(port: int = _DEFAULT_CDP_PORT) -> bool:  # pragma: no cover
@@ -89,8 +124,14 @@ def launch_chrome(  # pragma: no cover
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-blink-features=AutomationControlled",
-        *(extra_args or []),
     ]
+    if _is_root_user():
+        # root 身份下 Chrome 无法启用 setuid 沙箱（无 /dev/shm 权限、namespace 受限），
+        # 不关沙箱会直接崩在启动阶段；只在 root 时补，普通用户仍保留沙箱。
+        cmd.append("--no-sandbox")
+    if _needs_headless():
+        cmd.append("--headless=new")
+    cmd.extend(extra_args or [])
 
     try:
         process = subprocess.Popen(
@@ -103,7 +144,11 @@ def launch_chrome(  # pragma: no cover
             process._temp_user_data_dir = str(user_data_dir)  # type: ignore[attr-defined]
         logger.info("Chrome 启动成功 (PID=%d, port=%d)", process.pid, port)
     except FileNotFoundError:
-        raise RuntimeError(f"Chrome 未找到: {chrome_path}") from None
+        raise RuntimeError(
+            f"Chrome 未找到: {chrome_path}"
+            "（未安装或路径不对；Ubuntu 装 google-chrome-stable / chromium，"
+            "snap 版 Chromium 不可用）"
+        ) from None
     except OSError as exc:
         raise RuntimeError(f"Chrome 启动失败: {exc}") from exc
 
@@ -157,10 +202,11 @@ def kill_chrome(  # pragma: no cover
         _cleanup_temp_user_data_dir(process)
         return
 
-    # 清理占用端口的孤儿进程
+    # 清理占用端口的孤儿进程（lsof 在 macOS /usr/sbin，Debian/Ubuntu /usr/bin，用 which 解析）
     try:
+        lsof = shutil.which("lsof") or "/usr/sbin/lsof"
         result = subprocess.run(
-            ["/usr/sbin/lsof", "-ti", f":{port}"],
+            [lsof, "-ti", f":{port}"],
             capture_output=True,
             text=True,
             timeout=5,

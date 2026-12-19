@@ -12,6 +12,7 @@ class TaskIn(Schema):
     title: str = ""
     case_id: int | None = None
     contract_id: int | None = None
+    bot_id: str | None = None
 
 
 class TaskOut(Schema):

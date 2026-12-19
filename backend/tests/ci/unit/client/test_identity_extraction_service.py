@@ -560,3 +560,45 @@ class TestPdfRenderPixelCap:
                 _extract_from_image(b"fake", MagicMock())
 
         assert "尺寸过大" in str(excinfo.value)
+
+
+class TestImagePixelCap:
+    """图片路径与 PDF 渲染路径共用 MAX_RENDER_PIXELS 像素上限。
+
+    背景：PIL 只在 >2×MAX_IMAGE_PIXELS（≈179M）时才抛 DecompressionBombError，
+    40M–179M 区间只发告警照常解码，整幅 convert('RGB') 会把数百 MB 位图铺开再重编码。
+    """
+
+    def test_oversized_image_is_rejected_before_convert(self):
+        from PIL import Image as PILImage
+
+        from apps.client.services.identity_extraction.data_classes import OCRExtractionError
+        from apps.client.services.identity_extraction.ocr import _extract_from_image
+
+        huge = MagicMock()
+        huge.size = (8000, 8000)  # 64M 像素：低于 PIL 炸弹阈值，高于 MAX_RENDER_PIXELS
+        huge.width = 8000
+        huge.height = 8000
+        huge.mode = "RGB"
+
+        ocr_service = MagicMock()
+        with patch.object(PILImage, "open", return_value=huge):
+            with pytest.raises(OCRExtractionError) as excinfo:
+                _extract_from_image(b"fake", ocr_service)
+
+        assert "尺寸过大" in str(excinfo.value)
+        huge.convert.assert_not_called()
+        ocr_service.recognize.assert_not_called()
+
+    def test_image_under_cap_still_goes_through_ocr(self):
+        from PIL import Image as PILImage
+
+        from apps.client.services.identity_extraction.ocr import _extract_from_image
+
+        ocr_service = MagicMock()
+        ocr_service.recognize.return_value = "姓名"
+
+        buffer = io.BytesIO()
+        PILImage.new("RGB", (20, 20), "white").save(buffer, format="PNG")
+
+        assert _extract_from_image(buffer.getvalue(), ocr_service) == "姓名"

@@ -71,6 +71,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .limiter import global_limiter, segment_concurrency
 from .split_models import SegmentDraft
 
 logger = logging.getLogger("apps.pdf_splitting")
@@ -97,15 +98,8 @@ DEFAULT_SEGMENT_OVERLAP_PAGES = 8
 #: 一次抖动废掉 6/7 的 LLM 成果。
 DEFAULT_BATCH_RETRY = 2
 
-#: 分段批的并行度。
-#:
-#: 为什么必须并行：7 批串行时每批 80s 左右，累计 560s+，再加重试就顶到
-#: Django-Q 的 600s worker 超时（实测 164 页任务分段阶段跑到 595s 被杀）。
-#: 并行后墙钟约等于最慢那一批，总时长成倍下降。
-#:
-#: 取 4：LLM 服务通常能承受少量并发，且 7 批 / 4 并发 ≈ 2 轮，比全异步
-#: 更不容易把对端打限流。
-DEFAULT_SEGMENT_CONCURRENCY = 4
+# 分段批并行度：默认值与取值依据在 ``limiter.DEFAULT_SEGMENT_CONCURRENCY``（4），
+# 由 ``PDF_SPLIT_SEGMENT_CONCURRENCY`` 覆盖；两个线程池的池大小都读 ``segment_concurrency()``。
 
 
 def plan_segment_windows(
@@ -344,6 +338,13 @@ def detect_in_batches(
             )
             return window, cached[1], cached[0]
 
+        # 持闸再调 LLM：分段批与渲染 / 云端 OCR / 双引擎共用同一把进程级闸
+        # （见 limiter.py），避免各开各的线程池把峰值并发叠到内存墙。
+        with global_limiter().slot():
+            return _run_window(window)
+
+    def _run_window(window: tuple[int, int, int, int]) -> tuple[tuple[int, int, int, int], list[Any], str]:
+        """真正跑一批（已持并发闸）：LLM 分段 → 单批降级 → 偏移页号 → 落盘。"""
         own_start, own_end, win_start, win_end = window
         # ★ 切片后必须把 page_no 重编号成 1..n 再喂给 LLM。
         #
@@ -420,7 +421,7 @@ def detect_in_batches(
     results: list[tuple[tuple[int, int, int, int], list[Any]]] = []
     llm_ok = 0
     rule_used = 0
-    workers = min(DEFAULT_SEGMENT_CONCURRENCY, len(windows))
+    workers = min(segment_concurrency(), len(windows))
 
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pdfsplit-seg") as pool:
         futures = [pool.submit(run_one, window) for window in windows]
@@ -506,18 +507,20 @@ def _run_boundary_reviews(
 ) -> dict[int, str | None]:
     """并行跑二审（墙钟约等于一次），任何异常都记为 None = 未复核。"""
     verdicts: dict[int, str | None] = {}
-    workers = min(DEFAULT_SEGMENT_CONCURRENCY, len(boundaries))
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pdfsplit-review") as pool:
-        futures = {
-            pool.submit(
-                reviewer,
+    workers = min(segment_concurrency(), len(boundaries))
+
+    def review_one(boundary: int) -> Any:
+        # 二审也是一次 LLM 调用，同样持进程级并发闸（见 limiter.py）。
+        with global_limiter().slot():
+            return reviewer(
                 left_page=boundary - 1,
                 right_page=boundary,
                 left_text=text_by_page.get(boundary - 1, ""),
                 right_text=text_by_page.get(boundary, ""),
-            ): boundary
-            for boundary in boundaries
-        }
+            )
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pdfsplit-review") as pool:
+        futures = {pool.submit(review_one, boundary): boundary for boundary in boundaries}
         for future in as_completed(futures):
             boundary = futures[future]
             try:

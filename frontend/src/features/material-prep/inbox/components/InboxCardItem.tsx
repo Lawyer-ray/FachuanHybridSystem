@@ -13,6 +13,7 @@ import {
   type InboxRow,
   type ReturnedFiling,
 } from '../types'
+import { useInboxItemViewport, type InboxItemViewport } from '../hooks/use-inbox-viewport'
 import { AttachmentCountButton } from './AttachmentPeek'
 import { ReturnedFilingBadge } from './ReturnedFilingBadge'
 
@@ -74,8 +75,10 @@ export const InboxCardItem = memo(function InboxCardItem({
   onSelect,
   onPreview,
   returnedFiling,
+  viewport,
 }: {
   row: InboxRow
+  viewport?: InboxItemViewport
   /** 当前在详情抽屉里打开的那条 */
   active: boolean
   onSelect: (row: InboxRow) => void
@@ -84,6 +87,26 @@ export const InboxCardItem = memo(function InboxCardItem({
   /** 这条消息的回传件归位台账（由 InboxList 按页批量取好后逐卡下发，卡内不发请求） */
   returnedFiling?: ReturnedFiling
 }) {
+  const { itemProps, hidden, height } = useInboxItemViewport(viewport, active)
+  const subject = row.subject || '(无主题)'
+  const subtitle = rowSubtitle(row)
+  const openButton = (
+    <button
+      type="button"
+      onClick={() => onSelect(row)}
+      aria-label={`打开：${subject}`}
+      className="absolute inset-0 z-[1] cursor-pointer rounded-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
+    />
+  )
+  if (hidden) {
+    return (
+      <article {...itemProps} className="relative min-h-35 @max-[643px]:min-h-25" style={{ minHeight: height }}>
+        {openButton}
+        <span className="sr-only">{subject} {subtitle}</span>
+      </article>
+    )
+  }
+
   const packSource = isPackSource(row)
   const converted = Boolean(row.converted_message_id)
   const convertible = canConvert(row)
@@ -93,11 +116,10 @@ export const InboxCardItem = memo(function InboxCardItem({
   const skippedTitle = skipped
     .map((att) => `${att.filename}：取回失败（${att.convert_skipped?.code ?? 'unknown'}）`)
     .join('\n')
-  const subject = row.subject || '(无主题)'
-  const subtitle = rowSubtitle(row)
 
   return (
     <article
+      {...itemProps}
       className={cn(
         INBOX_CARD_SHELL,
         // hover 只加阴影、不改描边：`hover:border-*` 会盖掉下面的状态描边
@@ -114,12 +136,7 @@ export const InboxCardItem = memo(function InboxCardItem({
     >
       {/* 主操作：拉伸层。可访问名与行版**逐字一致**（`打开：{主题}`），
           现有 InboxView 的用例靠这个名字找"第几条消息"，换形态不用改测试。 */}
-      <button
-        type="button"
-        onClick={() => onSelect(row)}
-        aria-label={`打开：${subject}`}
-        className="absolute inset-0 z-[1] cursor-pointer rounded-panel focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
-      />
+      {openButton}
 
       <div className="flex items-center gap-1.5">
         <span

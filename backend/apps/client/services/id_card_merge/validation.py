@@ -8,6 +8,15 @@ from django.core.files.uploadedfile import UploadedFile
 from numpy.typing import NDArray
 
 
+def is_temp_media_path(path: str) -> bool:
+    """只接受身份证合并临时目录（temp/）下的图片相对路径，拒绝读取其他 media 文件。"""
+    normalized = (path or "").strip().lstrip("/")
+    if normalized.startswith("media/"):
+        normalized = normalized[len("media/") :]
+    parts = [part for part in normalized.split("/") if part]
+    return len(parts) >= 2 and parts[0] == "temp" and ".." not in parts
+
+
 def validate_image_format(
     image: UploadedFile,
     *,

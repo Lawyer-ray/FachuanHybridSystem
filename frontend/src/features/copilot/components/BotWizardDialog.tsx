@@ -46,6 +46,7 @@ import {
 } from '../types'
 import { useCopilot } from '../store'
 import { noApprovalWarn } from '../store/backends'
+import { BotProfession } from './BotProfession'
 
 /** 名字上限：后端 `AgentBot.name` 的 `max_length=60` */
 const NAME_MAX_CHARS = 60
@@ -93,7 +94,7 @@ export function BotWizardDialog({
   defaultScopeOrigin = 'global',
   defaultScopeRefId = null,
 }: BotWizardDialogProps) {
-  // 后端清单是 store 里已有的那一份（`GET /agent/backends`）——本组件不发任何请求
+  // 后端清单沿用宿主预加载的 GET /agent/backends。
   const backends = useCopilot((s) => s.backends)
 
   const [agentKind, setAgentKind] = useState('')
@@ -102,6 +103,8 @@ export function BotWizardDialog({
   const [scopeRefText, setScopeRefText] = useState(defaultScopeRefId == null ? '' : String(defaultScopeRefId))
   const [approvalTier, setApprovalTier] = useState<ApprovalTier>('ask_risky')
   const [name, setName] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [skills, setSkills] = useState<string[]>([])
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -115,6 +118,8 @@ export function BotWizardDialog({
     setScopeRefText(defaultScopeRefId == null ? '' : String(defaultScopeRefId))
     setApprovalTier('ask_risky')
     setName('')
+    setInstructions('')
+    setSkills([])
     setSubmitting(false)
     setError('')
   }, [open, defaultScopeOrigin, defaultScopeRefId])
@@ -140,6 +145,8 @@ export function BotWizardDialog({
         scope_origin: scopeOrigin,
         ...(needsRef && refId !== null ? { scope_ref_id: refId } : {}),
         approval_tier: approvalTier,
+        ...(agentKind === 'pydantic-ai' && instructions.trim() ? { instructions: instructions.trim() } : {}),
+        ...(agentKind === 'pydantic-ai' && skills.length ? { skills } : {}),
       })
       onCreated(bot)
       onClose()
@@ -153,7 +160,7 @@ export function BotWizardDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="sm:max-w-[560px]">
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>新建 Bot</DialogTitle>
           <DialogDescription>一套「谁干活 + 它管哪儿 + 什么时候问你」的存档，建好后可以随时改。</DialogDescription>
@@ -166,7 +173,7 @@ export function BotWizardDialog({
               ① 谁干活
             </h3>
             {backends.length === 0 ? (
-              <p className="text-meta text-muted-foreground">后端清单还没拉到，请先打开一次 AI 菜单再回来。</p>
+              <p className="text-meta text-muted-foreground">正在获取后端清单；若未出现，请在 AI 菜单重试。</p>
             ) : (
               <div role="radiogroup" aria-labelledby="bot-wizard-step-agent" className="space-y-1">
                 {backends.map((option) => {
@@ -315,6 +322,9 @@ export function BotWizardDialog({
               />
             </div>
           </section>
+          {agentKind === 'pydantic-ai' && (
+            <BotProfession instructions={instructions} skills={skills} onInstructions={setInstructions} onSkills={setSkills} />
+          )}
         </div>
 
         {error && (

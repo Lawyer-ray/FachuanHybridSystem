@@ -10,6 +10,7 @@ from django.utils import timezone
 
 from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
 from apps.core.interfaces import ServiceLocator
+from apps.core.tasking.submission import long_cluster_name
 from apps.core.llm.config import LLMConfig
 from apps.legal_research.models import (
     LegalResearchResult,
@@ -177,6 +178,7 @@ class LegalResearchTaskService:  # pragma: no cover
                 args=[str(task.id)],
                 task_name=f"legal_research_{task.id}",
                 timeout=3600,
+                cluster=long_cluster_name(),
             )
         except Exception as exc:
             _mark_submit_failed(task=task, error_message=str(exc), queue_failure_message=queue_failure_message)

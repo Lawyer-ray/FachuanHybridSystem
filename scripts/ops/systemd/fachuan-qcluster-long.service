@@ -1,0 +1,41 @@
+# Fachuan Django-Q **长任务池**（manage.py qcluster，消费 long 队列）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 与 fachuan-qcluster.service 的唯一区别是 Environment=Q_CLUSTER_NAME=long：
+# django_q.conf 看到 Q_CLUSTER_NAME 就去 Q_CLUSTER["ALT_CLUSTERS"]["long"] 取
+# workers/timeout/retry（workers=2、timeout=7200、retry=7500，见
+# apps/core/config/django_runtime.py::_resolve_q_alt_clusters），队列 key 也变成
+# django_q:long:q。长任务（PDF 拆卷/双引擎解析、文档转换、录屏抽帧、案例检索、
+# 消息同步、劳动仲裁爬取）用 submission.long_cluster_name() 提交到这个队列。
+#
+# 必须先在后端 .env 里设 DJANGO_Q_ENABLE_LONG_CLUSTER=1（否则 ALT_CLUSTERS 是 {}，
+# 本服务会退回默认参数（4 workers / timeout 600）空转在 long 队列上，白占内存）。
+# 切记：只有本服务设 Q_CLUSTER_NAME=long，fachuan-web.service 绝不设——web 若也
+# 改成 long 就会去消费长任务队列，默认队列反而无人消费。
+
+[Unit]
+Description=Fachuan Django-Q long-task cluster (manage.py qcluster, Q_CLUSTER_NAME=long)
+After=network.target postgresql.service redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend/apiSystem
+EnvironmentFile=@REPO@/backend/.env
+Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+Environment=Q_CLUSTER_NAME=long
+Environment=PGAPPNAME=fachuan-qcluster-long
+ExecStart=@PYTHON@ manage.py qcluster
+Restart=always
+RestartSec=3
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

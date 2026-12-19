@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import asyncio
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
 from apps.automation.api import court_sms_collect_api
 from apps.automation.schemas import CourtSmsCollectIn
+from apps.automation.services.sms.collect import jobs
 from apps.automation.services.sms.collect.jobs import CollectJob
-from apps.core.exceptions import NotFoundError
+from apps.core.exceptions import NotFoundError, RateLimitError
+from apps.core.infrastructure.throttling import get_rate_limit_config
 
 
 class _User:
@@ -129,3 +132,26 @@ class TestCollectStatus:
         out = _run(court_sms_collect_api.get_collect_status(_Req(_User(1, is_admin=True)), "job-1"))
 
         assert out.mode == "api"
+
+
+class TestStartCollectQueueGuards:
+    """「无限入队起 Chromium」的两道闸门：同 payload 只入队一次 + TASK 桶限流。"""
+
+    def test_same_payload_is_enqueued_once(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        enqueued: list[str] = []
+        monkeypatch.setattr(jobs, "submit_task", lambda *args, **kwargs: enqueued.append(args[1]))
+        content = f"【某某法院】送达通知 {uuid4().hex}"  # privacy-allow：虚构测试数据
+        first = jobs.start_collect_job(content, "0615", user_id=8801)[0]
+        assert jobs.start_collect_job(content, "0615", user_id=8801)[0] == first
+        assert enqueued == [first]
+        jobs.update_job(first, status=str(jobs.CollectJobStatus.FAILED))
+        assert jobs.start_collect_job(content, "0615", user_id=8801)[0] != first
+
+    def test_repeat_calls_are_rate_limited(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        limit, _window = get_rate_limit_config("TASK", fallback_requests=100, fallback_window=60)
+        monkeypatch.setattr(jobs, "start_collect_job", lambda *args, **kwargs: ("job-rl", "api"))
+        request, payload = _Req(_User(8802)), CourtSmsCollectIn(content="短信", digits="0615")
+        for _ in range(limit):
+            _run(court_sms_collect_api.start_collect(request, payload))
+        with pytest.raises(RateLimitError):
+            _run(court_sms_collect_api.start_collect(request, payload))

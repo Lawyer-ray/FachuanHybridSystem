@@ -46,6 +46,9 @@ export function OaLoginPanel({
 }) {
   const session = useOaLoginSession({ open, onSuccess })
   const inDialog = variant === 'dialog'
+  // 后端 `idle` = 这个进程上根本没有登录会话（多 worker / 后端重启后 GET 落到别的进程），
+  // 它不是「正在加载」：不能一直转圈干等，必须立刻给出「重新打开登录窗口」这个出口
+  const idle = session.state === 'idle'
   // 等待扫码时二维码下面已有「企业微信 › 扫一扫」，不再复述一遍后端的状态文案；
   // 只在失败 / 成功这类需要说明结果的时候露出状态条
   const showStatus = session.state === 'failed' || session.state === 'success'
@@ -57,7 +60,7 @@ export function OaLoginPanel({
       <XCircle className="size-4 flex-none text-status-red-fg" />
     )
 
-  const retryButton = (session.state === 'failed' || session.stuck) && (
+  const retryButton = (session.state === 'failed' || idle || session.stuck) && (
     <Button
       type="button"
       variant="outline"
@@ -111,16 +114,28 @@ export function OaLoginPanel({
               <CheckCircle2 className="size-6 text-status-green-fg" aria-hidden />
             ) : session.state === 'failed' ? (
               <XCircle className="size-6 text-status-red-fg" aria-hidden />
+            ) : idle ? (
+              <ScanLine className="size-6 text-muted-foreground" aria-hidden />
             ) : (
               <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden />
             )}
           </div>
         )}
         <p className="text-meta text-muted-foreground">企业微信 › 扫一扫</p>
+        {/* 扫码的三个跃迁此前只靠颜色 + 图标表达（读屏全程静默）：running 态的播报区挂在这里 */}
+        {session.state === 'running' && (
+          <p role="status" aria-live="polite" className="sr-only">
+            {session.qr ? '二维码已就绪，请用企业微信扫一扫' : '正在打开 OA 登录窗口…'}
+          </p>
+        )}
       </div>
 
       {showStatus && (
-        <div className="flex items-start gap-2 rounded-card border border-border-light bg-secondary/40 px-3 py-2.5">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-start gap-2 rounded-card border border-border-light bg-secondary/40 px-3 py-2.5"
+        >
           <span className="mt-0.5 flex-none">{statusIcon}</span>
           <p className="min-w-0 text-small leading-[1.6] text-secondary-foreground">{session.message}</p>
         </div>
@@ -129,6 +144,11 @@ export function OaLoginPanel({
       {session.state === 'failed' && (
         <p className="text-meta leading-[1.6] text-muted-foreground">
           没扫成不影响其它操作；需要在 OA 里查利冲时，再点一次「重新打开登录窗口」即可。
+        </p>
+      )}
+      {idle && (
+        <p className="text-meta leading-[1.6] text-muted-foreground">
+          没拿到 OA 登录会话（多半是上一次的登录窗口已经关掉）。点「重新打开登录窗口」重来一次。
         </p>
       )}
       {session.stuck && session.state === 'running' && (

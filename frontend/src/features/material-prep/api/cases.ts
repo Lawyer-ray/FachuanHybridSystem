@@ -3,8 +3,9 @@ import { toast } from 'sonner'
 import { createApiClient } from '@/lib/api'
 import type { BundleMat, CaseRow } from '../types'
 import { firstRotationOf } from '../draft/page-rotation'
+import { pickSameParty } from '../draft/party-lookup'
 import { bindProvenance } from './assign-provenance'
-import { clientApi } from './client'
+import { clientApi, lookupClients } from './client'
 import { contractsApi } from './contracts'
 import { inboxApi } from './inbox-packs'
 import { extractPdfPages } from './pdf-split'
@@ -45,23 +46,14 @@ export async function searchCases(q: string, signal?: AbortSignal): Promise<Case
 // ───────────────────────── 归案（建案 + 材料落地）─────────────────────────
 
 /**
- * 归案：把材料包里的分段变成某个案件的真实材料。
- *
- * ═══ 为什么之前「点归案没反应」═══
- * 原实现只做两件事：把 assign 写进 draft_state、弹一句「已归案」。
- * 类型注释写着「办案端据此建案」—— 但办案端从来没有实现这个动作，
- * 于是「新建案件」这个选项形同虚设：用户以为建了，列表里什么也没有。
- *
- * 现在归案是**真动作**：
+ * 归案：把材料包里的分段变成某个案件的真实材料（**真动作**，不是只写 draft_state）：
  *   ① 目标案件已有 → 直接把分段绑成材料
  *   ② 目标是新案件 → 先建合同+案件，再把分段绑进去
  *   ③ 最后把材料包标成 done（已归案），让它从「待处理」消失
  */
 
-// ⚠️ contractsApi 在 ./contracts 声明（项目检索用），这里 import 复用 ——
-//    过去在单文件里重复声明一次是 SyntaxError，整个模块加载失败，页面直接白屏
-//    （实测：打开材料包看到「页面出错了」，控制台报
-//     Identifier 'contractsApi' has already been declared）。
+// ⚠️ contractsApi 在 ./contracts 声明并 import 复用 —— 同文件重复声明是 SyntaxError
+//    （实测整模块加载失败、页面白屏：Identifier 'contractsApi' has already been declared）。
 const casesApi = createApiClient({ prefix: '/api/v1/cases' })
 
 /** 照片分段按实际编码选扩展名/MIME：后端只认扩展名，PNG/JPEG 字节落成 .pdf 会打不开 */
@@ -119,33 +111,24 @@ async function cutSegmentBlob(
 /**
  * 一个分段该上传哪份字节。
  *
- * ═══ 为什么要切 ═══
- * 后端 CaseMaterial 只认「附件 + 类型名」，所以早先的做法是整包上传一次、
- * 每段建一条材料记录指向同一附件 —— 结果 36 段材料点开都是**完整的 164 页**，
- * 律师开庭时找不到具体材料。现在按分段页范围真切，每份材料就是它自己那几页。
+ * 后端 CaseMaterial 只认「附件 + 类型名」：早先整包上传一次、每段材料指向同一附件，
+ * 结果 36 段点开都是完整的 164 页。现在按分段页范围真切，每份材料就是它自己那几页。
  *
- * 两个不切的合法例外：
- * ① 该段恰好覆盖整份素材（1..pages 全部页）—— 切与不切内容完全一样，
- *    多跑一次切分只换来一次无谓往返，直接上传原始字节；
- * ② 来源素材是图片/Office 转出（`pages` 未知 / 为 0）—— 页范围不可信，
- *    宁可整包也不拿错的页号去切。
- * ②之外切不出来（端点报错、PDF 损坏）也算降级，要计数并提示：
- * 材料照样绑得上，但律师得知道有几份点开还是整卷。
+ * 两个不切的合法例外：① 该段覆盖整份素材（切了内容一样，省一次往返）；
+ * ② 页数未知 / 为 0（图片、Office 转出）—— 页范围不可信，宁可整包也不拿错页号切。
+ * ②之外切不出来（端点报错、PDF 损坏）也算降级，要计数并提示：材料照样绑得上，
+ * 但律师得知道有几份点开还是整卷。
  */
 async function segmentUploadBlob(
   seg: BundledSegment,
   original: Blob,
   source: BundleMat | undefined,
 ): Promise<{ blob: Blob; degraded: boolean; rotationSkipped: boolean }> {
-  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」。
-  //
-  // 真实后果（核查实测）：一份 164 页的卷宗，页数读取失败 → `pages: 1`，
-  // 于是任意 `pageStart=1,pageEnd=1` 的段都被判成「覆盖整份」→ 把 68MB
-  // 整卷当 1 页材料上传，而且 degraded:false 不提示。
-  // 现在 pagesUnknown 为真时直接走「不切页」分支（与页数=0 同口径），
-  // 结果与原来一致（整包传）但语义诚实，且不会被误当成真实页数。
-  // 来源素材缺失（sources 未传/partIndex 对不上）不能当成「页数未知」直接整包上传：
-  // 先按段页范围尝试切分，切不出来再降级为整包（degraded=true，调用方会提示）。
+  // 页数不可信（读不出来时兜底成 1）→ 不能拿它判「是否覆盖整份」：实测一份 164 页
+  // 卷宗 pages 读失败→`pages: 1`，任意 `pageStart=1,pageEnd=1` 的段都被判成覆盖整份，
+  // 把 68MB 整卷当 1 页传且 degraded:false 不提示。pagesUnknown 为真时直接走「不切页」
+  // 分支（与页数=0 同口径）。来源素材缺失（sources 未传/partIndex 对不上）不能当成
+  // 「页数未知」：先按段页范围尝试切分，切不出来再降级整包（degraded=true，调用方会提示）。
   const unknownPageCount = source ? (source.pages ?? 0) <= 0 || source.pagesUnknown === true : false
   const coversWholeSource = !unknownPageCount && seg.pageStart === 1 && seg.pageEnd === source?.pages
   const rotations = seg.rotations ?? ''
@@ -164,7 +147,12 @@ async function segmentUploadBlob(
     }
   }
 
-  if (unknownPageCount || coversWholeSource) {
+  // 页数未知：段的 pageStart..pageEnd 是拿兜底的 pages=1 猜出来的，按它切页就是把
+  // 整卷静默截成第 1 页（且 cut 成功 → degraded:false，律师什么都看不到）。
+  // 所以这里一律整包上传，与页数=0 同口径；有旋转也没地方落地，交给调用方提示。
+  if (unknownPageCount) return { blob: original, degraded: false, rotationSkipped: Boolean(rotations) }
+
+  if (coversWholeSource) {
     // 覆盖整份时可以省掉切页往返；但**有旋转时不能省**——服务端要先烧角度再切，
     // 不切就没有任何地方能落地这个角度。
     if (!rotations) return { blob: original, degraded: false, rotationSkipped: false }
@@ -179,8 +167,14 @@ async function segmentUploadBlob(
   return { blob: cut, degraded: false, rotationSkipped: false }
 }
 
-/** 建客户（归案生成合同时要用） */
+/** 建客户（归案生成合同时要用）：客户库已有该主体就复用其 id，不重复新建 ——`Client.name`
+ * 无唯一约束、后端也不查重，不先检索就会每次归案多出一条同名档案，把同一当事人的案件/合同关联
+ * 拆到多个 client id 上。同一主体按 pickSameParty 判定，`is_our_client` 是属性、不参与判定。
+ */
 async function ensureClient(p: { name: string; isOur: boolean }): Promise<number | null> {
+  // 检索失败与「查无此人」同口径：回落到下面的新建分支，不能因为检索挂了就不归案
+  const hit = pickSameParty(p.name, await lookupClients(p.name).catch(() => []))
+  if (hit) return Number(hit.id)
   try {
     const r = await clientApi
       .post('clients', {
@@ -207,12 +201,10 @@ export async function currentLawyerId(): Promise<number> {
     const me = await orgApi.get('me').json<{ id?: number }>()
     if (me?.id != null) return Number(me.id)
   } catch {
-    // /me 请求失败不能回落成「律师列表第一条」：那会把无关律师写成主办/签约律师
-    throw new Error('无法确定当前律师，请重新登录')
+    /* /me 请求失败与下面「200 但没给 id」同属无法确定当前律师，统一在函数末尾抛错 */
   }
-  const list = await orgApi.get('lawyers').json<{ id: number }[] | { items?: { id: number }[] }>()
-  const arr = Array.isArray(list) ? list : (list.items ?? [])
-  if (arr[0]?.id != null) return Number(arr[0].id)
+  // 绝不回落成律师列表第一条：那会把无关律师写成主办/签约律师
+  // （合同 lawyer_ids 与案件 assignments 都直接用它，见 createCaseForAssign）
   throw new Error('无法确定当前律师，请重新登录')
 }
 
@@ -231,18 +223,11 @@ interface BundledSegment {
   partIndex: number
   pageStart: number
   pageEnd: number
-  /**
-   * 草稿里的段 id（`Segment.id`）。归案时作为 `source_segment_ref` 传给后端，
-   * 起草 RAG 据此找回**律师核对过的那一段**预处理 Markdown；缺了它只能按包级
-   * 文件哈希匹配，段级对不上。
-   */
+  /** 草稿段 id（`Segment.id`）：归案时作为 `source_segment_ref` 传后端，起草 RAG 据此找回
+   * 律师核对过的那一段 Markdown；缺了只能按包级哈希匹配、段级对不上 */
   segmentRef: string
-  /**
-   * 人工转正角度编码（`页码:角度,...`，页码=源 PDF 绝对页号）。
-   *
-   * 归案要按段切页上传，切页在服务端做（浏览器没装 pdf-lib），所以旋转必须
-   * 跟着切页请求一起走——否则案件里那份材料还是倒的。
-   */
+  /** 人工转正角度编码（`页码:角度,...`，页码=源 PDF 绝对页号）：切页在服务端做，
+   * 旋转必须跟着切页请求走，否则案件里那份材料还是倒的 */
   rotations?: string
 }
 
@@ -275,6 +260,8 @@ interface CreatedCase {
   caseId: number
   caseName: string
   contractId: number | null
+  /** 建客户失败而没进案件当事人的名字（我方/对方）：案件会缺该当事人，收尾必须点名 */
+  missingParties: string[]
 }
 
 /**
@@ -290,18 +277,22 @@ async function createCaseForAssign(
   if (opts.target !== 'new') {
     const caseId = opts.caseId ?? 0
     const c = await casesApi.get(`cases/${caseId}`).json<{ name?: string }>()
-    return { caseId, caseName: c?.name ?? '', contractId: null }
+    return { caseId, caseName: c?.name ?? '', contractId: null, missingParties: [] }
   }
 
   let contractId: number | null = null
   const me = await currentLawyerId()
 
-  // ① 客户：委托人（我方）+ 对方当事人
+  // ① 客户：委托人（我方）+ 对方当事人。ensureClient 失败只回 null（当事人静默消失、
+  // 案件照常建成），所以每个没建出来的名字都记下来，由归案收尾点名提示。
+  const missingParties: string[] = []
   const ourId = opts.parties.our ? await ensureClient({ name: opts.parties.our, isOur: true }) : null
+  if (opts.parties.our && ourId == null) missingParties.push(opts.parties.our)
   const theirIds: number[] = []
   for (const n of opts.parties.their.split(/[、,，]/).map((x) => x.trim()).filter(Boolean)) {
     const id = await ensureClient({ name: n, isOur: false })
-    if (id) theirIds.push(id)
+    if (id == null) missingParties.push(n)
+    else theirIds.push(id)
   }
 
   // ② 合同（委托关系）—— 失败不阻断
@@ -326,8 +317,10 @@ async function createCaseForAssign(
       })
       .json<{ id?: number }>()
     contractId = c?.id != null ? Number(c.id) : null
-  } catch {
-    /* 合同建不出来也能归案，只是 OA 立案用不了 */
+  } catch (e) {
+    // 合同建不出来也能归案，只是 OA 立案用不了；但要留下痕迹——
+    // 空 catch 会让调用方看到「已归案」的成功提示，直到立案才发现没有委托合同。
+    console.warn('[assignPack] 委托合同未建成，案件将没有 OA 立案依据', e)
   }
 
   // ③ 案件：一次建齐 案件 + 当事人 + 主办律师 + 管辖法院
@@ -358,7 +351,7 @@ async function createCaseForAssign(
     .json<{ id?: number; name?: string }>()
   const caseId = Number(created?.id)
   if (!Number.isFinite(caseId)) throw new Error('建案失败：后端未返回案件 id')
-  return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId }
+  return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId, missingParties }
 }
 
 /**
@@ -419,8 +412,17 @@ async function bindSegments(
  * 唯一留在编排层的判断是「有降级要提示」——它属于整次归案的收尾，不是绑段本身。
  */
 export async function assignPack(opts: AssignPackOptions): Promise<AssignResult> {
-  const { caseId, caseName, contractId } = await createCaseForAssign(opts)
+  const { caseId, caseName, contractId, missingParties } = await createCaseForAssign(opts)
   const { boundCount, unsplitCount, rotationSkippedCount } = await bindSegments(opts, caseId)
+
+  // 建客户失败原本被 ensureClient 吞成 null：案件照常建成，律师侧零提示，
+  // 看到的只是「已归案」。缺了哪个当事人必须大声说出来。
+  if (missingParties.length > 0) {
+    toast.warning(
+      `有 ${missingParties.length} 位当事人未能建进客户库（${missingParties.join('、')}），案件里会缺这些当事人，可到办案详情手动补`,
+      { id: 'assign-party' },
+    )
+  }
 
   // 降级是静默的（材料照样绑上），但律师得知道有几份点开还是整卷——
   // 否则「为什么这份证据也有 164 页」只能靠猜。
@@ -435,6 +437,13 @@ export async function assignPack(opts: AssignPackOptions): Promise<AssignResult>
   const failedCount = opts.segments.length - boundCount
   if (failedCount > 0) {
     toast.warning(`有 ${failedCount} 份材料未能归案（上传或绑定失败），可到办案详情手动补传`, { id: 'assign-failed' })
+  }
+  // 合同建失败同样是静默降级：案件建了、材料绑上了，但没有委托合同 → OA 立案没有依据。
+  // `target='existing'` 时 contractId 本来就合法为 null（不建合同），必须门控，不能误报。
+  if (opts.target === 'new' && contractId === null) {
+    toast.warning('案件已建，但委托合同未生成 —— 本案暂无 OA 立案依据，可到办案详情补建', {
+      id: 'assign-contract',
+    })
   }
 
   return { caseId, caseName, contractId, boundCount, unsplitCount }

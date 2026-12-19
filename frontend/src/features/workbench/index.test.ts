@@ -9,16 +9,23 @@
  * 这里直接调用加载器验证 chunk 可取，并对 Lazy 做类型断言，
  * 不渲染真实页面（那会连带拉入整域依赖）。
  */
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import {
   DealDetailPageLazy,
   EditProjectPageLazy,
+  NewProjectDialog,
   preloadDealDetailPage,
   preloadEditProjectPage,
   preloadWorkbenchPage,
   WorkbenchPageLazy,
 } from './index'
+import { NewProjectDialogLazy, WorkbenchPageLazy as WorkbenchPageLazyFromLazy } from './lazy'
+
+const SRC = resolve(__dirname, '../..')
 
 describe('workbench/index 出口', () => {
   it('preloadWorkbenchPage 返回 Promise 并能取到 WorkbenchPage', async () => {
@@ -57,6 +64,31 @@ describe('workbench/index 出口', () => {
 
   it('EditProjectPageLazy 是合法的 React.lazy 组件', () => {
     expect((EditProjectPageLazy as unknown as { $$typeof?: symbol }).$$typeof).toBeTypeOf('symbol')
+  })
+
+  it('NewProjectDialog 桶导出是 lazy 组件（不是静态组件）', () => {
+    expect(NewProjectDialog).toBe(NewProjectDialogLazy)
+    expect((NewProjectDialog as unknown as { $$typeof?: symbol }).$$typeof).toBeTypeOf('symbol')
+  })
+
+  it('index 与 ./lazy 的 lazy 组件是同一个引用（预取与加载共用一份 import()）', () => {
+    expect(WorkbenchPageLazy).toBe(WorkbenchPageLazyFromLazy)
+  })
+
+  /**
+   * 入口图不得静态引 feature 桶出口。
+   *
+   * 入口只要 `from '@/features/workbench'`，桶里的静态值导出（对话框容器、`ui`
+   * 原语、`api/*`）就被钉进首屏 chunk，各页面的 `import()` 也拆不出独立 chunk。
+   * 所以入口必须走 `./lazy`；这里把这条边界变成会红的断言（照
+   * `features/demo/demo-isolation.node.test.ts` 的做法）。
+   */
+  it('入口图（preload / AppNavbar）不引 workbench 桶出口', () => {
+    for (const file of ['app/preload.ts', 'components/shared/AppNavbar.tsx']) {
+      const text = readFileSync(resolve(SRC, file), 'utf8')
+      expect(text, file).not.toMatch(/from\s+'@\/features\/workbench'/)
+      expect(text, file).toMatch(/from\s+'@\/features\/workbench\/lazy'/)
+    }
   })
 
   it('两个加载器复用同一 import()（模块缓存只下载一次）', async () => {

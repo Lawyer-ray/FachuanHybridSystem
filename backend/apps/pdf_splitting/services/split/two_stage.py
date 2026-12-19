@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from django.utils import timezone
 
 from apps.core.dependencies.core import build_task_submission_service
+from apps.core.tasking.submission import long_cluster_name
 from apps.pdf_splitting.models import PdfSplitJob, PdfSplitJobStatus, PdfSplitStage
 from apps.pdf_splitting.services.storage import PdfSplitStorage
 
@@ -162,6 +163,7 @@ def submit_extract_stage(job: PdfSplitJob) -> str:
             args=[str(job.id)],
             task_name=f"pdf_split_extract_{job.id}",
             timeout=EXTRACT_STAGE_TIMEOUT_SECONDS,
+            cluster=long_cluster_name(),
         )
     )
 
@@ -190,6 +192,7 @@ def submit_cross_check_stage(job: PdfSplitJob) -> str:
             args=[str(job.id)],
             task_name=f"pdf_split_cross_check_{job.id}",
             timeout=CROSS_CHECK_STAGE_TIMEOUT_SECONDS,
+            cluster=long_cluster_name(),
         )
     )
 
@@ -206,6 +209,7 @@ def submit_segment_stage(job: PdfSplitJob) -> str:
             args=[str(job.id)],
             task_name=f"pdf_split_segment_{job.id}",
             timeout=SEGMENT_STAGE_TIMEOUT_SECONDS,
+            cluster=long_cluster_name(),
         )
     )
 

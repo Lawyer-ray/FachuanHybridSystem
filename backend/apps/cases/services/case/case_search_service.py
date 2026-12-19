@@ -12,7 +12,7 @@ from apps.cases.utils import normalize_case_number as normalize_case_number_util
 from apps.core.security.access_context import AccessContext
 
 from .case_access_policy import CaseAccessPolicy
-from .case_queryset import get_case_queryset
+from .case_queryset import get_case_queryset, get_case_search_queryset
 
 # 「待立案优先」的排序键白名单。sort 来自前端生成物的自由字符串，未知值一律按
 # 「没传」处理（退回历史默认 -id），不认识的排序值不该让整页 400。
@@ -106,7 +106,8 @@ class CaseSearchService:
             return []
 
         query_value = query.strip()
-        qs = get_case_queryset()
+        # 搜索走专用预取（剔掉 CaseOut 不读的死预取，见 get_case_search_queryset）。
+        qs = get_case_search_queryset()
 
         search_conditions = Q()
 
@@ -121,7 +122,9 @@ class CaseSearchService:
         search_conditions |= Q(name__icontains=query_value)
         search_conditions |= Q(parties__client__name__icontains=query_value)
 
-        qs = qs.filter(search_conditions).distinct()
+        # order_by("-id") 必须在：带 distinct 的查询不指定排序时，行序由 DB 自己定，
+        # offset 翻页会在页与页之间漏/重行（MCP search_cases 就靠 offset 续取）。
+        qs = qs.filter(search_conditions).distinct().order_by("-id")
 
         qs = self.access_policy.filter_queryset(qs, user=user, org_access=org_access, perm_open_access=perm_open_access)
         bounded_offset = max(0, offset)

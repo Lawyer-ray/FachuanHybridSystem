@@ -125,12 +125,11 @@ _CONFLICT_RELATION_BY_STATUS: dict[str, str] = {
 
 async def resolve_filing_attachments_safe(contract_id: int) -> list[str]:
     """解析立案合同附件（材料优先 → 绑定文件夹），失败不阻断立案。"""
-    from asgiref.sync import sync_to_async
-
+    from apps.core.infrastructure.db_workers import parallel_db
     from apps.oa_filing.services.filing_attachment_service import resolve_filing_attachments
 
     try:
-        return await sync_to_async(resolve_filing_attachments, thread_sensitive=False)(contract_id)
+        return await parallel_db(resolve_filing_attachments)(contract_id)
     except Exception:
         logger.exception("立案附件解析失败（按无附件继续）: contract=%s", contract_id)
         return []

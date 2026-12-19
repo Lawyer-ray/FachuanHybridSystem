@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import threading
 from typing import Any
@@ -14,6 +13,9 @@ from django.http import HttpRequest
 from django.shortcuts import redirect
 from django.urls import reverse
 from django.utils.html import format_html
+
+from apps.core.infrastructure.db_workers import db_worker
+from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 
 from .exceptions import CloudStorageError
 from .models import CloudStorageAccount
@@ -52,11 +54,12 @@ def _clear_dropbox_pending(account_id: int) -> None:  # pragma: no cover
         logger.debug("清除 Dropbox 待授权状态失败（已忽略）: account_id=%s", account_id, exc_info=True)
 
 
+@db_worker
 def _poll_device_code(account_id: int, device_code: str, interval: int, max_attempts: int) -> None:  # pragma: no cover
     """Background thread: poll Microsoft token endpoint until user authorizes or timeout.
 
     轮询实现收敛到 ``OAuthTokenManager.acomplete_device_code_flow``（唯一实现）；
-    本函数只负责加载账号、用 asyncio.run 驱动 async 版本（admin 视图是同步
+    本函数只负责加载账号、用 run_coro_sync 驱动 async 版本（admin 视图是同步
     WSGI 语境，线程内新建事件循环可接受），并在结束后清理 pending 状态。
     """
     from .models import CloudStorageAccount
@@ -70,7 +73,7 @@ def _poll_device_code(account_id: int, device_code: str, interval: int, max_atte
 
     manager = OAuthTokenManager(account)
     try:
-        asyncio.run(manager.acomplete_device_code_flow(device_code, interval=interval, max_attempts=max_attempts))
+        run_coro_sync(manager.acomplete_device_code_flow(device_code, interval=interval, max_attempts=max_attempts))
     except Exception:
         logger.debug("OneDrive 设备码轮询结束（未完成授权）: account_id=%s", account_id, exc_info=True)
     finally:
@@ -79,6 +82,7 @@ def _poll_device_code(account_id: int, device_code: str, interval: int, max_atte
         _clear_onedrive_pending(account_id)
 
 
+@db_worker
 def _poll_dropbox_device_code(
     account_id: int, device_code: str, interval: int, max_attempts: int
 ) -> None:  # pragma: no cover
@@ -97,7 +101,7 @@ def _poll_dropbox_device_code(
 
     manager = DropboxOAuthTokenManager(account)
     try:
-        asyncio.run(manager.acomplete_device_code_flow(device_code, interval=interval, max_attempts=max_attempts))
+        run_coro_sync(manager.acomplete_device_code_flow(device_code, interval=interval, max_attempts=max_attempts))
     except Exception:
         logger.debug("Dropbox 设备码轮询结束（未完成授权）: account_id=%s", account_id, exc_info=True)
     finally:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 
@@ -107,27 +108,54 @@ class TestClassifierClassifyImages:
 
         return ClassifierService()
 
-    def test_classify_single_image(self):
+    def test_classify_single_image(self, monkeypatch):
+        """默认路径：ONNX 判方向 + 正向图单次 OCR。"""
+        monkeypatch.delenv("FACHUAN_ORIENTATION_OCR_VOTING", raising=False)
         svc = self._make_service()
         mock_ocr = MagicMock()
-        mock_ocr.detect_orientation_with_text.return_value = {
-            "ocr_text": "对账单",
-            "rotation": 0,
-            "confidence": 0.9,
-        }
+        mock_ocr.recognize_raw.return_value = SimpleNamespace(txts=["对账单"], scores=[0.9])
+        mock_onnx = MagicMock()
+        mock_onnx.detect_orientation.return_value = {"rotation": 0, "confidence": 0.95, "method": "onnx_classifier"}
         svc._ocr_service = mock_ocr
+        svc._get_onnx_orientation_service = lambda: mock_onnx
         import base64
 
         data = base64.b64encode(b"fake_image").decode()
         result = svc.classify_images([{"filename": "test.jpg", "data": data}])
         assert len(result.images) == 1
         assert result.images[0].category == "statement"
+        assert result.images[0].confidence == 0.95
+        # 每张图只取一次文（旧投票法 4 次）
+        assert mock_ocr.recognize_raw.call_count == 1
 
-    def test_classify_error_handling(self):
+    def test_classify_single_image_voting_env_fallback(self, monkeypatch):
+        """``FACHUAN_ORIENTATION_OCR_VOTING=1`` 回退 4xOCR 投票服务。"""
+        monkeypatch.setenv("FACHUAN_ORIENTATION_OCR_VOTING", "1")
+        svc = self._make_service()
+        mock_voting = MagicMock()
+        mock_voting.detect_orientation_with_text.return_value = {
+            "ocr_text": "对账单",
+            "rotation": 0,
+            "confidence": 0.9,
+        }
+        svc._orientation_service = mock_voting
+        import base64
+
+        data = base64.b64encode(b"fake_image").decode()
+        result = svc.classify_images([{"filename": "test.jpg", "data": data}])
+        assert len(result.images) == 1
+        assert result.images[0].category == "statement"
+        assert mock_voting.detect_orientation_with_text.call_count == 1
+
+    def test_classify_error_handling(self, monkeypatch):
+        monkeypatch.delenv("FACHUAN_ORIENTATION_OCR_VOTING", raising=False)
         svc = self._make_service()
         mock_ocr = MagicMock()
-        mock_ocr.detect_orientation_with_text.side_effect = Exception("OCR failed")
+        mock_ocr.recognize_raw.side_effect = Exception("OCR failed")
+        mock_onnx = MagicMock()
+        mock_onnx.detect_orientation.return_value = {"rotation": 0, "confidence": 0.95, "method": "onnx_classifier"}
         svc._ocr_service = mock_ocr
+        svc._get_onnx_orientation_service = lambda: mock_onnx
         result = svc.classify_images([{"filename": "bad.jpg", "data": "invalid"}])
         assert len(result.images) == 1
         assert result.images[0].category == "other"

@@ -64,6 +64,11 @@ def cluster_status() -> dict[str, Any]:
     - ``queue_depth``：待消费条数，**按真实 broker 取**：Redis broker 读 Redis 列表长度，
       ORM broker 才数 OrmQ 表。此前无条件下 ``OrmQ.objects.count()``，Redis broker 下
       排队任务根本不在该表，永远报 0（2026-11-20 事故：Redis 堆了 296 条、状态卡片显示 0 深度）。
+      Redis 下是**本池 + ALT_CLUSTERS 分池的合计**（见 redis_queue._get_queue_entries）：
+      长任务单独分池后，只数本池会让 long 队列的积压隐形。（ORM broker 无分池概念。）
+      注意 `clusters` **看不出**长任务集群：django-q 的心跳键用 PREFIX（取自 Q_CLUSTER
+      的 name）而非 CLUSTER_NAME，而 ALT_CLUSTERS 里的池继承同一个 name（django-q 还会
+      主动 pop 掉 alt 里的 name）——所以默认池与 long 池的心跳同名、按名字去重后仍算 1。
     - ``succeeded_today`` / ``failed_today``：本地今日成败计数。
     - ``last_success_at`` / ``last_failed_at``：最近一次成功 / 失败时间。
     - ``broker_error``：redis 探测失败时的异常摘要；非 redis broker 或探测失败时

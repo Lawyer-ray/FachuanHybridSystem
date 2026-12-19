@@ -14,6 +14,7 @@ from django.core.cache import cache
 
 from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.cache import CACHE_ERRORS
+from apps.core.infrastructure.db_workers import db_worker
 from apps.enterprise_data.services.metrics_service import EnterpriseDataMetricsService
 from apps.enterprise_data.services.provider_registry import EnterpriseProviderRegistry
 from apps.enterprise_data.services.providers.base import EnterpriseDataProvider
@@ -71,7 +72,9 @@ class EnterpriseDataService:
         if enabled_names:
             max_workers = min(8, len(enabled_names))
             with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="ent-tools") as executor:
-                futures = {executor.submit(self._resolve_provider_tools, name): name for name in enabled_names}
+                futures = {
+                    executor.submit(db_worker(self._resolve_provider_tools), name): name for name in enabled_names
+                }
                 for future, name in futures.items():
                     tools_by_name[name] = future.result()
 

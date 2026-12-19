@@ -146,6 +146,20 @@ def test_get_task_status_not_found(mock_get_svc, authenticated_client):
     assert body["errors"] == {}  # 不泄露任务数据
 
 
+@pytest.mark.django_db
+def test_get_task_status_hides_task_owned_by_another_user(api_client, db):
+    """非超管读别人的任务按不存在处理（超管客户端跳过 created_by 过滤，故另起非超管登录）."""
+    from apps.invoice_recognition.models import InvoiceRecognitionTask as IrTask
+    from apps.testing.factories import LawyerFactory
+
+    owner, intruder = LawyerFactory(), LawyerFactory()
+    task = IrTask.objects.create(name="归属测试任务", created_by=owner)
+    api_client.force_login(intruder)
+    assert api_client.get(f"/api/v1/invoice-recognition/{task.id}/status").status_code == 404
+    api_client.force_login(owner)
+    assert api_client.get(f"/api/v1/invoice-recognition/{task.id}/status").status_code == 200
+
+
 # ===================================================================
 # Download
 # ===================================================================
