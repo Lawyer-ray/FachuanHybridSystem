@@ -3,13 +3,47 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+from asgiref.sync import ThreadSensitiveContext
+from django.db import connections
 
 from ...models import AgentMessage, AgentRun, AgentSession
 
 logger = logging.getLogger(__name__)
+
+
+async def run_background_db[T, **P](work: Callable[P, Awaitable[T]], /, *args: P.args, **kwargs: P.kwargs) -> T:
+    """给脱离请求的协程独占一条 ORM 线程；调用方在返回前应收齐自己的子任务。"""
+    # 无参 ThreadSensitiveContext 会复用 create_task 继承的请求上下文；显式单线程
+    # 才能在请求结束后继续落库，同时保留其它 ContextVar 和当前 task 的收尾权。
+    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="agent-db")
+    try:
+        async with ThreadSensitiveContext(executor=executor):
+            return await work(*args, **kwargs)
+    finally:
+        # 取消不能中止已经跑起来的同步 SQL。把归还排在同一线程最后，二次取消也
+        # 不撤销它；不用 with executor，避免 shutdown(wait=True) 阻塞事件循环。
+        cleanup = asyncio.get_running_loop().run_in_executor(executor, connections.close_all)
+        executor.shutdown(wait=False)
+        await asyncio.shield(cleanup)
+
+
+async def await_cleanup[T](work: Coroutine[Any, Any, T]) -> T:
+    """屏蔽外层取消，但在退出 ORM 上下文前等待写入完成，再向上传播取消。"""
+    task = asyncio.create_task(work)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(_log_task_failure)
+        while not task.done():
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.wait({task})
+        raise
 
 
 def _log_task_failure(task: asyncio.Task[Any]) -> None:

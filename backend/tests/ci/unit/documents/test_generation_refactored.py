@@ -199,5 +199,6 @@ class TestResolveMediaPathEdgeCases:
         assert result == "/media/ftp:/server/file.pdf"
 
     def test_relative_path_with_dots(self):
+        # 安全审计 B133-38：相对路径里的 ../ 越出 MEDIA_ROOT 时必须拒绝（返回空串）
         result = resolve_media_path("/media", "../file.pdf")
-        assert result == "/media/../file.pdf"
+        assert result == ""

@@ -55,6 +55,7 @@ from typing import Any
 from django.db.models import Q
 from django.utils import timezone
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.services.heartbeat import heartbeat_block
 
 logger = logging.getLogger("apps.oa_filing")
@@ -109,7 +110,7 @@ def heartbeat(model: Any, session_id: Any) -> Iterator[None]:
     进门那一拍很关键：它把 `heartbeat_at` 从 NULL 改成时间戳，语义上完成
     「排队 → 开始执行」的切换，判死条件随之从 10 分钟档切到 2 分钟档。
     """
-    touch_heartbeat(model, session_id)
+    db_worker(touch_heartbeat)(model, session_id)
     with heartbeat_block(
         lambda: touch_heartbeat(model, session_id),
         interval=HEARTBEAT_INTERVAL_SECONDS,

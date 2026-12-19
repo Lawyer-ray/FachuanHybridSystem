@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
-import { Loader2 } from 'lucide-react'
+import { CircleAlert, Loader2 } from 'lucide-react'
 
+import { Button } from '@/components/ui/button'
 import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 
@@ -77,7 +78,7 @@ export function EmptyBlock({
 }
 
 /**
- * 错误状态：destructive 色块 + 可选「重试」。
+ * 错误状态：图标 + 一句人话 + 可选「重试」。
  *
  * error 原样交给 errMessage 抽取文案（ky HTTPError / TimeoutError / 普通 Error
  * 各自取到可读中文），取不到才回 fallback——否则列表查询失败会被渲染成空列表，
@@ -86,6 +87,11 @@ export function EmptyBlock({
  * 已是非空字符串时**直接透传**：不少 hook（如 use-cases 的 useLoad）在 catch 里
  * 已经过了一次 errMessage，往下传的就是消过毒的 string。这里再走一遍 errMessage
  * 会把已取到的好文案降级成 fallback。
+ *
+ * 2026-12-19：Django DEBUG 的整页报错 HTML 曾被当成「纯文本响应体」原样铺满整屏，
+ * 重试按钮被顶到视口外。现在 errMessage 已丢弃原始调试页/堆栈，这里再把版式收成
+ * 「图标 + 可换行的短句 + 紧跟在旁边的重试按钮」，并限制长文本的展示面积，
+ * 任何漏网的长串都不会再把整页撑开。
  */
 export function ErrorBlock({
   error,
@@ -100,24 +106,24 @@ export function ErrorBlock({
   retryText?: string
   className?: string
 }) {
+  const message = typeof error === 'string' && error ? error : errMessage(error, fallback)
   return (
     <div
       role="alert"
       className={cn(
-        'rounded-card border border-destructive/30 bg-destructive/5 px-4 py-6 text-center text-small text-destructive',
+        'rounded-card border border-destructive/25 bg-destructive/5 px-4 py-4 text-center text-small text-destructive',
         className,
       )}
     >
-      {typeof error === 'string' && error ? error : errMessage(error, fallback)}
-      {onRetry ? (
-        <button
-          type="button"
-          className="ml-2 cursor-pointer underline underline-offset-3"
-          onClick={onRetry}
-        >
-          {retryText}
-        </button>
-      ) : null}
+      <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-2">
+        <CircleAlert className="size-4 shrink-0" aria-hidden />
+        <span className="min-w-0 break-words">{message}</span>
+        {onRetry ? (
+          <Button variant="outline" size="xs" onClick={onRetry}>
+            {retryText}
+          </Button>
+        ) : null}
+      </div>
     </div>
   )
 }

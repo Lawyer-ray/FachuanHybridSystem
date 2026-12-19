@@ -14,6 +14,7 @@ const { clients, uploadTimeout } = vi.hoisted(() => ({
     get: ReturnType<typeof vi.fn>
     post: ReturnType<typeof vi.fn>
     put: ReturnType<typeof vi.fn>
+    patch: ReturnType<typeof vi.fn>
     delete: ReturnType<typeof vi.fn>
   }>,
   uploadTimeout: 300_000,
@@ -27,6 +28,7 @@ vi.mock('@/lib/api', () => ({
       get: vi.fn(),
       post: vi.fn(),
       put: vi.fn(),
+      patch: vi.fn(),
       delete: vi.fn(),
     }
     clients.push(client)
@@ -151,29 +153,34 @@ describe('收件箱资源封装', () => {
   })
 })
 
-describe('setPackStatusRemote 信封回写', () => {
-  it('未拆分过的包（draft_state 为 {}）原样回写：只补 status，不造 assign 键', async () => {
+describe('setPackStatusRemote 只打标（服务端合并 draft_state）', () => {
+  it('只发一条 status-only PATCH：不取整份草稿、不整份回写', async () => {
     const inbox = client('/api/v1/inbox')
-    inbox.get.mockReturnValueOnce(respond({ id: 1, draft_state: {} }))
-    inbox.put.mockReturnValueOnce(respond({}))
+    inbox.patch.mockReturnValueOnce(respond({ ok: true }))
     await setPackStatusRemote(1, 'done')
-    expect(inbox.get).toHaveBeenCalledWith('messages/1')
-    expect(inbox.put).toHaveBeenCalledWith('messages/1/draft', {
-      json: { draft: { status: 'done' } },
-    })
+    expect(inbox.patch).toHaveBeenCalledWith('messages/1/draft', { json: { status: 'done' } })
+    // 关键：一旦先 GET 详情拿到 draft_state 再整份 PUT 回写，GET 与 PUT 之间落地的
+    // 阅读器草稿保存就会被这份旧快照整份覆盖（打标报成功，拆分结果静默丢失）
+    expect(inbox.get).not.toHaveBeenCalled()
+    expect(inbox.put).not.toHaveBeenCalled()
   })
 
-  it('已拆分包保留既有草稿内容，status 覆盖、assign 有值才写入', async () => {
+  it('打标与并发的草稿保存互不覆盖：整份草稿只由阅读器那条 PUT 写', async () => {
     const inbox = client('/api/v1/inbox')
-    const stored = { mats: [{ partIndex: 0, n: 'a.pdf', k: 'pdf', pages: 2 }], segs: [], infos: [] }
-    inbox.get.mockReturnValueOnce(respond({ id: 2, draft_state: { ...stored, status: 'todo' } }))
-    inbox.put.mockReturnValueOnce(respond({}))
-    await setPackStatusRemote(2, 'filed', { target: 'existing', caseId: 9 })
-    const [, opts] = inbox.put.mock.calls[0]! as [string, { json: { draft: object } }]
-    expect(opts.json.draft).toEqual({
-      ...stored,
-      status: 'filed',
-      assign: { target: 'existing', caseId: 9 },
+    inbox.patch.mockReturnValueOnce(respond({ ok: true }))
+    inbox.put.mockReturnValue(respond({}))
+
+    const judge = setPackStatusRemote(2, 'filed', { target: 'existing', caseId: 9 })
+    // 打标在飞期间，阅读器（或另一 tab）落了一份新草稿
+    const latest = { mats: [], segs: [], infos: [], status: 'todo' as const }
+    await saveDraft(2, latest)
+    await judge
+
+    expect(
+      inbox.put.mock.calls.map(([path, opts]) => [path, (opts as { json: unknown }).json]),
+    ).toEqual([['messages/2/draft', { draft: latest }]])
+    expect(inbox.patch).toHaveBeenCalledWith('messages/2/draft', {
+      json: { status: 'filed', assign: { target: 'existing', caseId: 9 } },
     })
   })
 })

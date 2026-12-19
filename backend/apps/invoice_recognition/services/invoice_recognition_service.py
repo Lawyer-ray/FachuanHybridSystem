@@ -125,9 +125,12 @@ class InvoiceRecognitionService:
             ).first()
             if orig:
                 return True, orig.id
+            # 跨任务查重只在本人的任务范围内比：不同用户各自上传同号票不互为重复，
+            # 也避免把他人记录主键写进 duplicate_of_id 经 /status 回传。
             orig = (
                 InvoiceRecord.objects.filter(
                     invoice_number=record.invoice_number,
+                    task__created_by=record.task.created_by,
                 )
                 .exclude(task_id=record.task_id)
                 .first()

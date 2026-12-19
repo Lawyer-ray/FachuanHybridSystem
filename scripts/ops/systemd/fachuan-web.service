@@ -1,0 +1,50 @@
+# Fachuan Web（Django ASGI，uvicorn）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装：
+#   bash scripts/ops/install_systemd.sh --print       # 只打印渲染结果
+#   bash scripts/ops/install_systemd.sh --dry-run     # 渲染到临时目录 + systemd-analyze
+#   sudo bash scripts/ops/install_systemd.sh          # 安装到 /etc/systemd/system
+#
+# 占位符（由安装脚本替换）：
+#   @REPO@        仓库根绝对路径
+#   @PYTHON@      backend/.venv 的解释器（$REPO/backend/.venv/bin/python）
+#   @USER@        运行服务的系统用户（默认安装者 / sudo 的 $SUDO_USER，可用 --user 覆盖）
+#   @WEB_WORKERS@ uvicorn worker 数；安装脚本从 backend/.env 读 WEB_CONCURRENCY，
+#                 其次 UVICORN_WORKERS，两者都缺省时用 4（改 worker 数请改 .env
+#                 后重新渲染安装，不要把数字写回本模板）
+
+[Unit]
+Description=Fachuan Web (Django ASGI via uvicorn, 127.0.0.1:8002)
+After=network.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend/apiSystem
+# .env 由应用自己也会读；这里再喂一份给进程环境（systemd 不支持引号转义，值请写裸值）。
+# 注：EnvironmentFile 的优先级高于下面的 Environment=，但两者取自同一个 .env
+# （@WEB_WORKERS@ 就是从这个文件渲染出来的），所以不会不一致。
+EnvironmentFile=@REPO@/backend/.env
+Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+# worker 数：Environment 与 ExecStart 的 --workers 必须同值（拓扑判定与真实进程数对齐），
+# 两处都填同一个 @WEB_WORKERS@ 占位符。扩容前先算 Web 连接峰值 + 后台 + 预留（见本目录 README）。
+Environment=PGAPPNAME=fachuan-web
+Environment=WEB_CONCURRENCY=@WEB_WORKERS@
+ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers @WEB_WORKERS@
+Restart=always
+RestartSec=3
+# 停服务时把整个进程组（worker 子进程）一起收掉，避免孤儿进程占着 8002
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+# 加固：新建文件默认 0640/0750（同组可读），避免服务产生的日志/缓存/导出件对 world 可读；
+# 进程不可通过 setuid/setgid 提权（服务只跑业务逻辑，不需要任何特权）。
+UMask=0027
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

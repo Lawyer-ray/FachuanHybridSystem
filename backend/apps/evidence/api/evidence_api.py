@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.security.auth import JWTOrSessionAuth
 
 router = Router(tags=["证据管理"], auth=JWTOrSessionAuth())
@@ -114,7 +114,7 @@ def _get_ai_service() -> Any:
 )
 async def ai_suggest_purpose(request: HttpRequest, data: AIPurposeRequest) -> Any:  # pragma: no cover
     svc = _get_ai_service()
-    suggestions = await sync_to_async(svc.suggest_purpose, thread_sensitive=False)(
+    suggestions = await parallel_db(svc.suggest_purpose)(
         cause_of_action=data.cause_of_action,
         evidence_type=data.evidence_type,
         evidence_name=data.evidence_name,
@@ -130,7 +130,7 @@ async def ai_suggest_purpose(request: HttpRequest, data: AIPurposeRequest) -> An
 )
 async def ai_generate_cross_examination(request: HttpRequest, data: AICrossExamRequest) -> Any:  # pragma: no cover
     svc = _get_ai_service()
-    result = await sync_to_async(svc.generate_cross_examination, thread_sensitive=False)(
+    result = await parallel_db(svc.generate_cross_examination)(
         cause_of_action=data.cause_of_action,
         our_claim=data.our_claim,
         evidence_name=data.evidence_name,

@@ -13,6 +13,7 @@ from django.utils import timezone
 from apps.chat_records.models import ChatRecordRecording, ExtractStatus
 from apps.core.exceptions import NotFoundError, ValidationException
 from apps.core.tasking import TaskContext, TaskSubmissionService
+from apps.core.tasking.submission import long_cluster_name
 
 from ..core.access_policy import ensure_can_access_project
 
@@ -73,6 +74,7 @@ class RecordingExtractFacade:
                 args=(str(recording.id), float(params.interval_seconds or 1.0)),
                 task_name=task_name,
                 timeout=task_timeout,
+                cluster=long_cluster_name(),
                 context=TaskContext(task_name=task_name, entity_id=str(recording.id)),
             )
 

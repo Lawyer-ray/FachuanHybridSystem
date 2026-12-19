@@ -28,6 +28,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 
+import { errMessage } from '@/lib/errors'
 import { createProjectNote } from '../api'
 import { markdownToPlainText } from '../domain'
 import { useCopilot } from '../store'
@@ -63,7 +64,7 @@ export function SaveNoteButton({ content }: { content: string }) {
       toast.success('已存进项目笔记，同团队可见')
       setOpen(false)
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '保存失败，请稍后重试')
+      toast.error(errMessage(error, '保存失败，请稍后重试'))
     } finally {
       setSaving(false)
     }

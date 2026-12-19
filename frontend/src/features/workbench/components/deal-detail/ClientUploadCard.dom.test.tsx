@@ -152,6 +152,24 @@ describe('ClientUploadCard', () => {
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
   })
 
+  it('已生成链接列表读取失败：报错 + 可重试，不与「没有链接」混同', async () => {
+    linksMock.listProjectUploadLinks
+      .mockRejectedValueOnce(new Error('500'))
+      .mockResolvedValue([{ id: 9, title: '示例已发链接', target_subpath: '', state: 'open' }])
+
+    render(<ClientUploadCard deal={deal} />)
+    fireEvent.click(screen.getByText('生成客户上传链接'))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('500')
+
+    fireEvent.click(screen.getByText('重试'))
+
+    expect(await screen.findByText('示例已发链接')).toBeTruthy()
+    expect(linksMock.listProjectUploadLinks).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('把每个输入都改一遍：标题/说明/有效期都能动（onChange 不能是死回路）', async () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 3, token: 'z', status: 'active' })
 

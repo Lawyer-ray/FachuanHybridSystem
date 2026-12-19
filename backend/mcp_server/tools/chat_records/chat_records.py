@@ -9,17 +9,24 @@ from typing import Any
 from mcp_server.client import client
 from mcp_server.tool_shaping import list_result
 
-#: 导出任务 ID 是 UUID（后端 ``ChatRecordExportTask.id`` 为 UUIDField）。
-#: ``task_id`` 会直接拼进 REST 路径，而 httpx 合并 URL 时会折叠 ``..`` 段——
-#: 未校验的任意字符串可借只读工具打到任意上游路径，必须按白名单形态收敛。
-_EXPORT_TASK_ID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+#: 本域业务 ID 都是 UUID（后端 ``ChatRecordExportTask`` / ``ChatRecordRecording`` /
+#: ``ChatRecordScreenshot`` 的 id 均为 UUIDField，模型从 ``create_export`` /
+#: ``list_recordings`` / ``list_screenshots`` 拿到的只有 UUID 字符串形态）。这些 ID
+#: 会直接拼进 REST 路径，而 httpx 合并 URL 时会折叠 ``..`` 段——未校验的任意字符串
+#: 可借工具打到任意上游路径，必须按白名单形态收敛。
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
+
+
+def _ensure_uuid(value: str, label: str) -> str:
+    """校验 ``value`` 为 UUID（``label`` 是报错文案前缀），否则抛 ``ValueError``。"""
+    if not _UUID_RE.fullmatch(value or ""):
+        raise ValueError(f"{label}，收到：{value!r}")
+    return value
 
 
 def _ensure_export_task_id(task_id: str) -> str:
     """校验 ``task_id`` 为导出任务 UUID（``create_export`` 返回的 id），否则抛 ``ValueError``。"""
-    if not _EXPORT_TASK_ID_RE.fullmatch(task_id or ""):
-        raise ValueError(f"task_id 应为导出任务 UUID（create_export 返回的 id），收到：{task_id!r}")
-    return task_id
+    return _ensure_uuid(task_id, "task_id 应为导出任务 UUID（create_export 返回的 id）")
 
 
 def create_project(name: str) -> dict[str, Any]:
@@ -77,44 +84,54 @@ def download_export(task_id: str) -> dict[str, Any]:
     }
 
 
-def get_recording(recording_id: int) -> dict[str, Any]:
+def get_recording(recording_id: str) -> dict[str, Any]:
     """获取单条录屏详情（时长、提取状态）。"""
-    return client.get(f"/chat-records/recordings/{recording_id}")  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    return client.get(f"/chat-records/recordings/{safe_id}")  # type: ignore[no-any-return]
 
 
-def update_recording(recording_id: int, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+def update_recording(recording_id: str, fields: dict[str, Any] | None = None) -> dict[str, Any]:
     """更新录屏信息。通过 kwargs 传递要修改的字段。"""
-    return client.patch(f"/chat-records/recordings/{recording_id}", json=fields or {})  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    return client.patch(f"/chat-records/recordings/{safe_id}", json=fields or {})  # type: ignore[no-any-return]
 
 
-def delete_recording(recording_id: int) -> None:
+def delete_recording(recording_id: str) -> None:
     """删除录屏——硬删除,不可恢复。"""
-    client.delete(f"/chat-records/recordings/{recording_id}")
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    client.delete(f"/chat-records/recordings/{safe_id}")
 
 
-def extract_recording(recording_id: int) -> dict[str, Any]:
+def extract_recording(recording_id: str) -> dict[str, Any]:
     """触发录屏的文字提取（OCR/ASR）。异步执行。"""
-    return client.post(f"/chat-records/recordings/{recording_id}/extract", json={})  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    return client.post(f"/chat-records/recordings/{safe_id}/extract", json={})  # type: ignore[no-any-return]
 
 
-def cancel_extract_recording(recording_id: int) -> dict[str, Any]:
+def cancel_extract_recording(recording_id: str) -> dict[str, Any]:
     """取消正在进行的录屏文字提取任务。"""
-    return client.post(f"/chat-records/recordings/{recording_id}/extract/cancel", json={})  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    return client.post(f"/chat-records/recordings/{safe_id}/extract/cancel", json={})  # type: ignore[no-any-return]
 
 
-def reset_extract_recording(recording_id: int) -> dict[str, Any]:
+def reset_extract_recording(recording_id: str) -> dict[str, Any]:
     """重置录屏的文字提取结果（清除已提取内容）。"""
-    return client.post(f"/chat-records/recordings/{recording_id}/extract/reset", json={})  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(recording_id, "recording_id 应为录屏 UUID（list_recordings 返回的 id）")
+    return client.post(f"/chat-records/recordings/{safe_id}/extract/reset", json={})  # type: ignore[no-any-return]
 
 
-def update_screenshot(screenshot_id: int, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+def update_screenshot(screenshot_id: str, fields: dict[str, Any] | None = None) -> dict[str, Any]:
     """更新截图信息。通过 kwargs 传递要修改的字段。"""
-    return client.patch(f"/chat-records/screenshots/{screenshot_id}", json=fields or {})  # type: ignore[no-any-return]
+    safe_id = _ensure_uuid(screenshot_id, "screenshot_id 应为截图 UUID（list_screenshots 返回的 id）")
+    return client.patch(f"/chat-records/screenshots/{safe_id}", json=fields or {})  # type: ignore[no-any-return]
 
 
-def reorder_screenshots(project_id: int, screenshot_ids: list[int]) -> dict[str, Any]:
+def reorder_screenshots(project_id: int, screenshot_ids: list[str]) -> dict[str, Any]:
     """重新排序项目下的截图。screenshot_ids 为按新顺序排列的截图ID列表。"""
+    safe_ids = [
+        _ensure_uuid(sid, "screenshot_ids 元素应为截图 UUID（list_screenshots 返回的 id）") for sid in screenshot_ids
+    ]
     return client.post(  # type: ignore[no-any-return]
         f"/chat-records/projects/{project_id}/screenshots/reorder",
-        json={"screenshot_ids": screenshot_ids},
+        json={"screenshot_ids": safe_ids},
     )

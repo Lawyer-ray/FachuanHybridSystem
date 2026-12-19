@@ -406,6 +406,33 @@ class FolderGenerationService:
         if not contract_model:
             raise NotFoundError("合同不存在")
 
+        # 循环外一次取齐上下文输入，循环内不再反复查库/重算：
+        # 1）build_contract_context 只取决于 contract_model，与具体 placement 无关，
+        #    原先每个非补充协议模板都重算一遍全量占位符上下文；
+        # 2）补充协议当事人 / 合同委托人原先按每份协议在循环内各查两次；
+        #    get_document_placements 已 prefetch agreements 的 parties__client，
+        #    get_contract_model_internal 已 prefetch contract_parties__client，
+        #    这里直接内存分组，循环内零查询。
+        contract_context: dict[str, Any] | None = None
+        agreement_principals_by_id: dict[Any, list[Any]] = {}
+        agreement_opposing_by_id: dict[Any, list[Any]] = {}
+        contract_principals: list[Any] = []
+        contract_principals_loaded = False
+        for placement in document_placements:
+            agreement = placement.supplementary_agreement
+            if agreement is None:
+                continue
+            if not contract_principals_loaded:
+                contract_principals = [p.client for p in contract_model.contract_parties.all() if p.role == "PRINCIPAL"]
+                contract_principals_loaded = True
+            principals = agreement_principals_by_id.setdefault(agreement.pk, [])
+            opposing = agreement_opposing_by_id.setdefault(agreement.pk, [])
+            for party in agreement.parties.all():
+                if party.role == "PRINCIPAL":
+                    principals.append(party.client)
+                elif party.role == "OPPOSING":
+                    opposing.append(party.client)
+
         for placement in document_placements:
             try:
                 # 检查模板文件是否存在
@@ -422,18 +449,17 @@ class FolderGenerationService:
                 # 根据模板类型构建上下文
                 if placement.supplementary_agreement is not None:
                     agreement = placement.supplementary_agreement
-                    agreement_principals = [p.client for p in agreement.parties.filter(role="PRINCIPAL")]
-                    contract_principals = [p.client for p in contract_model.contract_parties.filter(role="PRINCIPAL")]
-                    agreement_opposing = [p.client for p in agreement.parties.filter(role="OPPOSING")]
                     context = PipelineContextBuilder().build_supplementary_agreement_context(
                         contract=contract_model,
                         supplementary_agreement=agreement,
-                        agreement_principals=agreement_principals,
+                        agreement_principals=agreement_principals_by_id.get(agreement.pk, []),
                         contract_principals=contract_principals,
-                        agreement_opposing=agreement_opposing,
+                        agreement_opposing=agreement_opposing_by_id.get(agreement.pk, []),
                     )
                 else:
-                    context = PipelineContextBuilder().build_contract_context(contract_model)
+                    if contract_context is None:
+                        contract_context = PipelineContextBuilder().build_contract_context(contract_model)
+                    context = contract_context
 
                 # 渲染模板
                 content = DocxRenderer().render(file_location, context)

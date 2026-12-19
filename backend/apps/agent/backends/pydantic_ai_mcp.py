@@ -31,6 +31,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .base import RunContext
+from .pydantic_ai_discovery import intent_weights
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -255,6 +256,7 @@ def search_legal_tools(_ctx: Any, queries: Any, tools: Any) -> list[str]:
         return []
 
     combined = " ".join(query_list)
+    intent = intent_weights(combined)
     q_ascii, q_cjk_spans, q_cjk_bigrams = _extract_search_features(combined)
     lower_queries = [q.lower() for q in query_list]
 
@@ -267,7 +269,7 @@ def search_legal_tools(_ctx: Any, queries: Any, tools: Any) -> list[str]:
         name_ascii = set(_ASCII_TOKEN_RE.findall(name_lower))
         desc_ascii, _, desc_bigrams = _extract_search_features(desc)
 
-        score = 0
+        score = intent.get(short_name(name), 0)
         for q_raw, q_low in zip(query_list, lower_queries):
             if q_low and q_low in name_lower:
                 score += 20
@@ -541,8 +543,12 @@ async def _guarded_process_tool_call(
     tool_args: dict[str, Any],
 ) -> Any:
     """``MCPToolset.process_tool_call`` 回调：工具返回后、进模型上下文前统一过四道守卫。"""
-    raw = await call_tool(name, tool_args)
-    return guard_tool_result(raw)
+    from .pydantic_ai_workspace import TurnWorkspace
+
+    workspace = getattr(_ctx, "deps", None)
+    if not isinstance(workspace, TurnWorkspace):
+        return guard_tool_result(await call_tool(name, tool_args))
+    return await workspace.execute(short_name(name), tool_args, call_tool)
 
 
 # ── 分桶热连接池（按律师 token 哈希 + 会话 + 档位隔离） ────────────────────
@@ -746,22 +752,31 @@ async def acquire_mcp_surface(
 
     from ..services.approval import RiskLevel, classify_risk
     from ..services.approval.policy import MULTI_LANE_WRITE_TOOLS
+    from ..services.subtask import READONLY_PREFIXES
 
     selection = parse_patterns(ctx.tool_selection)
     excluded = ctx.tool_exclude or frozenset()
-    toolset: Any = entry.toolset.filtered(
-        lambda _run_ctx, tool_def: tool_allowed(
+
+    def _visible(_run_ctx: Any, tool_def: Any) -> bool:
+        if ctx.observe_only and (
+            not short_name(tool_def.name).startswith(READONLY_PREFIXES)
+            or getattr(getattr(tool_def, "annotations", None), "read_only", None) is False
+        ):
+            return False
+        return tool_allowed(
             tool_def.name,
             selection=selection,
             excluded=excluded,
             multi_lane=ctx.multi_lane,
             multi_lane_writes=MULTI_LANE_WRITE_TOOLS,
         )
-    )
 
-    # 混合分层：仅在 full 档 + 开启 ToolSearch + 未传窄白名单（tool_selection 为空）时
-    # 把非直连工具标为 defer_loading=True；高频核心 + 破坏性工具保持 eager 直连。
-    use_search = tier == TIER_FULL and tool_search_enabled() and not selection
+    toolset: Any = entry.toolset.filtered(_visible)
+
+    # 只读 Bot 同样分层，搜索严格在 filtered 之后；隔离试跑、子任务和窄白名单不变。
+    use_search = (
+        tier == TIER_FULL and tool_search_enabled() and (not selection or (ctx.observe_only and not ctx.isolated))
+    )
     if use_search:
 
         async def _mark_non_direct_deferred(_run_ctx: Any, tool_defs: list[Any]) -> list[Any]:
@@ -775,7 +790,7 @@ async def acquire_mcp_surface(
             short = short_name(tool_def.name)
             if ctx.multi_lane and short in MULTI_LANE_WRITE_TOOLS:
                 return True
-            return classify_risk(full_name(short), tool_args) in (RiskLevel.HIGH, RiskLevel.CRITICAL)
+            return ctx.ask_all or classify_risk(full_name(short), tool_args) in (RiskLevel.HIGH, RiskLevel.CRITICAL)
 
         toolset = toolset.approval_required(_needs_approval)
 
@@ -789,41 +804,6 @@ async def acquire_mcp_surface(
         ctx.session.session_id,
     )
     return PreparedMcpSurface(toolset=toolset, pool_entry=entry, use_tool_search=use_search)
-
-
-def estimate_tool_schema_tokens(surface: PreparedMcpSurface | None) -> int:
-    """本轮工具面（工具名 + 描述 + 参数 schema）大致占多少 token。
-
-    ## 为什么必须计入上下文水位
-
-    工具 schema 是**每轮都发**的固定开销：eager 档 70 个工具约 19k token（全量 460 个
-    约 115k）。以前水位估算只算「系统提示 + 消息」，等于把这 1.9 万 token 当成不存在——
-    真实窗口的一半被工具面吃掉时，估算仍显示「才用了一半」，直到上游 400。
-
-    取不到工具面（无 MCP / 降级对话）时返回 0，绝不猜。
-    """
-    toolset = getattr(surface, "toolset", None)
-    tools = getattr(toolset, "tools", None)
-    if tools is None:
-        return 0
-    items = tools.items() if hasattr(tools, "items") else enumerate(tools)
-    chars = 0
-    for key, tool in items:
-        chars += len(str(key))
-        chars += len(str(getattr(tool, "description", "") or ""))
-        schema = getattr(tool, "parameters_json_schema", None)
-        if schema is None:
-            schema = getattr(tool, "json_schema", None)
-        if schema is not None:
-            try:
-                chars += len(json.dumps(schema, ensure_ascii=False, default=str))
-            except (TypeError, ValueError):
-                chars += 200  # 序列化失败按一个保守均值计，不要当成 0
-    if chars <= 0:
-        return 0
-    from .pydantic_ai_history import estimate_text_tokens
-
-    return estimate_text_tokens("x" * chars)
 
 
 async def release_mcp_surface(surface: PreparedMcpSurface | None, *, broken: bool = False) -> None:

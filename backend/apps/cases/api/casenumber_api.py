@@ -143,10 +143,16 @@ async def upload_temp_document(request: HttpRequest) -> dict[str, Any]:  # pragm
         if ext not in [".pdf"]:
             return {"success": False, "message": "仅支持 PDF 格式"}
 
+        # 临时文件按上传人分目录：解析端点按当前请求用户收敛目录，
+        # 否则拿到别人的临时文件名就能解析别人的文书
+        owner_pk = getattr(getattr(request, "user", None), "pk", None)
+        if owner_pk is None:
+            return {"success": False, "message": "请先登录"}
+
         # 防止 path traversal：只保留文件名部分，去掉路径分隔符
         safe_name = Path(str(file.name or "")).name
         temp_filename = f"{uuid.uuid4().hex}_{safe_name}"
-        rel_path = f"case_documents/temp/{temp_filename}"
+        rel_path = f"case_documents/temp/{owner_pk}/{temp_filename}"
 
         # 保存文件 — default_storage.save 本质是同步 I/O，用 sync_to_async 包装
         @sync_to_async

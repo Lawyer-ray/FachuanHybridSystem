@@ -24,9 +24,10 @@ export const ACCEPT_ATTR = '.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.md,.csv,
  * 与律师手动上传共用 `validate_manual_upload_file`，上限按「压缩包 / 非压缩包」
  * 各取 `MANUAL_UPLOAD_ARCHIVE_MAX_SIZE_BYTES` / `MANUAL_UPLOAD_MAX_SIZE_BYTES`。
  *
- * 注意：后端两个上限当前都放宽到了 1GB（单文件与压缩包同额），与本处 50/200
- * 已不一致——这是既有文案偏差，本次只做字面量收敛、不改对客口径，改数字需单独确认。
+ * 后端两个上限都是 1GB（单文件与压缩包同额），本处必须与之逐字同口径——
+ * 低报会让客户把整卷材料误判成传不上去而自我劝退。
+ * 与后端的同步由 `constants.node.test.ts` 守住（改任一端口径都会红）。
  */
-export const MAX_SINGLE_FILE_MB = 50
+export const MAX_SINGLE_FILE_MB = 1024
 /** 压缩包上限（同上：仅文案，后端同口径见 upload_policy.py） */
-export const MAX_ARCHIVE_MB = 200
+export const MAX_ARCHIVE_MB = 1024

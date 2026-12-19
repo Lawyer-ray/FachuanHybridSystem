@@ -15,6 +15,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apps.automation.services.scraper.scrapers.court_document._zxfw_intercept_mixin import ZxfwInterceptMixin
+from apps.automation.services.scraper.scrapers.court_document.errors import (
+    ZXFW_API_ERROR,
+    ZXFW_NO_DOCUMENTS,
+    ZXFW_TRANSPORT_ERROR,
+    CourtDocumentDownloadError,
+)
 
 
 class _Host:
@@ -100,28 +106,40 @@ class TestDelegation:
 class TestProcessApiDataValidation:
     def test_none_raises_timeout(self) -> None:
         s = _Scraper()
-        with pytest.raises(ValueError, match="API 拦截超时"):
+        with pytest.raises(CourtDocumentDownloadError, match="API 拦截超时"):
             s._process_api_data_and_download(None, Path("/tmp"))
 
     def test_non_dict_raises(self) -> None:
         s = _Scraper()
-        with pytest.raises(ValueError, match="期望 dict"):
+        with pytest.raises(CourtDocumentDownloadError, match="期望 dict"):
             s._process_api_data_and_download(["x"], Path("/tmp"))  # type: ignore[arg-type]
 
     def test_missing_data_field_raises(self) -> None:
         s = _Scraper()
-        with pytest.raises(ValueError, match="缺少 data 字段"):
+        with pytest.raises(CourtDocumentDownloadError, match="缺少 data 字段"):
             s._process_api_data_and_download({"code": 0}, Path("/tmp"))
 
     def test_non_list_data_raises(self) -> None:
         s = _Scraper()
-        with pytest.raises(ValueError, match="期望 list"):
+        with pytest.raises(CourtDocumentDownloadError, match="期望 list"):
             s._process_api_data_and_download({"data": {"a": 1}}, Path("/tmp"))
 
     def test_empty_documents_raises(self) -> None:
         s = _Scraper()
-        with pytest.raises(ValueError, match="没有文书数据"):
+        with pytest.raises(CourtDocumentDownloadError, match="没有文书数据"):
             s._process_api_data_and_download({"data": []}, Path("/tmp"))
+
+    def test_branches_carry_error_code_and_flags(self) -> None:
+        for api_data, code, degradable in [
+            (None, ZXFW_TRANSPORT_ERROR, True),
+            (["x"], ZXFW_API_ERROR, False),
+            ({"code": 0}, ZXFW_API_ERROR, False),
+            ({"data": {"a": 1}}, ZXFW_API_ERROR, False),
+            ({"data": []}, ZXFW_NO_DOCUMENTS, False),
+        ]:
+            with pytest.raises(CourtDocumentDownloadError) as exc:
+                _Scraper()._process_api_data_and_download(api_data, Path("/tmp"))
+            assert (exc.value.code, exc.value.retriable, exc.value.degradable) == (code, True, degradable)
 
 
 class TestProcessApiDataDownload:

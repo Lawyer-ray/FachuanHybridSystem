@@ -2,6 +2,8 @@
 Automation App API 模块
 """
 
+import logging
+
 from ninja import Router
 
 from .auto_namer_api import router as auto_namer_router
@@ -13,9 +15,15 @@ from .court_sms_collect_api import router as court_sms_collect_router
 from .document_processor_api import router as document_processor_router
 from .main_api import router as main_router
 
+logger = logging.getLogger("apps.automation")
+
 try:
     from plugins.court_automation.preservation_quote.api_endpoint import router as preservation_quote_router
-except ImportError:
+except ImportError as exc:
+    # b-0039-f6（2026-12-19 全仓审计）：原实现裸 `except ImportError: ... = None`，异常被丢弃
+    # 且本模块无 logger —— 插件已 checkout 但自身依赖/符号坏掉时，这组端点静默从路由表与
+    # OpenAPI 消失、无处归因。插件未装仍不阻断启动，但必须留下异常；口径同 MCP 侧 S01-10。
+    logger.warning("REST 路由「财产保全询价」导入失败，该组端点不注册：%s", exc, exc_info=True)
     preservation_quote_router = None  # type: ignore[assignment]
 
 # 创建模块路由器

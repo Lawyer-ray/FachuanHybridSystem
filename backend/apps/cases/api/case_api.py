@@ -32,6 +32,8 @@ router = Router()
 CASES_DEFAULT_LIMIT = 200
 # 显式 limit 的硬上限（向后兼容：上限内任意 limit 均生效）
 CASES_MAX_LIMIT = 2000
+# search 端点未传 limit 时的默认条数（MCP search_cases 的 limit+1 探测依赖它保持小值）
+CASES_SEARCH_DEFAULT_LIMIT = 10
 
 
 def _serialize_case(case: Any, *, slim: bool = False) -> dict:
@@ -62,19 +64,23 @@ def _get_case_mutation_facade() -> CaseService:
 async def search_cases(  # pragma: no cover
     request: HttpRequest,
     q: str,
-    limit: int | None = 10,
+    limit: int | None = CASES_SEARCH_DEFAULT_LIMIT,
     offset: int = 0,
 ) -> list[dict[str, Any]]:
     """搜索案件(offset 供 MCP 信封 truncated=true 时续取,不传行为不变)"""
     service = _get_case_query_facade()
     ctx = extract_request_context(request)
+    # limit 夹紧口径与 list_cases 同源（硬上限 CASES_MAX_LIMIT）：不夹紧时
+    # limit=100000 + 单个高频字符会把全部可见案件按 CaseOut 全嵌套序列化。
+    effective_limit = CASES_SEARCH_DEFAULT_LIMIT if limit is None else max(1, min(limit, CASES_MAX_LIMIT))
+    bounded_offset = max(0, offset)
 
     def _do() -> list[dict[str, Any]]:
         cases = list(
             service.search_cases(
                 query=q,
-                limit=limit,  # type: ignore[arg-type]
-                offset=offset,
+                limit=effective_limit,
+                offset=bounded_offset,
                 user=ctx.user,
                 org_access=ctx.org_access,
                 perm_open_access=ctx.perm_open_access,
@@ -126,8 +132,8 @@ async def list_cases(  # pragma: no cover
     **为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在
     前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。
     两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则
-    X-Total-Count 与翻页对不上。case_number 分支保持历史行为（不切片、不排序），
-    这两个参数只作用于列表分支。
+    X-Total-Count 与翻页对不上。case_number 分支同样受 limit/offset 约束
+    （不排序），search/sort 这两个参数只作用于列表分支。
 
     ╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗
     ║ 本端点已有 3 个消费方直接按裸数组消费：                      ║
@@ -148,16 +154,24 @@ async def list_cases(  # pragma: no cover
 
     def _do() -> list[dict[str, Any]]:
         if case_number:
-            raw = list(
-                service.search_by_case_number(
+            qs = service.search_by_case_number(
+                case_number=case_number,
+                user=ctx.user,
+                org_access=ctx.org_access,
+                perm_open_access=ctx.perm_open_access,
+                slim=slim,
+            )
+            total = 0
+            if with_total:
+                # 与列表分支同口径：总数是「命中后的全集」，切片之前取
+                total = service.count_cases_by_case_number(
                     case_number=case_number,
                     user=ctx.user,
                     org_access=ctx.org_access,
                     perm_open_access=ctx.perm_open_access,
-                    slim=slim,
                 )
-            )
-            total = len(raw)  # 案号分支不切片（历史行为），命中数就是总数
+            sliced = qs[bounded_offset : bounded_offset + effective_limit] if effective_limit is not None else qs
+            raw = list(sliced)
         else:
             qs = service.list_cases(
                 case_type=case_type,

@@ -1,5 +1,6 @@
 """Tests for client identity extraction service."""
 
+import inspect
 import json
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -19,6 +20,7 @@ from apps.client.services.identity_extraction.extraction_service import (
     _validate_credit_code,
     _validate_id_number,
 )
+from devtools import security_guard as sg
 
 
 class TestLooksLikeJsonNoise:
@@ -204,6 +206,10 @@ class TestExtractName:
     def test_no_name(self):
         assert self.svc._extract_name(["性别：男", "民族：汉"]) is None
 
+    def test_name_stops_at_next_label_when_labels_glued(self):
+        # OCR 去掉行内空格后同一视觉行的多个标签粘成一行，姓名不能吞掉后续汉字
+        assert self.svc._extract_name(["姓名张三性别男民族汉"]) == "张三"
+
 
 class TestExtractGender:
     def setup_method(self):
@@ -231,6 +237,9 @@ class TestExtractEthnicity:
 
     def test_no_ethnicity(self):
         assert self.svc._extract_ethnicity(["无信息"]) is None
+
+    def test_ethnicity_stops_at_next_label_when_labels_glued(self):
+        assert self.svc._extract_ethnicity(["民族汉出生1990年1月1日"]) == "汉"
 
 
 class TestExtractBirthDate:
@@ -354,6 +363,19 @@ class TestExtractByRules:
         assert result["address"] == "北京市朝阳区"
         assert result["phone"] == "010-12345678"
 
+    def test_glued_single_line_labels(self):
+        text = (
+            "姓名 张三 性别 男 民族 汉\n"
+            "出生 1977年9月10日\n"
+            "住址 广东省广州市天河区体育西路123号\n"  # privacy-allow
+            "公民身份号码 440106197709101234"
+        )
+        result = self.svc._extract_by_rules(text, "id_card")
+        assert result is not None
+        assert result["name"] == "张三"
+        assert result["gender"] == "男"
+        assert result["ethnicity"] == "汉"
+
     def test_unsupported_type_returns_none(self):
         assert self.svc._extract_by_rules("text", "passport") is None
 
@@ -464,6 +486,11 @@ class TestOcrExtractWithRecognizer:
             svc._ocr_extract(b"some bytes")
 
 
+# 夹具占位电话：11 位手机/座机形态是提取正则的必要条件，故字面量集中在此并带占位词
+_FICTIONAL_MOBILE = "13800000000"  # 示例占位手机号（虚构）
+_FICTIONAL_LANDLINE = "020-88888888"  # 示例占位座机号（虚构）
+
+
 class TestNarrativeExtraction:
     """判决书/起诉状叙述式文本提取（快速填充 OCR 场景）"""
 
@@ -472,21 +499,21 @@ class TestNarrativeExtraction:
 
     def test_narrative_full_fields(self):
         raw = (
-            "被告三：陈达良，男，汉族，1967年7月28日出生，住广东省\n"
-            "佛山市禅城区福禄路32号101房，公民身份证号码\n"
-            "440106196707281858。\n"
-            "约定送达地址：佛山市禅城区福禄路32号101房，联系电话\n"
-            "13702929011。"
+            "被告三：张某，男，汉族，1967年7月28日出生，住广东省\n"
+            "佛山市禅城区，公民身份证号码\n"
+            "110105196707281234。\n"  # 校验位不合法的虚构假号
+            "约定送达地址：佛山市禅城区，联系电话\n"
+            f"{_FICTIONAL_MOBILE}。"
         )
         result = self.svc._extract_by_rules(raw, "id_card")
         assert result is not None
-        assert result["name"] == "陈达良"
-        assert result["id_number"] == "440106196707281858"
+        assert result["name"] == "张某"
+        assert result["id_number"] == "110105196707281234"
         assert result["gender"] == "男"
         assert result["ethnicity"] == "汉族"
-        assert result["address"] == "广东省佛山市禅城区福禄路32号101房"
+        assert result["address"] == "广东省佛山市禅城区"
         assert result["birth_date"] == "1967-07-28"
-        assert result["phone"] == "13702929011"
+        assert result["phone"] == _FICTIONAL_MOBILE
 
     def test_narrative_plaintiff(self):
         raw = "原告：李四，男，1980年1月1日出生，住北京市朝阳区某路1号，公民身份证号码110105198001011234。"
@@ -496,29 +523,29 @@ class TestNarrativeExtraction:
         assert result["id_number"] == "110105198001011234"
 
     def test_narrative_phone_landline(self):
-        raw = "被告：王五，住广州市某路2号，公民身份证号码440106196707281858，联系电话020-88888888。"
+        raw = f"被告：王五，住广州市某路2号，公民身份证号码110105196707281234，联系电话{_FICTIONAL_LANDLINE}。"
         result = self.svc._extract_by_rules(raw, "id_card")
         assert result is not None
-        assert result["phone"] == "020-88888888"
+        assert result["phone"] == _FICTIONAL_LANDLINE
 
     def test_card_format_unaffected(self):
         raw = (
             "姓名 张三\n性别 男\n民族 汉\n出生 1977年9月10日\n"
-            "住址 广东省广州市天河区体育西路123号\n公民身份号码 440106197709101234"
+            "住址 广东省广州市天河区\n公民身份号码 440106197709101234"
         )
         result = self.svc._extract_by_rules(raw, "id_card")
         assert result is not None
         assert result["name"] == "张三"
-        assert result["address"] == "广东省广州市天河区体育西路123号"
+        assert result["address"] == "广东省广州市天河区"
         assert result["id_number"] == "440106197709101234"
 
     def test_safe_extract_returns_raw_text(self):
-        raw = "被告：陈达良，公民身份证号码440106196707281858。"
+        raw = "被告：张某，公民身份证号码110105196707281234。"
         svc = IdentityExtractionService()
         with patch.object(svc, "_ocr_extract", MagicMock(return_value=raw)):
             result = svc.safe_extract(b"image", "id_card")
         assert result["success"] is True
-        assert "440106196707281858" in result["raw_text"]
+        assert "110105196707281234" in result["raw_text"]
 
 
 class TestNormalizeOcrText:
@@ -627,15 +654,37 @@ class TestNarrativeAddressByBoundary:
         self.svc = IdentityExtractionService()
 
     def test_township_village_address(self):
-        flat = "被告：王五，住广东省佛山市南海区西樵镇太平村某巷5号，公民身份证号码440106196707281858。"
-        assert self.svc._extract_narrative_address_by_boundary(flat) == "广东省佛山市南海区西樵镇太平村某巷5号"
+        flat = "被告：张某，住佛山市南海区某镇某村某巷5号，公民身份证号码110105196707281234。"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "佛山市南海区某镇某村某巷5号"
 
     def test_delivery_address(self):
-        flat = "约定送达地址：佛山市禅城区福禄路32号101房，联系电话13702929011。"
-        assert self.svc._extract_narrative_address_by_boundary(flat) == "佛山市禅城区福禄路32号101房"
+        flat = f"约定送达地址：佛山市禅城区某路5号，联系电话{_FICTIONAL_MOBILE}。"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "佛山市禅城区某路5号"
 
     def test_no_start_marker(self):
         assert self.svc._extract_narrative_address_by_boundary("被告：王五，男。") is None
+
+    def test_truncates_at_sentence_end_without_field_boundary(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号。本案受理费由被告负担，判决如下：被告应支付款项若干元。"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "某市某区某路1号"
+
+    def test_truncates_at_next_party_label_without_field_boundary(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号被告：李某，男，汉族，住某市某区某路2号"
+        assert self.svc._extract_narrative_address_by_boundary(flat) == "某市某区某路1号"
+
+    def test_over_length_without_field_boundary_returns_none(self):
+        flat = "原告：张某，男，汉族，住某市某区某路1号" + "某" * 200
+        assert self.svc._extract_narrative_address_by_boundary(flat) is None
+
+
+class TestNarrativeFixturesHaveNoRealPii:
+    """叙述式夹具自身必须是虚构数据：guard 只拦新增行，存量夹具需自证逐行放行。"""
+
+    @pytest.mark.parametrize("fixture_class", [TestNarrativeExtraction, TestNarrativeAddressByBoundary])
+    def test_fixture_source_lines_pass_privacy_guard(self, fixture_class):
+        for lineno, line in enumerate(inspect.getsource(fixture_class).splitlines(), start=1):
+            hit = sg._privacy_hit(line)
+            assert hit is None, f"{fixture_class.__name__} 夹具第 {lineno} 行触发隐私门禁：{hit}"
 
 
 class TestFieldConfidence:
@@ -656,7 +705,7 @@ class TestFieldConfidence:
         assert conf["id_number"] == 0.6
 
     def test_narrative_fields_get_medium_confidence(self):
-        extracted = {"id_number": "110101199001011237", "name": "陈达良", "address": "某地址"}
+        extracted = {"id_number": "110105196707281234", "name": "张某", "address": "某地址"}
         conf = self.svc._compute_id_card_field_confidence(extracted, narrative_used=True)
         assert conf["name"] == 0.75
         assert conf["address"] == 0.75

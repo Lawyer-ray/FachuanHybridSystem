@@ -24,7 +24,8 @@ from apps.contract_review.services.patch import service as patch_service
 from apps.contract_review.services.patch.models import ContractWritePatch, PatchStatus
 from apps.contract_review.services.patch.service import apply_patches, collect_patch, docx_full_text
 from apps.contracts.services.contract.integrations.folder_browse_service import ContractFolderBrowseService
-from apps.core.exceptions import ConflictError, ValidationException
+from apps.core.exceptions import ConflictError, NotFoundError, ValidationException
+from apps.testing.factories import LawyerFactory
 from tests.ci.unit.contract_review.services.patch.docx_fixtures import (
     CLAUSE_COURT,
     CLAUSE_PAYMENT,
@@ -225,6 +226,33 @@ class TestApplyGuards:
         assert excinfo.value.code == "PATCH_ANCHOR_MISSING"
         assert file_path.read_bytes() == before
         assert ContractWritePatch.objects.get(patch_id=alive).status == PatchStatus.PROPOSED
+
+    @pytest.mark.django_db(transaction=True)
+    def test_outsider_lawyer_is_refused_without_writing(self, bound: Any) -> None:
+        """对象级 ACL 拒绝路径：未被指派到本合同的律师应用补丁 → 不写盘、状态不变。"""
+        _lawyer, contract, file_path = bound()
+        patch_id = _collect(contract, CLAUSE_PAYMENT, PAYMENT_A)
+        before = file_path.read_bytes()
+
+        with pytest.raises(NotFoundError) as excinfo:
+            apply_patches(patch_ids=[patch_id], user=LawyerFactory())
+
+        assert excinfo.value.code == "FOLDER_NOT_FOUND"
+        assert file_path.read_bytes() == before
+        assert ContractWritePatch.objects.get(patch_id=patch_id).status == PatchStatus.PROPOSED
+
+    @pytest.mark.django_db(transaction=True)
+    def test_missing_user_is_refused_without_writing(self, bound: Any) -> None:
+        """`user=None` 时 ACL fail-closed：同样拒绝，文件字节不变。"""
+        _lawyer, contract, file_path = bound()
+        patch_id = _collect(contract, CLAUSE_PAYMENT, PAYMENT_A)
+        before = file_path.read_bytes()
+
+        with pytest.raises(NotFoundError):
+            apply_patches(patch_ids=[patch_id], user=None)
+
+        assert file_path.read_bytes() == before
+        assert ContractWritePatch.objects.get(patch_id=patch_id).status == PatchStatus.PROPOSED
 
 
 class TestDuplicate:

@@ -14,7 +14,7 @@ from django.db.models import Count
 from apps.contracts.models import Contract, ContractTypeFolderRootPreset
 from apps.contracts.services.folder.folder_binding_service import FolderBindingService
 from apps.core.exceptions import ValidationException
-from apps.core.infrastructure.subprocess_runner import SubprocessRunner
+from apps.core.filesystem.browse_policy import open_folder_in_os
 from apps.core.models.enums import CaseType
 
 logger = logging.getLogger(__name__)
@@ -271,11 +271,9 @@ class ContractBatchFolderBindingService:
             return
         target = self._validate_selected_folder(root_path=root_path, selected_folder_path=folder_path)
         assert isinstance(target, Path)  # storage_type == "local" branch guarantees Path
-        SubprocessRunner(allowed_programs={"open"}).run(
-            args=["open", target.as_posix()],
-            timeout_seconds=5,
-            check=False,
-        )
+        opened, reason = open_folder_in_os(target.as_posix())
+        if not opened:
+            raise ValidationException(message=reason, code="OPEN_FOLDER_FAILED")
 
     # ------------------------------------------------------------------
     # 预览逻辑
@@ -472,14 +470,18 @@ class ContractBatchFolderBindingService:
             path = candidate["path"]
             score_data = self._score_candidate(candidate_name=name, targets=targets)
             score = float(score_data.get("score") or 0.0)
+            reason = str(score_data.get("reason") or "")
             if self._is_non_contract_dir(name):
-                score = max(0.0, score - 0.25)
+                # 非合同目录（未成交/归档/模板/示例）不参与自动绑定：减法惩罚压不住完全同名匹配
+                # （1.0 - 0.25 = 0.75 仍 >= AUTO_SCORE_THRESHOLD），故分数直接归零，只能人工选择
+                score = 0.0
+                reason = "非合同目录，不自动绑定"
             scored_candidates.append(
                 {
                     "path": path,
                     "name": name,
                     "score": round(score, 4),
-                    "reason": str(score_data.get("reason") or ""),
+                    "reason": reason,
                 }
             )
 

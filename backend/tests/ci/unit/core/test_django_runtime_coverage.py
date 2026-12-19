@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -356,3 +357,12 @@ class TestResolveContractFolderBrowseRoots:
         os.environ.pop("CONTRACT_FOLDER_BROWSE_ROOTS", None)
         result = resolve_contract_folder_browse_roots()
         assert "/Users" in result
+
+    @patch.dict(os.environ, {"CONTRACT_FOLDER_BROWSE_ROOTS": ""})
+    @patch("sys.platform", "linux")
+    def test_linux_default_narrows_to_own_home(self) -> None:
+        """Linux 默认只放行服务账号自己的 home 与 /mnt，不再整目录放行 /home。"""
+        os.environ.pop("CONTRACT_FOLDER_BROWSE_ROOTS", None)
+        result = resolve_contract_folder_browse_roots()
+        assert result == [str(Path.home().resolve()), "/mnt"]
+        assert "/home" not in result

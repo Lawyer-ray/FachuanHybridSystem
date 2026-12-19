@@ -29,8 +29,6 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
 
     def open_folder_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """打开案件绑定的本地文件夹（Finder/资源管理器）"""
-        import platform
-        import subprocess
         from pathlib import Path
 
         from django.http import JsonResponse
@@ -61,22 +59,17 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
                     {"success": False, "error": str("文件夹不存在: %(path)s" % {"path": folder_path})}, status=404
                 )
 
-            # 安全检查：只允许打开用户主目录、MEDIA_ROOT 或 /Volumes 下的目录（防止打开系统敏感目录）
-            from django.conf import settings
+            # 安全检查：与浏览/绑定同源（FOLDER_BROWSE_ROOTS ∪ 用户主目录 ∪ MEDIA_ROOT）
+            from apps.core.filesystem.browse_policy import is_open_folder_allowed, open_folder_in_os
 
-            home = Path.home().resolve()
-            volumes = Path("/Volumes").resolve()
-            media_root = Path(settings.MEDIA_ROOT).resolve()
-            if not (folder.is_relative_to(home) or folder.is_relative_to(volumes) or folder.is_relative_to(media_root)):
+            if not is_open_folder_allowed(folder.as_posix()):
                 return JsonResponse({"success": False, "error": "不允许打开该目录"}, status=403)
 
-            system = platform.system()
-            if system == "Darwin":
-                subprocess.Popen(["open", str(folder)])  # noqa: S607
-            elif system == "Windows":
-                subprocess.Popen(["explorer", str(folder)])  # noqa: S607
-            else:
-                subprocess.Popen(["xdg-open", str(folder)])  # noqa: S607
+            # 打开失败必须如实回传（无法打开时不报 success=True），仍保持 200 + success 字段风格
+            opened, reason = open_folder_in_os(str(folder))
+            if not opened:
+                logger.warning("打开案件文件夹失败: %s, case_id=%s, reason=%s", folder_path, object_id, reason)
+                return JsonResponse({"success": False, "error": reason})
 
             logger.info("已打开案件文件夹: %s, case_id=%s", folder_path, object_id)
             return JsonResponse({"success": True, "folder_path": folder_path})
@@ -89,6 +82,8 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
         import json as json_mod
 
         from django.http import JsonResponse
+
+        from apps.core.exceptions import BusinessException, NotFoundError
 
         if not self.has_view_permission(request):  # type: ignore[attr-defined]
             return JsonResponse({"success": False, "error": "无权限"}, status=403)
@@ -155,7 +150,10 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
                 # 不能只凭 view 权限（B157-03）
                 if not self.has_change_permission(request):  # type: ignore[attr-defined]
                     return JsonResponse({"success": False, "error": "无权限"}, status=403)
-                body = json_mod.loads(request.body) if request.body else {}
+                try:
+                    body = json_mod.loads(request.body) if request.body else {}
+                except ValueError:
+                    return JsonResponse({"success": False, "error": "请求体不是合法 JSON"}, status=400)
                 subfolder = body.get("subfolder", "")
                 if not subfolder:
                     return JsonResponse({"success": False, "error": "请指定子文件夹"}, status=400)
@@ -184,6 +182,11 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
 
             return JsonResponse({"success": False, "error": "Method not allowed"}, status=405)
 
+        except NotFoundError as e:
+            return JsonResponse({"success": False, "error": str(e.message)}, status=404)
+        except BusinessException as e:
+            logger.warning("邮件文件夹导入业务异常: case_id=%s, error=%s", object_id, str(e))
+            return JsonResponse({"success": False, "error": str(e.message)}, status=400)
         except Exception:
             logger.exception("邮件文件夹导入失败: case_id=%s", object_id)
             return JsonResponse({"success": False, "error": "导入失败，请查看服务器日志"}, status=500)

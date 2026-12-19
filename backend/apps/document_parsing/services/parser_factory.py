@@ -27,7 +27,7 @@ class ParserFactory:
         "mineru": "apps.document_parsing.services.backends.mineru_backend.MineruBackend",
         "textin": "apps.document_parsing.services.backends.textin_backend.TextinBackend",
         "local": "apps.document_parsing.services.backends.local_backend.LocalBackend",
-        # macOS 本地版面（Docling + OCRMac）：非 darwin / 未装 docling 时内部降级 local，
+        # 本地版面（Docling，macOS / Linux 皆可）：未装 docling 时内部降级 local，
         # 见 layout_backend 模块注释
         "layout": "apps.document_parsing.services.backends.layout_backend.LayoutBackend",
         "macos_accel": "apps.document_parsing.services.backends.macos_accel_backend.MacosAccelBackend",
@@ -94,7 +94,7 @@ CLOUD_BACKEND_CHOICES: tuple[str, ...] = ("mineru", "textin", "deepseek")
 #: 自动模式：按优先级挑，失败可切下一个
 AUTO_BACKEND = "auto"
 
-#: 本机版面后端名（``_BACKEND_REGISTRY`` 的键；macOS 上跑 Docling）
+#: 本机版面后端名（``_BACKEND_REGISTRY`` 的键；本机跑 Docling，macOS / Linux 皆可）
 LOCAL_LAYOUT_BACKEND = "layout"
 
 #: 没有任何可用云平台时，``auto`` 是否允许落到**本机**版面后端 ``layout``（SystemConfig；默认关）。
@@ -149,29 +149,31 @@ def _allow_local_layout() -> bool:
 
 
 def _local_layout_available() -> bool:
-    """本机能不能真跑 Docling 版面：macOS 且装了 docling。
+    """本机能不能真跑 Docling 版面：docling 可导入即可（macOS / Linux 同等对待）。
 
-    判据**复用** ``layout_backend`` 的 ``_is_macos`` / ``_docling_module_missing``，不另写
-    一份：这两个函数就是那边三级降级的前两级，抄一份迟早劈叉，而劈叉的表现是「auto 选了
-    layout，parse 时又降级回 local」——白付探测和排障成本，拿到的仍是本地文本行。
+    判据**复用** ``layout_backend`` 的 ``_docling_module_missing``，不另写一份：它就是那边
+    降级链的第一环（装没装 docling），抄一份迟早劈叉，而劈叉的表现是「auto 选了 layout，
+    parse 时又降级回 local」——白付探测和排障成本，拿到的仍是本地文本行。
+    平台不再是前提：Linux/Ubuntu 上 docling 跑 CPU + 可用 OCR 后端，见 layout_backend。
     """
     from apps.document_parsing.services.backends import layout_backend
 
-    return layout_backend._is_macos() and not layout_backend._docling_module_missing()
+    return not layout_backend._docling_module_missing()
 
 
 def _local_layout_auto_allowed() -> bool:
     """没有云平台时能不能落 ``layout``：开关开了**且**本机真能用 Docling。
 
-    两件事必须分开判：开关是运维意图，可用性是机器事实。只看开关会让「Linux 上有人开了
-    开关」变成一条每次解析都报「未知后端」的坑；只看可用性则等于默认行为被机器替人改了。
+    两件事必须分开判：开关是运维意图，可用性是机器事实。只看开关会让「没装 docling 的机器
+    上有人开了开关」变成一条每次解析都报「未知后端」的坑；只看可用性则等于默认行为被机器
+    替人改了。
     """
     if not _allow_local_layout():
         return False
     if _local_layout_available():
         return True
     logger.info(
-        "%s 已开启，但本机 docling 版面不可用（非 macOS 或未安装），auto 仍回退 local",
+        "%s 已开启，但本机 docling 版面不可用（未安装 docling），auto 仍回退 local",
         ALLOW_LOCAL_LAYOUT_KEY,
     )
     return False

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import logging
-import shutil
 import tempfile
 from pathlib import Path
+
+from .defaults import PDF_TEXT_EXTRACTOR_DPI
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class PDFTextExtractor:
     def pdf_to_images(self, pdf_path: Path) -> tuple[list[Path], Path | None]:  # pragma: no cover
         """
         将 PDF 每页转换为临时 PNG 图片文件，供 OCR 使用。
-        使用 PyMuPDF (fitz) 渲染，dpi=150。
+        使用 PyMuPDF (fitz) 渲染，dpi 见 ``PDF_TEXT_EXTRACTOR_DPI``。
 
         Returns:
             (image_paths, tmp_dir) — 调用方用完后需调用 shutil.rmtree(tmp_dir) 清理。
@@ -54,7 +55,7 @@ class PDFTextExtractor:
 
             for page_index in range(len(doc)):
                 page = doc[page_index]
-                pixmap = page.get_pixmap(dpi=150)
+                pixmap = page.get_pixmap(dpi=PDF_TEXT_EXTRACTOR_DPI)
                 img_path = tmp_dir / f"page_{page_index}.png"
                 pixmap.save(str(img_path))
                 image_paths.append(img_path)

@@ -79,15 +79,12 @@ class DashboardService:
         """
         import asyncio
 
-        from asgiref.sync import sync_to_async
+        from apps.core.infrastructure.db_workers import parallel_db
 
         today = timezone.localdate()
         now = timezone.now()
         month_start = today.replace(day=1)
         trend_start = today - timedelta(days=365)
-
-        # thread_sensitive=False 让每个调用在独立线程中执行，实现真正并行
-        stf = sync_to_async(thread_sensitive=False)
 
         # 限制并发线程数为 4，避免 9 线程同时抢占连接池
         sem = asyncio.Semaphore(4)
@@ -107,16 +104,16 @@ class DashboardService:
             contract_count,
             contract_trend,
         ) = await asyncio.gather(
-            _guarded(stf(_case_type_stats)()),
-            _guarded(stf(_case_trend)(trend_start)),
-            _guarded(stf(_case_status_distribution)()),
-            _guarded(stf(_fee_stats)(month_start, today, trend_start)),
-            _guarded(stf(_reminder_counts)(now)),
+            _guarded(parallel_db(_case_type_stats)()),
+            _guarded(parallel_db(_case_trend)(trend_start)),
+            _guarded(parallel_db(_case_status_distribution)()),
+            _guarded(parallel_db(_fee_stats)(month_start, today, trend_start)),
+            _guarded(parallel_db(_reminder_counts)(now)),
             # 读范围过滤：只有提醒列表带 ctx（见方法 docstring）
-            _guarded(stf(_upcoming_reminders)(now, ctx)),
-            _guarded(stf(_client_count)()),
-            _guarded(stf(_contract_count)()),
-            _guarded(stf(_contract_trend)(trend_start)),
+            _guarded(parallel_db(_upcoming_reminders)(now, ctx)),
+            _guarded(parallel_db(_client_count)()),
+            _guarded(parallel_db(_contract_count)()),
+            _guarded(parallel_db(_contract_trend)(trend_start)),
         )
 
         case_type_dist, active_case_count = case_type_dist_and_count

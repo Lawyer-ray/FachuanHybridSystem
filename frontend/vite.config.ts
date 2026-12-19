@@ -15,6 +15,16 @@ const API_TARGET = process.env.VITE_API_TARGET ?? 'http://127.0.0.1:8002'
 export default defineConfig({
   test: {
     globals: true,
+    // 写死 forks 而不是靠 vitest 的默认池：本仓有大量 jsdom 用例（文件头
+    // `// @vitest-environment jsdom`），它们是拿进程级全局（globalThis 上的 DOM、
+    // 定时器模拟）当作测试环境用的。进程池（fork）一个文件一个子进程、状态不
+    // 外泄；vitest 若把默认改回 threads（共享一个进程的全局），这类用例就会
+    // 互相踩成随机红。代价是每个文件多一次 fork，启动略慢，相对整条 coverage
+    // 的时长可忽略。
+    pool: 'forks',
+    // CI runner 只有 2~4 核，vitest 默认按 CPU 数开 worker 会在覆盖率阶段
+    // 互相抢内存而 OOM/超时。CI 上封顶 4 个 worker；本地不限。
+    ...(process.env.CI ? { maxWorkers: 4 } : {}),
     // 双环境策略：默认 node（纯逻辑单测，速度快、无 DOM 噪音）；
     // 需要 DOM 的 hooks/组件测试在文件头加 docblock `// @vitest-environment jsdom`
     // 单文件切到 jsdom（命名约定 **/*.dom.test.tsx），对既有 node 用例零影响。
@@ -166,6 +176,12 @@ export default defineConfig({
     },
   },
   plugins: [react(), tailwindcss()],
+  // pdfjs-dist 只被 material-prep 路由懒加载，但预打包只在首次进入该路由时
+  // 才能发现它——那会导致「发现新依赖 → 整页 reload」。提前声明进预打包列表，
+  // 首次进路由不再刷新。
+  optimizeDeps: {
+    include: ['pdfjs-dist'],
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
@@ -176,7 +192,9 @@ export default defineConfig({
     // http://[2409:...]:5090 ；若只想 IPv4 改回 "0.0.0.0"
     host: "::",
     port: DEV_PORT,
-    open: true,
+    // 默认不自动弹浏览器：无桌面环境 / SSH 远程开发时弹窗会失败并刷报错噪音。
+    // 需要时 `VITE_OPEN=1 pnpm dev`。
+    open: process.env.VITE_OPEN === '1',
     // 默认（5090）保持 false：日常开发端口被占时自动顺延是便利。
     // 但用 VITE_PORT 显式指定端口时改成 true：端口被占要当场报错，
     // 而不是悄悄换一个——「以为开在 A、其实开在 B」是最贵的错。
@@ -185,6 +203,18 @@ export default defineConfig({
     // localhost 的 Host 头（DNS rebinding 防护），显式放行隧道域名。
     // fc.xlaw.top：默认打开前端，/api 与 /media 由本文件代理到后端（8002）。
     allowedHosts: ["app.xlaw.top", "mac.xlaw.top", "fc.xlaw.top"],
+    // 产物/覆盖率目录不参与文件监听：它们由构建与覆盖率命令写入，
+    // 监听只会白耗 inotify 句柄并触发无意义的 HMR 抖动。
+    // node_modules/.vite 是 vite 自己的依赖预打包缓存：pnpm install 或 optimizeDeps
+    // 重新打包时它会大量写入，不排除就会触发一波无意义的整页 reload。
+    watch: {
+      ignored: ['**/dist/**', '**/coverage/**', '**/dist-sourcemaps/**', '**/node_modules/.vite/**'],
+    },
+    // 启动时就把入口图（main.tsx 及其静态依赖）转译完并缓存：否则第一次打开
+    // 页面要现场过一遍 react / router / 壳层，看到一串瀑布式请求后才出界面。
+    warmup: {
+      clientFiles: ['./src/main.tsx'],
+    },
     proxy: {
       '/api': {
         target: API_TARGET,

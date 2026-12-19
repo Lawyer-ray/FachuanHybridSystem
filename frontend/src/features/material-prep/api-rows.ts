@@ -34,11 +34,10 @@ export type CaseRow = Pick<
   'name' | 'filing_number' | 'case_numbers'
 > & { id: number }
 
-/** 后端 /clients 检索命中的当事人（客户库），用于委托人/对方当事人填入。
- *  基于生成物 PartyListOut；client_type 为 schema 未声明的额外字段，按可选保留 */
-export type ClientHit = components['schemas']['PartyListOut'] & {
-  client_type?: string | null
-}
+/** 后端 `GET /client/parties/search` 检索命中的当事人（客户库），用于委托人/对方当事人填入。
+ *  与生成物 PartyListOut 同形：后端只回 id/name/phone/is_our_client 四个键，
+ *  别在这里补它不返回的字段（client_type 属另一个端点 /clients/paged 的 ClientListItemOut）。 */
+export type ClientHit = components['schemas']['PartyListOut']
 
 /** 收件箱附件元信息（生成物 AttachmentMeta）。
  *  PDF 页数（page_count）由后端上传时/详情读取时回填算好；缺失时前端下载 PDF 自行数页数兜底 */

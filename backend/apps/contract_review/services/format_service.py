@@ -16,7 +16,7 @@ from uuid import UUID
 from apps.contract_review.models import ReviewTask, TaskStatus
 from apps.contract_review.services.format_normalizer import normalize_to_media
 from apps.core.exceptions import NotFoundError, ValidationException
-from apps.core.services.storage_service import to_media_abs
+from apps.core.services.storage_service import normalize_to_media_rel, to_media_abs
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,28 @@ class FormatTaskService:
         if not self.check_task_access(task, user):
             raise NotFoundError(denied_message)
         return task
+
+    def check_reference_access(self, user: Any, reference_path: Path) -> bool:
+        """检查参考文档是否归属当前用户（对象级鉴权，b-0093-f1）。
+
+        ``reference_file`` 由客户端自由传入，只收敛在 MEDIA_ROOT 内并不代表可读：
+        沿用 ``check_task_access`` 的放行口径——超级用户放行，其他用户只允许引用
+        本人任务（``original_file`` / ``output_file``）已登记的文件，避免把 MEDIA_ROOT
+        下他人上传的合同当参考文档解析。
+        """
+        if user is None:
+            return False
+        if user.is_superuser:
+            return True
+        try:
+            # 落库协议是 media 相对路径，用同一形式比对任务登记值（绝对路径会被折叠）
+            reference_rel = normalize_to_media_rel(str(reference_path))
+        except ValidationException:
+            return False
+        return (
+            ReviewTask.objects.filter(user_id=user.id, original_file=reference_rel).exists()
+            or ReviewTask.objects.filter(user_id=user.id, output_file=reference_rel).exists()
+        )
 
     def normalize_document(self, *, task_id: UUID, user: Any, reference_file: str | None) -> dict[str, Any]:
         """对任务原始文件执行格式规范化并回写输出文件。
@@ -103,11 +125,18 @@ class FormatTaskService:
                         "status": "failed",
                         "message": "无效的参考文档路径",
                     }
+                if not self.check_reference_access(user, reference_path):
+                    # 与「无效路径」同响应：不区分「不存在」与「无权」，避免存在性探针
+                    return {
+                        "task_id": task.id,
+                        "status": "failed",
+                        "message": "无效的参考文档路径",
+                    }
                 if not reference_path.exists():
                     return {
                         "task_id": task.id,
                         "status": "failed",
-                        "message": f"参考文档不存在: {reference_path}",
+                        "message": "参考文档不存在",
                     }
 
             # 执行格式规范化（产物经 default_storage 落盘，落库存相对路径）
@@ -117,10 +146,17 @@ class FormatTaskService:
             # proxy，同表）不能有两套契约；重试成功后同时清掉上一次的失败原因，否则列表页留着旧错。
             # 副作用：格式规范化成功会把 ReviewTask.status 置成 completed——审查主流程未跑时
             # 列表页会显示「已完成」，这是沿用 admin 既有口径的已知代价。
-            task.output_file = saved_name
-            task.status = TaskStatus.COMPLETED
-            task.error_message = ""
-            task.save(update_fields=["output_file", "status", "error_message"])
+            # 例外是 processing（归审查 worker / admin 后台线程）：规范化要跑几秒到几分钟，快照读完后
+            # 随时可能被认领，所以写回必须条件更新（CAS，同 review_service），否则互相覆盖。
+            updated = ReviewTask.objects.filter(id=task.id).exclude(status=TaskStatus.PROCESSING).update(
+                output_file=saved_name, status=TaskStatus.COMPLETED, error_message=""
+            )
+            if not updated:
+                return {
+                    "task_id": task.id,
+                    "status": "failed",
+                    "message": "任务正在处理中，格式规范化结果未写回",
+                }
 
             return {
                 "task_id": task.id,

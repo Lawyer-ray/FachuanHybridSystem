@@ -31,6 +31,7 @@ from apps.core.filesystem.upload_paths import replace_illegal_filename_chars
 
 from ._http import court_client
 from .base_court_scraper import BaseCourtDocumentScraper
+from .errors import ZXFW_IDENTITY_VERIFY_FAILED, ZXFW_IDENTITY_VERIFY_REQUIRED, CourtDocumentDownloadError
 
 logger = logging.getLogger("apps.automation")
 
@@ -111,7 +112,18 @@ class DaolvSifaSongdaScraper(BaseCourtDocumentScraper):  # pragma: no cover
 
         # 登录链依赖会话 cookie（JSESSIONID），且平台存在多跳 302；
         # follow_redirects=True 对齐 requests.Session 默认行为（httpx 默认不跟）
-        session = court_client(follow_redirects=True)
+        # court_client 不做兜底关闭，必须 with 住：返回/抛异常都要确定性释放连接池
+        # （同族约定见 _zxfw_direct_api_mixin 的 `with court_client(...) as client`）。
+        with court_client(follow_redirects=True) as session:
+            return self._run_account_mode_with_session(
+                session, account, login_secret, source_domain=source_domain, download_dir=download_dir
+            )
+
+    def _run_account_mode_with_session(
+        self, session: httpx.Client, account: str, login_secret: str, *, source_domain: str, download_dir: Path
+    ) -> dict[str, Any]:  # pragma: no cover
+        """在调用方已打开的会话上完成登录→列文书→下载（不持有会话生命周期，由 with 关）。"""
+        label = self._PLATFORM_LABEL
         session.headers.update(
             {
                 "User-Agent": (
@@ -216,7 +228,13 @@ class DaolvSifaSongdaScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 logger.warning("%s账号模式读取短信凭证失败: sms_id=%s, error=%s", label, sms_id, exc)
 
         if not account or not login_secret:
-            raise ValueError(f"{label}账号模式缺少账号或密码，请在短信中提供账号和密码")
+            # 账密只有收短信的人能补，重跑还是缺（errors.py 的 IDENTITY_VERIFY_REQUIRED）
+            raise CourtDocumentDownloadError(
+                ZXFW_IDENTITY_VERIFY_REQUIRED,
+                f"{label}账号模式缺少账号或密码，请在短信中提供账号和密码",
+                retriable=False,
+                degradable=False,
+            )
 
         return account, login_secret
 
@@ -273,7 +291,13 @@ class DaolvSifaSongdaScraper(BaseCourtDocumentScraper):  # pragma: no cover
                 logger.info("%s账号模式登录成功", label)
                 return
 
-        raise ValueError(f"{label}账号模式登录失败（验证码或凭证不正确）")
+        # 凭证不对时重跑只会拿同一串再撞一次墙，还把法院侧失败次数推高（errors.py 的 IDENTITY_VERIFY_FAILED）
+        raise CourtDocumentDownloadError(
+            ZXFW_IDENTITY_VERIFY_FAILED,
+            f"{label}账号模式登录失败（验证码或凭证不正确）",
+            retriable=False,
+            degradable=False,
+        )
 
     # ── 文书列表 ─────────────────────────────────────────────────
 

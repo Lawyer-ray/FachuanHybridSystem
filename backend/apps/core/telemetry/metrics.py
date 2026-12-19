@@ -6,14 +6,25 @@ import hashlib
 import json
 import logging
 import re
+import threading
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from django.core.cache import cache
+from django.core.cache import DEFAULT_CACHE_ALIAS, cache, caches
+from django.core.cache.backends.redis import RedisCache, RedisCacheClient, RedisSerializer
 from django.utils import timezone
+from django.utils.connection import ConnectionProxy
+
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+# 单个指标请求最多回溯一天：分钟键列表与每个分钟键的缓存扫描成本都与 window_minutes 成正比，
+# 不夹取则一次请求即可按入参线性放大 Redis 往返与内存占用。
+MAX_WINDOW_MINUTES: int = 1440
+_INDEX_LIMIT = 200
+_fallback_index_lock = threading.Lock()
 
 DEFAULT_BUCKETS_MS: tuple[int, ...] = (
     5,
@@ -126,8 +137,8 @@ def _add_to_index(index_key: str, value: str, *, timeout: int) -> None:
         if value in items:
             return
         items.append(value)
-        if len(items) > 200:
-            items = items[-200:]
+        if len(items) > _INDEX_LIMIT:
+            items = items[-_INDEX_LIMIT:]
         cache.set(index_key, json.dumps(items, ensure_ascii=False), timeout=timeout)
     except (ValueError, TypeError, KeyError, ConnectionError, TimeoutError, OSError):
         logger.debug("更新指标索引缓存失败（已忽略）: key=%s", index_key, exc_info=True)
@@ -169,6 +180,80 @@ def _merge_histograms(histograms: list[Histogram], *, buckets_ms: tuple[int, ...
     return Histogram(buckets_ms=buckets_ms, counts=counts, total_count=total_count, total_sum_ms=total_sum_ms)
 
 
+# 旧索引是 Django 序列化的 JSON，不能在 Lua 中原地修改。独立 list 只存 ASCII 后缀，
+# 重复命中不改变顺序和过期时间；计数器和元数据沿用原键及首次写入的 TTL。
+_REQUEST_INDEX = "metrics:index:req:list:"
+_RECORD_REQUEST_LUA = """
+local ttl, limit, suffix, meta = ARGV[1], tonumber(ARGV[2]), ARGV[3], ARGV[4]
+local pos = redis.pcall('LPOS', KEYS[1], suffix)
+if type(pos) == 'table' and pos.err then return 0 end
+if not pos then
+    -- Redis scripts do not roll back a push if a later trim/expire is denied.
+    if redis.acl_check_cmd and (
+        not redis.acl_check_cmd('RPUSH', KEYS[1], suffix) or
+        not redis.acl_check_cmd('LTRIM', KEYS[1], -limit, -1) or
+        not redis.acl_check_cmd('EXPIRE', KEYS[1], ttl)
+    ) then return 0 end
+    redis.call('RPUSH', KEYS[1], suffix)
+    redis.call('LTRIM', KEYS[1], -limit, -1)
+    redis.call('EXPIRE', KEYS[1], ttl)
+end
+redis.call('SET', KEYS[2], meta, 'EX', ttl, 'NX')
+for i = 3, #KEYS do
+    local delta = ARGV[i + 2]
+    if not redis.call('SET', KEYS[i], delta, 'EX', ttl, 'NX') then
+        redis.call('INCRBY', KEYS[i], delta)
+    end
+end
+return 1
+"""
+
+
+def _request_redis() -> tuple[RedisCache, RedisSerializer] | None:
+    # Django 的 cache 是线程/上下文代理。仅内置 RedisCache + 默认序列化器保证
+    # int 裸存、可用 INCRBY；不探测 LocMem 或第三方后端的私有客户端。
+    backend = caches[DEFAULT_CACHE_ALIAS] if isinstance(cache, ConnectionProxy) else cache
+    if type(backend) is not RedisCache:
+        return None
+    client = getattr(backend, "_cache", None)
+    if type(client) is not RedisCacheClient:
+        return None
+    serializer = getattr(client, "_serializer", None)
+    if type(serializer) is not RedisSerializer:
+        return None
+    return backend, serializer
+
+
+def _record_request_redis(
+    *, minute: str, suffix: str, meta: dict[str, str], counters: dict[str, int], ttl: int
+) -> bool:
+    redis_cache = _request_redis()
+    if redis_cache is None:
+        return False
+
+    from redis.exceptions import NoPermissionError, ResponseError
+
+    backend, serializer = redis_cache
+    keys = [
+        backend.make_and_validate_key(k) for k in (_REQUEST_INDEX + minute, f"metrics:meta:req:{suffix}", *counters)
+    ]
+    client = backend._cache.get_client(keys[0], write=True)
+    if not callable(getattr(client, "register_script", None)):
+        return False
+    payload = serializer.dumps(json.dumps(meta, ensure_ascii=False, separators=(",", ":")))
+    script = client.register_script(_RECORD_REQUEST_LUA)
+    try:
+        # 仅脚本明确返回 0（写入前探测失败）或入口被禁用时才安全回退。
+        result = script(keys=keys, args=[ttl, _INDEX_LIMIT, suffix, payload, *counters.values()])
+        return int(result) != 0
+    except NoPermissionError:
+        return False
+    except ResponseError as exc:
+        if str(exc).lower().startswith(("unknown command 'evalsha'", "unknown command 'script'")):
+            return False
+        raise
+
+
 def record_request(
     *,
     method: str,
@@ -184,28 +269,28 @@ def record_request(
     path_group = normalize_path_group(path, max_segments=3)
 
     ttl = max(60, int(window_minutes or 10) * 90)
-    suffix = _stable_hash({"kind": "req", "method": method_u, "status": status_group, "group": path_group})
+    meta = {"method": method_u, "status": status_group, "group": path_group}
+    suffix = _stable_hash({"kind": "req", **meta})
     key_prefix = f"metrics:req:{minute}:{suffix}"
-
-    _add_to_index(f"metrics:index:req:{minute}", suffix, timeout=ttl)
-    _set_meta_once(
-        kind="req",
-        suffix=suffix,
-        meta={"method": method_u, "status": status_group, "group": path_group},
-        timeout=ttl,
-    )
-
-    _incr(f"{key_prefix}:count", 1, timeout=ttl)
-    _incr(f"{key_prefix}:sum_ms", max(0, int(duration_ms or 0)), timeout=ttl)
+    duration = int(duration_ms or 0)
+    upper = next((b for b in buckets_ms if duration <= b), buckets_ms[-1])
+    counters = {f"{key_prefix}:count": 1, f"{key_prefix}:sum_ms": max(0, duration)}
     if int(status_code or 0) >= 500:
-        _incr(f"{key_prefix}:errors_5xx", 1, timeout=ttl)
+        counters[f"{key_prefix}:errors_5xx"] = 1
+    counters[f"{key_prefix}:bucket:{upper}"] = 1
 
-    upper = buckets_ms[-1]
-    for b in buckets_ms:
-        if int(duration_ms or 0) <= b:
-            upper = b
-            break
-    _incr(f"{key_prefix}:bucket:{upper}", 1, timeout=ttl)
+    try:
+        if _record_request_redis(minute=minute, suffix=suffix, meta=meta, counters=counters, ttl=ttl):
+            return
+        # LocMemCache 的单个读、写各自有锁，但两次操作之间可能被其他线程覆盖。
+        with _fallback_index_lock:
+            _add_to_index(f"metrics:index:req:{minute}", suffix, timeout=ttl)
+        _set_meta_once(kind="req", suffix=suffix, meta=meta, timeout=ttl)
+        for key, delta in counters.items():
+            _incr(key, delta, timeout=ttl)
+    except CACHE_ERRORS:
+        # 超时等异常无法判断写入是否生效，不重放以免重复计数。
+        logger.debug("记录请求指标失败（已忽略）", exc_info=True)
 
 
 def record_httpx(
@@ -329,7 +414,8 @@ def snapshot(
     top: int = 10,
     buckets_ms: tuple[int, ...] = DEFAULT_BUCKETS_MS,
 ) -> dict[str, Any]:
-    minutes = _last_minutes(window_minutes=window_minutes)
+    window = max(1, min(int(window_minutes or 10), MAX_WINDOW_MINUTES))
+    minutes = _last_minutes(window_minutes=window)
     top_n = max(1, min(int(top or 10), 50))
 
     req_merged, req_total = _collect_histogram_data(minutes, "req", buckets_ms)
@@ -340,7 +426,7 @@ def snapshot(
     httpx_rows = _build_histogram_rows(httpx_merged, "httpx", ("host", "host"))
 
     return {
-        "window_minutes": int(window_minutes or 10),
+        "window_minutes": window,
         "requests": _histogram_summary(req_total),
         "requests_top_slowest": _top_slowest(req_rows, top_n),
         "requests_top_errors": _top_errors(req_rows, top_n),
@@ -352,12 +438,39 @@ def snapshot(
     }
 
 
+def _redis_request_indexes(minutes: list[str]) -> dict[str, list[str]]:
+    try:
+        redis_cache = _request_redis()
+        if redis_cache is None:
+            return {}
+        backend, _ = redis_cache
+        client = backend._cache.get_client(write=False)
+        with client.pipeline(transaction=False) as pipe:
+            for minute in minutes:
+                pipe.lrange(backend.make_and_validate_key(_REQUEST_INDEX + minute), -_INDEX_LIMIT, -1)
+            return {
+                minute: [value.decode("ascii") for value in values]
+                for minute, values in zip(minutes, pipe.execute(raise_on_error=False), strict=True)
+                if isinstance(values, list)
+            }
+    except CACHE_ERRORS:
+        logger.debug("读取请求指标 Redis 索引失败，仅读旧索引", exc_info=True)
+        return {}
+
+
 def _collect_histogram_data(
     minutes: list[str], kind: str, buckets_ms: tuple[int, ...]
 ) -> tuple[dict[str, Histogram], Histogram]:
     by_suffix: dict[str, list[Histogram]] = {}
+    indexes = _redis_request_indexes(minutes) if kind == "req" else {}
     for m in minutes:
-        for s in _iter_suffixes(f"metrics:index:{kind}:{m}"):
+        suffixes = _iter_suffixes(f"metrics:index:{kind}:{m}")
+        if current := indexes.get(m):
+            # 滚动升级时旧索引可能仍有写入；计数键共用，重叠分组只加载一次。
+            seen = set(current)
+            legacy = [s for s in dict.fromkeys(suffixes) if s not in seen]
+            suffixes = (legacy + current)[-_INDEX_LIMIT:]
+        for s in suffixes:
             by_suffix.setdefault(s, []).append(_load_histogram(minute=m, kind=kind, suffix=s, buckets_ms=buckets_ms))
     merged = {s: _merge_histograms(hs, buckets_ms=buckets_ms) for s, hs in by_suffix.items()}
     total = _merge_histograms(list(merged.values()), buckets_ms=buckets_ms)

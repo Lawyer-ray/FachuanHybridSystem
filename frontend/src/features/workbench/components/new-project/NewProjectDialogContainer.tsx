@@ -243,12 +243,13 @@ export function NewProjectDialogContainer({
     [],
   )
 
-  const lawyersQuery = useQuery({ queryKey: ['workbench', 'lawyers'], queryFn: listLawyers, staleTime: 60_000 })
-  const currentLawyerQuery = useQuery({ queryKey: ['me', 'lawyer-id'], queryFn: currentLawyerId, staleTime: 300_000 })
+  const currentLawyerQuery = useQuery({
+    queryKey: ['me', 'lawyer-id'], queryFn: currentLawyerId, enabled: open, staleTime: 300_000,
+  })
 
   return (
     <NewProjectDialog
-      lawyers={lawyersQuery.data ?? []}
+      lawyers={listLawyers}
       defaultLawyerId={currentLawyerQuery.data ?? null}
       open={open}
       onOpenChange={onOpenChange}

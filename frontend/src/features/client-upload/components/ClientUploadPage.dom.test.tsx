@@ -10,17 +10,20 @@
  * - 提交成功后清空未选列表并回读已传列表。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { HTTPError } from 'ky'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getLinkInfo, listUploadedFiles, uploadFiles, downloadResultFile } = vi.hoisted(() => ({
+const { getLinkInfo, listUploadedFiles, uploadFiles, downloadResultFile, currentToken } = vi.hoisted(() => ({
   getLinkInfo: vi.fn(),
   listUploadedFiles: vi.fn(),
   uploadFiles: vi.fn(),
   downloadResultFile: vi.fn(),
+  // 可变：/u/:token 只改参数不换组件实例，换链接场景复用的是同一个实例
+  currentToken: { value: 'tok-1' },
 }))
 
 vi.mock('react-router', () => ({
-  useParams: () => ({ token: 'tok-1' }),
+  useParams: () => ({ token: currentToken.value }),
   Link: ({ to, children, ...rest }: { to: string; children: React.ReactNode }) => (
     <a href={to} {...rest}>
       {children}
@@ -43,6 +46,21 @@ const info = {
 
 const pdf = (name: string, size = 2048) => new File(['x'.repeat(size)], name, { type: 'application/pdf' })
 
+/** 与线上同形的失败：404 是后端 `_link_from_header` 的答复，其余是传输层错误 */
+const httpError = (status: number) =>
+  new HTTPError(new Response(null, { status }), new Request('http://localhost/api/v1/public/material-link'), {} as never)
+const transportError = (name: 'TimeoutError' | 'NetworkError') => Object.assign(new Error(name), { name })
+
+/** 项目文件夹链接 + 「律师回复」名录（下载按钮只在这组渲染） */
+async function renderReplies(files: { filename: string; size: number }[]) {
+  getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
+  listUploadedFiles.mockResolvedValue(files.map((f) => ({ ...f, source: 'reply', subpath: '' })))
+  render(<ClientUploadPage />)
+  await waitFor(() => expect(screen.getByText(`律师回复的文件（${files.length}）`)).toBeTruthy())
+}
+
+const replyButtons = () => screen.getAllByRole('button', { name: /下载/ }) as HTMLButtonElement[]
+
 function selectFiles(files: File[]) {
   const input = document.querySelector('input[type="file"]') as HTMLInputElement
   Object.defineProperty(input, 'files', { value: files, configurable: true })
@@ -51,6 +69,7 @@ function selectFiles(files: File[]) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  currentToken.value = 'tok-1'
   getLinkInfo.mockResolvedValue(info)
   listUploadedFiles.mockResolvedValue([])
   uploadFiles.mockResolvedValue({ files: [{ filename: 'a.pdf' }] })
@@ -65,11 +84,38 @@ describe('ClientUploadPage', () => {
     expect(screen.getByText('正在打开…')).toBeTruthy()
   })
 
-  it('链接信息取不到：给「链接不存在或已关闭」，不渲染上传区', async () => {
-    getLinkInfo.mockRejectedValue(new Error('404'))
+  it('链接信息 404：给「链接不存在或已关闭」，不渲染上传区', async () => {
+    getLinkInfo.mockRejectedValue(httpError(404))
     render(<ClientUploadPage />)
     await waitFor(() => expect(screen.getByText('链接不存在或已关闭')).toBeTruthy())
     expect(screen.queryByText(/点击选择文件/)).toBeNull()
+  })
+
+  it('非 404 失败（超时/断网）：不误报链接失效，给原因且可重试', async () => {
+    getLinkInfo
+      .mockRejectedValueOnce(transportError('TimeoutError'))
+      .mockRejectedValueOnce(transportError('NetworkError'))
+      .mockResolvedValue(info)
+    render(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText('请求超时，请稍后重试')).toBeTruthy())
+    expect(screen.queryByText('链接不存在或已关闭')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(screen.getByText('网络异常，请检查网络后重试')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(screen.getByText('请上传本次诉讼材料')).toBeTruthy())
+  })
+
+  it('同一实例换 token：坏链接后切到有效链接会恢复正常态', async () => {
+    getLinkInfo.mockRejectedValueOnce(httpError(404))
+    const { rerender } = render(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText('链接不存在或已关闭')).toBeTruthy())
+
+    currentToken.value = 'tok-2'
+    rerender(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText('请上传本次诉讼材料')).toBeTruthy())
+    expect(screen.queryByText('链接不存在或已关闭')).toBeNull()
   })
 
   it('正常态：标题、来源说明与剩余容量都展示', async () => {
@@ -85,7 +131,7 @@ describe('ClientUploadPage', () => {
     await waitFor(() =>
       expect(
         screen.getByText(
-          '支持 PDF / Word / Excel / PPT / 图片 / 压缩包；单个文件 ≤ 50MB，压缩包 ≤ 200MB',
+          '支持 PDF / Word / Excel / PPT / 图片 / 压缩包；单个文件 ≤ 1024MB，压缩包 ≤ 1024MB',
         ),
       ).toBeTruthy(),
     )
@@ -141,6 +187,12 @@ describe('ClientUploadPage', () => {
     await waitFor(() => expect(screen.getByText('提交 1 个文件')).toBeTruthy())
   })
 
+  it('备注框带可访问名称：读屏与语音控制能按名称定位该字段', async () => {
+    render(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText(/点击选择文件/)).toBeTruthy())
+    expect(screen.getByRole('textbox', { name: /给律师的备注/ })).toBeTruthy()
+  })
+
   it('提交成功：回读已传列表，清空待选与备注，提示已提交份数', async () => {
     listUploadedFiles
       .mockResolvedValueOnce([])
@@ -159,6 +211,20 @@ describe('ClientUploadPage', () => {
     expect(uploadFiles).toHaveBeenCalledWith('tok-1', [expect.any(File)], '第一批证据', expect.any(Function))
     expect(screen.getByText('已提交的材料（1）')).toBeTruthy()
     expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('提交成功后页脚剩余容量换成服务端返回的新额度', async () => {
+    uploadFiles.mockResolvedValue({ files: [{ filename: 'a.pdf' }], remaining_bytes: 0 })
+    render(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText(/剩余容量 1\.0MB/)).toBeTruthy())
+
+    selectFiles([pdf('a.pdf')])
+    await waitFor(() => expect(screen.getByText('提交 1 个文件')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /提交 1 个文件/ }))
+
+    await waitFor(() => expect(screen.getByText(/已提交 1 份材料/)).toBeTruthy())
+    expect(screen.getByText(/剩余容量 0B/)).toBeTruthy()
+    expect(screen.queryByText(/剩余容量 1\.0MB/)).toBeNull()
   })
 
   it('提交失败：错误文案就地展示，待选文件保留（可重试）', async () => {
@@ -180,6 +246,19 @@ describe('ClientUploadPage', () => {
     expect(screen.queryByText(/已提交的材料/)).toBeNull()
   })
 
+  it('项目文件夹链接：客户上传与律师回复按 source 各自成栏，互不混入', async () => {
+    getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
+    listUploadedFiles.mockResolvedValue([
+      { filename: '客户上传-材料.pdf', size: 1024, source: 'uploaded' },
+      { filename: '律师回复-定稿.docx', size: 2048, source: 'reply' },
+    ])
+    render(<ClientUploadPage />)
+
+    await waitFor(() => expect(screen.getByText('我提交的材料（1）')).toBeTruthy())
+    expect(screen.getByText('律师回复的文件（1）')).toBeTruthy()
+    expect(screen.queryByText(/已提交的材料/)).toBeNull()
+  })
+
   it('项目文件夹链接：展示「律师回复的文件」并可下载，不混入客户上传', async () => {
     getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
     listUploadedFiles.mockResolvedValue([{ filename: '保安服务合同-律师定稿.docx', size: 2048, source: 'reply' }])
@@ -188,8 +267,44 @@ describe('ClientUploadPage', () => {
     await waitFor(() => expect(screen.getByText('律师回复的文件（1）')).toBeTruthy())
     expect(screen.getByText('保安服务合同-律师定稿.docx')).toBeTruthy()
     expect(screen.queryByText(/已提交的材料/)).toBeNull()
-    expect(screen.queryByText(/不展示审查结果/)).toBeNull()
+    // folder 模式按 source 分组：库里只有 reply 条目时「我提交的材料」这一栏不该出现
+    expect(screen.queryByText(/我提交的材料/)).toBeNull()
     expect(screen.getByRole('button', { name: /下载/ })).toBeTruthy()
     expect(screen.getByText(/律师定稿后，回复文件会出现在本页/)).toBeTruthy()
+  })
+
+  it('同名回复文件：下载态与失败提示只落在被点的那一行', async () => {
+    await renderReplies([{ filename: '定稿.docx', size: 2048 }, { filename: '定稿.docx', size: 2048 }])
+    let failFirst: (e: Error) => void = () => {}
+    downloadResultFile.mockImplementationOnce(() => new Promise<Blob>((_r, reject) => { failFirst = reject }))
+    fireEvent.click(replyButtons()[0] as HTMLElement)
+    await waitFor(() => expect(replyButtons()[0]?.disabled).toBe(true))
+    // 下载态按行键区分：同名的另一行不变 loading，spinner 只有一个
+    expect(replyButtons()[1]?.disabled).toBe(false)
+    expect(document.querySelectorAll('.animate-spin')).toHaveLength(1)
+
+    failFirst(new Error('结果文件不存在'))
+    await waitFor(() => expect(screen.getByText('结果文件不存在')).toBeTruthy())
+    const rows = screen.getAllByText('定稿.docx').map((el) => el.closest('li') as HTMLElement)
+    expect(rows[0]?.textContent).toContain('结果文件不存在')
+    expect(rows[1]?.textContent).not.toContain('结果文件不存在')
+  })
+
+  it('并发下载：先完成的行不把仍在下载的行恢复可点', async () => {
+    await renderReplies([
+      { filename: '定稿.docx', size: 2048 },
+      { filename: '证据目录.pdf', size: 1024 },
+    ])
+    let finishFirst: (blob: Blob) => void = () => {}
+    downloadResultFile
+      .mockImplementationOnce(() => new Promise<Blob>((resolve) => { finishFirst = resolve }))
+      .mockReturnValueOnce(new Promise(() => {}))
+    fireEvent.click(replyButtons()[0] as HTMLElement)
+    fireEvent.click(replyButtons()[1] as HTMLElement)
+    await waitFor(() => expect(replyButtons()[1]?.disabled).toBe(true))
+
+    finishFirst(new Blob(['x']))
+    await waitFor(() => expect(replyButtons()[0]?.disabled).toBe(false))
+    expect(replyButtons()[1]?.disabled).toBe(true)
   })
 })

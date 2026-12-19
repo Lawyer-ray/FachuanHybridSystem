@@ -328,6 +328,10 @@ class PaddleOCRApiResult:
     # 「转了多少度」与「转正后多大」。透出成数据而不是让调用方再解一遍响应，是为了让
     # 「解析响应」这件事只有本模块一处实现。默认空列表：OCR 端点/旧调用方行为不变。
     page_orientations: list[ParsedPageOrientation] = field(default_factory=list)
+    # 本次响应里服务端实际跑了几页（``ocrResults`` / ``layoutParsingResults`` 条数）。
+    # 日额度按它记账：OCR 端点模型的 ``layout_results`` 恒为空，没有这个字段就只能记 0 页。
+    # 0 = 解析不出页数（脏/空响应），调用方按「页数未知」处理。
+    pages: int = 0
 
 
 def _count_html_cells(html_text: str) -> int:
@@ -545,12 +549,12 @@ def parse_table_results_by_page(result: dict[str, Any]) -> list[list[ParsedTable
     （p16/p20 各 2 张）。扁平的 ``parse_table_results`` 会把「第 1 页的第 2 张」和
     「第 2 页的第 1 张」连成一片，页码对不上 → 格子会画到别的页上。
 
-    没有 ``layoutParsingResults`` 包装的裸片段行按「一页」处理（与 ``parse_table_results``
-    的兜底同源）。
+    没有 ``layoutParsingResults`` 包装的**裸 ``prunedResult`` 片段**按「一页」处理
+    （见 ``_is_pruned_fragment``）；带页信封却解不出页的响应返回空列表，不编造页位。
     """
     pages = _layout_pages(result)
     if not pages:
-        return [_parse_pruned_tables(result)]
+        return [_parse_pruned_tables(result)] if _is_pruned_fragment(result) else []
 
     grouped: list[list[ParsedTableResult]] = []
     for page in pages:
@@ -565,6 +569,17 @@ def _layout_pages(result: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(pages, list):
         return []
     return [page for page in pages if isinstance(page, dict)]
+
+
+def _is_pruned_fragment(result: dict[str, Any]) -> bool:
+    """``result`` 是否是不带页信封、顶层带页级字段的裸 ``prunedResult`` 片段。
+
+    只有它才配「按一页处理」；带页信封却解不出页的响应没有逐页结构，编造页位会让外层
+    下标与真实页数脱钩（A 页的数据落到 B 页上）。
+    """
+    if isinstance(result.get("ocrResults"), list) or isinstance(result.get("layoutParsingResults"), list):
+        return False
+    return any(key in result for key in ("table_res_list", "doc_preprocessor_res", "width", "height"))
 
 
 def _as_page_angle(raw: Any) -> int:
@@ -599,8 +614,8 @@ def parse_page_orientations(result: dict[str, Any]) -> list[ParsedPageOrientatio
     """从一次响应里取出**逐页**方向（外层下标 = 页序）。
 
     形状与 ``parse_table_results_by_page`` 同源：主路径
-    ``layoutParsingResults[].prunedResult.doc_preprocessor_res``，没有容器包装的裸片段行按
-    「一页」处理（PDF 的 JSONL 里会出现）。**一律不抛**：脏 angle 归 0，脏尺寸归 0——
+    ``layoutParsingResults[].prunedResult.doc_preprocessor_res``，没有容器包装的裸
+    ``prunedResult`` 片段按「一页」处理（见 ``_is_pruned_fragment``）。**一律不抛**：脏 angle 归 0，脏尺寸归 0——
     一次付费调用的结果不能因为一个脏字段作废。
 
     为什么要按页给：多页 PDF 里可能只有某几页躺倒，angle 得逐页对；一个大一的 angle
@@ -608,7 +623,7 @@ def parse_page_orientations(result: dict[str, Any]) -> list[ParsedPageOrientatio
     """
     pages = _layout_pages(result)
     if not pages:
-        return [_page_orientation(result)]
+        return [_page_orientation(result)] if _is_pruned_fragment(result) else []
     orientations: list[ParsedPageOrientation] = []
     for page in pages:
         pruned = _as_pruned_result(page.get("prunedResult"))

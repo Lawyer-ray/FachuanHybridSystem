@@ -40,9 +40,11 @@ from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypeVar
 
+from asgiref.sync import ThreadSensitiveContext, sync_to_async
 from django.db import close_old_connections
 
 from apps.core.infrastructure.async_context import allow_async_unsafe as _allow_async_unsafe
+from apps.core.infrastructure.pooled_http import pool_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,18 @@ _DEFAULT_SYNC_THREAD_NAME_PREFIX = "sync-bridge"
 # 嵌套函数返回外层泛型 T 会被误判为「局部变量未初始化」而挂 PR check；
 # 行为完全一致，故对本文件豁免 ruff UP047（新语法迁移建议）。
 T = TypeVar("T")
+
+
+async def _run_background(coro: Coroutine[Any, Any, T]) -> T:
+    # asyncio.run() 所在线程并非异步 ORM 借连接的线程。只有启用池的独立任务
+    # 需要独占 ORM 线程并在其退出前归还；不改变无池路径的执行器选择。
+    if not pool_enabled():
+        return await coro
+    async with ThreadSensitiveContext():
+        try:
+            return await coro
+        finally:
+            await sync_to_async(close_old_connections)()
 
 
 def run_coro_sync(
@@ -92,8 +106,8 @@ def run_coro_sync(
         )
     try:
         if timeout is not None:
-            return asyncio.run(asyncio.wait_for(coro, timeout=timeout))
-        return asyncio.run(coro)
+            return asyncio.run(asyncio.wait_for(_run_background(coro), timeout=timeout))
+        return asyncio.run(_run_background(coro))
     finally:
         close_old_connections()
 
@@ -199,6 +213,6 @@ def _run_in_oneshot_thread(
 
 def _run_coro_and_close_connections(coro: Coroutine[Any, Any, T]) -> T:
     try:
-        return asyncio.run(coro)
+        return asyncio.run(_run_background(coro))
     finally:
         close_old_connections()

@@ -82,7 +82,8 @@ export function CourtActionsGroup({
       title={`到法院办理${caseLabel ? `（${caseLabel}）` : ''}`}
       desc="只作用于这一个审判程序；二审、执行要各自再立一次。"
     >
-      {/* 两种「现在做不了」都在这行说清：本案级的抽屉里没有别的诊断位了（见 CaseActionsSheet） */}
+      {/* 两种「现在做不了」都在这行说清：本案级的抽屉里没有别的诊断位了（见 CaseActionsSheet）；
+          读不到就绪信息时按钮只能禁用，所以重试入口也必须留在行内，不能只让人关抽屉重开 */}
       <ActionRow
         icon={<Landmark className="size-[14px]" />}
         title="一张网立案"
@@ -90,7 +91,7 @@ export function CourtActionsGroup({
           filingQ.isPending
             ? '读取中…'
             : filingQ.isError
-              ? '立案信息读取失败'
+              ? errMessage(filingQ.error, '立案信息读取失败')
               : filing
                 ? [
                     filing.has_court_credential ? '法院账号已配' : '缺法院账号',
@@ -112,6 +113,11 @@ export function CourtActionsGroup({
         action="开始立案"
         actionTitle={`通过一张网把「${caseLabel || '本案'}」提交到法院（外部副作用，真的提交）`}
         disabled={!filing?.has_court_credential || filingQ.isError}
+        secondary={
+          filingQ.isError
+            ? { text: '重试', running: filingQ.isFetching, onAction: () => void filingQ.refetch() }
+            : undefined
+        }
         run={statusOf('filing')}
         onAction={() => void run('filing', () => startFiling({ caseId }).then(courtStarted), getFilingSession)}
       />

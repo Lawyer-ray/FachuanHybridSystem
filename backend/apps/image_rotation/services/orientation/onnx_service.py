@@ -12,6 +12,7 @@
 
 import io
 import logging
+import os
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,17 @@ ORIENTATION_TO_ROTATION = {
     2: -90,
     3: -270,
 }
+
+
+def _orientation_intra_op_threads() -> int:
+    """方向分类是 384×384 单图推理：默认 1–2 线程足够，全核只会与 OCR 抢核。"""
+    raw = (os.environ.get("FACHUAN_ORIENTATION_THREADS", "") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            logger.warning("FACHUAN_ORIENTATION_THREADS=%r 非整数，按默认值处理", raw)
+    return max(1, min(2, os.cpu_count() or 1))
 
 
 class ONNXOrientationService:
@@ -90,8 +102,12 @@ class ONNXOrientationService:
                     )
                     return None
 
+                sess_options = ort.SessionOptions()
+                sess_options.intra_op_num_threads = _orientation_intra_op_threads()
+                sess_options.inter_op_num_threads = 1
                 self._session = ort.InferenceSession(
                     self._model_path,
+                    sess_options=sess_options,
                     providers=["CPUExecutionProvider"],
                 )
                 logger.info("ONNX 方向分类器加载成功: %s", self._model_path)

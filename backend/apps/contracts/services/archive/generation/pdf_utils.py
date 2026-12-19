@@ -293,7 +293,9 @@ def scale_pages_to_a4(contract: Contract) -> dict[str, Any]:  # pragma: no cover
         try:
             file_path = to_media_abs(material.file_path)
         except ValidationException as e:
-            errors.append(f"{material.original_filename}: 文件路径无效 - {e.message}")
+            # 不把异常原文回传给前端（CodeQL py/stack-trace-exposure）：详细原因只落服务端日志
+            logger.warning("PDF 缩放路径无效: %s (%s)", material.original_filename, e.message)
+            errors.append(f"{material.original_filename}: 文件路径无效")
             continue
 
         if not file_path.exists():
@@ -302,8 +304,10 @@ def scale_pages_to_a4(contract: Contract) -> dict[str, Any]:  # pragma: no cover
 
         try:
             src_doc = fitz.open(str(file_path))
-        except Exception as e:
-            errors.append(f"{material.original_filename}: 无法打开PDF - {e}")
+        except Exception:
+            # 底层异常可能带内部路径/栈信息，只记服务端日志；返回给前端的是可展示的固定文案
+            logger.exception("无法打开PDF: %s", material.original_filename)
+            errors.append(f"{material.original_filename}: 无法打开PDF")
             continue
 
         try:
@@ -348,8 +352,8 @@ def scale_pages_to_a4(contract: Contract) -> dict[str, Any]:  # pragma: no cover
                 extra={"contract_id": contract.id, "material_id": material.id},
             )
 
-        except Exception as e:
-            errors.append(f"{material.original_filename}: 缩放失败 - {e}")
+        except Exception:
+            errors.append(f"{material.original_filename}: 缩放失败")
             logger.exception("PDF缩放A4失败: %s", material.original_filename)
         finally:
             src_doc.close()

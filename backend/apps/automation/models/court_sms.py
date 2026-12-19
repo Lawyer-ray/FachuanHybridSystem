@@ -4,16 +4,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import ClassVar
 
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
-
-if TYPE_CHECKING:
-    from django.db.models.fields.related_descriptors import RelatedManager
-
-    from apps.automation.models.court_document import DocumentQueryHistory
 
 
 class CourtSMSStatus(models.TextChoices):
@@ -64,8 +59,6 @@ class CourtSMS(models.Model):
     """法院短信记录"""
 
     id: int
-    if TYPE_CHECKING:
-        query_histories: RelatedManager[DocumentQueryHistory]
     # 原始内容
     content = models.TextField(verbose_name="短信内容")
     received_at = models.DateTimeField(verbose_name="收到时间")

@@ -10,12 +10,17 @@ HTTP 契约本身：200 落地、越权 404（不是 403）、``none`` 撤销。
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 
 import pytest
+from asgiref.sync import async_to_sync
+from django.db import connection, transaction
 from django.test import Client
 
 from apps.agent.models import AgentMessage, AgentSession
+from apps.agent.services.message_rating import set_message_rating
 from apps.testing.factories import LawyerFactory
 
 pytestmark = pytest.mark.django_db
@@ -128,3 +133,47 @@ class TestHistoryReplayRating:
         assert _rate(client, message.pk, "none").status_code == 200
 
         assert _history(client, message)["rating"] == ""
+
+
+def _lock_wait_seen() -> bool:
+    """本库是否有别的连接卡在行锁上（交错顺序由此确定，不靠 sleep 猜）。"""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+        return bool(cursor.fetchone()[0])
+
+
+class TestConcurrentMetadataWrite:
+    """``metadata`` 是共享 JSONField：评分读改写必须持行锁，否则抹掉重生成写的 ``superseded``。"""
+
+    @pytest.mark.django_db(transaction=True)
+    def test_rating_keeps_key_written_by_concurrent_supersede(self) -> None:
+        lawyer = LawyerFactory(username="rating-owner")
+        message = _message(user=lawyer, model="kimi-2.6")
+        holding_lock, commit_now = threading.Event(), threading.Event()
+
+        def _supersede() -> None:  # 另一写者（regenerate 同形）：持行锁写 superseded，等评分卡上来再提交
+            with transaction.atomic():
+                row = AgentMessage.objects.select_for_update().get(pk=message.pk)
+                row.metadata = {**(row.metadata or {}), "superseded": True}
+                row.save(update_fields=["metadata"])
+                holding_lock.set()
+                commit_now.wait(timeout=10)
+            connection.close()
+
+        writer = threading.Thread(target=_supersede)
+        writer.start()
+        assert holding_lock.wait(timeout=10), "另一写者没能先拿到行锁"
+        rater = threading.Thread(
+            target=lambda: async_to_sync(set_message_rating)(message_id=message.pk, user_id=lawyer.pk, rating="up")
+        )
+        rater.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not _lock_wait_seen():  # 等评分请求卡上来，交错顺序才确定
+            time.sleep(0.02)
+        commit_now.set()
+        rater.join(timeout=20)
+        writer.join(timeout=20)
+
+        message.refresh_from_db()
+        assert message.metadata["superseded"] is True, "并发写者的 superseded 被评分的旧快照抹掉了"
+        assert message.metadata["rating"] == "up"

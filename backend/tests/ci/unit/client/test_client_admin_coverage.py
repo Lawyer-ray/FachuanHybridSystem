@@ -174,3 +174,31 @@ class TestClientAdminIdentityDocInline:
         obj.file_path = "client_docs/1/file.pdf"
         result = str(inline.file_link(obj))
         assert "file.pdf" in result
+
+
+@pytest.mark.django_db
+class TestClientAdminConflictCheckView:
+    """测试 _conflict_check_view 的方法闸门（GET 不得触发外部 OA 操作）"""
+
+    def test_get_conflict_check_rejected_and_no_oa_open(self):
+        admin = _make_admin()
+        client = Client.objects.create(name="利冲测试当事人甲", client_type="natural")
+        request = _make_request("GET")
+        request._messages = MagicMock()  # type: ignore[attr-defined]
+        with patch("apps.client.admin.client_admin.get_conflict_check_port") as mock_port:
+            result = admin._conflict_check_view(request, client.id)
+        assert result.status_code == 405
+        mock_port.assert_not_called()
+
+    def test_post_conflict_check_still_opens_oa_page(self):
+        admin = _make_admin()
+        client = Client.objects.create(name="利冲测试当事人乙", client_type="natural")
+        request = _make_request("POST")
+        request._messages = MagicMock()  # type: ignore[attr-defined]
+        with patch("apps.client.admin.client_admin.get_conflict_check_port") as mock_port:
+            result = admin._conflict_check_view(request, client.id)
+        mock_port.return_value.open_conflict_check_page.assert_called_once_with(
+            keyword="利冲测试当事人乙",
+            user=request.user,
+        )
+        assert result.status_code == 302

@@ -24,6 +24,31 @@ export type AgentStreamEvent =
     status: string
     agents?: string[]
     position?: number
+    work?: {
+      topic: string
+      steps: ({
+        label: string
+        state: 'pending' | 'received' | 'check'
+      })[]
+      artifacts: {
+        artifact_id: string
+        filename: string
+        size: number
+      }[]
+      quotes: {
+        cite_no: number
+        quote: string
+      }[]
+      renewal?: {
+        dates?: string[]
+        conflicts?: string[]
+        missing?: string[]
+        blocked?: boolean
+        degraded?: boolean
+      }
+      notice?: string
+      resumed?: boolean
+    }
     reason?: string
   }
   | {
@@ -153,6 +178,7 @@ export type AgentStreamEvent =
       page?: number
       clause?: string
       chunk_id?: number
+      attachment_id?: string
       text?: string
     })[]
   }

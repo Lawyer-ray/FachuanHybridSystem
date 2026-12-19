@@ -400,7 +400,8 @@ async def detect_supervision_card(request: HttpRequest, contract_id: int) -> Any
 
     result = await sync_to_async(SupervisionCardExtractor().detect_and_extract)(contract)
     return DetectSupervisionCardOut(
-        success=True,
+        # 检测失败（PDF 解析/OCR 异常）不是「没有监督卡」：success=False + 独立的 error 文案
+        success=not result.get("detection_failed"),
         found=bool(result.get("found")),
         page_number=result.get("page_number"),
         material_id=result.get("material_id"),

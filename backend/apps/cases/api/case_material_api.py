@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import asyncio
-from typing import Any, cast
+from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
@@ -25,7 +24,9 @@ from apps.cases.schemas import (
     CaseMaterialUploadOut,
 )
 from apps.cases.services import CaseLogService
+from apps.cases.services.material.case_material_service import CaseMaterialService
 from apps.cases.services.material.wiring import build_case_material_service
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security import get_request_access_context
 from apps.core.security.admin_access import ensure_admin_request
@@ -33,7 +34,7 @@ from apps.core.security.admin_access import ensure_admin_request
 router = Router()
 
 
-def _get_case_material_service() -> Any:
+def _get_case_material_service() -> CaseMaterialService:
     return build_case_material_service()
 
 
@@ -45,8 +46,7 @@ def _get_caselog_service() -> CaseLogService:
 async def list_bind_candidates(request: HttpRequest, case_id: int) -> Any:  # pragma: no cover
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    return await asyncio.to_thread(
-        service.list_bind_candidates,
+    return await parallel_db(service.list_bind_candidates)(
         case_id=case_id,
         user=ctx.user,
         org_access=ctx.org_access,
@@ -62,8 +62,7 @@ async def bind_materials(
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
     items: list[dict[str, Any]] = [x.model_dump() for x in payload.items]
-    saved = await asyncio.to_thread(
-        service.bind_materials,
+    saved = await parallel_db(service.bind_materials)(
         case_id=case_id,
         items=items,
         user=ctx.user,
@@ -80,8 +79,7 @@ async def save_group_order(
 ) -> dict[str, bool]:  # pragma: no cover
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    await asyncio.to_thread(
-        service.save_group_order,
+    await parallel_db(service.save_group_order)(
         case_id=case_id,
         category=payload.category,
         ordered_type_ids=payload.ordered_type_ids,
@@ -115,7 +113,7 @@ async def upload_materials(request: HttpRequest, case_id: int) -> dict[str, Any]
         )
         return {"log_id": log.id, "attachment_ids": [x.id for x in created]}
 
-    return await asyncio.to_thread(_do_upload)
+    return await parallel_db(_do_upload)()
 
 
 @router.post(
@@ -129,8 +127,7 @@ async def replace_material_file(  # pragma: no cover
     """替换材料对应的附件文件。"""
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    return await asyncio.to_thread(
-        service.replace_material_file,
+    return await parallel_db(service.replace_material_file)(
         case_id=case_id,
         material_id=material_id,
         new_attachment_id=payload.new_attachment_id,
@@ -153,8 +150,7 @@ async def rename_group(
         ensure_admin_request(request, message="仅管理员可重命名全局材料分组", code="PERMISSION_DENIED")
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    return await asyncio.to_thread(
-        service.rename_group,
+    return await parallel_db(service.rename_group)(
         case_id=case_id,
         type_id=payload.type_id,
         new_type_name=payload.new_type_name,
@@ -178,15 +174,12 @@ async def delete_attachments(
     ctx = get_request_access_context(request)
 
     def _delete() -> dict[str, Any]:
-        return cast(
-            dict[str, Any],
-            service.delete_attachments(
-                case_id=case_id,
-                attachment_ids=payload.attachment_ids,
-                user=ctx.user,
-                org_access=ctx.org_access,
-                perm_open_access=ctx.perm_open_access,
-            ),
+        return service.delete_attachments(
+            case_id=case_id,
+            attachment_ids=payload.attachment_ids,
+            user=ctx.user,
+            org_access=ctx.org_access,
+            perm_open_access=ctx.perm_open_access,
         )
 
     return await sync_to_async(_delete)()
@@ -201,8 +194,7 @@ async def delete_material(request: HttpRequest, case_id: int, material_id: int) 
     """删除材料绑定（附件文件不受影响）。"""
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    return await asyncio.to_thread(
-        service.delete_material,
+    return await parallel_db(service.delete_material)(
         case_id=case_id,
         material_id=material_id,
         user=ctx.user,
@@ -222,8 +214,7 @@ async def delete_all_materials(
     """按分类删除案件下的所有材料。"""
     service = _get_case_material_service()
     ctx = get_request_access_context(request)
-    return await asyncio.to_thread(
-        service.delete_all_materials,
+    return await parallel_db(service.delete_all_materials)(
         case_id=case_id,
         category=payload.category,
         user=ctx.user,

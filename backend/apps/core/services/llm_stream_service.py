@@ -13,6 +13,8 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from apps.core.exceptions.error_presentation import ExceptionPresenter
+from apps.core.infrastructure.db_workers import parallel_db
+from apps.core.infrastructure.pooled_http import release_request_slot
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +64,7 @@ async def build_chat_stream(
         history = conversation_service.get_messages_for_llm()
         base_messages.extend(history)
 
-        llm_service = await asyncio.to_thread(llm_service_factory)
+        llm_service = await parallel_db(llm_service_factory)()
 
         from apps.core.services.system_config_service import SystemConfigService
 
@@ -78,6 +80,7 @@ async def build_chat_stream(
         last_backend = ""
         started_at = time.perf_counter()
 
+        await release_request_slot()
         async for chunk in llm_service.astream(base_messages, temperature=0.7):
             piece: str = chunk.content or ""
             if piece:

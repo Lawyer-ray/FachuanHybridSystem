@@ -99,6 +99,12 @@ _DAILY_PERCENT_LIMIT = Decimal("0.5")
 _METADATA_DENSITY_LIMIT = 1.2
 #: 密度口径只对足够长的文本生效（短句里一个「注意」就能把密度顶到 7）。
 _DENSITY_MIN_CHARS = 200
+#: 歧义标记自己的密度上限：它们在正常正文里本来就会出现，只有密到成片规划句（1.2 的 2.5 倍）才判推演。
+_AMBIGUOUS_DENSITY_LIMIT = 3.0
+#: 句级过滤里歧义标记成片算元话语所需的不同标记个数（单个嵌在句中不算）。
+_MIN_AMBIGUOUS_PER_SENTENCE = 2
+#: 句首只有祈使/规划式歧义标记算规划句（「需要」已覆盖「需要按/需要先…」），句首「本节」不算。
+_PLANNING_HEAD_MARKERS: tuple[str, ...] = ("需要", "可以写", "可以提", "通常包括")
 #: 夹花回收的最低占比：干净句要占到全文 35% 以上才值得回收，否则整段转未决。
 _SALVAGE_RATIO = 0.35
 #: 英文自述句：必须带第一人称/推理主语（「we need to…」「Let's …」），
@@ -123,11 +129,16 @@ def looks_like_reasoning(text: str, *, material: str = "") -> bool:
     features = {marker for marker in _metadata_features(body) if marker not in _AMBIGUOUS_MARKERS}
     if len(features) >= _MIN_FEATURES:
         return True
-    # 密度口径：单一特征反复出现（「需要按…需要把…需要先…」）也算推演
-    hits = sum(body.count(marker) for marker in METADATA_MARKERS)
+    # 密度口径：单一特征反复出现（「需要按…需要把…需要先…」）也算推演。歧义标记是常见
+    # 法律用词，与强特征同权计数会让 200 字以上正常正文全是误报，单独走高得多的上限。
+    strong_hits = sum(body.count(marker) for marker in METADATA_MARKERS if marker not in _AMBIGUOUS_MARKERS)
+    ambiguous_hits = sum(body.count(marker) for marker in _AMBIGUOUS_MARKERS)
     # 短句不适用密度口径：一句「注意：……」在 14 个字里密度天然很高，但它是正常正文。
-    if len(body) >= _DENSITY_MIN_CHARS and hits and hits * 100 / len(body) >= _METADATA_DENSITY_LIMIT:
-        return True
+    if len(body) >= _DENSITY_MIN_CHARS:
+        if strong_hits and strong_hits * 100 / len(body) >= _METADATA_DENSITY_LIMIT:
+            return True
+        if ambiguous_hits and ambiguous_hits * 100 / len(body) >= _AMBIGUOUS_DENSITY_LIMIT:
+            return True
     if _ENGLISH_REASONING_RE.search(body):
         return True
     pseudo_entries = sum(1 for line in body.splitlines() if _is_pseudo_entry(line, material))
@@ -267,7 +278,17 @@ def _blocks(text: str) -> list[str]:
 
 
 def _has_metadata(block: str, material: str) -> bool:
-    if _metadata_features(block):
+    """句级元话语判定：与 `looks_like_reasoning` 顶层口径对齐，歧义标记不再一命中就删句。
+
+    歧义标记只在成片、或句首是规划式祈使（「需要分段陈述…」）时才算元话语；单个嵌在句中
+    （「被告需要就上述欠款承担付款义务」）或句首「本节所涉…」都是合法法律措辞，删句会把
+    付款义务这类事实删掉。
+    """
+    markers = _metadata_features(block)
+    if markers - _AMBIGUOUS_MARKERS:
+        return True
+    head = block.lstrip()
+    if len(markers & _AMBIGUOUS_MARKERS) >= _MIN_AMBIGUOUS_PER_SENTENCE or head.startswith(_PLANNING_HEAD_MARKERS):
         return True
     return any(_is_pseudo_entry(line, material) for line in block.splitlines())
 

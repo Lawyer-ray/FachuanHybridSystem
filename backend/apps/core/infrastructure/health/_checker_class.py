@@ -5,9 +5,12 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, Final
 
 from django.conf import settings
+from django.core.cache import cache
+
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 from ._checkers import check_cache, check_database, check_dependencies, check_disk_space
 from ._models import ComponentHealth, HealthStatus, SystemHealth, _start_time
@@ -16,6 +19,13 @@ from ._resources import check_system_resources
 logger = logging.getLogger(__name__)
 
 __all__ = ["HealthChecker"]
+
+#: 就绪探针结果缓存 key。固定 key：探针结果与请求方无关，共享一份即可。
+READINESS_CACHE_KEY: Final[str] = "health:ready:v1"
+#: 短 TTL（秒）：编排器（K8s / 负载均衡）每 1-5s 探一次 /api/v1/health/ready，
+#: 每次都真打 DB + Cache 既浪费连接又在 DB 抖动时放大故障（探针风暴）；2s 既能
+#: 挡住风暴，又不会把「刚恢复」拖过探针的 failureThreshold 窗口。
+READINESS_CACHE_TTL_SECONDS: Final[int] = 2
 
 
 class HealthChecker:
@@ -93,7 +103,41 @@ class HealthChecker:
 
     @classmethod
     def readiness_check(cls) -> dict[str, Any]:
-        """就绪检查（Kubernetes readiness probe）"""
+        """就绪检查（Kubernetes readiness probe），结果带 ``READINESS_CACHE_TTL_SECONDS`` 缓存。
+
+        ``not_ready`` 结果同样缓存（2s）：DB 不可用期间若每次探针都真查一遍，
+        恰恰是故障被放大得最快的时候；代价只是恢复判定最多晚 2s。
+        缓存层本身异常时降级为真实检查，探针不会因缓存抖动而 500。
+        """
+        cached = cls._read_cached_readiness()
+        if cached is not None:
+            return cached
+        result = cls._build_readiness_result()
+        cls._cache_readiness(result)
+        return result
+
+    @classmethod
+    def _read_cached_readiness(cls) -> dict[str, Any] | None:
+        """读缓存；缓存层异常时返回 None，调用方降级为真实检查。"""
+        try:
+            cached = cache.get(READINESS_CACHE_KEY)
+        except CACHE_ERRORS:
+            logger.warning("readiness_check 读缓存失败，降级为真实检查", exc_info=True)
+            return None
+        # 只认 dict：缓存里是别的东西（版本切换 / 脏数据）就当未命中。
+        return cached if isinstance(cached, dict) else None
+
+    @classmethod
+    def _cache_readiness(cls, result: dict[str, Any]) -> None:
+        """写缓存；失败只影响下一次探针要多查一遍，不影响本次结果。"""
+        try:
+            cache.set(READINESS_CACHE_KEY, result, READINESS_CACHE_TTL_SECONDS)
+        except CACHE_ERRORS:
+            logger.warning("readiness_check 写缓存失败，本次结果不缓存", exc_info=True)
+
+    @classmethod
+    def _build_readiness_result(cls) -> dict[str, Any]:
+        """真实探活：查 DB + Cache + LLM 预热状态并组装就绪结果。"""
         db_health = cls.check_database()
         cache_health = cls.check_cache()
         llm_health_value = "unknown"

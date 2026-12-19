@@ -64,6 +64,7 @@ import pymupdf as fitz
 from apps.document_parsing.exceptions.parsing_exceptions import DocumentParsingError
 
 from .export_utils import export_segment_pdf
+from .limiter import global_limiter
 
 logger = logging.getLogger("apps.pdf_splitting")
 
@@ -347,7 +348,8 @@ def parse_in_batches(
         # 异常**不在这里吞**：必须冒泡给 `_parse_cloud`，它要靠异常内容
         # 拼出 `ocr_fallback_reason` 写进 summary——吞掉的话律师只能看到
         # 「云端解析失败」而不是「mineru: RuntimeError: ...」。
-        direct = parse_one(source_path)
+        with global_limiter().slot():
+            direct = parse_one(source_path)
         if on_batch_done is not None:
             on_batch_done(ordered, direct)
         if on_progress is not None:
@@ -368,16 +370,19 @@ def parse_in_batches(
         单独计进度（断点续传的粒度不能因为切批而变粗）。
         """
         segments: list[tuple[list[int], dict[int, Any]]] = []
-        for pages, payload in slice_batch_within_limit(source_path, batch, max_bytes=limit):
-            try:
-                segments.append((pages, _parse_batch_payload(payload, pages, parse_one)))
-            except (DocumentParsingError, OSError, ValueError, RuntimeError):
-                # 单段失败不能中断其他段：其他批/段的成果仍要落盘，
-                # 失败的页留给上层用本地 OCR 兜底或下次重跑补。
-                logger.exception(
-                    "pdf_split_batch_failed",
-                    extra={"batch": f"{pages[0]}-{pages[-1]}", "pages": len(pages), "bytes": len(payload)},
-                )
+        # 切小 PDF 与上传是同一段"渲染 / 上云"：整批 worker 持一把进程级 slot，
+        # 与逐页 OCR、双引擎、分段批共用同一个上限（见 limiter.py）。
+        with global_limiter().slot():
+            for pages, payload in slice_batch_within_limit(source_path, batch, max_bytes=limit):
+                try:
+                    segments.append((pages, _parse_batch_payload(payload, pages, parse_one)))
+                except (DocumentParsingError, OSError, ValueError, RuntimeError):
+                    # 单段失败不能中断其他段：其他批/段的成果仍要落盘，
+                    # 失败的页留给上层用本地 OCR 兜底或下次重跑补。
+                    logger.exception(
+                        "pdf_split_batch_failed",
+                        extra={"batch": f"{pages[0]}-{pages[-1]}", "pages": len(pages), "bytes": len(payload)},
+                    )
         return segments
 
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pdfsplit-batch") as pool:

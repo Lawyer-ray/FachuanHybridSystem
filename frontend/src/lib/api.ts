@@ -5,7 +5,7 @@
 
 import ky, { type KyInstance, type Options } from 'ky'
 
-import { SessionExpiredError } from './errors'
+import { isCapacityRejection, SessionExpiredError } from './errors'
 import { resetAllClientState } from './reset-client-state'
 import { getOrCreateTabId } from './tab-id'
 import {
@@ -243,6 +243,8 @@ function kickToLogin(): void {
 export function createApiClient(options?: Options): KyInstance {
   return ky.create({
     prefix: API_BASE_URL,
+    // ky 和 React Query 各重试一层会把同一批容量拒绝放大；只对明确的过载标记停重试。
+    retry: { shouldRetry: ({ error }) => isCapacityRejection(error) ? false : undefined },
     ...options,
     hooks: {
       beforeRequest: [

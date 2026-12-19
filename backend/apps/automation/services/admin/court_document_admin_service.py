@@ -11,7 +11,6 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models import Avg, Count, Q, QuerySet, Sum
 from django.db.models.functions import TruncDate
-from django.db.models.signals import post_delete
 from django.utils import timezone
 
 from apps.automation.models import CourtDocument, CourtSMS, DocumentDownloadStatus
@@ -88,7 +87,7 @@ class CourtDocumentAdminService:
             Dict[str, Any]: 删除结果统计
 
         Raises:
-            ValidationException: 参数验证失败
+            ValidationException: 参数验证失败 / 没有找到要删除的文书（原样透传）
             BusinessException: 删除失败
         """
         if not document_ids:
@@ -126,6 +125,9 @@ class CourtDocumentAdminService:
 
             return result
 
+        except ValidationException:
+            # 校验类失败（如 NO_DOCUMENTS_FOUND）自带错误码与 400 语义，必须原样透传
+            raise
         except Exception as e:
             self.logger.exception(
                 "批量删除文书失败",
@@ -148,7 +150,9 @@ class CourtDocumentAdminService:
         必须等事务提交（见 batch_delete_documents）。
 
         post_delete 信号会在事务提交时无条件 unlink 文件，`delete_files` 开关就形同虚设，
-        所以删除期间暂停该信号，物理文件统一由 batch_delete_documents 按开关处理。
+        所以删除期间暂停该信号的清理，物理文件统一由 batch_delete_documents 按开关处理。
+        暂停用的是上下文局部标志，不能用 post_delete.disconnect（那是进程全局信号表，
+        会连带摘掉其它线程/上下文的清理）。
         """
         # 先物化：delete() 之后同一个 queryset 已无行可遍历
         documents = list(CourtDocument.objects.filter(id__in=document_ids))
@@ -161,14 +165,8 @@ class CourtDocumentAdminService:
 
         from apps.automation import signals as automation_signals
 
-        post_delete.disconnect(dispatch_uid="cleanup_court_document_local_file")
-        try:
+        with automation_signals.suppress_court_document_local_file_cleanup():
             CourtDocument.objects.filter(id__in=[doc.id for doc in documents]).delete()
-        finally:
-            post_delete.connect(
-                automation_signals.cleanup_court_document_local_file,
-                dispatch_uid="cleanup_court_document_local_file",
-            )
         return len(documents), file_paths
 
     def get_document_statistics(self, queryset: QuerySet[Any, Any] | None = None) -> dict[str, Any]:  # pragma: no cover
@@ -231,10 +229,12 @@ class CourtDocumentAdminService:
             from datetime import timedelta
             from zoneinfo import ZoneInfo
 
-            now = timezone.now()
+            # 日期轴取键与 TruncDate 分组统一锚到 settings.TIME_ZONE 本地日，
+            # 否则本地 00:00-08:00 期间 now.date() 拿到 UTC 日，当日本地日无槽位被丢弃
+            app_tz = ZoneInfo(settings.TIME_ZONE)
+            now = timezone.localtime(timezone.now(), app_tz)
             thirty_days_ago = now - timedelta(days=30)
             # M2 修复：TruncDate 需要显式指定 tzinfo，否则按 UTC 截断导致凌晨记录归到前一天
-            app_tz = ZoneInfo(settings.TIME_ZONE)
             date_stats_raw = (
                 queryset.filter(created_at__gte=thirty_days_ago)
                 .annotate(date=TruncDate("created_at", tzinfo=app_tz))
@@ -359,6 +359,8 @@ class CourtDocumentAdminService:
         - ``min_age_hours=24``：太新的文件可能正在下载/归档途中，跳过；
         - 白名单见 :meth:`_collect_protected_file_paths`；
         - 两侧路径都 ``Path.resolve()`` 后比较（绝对路径 / 相对路径统一）；
+        - 符号链接一律跳过：``resolve()`` 会得到 ``MEDIA_ROOT`` 之外的目标，而删除
+          规整后的路径删的是链接目标而非链接本身；
         - 真正删除前用 ``logger.warning`` 打出完整清单，删文件不可恢复，事后只能靠这条日志定位。
 
         Args:
@@ -400,8 +402,9 @@ class CourtDocumentAdminService:
             cutoff_timestamp = timezone.now().timestamp() - min_age_hours * 3600
 
             orphaned_files: list[str] = []
+            resolved_documents_dir = documents_dir.resolve()
             for file_path in sorted(documents_dir.rglob("*")):
-                if not file_path.is_file():
+                if file_path.is_symlink() or not file_path.is_file():
                     continue
                 try:
                     if file_path.stat().st_mtime > cutoff_timestamp:
@@ -409,6 +412,8 @@ class CourtDocumentAdminService:
                 except OSError:
                     continue
                 resolved_path = file_path.resolve().as_posix()
+                if not Path(resolved_path).is_relative_to(resolved_documents_dir):
+                    continue
                 if resolved_path in protected_paths:
                     continue
                 orphaned_files.append(resolved_path)

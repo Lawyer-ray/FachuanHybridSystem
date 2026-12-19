@@ -2,11 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+import json
+import shutil
+import subprocess
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.core.cache.backends.locmem import LocMemCache
+from django.core.cache.backends.redis import RedisCache
+from redis.exceptions import NoPermissionError, ResponseError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from apps.core.telemetry import metrics
 from apps.core.telemetry.metrics import (
     DEFAULT_BUCKETS_MS,
     Histogram,
@@ -134,6 +147,121 @@ class TestRecordRequest:
         # 5xx error counter should be incremented
         calls = [str(c) for c in mock_cache.incr.call_args_list]
         assert any("errors_5xx" in c for c in calls)
+
+    def test_locmem_snapshot(self, monkeypatch) -> None:
+        backend = LocMemCache("request-metrics-unit", {})
+        monkeypatch.setattr(metrics, "cache", backend)
+        monkeypatch.setattr(metrics, "_minute_id", lambda *_: "local")
+        try:
+            record_request(method="get", path="/items/123", status_code=200, duration_ms=-1)
+            record_request(method="GET", path="/items/456", status_code=200, duration_ms=20)
+            result = snapshot(window_minutes=1)
+            assert result["requests"]["count"] == 2
+            assert result["requests"]["avg_ms"] == 10
+            assert result["requests_top_slowest"][0]["route_group"] == "/items/:id"
+        finally:
+            backend.clear()
+
+    @pytest.mark.parametrize(
+        ("error", "fallback"),
+        [
+            (NoPermissionError(), True),
+            (ResponseError("unknown command 'EVALSHA'"), True),
+            (ResponseError("script error after partial write"), False),
+            (RedisTimeoutError(), False),
+        ],
+    )
+    def test_script_failure_does_not_replay_ambiguous_writes(self, monkeypatch, error, fallback) -> None:
+        backend = RedisCache("unix:///unused", {})
+        monkeypatch.setattr(metrics, "cache", backend)
+        client = MagicMock()
+        client.register_script.return_value.side_effect = error
+        with patch.object(backend._cache, "get_client", return_value=client), patch.object(metrics, "_incr") as incr:
+            client.get.return_value = None
+            record_request(method="GET", path="/items", status_code=200, duration_ms=3)
+        client.register_script.return_value.assert_called_once()
+        assert incr.call_count == (3 if fallback else 0)
+
+
+@pytest.fixture
+def request_redis(monkeypatch) -> Iterator[RedisCache]:
+    """只启动私有 Unix socket；不读取项目 Redis 配置。"""
+    server = shutil.which("redis-server") or shutil.which("valkey-server")
+    if not server:
+        pytest.skip("Redis/Valkey server unavailable")
+    with TemporaryDirectory() as directory:
+        socket = Path(directory) / "metrics.sock"
+        args = [server, "--port", "0", "--unixsocket", str(socket), "--unixsocketperm", "700"]
+        args.extend(["--save", "", "--appendonly", "no", "--dir", directory])
+        process = subprocess.Popen(args, stdout=subprocess.DEVNULL)
+        try:
+            for _ in range(200):
+                if socket.is_socket():
+                    break
+                assert process.poll() is None
+                time.sleep(0.01)
+            assert socket.is_socket()
+            backend = RedisCache(f"unix://{socket}", {"KEY_PREFIX": "metrics-test", "VERSION": 7})
+            monkeypatch.setattr(metrics, "cache", backend)
+            monkeypatch.setattr(metrics, "_minute_id", lambda *_: "minute")
+            yield backend
+        finally:
+            process.terminate()
+            process.wait(timeout=5)
+
+
+class TestRecordRequestRedis:
+    def test_legacy_overlap_django_serialization_and_ttl(self, request_redis: RedisCache) -> None:
+        backend = request_redis
+        client = backend._cache.get_client(write=True)
+        suffix = _stable_hash({"kind": "req", "method": "GET", "status": "5xx", "group": "/测试/:id"})
+        prefix = f"metrics:req:minute:{suffix}"
+        legacy = json.dumps(["legacy", suffix])
+        backend.set("metrics:index:req:minute", legacy, timeout=90)
+        backend.set("metrics:req:minute:legacy:count", 4, timeout=90)
+        backend.set(f"{prefix}:count", 2, timeout=90)
+        for window in (1, 10):
+            record_request(method="get", path="/测试/123", status_code=503, duration_ms=47, window_minutes=window)
+        assert backend.get("metrics:index:req:minute") == legacy
+        assert backend.get(f"{prefix}:count") == 4
+        assert backend.get(f"{prefix}:sum_ms") == 94
+        assert backend.get(f"{prefix}:errors_5xx") == backend.get(f"{prefix}:bucket:50") == 2
+        assert json.loads(backend.get(f"metrics:meta:req:{suffix}"))["group"] == "/测试/:id"
+        for key in [
+            f"{prefix}:count",
+            f"{prefix}:sum_ms",
+            f"metrics:meta:req:{suffix}",
+            "metrics:index:req:list:minute",
+        ]:
+            assert 0 < client.ttl(f"metrics-test:7:{key}") <= 90
+        assert snapshot(window_minutes=1)["requests"]["count"] == 8
+        assert "fachuan_requests_total 8\n" in snapshot_prometheus(window_minutes=1)
+
+    def test_concurrent_index_and_bounded_order(self, request_redis: RedisCache) -> None:
+        def record(i: int) -> None:
+            record_request(method="GET", path=f"/r{i}", status_code=200, duration_ms=12)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(record, [*range(40), *range(40)]))
+        data, total = metrics._collect_histogram_data(["minute"], "req", (25,))
+        assert len(data) == 40
+        assert total.total_count == total.counts[25] == 80
+        assert total.total_sum_ms == 80 * 12
+        assert all(h.total_count == 2 for h in data.values())
+
+        for i in range(40, 241):
+            record(i)
+        record(41)
+        client = request_redis._cache.get_client(write=True)
+        index = client.lrange(request_redis.make_key("metrics:index:req:list:minute"), 0, -1)
+        assert index == [
+            _stable_hash({"kind": "req", "method": "GET", "status": "2xx", "group": f"/r{i}"}).encode()
+            for i in range(41, 241)
+        ]
+        request_redis.set("metrics:index:req:minute", json.dumps(["legacy"]), timeout=90)
+        data, total = metrics._collect_histogram_data(["minute"], "req", (25,))
+        assert len(data) == 200 and "legacy" not in data
+        assert total.total_count == 201
 
 
 class TestRecordHttpx:
@@ -323,6 +451,33 @@ class TestSnapshot:
         result = snapshot(window_minutes=5, top=3)
         assert "requests_top_slowest" in result
         assert "httpx_top_slowest" in result
+
+
+class TestSnapshotWindowMinutesUpperBound:
+    @patch("apps.core.telemetry.metrics._collect_cache_data", return_value={})
+    @patch("apps.core.telemetry.metrics._collect_histogram_data")
+    @patch("apps.core.telemetry.metrics._last_minutes", return_value=["m1"])
+    def test_huge_window_minutes_is_clamped_before_scanning(self, mock_minutes, mock_hist, mock_cache) -> None:
+        """window_minutes 无上界时分钟键扫描会随入参线性膨胀：一天 1440 分钟为硬上界。"""
+        empty_h = Histogram(buckets_ms=DEFAULT_BUCKETS_MS, counts={}, total_count=0, total_sum_ms=0)
+        mock_hist.return_value = ({}, empty_h)
+
+        result = snapshot(window_minutes=10**7)
+
+        assert mock_minutes.call_args.kwargs["window_minutes"] == 1440
+        assert result["window_minutes"] == 1440
+
+    @patch("apps.core.telemetry.metrics._collect_cache_data", return_value={})
+    @patch("apps.core.telemetry.metrics._collect_histogram_data")
+    @patch("apps.core.telemetry.metrics._last_minutes", return_value=["m1"])
+    def test_window_minutes_within_bound_is_kept(self, mock_minutes, mock_hist, mock_cache) -> None:
+        empty_h = Histogram(buckets_ms=DEFAULT_BUCKETS_MS, counts={}, total_count=0, total_sum_ms=0)
+        mock_hist.return_value = ({}, empty_h)
+
+        result = snapshot(window_minutes=5)
+
+        assert mock_minutes.call_args.kwargs["window_minutes"] == 5
+        assert result["window_minutes"] == 5
 
 
 class TestSnapshotPrometheus:

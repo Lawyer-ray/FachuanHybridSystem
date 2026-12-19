@@ -17,6 +17,7 @@ import pytest
 
 from apps.agent.models import AgentMemory, content_hash_of
 from apps.agent.services import memory_service
+from apps.core.exceptions import ConflictError
 from apps.organization.models import LawFirm, Lawyer, Team, TeamType
 
 TEST_PASSWORD = "x-test-12345678"  # pragma: allowlist secret
@@ -284,6 +285,19 @@ class TestForgetRestore:
         memory_service.restore_memory(lawyer, str(memory.pk))
         memory.refresh_from_db()
         assert memory.status == AgentMemory.Status.ACTIVE
+
+    def test_restore_rejected_when_same_content_is_active(self, lawyer: Lawyer) -> None:
+        """软删后同内容重建成 ACTIVE，再恢复旧行 —— 会撞部分唯一约束。
+
+        旧行仍为 deleted，抛业务冲突（409）而不是 IntegrityError 500。
+        """
+        memory = _memory(lawyer, "同一句偏好")
+        memory_service.forget_memory(lawyer, str(memory.pk))
+        memory_service.create_memory(lawyer, content="同一句偏好")
+        with pytest.raises(ConflictError):
+            memory_service.restore_memory(lawyer, str(memory.pk))
+        memory.refresh_from_db()
+        assert memory.status == AgentMemory.Status.DELETED
 
     def test_confirm_pending(self, lawyer: Lawyer) -> None:
         pending = _memory(lawyer, "推测的偏好", status=AgentMemory.Status.PENDING)

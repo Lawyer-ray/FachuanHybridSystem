@@ -27,6 +27,25 @@ def _make_review_task(user, **kwargs):
     )
 
 
+def _mock_review_task(task_id, user_id, **attrs):
+    """service 层返回的任务替身。user_id 必填：缺省时 200 只能靠 is_superuser 短路。"""
+    return MagicMock(
+        id=task_id, user_id=user_id, error_message=None, output_file="",
+        status=attrs.get("status", "uploaded"), current_step=attrs.get("current_step", ""),
+    )
+
+
+def _jwt_client(user):
+    """非超管用户客户端：走真实归属判定，不踩 is_superuser 短路。"""
+    from django.test import Client
+    from ninja_jwt.tokens import RefreshToken
+
+    return Client(HTTP_AUTHORIZATION=f"Bearer {RefreshToken.for_user(user).access_token}")
+
+
+_CONFIRM_BODY = json.dumps({"represented_party": "party_a"})
+
+
 # ===================================================================
 # Upload
 # ===================================================================
@@ -78,6 +97,7 @@ def test_confirm_party(mock_build, authenticated_client):
 
     mock_task = MagicMock()
     mock_task.id = task.id
+    mock_task.user_id = user.id
     mock_task.status = "confirmed"
     mock_task.current_step = "contract_review"
     mock_task.error_message = None
@@ -123,6 +143,7 @@ def test_get_task_status(mock_build, authenticated_client):
 
     mock_task = MagicMock()
     mock_task.id = task.id
+    mock_task.user_id = user.id
     mock_task.status = "uploaded"
     mock_task.current_step = ""
     mock_task.error_message = None
@@ -136,6 +157,38 @@ def test_get_task_status(mock_build, authenticated_client):
     assert resp.status_code == 200
     data = resp.json()
     assert data["task_id"] == str(task.id)
+
+
+@pytest.mark.django_db
+@patch("apps.contract_review.api.review_api._get_review_service")
+def test_confirm_party_allowed_for_non_superuser_owner(mock_build, lawyer):
+    """非超管属主的 200 必须出自归属判定：mock 任务不设 user_id 时这里 403（原用例 200 靠超管短路）。"""
+    assert lawyer.is_superuser is False
+    task = _make_review_task(lawyer)
+    mock_task = _mock_review_task(task.id, lawyer.id, status="confirmed", current_step="contract_review")
+    mock_build.return_value = MagicMock(
+        get_task_status=MagicMock(return_value=mock_task), confirm_party=MagicMock(return_value=mock_task)
+    )
+    url = f"/api/v1/contract-review/{task.id}/confirm-party"
+    resp = _jwt_client(lawyer).post(url, data=_CONFIRM_BODY, content_type="application/json")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "confirmed"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("method", "suffix", "body"), [("post", "confirm-party", _CONFIRM_BODY), ("get", "status", None)])
+@patch("apps.contract_review.api.review_api._get_review_service")
+def test_other_lawyer_access_denied(mock_build, method, suffix, body, lawyer):
+    """别人的任务必须 403：不落写操作、不泄露任务字段（删掉 _check_task_access 调用即变红）。"""
+    from apps.testing.factories import LawyerFactory
+    task = _make_review_task(lawyer)
+    mock_task = _mock_review_task(task.id, lawyer.id, status="completed", current_step="reviewing")
+    mock_build.return_value = MagicMock(get_task_status=MagicMock(return_value=mock_task))
+    extra = {"data": body, "content_type": "application/json"} if body else {}
+    resp = getattr(_jwt_client(LawyerFactory()), method)(f"/api/v1/contract-review/{task.id}/{suffix}", **extra)
+    assert resp.status_code == 403
+    assert mock_task.status not in resp.content.decode("utf-8", "ignore")
+    mock_build.return_value.confirm_party.assert_not_called()
 
 
 # ===================================================================

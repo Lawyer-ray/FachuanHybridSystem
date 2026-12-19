@@ -12,6 +12,7 @@ from asgiref.sync import sync_to_async
 from ninja import Router, Schema
 
 from apps.core.exceptions import ValidationException
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -73,7 +74,7 @@ async def generate_complaint(request: Any, data: ComplaintRequest) -> Any:  # pr
         "litigation_request": data.litigation_request,
         "facts_and_reasons": data.facts_and_reasons,
     }
-    result = await sync_to_async(service.generate_complaint, thread_sensitive=False)(case_data)
+    result = await parallel_db(service.generate_complaint)(case_data)
 
     duration_ms = int((time.time() - start_time) * 1000)
     logger.info(
@@ -108,7 +109,7 @@ async def generate_defense(request: Any, data: DefenseRequest) -> Any:  # pragma
         "defense_opinion": data.defense_opinion,
         "defense_reasons": data.defense_reasons,
     }
-    result = await sync_to_async(service.generate_defense, thread_sensitive=False)(case_data)
+    result = await parallel_db(service.generate_defense)(case_data)
     duration_ms = int((time.time() - start_time) * 1000)
     logger.info(
         "defense_generated",
@@ -155,13 +156,9 @@ async def download_litigation_document(request: Any, case_id: int, litigation_ty
     start_time = time.time()
     service = _get_litigation_generation_service()
     if litigation_type == "complaint":
-        filename, doc_bytes = await sync_to_async(service.generate_complaint_document, thread_sensitive=False)(
-            case_id, skip_llm=False
-        )
+        filename, doc_bytes = await parallel_db(service.generate_complaint_document)(case_id, skip_llm=False)
     elif litigation_type == "defense":
-        filename, doc_bytes = await sync_to_async(service.generate_defense_document, thread_sensitive=False)(
-            case_id, skip_llm=False
-        )
+        filename, doc_bytes = await parallel_db(service.generate_defense_document)(case_id, skip_llm=False)
     else:
         raise ValidationException(
             message="不支持的诉讼类型: %(t)s" % {"t": litigation_type}, code="INVALID_LITIGATION_TYPE"

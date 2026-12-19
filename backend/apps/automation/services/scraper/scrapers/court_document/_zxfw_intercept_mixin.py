@@ -7,7 +7,14 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from .errors import ZXFW_BROWSER_UNAVAILABLE, ZXFW_IDENTITY_VERIFY_REQUIRED, CourtDocumentDownloadError
+from .errors import (
+    ZXFW_API_ERROR,
+    ZXFW_BROWSER_UNAVAILABLE,
+    ZXFW_IDENTITY_VERIFY_REQUIRED,
+    ZXFW_NO_DOCUMENTS,
+    ZXFW_TRANSPORT_ERROR,
+    CourtDocumentDownloadError,
+)
 
 if TYPE_CHECKING:
     from playwright.sync_api import Page
@@ -211,17 +218,22 @@ class ZxfwInterceptMixin:
 
     def _process_api_data_and_download(self, api_data: dict[str, Any] | None, download_dir: Path) -> dict[str, Any]:
         """处理 API 数据并下载文书"""
+        # 5 个校验分支统一走 errors.py 的分类契约，与同文件 102/196 处同口径（浏览器路径内暂无消费者）
         if api_data is None:
-            raise ValueError("API 拦截超时,未能获取文书列表")
+            raise CourtDocumentDownloadError(ZXFW_TRANSPORT_ERROR, "API 拦截超时,未能获取文书列表", retriable=True, degradable=True)
         if not isinstance(api_data, dict):
-            raise ValueError(f"API 响应格式错误:期望 dict,实际 {type(api_data)}")
+            raise CourtDocumentDownloadError(
+                ZXFW_API_ERROR, f"API 响应格式错误:期望 dict,实际 {type(api_data)}", retriable=True, degradable=False
+            )
         if "data" not in api_data:
-            raise ValueError("API 响应缺少 data 字段")
+            raise CourtDocumentDownloadError(ZXFW_API_ERROR, "API 响应缺少 data 字段", retriable=True, degradable=False)
         documents = api_data.get("data", [])
         if not isinstance(documents, list):
-            raise ValueError(f"API 响应 data 字段格式错误:期望 list,实际 {type(documents)}")
+            raise CourtDocumentDownloadError(
+                ZXFW_API_ERROR, f"API 响应 data 字段格式错误:期望 list,实际 {type(documents)}", retriable=True, degradable=False
+            )
         if len(documents) == 0:
-            raise ValueError("API 响应中没有文书数据")
+            raise CourtDocumentDownloadError(ZXFW_NO_DOCUMENTS, "API 响应中没有文书数据", retriable=True, degradable=False)
         logger.info(
             "成功获取文书列表,共 %s 个文书",
             len(documents),

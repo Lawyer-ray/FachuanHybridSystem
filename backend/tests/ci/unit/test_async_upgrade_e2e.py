@@ -74,25 +74,39 @@ class TestContractAccessPolicyAsync:
 class TestContractApiAsyncViews:
     """测试 contracts API 端点是否正确处理 async 权限检查"""
 
+    # 真实路径：api_v1.add_router("/contracts", contracts_router) + @router.put/delete("/contracts/{contract_id}")
+    DETAIL_URL = "/api/v1/contracts/contracts/{contract_id}"
+
+    def test_detail_url_is_registered(self):
+        """防回归：用例 URL 必须命中真实注册路由（错记成 /api/v1/contracts/{id}/ 只会拿到 Django HTML 404）"""
+        from apiSystem.api import api_v1
+
+        assert self.DETAIL_URL.format(contract_id="{contract_id}") in api_v1.get_openapi_schema()["paths"]
+
     def test_update_contract_with_access(self, authenticated_client, contract):
         """有权限时更新合同应成功"""
-        response = authenticated_client.patch(
-            f"/api/v1/contracts/{contract.id}/",
-            data={"title": "Updated Title"},
+        response = authenticated_client.put(
+            self.DETAIL_URL.format(contract_id=contract.id),
+            data=json.dumps({"payload": {"name": "Updated Title"}}),
             content_type="application/json",
+            HTTP_HOST="localhost",
         )
-        # 200 或 403 都是正常响应（取决于 fixture 的权限设置）
-        assert response.status_code in (200, 403, 404)
-        # 当前路由未注册该尾斜杠路径：返回 Django HTML 404（区别于 API JSON 404）
-        assert response.get("Content-Type", "").startswith("text/html")
-        assert b"Not Found" in response.content
+        assert response.status_code == 200, response.content.decode("utf-8", errors="ignore")
+        assert response.json()["name"] == "Updated Title"
+        contract.refresh_from_db()
+        assert contract.name == "Updated Title"
 
     def test_delete_contract_with_access(self, authenticated_client, contract):
         """删除合同应正确处理权限"""
-        response = authenticated_client.delete(f"/api/v1/contracts/{contract.id}/")
-        assert response.status_code in (200, 204, 403, 404)
-        assert response.get("Content-Type", "").startswith("text/html")
-        assert b"Not Found" in response.content
+        from apps.contracts.models import Contract
+
+        response = authenticated_client.delete(
+            self.DETAIL_URL.format(contract_id=contract.id),
+            HTTP_HOST="localhost",
+        )
+        assert response.status_code == 200, response.content.decode("utf-8", errors="ignore")
+        assert response.json() == {"success": True}
+        assert not Contract.objects.filter(id=contract.id).exists()
 
 
 # ─────────────────────────────────────────────

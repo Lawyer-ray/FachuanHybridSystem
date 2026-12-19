@@ -16,6 +16,7 @@ from typing import Any
 
 from django.utils import timezone
 
+from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 from apps.core.services.browser import create_browser_async
 
 logger = logging.getLogger("apps.automation")
@@ -309,7 +310,7 @@ def start_report_flow(task_id: int) -> None:  # pragma: no cover
     """非阻塞入口。"""
 
     def _run() -> None:
-        asyncio.run(_run_full_flow(task_id))
+        run_coro_sync(_run_full_flow(task_id))
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()

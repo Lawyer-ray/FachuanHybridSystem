@@ -6,8 +6,12 @@
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
+
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import Client
 
 from apps.message_hub.models import InboxMessage, MessageSource, SourceType
 from apps.message_hub.services.base import resolve_media_attachment_path
@@ -31,6 +35,24 @@ def _cleanup_manual_files() -> None:
         msg.delete()
 
 
+def _tautological_uploaded_by_name_asserts(py_path: Path) -> list[int]:
+    """列出 ``uploaded_by_name`` 断言被顶层 ``or`` 兜住的行号——``assert X == a or b`` 恒真。"""
+    tree = ast.parse(py_path.read_text(encoding="utf-8"))
+    return [
+        node.lineno
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assert)
+        and isinstance(node.test, ast.BoolOp)
+        and isinstance(node.test.op, ast.Or)
+        and "uploaded_by_name" in ast.unparse(node)
+    ]
+
+
+def test_uploaded_by_name_assertions_are_discriminative():
+    """``uploaded_by_name`` 的期望值必须整体括号：缺括号后 ``or`` 会把断言变成永真。"""
+    assert _tautological_uploaded_by_name_asserts(Path(__file__)) == []
+
+
 @pytest.mark.django_db
 def test_full_upload_flow(authenticated_client, law_firm, tmp_path, settings):
     settings.MEDIA_ROOT = str(tmp_path)
@@ -46,7 +68,7 @@ def test_full_upload_flow(authenticated_client, law_firm, tmp_path, settings):
     message_id = body["id"]
     assert body["source_type"] == SourceType.MANUAL_UPLOAD
     assert body["uploaded_by_id"] == uploader.pk
-    assert body["uploaded_by_name"] == uploader.real_name or uploader.username
+    assert body["uploaded_by_name"] == (uploader.real_name or uploader.username)
     assert body["draft_state"] == {}
     assert body["attachment_count"] == 2
     assert [a["filename"] for a in body["attachments"]] == ["授权委托书.pdf", "身份证.png"]
@@ -57,7 +79,7 @@ def test_full_upload_flow(authenticated_client, law_firm, tmp_path, settings):
     ids = [i["id"] for i in listed.json()]
     assert message_id in ids
     row = next(i for i in listed.json() if i["id"] == message_id)
-    assert row["uploaded_by_name"] == uploader.real_name or uploader.username
+    assert row["uploaded_by_name"] == (uploader.real_name or uploader.username)
 
     # 3. 详情返回草稿与附件
     detail = authenticated_client.get(f"/api/v1/inbox/messages/{message_id}")
@@ -148,9 +170,32 @@ def test_upload_requires_authentication(api_client_unauth, tmp_path, settings):
 def test_upload_without_files_rejected(authenticated_client, tmp_path, settings):
     settings.MEDIA_ROOT = str(tmp_path)
     resp = authenticated_client.post("/api/v1/inbox/messages/upload", data={"subject": "无文件"})
-    # ValidationError 未被绑定到 4xx，至少不应创建成功
-    assert resp.status_code in (400, 422, 500)
+    # S42-02：无文件分支抛项目自有 ValidationException（code=INBOX_NO_FILES），由全局
+    # handler 固定映射 400。若回退成 django ValidationError 会落到兜底 handler 变 500，
+    # 所以这里必须精确断言 400 + code，放宽到「4xx/5xx 都算过」就等于没有护栏。
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "INBOX_NO_FILES"
     assert not InboxMessage.objects.filter(subject="无文件").exists()
+    _cleanup_manual_files()
+
+
+@pytest.mark.django_db
+def test_append_attachments_without_files_rejected(authenticated_client, tmp_path, settings):
+    """追加附件同样走 S42-02 的 ValidationException，无文件时必须 400/INBOX_NO_FILES。"""
+    settings.MEDIA_ROOT = str(tmp_path)
+    first = _upload(
+        authenticated_client,
+        [SimpleUploadedFile("a.pdf", b"%PDF-a", content_type="application/pdf")],
+        "追加无文件",
+    )
+    assert first.status_code == 201
+
+    resp = authenticated_client.post(
+        f"/api/v1/inbox/messages/{first.json()['id']}/attachments",
+        data={"subject": "追加无文件"},
+    )
+    assert resp.status_code == 400, resp.content
+    assert resp.json()["code"] == "INBOX_NO_FILES"
     _cleanup_manual_files()
 
 
@@ -198,3 +243,67 @@ def test_append_attachments_and_status(authenticated_client, tmp_path, settings)
     assert row["status"] == "done"
 
     _cleanup_manual_files()
+
+
+def _assert_not_found(resp) -> None:
+    """越权与真不存在同一个文案：不泄露消息存在性。"""
+    assert resp.status_code == 404
+    assert "不存在" in resp.json()["message"]
+
+
+@pytest.mark.django_db
+def test_other_users_message_endpoints_are_404_for_non_admin(authenticated_client, tmp_path, settings):
+    """可见性红线（IDOR）：非超管访问他人上传的消息，写端点与附件端点统一 404。
+
+    本文件其余用例全走 authenticated_client，而它的 testuser 是 is_admin/is_superuser，
+    can_view_message 对管理员直接放行——归属分支（uploader_id == user.id）只有降级后才可达。
+    """
+    settings.MEDIA_ROOT = str(tmp_path)
+    boss = Lawyer.objects.get(username="testuser")
+    other = Lawyer.objects.create_user(
+        username="other-lawyer",
+        password="otherpass123",  # pragma: allowlist secret
+        law_firm=boss.law_firm,
+    )
+    other_client = Client()
+    other_client.force_login(other)
+    uploaded = _upload(
+        other_client,
+        [SimpleUploadedFile("他人的证据.pdf", b"%PDF-1.4 other", content_type="application/pdf")],
+        "他人上传的材料",
+    )
+    assert uploaded.status_code == 201, uploaded.content
+    message_id = uploaded.json()["id"]
+    # 越权写尝试之前先钉住 subject / draft_state，收尾断言「404 且真没改动」
+    before_subject = InboxMessage.objects.get(pk=message_id).subject
+    before_draft = InboxMessage.objects.get(pk=message_id).draft_state
+    boss.is_superuser = False
+    boss.is_admin = False
+    boss.save(update_fields=["is_superuser", "is_admin"])
+    try:
+        _assert_not_found(
+            authenticated_client.put(
+                f"/api/v1/inbox/messages/{message_id}/draft",
+                data=__import__("json").dumps({"draft": {"status": "done"}}),
+                content_type="application/json",
+            )
+        )
+        _assert_not_found(
+            authenticated_client.put(
+                f"/api/v1/inbox/messages/{message_id}",
+                data=__import__("json").dumps({"subject": "改名试探"}),
+                content_type="application/json",
+            )
+        )
+        _assert_not_found(authenticated_client.get(f"/api/v1/inbox/messages/{message_id}/attachments/0/download"))
+        _assert_not_found(authenticated_client.get(f"/api/v1/inbox/messages/{message_id}/attachments/0/preview"))
+        # 404 不能是「写一半才报错」：两次越权 PUT 之后消息必须与之前逐字段相同
+        after = InboxMessage.objects.get(pk=message_id)
+        assert after.subject == before_subject
+        assert after.draft_state == before_draft
+    finally:
+        boss = Lawyer.objects.get(username="testuser")
+        boss.is_superuser = True
+        boss.is_admin = True
+        boss.save(update_fields=["is_superuser", "is_admin"])
+        _cleanup_manual_files()

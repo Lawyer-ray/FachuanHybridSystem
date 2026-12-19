@@ -282,12 +282,33 @@ def _parse_vm_stat(raw: str) -> dict[str, int]:
 
 
 def _collect_host_snapshot() -> dict[str, Any]:
-    """记录 CONTRACT §2.4 要求的测量环境头：uptime / 高负载进程 / 内存压力 / 电源。"""
+    """记录 CONTRACT §2.4 要求的测量环境头：uptime / 高负载进程 / 内存压力 / 电源。
+
+    macOS 保留 vm_stat/pmset 原字段（与历史 macos-perf 结果可比）；
+    Linux/Ubuntu 追加 free -m / nproc / loadavg（ps 的排序参数与 macOS 不通用）。
+    """
+    if sys.platform == "darwin":
+        ps_top = _run_cmd(["ps", "-Ao", "pid,%cpu,comm", "-r"]).splitlines()[:8]
+        vm_stat = _parse_vm_stat(_run_cmd(["vm_stat"]))
+        pmset_batt = _run_cmd(["pmset", "-g", "batt"]).splitlines()[:3]
+        meminfo: list[str] = []
+        cpu_count = _run_cmd(["sysctl", "-n", "hw.ncpu"])
+        loadavg = ""
+    else:
+        ps_top = _run_cmd(["ps", "-eo", "pid,%cpu,comm", "--sort=-%cpu"]).splitlines()[:8]
+        vm_stat = {}
+        pmset_batt = []
+        meminfo = _run_cmd(["free", "-m"]).splitlines()[:3]
+        cpu_count = _run_cmd(["nproc"])
+        loadavg = _run_cmd(["cat", "/proc/loadavg"])
     return {
         "uptime": _run_cmd(["uptime"]),
-        "ps_top8": _run_cmd(["ps", "-Ao", "pid,%cpu,comm", "-r"]).splitlines()[:8],
-        "vm_stat": _parse_vm_stat(_run_cmd(["vm_stat"])),
-        "pmset_batt": _run_cmd(["pmset", "-g", "batt"]).splitlines()[:3],
+        "ps_top8": ps_top,
+        "vm_stat": vm_stat,
+        "pmset_batt": pmset_batt,
+        "meminfo": meminfo,
+        "cpu_count": cpu_count,
+        "loadavg": loadavg,
     }
 
 

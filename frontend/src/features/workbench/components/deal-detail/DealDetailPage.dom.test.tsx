@@ -520,7 +520,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(within(card).getByText('4 在办 · 0 已结')).toBeTruthy()
 
     // 四个案子互不相干 → 四条单案线 → **四行**（没有「线 → 案件」两层，也没有折叠三角）
-    const tree = within(card).getByRole('tree', { name: '项目总览' })
+    const tree = within(card).getByRole('group', { name: '项目总览' })
     expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(4)
     expect(within(tree).getByTitle('跳到 某运业公司诉某电器公司买卖合同纠纷')).toBeTruthy()
     expect(within(tree).queryAllByRole('button', { expanded: false })).toHaveLength(0)
@@ -561,7 +561,7 @@ describe('DealDetailPage 程序链与案件节', () => {
       makeCase({ id: 4, current_stage: '二审', previous_case_id: 3, start_date: '2026-06-02', group_name: '乙案' }),
     ])
     setupUi()
-    const tree = await screen.findByRole('tree', { name: '项目总览' })
+    const tree = await screen.findByRole('group', { name: '项目总览' })
     // 两条线 → 两个可折叠分支，分支上写明程序链与案件数（各一次）
     expect(within(tree).getAllByText('一审 → 二审 · 2 个案件')).toHaveLength(2)
     // 线名（案组名）只挂在分支那一行，不写进每个案件
@@ -861,7 +861,9 @@ describe('DealDetailPage 右栏与档案', () => {
     await screen.findByText('梁某')
     expect(screen.getByText('法院联系人')).toBeTruthy()
     expect(screen.getAllByText('佛山市中级人民法院').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/执业证号 144\*\*\*\*/)).toBeTruthy()
+    // 合同返回后再按指派 ID 拉执业信息，不依赖整所律师提前加载。
+    expect(await screen.findByText(/执业证号 144\*\*\*\*/)).toBeTruthy()
+    expect(lawyersMock).toHaveBeenCalledWith({ ids: [1], signal: expect.anything() })
     expect(screen.getByText('标的额')).toBeTruthy()
     expect(screen.getByText('¥50,000 · 半风险')).toBeTruthy()
     // 风险比例只在「涉案与收费」出现一次：右栏「合同要素」去掉了同卡重复的收费方式/风险比例/代理阶段

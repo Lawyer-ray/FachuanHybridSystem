@@ -67,6 +67,7 @@ from apps.message_hub.services.contract_match import (
     W_PARTY_NAME,
     compute_outstanding,
     extract_case_numbers,
+    prefilter_candidate_ids,
 )
 from apps.message_hub.services.transfer_notice import TransferNotice, parse_transfer_notice
 
@@ -662,10 +663,33 @@ def suggest_contracts_for_transfer(
     fingerprint = evidence_fingerprint()
     computed_at = timezone.now().isoformat()
 
-    eligible = list(
-        eligible_contract_qs().prefetch_related("cases__case_numbers", "contract_parties__client", "payments")
+    # 先窄投影预筛（见 contract_match.prefilter_candidate_ids），只对可能命中的项目
+    # 整棵加载（含 payments prefetch）打分。姓名粗筛用与打分同一套 _name_hits，
+    # 宁可多留几条也不漏。
+    eligible_qs = eligible_contract_qs()
+    payer = (notice.payer_name or "").strip()
+    on_behalf = (notice.on_behalf_of or "").strip()
+
+    def _party_hit(party_name: str) -> bool:
+        if on_behalf and _name_hits(text=on_behalf, probe=party_name):
+            return True
+        return bool(payer and _name_hits(text=payer, probe=party_name))
+
+    candidate_ids = prefilter_candidate_ids(
+        eligible_qs,
+        mail_text=mail_text,
+        mail_amounts=[notice.amount] if notice.amount is not None else [],
+        mail_case_numbers=mail_case_numbers,
+        party_hit=_party_hit,
     )
-    eligible_ids = {int(c.id) for c in eligible}
+    eligible = list(
+        eligible_qs.filter(id__in=candidate_ids).prefetch_related(
+            "cases__case_numbers", "contract_parties__client", "payments"
+        )
+    )
+    # 被排除线索（_collect_excluded_hints）的口径不变：仍以**全部**合格项目为排除集，
+    # 否则会把「合格但没进预筛」的项目当成不合格项目再扫一遍（还带 payments 预取）。
+    eligible_ids = {int(pk) for pk in eligible_qs.values_list("id", flat=True)}
 
     candidates: list[Candidate] = []
     for contract in eligible:

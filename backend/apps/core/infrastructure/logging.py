@@ -8,6 +8,7 @@ Docker 环境支持：
 - 同时保留文件日志（持久化到 Volume）
 """
 
+import contextlib
 import logging
 import os
 import re
@@ -135,6 +136,12 @@ class VerboseFormatter(logging.Formatter):
 class SensitiveDataFilter(logging.Filter):
     """敏感数据过滤器，自动脱敏日志中的敏感信息"""
 
+    # 幂等闸：handler 级 filter 每个 handler 各自实例化一份，同一条 LogRecord 会被
+    # console / file_api / file_error 依次过一遍 filter。脱敏是就地改写，首个 handler
+    # 跑完记录已经干净，其余 handler 再跑只是白花正则（且 exc_text 会被重复 format）。
+    # 标记打在 record 上（下划线开头，既不会被下面的 extra 脱敏循环扫到，也不进 JSON 顶层）。
+    _SCRUBBED_ATTR = "_sensitive_scrubbed"
+
     # 需要完全遮蔽的字段名（不区分大小写）
     _SENSITIVE_KEYS = frozenset({"authorization", "token", "password", "secret", "api_key", "apikey"})
 
@@ -180,7 +187,8 @@ class SensitiveDataFilter(logging.Filter):
     def _scrub_value(self, key: str, value: object) -> object:
         """根据 key 决定如何脱敏 value"""
         if isinstance(value, dict):
-            return {k: self._scrub_value(k, v) for k, v in value.items()}
+            # dict 的 key 不一定是 str（日志参数里常见 int/枚举 key），统一转字符串再查敏感键
+            return {k: self._scrub_value(str(k), v) for k, v in value.items()}
         if isinstance(value, str):
             lower_key = key.lower()
             if lower_key in self._SENSITIVE_KEYS:
@@ -215,6 +223,9 @@ class SensitiveDataFilter(logging.Filter):
         return args
 
     def filter(self, record: logging.LogRecord) -> bool:
+        if getattr(record, self._SCRUBBED_ATTR, False):
+            return True
+
         # 先脱敏模板（只跑原规则，避免把 token=%s 这类占位符提前打码）
         record.msg = self._scrub_message(str(record.msg))
 
@@ -267,6 +278,7 @@ class SensitiveDataFilter(logging.Filter):
             val = getattr(record, attr)
             setattr(record, attr, self._scrub_value(attr, val))
 
+        setattr(record, self._SCRUBBED_ATTR, True)
         return True
 
 
@@ -359,6 +371,44 @@ class JsonFormatter:
 # 会被测试日志隔离重定向到 file_test 的文件 handler 名
 _FILE_HANDLER_NAMES: frozenset[str] = frozenset({"file_api", "file_error", "file_sql"})
 
+#: logs 目录与已落盘日志文件的权限：目录 0700、文件 0600（日志里有请求路径与
+#: 脱敏后的账号片段，仅属主可读；不授予 group/other 权限，CodeQL py/overly-permissive-file 通过）。
+_LOG_DIR_MODE = 0o700
+_LOG_FILE_MODE = 0o600
+
+
+def _file_handlers_enabled() -> bool:
+    """文件 handler 开关：env ``DJANGO_LOG_FILE_HANDLERS``，默认 true（落盘，现状）。
+
+    设为 0/false/no 时不挂任何 file_* handler，日志只走 console→stdout，由容器日志
+    驱动（journald / Docker json-file）收走：多副本共写同一 Volume、只读根文件系统、
+    无持久盘的一次性任务都需要这种形态。
+    """
+    raw = (os.environ.get("DJANGO_LOG_FILE_HANDLERS", "true") or "true").lower().strip()
+    return raw not in ("0", "false", "no")
+
+
+def _prepare_log_dir(log_dir: str) -> None:
+    """建 logs 目录并收紧权限（目录 0700 + 已存在的日志文件 0600）。
+
+    ``os.makedirs(mode=...)`` 只作用于新建的那一层且会被 umask 削，故建完再显式
+    chmod 一次（已存在的目录、已落盘的 api.log/error.log 及轮转件同样收一遍）。
+    chmod 失败只可能是只读挂载、卷属主不是当前用户（非 root 容器常见）：日志照写，
+    不因为权限收不紧把启动搞崩。
+    """
+    os.makedirs(log_dir, mode=_LOG_DIR_MODE, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(log_dir, _LOG_DIR_MODE)
+    try:
+        entries = list(os.scandir(log_dir))
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.is_file():
+            continue
+        with contextlib.suppress(OSError):
+            os.chmod(entry.path, _LOG_FILE_MODE)
+
 
 def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
     """
@@ -380,7 +430,9 @@ def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
     """
     is_docker = _is_docker_environment()
     log_dir = os.path.join(base_dir, "logs")
-    os.makedirs(log_dir, exist_ok=True)
+    file_handlers_enabled = _file_handlers_enabled()
+    if file_handlers_enabled:
+        _prepare_log_dir(log_dir)
 
     # 从配置系统获取日志参数
     file_max_size = _safe_get_config("logging.file_max_size", 10 * 1024 * 1024)  # 10MB
@@ -599,6 +651,15 @@ def get_logging_config(base_dir: Any, debug: bool = True) -> dict[str, Any]:
             logger_config["handlers"] = mapped
         # SQL 日志在测试里是噪声（每个用例几百条），不接任何文件 handler
         config["loggers"]["django.db.backends"]["handlers"] = []
+
+    if not file_handlers_enabled:
+        # 关掉时连 handler 定义一起摘掉：dictConfig 会把已定义的 handler 全部实例化，
+        # 留着定义就等于仍然打开 api.log/error.log（FileHandler 一实例化就建文件）。
+        file_handler_names = _FILE_HANDLER_NAMES | {"file_test"}
+        for name in file_handler_names:
+            config["handlers"].pop(name, None)
+        for logger_config in (*config["loggers"].values(), config["root"]):
+            logger_config["handlers"] = [name for name in logger_config["handlers"] if name not in file_handler_names]
 
     # 本机 stdout 与 stderr 是同一个终端，双挂 = 每条 ERROR 打两遍（2026-12-04 误判事故）；
     # Docker 下 stderr 分离是有意的，故仅在 is_docker 时挂。

@@ -50,8 +50,6 @@ def test_login_wrong_password(api_client, law_firm):
         data=json.dumps({"username": "wrongpw", "password": "wrongpass"}),
         content_type="application/json",
     )
-    # May return 401 (auth failure), 429 (rate limit), or 200 (with success=False)
-    assert resp.status_code in (200, 401, 429)
     # 缓存已清空、单次错误密码请求，实际走 AuthenticationError → 401 错误信封
     assert resp.status_code == 401
     body = resp.json()
@@ -181,8 +179,6 @@ def test_update_lawfirm(authenticated_client):
 def test_delete_lawfirm(authenticated_client):
     firm = LawFirm.objects.create(name="待删除律所")
     resp = authenticated_client.delete(f"/api/v1/organization/lawfirms/{firm.id}")
-    # May return 403 if user doesn't own this firm
-    assert resp.status_code in (200, 403)
     # 超管用户删除无律师/无团队的律所：200 + 真实落库删除
     assert resp.status_code == 200
     assert resp.json()["success"] is True
@@ -216,8 +212,6 @@ def test_create_lawyer(authenticated_client):
             )
         },
     )
-    # May return 422 if multipart form is required for file upload fields
-    assert resp.status_code in (200, 422)
     # 正确契约编码下应创建成功
     assert resp.status_code == 200
     data = resp.json()
@@ -252,8 +246,6 @@ def test_update_lawyer(authenticated_client):
         multipart_body,
         content_type=MULTIPART_CONTENT,
     )
-    # May return 422 if multipart form is required
-    assert resp.status_code in (200, 422)
     # 正确契约编码下应更新成功
     assert resp.status_code == 200
     assert resp.json()["real_name"] == "更新后的名字"
@@ -266,7 +258,6 @@ def test_delete_lawyer(authenticated_client):
     firm = _get_user_firm()
     lawyer = Lawyer.objects.create_user(username="deletelawyer", password="testpass123", law_firm=firm)
     resp = authenticated_client.delete(f"/api/v1/organization/lawyers/{lawyer.id}")
-    assert resp.status_code in (200, 403)
     assert resp.status_code == 200
     assert resp.json()["success"] is True
     assert not Lawyer.objects.filter(id=lawyer.id).exists()
@@ -387,8 +378,6 @@ def test_update_credential(authenticated_client):
         data=json.dumps({"site_name": "更新后", "account": "updated@example.com"}),
         content_type="application/json",
     )
-    # May return 500 if password field is not directly updatable
-    assert resp.status_code in (200, 500)
     # 服务层支持 site_name/account 直接更新：200 + 真实落库
     assert resp.status_code == 200
     data = resp.json()

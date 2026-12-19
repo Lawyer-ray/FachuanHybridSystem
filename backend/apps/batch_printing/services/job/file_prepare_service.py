@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -9,7 +8,7 @@ from typing import Any
 from apps.batch_printing.models import BatchPrintFileType, BatchPrintItem
 from apps.batch_printing.services.storage import BatchPrintStorage
 from apps.core.exceptions import ValidationException
-from apps.core.services.libreoffice import find_libreoffice
+from apps.core.services.libreoffice import find_libreoffice, run_soffice_convert
 from apps.core.services.storage_service import to_media_abs
 
 logger = logging.getLogger("apps.batch_printing")
@@ -52,16 +51,13 @@ class FilePrepareService:
 
         # soffice 工作输出属系统临时目录（非业务产物），最终 PDF 经 default_storage 落盘
         with tempfile.TemporaryDirectory(prefix="batch_print_soffice_") as tmp_dir:
-            command = [
+            result = run_soffice_convert(
                 soffice_path,
-                "--headless",
-                "--convert-to",
-                "pdf",
-                "--outdir",
-                tmp_dir,
-                str(source_abs),
-            ]
-            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=120)
+                convert_to="pdf",
+                output_dir=tmp_dir,
+                inputs=[str(source_abs)],
+                timeout=120,
+            )
             if result.returncode != 0:
                 raise ValidationException(
                     message="DOCX 转 PDF 失败",

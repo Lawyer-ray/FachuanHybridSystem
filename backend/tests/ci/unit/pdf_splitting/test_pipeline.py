@@ -307,6 +307,33 @@ class TestLayoutMode:
         # 必须显式说明「开了但没生效」，否则用户无从判断
         assert "本机没有可用版面后端" in summary["layout_unavailable_reason"]
 
+    def test_本地面板降级时不把文本行当版面(self, tmp_path: Path) -> None:
+        """后端声明 layout_unavailable_reason（Linux 非 macOS / 未装 docling）时，
+
+        不得把 LocalBackend 的按行块当版面贴上去（无页号 → 整篇归第 1 页 + 误报生效）。
+        """
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        pdf = tmp_path / "digital.pdf"
+        _make_pdf(pdf, [self.TEXT])
+        fake_parsed = SimpleNamespace(
+            blocks=[SimpleNamespace(page_no=None, type="text", text=self.TEXT, bbox=None)],
+            metadata={
+                "parse_method": "local",
+                "layout_unavailable_reason": "非 macOS 平台（sys.platform=linux），Docling 版面后端仅支持 macOS",
+            },
+        )
+        extractor = PageTextExtractor(ocr_handler=_StubOCRHandler(backend=None))
+        stats: dict[str, Any] = {"cloud_backend": None}
+        with patch("apps.document_parsing.services.parser_factory.create_parser") as create:
+            create.return_value.parse_document.return_value = fake_parsed
+            layouts = extractor._parse_local_layouts(pdf, stats=stats, want_layout=True)
+
+        assert layouts == {}
+        assert "非 macOS" in stats["layout_local_error"]
+        assert "layout_local_pages" not in stats
+
     def test_补版面模式_云端不可用时本地面板接手(self, tmp_path: Path) -> None:
         """没云端但本机有版面后端：**本地接手**，不再回落成「仅文本层无坐标」。"""
         pdf = tmp_path / "digital.pdf"

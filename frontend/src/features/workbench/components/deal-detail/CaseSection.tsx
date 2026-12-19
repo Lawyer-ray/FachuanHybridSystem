@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 
 import { toast } from 'sonner'
 
+import { LoadingBlock } from '@/components/shared/AsyncState'
 import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
@@ -330,8 +331,11 @@ export function CaseSection({
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
           <EvidenceCasePanel caseId={c.id} />
         </div>
-      ) : bindingQ.isPending ? (
-        <div className="pr-5 pt-2 pb-4 text-small text-muted-foreground max-[680px]:pr-3.5">正在读取案件材料…</div>
+      ) : bindingQ.isPending && (view === 'folder' || entries.length === 0) ? (
+        /* 绑定查询只挡它管得着的两处：文件夹视图本身，以及「还没有项目日志」这句空态回退
+           （在途时不能先闪空态再跳成文件夹视图）。日志正文来自 props 的 c.logs，与绑定
+           无关（同 evidence 分支），在途时照常渲染，不让整块正文被无关查询遮空 */
+        <LoadingBlock size="sm" text="正在读取案件材料…" className="justify-start py-2 pr-5 max-[680px]:pr-3.5" />
       ) : view === 'folder' ? (
         <div className="pr-5 pt-2 pb-4 max-[680px]:pr-3.5">
           <CaseFolderPane

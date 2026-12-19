@@ -9,6 +9,7 @@ from django.http import HttpRequest
 from ninja import File, Router, UploadedFile
 
 from apps.core.filesystem.upload_paths import MediaEntity
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.security.admin_access import get_request_user
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.core.services.storage_service import save_uploaded_file
@@ -173,7 +174,7 @@ async def parse_document(
         # --- 异步路径 ---
         # _needs_async 内部调用 get_document_parser 会触发 SystemConfig ORM 读取,
         # 在 async 视图中必须通过 sync_to_async 调用,否则触发 SynchronousOnlyOperation
-        if await sync_to_async(_needs_async, thread_sensitive=False)(backend):
+        if await sync_to_async(_needs_async)(backend):
             # 与 admin upload_view 同款模式：建 DocumentParsingTask 记录 + 约定的
             # task_name（document_parsing_{id}），document_parsing_hook 才能把
             # 成功/失败状态回写——前端报错文案引导用户去后台「解析任务」查看，
@@ -199,8 +200,8 @@ async def parse_document(
         # --- 同步路径 ---
         # get_document_parser 内部通过 ParserFactory 读取 SystemConfig(ORM),
         # 必须在 sync_to_async 中执行,否则在 async 视图里触发 SynchronousOnlyOperation
-        parser = await sync_to_async(get_document_parser, thread_sensitive=False)(backend=backend)
-        result = await sync_to_async(parser.parse_document, thread_sensitive=False)(
+        parser = await sync_to_async(get_document_parser)(backend=backend)
+        result = await parallel_db(parser.parse_document)(
             file_path=str(file_path),
             file_type=Path(file_name).suffix.lstrip("."),
             extract_tables=extract_tables,
@@ -262,7 +263,7 @@ async def extract_text(
         max_length = _form_int(request, "max_length", body.max_length if body else None)
 
         # --- 异步路径 ---
-        if await sync_to_async(_needs_async, thread_sensitive=False)(backend):
+        if await sync_to_async(_needs_async)(backend):
             # 与 parse 同款模式（安全修复）：建 DocumentParsingTask 记录 +
             # task_name 约定（document_parsing_{id}）供 hook 回写状态，
             # 对外返回记录 id（轮询端点据此做归属校验）。
@@ -285,8 +286,8 @@ async def extract_text(
         # --- 同步路径 ---
         # get_document_parser 内部通过 ParserFactory 读取 SystemConfig(ORM),
         # 必须在 sync_to_async 中执行,否则在 async 视图里触发 SynchronousOnlyOperation
-        parser = await sync_to_async(get_document_parser, thread_sensitive=False)(backend=backend)
-        result = await sync_to_async(parser.extract_text, thread_sensitive=False)(
+        parser = await sync_to_async(get_document_parser)(backend=backend)
+        result = await parallel_db(parser.extract_text)(
             file_path=str(file_path),
             max_length=max_length,
         )

@@ -32,7 +32,10 @@ class ContentExtractor:
         try:
             doc = Document(str(file_path))
         except Exception as e:
-            raise ExtractionError(f"无法打开文件: {e}") from e
+            # 底层异常文本固定内嵌服务端绝对路径（如 python-docx 的 PackageNotFoundError），
+            # 该文案会落库 ReviewTask.error_message 并经任务状态接口回传客户端，故只进日志。
+            logger.exception("无法打开 docx 文件: %s", file_path.name)
+            raise ExtractionError("无法打开文件，请确认为有效的 .docx 文档") from e
 
         paragraphs: list[str] = []
         index_map: list[int] = []

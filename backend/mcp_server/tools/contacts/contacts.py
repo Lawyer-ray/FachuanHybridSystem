@@ -57,19 +57,17 @@ def create_contact(
         stage: 诉讼阶段(如一审/二审/执行)。
         note: 备注。
     """
-    return client.post(  # type: ignore[no-any-return]
-        "/contacts/contacts",
-        json={
-            "case_id": case_id,
-            "name": name,
-            "role": role,
-            "authority_id": authority_id,
-            "phone": phone,
-            "address": address,
-            "stage": stage,
-            "note": note,
-        },
-    )
+    payload: dict[str, Any] = {"case_id": case_id, "name": name, "role": role}
+    for key, value in (
+        ("authority_id", authority_id),
+        ("phone", phone),
+        ("address", address),
+        ("stage", stage),
+        ("note", note),
+    ):
+        if value is not None:  # 未传即可选键省略:phone/address/stage/note 是 NOT NULL 列,后端拒显式 null(422)
+            payload[key] = value
+    return client.post("/contacts/contacts", json=payload)  # type: ignore[no-any-return]
 
 
 def search_contacts(q: str | None = None, court: str | None = None, role: str | None = None) -> dict[str, Any]:

@@ -6,8 +6,9 @@
 docstring 明说「并发上限、单次超时、整阶段 deadline、解析重试、失败记 unknown 按不等价
 处理」属于调用方。本模块就是那个调用方，口径：
 
-- **并发 4**（``ENTAIL_CONCURRENCY``）：3 栏两两 × 2 方向 = 6 次调用；闸门是为 6 栏
-  （=30 次）准备的，别把网关的并发额度一次打满。
+- **并发 2**（``ENTAIL_CONCURRENCY``）：3 栏两两 × 2 方向 = 6 次调用，按 3 轮问完；闸门
+  是为 6 栏（=30 次）准备的，别把网关的并发额度一次打满（4 路并发曾在真机把 judge 打挂，
+  别默契地调回 4，原因锁在 ``test_entail.py`` 的并发用例里）。
 - **单次超时 30 秒**：比 rubric 判定的 60 秒紧——这里只问一件事（是否等价），不值得按
   "一条 rubric 判定"的时间预算算。
 - **整阶段 deadline 120 秒**：到点一刀切，没拿到的边按"判不了"记；否则一个卡住的网关
@@ -21,7 +22,7 @@ docstring 明说「并发上限、单次超时、整阶段 deadline、解析重�
 调。若让同步的 ``entails`` 阻塞等结果，整段判等就退化成**串行**（6 次 × 单次耗时，闸门
 形同虚设）。所以分成两段：
 
-1. :meth:`SyncEntails.prefetch`：把所有无序对的**两个方向**一次性并发问完（闸门 4、单次
+1. :meth:`SyncEntails.prefetch`：把所有无序对的**两个方向**一次性并发问完（闸门 2、单次
    超时、阶段 deadline），结果进缓存；
 2. ``cluster_answers`` 在事件循环里直接跑（纯计算，微秒级），``__call__`` 只查缓存。
 
@@ -55,6 +56,7 @@ from . import judge_client
 from .judge_client import JudgeCall
 
 #: 同时在飞的判等调用上限（3 栏 = 6 次，6 栏 = 30 次）。
+#: 刻意取 2 不取 4：真机 HTTP 里 4 路并发 judge 会触发网关连续失败（``judge_error``）。
 ENTAIL_CONCURRENCY = 2
 #: 单次判等调用的硬超时（秒）。
 ENTAIL_TIMEOUT_SECONDS = 30.0
@@ -273,7 +275,7 @@ class SyncEntails:
         self._semaphore = asyncio.Semaphore(ENTAIL_CONCURRENCY)
 
     async def prefetch(self, ids: Sequence[str]) -> None:
-        """并发判完 ``ids`` 两两之间的**两个方向**（闸门 4、单次超时、整阶段 deadline）。
+        """并发判完 ``ids`` 两两之间的**两个方向**（闸门 2、单次超时、整阶段 deadline）。
 
         ``ids`` 里的重复项先去掉：``cluster_answers`` 同样会去重，缓存键必须与它问的一致。
         两个方向都问、不短路：``equivalence`` 靠它识别位置偏置（见那边的模块说明）。

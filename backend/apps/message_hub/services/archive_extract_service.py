@@ -225,11 +225,12 @@ def _expand_zip(tpath: Path, archive_name: str) -> list[_ExtractedFile]:
 
 def _expand_with_bsdtar(tpath: Path, archive_name: str, tmp_dir: Path) -> list[_ExtractedFile]:
     """rar/7z 经 bsdtar（libarchive）解到临时目录后收集文件。"""
-    binary = shutil.which("bsdtar") or shutil.which("tar")
+    # 只认 bsdtar（libarchive）：GNU tar 不支持 rar/7z，回退到它只会把「缺包」误报成「包坏了」
+    binary = shutil.which("bsdtar")
     if binary is None:
         _reject(
-            f"服务器未安装 bsdtar，无法解压 {Path(archive_name).suffix} 压缩包"
-            "（zip 不受影响；请联系管理员安装 libarchive）"
+            f"服务器未安装 bsdtar（libarchive-tools），无法解压 {Path(archive_name).suffix} 压缩包"
+            "（zip 不受影响；Ubuntu/Debian: sudo apt-get install -y libarchive-tools）"
         )
         return []  # pragma: no cover
 

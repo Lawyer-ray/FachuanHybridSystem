@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import time
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -157,14 +157,41 @@ class TestRateLimiter:
 
     @patch("apps.core.infrastructure.throttling.cache")
     def test_is_allowed_incr_value_error(self, mock_cache: MagicMock) -> None:
-        mock_cache.add.return_value = False
+        """incr 抛 ValueError（key 恰好过期）：重新 add 争建，不用 set 覆盖已有计数。"""
+        mock_cache.add.side_effect = [False, True]
         mock_cache.incr.side_effect = ValueError("key not found")
         request = MagicMock(spec=HttpRequest)
         request.META = {"REMOTE_ADDR": "1.2.3.4"}
         request.path = "/api/test"
         allowed, info = self.limiter.is_allowed(request)
         assert allowed is True
-        mock_cache.set.assert_called()
+        assert info["remaining"] == 4
+        assert mock_cache.add.call_count == 2
+        mock_cache.set.assert_not_called()
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_is_allowed_cache_error_fails_open_by_default(self, mock_cache: MagicMock, monkeypatch: Any) -> None:
+        """缓存故障 ≠ 攻击：默认放行（FACHUAN_RL_FAIL_OPEN 缺省 1）。"""
+        monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
+        mock_cache.add.side_effect = RuntimeError("redis down")
+        request = MagicMock(spec=HttpRequest)
+        request.META = {"REMOTE_ADDR": "1.2.3.4"}
+        request.path = "/api/test"
+        allowed, info = self.limiter.is_allowed(request)
+        assert allowed is True
+        assert info["limit"] == 5
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_is_allowed_cache_error_fail_closed_when_env_zero(self, mock_cache: MagicMock, monkeypatch: Any) -> None:
+        """FACHUAN_RL_FAIL_OPEN=0：缓存故障时拒绝，而不是放行。"""
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
+        mock_cache.add.side_effect = RuntimeError("redis down")
+        request = MagicMock(spec=HttpRequest)
+        request.META = {"REMOTE_ADDR": "1.2.3.4"}
+        request.path = "/api/test"
+        allowed, info = self.limiter.is_allowed(request)
+        assert allowed is False
+        assert info["remaining"] == 0
 
 
 class TestPredefinedLimiters:
@@ -312,11 +339,12 @@ class TestAsyncRateLimit:
 
     @patch("apps.core.infrastructure.throttling.cache")
     def test_ais_allowed_incr_recovery_on_value_error(self, mock_cache: MagicMock) -> None:
+        """异步版同样是「过期后重新 aadd 争建」，不再 aset 覆盖已有计数。"""
         from unittest.mock import AsyncMock
 
         from asgiref.sync import async_to_sync
 
-        mock_cache.aadd = AsyncMock(return_value=False)
+        mock_cache.aadd = AsyncMock(side_effect=[False, True])
         mock_cache.aincr = AsyncMock(side_effect=ValueError("expired"))
         mock_cache.aset = AsyncMock(return_value=True)
 
@@ -324,4 +352,30 @@ class TestAsyncRateLimit:
         allowed, info = async_to_sync(limiter.ais_allowed)(self._make_request())
         assert allowed is True
         assert info["remaining"] == 4
-        mock_cache.aset.assert_awaited_once()
+        assert mock_cache.aadd.await_count == 2
+        mock_cache.aset.assert_not_awaited()
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_ais_allowed_cache_error_fails_open_by_default(self, mock_cache: MagicMock, monkeypatch: Any) -> None:
+        from unittest.mock import AsyncMock
+
+        from asgiref.sync import async_to_sync
+
+        monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
+        mock_cache.aadd = AsyncMock(side_effect=RuntimeError("redis down"))
+        limiter = RateLimiter(requests=5, window=60)
+        allowed, _info = async_to_sync(limiter.ais_allowed)(self._make_request())
+        assert allowed is True
+
+    @patch("apps.core.infrastructure.throttling.cache")
+    def test_ais_allowed_cache_error_fail_closed_when_env_zero(self, mock_cache: MagicMock, monkeypatch: Any) -> None:
+        from unittest.mock import AsyncMock
+
+        from asgiref.sync import async_to_sync
+
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
+        mock_cache.aadd = AsyncMock(side_effect=RuntimeError("redis down"))
+        limiter = RateLimiter(requests=5, window=60)
+        allowed, info = async_to_sync(limiter.ais_allowed)(self._make_request())
+        assert allowed is False
+        assert info["remaining"] == 0

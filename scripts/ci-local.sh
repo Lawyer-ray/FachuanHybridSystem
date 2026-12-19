@@ -3,8 +3,9 @@
 #
 # 用法:
 #   ./scripts/ci-local.sh              # 默认 --quick（不需要数据库）
-#   ./scripts/ci-local.sh --quick      # 快速检查：lint + typecheck + frontend build
-#   ./scripts/ci-local.sh --full       # 完整检查：quick + 测试 + 覆盖率 + smoke
+#   ./scripts/ci-local.sh --quick      # 快速检查：lint + typecheck + vitest + frontend build
+#   ./scripts/ci-local.sh --full       # 完整检查：quick + 测试 + 覆盖率 + smoke（前端改跑 vitest --coverage）
+#                                      # 仅用于本地复现 CI 失败 / 改 CI 配置；日常全量验证丢给 GitHub draft PR CI
 #   ./scripts/ci-local.sh --frontend   # 仅前端
 #   ./scripts/ci-local.sh --backend    # 仅后端
 #
@@ -12,26 +13,29 @@
 #   [0]  guardrails-wired     → frontend-ci / guardrails-wired（护栏通电自检，见 pitfalls.md PIT-005）
 #   [1]  security-guard       → backend-security-guard
 #   [2]  repository-hygiene   → backend (Repository hygiene step)
-#   [3]  compileall           → backend (Compile Python step)
-#   [4]  pre-commit           → backend (Pre-commit step)
-#   [5]  ruff-changed         → backend (Lint ruff changed files)
-#   [6]  ruff-full            → backend-ruff-full / backend (core + apiSystem)
-#   [7]  mypy-changed         → backend (Type check mypy changed files)
-#   [8]  mypy-curated+full    → backend (Type check mypy curated gate + full-scan ratchet)
-#   [9]  structure-tests      → backend (Tests structure, real run)
+#   [3]  compileall           → backend-lint (Compile Python step)
+#   [4]  pre-commit           → backend-lint (Pre-commit step)
+#   [5]  ruff-changed         → backend-lint (Lint ruff changed files)
+#   [6]  ruff-full            → backend-lint (Lint ruff core + apiSystem)
+#   [7]  mypy-changed         → backend-lint (Type check mypy changed files)
+#   [8]  mypy-curated+full    → backend-lint (Type check mypy curated gate + full-scan ratchet)
+#   [9]  structure-tests      → backend-lint (Tests structure, real run)
 #   [10] mypy-strict          → backend-mypy-strict
 #   [11] mypy-extra           → backend-mypy (extra gate)
-#   [12] unit-tests           → backend (Tests unit)
+#   [12] unit-tests           → backend-unit-coverage (unit 树)
 #   [13] smoke-check          → backend (Smoke check minimal)
-#   [14] pip-audit            → backend (Dependency audit)
-#   [15] bandit               → backend (Static security scan)
-#   [16] unit-coverage        → backend-unit-coverage (≥85%)
+#   [14] pip-audit            → backend-security-scan (Dependency audit)
+#   [15] bandit               → backend-security-scan (Static security scan)
+#   [16] unit-coverage        → backend-unit-coverage (≥78%，含 --cov=apps)
 #   [17] integration-smoke    → backend-integration-smoke
 #   [18] property-smoke       → backend-property-smoke
-#   [19] apps-coverage        → backend-coverage (≥75%)
-#   [20] tsc                  → frontend (Type check)
-#   [21] eslint               → frontend (Lint)
+#   [19] tsc                  → frontend (Type check)
+#   [20] eslint               → frontend (Lint)
+#   [21] vitest               → frontend (Test + coverage (vitest)，CI=true)
 #   [22] vite-build           → frontend (Build)
+#
+# 原 [19]「apps-coverage → backend-coverage (≥75%)」已删除：那个 CI job 不存在，
+# 且命令与 [16] 重复（见 [16] 处的说明）。
 
 set -euo pipefail
 
@@ -84,25 +88,37 @@ FAILED=0
 SKIPPED=0
 FAILURES=()
 
-pass()  { ((PASSED++)); echo -e "  ${GREEN}✓${NC} $1"; }
-fail()  { ((FAILED++)); FAILURES+=("$1"); echo -e "  ${RED}✗${NC} $1"; }
-skip()  { ((SKIPPED++)); echo -e "  ${YELLOW}⊘${NC} $1（跳过）"; }
+# 注：不能用 `((PASSED++))`——计数器从 0 开始时该算式返回 1，配合上面的 set -e
+# 会在第一个 pass/fail/skip 调用处直接把脚本干掉（实测只打印到 [0] 步骤头就退出）。
+# 用赋值形式：表达式值永远为 0（非零计数器）/ 赋值自身 rc=0。
+pass()  { PASSED=$((PASSED + 1)); echo -e "  ${GREEN}✓${NC} $1"; }
+fail()  { FAILED=$((FAILED + 1)); FAILURES+=("$1"); echo -e "  ${RED}✗${NC} $1"; }
+skip()  { SKIPPED=$((SKIPPED + 1)); echo -e "  ${YELLOW}⊘${NC} $1（跳过）"; }
 header(){ echo -e "\n${CYAN}━━━ [$1] $2 ━━━${NC}"; }
 
 # ── 计算 merge-base（对齐 CI 的 diff 策略）────────────────────
-# GitHub CI 用 origin/main 作为 PR 基准，本地也用 main 以保持一致
+# GitHub CI 用 origin/main 作为 PR 基准，本地也用同一基准以保持一致。
+# 按优先级逐个试候选基准：只写 main 时，**只有 origin/main 的新克隆**（没有本地 main 分支）
+# 会 merge-base 为空 → --auto 误判成「零改动」把检查整段跳过，所以 origin/main 排第一。
 compute_base() {
   local base=""
+  local candidates
   local current_branch
   current_branch=$(git -C "$ROOT_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)
   if [ "$current_branch" = "main" ] || [ "$current_branch" = "master" ]; then
-    # 在主分支上，用 HEAD~1
-    base="HEAD~1"
+    # 在主分支上，先退到上一个 commit（和自己比 = 零改动），再退到远端主分支
+    candidates="HEAD~1 origin/main main"
   else
-    # 在 feature 分支上，用 main（与 GitHub CI 的 GITHUB_BASE_REF 一致）
-    base="main"
+    # 在 feature 分支上，用远端主分支（与 GitHub CI 的 GITHUB_BASE_REF 一致）
+    candidates="origin/main main HEAD~1"
   fi
-  git -C "$ROOT_DIR" merge-base HEAD "$base" 2>/dev/null || echo ""
+  for base in $candidates; do
+    if git -C "$ROOT_DIR" rev-parse --verify --quiet "$base" > /dev/null 2>&1 \
+      && git -C "$ROOT_DIR" merge-base HEAD "$base" 2>/dev/null; then
+      return 0
+    fi
+  done
+  echo ""
 }
 
 BASE_MERGE=$(compute_base)
@@ -110,10 +126,17 @@ BASE_MERGE=$(compute_base)
 # ── 按改动范围自动裁剪后端/前端（--auto，pre-push 使用）────────
 apply_auto_scope() {
   [ "$AUTO_SCOPE" = true ] || return 0
-  [ -n "$BASE_MERGE" ] || return 0
+  if [ -z "$BASE_MERGE" ]; then
+    # 基准算不出来时宁可全跑，不要静默「零改动」把前后端检查都跳掉
+    echo -e "${YELLOW}  [auto] 未解析到基准 commit（origin/main / main / HEAD~1 均不可用），回退全量检查${NC}"
+    return 0
+  fi
   local changed has_backend="" has_frontend=""
   changed=$(git -C "$ROOT_DIR" diff --name-only "$BASE_MERGE" HEAD 2>/dev/null || true)
-  if echo "$changed" | grep -q '^backend/'; then has_backend=1; fi
+  # scripts/、.github/、Makefile 都是 CI 脚本链本身（guardrails / 迁移闸门 / workflow /
+  # 本脚本自己），归到后端侧——否则「只改 CI 脚本」会落到下面的零改动分支被整段跳过，
+  # 等于零检查。frontend/ 变化只归前端；两边都改就两边都跑。
+  if echo "$changed" | grep -qE '^(backend/|scripts/|\.github/|Makefile$)'; then has_backend=1; fi
   if echo "$changed" | grep -q '^frontend/'; then has_frontend=1; fi
   if [ -n "$has_backend" ] && [ -z "$has_frontend" ]; then
     RUN_FRONTEND=false
@@ -546,16 +569,28 @@ if [ "$RUN_BACKEND" = true ]; then
 
   if [ "$MODE" = "full" ]; then
     # [16] Unit coverage（对齐 backend-unit-coverage job）
-    header "16/22" "单元测试覆盖率 (≥85%)"
+    #
+    # 参数必须与 .github/workflows/backend-ci.yml 的同名 job 一致：CI 用
+    #   --timeout=300 --cov=apps --cov-fail-under=78
+    # 本地若沿用 60s 超时 / 85% 门槛 / 漏掉 --cov=apps，会在本机先假红或量到
+    # 一份“没算全”的覆盖率（同一份代码 CI 是绿的），排查方向被带偏。
+    # 改这里前先同步 workflow。
+    #
+    # 这一项同时承载了原来的 [19]「全局覆盖率基线」：那边映射的
+    # backend-coverage job 根本不存在，命令也与本条重复。
+    # （CI 侧另加了 xdist -n 4 --dist loadscope 试点，本地不跟——macOS 上
+    #  xdist 的 FD 3 EXC_GUARD 会直接把进程打挂，见 scripts/pre-push 注释。）
+    header "16/22" "单元测试覆盖率 (≥78%)"
     if $BACKEND_PYTEST -c pytest.ini \
-      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=60" \
+      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=300" \
       --reuse-db \
       --cov=apps.cases.services.case.case_admin_export_bridge \
       --cov=apps.cases.services.case.case_contract_export_bridge \
       --cov=apps.contracts.services.contract.admin_workflows.clone_workflow \
       --cov=apps.client.services.text_parser \
       --cov=apps.enterprise_data.services.clients.api_key_pool \
-      --cov-report=term-missing --cov-fail-under=85 \
+      --cov=apps \
+      --cov-report=term-missing --cov-fail-under=78 \
       tests/ci/unit/ 2>&1; then
       pass "unit-coverage"
     else
@@ -584,25 +619,14 @@ if [ "$RUN_BACKEND" = true ]; then
     else
       fail "property-smoke"
     fi
-
-    # [19] Apps coverage（对齐 backend-coverage job）
-    # 2026-10-03：覆盖率棘轮 75 → 78（当前实测 83.41，余量充足）
-    header "19/22" "全局覆盖率基线 (≥78%)"
-    if $BACKEND_PYTEST -c pytest.ini \
-      -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=60" \
-      --reuse-db \
-      --cov=apps \
-      --cov-report=term-missing --cov-fail-under=78 \
-      tests/ci/unit/ 2>&1; then
-      pass "apps-coverage"
-    else
-      fail "apps-coverage"
-    fi
+    # 原 [19]「全局覆盖率基线」已并入 [16]：它对齐的 backend-coverage job 在
+    # backend-ci.yml 里**不存在**，而它的命令（--cov=apps --cov-fail-under=78）
+    # 与 [16] 的 backend-unit-coverage 重复——两处各跑一遍 28000+ 用例，
+    # 既白花一倍时间，也让「覆盖率红在哪一项」这一问有两份答案。
   else
     skip "unit-coverage（需要 --full）"
     skip "integration-smoke（需要 --full）"
     skip "property-smoke（需要 --full）"
-    skip "apps-coverage（需要 --full）"
   fi
 
   cd "$ROOT_DIR"
@@ -624,20 +648,38 @@ if [ "$RUN_FRONTEND" = true ]; then
     pnpm install --frozen-lockfile 2>&1
   fi
 
-  # [20] TypeScript 检查（对齐 frontend job 的 Type check step）
-  header "20/22" "TypeScript 类型检查 (tsc)"
+  # [19] TypeScript 检查（对齐 frontend job 的 Type check step）
+  header "19/22" "TypeScript 类型检查 (tsc)"
   if pnpm exec tsc --project tsconfig.app.json --noEmit 2>&1; then
     pass "tsc"
   else
     fail "tsc"
   fi
 
-  # [21] ESLint 检查（对齐 frontend job 的 Lint step）
-  header "21/22" "ESLint 检查"
+  # [20] ESLint 检查（对齐 frontend job 的 Lint step）
+  header "20/22" "ESLint 检查"
   if pnpm lint 2>&1; then
     pass "eslint"
   else
     fail "eslint"
+  fi
+
+  # [21] Vitest 单元测试（对齐 frontend job 的 Test + coverage (vitest) step）
+  # quick 跑 `pnpm test`（不带覆盖率，快）；full 跑 `pnpm test:coverage`，与 CI 完全同一条命令。
+  header "21/22" "前端单元测试 (vitest)"
+  # CI=true：与 GitHub Actions 侧同口径（vitest 在 CI 下禁用 watch / 交互输出）。
+  if [ "$MODE" = "full" ]; then
+    if CI=true pnpm test:coverage 2>&1; then
+      pass "vitest-coverage"
+    else
+      fail "vitest-coverage"
+    fi
+  else
+    if CI=true pnpm test 2>&1; then
+      pass "vitest"
+    else
+      fail "vitest"
+    fi
   fi
 
   # [22] Vite 构建（对齐 frontend job 的 Build step）

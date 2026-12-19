@@ -11,7 +11,7 @@ import logging
 from typing import Any, cast
 
 from django.apps import apps
-from django.db.models import Count, QuerySet
+from django.db.models import Count, Q, QuerySet
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -49,7 +49,10 @@ class MatchingService:
             is_active=True,
         ).order_by("-updated_at")
 
-        if not templates.exists():
+        # 先取成 list 再判空：exists() + list() 是两条同条件查询，模板行数很少，
+        # 一次取回即可；无结果时的回退分支与原先逐字相同。
+        rows = list(templates)
+        if not rows:
             court_model = apps.get_model("core", "Court")
             court = court_model.objects.filter(name=source_name, is_active=True).first()
             if court and court.parent_id:
@@ -61,7 +64,7 @@ class MatchingService:
             logger.info("机构无模板: source_name=%s", source_name)
             return []
 
-        return list(templates)
+        return rows
 
     def get_template_statistics(self, law_firm_id: int) -> dict[str, Any]:
         """模板统计"""
@@ -78,8 +81,13 @@ class MatchingService:
             list(base_qs.exclude(source_name="").values("source_name").annotate(count=Count("id")).order_by("-count")),
         )
 
-        total: int = base_qs.count()
-        confirmed_count: int = base_qs.filter(status=TemplateStatus.CONFIRMED).count()
+        # total / 已确认两个计数合成一条 conditional aggregate（一条 SQL 代替两次 count）
+        counts = base_qs.aggregate(
+            total=Count("id"),
+            confirmed=Count("id", filter=Q(status=TemplateStatus.CONFIRMED)),
+        )
+        total: int = counts["total"]
+        confirmed_count: int = counts["confirmed"]
 
         return {
             "total": total,

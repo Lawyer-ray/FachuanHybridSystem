@@ -30,6 +30,7 @@ import { OwnToolList } from '../ToolChips'
 import { ToolRow } from '../ToolRow'
 import { UserAvatar } from '../UserAvatar'
 import { ThinkingBlock } from './ThinkingBlock'
+import { WorkCard } from './WorkCard'
 
 export const Bubble = memo(function Bubble({
   message,
@@ -152,9 +153,9 @@ export const Bubble = memo(function Bubble({
         // rehype-highlight 只处理标注了语言的代码块（detect 关闭）
         // data-copilot-selection-root：选区浮条的生效范围（见 use-selection-quote）
         <div data-copilot-selection-root className="copilot-md break-words pr-0">
-          <AssistantMarkdown text={content} streaming={message.streaming === true} />
+          <AssistantMarkdown text={content} streaming={message.streaming === true} citations={message.citations} />
         </div>
-      ) : message.streaming ? null : message.thinking ? null : (
+      ) : message.streaming || message.work ? null : message.thinking ? null : (
         '（无内容）'
       )}
       {message.streaming && <span className="ml-0.5 inline-block animate-pulse text-primary">▍</span>}
@@ -163,6 +164,7 @@ export const Bubble = memo(function Bubble({
           只在多栏模式由 mergeAgentAnswers 填充；单栏时 tools 为空，工具行仍按
           原时间顺序平铺（那条路径的顺序本身就是对的）。 */}
       {message.tools && message.tools.length > 0 && <OwnToolList tools={message.tools} />}
+      {message.work && <WorkCard work={message.work} citations={message.citations} />}
       {message.truncated && (
         <span className="ml-1.5 rounded-tag border border-border px-1 py-px text-micro text-muted-foreground">已中断</span>
       )}

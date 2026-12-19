@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -99,6 +100,38 @@ def test_parse_failure_keeps_material_registered(
 
     assert len(created) == 1
     assert created[0].parsing_task is None
+
+
+def test_ingest_streams_file_instead_of_read_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actor: Lawyer
+) -> None:
+    """归案不得把整份文件读进内存：`read_bytes` 一次都不该被调（50 MiB 上限的卷宗
+    整份 bytes 会同时驻留两份——一份原文件、一份上传体），且落盘内容必须一字不差。"""
+    _stub_parse(monkeypatch)
+    case = _case()
+    content = b"%PDF-1.4 " + b"x" * 4096
+    (tmp_path / "借款合同.pdf").write_bytes(content)
+
+    def _forbidden(_self: Path) -> bytes:
+        raise AssertionError("归案不应整份读入内存（Path.read_bytes）")
+
+    monkeypatch.setattr(Path, "read_bytes", _forbidden)
+
+    created = material_ingest_service.ingest_directory(case_id=case.pk, directory=tmp_path, actor=actor)
+
+    assert len(created) == 1
+    with created[0].source_attachment.file.open("rb") as handle:
+        assert handle.read() == content
+
+
+def test_sha256_file_matches_single_shot_hash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """分块算的 SHA-256 必须与整份 sha256 同值——幂等口径（source_file_hash）靠它。"""
+    monkeypatch.setattr(material_ingest_service, "_HASH_CHUNK_BYTES", 7)
+    path = tmp_path / "合同.pdf"
+    data = b"%PDF-1.4 multi chunk digest"
+    path.write_bytes(data)
+
+    assert material_ingest_service._sha256_file(path) == hashlib.sha256(data).hexdigest()
 
 
 def test_empty_and_oversized_files_are_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, actor: Lawyer) -> None:

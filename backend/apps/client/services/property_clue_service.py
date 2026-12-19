@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
@@ -11,7 +12,7 @@ from apps.client.models import PropertyClue, PropertyClueAttachment
 from apps.client.ports import FileUploadPort
 from apps.client.services.wiring import get_file_upload_port
 from apps.core.exceptions import NotFoundError, ValidationException
-from apps.core.services.storage_service import delete_media_file, save_uploaded_file
+from apps.core.services.storage_service import delete_media_file, normalize_to_media_rel, save_uploaded_file
 
 if TYPE_CHECKING:
     from .client_internal_query_service import ClientInternalQueryService
@@ -19,6 +20,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("apps.client")
 
 _VALID_CLUE_TYPES: dict[str, str] = dict(PropertyClue.CLUE_TYPE_CHOICES)
+
+# 单当事人线索列表的硬上限（审计 b-0084-f8）：线索与附件只增不删无归档，
+# 不设上限时一次全量物化会把全部 content（长文本）连同附件一起进内存与响应体。
+MAX_CLUES_PER_CLIENT = 200
 
 _CONTENT_TEMPLATES: dict[str, str] = {
     PropertyClue.BANK: "户名:\n开户行:\n银行账号:",
@@ -162,7 +167,7 @@ class PropertyClueService:
         user: Any = None,
     ) -> list[PropertyClue]:
         """
-        获取当事人的所有财产线索
+        获取当事人的财产线索（按创建时间倒序，最多 ``MAX_CLUES_PER_CLIENT`` 条）
 
         Requirements: 4.1
         """
@@ -170,7 +175,11 @@ class PropertyClueService:
 
         self._get_client_or_404(client_id)
 
-        clues = PropertyClue.objects.prefetch_related("attachments").filter(client_id=client_id).order_by("-created_at")
+        clues = (
+            PropertyClue.objects.prefetch_related("attachments")
+            .filter(client_id=client_id)
+            .order_by("-created_at")[:MAX_CLUES_PER_CLIENT]
+        )
 
         return list(clues)
 
@@ -255,6 +264,7 @@ class PropertyClueService:
         user: Any = None,
     ) -> PropertyClueAttachment:  # pragma: no cover
         """为财产线索添加附件。"""
+        self._ensure_change(user)
 
         if not file_path or not file_name:
             raise ValidationException(
@@ -265,6 +275,15 @@ class PropertyClueService:
                     "file_name": "文件名不能为空" if not file_name else None,
                 },
             )
+
+        # 与证件侧同口径：file_path 收敛为 MEDIA_ROOT 相对路径，含 ".." 一律拒绝
+        if ".." in Path(file_path).parts:
+            raise ValidationException(
+                message="文件路径不允许包含 ..",
+                code="INVALID_FILE_PATH",
+                errors={"file_path": "非法路径"},
+            )
+        file_path = normalize_to_media_rel(file_path)
 
         clue = self.get_clue(clue_id, user)
 
@@ -296,7 +315,8 @@ class PropertyClueService:
         user: Any = None,
     ) -> PropertyClueAttachment:
         """从上传文件添加附件（文件 IO 在 Service 层处理）。"""
-        from pathlib import Path
+        # 写权限校验必须先于落盘，避免无权限用户留下孤儿文件
+        self._ensure_change(user)
 
         saved_path: Path = self.file_upload_port.save_file(
             uploaded_file,

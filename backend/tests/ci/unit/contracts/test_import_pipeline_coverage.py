@@ -631,6 +631,37 @@ class TestImportWorkLogSuggestions:
         assert result["session_id"] == "12345"
         assert result["status"] == ContractFolderScanStatus.IMPORTED
 
+    @pytest.mark.django_db
+    def test_work_log_failure_counted_and_returned(self, tmp_path: Path):
+        """逐条隔离保留，但失败条不得只记日志：返回值与会话载荷都要带上失败数与明细。"""
+        src = tmp_path / "带日志.pdf"
+        src.write_bytes(b"%PDF logs")
+        pipeline = _make_pipeline()
+        session = _make_session(payload={"candidates": [{"source_path": str(src)}]})
+        case_service = MagicMock()
+        case_service.get_cases_by_contract.return_value = [MagicMock(id=88)]
+        case_service.create_case_log_internal.side_effect = RuntimeError("no default actor")
+        with (
+            _patched_pipeline(pipeline) as base,
+            patch("apps.core.interfaces.ServiceLocator.get_case_service", return_value=case_service),
+            patch("apps.cases.models.CaseLog") as case_log_model,
+        ):
+            case_log_model.objects.filter.return_value.values_list.return_value = []
+            result = pipeline.confirm_import(
+                contract_id=9,
+                session=session,
+                items=[{"source_path": str(src)}],
+                work_log_suggestions=[{"content": "与委托人沟通进展", "date": "2026-01-01"}],
+            )
+        expected_failures = [{"index": 0, "error": "RuntimeError"}]
+        assert result["work_log_imported"] == 0
+        assert result["work_log_failed"] == 1
+        assert result["work_log_failed_items"] == expected_failures
+        import_result = _session_update_kwargs(base)["result_payload"]["import_result"]
+        assert import_result["work_log_imported"] == 0
+        assert import_result["work_log_failed"] == 1
+        assert import_result["work_log_failed_items"] == expected_failures
+
 
 # ── docx 转换辅助方法 ─────────────────────────────────────────────
 

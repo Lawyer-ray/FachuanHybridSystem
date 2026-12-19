@@ -13,6 +13,7 @@ from asgiref.sync import sync_to_async
 from ninja import Router
 
 from apps.core.api.schema_utils import schema_to_update_dict
+from apps.core.security.admin_access import ensure_admin_request
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.documents.schemas import DocumentTemplateIn, DocumentTemplateOut, DocumentTemplateUpdate
 from apps.documents.services.template.template_service import DocumentTemplateService
@@ -70,7 +71,8 @@ async def get_document_template(request: Any, template_id: int) -> Any:  # pragm
 
 @router.post("/templates", response=DocumentTemplateOut)
 async def create_document_template(request: Any, payload: DocumentTemplateIn) -> Any:  # pragma: no cover
-    """创建文件模板"""
+    """创建文件模板（全局配置，仅管理员，安全审计 b-0171-f1）"""
+    ensure_admin_request(request, message="仅管理员可管理文书模板", code="PERMISSION_DENIED")
     service = _get_template_service()
 
     @sync_to_async
@@ -87,7 +89,8 @@ async def create_document_template(request: Any, payload: DocumentTemplateIn) ->
 async def update_document_template(
     request: Any, template_id: int, payload: DocumentTemplateUpdate
 ) -> Any:  # pragma: no cover
-    """更新文件模板"""
+    """更新文件模板（全局配置，仅管理员，安全审计 b-0171-f1）"""
+    ensure_admin_request(request, message="仅管理员可管理文书模板", code="PERMISSION_DENIED")
     service = _get_template_service()
 
     @sync_to_async
@@ -102,7 +105,8 @@ async def update_document_template(
 
 @router.delete("/templates/{template_id}", response=dict[str, Any])
 async def delete_document_template(request: Any, template_id: int) -> Any:  # pragma: no cover
-    """删除文件模板(软删除)"""
+    """删除文件模板(软删除，全局配置，仅管理员，安全审计 b-0171-f1)"""
+    ensure_admin_request(request, message="仅管理员可管理文书模板", code="PERMISSION_DENIED")
     service = _get_template_service()
     await sync_to_async(service.delete_template)(template_id)
     return {"success": True, "message": "文件模板已删除"}

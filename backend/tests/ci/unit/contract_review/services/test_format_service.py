@@ -89,11 +89,9 @@ class TestNormalizeDocument:
         assert result["output_file"] == saved
         assert result["task_id"] == task.id
         mock_norm.assert_called_once()
-        # P2-3：与 FormatNormalizeAdmin 同口径——成功侧写 status=completed 并清掉旧的失败原因
-        task.save.assert_called_once_with(update_fields=["output_file", "status", "error_message"])
-        assert task.output_file == saved
-        assert task.status == "completed"
-        assert task.error_message == ""
+        # P2-3：成功侧写 status=completed 并清掉旧错，但只能条件更新——processing 归审查 worker
+        update = mock_model.objects.filter.return_value.exclude.return_value.update
+        update.assert_called_once_with(output_file=saved, status="completed", error_message="")
 
     def test_no_original_file_returns_failed(self, superuser):
         from apps.contract_review.services.format_service import FormatTaskService
@@ -133,6 +131,29 @@ class TestNormalizeDocument:
         task.save.assert_called_once_with(update_fields=["status", "error_message"])
         assert task.status == "failed"
         assert task.error_message == "RuntimeError: boom"
+
+
+class TestNormalizeDocumentStatusGuard:
+    """processing 归审查 worker，格式规范化不得覆盖它的 status。"""
+
+    @pytest.mark.django_db
+    def test_processing_task_keeps_status(self, tmp_path):
+        from apps.contract_review.models import ReviewTask
+        from apps.contract_review.services.format_service import FormatTaskService
+
+        source = tmp_path / "示例合同.docx"
+        source.write_bytes(b"placeholder")
+        task = ReviewTask.objects.create(original_file=str(source), status="processing")
+        user = MagicMock(is_superuser=True)
+        with (
+            patch("apps.contract_review.services.format_service.to_media_abs", return_value=source),
+            patch("apps.contract_review.services.format_service.normalize_to_media", return_value="out.docx"),
+        ):
+            result = FormatTaskService().normalize_document(task_id=task.id, user=user, reference_file=None)
+
+        task.refresh_from_db()
+        assert task.status == "processing"  # 修复前被无条件写成 completed 并抹掉原状态
+        assert result["status"] == "failed"
 
 
 class TestResolveOutputFile:

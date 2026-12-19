@@ -188,8 +188,9 @@ export function useActiveSession(): ActiveSessionInfo {
   useEffect(() => {
     const kind = currentSession?.agent_kind
     const model = currentSession?.llm_model
-    if (kind && model) seedAnswerModel(kind, model)
-  }, [currentSession?.agent_kind, currentSession?.llm_model, seedAnswerModel])
+    // Bot 默认值交给服务端解析。上轮故障降级实际使用的模型不是用户显式覆盖。
+    if (kind && model && !currentSession?.bot_id) seedAnswerModel(kind, model)
+  }, [currentSession?.agent_kind, currentSession?.llm_model, currentSession?.bot_id, seedAnswerModel])
 
   // 收件人回填：列表告诉我们这个会话当初绑的是哪条 Bot，把它装回 store 的收件人槽
   // （语义与「为什么不放 switchSession」见 store/bot.ts）。切会话时 store 已把它清成

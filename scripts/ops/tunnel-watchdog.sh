@@ -18,15 +18,42 @@
 #   Cloudflare API、要凭据、还过代理）快且稳，也不需要出网。
 #
 # 连续失败阈值默认 2（≈2 分钟）再动手，避免正常抖动时反复踢进程。
+#
+# 平台支持：macOS（launchd kickstart）/ Linux（systemctl try-restart cloudflared，
+# 由 scripts/ops/systemd/fachuan-tunnel-watchdog.timer 每 60 秒触发）。
 set -u
 
 PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin
 UID_="$(id -u)"
-LOG="${HOME}/Library/Logs/fachuan-tunnel-watchdog.log"
-STATE="${HOME}/Library/Application Support/fachuan-tunnel-watchdog.fails"
 READY_URL="${FACHUAN_TUNNEL_READY_URL:-http://127.0.0.1:20241/ready}"
 LABEL="${FACHUAN_TUNNEL_LABEL:-com.user.cloudflared-fachuan}"
+# Linux 侧被看管的 systemd 服务名（`systemctl try-restart cloudflared`）
+TUNNEL_UNIT="cloudflared"
 THRESHOLD="${FACHUAN_TUNNEL_FAIL_THRESHOLD:-2}"
+
+# 平台分支：
+#   macOS —— launchd 拉起（`launchctl kickstart -k gui/<uid>/<label>`），日志与失败计数放
+#            ~/Library/Logs 与 ~/Library/Application Support（原行为，未改）；
+#   Linux —— systemd 拉起（`systemctl try-restart cloudflared`），日志与失败计数放
+#            ${XDG_STATE_HOME:-$HOME/.local/state}/fachuan（由 fachuan-tunnel-watchdog.timer 触发）。
+# 判据、阈值、/ready 探测逻辑两侧完全一致，只有"怎么重启"和"状态写哪里"不同。
+if [ "$(uname -s)" = "Darwin" ]; then
+    PLATFORM="darwin"
+    LOG="${HOME}/Library/Logs/fachuan-tunnel-watchdog.log"
+    STATE="${HOME}/Library/Application Support/fachuan-tunnel-watchdog.fails"
+else
+    # 平台守卫：非 macOS 必须有 systemd（systemctl），否则本脚本无事可做——
+    # 早退 2 且不做任何写操作，避免在非 systemd 环境里静默攒失败计数。
+    command -v systemctl >/dev/null 2>&1 || {
+        echo "tunnel-watchdog 需要 macOS（launchd）或带 systemd 的 Linux；未找到 systemctl" >&2
+        exit 2
+    }
+    PLATFORM="systemd"
+    STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/fachuan"
+    mkdir -p "${STATE_DIR}" || exit 2
+    LOG="${STATE_DIR}/tunnel-watchdog.log"
+    STATE="${STATE_DIR}/tunnel-watchdog.fails"
+fi
 
 log() { echo "$(/bin/date '+%F %T') $*" >>"${LOG}"; }
 
@@ -52,10 +79,20 @@ if [ "${fails}" -lt "${THRESHOLD}" ]; then
     exit 0
 fi
 
-# 走到这里说明隧道确实 0 连接：重启 cloudflared（launchd 立刻拉起，并重新解析边缘地址）
-if /bin/launchctl kickstart -k "gui/${UID_}/${LABEL}" 2>>"${LOG}"; then
-    log "已 kickstart ${LABEL}（连续失败 ${fails} 次）"
-    echo 0 >"${STATE}"
+# 走到这里说明隧道确实 0 连接：重启 cloudflared（立刻拉起，并重新解析边缘地址）
+if [ "${PLATFORM}" = "darwin" ]; then
+    if /bin/launchctl kickstart -k "gui/${UID_}/${LABEL}" 2>>"${LOG}"; then
+        log "已 kickstart ${LABEL}（连续失败 ${fails} 次）"
+        echo 0 >"${STATE}"
+    else
+        log "kickstart ${LABEL} 失败 —— 服务可能没装载，先跑 bash deploy/install.sh"
+    fi
 else
-    log "kickstart ${LABEL} 失败 —— 服务可能没装载，先跑 bash deploy/install.sh"
+    # try-restart：只在 cloudflared 已处于 active 时重启，不会把被运维主动停掉的服务拉起来
+    if systemctl try-restart "${TUNNEL_UNIT}" 2>>"${LOG}"; then
+        log "已 systemctl try-restart ${TUNNEL_UNIT}（连续失败 ${fails} 次）"
+        echo 0 >"${STATE}"
+    else
+        log "systemctl try-restart ${TUNNEL_UNIT} 失败 —— 服务可能不存在/未运行，检查 systemctl status ${TUNNEL_UNIT}"
+    fi
 fi

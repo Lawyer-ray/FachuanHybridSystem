@@ -9,6 +9,7 @@ from django.db import models
 from django.db.models import Prefetch
 
 from apps.cases.models import (
+    Case,
     CaseLogAttachment,
     CaseMaterial,
     CaseMaterialCategory,
@@ -16,7 +17,9 @@ from apps.cases.models import (
     CaseMaterialSide,
     CaseMaterialType,
     CaseParty,
+    SupervisingAuthority,
 )
+from apps.core.exceptions import NotFoundError
 
 
 class CaseMaterialQueryService:
@@ -29,6 +32,31 @@ class CaseMaterialQueryService:
             raise RuntimeError("CaseMaterialQueryService.case_service 未注入")
         return self._case_service
 
+    def _ensure_case_access(
+        self,
+        case_id: int,
+        *,
+        user: Any | None,
+        org_access: dict[str, Any] | None,
+        perm_open_access: bool,
+    ) -> None:
+        """存在性 + ACL 校验（不拉 `case_service.get_case` 的整套预取）。
+
+        `get_case` 会先 `get_case_queryset()` 预取当事人证件/指派律师/日志/聊天/补充协议等
+        10+ 条 SQL，而材料页只用得到当事人标识与审理机构两条窄查询；ACL 判定本身只需一个
+        指派 `EXISTS`。`NotFoundError` / `ForbiddenError` 吐法与 `get_case` 逐字一致。
+        """
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        if not Case.objects.filter(pk=case_id).exists():
+            raise NotFoundError("案件 %(id)s 不存在" % {"id": case_id})
+        CaseAccessPolicy().ensure_access(
+            case_id=case_id,
+            user=user,
+            org_access=org_access,
+            perm_open_access=perm_open_access,
+        )
+
     def list_bind_candidates(
         self,
         case_id: int,
@@ -36,7 +64,8 @@ class CaseMaterialQueryService:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> list[dict[str, Any]]:
-        self.case_service.get_case(case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
+        # 仅做存在性 + ACL 校验；结果本身不参与输出
+        self._ensure_case_access(case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
         qs = (
             CaseLogAttachment.objects.filter(log__case_id=case_id)
             .select_related("log", "log__actor")
@@ -87,7 +116,7 @@ class CaseMaterialQueryService:
         org_access: dict[str, Any] | None = None,
         perm_open_access: bool = False,
     ) -> dict[str, Any]:
-        case = self.case_service.get_case(case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
+        self._ensure_case_access(case_id, user=user, org_access=org_access, perm_open_access=perm_open_access)
         materials = (
             CaseMaterial.objects.filter(case_id=case_id)
             .select_related(
@@ -108,15 +137,17 @@ class CaseMaterialQueryService:
         order_map = self._build_group_order_map(list(group_orders_qs))
         our_statuses = []
         opp_statuses = []
-        for p in case.parties.select_related("client").all():
-            if not p.legal_status:
+        for legal_status, is_our_client in self._party_legal_statuses(case_id):
+            if not legal_status:
                 continue
-            label = p.get_legal_status_display()
-            if p.client and getattr(p.client, "is_our_client", False):
+            label = CaseParty(legal_status=legal_status).get_legal_status_display()
+            if is_our_client:
                 our_statuses.append(label)
             else:
                 opp_statuses.append(label)
-        party_payload = {
+        # 显式注解：legal_statuses 现在是 str 列表（不再是 get_case 预取出来的 Any），
+        # 否则 mypy 会把 groups 也推成 list[str]，后面塞分组 dict 就报错。
+        party_payload: dict[str, dict[str, Any]] = {
             "our": {"legal_statuses": sorted(set(our_statuses)), "groups": []},
             "opponent": {"legal_statuses": sorted(set(opp_statuses)), "groups": []},
         }
@@ -153,7 +184,7 @@ class CaseMaterialQueryService:
             party_groups[CaseMaterialSide.OPPONENT],
             order_map,
         )
-        authorities = list(case.supervising_authorities.all())
+        authorities = self._supervising_authorities(case_id)
         for auth in authorities:
             groups = non_party_groups.get(auth.id, {})
             non_party_payload.append(
@@ -163,7 +194,15 @@ class CaseMaterialQueryService:
                     "groups": self._sorted_groups(CaseMaterialCategory.NON_PARTY, None, auth.id, groups, order_map),
                 }
             )
-        return {"case_id": case.id, "party": party_payload, "non_party": non_party_payload}
+        return {"case_id": case_id, "party": party_payload, "non_party": non_party_payload}
+
+    def _party_legal_statuses(self, case_id: int) -> list[tuple[str, bool | None]]:
+        """案件的 (诉讼地位, 是否本方客户) 两列（窄查询，代替 `get_case` 的当事人预取）。"""
+        return list(CaseParty.objects.filter(case_id=case_id).values_list("legal_status", "client__is_our_client"))
+
+    def _supervising_authorities(self, case_id: int) -> list[SupervisingAuthority]:
+        """案件的审理机构（只要序号/名称/类型三列，`str(auth)` 只用得到这三列）。"""
+        return list(SupervisingAuthority.objects.filter(case_id=case_id).only("id", "name", "authority_type"))
 
     def get_used_type_ids(self, case_id: int) -> set[int]:
         """获取案件已使用的材料类型 ID 集合。"""

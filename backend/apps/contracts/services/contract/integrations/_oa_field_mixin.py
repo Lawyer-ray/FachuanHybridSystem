@@ -41,7 +41,6 @@ class _OAFieldMixin(_OAServiceContract):
 
         # 收集所有需要更新的对象，最后用 bulk_update 批量写入
         contracts_to_update: list[dict[str, Any]] = []
-        contract_ids: list[int] = []
 
         for row in updates:
             contract_id_raw = row.get("id", row.get("contract_id"))
@@ -61,12 +60,18 @@ class _OAFieldMixin(_OAServiceContract):
                     errors.append({"contract_id": str(contract_id), "message": "律所OA链接格式无效"})
                     continue
 
-            contract_ids.append(contract_id)
+            # 缺键≠清空：只把 payload 里显式出现的 key 收进待写字段，否则只带一个字段的行会清掉另一列
+            fields: dict[str, Any] = {}
+            if "law_firm_oa_case_number" in row:
+                fields["law_firm_oa_case_number"] = case_number or None
+            if "law_firm_oa_url" in row:
+                fields["law_firm_oa_url"] = oa_url
+            if not fields:
+                errors.append({"contract_id": str(contract_id), "message": "未提交需要保存的OA字段"})
+                continue
+
             # 暂存待更新的字段值，在 bulk 查询后再赋值
-            contracts_to_update.append(
-                # 占位，稍后用真实对象替换；这里先保存元信息
-                {"_id": contract_id, "case_number": case_number or None, "oa_url": oa_url or ""}
-            )
+            contracts_to_update.append({"_id": contract_id, "fields": fields})
 
         if contracts_to_update:
             # 批量查询所有涉及的合同
@@ -80,19 +85,20 @@ class _OAFieldMixin(_OAServiceContract):
                 if contract_obj is None:
                     errors.append({"contract_id": str(cid), "message": "合同不存在"})
                     continue
-                contract_obj.law_firm_oa_case_number = item["case_number"]
-                contract_obj.law_firm_oa_url = item["oa_url"]
+                for field_name, value in item["fields"].items():
+                    setattr(contract_obj, field_name, value)
                 found_ids.add(cid)
                 updated_count += 1
 
-            # 批量更新（仅更新有变更的字段）
+            # 按「该行实际提交的列」分组写入，绝不写这一行没提交的列
             if found_ids:
-                objs_to_update = [contract_map[cid] for cid in found_ids]
+                grouped: dict[tuple[str, ...], list[Any]] = {}
+                for item in contracts_to_update:
+                    if item["_id"] in found_ids:
+                        grouped.setdefault(tuple(sorted(item["fields"])), []).append(contract_map[item["_id"]])
                 with transaction.atomic():
-                    self._host.Contract.objects.bulk_update(
-                        objs_to_update,
-                        ["law_firm_oa_case_number", "law_firm_oa_url"],
-                    )
+                    for field_names, objs in grouped.items():
+                        self._host.Contract.objects.bulk_update(objs, list(field_names))
 
         return {
             "updated_count": updated_count,

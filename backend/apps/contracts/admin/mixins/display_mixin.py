@@ -260,8 +260,6 @@ class ContractDisplayMixin(ContractArchiveMixin, ContractDisplayFormatMixin):  #
 
     def open_folder_view(self, request: HttpRequest, object_id: int) -> HttpResponse:  # pragma: no cover
         """打开合同绑定的本地文件夹（Finder/资源管理器）"""
-        import platform
-        import subprocess
         from pathlib import Path
 
         from django.http import JsonResponse
@@ -292,22 +290,17 @@ class ContractDisplayMixin(ContractArchiveMixin, ContractDisplayFormatMixin):  #
                     {"success": False, "error": str("文件夹不存在: %(path)s" % {"path": folder_path})}, status=404
                 )
 
-            # 安全检查：只允许打开用户主目录、MEDIA_ROOT 或 /Volumes 下的目录（防止打开系统敏感目录）
-            from django.conf import settings
+            # 安全检查：与浏览/绑定同源（FOLDER_BROWSE_ROOTS ∪ 用户主目录 ∪ MEDIA_ROOT）
+            from apps.core.filesystem.browse_policy import is_open_folder_allowed, open_folder_in_os
 
-            home = Path.home().resolve()
-            volumes = Path("/Volumes").resolve()
-            media_root = Path(settings.MEDIA_ROOT).resolve()
-            if not (folder.is_relative_to(home) or folder.is_relative_to(volumes) or folder.is_relative_to(media_root)):
+            if not is_open_folder_allowed(folder.as_posix()):
                 return JsonResponse({"success": False, "error": "不允许打开该目录"}, status=403)
 
-            system = platform.system()
-            if system == "Darwin":
-                subprocess.Popen(["open", str(folder)])  # noqa: S607
-            elif system == "Windows":
-                subprocess.Popen(["explorer", str(folder)])  # noqa: S607
-            else:
-                subprocess.Popen(["xdg-open", str(folder)])  # noqa: S607
+            # 打开失败必须如实回传（无法打开时不报 success=True），仍保持 200 + success 字段风格
+            opened, reason = open_folder_in_os(str(folder))
+            if not opened:
+                logger.warning("打开文件夹失败: %s, contract_id=%s, reason=%s", folder_path, object_id, reason)
+                return JsonResponse({"success": False, "error": reason})
 
             logger.info("已打开文件夹: %s, contract_id=%s", folder_path, object_id)
             return JsonResponse({"success": True, "folder_path": folder_path})

@@ -2,8 +2,7 @@
 /**
  * 「新建项目」接口层：两条容易错、且错了不报错的规则。
  *
- * ① **当前律师的兜底**：老登录态没有 `organization/me`，退回律师列表首位；两者都空才算失败。
- *    兜底写反（先列表后 me，或拿不到就返回 0）会让主办律师指派成别人/0 号。
+ * ① 当前身份只认 organization/me。请求失败不能把项目指派给目录首位。
  * ② **当事人字段名与建档口径**：已匹配到本地 Client 的传 `client_id`；未建档的传
  *    `client_name`，后端按名自动建档（只落名称）再挂到合同，不再把当事人整条略过。
  */
@@ -88,28 +87,27 @@ const callTo = (api: string, path: string) => [...h.calls].reverse().find((c) =>
 
 beforeEach(() => {
   h.calls.length = 0
+  delete h.failures['organization:me']
+  delete h.responses['organization:me']
+  delete h.responses['organization:lawyers']
 })
 const template = { sample: { label: '示例判决书' } } as unknown as Parameters<typeof uploadSampleMaterial>[0]
 
-describe('currentLawyerId：先 me，失败退回律师列表首位', () => {
-  it('me 端点可用就用它', async () => {
+describe('currentLawyerId：只认当前登录身份', () => {
+  it('返回当前律师 ID', async () => {
     h.responses['organization:me'] = { id: 7 }
     await expect(currentLawyerId()).resolves.toBe(7)
   })
 
-  it('me 不可用时退回律师列表（裸数组与 {items} 两种形状都认）', async () => {
-    h.failures['organization:me'] = new Error('404')
+  it('me 不可用时不得把项目指派给列表首位', async () => {
+    h.failures['organization:me'] = new Error('服务不可用')
     h.responses['organization:lawyers'] = [{ id: 9 }]
-    await expect(currentLawyerId()).resolves.toBe(9)
-
-    h.responses['organization:lawyers'] = { items: [{ id: 11 }] }
-    await expect(currentLawyerId()).resolves.toBe(11)
+    await expect(currentLawyerId()).rejects.toThrow('服务不可用')
+    expect(h.calls.map((c) => c.path)).toEqual(['me'])
   })
 
-  it('两条路都拿不到才算失败（不能返回 0 冒充）', async () => {
-    h.responses['organization:lawyers'] = []
-    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师')
-    h.responses['organization:lawyers'] = { items: [] }
+  it.each([{}, { id: 0 }, { id: -1 }])('身份不完整时拒绝提交 %o', async (me) => {
+    h.responses['organization:me'] = me
     await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师')
   })
 })

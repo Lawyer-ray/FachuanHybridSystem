@@ -9,6 +9,7 @@ from ninja.files import UploadedFile
 
 from apps.core.exceptions import ConflictError, PermissionDenied, ValidationException
 from apps.core.infrastructure import invalidate_users_access_context
+from apps.core.security.admin_access import is_admin_user
 from apps.organization.dtos import LawyerCreateDTO, LawyerUpdateDTO
 from apps.organization.models import LawFirm, Lawyer, Team, TeamType
 from apps.organization.services.access.organization_access_policy import OrganizationAccessPolicy
@@ -131,10 +132,11 @@ class LawyerMutationService:
             raise PermissionDenied(message="仅可在本律所范围内创建律师", code="CROSS_FIRM_FORBIDDEN")
 
     def _enforce_privilege_fields_on_update(self, user: Lawyer, lawyer: Lawyer, data: LawyerUpdateDTO) -> None:
-        """特权字段（is_admin/law_firm_id）的变更管制（安全审计 A-02/C-06）。
+        """特权字段（is_admin/law_firm_id/团队归属）的变更管制（安全审计 A-02/C-06、b-0248-f1）。
 
         - self 更新不得改 is_admin / law_firm_id（防自我提权、防跳所）；
-        - 非 superuser 一律不得变更 law_firm_id（跨所迁移仅 superuser）。
+        - 非 superuser 一律不得变更 law_firm_id（跨所迁移仅 superuser）；
+        - 非管理员不得变更 lawyer_team_ids / biz_team_ids（团队归属即可见范围）。
         """
         is_superuser = bool(getattr(user, "is_superuser", False))
         if is_superuser:
@@ -145,6 +147,14 @@ class LawyerMutationService:
             raise PermissionDenied(message="仅超级管理员可变更管理员权限", code="ADMIN_CHANGE_FORBIDDEN")
         if data.law_firm_id is not None and data.law_firm_id != getattr(lawyer, "law_firm_id", None):
             raise PermissionDenied(message="仅超级管理员可变更律师所属律所", code="CROSS_FIRM_FORBIDDEN")
+        # 团队归属决定 org_access 可见律师集合（案件/合同/凭证访问边界）；自更新不得变更（安全审计 b-0248-f1）。
+        if not is_admin_user(user):
+            for team_ids, current_teams in (
+                (data.lawyer_team_ids, lawyer.lawyer_teams),
+                (data.biz_team_ids, lawyer.biz_teams),
+            ):
+                if team_ids is not None and set(team_ids) != set(current_teams.values_list("id", flat=True)):
+                    raise PermissionDenied(message="仅管理员可变更律师团队归属", code="TEAM_CHANGE_FORBIDDEN")
 
     def _apply_field_updates(self, lawyer: Lawyer, data: LawyerUpdateDTO) -> list[str]:
         updated: list[str] = []

@@ -551,11 +551,11 @@ export interface paths {
         };
         /**
          * List Lawyers
-         * @description 律师列表。
+         * @description 按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。
          *
-         *     - slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做
-         *       「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。
-         *       全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。
+         *     slim=true 仅返回 id、real_name、phone、license_no、law_firm_name。
+         *     项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和
+         *     before_id 翻页，传上一页最后一个 ID，不查总数。
          */
         get: operations["apps_organization_api_lawyer_api_list_lawyers"];
         put?: never;
@@ -797,6 +797,7 @@ export interface paths {
          *     is_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。
          *     空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方
          *     PartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。
+         *     limit 防单字符关键词一次返回全库客户（默认 100、上限 200）。
          */
         get: operations["apps_client_api_client_api_search_parties"];
         put?: never;
@@ -3147,7 +3148,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Payment
-         * @description 删除收款记录
+         * @description 删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）
          */
         delete: operations["apps_contracts_api_contractpayment_api_delete_payment"];
         options?: never;
@@ -12695,6 +12696,9 @@ export interface paths {
          * List Lpr Rates
          * @description 获取LPR利率列表.
          *
+         *     走 LPRRateService 的共享 payload 缓存（按 -effective_date 排序），内存中
+         *     过滤日期与切片 limit，不再每请求两次直查 DB。
+         *
          *     Args:
          *         request: HTTP请求
          *         start_date: 开始日期筛选
@@ -14000,6 +14004,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 下载本会话的原件或生成文件 */
+        get: operations["apps_agent_api_attachment_api_download_session_attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/attachments/{attachment_id}/content": {
         parameters: {
             query?: never;
@@ -14630,6 +14651,8 @@ export interface paths {
          *
          *     为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会
          *     让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。
+         *
+         *     账号是部署级全所共用的，删除/注销会立刻影响所有律师，只允许管理员操作。
          */
         delete: operations["apps_agent_api_qoder_auth_api_qoder_account_remove"];
         options?: never;
@@ -14672,6 +14695,8 @@ export interface paths {
          * Qoder Byok Register
          * @description 把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。
          *
+         *     写的是全所共享的 qoder ``settings.json``，只允许管理员操作。
+         *
          *     Raises:
          *         HttpError 400: 平台没配（没有 base_url / key）。
          *         HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。
@@ -14679,7 +14704,7 @@ export interface paths {
         post: operations["apps_agent_api_qoder_auth_api_qoder_byok_register"];
         /**
          * Qoder Byok Unregister
-         * @description 取消接入（把 qoder 的 settings.json 里那条 provider 删掉）。
+         * @description 取消接入（把 qoder 的 settings.json 里那条 provider 删掉；仅管理员）。
          */
         delete: operations["apps_agent_api_qoder_auth_api_qoder_byok_unregister"];
         options?: never;
@@ -16222,7 +16247,7 @@ export interface components {
          * LawyerSlimOut
          * @description 列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。
          *
-         *     办案主页等列表页要按 500 人全量映射团队信息，但只需要这四个字段；
+         *     办案主页等列表页按指派人 ID 补齐团队信息，只需要这四个字段；
          *     完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL
          *     （每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条
          *     累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。
@@ -28962,7 +28987,10 @@ export interface components {
          * @description 在审查任务的产物上落一处修订痕迹。
          */
         TaskEditApplyIn: {
-            /** Task Id */
+            /**
+             * Task Id
+             * Format: uuid
+             */
             task_id: string;
             /** Selection */
             selection: string;
@@ -32099,6 +32127,8 @@ export interface components {
             case_id?: number | null;
             /** Contract Id */
             contract_id?: number | null;
+            /** Bot Id */
+            bot_id?: string | null;
         };
         /**
          * PiApprovalOut
@@ -35113,6 +35143,9 @@ export interface operations {
                 search?: string | null;
                 law_firm_id?: number | null;
                 slim?: boolean;
+                ids?: number[] | null;
+                before_id?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -35702,6 +35735,7 @@ export interface operations {
             query?: {
                 keyword?: string;
                 is_our_client?: boolean | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -39102,7 +39136,9 @@ export interface operations {
     };
     apps_contracts_api_contractpayment_api_delete_payment: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm?: boolean;
+            };
             header?: never;
             path: {
                 payment_id: number;
@@ -52065,6 +52101,27 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_attachment_api_download_session_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_agent_api_attachment_api_get_attachment_content: {
         parameters: {
             query?: never;
@@ -54366,4 +54423,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: ad461ef4b043a5e96a5ae9abc1d7e1cc504b6931896f2065e481979b537d94b6
+// openapi-json-sha256: c6d67ffaaaa8c7964a7612eb4b8a1aeb49a557b1cdf0e8ad274a26fd63ad9152

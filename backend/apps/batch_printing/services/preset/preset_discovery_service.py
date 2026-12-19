@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import plistlib
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -23,6 +24,12 @@ _PRESET_SETTINGS_KEY = "com.apple.print.preset.settings"
 _PRESET_ID_KEY = "com.apple.print.preset.id"
 #: 探测不到驱动支持选项时的白名单（失败模式收窄，不得把全部 raw_settings 下传 lp）。
 _FALLBACK_EXECUTABLE_OPTIONS = frozenset({"number-up", "sides"})
+#: 快照来源标记：macOS 解析 plist，Linux 解析 CUPS lpoptions。
+_MAC_PRESET_SOURCE = "mac_plist"
+_CUPS_PRESET_SOURCE = "cups_lpoptions"
+#: Linux 上每台打印机只读 lpoptions 的当前默认选项，作为唯一的内置预置名。
+_CUPS_DEFAULT_PRESET_NAME = "系统默认"
+_CUPS_COMMAND_TIMEOUT = 30
 
 
 @dataclass
@@ -39,12 +46,19 @@ class PresetDiscoveryService:
     def _resolve_preferences_dir(self) -> Path:
         if self.preferences_dir is not None:
             return self.preferences_dir
-        if sys.platform != "darwin":
-            logger.warning("batch_printing_presets_unsupported_platform", extra={"platform": sys.platform})
         return Path.home() / "Library" / "Preferences"
+
+    def _resolve_preset_source(self) -> str:
+        """当前平台对应的快照来源标记；不支持的平台返回空串（发现阶段已返回空列表）。"""
+        if sys.platform == "darwin":
+            return _MAC_PRESET_SOURCE
+        if sys.platform.startswith("linux"):
+            return _CUPS_PRESET_SOURCE
+        return ""
 
     def sync_presets(self) -> dict[str, int]:
         records = self.discover_presets()
+        preset_source = self._resolve_preset_source()
         upserted = 0
         now = timezone.now()
         supported_by_printer: dict[str, set[str]] = {}
@@ -63,7 +77,7 @@ class PresetDiscoveryService:
                     preset_name=record.preset_name,
                     defaults={
                         "printer_display_name": record.printer_name,
-                        "preset_source": "mac_plist",
+                        "preset_source": preset_source,
                         "raw_settings_payload": record.raw_settings,
                         "executable_options_payload": executable_options,
                         "supported_option_names": supported_options,
@@ -72,17 +86,19 @@ class PresetDiscoveryService:
                 )
                 upserted += 1
 
-            if records:
-                self._delete_stale_snapshots(records)
+            if records and preset_source:
+                self._delete_stale_snapshots(records, preset_source=preset_source)
 
         return {"discovered": len(records), "upserted": upserted}
 
-    def _delete_stale_snapshots(self, records: list[PresetRecord]) -> int:
-        """删除 plist 中已不存在的预置快照（被关键词规则引用的保留，避免 PROTECT 中断同步）。"""
+    def _delete_stale_snapshots(self, records: list[PresetRecord], *, preset_source: str) -> int:
+        """删除同来源中已不存在的预置快照（被关键词规则引用的保留，避免 PROTECT 中断同步）。"""
         kept = {(record.printer_name, record.preset_name) for record in records}
         stale_ids = [
             snapshot_id
-            for snapshot_id, printer_name, preset_name in PrintPresetSnapshot.objects.filter(preset_source="mac_plist")
+            for snapshot_id, printer_name, preset_name in PrintPresetSnapshot.objects.filter(
+                preset_source=preset_source
+            )
             .exclude(rules__isnull=False)
             .values_list("id", "printer_name", "preset_name")
             if (printer_name, preset_name) not in kept
@@ -94,6 +110,14 @@ class PresetDiscoveryService:
         return len(stale_ids)
 
     def discover_presets(self) -> list[PresetRecord]:
+        if sys.platform == "darwin":
+            return self._discover_mac_presets()
+        if sys.platform.startswith("linux"):
+            return self._discover_cups_presets()
+        logger.warning("batch_printing_presets_unsupported_platform", extra={"platform": sys.platform})
+        return []
+
+    def _discover_mac_presets(self) -> list[PresetRecord]:
         records: list[PresetRecord] = []
         preferences_dir = self._resolve_preferences_dir()
         if not preferences_dir.exists():
@@ -110,6 +134,77 @@ class PresetDiscoveryService:
             records.extend(self._collect_preset_records(parsed, printer_name))
 
         return records
+
+    def _discover_cups_presets(self) -> list[PresetRecord]:
+        """Linux：每台 CUPS 打印机读 lpoptions 当前默认选项，作为一条内置预置。"""
+        records: list[PresetRecord] = []
+        for printer_name in self._list_cups_printers():
+            records.append(
+                PresetRecord(
+                    printer_name=printer_name,
+                    preset_name=_CUPS_DEFAULT_PRESET_NAME,
+                    raw_settings=self._read_cups_current_options(printer_name),
+                )
+            )
+        return records
+
+    def _list_cups_printers(self) -> list[str]:
+        stdout = self._run_cups_command(["lpstat", "-p"])
+        if stdout is None:
+            return []
+        printer_names: list[str] = []
+        seen: set[str] = set()
+        for line in stdout.splitlines():
+            tokens = line.split()
+            if len(tokens) < 2 or tokens[0] != "printer":
+                continue
+            name = tokens[1].strip()
+            if name and name not in seen:
+                seen.add(name)
+                printer_names.append(name)
+        return printer_names
+
+    def _read_cups_current_options(self, printer_name: str) -> dict[str, str]:
+        """读 `lpoptions -p <printer>`（不带 -l）的当前默认选项。"""
+        stdout = self._run_cups_command(["lpoptions", "-p", printer_name])
+        if stdout is None:
+            return {}
+        return self._parse_lpoptions_pairs(stdout)
+
+    def _parse_lpoptions_pairs(self, text: str) -> dict[str, str]:
+        """解析 lpoptions 输出里的 k=v 片段；多行合并，无法解析的行与裸 token 忽略。"""
+        options: dict[str, str] = {}
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            try:
+                tokens = shlex.split(stripped)
+            except ValueError:
+                logger.warning("batch_printing_lpoptions_parse_failed", extra={"line": stripped})
+                continue
+            for token in tokens:
+                key, separator, value = token.partition("=")
+                key = key.strip()
+                if not separator or not key:
+                    continue
+                options[key] = value.strip()
+        return options
+
+    def _run_cups_command(self, command: list[str]) -> str | None:
+        """执行 CUPS 命令返回 stdout；命令缺失、超时或非零退出返回 None。"""
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=_CUPS_COMMAND_TIMEOUT)
+        except (OSError, subprocess.SubprocessError):
+            logger.warning("batch_printing_cups_command_failed", extra={"command": command}, exc_info=True)
+            return None
+        if result.returncode != 0:
+            logger.warning(
+                "batch_printing_cups_command_nonzero",
+                extra={"command": command, "returncode": result.returncode},
+            )
+            return None
+        return result.stdout
 
     def _extract_printer_name(self, plist_path: Path) -> str:
         name = plist_path.name

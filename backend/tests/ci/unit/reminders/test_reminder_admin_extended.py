@@ -420,6 +420,46 @@ class TestReminderAdminCalendarViewMethods:
         assert result.status_code == 400
         assert json.loads(result.content) == {"calendars": []}
 
+    def test_calendar_sync_calendars_view_provider_unavailable(self) -> None:
+        """平台能力不足（如 Linux 上的 mac provider）：直接 400「仅支持 macOS」，不下去调 osascript。"""
+        admin = self._make_admin()
+        admin.has_add_permission = MagicMock(return_value=True)
+        request = MagicMock()
+        request.GET = {"provider": "mac"}
+        with patch("apps.reminders.admin.reminder_admin.provider_available", return_value=False):
+            result = admin.calendar_sync_calendars_view(request)
+        assert result.status_code == 400
+        assert json.loads(result.content) == {"calendars": [], "error": "仅支持 macOS"}
+
+    def test_calendar_sync_preview_view_provider_unavailable(self) -> None:
+        """preview 入口同一口径：本机日历不可用先 400，不把 ImportError 冒成 500。"""
+        admin = self._make_admin()
+        admin.has_add_permission = MagicMock(return_value=True)
+        request = MagicMock()
+        request.POST = {"source": "mac"}
+        with patch("apps.reminders.admin.reminder_admin.provider_available", return_value=False):
+            result = admin.calendar_sync_preview_view(request)
+        assert result.status_code == 400
+        assert json.loads(result.content) == {"events": [], "error": "仅支持 macOS"}
+
+    def test_calendar_sync_preview_view_provider_key_error_returns_400(self) -> None:
+        """provider 校验通过但注册表里没有（get_provider 抛 KeyError）：400 而不是 500。"""
+        admin = self._make_admin()
+        admin.has_add_permission = MagicMock(return_value=True)
+        request = MagicMock()
+        request.POST = {"source": "windows"}
+        sync_service = MagicMock()
+        sync_service.preview_from_local.side_effect = KeyError("Unknown provider 'windows'")
+        with (
+            patch("apps.reminders.admin.reminder_admin.provider_available", return_value=True),
+            patch("apps.reminders.services.wiring.get_calendar_sync_service", return_value=sync_service),
+        ):
+            result = admin.calendar_sync_preview_view(request)
+        assert result.status_code == 400
+        body = json.loads(result.content)
+        assert body["events"] == []
+        assert "不可用" in body["error"]
+
     def test_calendar_sync_clear_view_no_permission(self) -> None:
         admin = self._make_admin()
         admin.has_delete_permission = MagicMock(return_value=False)

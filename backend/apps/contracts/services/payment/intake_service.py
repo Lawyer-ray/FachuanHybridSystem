@@ -30,7 +30,14 @@ from django.db import DatabaseError, transaction
 from django.db.models import Q, QuerySet, Sum
 from django.utils import timezone
 
-from apps.contracts.models import ContractFinanceLog, ContractPayment, IntakeStatus, LogLevel, PaymentIntake
+from apps.contracts.models import (
+    ContractFinanceLog,
+    ContractPayment,
+    IntakeStatus,
+    Invoice,
+    LogLevel,
+    PaymentIntake,
+)
 from apps.contracts.services.payment.intake_eligibility import (
     EXCLUDED_ARCHIVED,
     EXCLUDED_CASE_CLOSED,
@@ -255,6 +262,11 @@ def reopen_intake(*, intake_id: int, user: Any) -> PaymentIntake:
     """撤销此前的裁定，回到待确认。
 
     若已确认并生成了收款记录，**必须同时删除该收款**，否则会留下无主的钱。
+
+    但收款下已挂发票时**拒绝撤销**：``Invoice.payment`` 是 CASCADE，删收款会连带
+    删掉全部发票行，并经 ``post_delete`` 信号硬删 media 文件，连同发票号查重记忆
+    一起永久消失。这类数据必须先在发票侧撤销（``reopen_invoice_intake``，那里会把
+    合同文件夹副本移入 ``_已删除/`` 留后悔药）再回到这里。
     """
     from apps.core.exceptions import NotFoundError, ValidationException
 
@@ -270,6 +282,11 @@ def reopen_intake(*, intake_id: int, user: Any) -> PaymentIntake:
     # 所以 status / payment / confirmed_* 必须在同一个 UPDATE 里改掉。
     payment_id = intake.payment_id
     contract_id = intake.payment.contract_id if intake.payment else None
+    if payment_id and Invoice.objects.filter(payment_id=payment_id).exists():
+        raise ValidationException(
+            "该笔到账下已挂发票，请先在「待认领发票」里撤销对应发票，再撤销到账确认",
+            code="PAYMENT_INTAKE_HAS_INVOICES",
+        )
 
     intake.status = IntakeStatus.PENDING
     intake.confirmed_contract = None

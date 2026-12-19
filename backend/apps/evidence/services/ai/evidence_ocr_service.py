@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import io
 import logging
 from typing import Any
 
 from django.db.models import Q, QuerySet
+
+from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
 
 logger = logging.getLogger("apps.evidence")
 
@@ -55,7 +56,7 @@ class EvidenceOCRService:
             doc = fitz.open(stream=data, filetype="pdf")
             texts: list[str] = []
             for page in doc.pages():
-                pix = page.get_pixmap(dpi=200)
+                pix = safe_get_pixmap(page, dpi=200)
                 img_bytes = pix.tobytes("png")
                 text = self._ocr_image_bytes(img_bytes)
                 if text:

@@ -46,6 +46,13 @@ pnpm test
 
 > 端口约定：dev 端口 `5090`。如需变更，务必同步 `backend/.env` 的 `CORS_ALLOWED_ORIGINS` / `CSRF_TRUSTED_ORIGINS`，否则浏览器跨域拦截会导致登录失败。
 
+## 生产静态资源和本地性能观测
+
+- `pnpm build` 同步生成有收益的 `.gz`、`.br` 副本。按版本原子发布整个 `dist/`，入口 HTML 重新验证，带内容哈希的资源可长缓存。nginx 模块与回退配置见 [示例](../scripts/ops/nginx/fachuan.conf.example)。不要直接发布 Vite 开发服务器。
+- Web Vitals 默认关闭。需要调试时在当前页控制台执行 `sessionStorage.setItem('fachuan:web-vitals', '1')` 并刷新；
+  `window.__fachuanWebVitals?.()` 返回本页已测得的 CLS、FCP、INP、LCP、TTFB（CLS 无量纲，其余为毫秒）。无交互或页面在后台时部分指标可能缺席。
+  只保留内存数值，不发请求上报；执行 `sessionStorage.removeItem('fachuan:web-vitals')` 并刷新即可关闭。
+
 ## 目录结构（feature-first）
 
 核心目录组织遵循「feature-first」。增长靠**新增 feature 目录**，不靠改造既有目录。详见 [`CLAUDE.md`](./CLAUDE.md)（前端规范唯一权威来源）。

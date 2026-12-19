@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
+
 from apps.batch_printing.services.preset.preset_discovery_service import (
     PresetDiscoveryService,
     PresetRecord,
@@ -128,10 +130,11 @@ class TestPresetDiscoveryService:
             result = self.service._load_plist(Path(f.name))
             assert result is None
 
-    def test_discover_presets_no_dir(self) -> None:
-        """偏好设置目录不存在返回空列表。"""
+    def test_discover_presets_no_dir(self, monkeypatch) -> None:
+        """偏好设置目录不存在返回空列表（macOS 发现分支）。"""
         import tempfile
 
+        monkeypatch.setattr(sys, "platform", "darwin")
         self.service.preferences_dir = Path(tempfile.mkdtemp()) / "nonexistent"
         result = self.service.discover_presets()
         assert result == []

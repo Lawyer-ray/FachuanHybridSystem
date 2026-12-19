@@ -1,0 +1,35 @@
+# Fachuan Cloudflare Tunnel 看门狗（Linux）—— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 由 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 作用：每 60 秒跑一次 scripts/ops/tunnel-watchdog.sh，读 cloudflared 本地 metrics
+# `/ready`；连续失败到阈值就 `systemctl try-restart cloudflared`（详见脚本头部注释
+# 记录的 2026-12-01 fake-ip 故障）。与 macOS 侧 launchd 定时任务同源同一份脚本。
+#
+# 占位符：@REPO@ 仓库根绝对路径。
+# 注意：本 unit 有意**不设 User=**（以 root 运行），因为 `systemctl try-restart
+# cloudflared` 需要 root 权限（否则要走 polkit 授权）；脚本自身只写状态目录
+# （Linux 下 ${XDG_STATE_HOME:-$HOME/.local/state}/fachuan）与一行日志。
+# 由 fachuan-tunnel-watchdog.timer 每 60 秒触发；也可手动：
+#   sudo systemctl start fachuan-tunnel-watchdog.service
+#   journalctl -u fachuan-tunnel-watchdog.service -n 50
+#
+# 被看管的 systemd 服务名写死在脚本里（`cloudflared`），改名请同步改脚本。
+
+[Unit]
+Description=Fachuan Cloudflare tunnel watchdog (ready probe -> restart cloudflared)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO@
+# .env 可选（以 '-' 前缀表示缺文件不报错），只为透传 FACHUAN_TUNNEL_READY_URL /
+# FACHUAN_TUNNEL_FAIL_THRESHOLD 这类调优变量，脚本不依赖它启动。
+EnvironmentFile=-@REPO@/backend/.env
+ExecStart=/usr/bin/env bash @REPO@/scripts/ops/tunnel-watchdog.sh
+StandardOutput=journal
+StandardError=journal
+UMask=0027
+NoNewPrivileges=true

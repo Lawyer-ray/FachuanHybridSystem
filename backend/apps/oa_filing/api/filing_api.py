@@ -7,6 +7,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import File, Router, UploadedFile
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.oa_filing.schemas.filing_schemas import ExecuteFilingIn, FilingAttachmentOut, FilingSessionOut, OAConfigOut
 from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
@@ -44,7 +45,7 @@ async def list_configs(request: HttpRequest) -> Any:  # pragma: no cover
 async def execute_filing(request: HttpRequest, payload: ExecuteFilingIn) -> Any:  # pragma: no cover
     """执行OA立案。"""
     service = _get_executor_service()
-    return await sync_to_async(service.execute, thread_sensitive=False)(
+    return await sync_to_async(service.execute)(
         payload.site_name,
         payload.contract_id,
         payload.case_id,
@@ -72,7 +73,7 @@ async def stage_filing_attachment(
         return stage_filing_attachment(contract_id, file)
 
     try:
-        return await sync_to_async(_stage, thread_sensitive=False)()
+        return await parallel_db(_stage)()
     except NotFoundError:
         raise
     except Exception:

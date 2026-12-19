@@ -69,6 +69,8 @@ from .base import (
 )
 from .codex_gateway import GatewayProxy
 from .gateway_cache import get_gateway_settings, resolve_gateway_target
+from .process_group import terminate_process_group
+from .subprocess_env import child_env
 from .toolface import (
     SERVER_NAME,
     SESSION_HEADER,
@@ -208,13 +210,21 @@ def write_config(home: Path, content: str) -> Path:
 
 
 def build_env(home: Path, api_key: str) -> dict[str, str]:
-    """子进程环境：隔离 CODEX_HOME + 剔代理 + 塞 key。"""
-    env = {k: v for k, v in os.environ.items() if k.lower() not in {"http_proxy", "https_proxy", "all_proxy"}}
-    env["CODEX_HOME"] = str(home)
-    env["OPENAI_API_KEY"] = api_key
-    env["NO_PROXY"] = "*"
-    env["no_proxy"] = "*"
-    return env
+    """子进程环境：白名单继承宿主 + 隔离 CODEX_HOME + 塞 key。
+
+    代理变量天然不在白名单里：内网网关经开发机的代理会 502。宿主里的 DB 密码、
+    DJANGO_SECRET_KEY、内部 token 也一并剔除（见 ``subprocess_env``）。
+    ``NODE_EXTRA_CA_CERTS`` 例外放行：codex 是 Node CLI，内网自签证书靠它。
+    """
+    return child_env(
+        {
+            "CODEX_HOME": str(home),
+            "OPENAI_API_KEY": api_key,
+            "NO_PROXY": "*",
+            "no_proxy": "*",
+        },
+        allow=("NODE_EXTRA_CA_CERTS",),
+    )
 
 
 @dataclass(frozen=True)
@@ -360,9 +370,7 @@ class _JsonRpc:
             # 子进程已退出：关 stdin 失败不影响收尾，后面统一 kill/wait。
             pass
         self._reader.cancel()
-        if self._proc.returncode is None:
-            self._proc.kill()
-        await self._proc.wait()
+        await terminate_process_group(self._proc)
 
 
 def _error_from_rpc(method: str, error: Any) -> BackendError:
@@ -532,6 +540,8 @@ class CodexBackend:
                 stderr=asyncio.subprocess.DEVNULL,
                 env=build_env(home, resolved["api_key"]),
                 cwd=str(work),
+                # 自成进程组：app-server 自己 spawn 的 shell / 工具子进程可被整组回收。
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise BackendError(

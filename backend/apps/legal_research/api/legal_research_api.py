@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import re
 import zipfile
-from asyncio import get_running_loop
 from io import BytesIO
 from typing import Any
 
@@ -12,6 +11,7 @@ from django.http import FileResponse, Http404, HttpResponse
 from ninja import Router
 
 from apps.core.http.download import content_disposition
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.legal_research.schemas import (
@@ -264,12 +264,8 @@ async def check_law_references(request: Any, payload: LawVerificationCheckIn) ->
 
     service = LawVerificationService()
     credential_id = await _resolve_credential_for(request, payload.credential_id)
-    loop = get_running_loop()
-    return await loop.run_in_executor(
-        None,
-        lambda: service.check_references(
-            text=payload.text,
-            credential_id=credential_id,
-            user=user,
-        ),
+    return await parallel_db(service.check_references)(
+        text=payload.text,
+        credential_id=credential_id,
+        user=user,
     )

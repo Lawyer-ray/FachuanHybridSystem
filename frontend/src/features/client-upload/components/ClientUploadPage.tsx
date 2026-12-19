@@ -7,8 +7,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
+import { HTTPError } from 'ky'
 import { CheckCircle2, Download, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
-import { LoadingBlock } from '@/components/shared/AsyncState'
+import { ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -26,10 +27,26 @@ function stateHint(state: LinkState): string {
   return `${CLOSED_STATE_TEXT[state]}，请联系律师重新获取链接`
 }
 
+/** 律师回复行的行键：列表 key 与下载态/错误态共用（按条目索引，同名两行互不干扰） */
+function replyRowKey(item: PublicFileItem, index: number): string {
+  return `reply:${item.filename}:${item.size}:${index}`
+}
+
+/** 只有 404 是后端对「链接无效/已关闭」的明确答复；断网、超时、5xx、限流只是这次没取到 */
+const isLinkNotFound = (e: unknown): boolean => e instanceof HTTPError && e.response.status === 404
+
+/** 非 404 的文案：后端给了中文就用；传输层失败的英文串（Failed to fetch）对客户无意义 */
+const loadErrorMessage = (e: unknown): string =>
+  e instanceof HTTPError || (e as { name?: unknown } | null)?.name === 'TimeoutError'
+    ? errMessage(e, '服务暂时不可用，请重试')
+    : '网络异常，请检查网络后重试'
+
 export function ClientUploadPage() {
   const { token = '' } = useParams()
   const [info, setInfo] = useState<PublicLinkInfo | null>(null)
   const [invalid, setInvalid] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
   const [uploaded, setUploaded] = useState<LinkFileItem[]>([])
   const [files, setFiles] = useState<File[]>([])
   const [remark, setRemark] = useState('')
@@ -37,12 +54,24 @@ export function ClientUploadPage() {
   const [progress, setProgress] = useState(0)
   const [error, setError] = useState('')
   const [doneCount, setDoneCount] = useState<number | null>(null)
-  const [downloading, setDownloading] = useState('')
-  const [downloadError, setDownloadError] = useState('')
+  const [downloading, setDownloading] = useState<Set<string>>(new Set())
+  const [downloadErrors, setDownloadErrors] = useState<Record<string, string>>({})
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let cancelled = false
+    // /u/:token 只改路由参数、不换组件实例：换链接时必须复位上一个链接的残留状态，
+    // 否则 invalid 一旦置 true 会永久遮蔽后续成功返回的链接信息
+    setInvalid(false)
+    setLoadError('')
+    setInfo(null)
+    setUploaded([])
+    setFiles([])
+    setRemark('')
+    setDoneCount(null)
+    setError('')
+    // 下载错误是按行记录的 dict（`downloadErrors`），复位要清整张表不是单个字符串
+    setDownloadErrors({})
     getLinkInfo(token)
       .then((linkInfo) => {
         if (cancelled) return
@@ -56,13 +85,17 @@ export function ClientUploadPage() {
             /* 名录是辅助信息，读不到不影响上传 */
           })
       })
-      .catch(() => {
-        if (!cancelled) setInvalid(true)
+      .catch((e) => {
+        if (cancelled) return
+        // 取不到链接信息不等于链接已失效：只有 404 才落「链接不存在或已关闭」，
+        // 其余（超时/断网/5xx/限流）给可读原因 + 重试，否则客户会误以为链接作废而放弃上传
+        if (isLinkNotFound(e)) setInvalid(true)
+        else setLoadError(loadErrorMessage(e))
       })
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [token, reloadKey])
 
   const addFiles = useCallback((incoming: FileList | null) => {
     if (!incoming || incoming.length === 0) return
@@ -90,6 +123,8 @@ export function ClientUploadPage() {
     try {
       const result = await uploadFiles(token, files, remark, setProgress)
       setDoneCount(result.files.length)
+      // 服务端已扣本次额度并回传新鲜剩余量，页脚必须跟着变，否则客户按旧额度判断还能传多少
+      setInfo((prev) => (prev ? { ...prev, remaining_bytes: result.remaining_bytes } : prev))
       setFiles([])
       setRemark('')
       // 名录回读是辅助信息：上传已入账并扣额度，回读失败（限流/网络抖动）
@@ -107,16 +142,25 @@ export function ClientUploadPage() {
   }, [info, files, busy, token, remark])
 
   const download = useCallback(
-    async (item: PublicFileItem) => {
-      setDownloading(item.filename)
-      setDownloadError('')
+    async (item: PublicFileItem, index: number) => {
+      const rowKey = replyRowKey(item, index)
+      setDownloading((prev) => new Set(prev).add(rowKey))
+      setDownloadErrors((prev) => {
+        const next = { ...prev }
+        delete next[rowKey]
+        return next
+      })
       try {
         const blob = await downloadResultFile(token, item.filename)
         saveBlob(blob, item.filename)
       } catch (e) {
-        setDownloadError(errMessage(e, '下载失败，请重试'))
+        setDownloadErrors((prev) => ({ ...prev, [rowKey]: errMessage(e, '下载失败，请重试') }))
       } finally {
-        setDownloading('')
+        setDownloading((prev) => {
+          const next = new Set(prev)
+          next.delete(rowKey)
+          return next
+        })
       }
     },
     [token],
@@ -136,7 +180,11 @@ export function ClientUploadPage() {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-6">
         <BrandMark size="lg" />
-        <LoadingBlock text="正在打开…" className="py-0 text-secondary-foreground" />
+        {loadError ? (
+          <ErrorBlock error={loadError} onRetry={() => setReloadKey((n) => n + 1)} className="mx-6" />
+        ) : (
+          <LoadingBlock text="正在打开…" className="py-0 text-secondary-foreground" />
+        )}
       </main>
     )
   }
@@ -250,6 +298,7 @@ export function ClientUploadPage() {
                 value={remark}
                 disabled={busy}
                 maxLength={500}
+                aria-label="给律师的备注（选填）"
                 placeholder="给律师的备注（选填），如：这是第一批证据材料"
                 onChange={(e) => setRemark(e.target.value)}
               />
@@ -324,8 +373,8 @@ export function ClientUploadPage() {
                 <ul className="space-y-1.5">
                   {lawyerReplies.map((item, i) => (
                     <li
-                      key={`reply:${item.filename}:${item.size}:${i}`}
-                      className="flex items-center justify-between gap-3 rounded-panel bg-secondary/60 px-3 py-2 text-body"
+                      key={replyRowKey(item, i)}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-panel bg-secondary/60 px-3 py-2 text-body"
                     >
                       <span className="min-w-0 truncate">{item.filename}</span>
                       <span className="flex shrink-0 items-center gap-2 text-small text-muted-foreground">
@@ -333,13 +382,18 @@ export function ClientUploadPage() {
                         <button
                           type="button"
                           className="inline-flex items-center gap-1 font-medium text-status-blue hover:underline disabled:opacity-50"
-                          disabled={downloading === item.filename}
-                          onClick={() => void download(item)}
+                          disabled={downloading.has(replyRowKey(item, i))}
+                          onClick={() => void download(item, i)}
                         >
-                          {downloading === item.filename ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
+                          {downloading.has(replyRowKey(item, i)) ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                           下载
                         </button>
                       </span>
+                      {/* 失败提示挂在出错条目内：全局单串落在列表之外，
+                          长列表 / 移动端上与出错行相距太远 */}
+                      {downloadErrors[replyRowKey(item, i)] && (
+                        <p className="w-full text-small text-destructive">{downloadErrors[replyRowKey(item, i)]}</p>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -364,7 +418,6 @@ export function ClientUploadPage() {
             </ul>
           </section>
         ) : null}
-        {downloadError && <p className="mt-3 text-body text-destructive">{downloadError}</p>}
         <footer className="mt-10 text-center text-small text-muted-foreground">
           本链接由律师一对一发送，请勿转发他人 · 剩余容量 {formatBytes(info.remaining_bytes)}
         </footer>

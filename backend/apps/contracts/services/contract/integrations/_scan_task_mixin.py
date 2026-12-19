@@ -86,11 +86,28 @@ class _ScanTaskMixin(_ScanServiceContract):
             started_by=started_by if getattr(started_by, "is_authenticated", False) else None,
         )
 
-        task_id = self._host.build_task_submission_service().submit(
-            "apps.contracts.services.contract.integrations.folder_scan_service.run_contract_folder_scan_task",
-            args=[str(session.id)],
-            task_name=f"contract_folder_scan_{session.id}",
-        )
+        try:
+            task_id = self._host.build_task_submission_service().submit(
+                "apps.contracts.services.contract.integrations.folder_scan_service.run_contract_folder_scan_task",
+                args=[str(session.id)],
+                task_name=f"contract_folder_scan_{session.id}",
+            )
+        except Exception as exc:
+            # 投递失败必须落终态：PENDING 属于 _ACTIVE_STATUSES，留在 PENDING 会让下一次
+            # start_scan 直接返回这条永不推进的会话（不再投递任务），clear_scan_sessions
+            # 也会一直拒绝清空。与 cases 侧同名方法（folder_scan_service.start_scan）一致。
+            error_msg = f"任务提交失败: {type(exc).__name__}"
+            logger.exception(
+                "contract_folder_scan_submit_failed",
+                extra={"contract_id": contract_id, "session_id": str(session.id)},
+            )
+            self._host.ContractFolderScanSession.objects.filter(id=session.id).update(
+                status=self._host.ContractFolderScanStatus.FAILED,
+                error_message=error_msg,
+                updated_at=timezone.now(),
+            )
+            session.refresh_from_db()
+            return session
 
         self._host.ContractFolderScanSession.objects.filter(id=session.id).update(
             status=self._host.ContractFolderScanStatus.RUNNING,

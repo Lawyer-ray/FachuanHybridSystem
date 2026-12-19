@@ -9,7 +9,7 @@
   ``w:hyperlink`` 文字、``_replace_para_text`` 只删 ``para.runs``（不含超链接内的
   run）—— 新 run 写一份、原超链接留一份，同一段文字在段落里出现两遍。
 
-全部用例都不连库：任务对象是记录 ``save(update_fields=...)`` 的假对象。
+失败用例不连库：任务对象是记录 ``save(update_fields=...)`` 的假对象；成功写回走条件更新，要真行验。
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
 
+import pytest
 from django.contrib.admin.sites import AdminSite
 from django.test import RequestFactory
 
@@ -70,7 +71,7 @@ class TestPersistTaskFailure:
 class TestOpenApiNormalizePersistsFailure:
     """开放 API 的 normalize 失败/成功都要回写任务。"""
 
-    def _run(self, tmp_path: Path, task: _FakeReviewTask, *, outcome: Any) -> dict[str, Any]:
+    def _run(self, tmp_path: Path, task: Any, *, outcome: Any) -> dict[str, Any]:
         source = tmp_path / "示例合同.docx"
         source.write_bytes(b"placeholder")
         service = FormatTaskService()
@@ -99,16 +100,19 @@ class TestOpenApiNormalizePersistsFailure:
         assert "转换失败" in task.error_message
         assert task.saved_update_fields == [["status", "error_message"]]
 
+    @pytest.mark.django_db
     def test_success_clears_previous_error_message(self, tmp_path):
-        task = _FakeReviewTask(status="failed", error_message="RuntimeError: 上次失败")
+        task = ReviewTask.objects.create(
+            original_file="contract_review/input/示例合同.docx", status="failed", error_message="RuntimeError: 上次失败"
+        )
         result = self._run(tmp_path, task, outcome="contract_review/output/示例合同_规范化.docx")
 
+        task.refresh_from_db()
         assert result["status"] == "success"
         assert task.output_file == "contract_review/output/示例合同_规范化.docx"
         # 与 FormatNormalizeAdmin 同口径：成功侧也写 status=completed
         assert task.status == "completed"
         assert task.error_message == ""
-        assert task.saved_update_fields == [["output_file", "status", "error_message"]]
 
 
 class TestAdminBatchNormalizePersistsFailure:

@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING
 from django.conf import settings
 from django.db import transaction
 
+from apps.core.infrastructure.db_workers import db_worker
+
 if TYPE_CHECKING:
     from apps.organization.models import Lawyer
 
@@ -96,7 +98,7 @@ class FirstUserSetupService:
 # ↓↓ 由 FirstUserSetupService 下沉的模块级纯函数（四层架构静态方法棘轮）
 def _start_deferred_thread() -> None:
     """启动 deferred 初始化 daemon 线程（由 on_commit 回调调用）。"""
-    thread = threading.Thread(target=_deferred_worker, daemon=True, name="first-user-setup")
+    thread = threading.Thread(target=db_worker(_deferred_worker), daemon=True, name="first-user-setup")
     thread.start()
 
 

@@ -13,6 +13,7 @@ from PIL import Image as _PILImage
 
 from apps.core.exceptions import BusinessException
 from apps.core.services.libreoffice import find_libreoffice as _find_libreoffice
+from apps.core.services.libreoffice import run_soffice_convert
 
 logger = logging.getLogger(__name__)
 
@@ -73,19 +74,11 @@ def _convert_via_libreoffice(docx_path: str) -> str | None:  # pragma: no cover
     # LibreOffice 输出到临时目录，文件名与源文件相同但后缀为 .pdf
     output_dir = tempfile.mkdtemp()
     try:
-        cmd = [
+        result = run_soffice_convert(
             soffice,
-            "--headless",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            output_dir,
-            str(docx_path),
-        ]
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
+            convert_to="pdf",
+            output_dir=output_dir,
+            inputs=[str(docx_path)],
             timeout=60,
         )
         if result.returncode != 0:

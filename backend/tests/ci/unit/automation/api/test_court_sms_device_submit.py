@@ -115,17 +115,35 @@ class TestRateLimit:
         assert court_sms_api._device_rate_limit_ok(req) is False
         assert court_sms_api._device_rate_limit_ok(_Req(meta={"REMOTE_ADDR": "198.51.100.8"})) is True
 
-    def test_prefers_cloudflare_client_ip(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """经 Cloudflare 进来时 REMOTE_ADDR 恒为 127.0.0.1，必须按 CF-Connecting-IP 分桶。"""
+    def test_untrusted_peer_cannot_forge_cloudflare_header_into_new_buckets(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """对端不在受信代理内时，伪造 CF-Connecting-IP 不得换桶绕过限制。"""
         from django.core.cache import cache
 
         cache.clear()
+        monkeypatch.delenv("DJANGO_TRUSTED_PROXY_IPS", raising=False)
+        monkeypatch.setenv(court_sms_api.DEVICE_RATE_LIMIT_ENV, "1")
+        req_a = _Req(meta={"REMOTE_ADDR": "203.0.113.9", "HTTP_CF_CONNECTING_IP": "10.0.0.1"})
+        req_b = _Req(meta={"REMOTE_ADDR": "203.0.113.9", "HTTP_CF_CONNECTING_IP": "10.0.0.2"})
+        assert court_sms_api._device_rate_limit_ok(req_a) is True
+        # 桶键必须落在真实对端 REMOTE_ADDR 上，伪造第二个头值不该拿到新桶
+        assert court_sms_api._device_rate_limit_ok(req_b) is False
+
+    def test_prefers_cloudflare_client_ip(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """受信隧道回环 + 显式配置头名时才按 CF-Connecting-IP 分桶（REMOTE_ADDR 恒为 127.0.0.1）。"""
+        from django.core.cache import cache
+        from django.test import override_settings
+
+        cache.clear()
+        monkeypatch.setenv("DJANGO_TRUSTED_PROXY_IPS", "127.0.0.1")
         monkeypatch.setenv(court_sms_api.DEVICE_RATE_LIMIT_ENV, "1")
         req_a = _Req(meta={"REMOTE_ADDR": "127.0.0.1", "HTTP_CF_CONNECTING_IP": "1.1.1.1"})
         req_b = _Req(meta={"REMOTE_ADDR": "127.0.0.1", "HTTP_CF_CONNECTING_IP": "2.2.2.2"})
-        assert court_sms_api._device_rate_limit_ok(req_a) is True
-        assert court_sms_api._device_rate_limit_ok(req_a) is False
-        assert court_sms_api._device_rate_limit_ok(req_b) is True
+        with override_settings(DJANGO_CLIENT_IP_HEADER="CF-Connecting-IP"):
+            assert court_sms_api._device_rate_limit_ok(req_a) is True
+            assert court_sms_api._device_rate_limit_ok(req_a) is False
+            assert court_sms_api._device_rate_limit_ok(req_b) is True
 
 
 class TestDeviceSubmitRoute:

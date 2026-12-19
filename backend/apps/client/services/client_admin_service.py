@@ -13,13 +13,16 @@ from apps.client.services.client_admin_file_mixin import _DOC_TYPE_DISPLAY, Clie
 from apps.client.services.wiring import get_gsxt_report_port
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.upload_paths import MediaEntity
-from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs
+from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs, validate_upload
 
 if TYPE_CHECKING:
     from .client_identity_doc_service import ClientIdentityDocService
     from .client_internal_query_service import ClientInternalQueryService
 
 logger = logging.getLogger("apps.client")
+
+
+_GSXT_REPORT_MAX_SIZE_BYTES = 20 * 1024 * 1024  # 与 storage_service.save_uploaded_file 默认上限一致
 
 
 def _build_gsxt_report_rel_path(*, client: Client) -> str:
@@ -138,12 +141,21 @@ class ClientAdminService(ClientAdminFileMixin):
 
         return {"doc_type": doc_type, "file_path": file_path, "doc_id": doc_id}
 
-    def save_gsxt_report(self, *, client: Client, uploaded_file: Any, task_id: int, include_content: bool) -> str:
+    def save_gsxt_report(
+        self, *, client: Client, uploaded_file: Any, task_id: int, include_content: bool
+    ) -> tuple[str, bool]:
         """保存企业信用报告 PDF 并挂为营业执照附件，标记报告任务成功。
 
         include_content=True 时读取文件内容回传任务（admin 上传视图）；
         False 时文件已落盘、任务侧不重复存内容（inline 表单集路径）。
+
+        落盘前经 storage_service.validate_upload 校验：仅 PDF、且不超过 20MB。
+
+        Returns:
+            已落盘的 media 相对路径与任务是否标记为 SUCCESS（upload_report 的返回值）；
+            附件已落库但该值为 False 时，调用方必须据实提示，不得当成功处理。
         """
+        validate_upload(uploaded_file, allowed_extensions=[".pdf"], max_size_bytes=_GSXT_REPORT_MAX_SIZE_BYTES)
         rel_path = _build_gsxt_report_rel_path(client=client)
         saved_name = default_storage.save(rel_path, uploaded_file)
 
@@ -155,8 +167,10 @@ class ClientAdminService(ClientAdminFileMixin):
         doc.save(update_fields=["file_path"])
 
         file_content = to_media_abs(saved_name).read_bytes() if include_content else b""
-        get_gsxt_report_port().upload_report(task_id=task_id, file_content=file_content, file_name=saved_name)
-        return saved_name
+        uploaded = get_gsxt_report_port().upload_report(
+            task_id=task_id, file_content=file_content, file_name=saved_name
+        )
+        return saved_name, uploaded
 
     def import_json_items(self, data_list: list[dict[str, Any]]) -> tuple[int, int, list[str]]:
         """批量导入当事人（含附件），返回 (成功数, 跳过数, 错误列表)。"""
@@ -167,13 +181,12 @@ class ClientAdminService(ClientAdminFileMixin):
         errors: list[str] = []
         for i, item in enumerate(data_list, 1):
             try:
-                id_number = item.get("id_number")
-                before = Client.objects.filter(id_number=id_number).exists() if id_number else False
+                existed = svc.find_existing(item) is not None
                 svc.resolve_with_attachments(item)
-                if not before:
-                    success += 1
-                else:
+                if existed:
                     skipped += 1
+                else:
+                    success += 1
             except Exception as exc:
                 logger.exception("导入客户失败", extra={"index": i, "client_name": item.get("name", "?")})
                 errors.append(f"[{i}] {item.get('name', '?')} ({type(exc).__name__}): {exc}")

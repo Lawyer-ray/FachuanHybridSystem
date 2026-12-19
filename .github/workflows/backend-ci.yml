@@ -49,6 +49,8 @@ jobs:
 
       - name: Setup uv
         uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
 
       - name: Install Python
         run: uv python install 3.12
@@ -128,7 +130,13 @@ jobs:
             --base "${base}" \
             --head HEAD
 
-  backend:
+  # 静态检查（编译 / pre-commit / ruff / mypy / 结构测试）——**不需要数据库**，
+  # 所以不挂 services:。
+  #
+  # 为什么从 backend job 拆出来：这批步骤全是纯静态检查，与 postgres 容器就绪、
+  # 与库一点关系都没有。挂在同一个 job 里既让它们在「等 PG 健康检查」后面白等，
+  # 也让失败信号混在真跑测试里不易定位（静态红了还占着一整套 PG 服务）。
+  backend-lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -138,75 +146,16 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12"]
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: fachuan_ci_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres  # pragma: allowlist secret
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d fachuan_ci_test"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Repository hygiene
-        run: |
-          set -euo pipefail
-
-          banned=$(git ls-files | grep -E '(^|/)(\.DS_Store|__pycache__/|[^/]+\.pyc)$' || true)
-          if [ -n "${banned}" ]; then
-            echo "Found banned tracked artifacts:"
-            echo "${banned}"
-            exit 1
-          fi
-
-          env_tracked=$(git ls-files | grep -E '(^|/)\.env(\.[^/]+)?$' | grep -v -E '(^|/)\.env\.example$' || true)
-          if [ -n "${env_tracked}" ]; then
-            echo "Found tracked .env files (do not commit secrets):"
-            echo "${env_tracked}"
-            exit 1
-          fi
-
-          media_tracked=$(git ls-files backend/media backend/apiSystem/media 2>/dev/null | grep -v '\.gitkeep$' || true)
-          if [ -n "${media_tracked}" ]; then
-            echo "Found tracked media artifacts (expected to be runtime-only):"
-            echo "${media_tracked}"
-            exit 1
-          fi
-
-          venv_tracked=$(git ls-files | grep -E '^(backend/)?(\.venv|venv(311|312)?)/' || true)
-          if [ -n "${venv_tracked}" ]; then
-            echo "Found tracked virtualenv files (do not commit venv):"
-            echo "${venv_tracked}"
-            exit 1
-          fi
-
-          forbidden_binary_in_source=$(git ls-files | grep -Ei '^(backend/(apps|apiSystem|scripts)/|scripts/).*\.(onnx|mp4|zip)$' || true)
-          if [ -n "${forbidden_binary_in_source}" ]; then
-            echo "Found forbidden binary suffixes in source directories:"
-            echo "${forbidden_binary_in_source}"
-            echo "Use artifact/object storage instead of tracking these files in Git history."
-            exit 1
-          fi
-
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Cache uv packages
-        uses: actions/cache@v6
         with:
-          path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-
+          enable-cache: true
 
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}
@@ -214,10 +163,11 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen
 
-      - name: Compile Python
-        run: uv run python -m compileall -q apps apiSystem
-
-      - name: Pre-commit (changed files)
+      # base commit 只算一次：三个 changed-files 门（pre-commit / ruff / mypy）
+      # 此前各自再跑一遍 `git fetch origin <base>` + merge-base，同一份 fetch 做三次。
+      # 抽成单 step 用 GITHUB_OUTPUT 传给下游，语义完全不变（算不出来时下游各自跳过）。
+      - name: Compute base commit
+        id: base
         run: |
           set -euo pipefail
           base=""
@@ -229,14 +179,29 @@ jobs:
           else
             base="$(git rev-parse HEAD~1 2>/dev/null || true)"
           fi
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
           if [ -z "${base}" ]; then
+            echo "No base commit found; changed-files gates will skip themselves."
+          else
+            echo "base commit: ${base}"
+          fi
+
+      - name: Compile Python
+        run: uv run python -m compileall -q apps apiSystem
+
+      - name: Pre-commit (changed files)
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          set -euo pipefail
+          if [ -z "${BASE}" ]; then
             echo "No base commit found, skipping pre-commit changed-files gate."
             exit 0
           fi
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${base}" HEAD | grep -E '^backend/' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed backend files."
             exit 0
@@ -244,25 +209,18 @@ jobs:
           uv run pre-commit run --files "${files[@]}"
 
       - name: Lint (ruff, changed files)
+        env:
+          BASE: ${{ steps.base.outputs.base }}
         run: |
           set -euo pipefail
-          base=""
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
-            # 浅边界，令 `origin/main..HEAD` 把整段历史都算进来（changelog 定号守卫会批量误报）。
-            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
-            base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
-          else
-            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
-          fi
-          if [ -z "${base}" ]; then
+          if [ -z "${BASE}" ]; then
             echo "No base commit found, skipping ruff changed-files gate."
             exit 0
           fi
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${base}" HEAD | grep -E '^backend/apps/.*\.py$' | sed 's|^backend/||' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/apps/.*\.py$' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed backend/apps/*.py files."
             exit 0
@@ -285,29 +243,21 @@ jobs:
 
       - name: Type check (mypy, changed files)
         env:
+          BASE: ${{ steps.base.outputs.base }}
           PYTHONPATH: "apiSystem:."
           # django-stubs 插件构造时会加载 apiSystem.settings；DJANGO_DEBUG 缺省已
           # 改为 fail-closed（v27.2.7 安全修复），类型检查环境需显式按开发口径加载
           DJANGO_DEBUG: "1"
         run: |
           set -euo pipefail
-          base=""
-          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] && [ -n "${GITHUB_BASE_REF:-}" ]; then
-            # 不要加 --depth=1：checkout 已是 fetch-depth: 0，这里浅拉会把 origin/main 变成
-            # 浅边界，令 `origin/main..HEAD` 把整段历史都算进来（changelog 定号守卫会批量误报）。
-            git fetch origin "${GITHUB_BASE_REF}" --quiet || true
-            base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}")"
-          else
-            base="$(git rev-parse HEAD~1 2>/dev/null || true)"
-          fi
-          if [ -z "${base}" ]; then
+          if [ -z "${BASE}" ]; then
             echo "No base commit found, skipping mypy changed-files gate."
             exit 0
           fi
           files=()
           while IFS= read -r file; do
             [ -n "${file}" ] && files+=("${file}")
-          done < <(git diff --name-only --diff-filter=ACMRT "${base}" HEAD | grep -E '^backend/apps/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
+          done < <(git diff --name-only --diff-filter=ACMRT "${BASE}" HEAD | grep -E '^backend/apps/.*\.py$' | grep -Ev '/__init__\.py$' | sed 's|^backend/||' || true)
           if [ ${#files[@]} -eq 0 ]; then
             echo "No changed backend/apps/*.py files."
             exit 0
@@ -370,33 +320,53 @@ jobs:
           fi
 
       - name: Tests (structure, real run)
+        # 结构测试是纯静态断言（不连库），所以留在本 job；xdist 并行试点：
+        # 23 个文件里每条都是独立读文件/读 git 的断言，按 scope 分发不会互相干扰。
+        # FACHUAN_CHANGELOG_STRICT=1 让「未提交 changelog 占号」守卫在 CI 真跑
+        # （本地默认 skip，见 tests/ci/structure/test_changelog_layout.py）。
+        #
+        # 本 job 没有 postgres 服务，但 DB_*/TEST_DB_* 仍需保留：backend/conftest.py
+        # 的 pytest_configure 有一道「非测试库就整会话 fail」的生产库守卫，它看的是
+        # env（缺省 DB_NAME 会落到 fachuan_dev → INTERNALERROR 直接挂）。这里不建
+        # 连接，所以给一个测试库名就够，不需要真库。
         env:
           DJANGO_DEBUG: "1"
+          FACHUAN_CHANGELOG_STRICT: "1"
           DB_ENGINE: "postgresql"
           TEST_DB_ENGINE: "postgresql"
           TEST_DB_NAME: "fachuan_ci_test"
           TEST_DB_USER: "postgres"
-          TEST_DB_PASSWORD: "postgres"  # pragma: allowlist secret  # pragma: allowlist secret
+          TEST_DB_PASSWORD: "postgres"  # pragma: allowlist secret
           TEST_DB_HOST: "127.0.0.1"
           TEST_DB_PORT: "5432"
           PYTHONPATH: "apiSystem:."
-        run: uv run pytest -c pytest.ini --no-cov -q tests/ci/structure/
+        run: uv run pytest -c pytest.ini --no-cov -q -n 4 --dist loadscope tests/ci/structure/
 
-      - name: Smoke check (minimal)
-        env:
-          DJANGO_DEBUG: "1"
-          DB_ENGINE: "postgresql"
-          DB_NAME: "fachuan_ci_test"
-          DB_USER: "postgres"
-          DB_PASSWORD: "postgres"  # pragma: allowlist secret
-          DB_HOST: "127.0.0.1"
-          DB_PORT: "5432"
-          PYTHONPATH: "apiSystem:."
-        run: |
-          uv run python apiSystem/manage.py smoke_check \
-            --skip-admin \
-            --skip-websocket \
-            --skip-q
+  # 依赖与静态安全扫描——纯静态，同样不挂 services:。
+  backend-security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Setup Python
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --frozen
 
       - name: Dependency audit ignore-list hygiene
         # 豁免棘轮：复评日期过期即 fail，强制清退或续期（约定见 devtools/pip-audit-ignores.txt 头部）
@@ -424,12 +394,111 @@ jobs:
         # 2026-10-03：-lll 存量清零后升级为 -ll（MEDIUM 以上全拦）
         run: uv run bandit -r apps -q -ll -x "*/migrations/*,*/static/*,*/staticfiles/*,*/media/*,*/venv*/*,*/htmlcov/*"
 
+  # 真跑测试 + 冒烟：需要 postgres，保留 services:。
+  # 静态检查已拆到 backend-lint / backend-security-scan（见上），这里只留必须连库的步骤。
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: fachuan_ci_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres  # pragma: allowlist secret
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d fachuan_ci_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Repository hygiene
+        run: |
+          set -euo pipefail
+
+          banned=$(git ls-files | grep -E '(^|/)(\.DS_Store|__pycache__/|[^/]+\.pyc)$' || true)
+          if [ -n "${banned}" ]; then
+            echo "Found banned tracked artifacts:"
+            echo "${banned}"
+            exit 1
+          fi
+
+          env_tracked=$(git ls-files | grep -E '(^|/)\.env(\.[^/]+)?$' | grep -v -E '(^|/)\.env\.example$' || true)
+          if [ -n "${env_tracked}" ]; then
+            echo "Found tracked .env files (do not commit secrets):"
+            echo "${env_tracked}"
+            exit 1
+          fi
+
+          media_tracked=$(git ls-files backend/media backend/apiSystem/media 2>/dev/null | grep -v '\.gitkeep$' || true)
+          if [ -n "${media_tracked}" ]; then
+            echo "Found tracked media artifacts (expected to be runtime-only):"
+            echo "${media_tracked}"
+            exit 1
+          fi
+
+          venv_tracked=$(git ls-files | grep -E '^(backend/)?(\.venv|venv(311|312)?)/' || true)
+          if [ -n "${venv_tracked}" ]; then
+            echo "Found tracked virtualenv files (do not commit venv):"
+            echo "${venv_tracked}"
+            exit 1
+          fi
+
+          forbidden_binary_in_source=$(git ls-files | grep -Ei '^(backend/(apps|apiSystem|scripts)/|scripts/).*\.(onnx|mp4|zip)$' || true)
+          if [ -n "${forbidden_binary_in_source}" ]; then
+            echo "Found forbidden binary suffixes in source directories:"
+            echo "${forbidden_binary_in_source}"
+            echo "Use artifact/object storage instead of tracking these files in Git history."
+            exit 1
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Setup Python
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Smoke check (minimal)
+        env:
+          DJANGO_DEBUG: "1"
+          DB_ENGINE: "postgresql"
+          DB_NAME: "fachuan_ci_test"
+          DB_USER: "postgres"
+          DB_PASSWORD: "postgres"  # pragma: allowlist secret
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "5432"
+          PYTHONPATH: "apiSystem:."
+        run: |
+          uv run python apiSystem/manage.py smoke_check \
+            --skip-admin \
+            --skip-websocket \
+            --skip-q
+
   backend-unit-coverage:
     runs-on: ubuntu-latest
     # 2026-10-05：15→30。安全审计批（+16 测试文件）+ 性能批新增用例后全量
     # unit+coverage 实测 >15m，在限时墙被取消（表现为 cancelled 而非 fail）；
     # 与 integration/property smoke 的 30m 对齐。
-    timeout-minutes: 30
+    # 2026-12-18：30→45。PR #765 实测跑到 84% 处被 30m 取消（约需 36m），
+    # 并行线新增用例后原上限已没有余量；抬高到 45m 留出余量，未改测试口径。
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: backend
@@ -459,19 +528,40 @@ jobs:
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Cache uv packages
-        uses: actions/cache@v6
         with:
-          path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-
+          enable-cache: true
 
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}
 
       - name: Install dependencies
         run: uv sync --frozen
+
+      # 建库独立成一步（同 backend-integration-smoke 的写法）：pytest-timeout 2.x
+      # 默认计时包含 fixture setup，而 create_test_db 是 session 级 fixture（451 个
+      # 迁移冷启动 ~55s），混在测试命令里会撞穿 --timeout=300 并表现成「每条用例
+      # ERROR at setup」。预建 + --reuse-db 把建库成本从 pytest 会话里拿出来。
+      - name: Prepare test database (migrate)
+        env:
+          DJANGO_DEBUG: "1"
+          DB_ENGINE: "postgresql"
+          TEST_DB_ENGINE: "postgresql"
+          TEST_DB_NAME: "fachuan_ci_test"
+          # ⚠️ DB_NAME 必须同时给：把 TEST_DB_NAME 映射到 DB_NAME 的是 conftest.py
+          # 的 pytest_configure，**只在 pytest 会话内生效**。manage.py 不在 pytest
+          # 下，只认 DB_NAME，缺了它会去连默认的 fachuan_dev（CI 里不存在 → 直接挂）。
+          DB_NAME: "fachuan_ci_test"
+          DB_USER: "postgres"
+          DB_PASSWORD: "postgres"  # pragma: allowlist secret
+          DB_HOST: "127.0.0.1"
+          DB_PORT: "5432"
+          TEST_DB_USER: "postgres"
+          TEST_DB_PASSWORD: "postgres"  # pragma: allowlist secret
+          TEST_DB_HOST: "127.0.0.1"
+          TEST_DB_PORT: "5432"
+          PYTHONPATH: "apiSystem:."
+        # postgres service 已建好空的 fachuan_ci_test，这里直接迁移它
+        run: uv run python apiSystem/manage.py migrate --no-input
 
       - name: Tests (unit + coverage gate)
         env:
@@ -484,10 +574,17 @@ jobs:
           TEST_DB_HOST: "127.0.0.1"
           TEST_DB_PORT: "5432"
           PYTHONPATH: "apiSystem:."
+        # xdist 试点（runner 是 4 vCPU，保守用 -n 4）：单进程跑完 28000+ 用例曾被
+        # 45m 超时墙砍断（PR #765 实测到 84% 处约需 36m）。--dist loadscope 让同一
+        # class/module 的用例落进同一 worker，保持模块级 fixture 的作用域语义。
+        # 注意：xdist 下 pytest-django 会按 worker 派生 `<测试库>_gw0..3`（conftest
+        # 的撞库隔离在 PYTEST_XDIST_WORKER 存在时主动让路），所以上面预建的
+        # fachuan_ci_test 只在单进程时被 --reuse-db 直接复用。
         run: |
           uv run pytest -c pytest.ini \
             -o addopts="--import-mode=importlib -q --tb=short --strict-markers --timeout=300" \
             --capture=fd \
+            -n 4 --dist loadscope \
             --reuse-db \
             --cov=apps.cases.services.case.case_admin_export_bridge \
             --cov=apps.cases.services.case.case_contract_export_bridge \
@@ -527,13 +624,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Cache uv packages
-        uses: actions/cache@v6
         with:
-          path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-
+          enable-cache: true
 
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}
@@ -615,13 +707,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Cache uv packages
-        uses: actions/cache@v6
         with:
-          path: ~/.cache/uv
-          key: uv-${{ runner.os }}-${{ hashFiles('backend/uv.lock') }}
-          restore-keys: uv-${{ runner.os }}-
+          enable-cache: true
 
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}
@@ -656,6 +743,7 @@ jobs:
     # 的检查：有分支冲突会立刻 CommandError，有坏 SQL 也会在这里炸。
     name: migrations-graph
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: backend
@@ -691,6 +779,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}
       - name: Install dependencies
@@ -735,6 +825,8 @@ jobs:
         uses: actions/checkout@v7
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
 
       - name: Setup Python
         run: uv python install ${{ matrix.python-version }}

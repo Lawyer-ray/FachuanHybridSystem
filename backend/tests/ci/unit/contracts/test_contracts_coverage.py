@@ -196,22 +196,25 @@ class TestArchiveOverrideService:
         result = get_override(999, "nonexistent")
         assert result is None
 
+    @pytest.mark.django_db
     @patch("apps.contracts.services.archive.override_service.ArchivePlaceholderOverride")
     def test_save_override_new(self, mock_model):
         """新建时直接使用传入的 overrides。"""
         from apps.contracts.services.archive.override_service import save_override
 
         mock_obj = MagicMock()
-        mock_model.objects.get_or_create.return_value = (mock_obj, True)
+        mock_model.objects.select_for_update.return_value.filter.return_value.first.return_value = None
+        mock_model.objects.create.return_value = mock_obj
         result, created = save_override(1, "subtype", {"key": "val"})
         assert result == mock_obj
         assert created is True
-        mock_model.objects.get_or_create.assert_called_once_with(
+        mock_model.objects.create.assert_called_once_with(
             contract_id=1,
             template_subtype="subtype",
+            overrides={"key": "val"},
         )
-        mock_obj.save.assert_called_once_with(update_fields=["overrides", "updated_at"])
 
+    @pytest.mark.django_db
     @patch("apps.contracts.services.archive.override_service.ArchivePlaceholderOverride")
     def test_save_override_merge(self, mock_model):
         """更新时应合并已有覆盖值，而非整体替换。"""
@@ -219,8 +222,9 @@ class TestArchiveOverrideService:
 
         mock_obj = MagicMock()
         mock_obj.overrides = {"old_key": "old_val"}
-        mock_model.objects.get_or_create.return_value = (mock_obj, False)
+        mock_model.objects.select_for_update.return_value.filter.return_value.first.return_value = mock_obj
         result, created = save_override(1, "subtype", {"new_key": "new_val"})
+        assert result == mock_obj
         assert created is False
         assert mock_obj.overrides == {"old_key": "old_val", "new_key": "new_val"}
         mock_obj.save.assert_called_once_with(update_fields=["overrides", "updated_at"])

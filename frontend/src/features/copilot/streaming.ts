@@ -22,6 +22,7 @@ import {
 } from './domain'
 import type { DoneFinishReason, EventOrigin, StreamHandlers, StreamOutcome } from './stream-types'
 import type { AgentStreamEvent } from './types'
+import { narrowWork } from './domain/work'
 
 /**
  * 契约面的 import 路径不变：`handlers/*` 与测试都写 `from './streaming'`。
@@ -125,6 +126,11 @@ export function dispatchAgentEvent(event: AgentStreamEvent, h: StreamHandlers): 
       h.onCompaction(event.phase)
       break
     case 'activity':
+      if (event.status === 'work') {
+        const report = narrowWork(event.work)
+        if (report) h.onWork?.(report, origin)
+        break
+      }
       // queued 时带 position（前方名次）；thinking 不入转录；
       // degraded 表示多答被降级成只跑主后端（aux 席位已满）
       if (event.status === 'queued' && typeof event.position === 'number') {

@@ -89,3 +89,31 @@ class TestDetectAndExtract:
             result = extractor.detect_and_extract(contract)
             assert result["found"] is False
             assert result["error"] == "未找到合同正本PDF"
+
+    def test_ocr_failure_is_reported_separately_from_not_found(
+        self, extractor: SupervisionCardExtractor, tmp_path: Path
+    ) -> None:
+        """OCR 服务不可用时必须回「检测失败」，不能伪装成「真的没有监督卡」"""
+        import pymupdf as fitz
+
+        media = tmp_path / "media"
+        target = media / "contracts" / "card.pdf"
+        target.parent.mkdir(parents=True)
+        doc = fitz.open()
+        doc.new_page()
+        doc.save(str(target))
+        doc.close()
+        broken_ocr = MagicMock(recognize_bytes=MagicMock(side_effect=RuntimeError("ocr unavailable")))
+        material = MagicMock(file_path="contracts/card.pdf")
+
+        with (
+            patch("apps.contracts.services.archive.supervision_card_extractor.FinalizedMaterial") as mock_fm,
+            patch("django.conf.settings.MEDIA_ROOT", str(media)),
+            patch("apps.core.interfaces.ServiceLocator.get_ocr_service", return_value=broken_ocr),
+        ):
+            mock_fm.objects.filter.return_value.order_by.return_value = [material]
+            result = extractor.detect_and_extract(MagicMock())
+
+        assert result["found"] is False
+        assert result.get("detection_failed") is True
+        assert result["error"] != "未在合同PDF末尾检测到监督卡"

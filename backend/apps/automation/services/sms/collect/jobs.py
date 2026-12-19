@@ -25,6 +25,7 @@ queued → verifying → downloading → done
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -45,6 +46,8 @@ TASK_TARGET = "apps.automation.workers.court_sms_collect_tasks.run_collect_job"
 
 _JOB_KEY = "court_collect_job:{job_id}"
 
+_INFLIGHT_KEY = "court_collect_inflight:{user_id}:{fingerprint}"
+
 JOB_TTL_SECONDS = 3600
 
 
@@ -56,6 +59,9 @@ class CollectJobStatus(StrEnum):
     DOWNLOADING = "downloading"
     DONE = "done"
     FAILED = "failed"
+
+
+_TERMINAL_STATUSES = frozenset({str(CollectJobStatus.DONE), str(CollectJobStatus.FAILED)})
 
 
 @dataclass
@@ -84,6 +90,12 @@ def _save(job: CollectJob) -> None:
     cache.set(_job_key(job.job_id), job.__dict__.copy(), timeout=JOB_TTL_SECONDS)
 
 
+def _inflight_key(user_id: int | None, content: str, digits: str) -> str:
+    """在途键：按「用户 + 内容指纹」判重（内容可能很长，只进指纹）。"""
+    fingerprint = hashlib.sha1(f"{content}\x00{digits}".encode(), usedforsecurity=False).hexdigest()[:16]
+    return _INFLIGHT_KEY.format(user_id=user_id, fingerprint=fingerprint)
+
+
 def load_job(job_id: str) -> CollectJob | None:
     """取任务快照（过期/不存在返回 None）。"""
     raw = cache.get(_job_key(job_id))
@@ -102,6 +114,8 @@ def update_job(job_id: str, **fields: Any) -> CollectJob | None:
         if hasattr(job, key):
             setattr(job, key, value)
     _save(job)
+    if job.status in _TERMINAL_STATUSES:
+        cache.delete(_inflight_key(job.user_id, job.content, job.digits))
     return job
 
 
@@ -115,7 +129,16 @@ def start_collect_job(
     """排队一次代收，返回 `(job_id, 预计取数方式)`。
 
     取数方式在**排队时**就探测并告诉前端，浏览器模式可以提前说清「会起一个浏览器」。
+
+    同一用户重复提交同一条送达时直接复用在途任务，不再另起一个 Chromium 任务。
     """
+    inflight_key = _inflight_key(user_id, content, digits)
+    inflight_id = cache.get(inflight_key)
+    inflight_job = load_job(str(inflight_id)) if inflight_id else None
+    if inflight_job and inflight_job.status not in _TERMINAL_STATUSES:
+        logger.info("收短信任务已在途，复用: job=%s", inflight_job.job_id)
+        return inflight_job.job_id, CollectMode(inflight_job.mode)
+
     job_id = uuid.uuid4().hex
     collect_mode = mode or resolve_mode()
     job = CollectJob(
@@ -127,6 +150,7 @@ def start_collect_job(
         user_id=user_id,
     )
     _save(job)
+    cache.set(inflight_key, job_id, timeout=JOB_TTL_SECONDS)
     submit_task(TASK_TARGET, job_id, task_name=f"court_sms_collect_{job_id[:8]}")
     logger.info("收短信任务已排队: job=%s mode=%s", job_id, collect_mode)
     return job_id, collect_mode

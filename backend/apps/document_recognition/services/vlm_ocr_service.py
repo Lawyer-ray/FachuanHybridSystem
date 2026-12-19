@@ -21,6 +21,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from apps.automation.services.ocr.defaults import VLM_RENDER_DPI
+
 logger = logging.getLogger("apps.document_recognition")
 
 #: 转写提示词。①～④ 条是**防幻觉**约束，不是风格要求：
@@ -36,7 +38,9 @@ TRANSCRIBE_PROMPT = (
 )
 
 # 页面渲染精度与页数/时长保护（超限走本地 OCR，任务不失败）
-RENDER_DPI = 150
+#: 渲染 DPI 的唯一数值源在 ``apps.automation.services.ocr.defaults``；
+#: 这里保留别名是因为模块内多处引用与历史读者按 ``RENDER_DPI`` 查。
+RENDER_DPI = VLM_RENDER_DPI
 MAX_VLM_PAGES = 5
 CHAT_TIMEOUT_SECONDS = 120
 MAX_OUTPUT_TOKENS = 4000

@@ -1,10 +1,28 @@
-# scripts/perf —— macOS 性能基准套件（Phase 0）
+# scripts/perf —— 性能基准套件（Phase 0，macOS / Linux）
 
-基准环境与组件契约见 `docs/analysis/macos-perf-2026-12-16/CONTRACT.md` §2。
+基准环境与组件契约见 `docs/analysis/macos-perf-2026-12-16/CONTRACT.md` §2（结果目录仍沿用该名以保持与历史基准可比；
+`host` 头在 Linux 上追加 `meminfo` / `cpu_count` / `loadavg`）。
 所有基准工具**只连隔离基准库** `perf_fachuan @ 127.0.0.1:18084`（临时 PG18 集群，
 全匿名数据），绝不触碰 `fachuan_dev` 或占用 8002/8003/5090/5091 等业务端口。
 
 ## 1. 拉起临时 PostgreSQL（若未运行）
+
+集群是一次性的（数据目录在 `$TMPDIR` 下，不碰任何现有实例），所以**第一次**要先
+`initdb` 建集群、建库，之后才是 `pg_ctl start`：
+
+```bash
+# Linux 上 PG18 的客户端/服务端命令不在 PATH 时先加（initdb / createdb / pg_ctl 都在这里）
+export PATH=/usr/lib/postgresql/18/bin:$PATH
+
+# 1a. 建集群（仅首次；-U postgres + --auth=trust，免密码，只监听 127.0.0.1）
+mkdir -p "$TMPDIR/fachuan-perf-pg" /tmp/fachuan-perf-pgsock
+initdb -D "$TMPDIR/fachuan-perf-pg/data" -U postgres --auth=trust -E UTF8
+
+# 1b. 起实例（见下方 pg_ctl 命令）后再建基准库：
+createdb -h 127.0.0.1 -p 18084 -U postgres perf_fachuan
+```
+
+启动实例：
 
 ```bash
 pg_ctl -D "$TMPDIR/fachuan-perf-pg/data" \
@@ -76,3 +94,14 @@ make perf-bench   # 完整基准（LABEL=baseline 可覆盖）
   请求开始清零、响应前读取；`--concurrency 1` 轮次为精确值，并发轮次为近似值。
 
 stdout 汇总表每端点一行（≤20 行），完整分并发指标以 JSON 为准。
+
+## 6. 文档解析基准 `bench_docs.py`
+
+```bash
+backend/.venv/bin/python scripts/perf/bench_docs.py --mode fixtures --label docs-smoke
+```
+
+⚠️ **Linux 上 `bench_docs.py` 的 Vision OCR 阶段会 `skipped`**：MacVisionOCR 依赖 macOS
+Vision 框架（PyObjC，非 Darwin 直接判不可用），其余阶段（PyMuPDF 文本层、光栅化、
+Docling / RapidOCR 若已安装）照常计时；要拿到完整阶段数据**必须在 macOS 上跑**。
+Optional 依赖缺失/降级同样记 `skipped`，脚本退出码仍为 0。

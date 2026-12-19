@@ -182,3 +182,35 @@ class TestFormatNormalizeAdminViews:
             assert result.status_code == 200
             assert result.template_name == "admin/contract_review/format_normalize_upload.html"
             assert result.context_data["title"] == "上传合同文件"
+
+
+class TestFormatNormalizeAdminMethodGuard:
+    """b-0090-f2：四个破坏性动作只认 POST，GET 必须 405（否则构成 GET 型 CSRF）。"""
+
+    @pytest.mark.django_db
+    def test_destructive_views_require_post(self, client) -> None:
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Permission
+
+        from apps.contract_review.models import ReviewTask
+
+        base = "/admin/contract_review/formatnormalize"
+        staff = get_user_model().objects.create_user(username="audit_b0090f2_staff", password="x", is_staff=True)
+        # 四个写路由先校验 ReviewTask 模型权限（b-0090-f1），再 require_POST；
+        # 这里要测的是方法守卫本身，所以先给齐权限，否则会停在权限 403 而到不了 405。
+        staff.user_permissions.add(
+            Permission.objects.get(codename="change_reviewtask"),
+            Permission.objects.get(codename="delete_reviewtask"),
+        )
+        task = ReviewTask.objects.create(
+            user=staff, contract_title="audit-b0090f2", original_file="probe.docx", output_file=""
+        )
+        client.force_login(staff)
+
+        batch_urls = [f"{base}/batch-delete/", f"{base}/batch-execute/"]
+        urls = [*batch_urls, f"{base}/{task.id}/delete/", f"{base}/{task.id}/execute/"]
+        assert [client.get(url).status_code for url in urls] == [405] * 4
+        assert ReviewTask.objects.filter(id=task.id).exists()
+
+        assert client.post(f"{base}/batch-delete/").status_code == 302
+        assert not ReviewTask.objects.filter(id=task.id).exists()

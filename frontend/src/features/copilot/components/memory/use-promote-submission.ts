@@ -12,6 +12,7 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
 
 import { fetchPromoteCandidates, promoteMemory } from '../../memory-api'
+import { errMessage } from '@/lib/errors'
 import { MAX_RULE_CHARS } from './labels'
 import { normalize, scanPii } from './pii'
 import type { usePromoteDraft } from './use-promote-draft'
@@ -95,8 +96,8 @@ export function usePromoteSubmission({
     /** 非空 = 不能提交，文案即原因 */
     blocker,
     submitting: promoteMutation.isPending,
-    /** 提交失败的原因（null = 无错） */
-    submitError: promoteMutation.isError ? promoteMutation.error.message : null,
+    /** 提交失败的原因（已消毒，null = 无错） */
+    submitError: promoteMutation.isError ? errMessage(promoteMutation.error, '提交失败，请稍后重试') : null,
     submit: () => promoteMutation.mutate(),
   }
 }

@@ -94,8 +94,16 @@ cd FachuanHybridSystem/backend
 
 # 2) 配置环境变量
 cp .env.example .env
-# 必须修改 DJANGO_SECRET_KEY，生成命令：
-#   python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+# .env.example 默认 DJANGO_DEBUG=False（生产口径 fail-closed），启动前二选一：
+#   (a) 本地试用：把 .env 的 DJANGO_DEBUG 改为 True（其余密钥可留空）
+#   (b) 保持 False：必须同时设置以下 4 项，否则启动即 RuntimeError：
+#       DJANGO_SECRET_KEY（≥50 字符）
+#         python3 -c "import secrets; print(secrets.token_urlsafe(50))"
+#       CREDENTIAL_ENCRYPTION_KEY（Fernet）
+#         python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+#       CORS_ALLOWED_ORIGINS=http://localhost:8002,http://localhost:5090
+#       CSRF_TRUSTED_ORIGINS=http://localhost:8002,http://localhost:5090
+#       （Docker Compose 已内置 Redis 并自动注入 REDIS_URL，本地裸跑的第 5 项见 §3.4）
 
 # 3) 构建并启动（Playwright Chromium 在镜像构建阶段已装好，不需要首次运行再下）
 docker compose up -d
@@ -268,9 +276,9 @@ sudo systemctl enable --now postgresql
 ### 3.2 安装 Valkey（推荐）
 
 ```bash
-# Ubuntu / Debian
-sudo apt install -y valkey
-sudo systemctl enable --now valkey
+# Ubuntu / Debian（包名是 valkey-server；valkey-cli 随 valkey-tools 一并安装）
+sudo apt install -y valkey-server
+sudo systemctl enable --now valkey-server
 
 # CentOS / RHEL（通过 EPEL 或源码编译）
 sudo yum install -y epel-release
@@ -307,6 +315,10 @@ sudo -u postgres psql -c "CREATE DATABASE fachuan_dev OWNER postgres;"
 
 如果数据库已存在，第二条 `CREATE DATABASE` 报错可忽略。
 
+> 版本说明：Docker/CI 固定 `postgres:16`，Ubuntu 26.04 apt 默认 PostgreSQL 18，两者均可运行本项目迁移。
+> 本机已有 PG 实例时不要覆盖 `postgres` 口令：用 `sudo -u postgres psql`（peer 认证）新建专用角色/库，
+> 并与 `backend/.env` 的 `DB_USER/DB_NAME/DB_PASSWORD` 保持一致。
+
 ### 3.4 安装项目依赖
 
 ```bash
@@ -317,22 +329,36 @@ cd FachuanHybridSystem/backend
 # 2) 安装 uv（若未安装）
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
-# 3) 安装系统依赖（OpenCV 需要，Docker 部署已内置）
+# 3) 安装系统依赖（Docker 部署已内置）：
+#    libgl1/libglib：OpenCV；ffmpeg：视频抽帧；libreoffice-writer：.doc/.docx 转 PDF；
+#    fonts-noto-cjk：中文 PDF（缺失会静默变豆腐块）；libarchive-tools：rar/7z 解压（bsdtar）；
+#    pango/cairo/gdk-pixbuf：WeasyPrint 运行库；cups-client/xdg-utils：打印预置与打开文件夹
+sudo apt-get install -y libgl1 ffmpeg libreoffice-writer fonts-noto-cjk libarchive-tools \
+  libpango-1.0-0 libpangoft2-1.0-0 libcairo2 cups-client xdg-utils
 # Ubuntu 22.04 用 libglib2.0-0，24.04+ 用 libglib2.0-0t64
-sudo apt-get install -y libgl1 libglib2.0-0t64 || sudo apt-get install -y libgl1 libglib2.0-0
+sudo apt-get install -y libglib2.0-0t64 || sudo apt-get install -y libglib2.0-0
 
-# 4) 创建虚拟环境并安装依赖
+# 4) 创建虚拟环境（Python 3.12）并安装依赖
+uv venv --python 3.12
 uv sync
 
 # 5) 安装 Playwright Chromium（法院文书下载需要；uv sync 只装 Python 包）
-#    国内网络慢可加 --with-deps 一并装系统库，或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
-uv run python -m playwright install chromium
+#    --with-deps 一并装 libnss3 等系统库（推荐）；国内网络慢可设下载镜像：
+#    PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
+#    或预置 PLAYWRIGHT_BROWSERS_PATH 指定位置
+uv run python -m playwright install --with-deps chromium
 
 # 6) 激活虚拟环境
 source .venv/bin/activate
 
-# 7) 配置环境变量
+# 7) 配置环境变量（.env.example 默认 DJANGO_DEBUG=False）
 cp .env.example .env
+# 本地开发最简单：把 DJANGO_DEBUG 改为 True
+# 保持 False 则必须同时设置：DJANGO_SECRET_KEY(≥50 字符)、CREDENTIAL_ENCRYPTION_KEY(Fernet)、
+# CORS_ALLOWED_ORIGINS、CSRF_TRUSTED_ORIGINS（后两项如 http://localhost:8002,http://localhost:5090）
+# 以及 Redis：REDIS_URL=redis://127.0.0.1:6379/0（§3.2 已装 valkey-server 时）；
+# 绝不能没有 Redis 又不设它：DJANGO_Q_WORKERS 默认 4 会被当成多进程拓扑，启动时报 LocMemCache 错误；
+# 仅本地单机可显式设 DJANGO_ALLOW_LOCMEM_CACHE=true 豁免。
 
 # 8) 确保 PostgreSQL 已启动并可连接
 # systemctl start postgresql
@@ -353,11 +379,139 @@ uv run python manage.py collectstatic --noinput
 Web 与 qcluster 可按任意顺序启动；涉及异步任务时需保持 qcluster 运行。
 
 ```bash
-# 终端1
+# 终端1（backend/apiSystem）
 uv run python manage.py qcluster
 
-# 终端2
-uv run python manage.py runserver 0.0.0.0:8002
+# 终端2（backend/apiSystem；与 make run / Docker 相同的 ASGI 入口）
+uv run uvicorn apiSystem.asgi:application --host 0.0.0.0 --port 8002
+```
+
+### 3.6 安装前端
+
+```bash
+# Node ≥ 22.13 + pnpm 12.6.0（Ubuntu 源不提供 pnpm）
+node -v                 # 需 ≥22.13；不足请用 NodeSource/nvm 安装
+command -v pnpm || sudo npm install -g pnpm@12.6.0
+
+cd frontend
+pnpm install
+pnpm dev                # http://localhost:5090；/api、/media 代理到 8002
+```
+
+> 也可在仓库根目录 `make fachuan` 一条命令拉起后端 + 前端 + qcluster + 共享 MCP + Key Broker
+> （前置：`backend/.venv` 已 `uv sync`、`frontend/node_modules` 已 `pnpm install`、已装 `lsof`）。
+
+### 3.7 Ubuntu 生产部署（systemd + nginx）
+
+前面 §3.1–3.6 是**开发**形态（前台 `runserver`/`uvicorn`、`pnpm dev`）。常驻对外服务用 systemd
+托管进程 + nginx 做反代与受保护 media。
+
+**1) systemd 托管**（模板在 `scripts/ops/systemd/`，含 `@REPO@`/`@PYTHON@`/`@USER@`/`@WEB_WORKERS@`
+占位符，由 `scripts/ops/install_systemd.sh` 渲染，**不要**手抄模板到 `/etc/systemd/system`）：
+
+```bash
+bash scripts/ops/install_systemd.sh --print          # 先看渲染结果（不安装）
+bash scripts/ops/install_systemd.sh --dry-run        # 渲染到临时目录 + systemd-analyze verify
+sudo bash scripts/ops/install_systemd.sh             # 安装到 /etc/systemd/system 并 enable --now
+journalctl -u fachuan-web.service -f                 # 看日志（qcluster/broker/mcp 同名参数）
+```
+
+装的是 `fachuan-web`（uvicorn，只绑 `127.0.0.1:8002`）、`fachuan-qcluster`、`fachuan-key-broker`、
+`fachuan-mcp`、`fachuan-backup.service` + `fachuan-backup.timer`（每天 02:30 跑
+`scripts/backup-db.sh --cloud`，`Persistent=true` 会在关机错过时补跑）。脚本**不跑**
+`migrate` / `collectstatic`，首次部署请自行执行（§3.4 的 10)–11)）。
+
+* **web worker 数由 unit 占位符决定**：`fachuan-web.service` 里 `Environment=WEB_CONCURRENCY`
+  和 `ExecStart` 的 `--workers` 都填 `@WEB_WORKERS@`（两处必须同值，否则真实进程数与拓扑判定对不上）。
+  安装脚本渲染时从 `backend/.env` 读 `WEB_CONCURRENCY`，其次 `UVICORN_WORKERS`，都缺省用 **4**；
+  改 worker 数 = 改 `.env` 后重新渲染安装，不要去改 unit 文件本身。
+* **备份首次 bootstrap 二选一**（`--cloud` 拉起来时云端同步失败即非 0 退出，没云目标的话
+  nightly 每天都会 `failed`）：(a) 先在 Admin「云存储账号」里配一个勾了「作为系统备份目标」的账号；
+  或 (b) 暂时不上云：`sudo systemctl edit fachuan-backup.service` 追加 `Environment=FACHUAN_BACKUP_TO_CLOUD=0`。
+
+**2) nginx 反代**：先装 nginx（示例配置在 `scripts/ops/nginx/fachuan.conf.example`，把 `@REPO@`
+换成仓库根绝对路径，复制到 `sites-available` 后 `nginx -t && systemctl reload nginx`）：
+
+```bash
+sudo apt install -y nginx
+REPO=$(pwd)
+sudo cp scripts/ops/nginx/fachuan.conf.example /etc/nginx/sites-available/fachuan.conf
+sudo sed -i "s|@REPO@|${REPO}|g" /etc/nginx/sites-available/fachuan.conf
+sudo ln -sf /etc/nginx/sites-available/fachuan.conf /etc/nginx/sites-enabled/fachuan.conf
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+要点：
+* `location /api/v1/agent/` **关 `proxy_buffering`**：SSE 流被缓冲会把逐字输出卡成一坨；
+* `proxy_read_timeout 300s`：OCR/文书解析/agent 长流都可能跑几十秒；
+* `location /static/` alias 到 `backend/apiSystem/staticfiles/`（`collectstatic` 产物）；
+* 受保护 media：Django 鉴权后用 `X-Accel-Redirect` 交给 nginx，因此 `location /protected_media/`
+  设 `internal` 且 alias 到 `backend/apiSystem/media/`（alias 必须与 `settings.MEDIA_ROOT` 一致，
+  不一致时只在 nginx error.log 里丢 404），并在 `.env` 设
+  `MEDIA_X_ACCEL_PREFIX=/protected_media/`（不设则退回由 Django 自己吐字节，慢且占 worker）；
+* media 的**对外 URL 是 `/media/`**（不是 `/api/v1/media/`），示例配置里有一个单独的
+  `location /media/ { proxy_pass ...; proxy_buffering off; }` 代理给 Django（鉴权在 Django 里做）；
+* 探活走 `location = /api/v1/health/live`（关访问日志，供监控高频打）。
+
+**TLS / 协议分支**（配反了就是全站 301 到没人监听的 https）：
+* **有 TLS**（certbot 等，443 + 80 跳转）：示例的 location 已传 `X-Forwarded-Proto $scheme`，
+  `.env` 设 `DJANGO_SECURE_PROXY_SSL_HEADER=true`，Django 才会把请求当 https；
+* **纯内网 HTTP**（只有 80，无证书）：`.env` **必须**设 `SECURE_SSL_REDIRECT=false`——非 DEBUG 下
+  它默认 `true`，不改会把所有请求 301 到 `https://…`，而本机根本没监听 443。
+
+**3) `.env` 建议**（默认值见 `.env.example` 的「反向代理 / 受保护 media / 压缩」段；
+调大并发前先看 `backend/config/postgres/custom.conf` 的注释）：
+`WEB_CONCURRENCY=4`（或 `UVICORN_WORKERS=4`，安装脚本两个都认）、`DJANGO_Q_WORKERS=4`
+（OCR/PDF 重任务可 8–12）、`FACHUAN_AGENT_POOL_SIZE=4`（每个 agent 进程约 200MB+）、
+`FACHUAN_KEY_BROKER_WORKERS`、`FACHUAN_MCP_TRANSPORT=streamable-http`、`FACHUAN_OCR_THREADS`。
+反代相关的几条：
+
+```bash
+# 受保护 media 交给 nginx（与 nginx alias 的 MEDIA_ROOT 一致；无 nginx 时留空）
+MEDIA_X_ACCEL_PREFIX=/protected_media/
+# 真实客户端 IP（限流按它分桶）：下面两项**必须成对**，
+# 只设 DJANGO_TRUST_X_FORWARDED_FOR 而不设 DJANGO_TRUSTED_PROXY_IPS -> 非 DEBUG 启动直接 RuntimeError
+DJANGO_TRUST_X_FORWARDED_FOR=true
+DJANGO_TRUSTED_PROXY_IPS=127.0.0.1
+# 前置 nginx 已统一 gzip 时设 0（省 worker CPU、SSE 不再包一层）；无 nginx 直连保持默认 true
+DJANGO_GZIP_MIDDLEWARE=0
+# TLS 分支二选一：有 TLS -> DJANGO_SECURE_PROXY_SSL_HEADER=true；纯内网 HTTP -> SECURE_SSL_REDIRECT=false
+# DJANGO_SECURE_PROXY_SSL_HEADER=true
+# SECURE_SSL_REDIRECT=false
+```
+
+> 不要为了绕开 Redis 在 `.env` 里开 `DJANGO_ALLOW_LOCMEM_CACHE=true`：多进程下每个 worker 各有一份
+> 进程内缓存，限流桶、缓存、下载票据全部分裂（限流失效、票据到另一个 worker 上校验不过）。
+> 它只适用于本地单机单进程豁免。
+
+**4) PostgreSQL 调优**：`backend/config/postgres/custom.conf` 是 Docker 示例，不能整份替换宿主配置。
+参考 [连接预算、慢查询观测与回滚](scripts/ops/systemd/README.md)，先从 PG 取上限和实际峰值，
+再用只读脚本预演。下面数字仅为计算示例，不能据此直接部署：
+
+```bash
+DB_NAME=test_fachuan_dev bash scripts/ops/pg_tuning_host.sh --dry-run --ram-mb 16384 \
+  --max-connections 100 --web-connections 40 --background-connections 32 --reserve-connections 20
+```
+
+Web 按所有实例、worker、数据库别名汇总，后台包括两类队列、MCP、Broker、额外线程；
+滚动发布重叠和管理员保留槽也要预留。脚本不会自动抬高连接上限。不要直接覆盖系统文件；
+`shared_buffers`、`wal_buffers`、`max_connections` 和 `shared_preload_libraries` 的修改需要计划重启，reload 不够。
+
+**5) 宿主体检 + 文件描述符与进程数**：unit 已设 `LimitNOFILE=65536`、`TasksMax=4096`（长连接 +
+每个 agent 一个子进程，默认 1024 不够）；手工前台跑时对应 `ulimit -n 65536`。装服务前先跑一次
+只读体检（swappiness / THP / somaxconn / `ulimit -n` / `nproc` / `free`，只打印不改任何参数）：
+
+```bash
+bash scripts/ops/host-preflight.sh
+```
+
+**6) 目录权限**：服务以 `@USER@`（默认 `sudo` 前的登录用户，`--user` 可覆盖）跑，`media/`、
+`backend/.env`、日志落地目录都必须是该用户可读写；用别人的账号装过一遍的话，先纠回：
+
+```bash
+sudo chown -R <user>:<user> /path/to/repo/backend/apiSystem/media /path/to/repo/backend/.env
+sudo chown -R <user>:<user> /path/to/repo/.fachuan-backups   # 若备份落地在仓库下
+sudo chmod 600 /path/to/repo/backend/.env                    # 里面是主密钥与库密码
 ```
 
 ## 4. 本地开发（Windows）
@@ -380,8 +534,8 @@ choco install postgresql --yes
 
 ```powershell
 # WSL2 方式（推荐）
-wsl sudo apt install -y valkey
-wsl sudo service valkey start
+wsl sudo apt install -y valkey-server
+wsl sudo service valkey-server start
 wsl valkey-cli ping  # 返回 PONG 即成功
 
 # 或使用 Chocolatey（如有可用包）
@@ -545,4 +699,3 @@ key-222222
 ### 6.3 自动选择后端
 
 调用方传 `backend="auto"`（默认）时，系统按优先级选择最高优先级的启用解析平台；未配置任何平台时自动回退到本地解析（`local`，PyMuPDF + OCR）。
-

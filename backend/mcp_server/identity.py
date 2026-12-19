@@ -16,6 +16,8 @@
 - ContextVar 在 ASGI 请求任务里设置，Starlette → MCP 会话 → 工具协程同任务
   可见；anyio 的 ``to_thread`` 会把 context 拷贝进工作线程，**同步工具同样
   读得到**。
+- 头的真伪由本模块**本地验签**（ninja_jwt 的 access token：签名 + ``exp`` +
+  token 类型，不查库）判定，不看前缀/长度——否则任意 ``Bearer x`` 都能过。
 - stdio 模式 / 无 Authorization 头 / 头不是合法 Bearer：回退服务账号（保持
   既有行为，手工 ``pi``、脚本等场景不受影响）。
 
@@ -33,6 +35,12 @@ from .config import require_request_auth
 
 #: 当前 HTTP 请求的 Authorization 头原文（无则空串）
 request_authorization: ContextVar[str] = ContextVar("fachuan_request_authorization", default="")
+
+#: 验签通过的 access token 里的用户 id（``user_id`` claim）；无有效 Bearer 时为 ``None``。
+#:
+#: 为什么单独立一个 ContextVar：身份只能来自**验签结果**。若下游自己切分
+#: ``request_authorization`` 再取 claim，就等于相信未验签的载荷（伪造 uid）。
+request_user_id: ContextVar[int | None] = ContextVar("fachuan_request_user_id", default=None)
 
 #: 当前 HTTP 请求携带的会话标识（来自 ``X-Fachuan-Session``）。
 #:
@@ -56,6 +64,14 @@ request_run_id: ContextVar[str] = ContextVar("fachuan_request_run_id", default="
 SESSION_HEADER = "x-fachuan-session"
 RUN_ID_HEADER = "x-fachuan-run-id"
 
+#: 律师 id 在 access token 载荷里的 claim 名（ninja_jwt ``USER_ID_CLAIM`` 默认值）。
+USER_ID_CLAIM = "user_id"
+
+
+def current_user_id() -> int | None:
+    """当前请求验签通过的用户 id；没有可信 Bearer 时为 ``None``。"""
+    return request_user_id.get()
+
 
 def current_session_id() -> str:
     """当前会话标识（无则空串）。"""
@@ -70,7 +86,7 @@ def current_run_id() -> str:
 def passthrough_authorization() -> str:
     """返回可直接用于上游请求的 Authorization 值；无有效 Bearer 时为空串。"""
     value = request_authorization.get().strip()
-    if value.lower().startswith("bearer") and len(value) > len("bearer "):
+    if _bearer_token(value):
         return value
     return ""
 
@@ -93,8 +109,8 @@ class RequestAuthMiddleware:
     即本机任意进程（其他用户 shell / 被 XSS 的前端 / 恶意依赖脚本 / 其他 agent
     会话）都能绕过 JWT、租户隔离与审批读到全所数据。
 
-    因此 HTTP 模式下：**缺 Bearer 或不是合法 Bearer 一律 401**，不再回退。
-    身份只能来自每个请求自带的 Authorization 头。
+    因此 HTTP 模式下：**缺 Bearer 或 Bearer 验签不过（签名 / 过期 / 非 access
+    token）一律 401**，不再回退。身份只能来自每个请求自带的 Authorization 头。
     """
 
     def __init__(self, app: Any) -> None:
@@ -115,18 +131,44 @@ class RequestAuthMiddleware:
                 request_run_id.set(value.decode("latin-1"))
 
         request_authorization.set(raw_auth)
+        user_id = _verified_user_id(_bearer_token(raw_auth))
+        request_user_id.set(user_id)
 
-        if require_request_auth() and not _is_valid_bearer(raw_auth):
+        if require_request_auth() and user_id is None:
             await _send_401(send)
             return
 
         await self._app(scope, receive, send)
 
 
-def _is_valid_bearer(value: str) -> bool:
-    """是否为形如 ``Bearer <token>`` 的有效值。"""
+def _bearer_token(value: str) -> str:
+    """从 ``Authorization`` 头里取出 Bearer 凭据原文；非 Bearer 形态时返回空串。"""
     text = value.strip()
-    return text.lower().startswith("bearer") and len(text) > len("bearer ")
+    if not text.lower().startswith("bearer"):
+        return ""
+    return text[len("bearer") :].strip()
+
+
+def _verified_user_id(token: str) -> int | None:
+    """本地验签并取 ``user_id`` claim；凭据无效 / 过期 / 非 access token 返回 ``None``。
+
+    只做纯 CPU 的验签（签名 + ``exp`` + token 类型），**不查库**：共享 MCP 每个请求
+    都要判一次，而「这个用户还在不在、是否已停用」由上游 REST 的 JWT 校验与工具内
+    的 ORM 查询负责，本函数只回答「这张票是不是本系统签发、过期没有」。
+    """
+    if not token:
+        return None
+
+    from ninja_jwt.exceptions import TokenError
+    from ninja_jwt.tokens import AccessToken
+
+    try:
+        payload: Any = AccessToken(token)
+    except TokenError:
+        return None
+
+    claimed = payload.get(USER_ID_CLAIM)
+    return claimed if isinstance(claimed, int) else None
 
 
 async def _send_401(send: Any) -> None:

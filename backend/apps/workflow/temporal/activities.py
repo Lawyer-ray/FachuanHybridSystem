@@ -3,8 +3,8 @@
 Activity 是普通 Python 函数，没有确定性约束。
 可以直接调 Django ORM、LLM Service、其他 Django App。
 
-所有涉及同步 I/O（LLM HTTP、ORM、文件）的 activity 必须使用
-``asyncio.to_thread()`` 包装，防止阻塞 Temporal worker 的事件循环。
+同步 I/O 不占用 Temporal worker 的事件循环：涉及 ORM 的长任务用
+``parallel_db``，纯文件和计算任务用 ``asyncio.to_thread``。
 """
 
 from __future__ import annotations
@@ -239,7 +239,6 @@ async def apply_arrangement(case_id: int, arrangement: list[dict]) -> None:
     因此这里先把材料按分组键聚合，再在每组内按其在排列中的先后顺序调用
     ``save_group_order`` 写入 ``sort_index``。
     """
-    import asyncio
     from collections import OrderedDict
 
     from apps.cases.models import CaseMaterial
@@ -290,6 +289,7 @@ async def apply_arrangement(case_id: int, arrangement: list[dict]) -> None:
 
     # 4. 逐组写排序（同步 ORM + 事务，放线程池避免阻塞事件循环）
     from apps.cases.services.material.wiring import build_case_material_service
+    from apps.core.infrastructure.db_workers import parallel_db
 
     service = build_case_material_service()
 
@@ -306,7 +306,7 @@ async def apply_arrangement(case_id: int, arrangement: list[dict]) -> None:
                 perm_open_access=True,
             )
 
-    await asyncio.to_thread(_save_all)
+    await parallel_db(_save_all)()
 
 
 # ── 起诉状生成 ────────────────────────────────────────────
@@ -348,10 +348,9 @@ async def generate_complaint(case_id: int, feedback: str | None = None) -> dict:
     """生成起诉状
 
     通过 LitigationGenerationService 生成起诉状。
-    该服务是同步的（内部调用 LLM HTTP），用 asyncio.to_thread 防止阻塞事件循环。
+    该服务是同步的（内部调用 LLM HTTP），用 parallel_db 防止阻塞事件循环。
     """
-    import asyncio
-
+    from apps.core.infrastructure.db_workers import parallel_db
     from apps.documents.services.generation.litigation_context_builder import LitigationContextBuilder
     from apps.documents.services.generation.litigation_generation_service import LitigationGenerationService
 
@@ -368,7 +367,7 @@ async def generate_complaint(case_id: int, feedback: str | None = None) -> dict:
             case_data["revision_feedback"] = feedback
         return service.generate_complaint(case_data)
 
-    result = await asyncio.to_thread(_generate)
+    result = await parallel_db(_generate)()
     return {"result": result}
 
 
@@ -427,13 +426,13 @@ async def download_litigation_document(case_id: int) -> dict:
     """生成并返回诉讼文书（起诉状 DOCX）
 
     通过 LitigationGenerationService 渲染文档。
-    该服务是同步的（ORM + 文件 I/O + LLM）且只渲染不持久化，用 asyncio.to_thread
+    该服务是同步的（ORM + 文件 I/O + LLM）且只渲染不持久化，用 parallel_db
     防止阻塞；字节流以 base64 随步骤输出返回（与 MCP 下载工具同信封），避免步骤
     报成功却没有任何文书产物。
     """
-    import asyncio
     import base64
 
+    from apps.core.infrastructure.db_workers import parallel_db
     from apps.documents.services.generation.litigation_generation_service import LitigationGenerationService
 
     service = LitigationGenerationService()
@@ -447,7 +446,7 @@ async def download_litigation_document(case_id: int) -> dict:
             "data_base64": base64.b64encode(doc_bytes).decode(),
         }
 
-    return await asyncio.to_thread(_download)
+    return await parallel_db(_download)()
 
 
 # ── DynamicWorkflow 通用 Activity ────────────────────────────
@@ -795,9 +794,9 @@ def _get_mcp_tools() -> dict[str, Any]:
 async def execute_mcp_tool(mcp_tool_name: str, kwargs: dict) -> dict:
     """通用 MCP 工具调度器 —— 根据 tool name 动态调用对应 MCP 函数
 
-    MCP 工具都是同步函数，这里用 asyncio.to_thread 包装。
+    MCP 工具是同步函数，可能间接读写 ORM。
     """
-    import asyncio
+    from apps.core.infrastructure.db_workers import parallel_db
 
     fn = _get_mcp_tools().get(mcp_tool_name)
     if fn is None:
@@ -808,7 +807,7 @@ async def execute_mcp_tool(mcp_tool_name: str, kwargs: dict) -> dict:
     # 签名里根本没有 `case_id` → `fn(**kwargs)` 直接 TypeError，整个 run failed，
     # 错误还被包成通用失败看不出原因。这里只丢多余键，并留痕。
     accepted_kwargs = _filter_kwargs_by_signature(fn, kwargs)
-    result = await asyncio.to_thread(fn, **accepted_kwargs)
+    result = await parallel_db(fn)(**accepted_kwargs)
     return result if isinstance(result, dict) else {"data": result}
 
 

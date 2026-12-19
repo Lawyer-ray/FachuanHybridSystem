@@ -6,6 +6,7 @@ requires-python = ">=3.12"
 dependencies = [
     # --- Django 核心 ---
     "django==6.1.4",
+    "asgiref==3.14.0",  # ThreadSensitiveContext(executor=...)：断线续跑独占 ORM 线程
     "django-cors-headers==4.9.0",
     "django-nested-admin==4.1.6",
     "django-ninja==1.8.0",

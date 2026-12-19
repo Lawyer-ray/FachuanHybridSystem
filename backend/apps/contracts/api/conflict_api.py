@@ -74,7 +74,9 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
     if lawyer_id is None:
         return _degraded("无法确定发起人，未进行利冲检索")
 
-    names = [n.strip() for n in payload.names if n and n.strip()]
+    # 只滤空名，**不 strip**：服务层 `_dedupe_names` 刻意保留原文，原文是
+    # `name_variants` 的第 2 个精确检索变体（OA 里带首尾空格的名字只有原文能命中）。
+    names = [n for n in payload.names if n and n.strip()]
     if not names:
         return _degraded("未提供当事人名称")
     if len(names) > MAX_NAMES:
@@ -102,7 +104,7 @@ async def check_contract_conflicts(request: HttpRequest, payload: ConflictCheckI
 # ======================================================================
 #
 # 「OA 登录态已失效，请重新扫码登录」这句话本身没有可执行性：律师不知道去哪儿点。
-# 这两个端点把「拉起扫码窗口」做成动作，状态由 `OaLoginManager` 在进程内持有：
+# 这两个端点把「拉起扫码窗口」做成动作，状态由 `OaLoginManager` 在进程内按律师各持一份：
 # - POST：无凭据就报 400；已有一个窗口在等扫码时不重复开（幂等）；
 # - GET：给前端轮询，running / success / failed 都带一句人话。
 #
@@ -149,5 +151,5 @@ async def get_oa_login_status(request: HttpRequest) -> Any:
     """查询扫码登录进展（前端轮询，成功后自动重查利冲）。"""
     from apps.contracts.services.contract.conflict.oa_login import OaLoginManager
 
-    _lawyer_id_of(request)  # 仅做身份校验：状态是进程级的，不按人隔离
-    return OaLoginManager.instance().status()
+    # 只能读自己的那一份会话：状态若进程级共享，别人轮询就能拿到这里的二维码
+    return OaLoginManager.for_lawyer(_lawyer_id_of(request)).status()

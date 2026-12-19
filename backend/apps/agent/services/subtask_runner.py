@@ -149,6 +149,7 @@ def _drain(child: AgentSession, record: AgentSubtask) -> int:
     安全：子 agent 的进程里压根没有写工具可调，中途抓到的提示注入没有
     可作用的对象。
     """
+    from .chat.persist import run_background_db
     from .chat_service import stream_chat
 
     selection = subtask_service.readonly_tool_selection()
@@ -169,7 +170,7 @@ def _drain(child: AgentSession, record: AgentSubtask) -> int:
                 await _forward_frame(bus, envelope, event)
         return count
 
-    return asyncio.run(_run())
+    return asyncio.run(run_background_db(_run))
 
 
 def _is_forwardable(event: dict[str, Any]) -> bool:

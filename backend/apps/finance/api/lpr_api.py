@@ -15,6 +15,7 @@ from django.utils import timezone
 from ninja import Router
 
 from apps.core.exceptions import NotFoundError, PermissionDenied, ValidationException
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.security.admin_access import is_admin_user
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.finance.schemas.lpr_schemas import (
@@ -59,7 +60,7 @@ def _submit_lpr_sync_if_needed() -> Future[dict]:
 
     with _lpr_sync_future_lock:
         if _lpr_sync_future is None or _lpr_sync_future.done():
-            _lpr_sync_future = _LPR_SYNC_POOL.submit(LPRSyncService().sync_if_needed)
+            _lpr_sync_future = _LPR_SYNC_POOL.submit(db_worker(LPRSyncService().sync_if_needed))
         return _lpr_sync_future
 
 

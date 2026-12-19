@@ -194,7 +194,7 @@ class TestEditorConfigEndpoint:
         assert "docserver_url" not in body
 
     def test_long_encoded_folder_file_url_survives_session_upsert(
-        self, api_client: Client, cfg_ready: Any, user: Any
+        self, api_client: Client, cfg_ready: Any, user: Any, tmp_path: Any
     ) -> None:
         """回归（2026-10-27 真机 500）：长中文文件名的 folder-file 路径必须能建会话。
 
@@ -205,14 +205,22 @@ class TestEditorConfigEndpoint:
         """
         from urllib.parse import quote
 
+        from apps.contracts.models import ContractFolderBinding
+        from apps.contracts.models.party import ContractAssignment
         from apps.onlyoffice.models import EditorSession
+        from apps.testing.factories import ContractFactory
 
         # 虚构当事人：只借「案由级长文件名」的形态，不带真实案件信息
         real_name = (
             "1-民商事合同（甲公司诉乙公司、丙公司、丁公司及第三人戊公司"
             "建设工程施工合同纠纷执行异议之诉一案测试用超长文件名）V2_20261020.docx"
         )
-        file_url = f"/api/v1/contracts/386/folder-file?subpath={quote(real_name)}"
+        # 签发端按域判权（b-0244-f1）：必须是「本人被指派 + 绑定文件夹 + 文件在位」
+        contract = ContractFactory()
+        ContractAssignment.objects.create(contract=contract, lawyer=user, is_primary=True)
+        (tmp_path / real_name).write_bytes(b"PK\x03\x04fake-docx")
+        ContractFolderBinding.objects.create(contract=contract, folder_path=str(tmp_path))
+        file_url = f"/api/v1/contracts/{contract.pk}/folder-file?subpath={quote(real_name)}"
         assert len(file_url) > 500, "回归前提：编码后路径必须真的超旧上限"
 
         r = api_client.get(
@@ -227,6 +235,23 @@ class TestEditorConfigEndpoint:
         session = EditorSession.objects.filter(task_type="contract_folder", source_path=file_url, user=user).first()
         assert session is not None
         assert len(session.document_key) == 32
+
+    def test_rejects_other_users_file_path(self, cfg_ready: Any, task_with_result: Any) -> None:
+        """签发端必须判对象级权限（b-0244-f1）：修复前他人路径返回 200 并写下会话行。"""
+        from apps.onlyoffice.models import EditorSession
+        from apps.testing.factories import LawyerFactory
+        from ninja_jwt.tokens import RefreshToken
+
+        other = LawyerFactory(username="oo_outsider")
+        c = Client()
+        c.defaults["HTTP_AUTHORIZATION"] = f"Bearer {RefreshToken.for_user(other).access_token}"
+        for file_url in (
+            f"/api/v1/contract-review/{task_with_result.id}/download",
+            "/api/v1/contracts/999999/folder-file?subpath=a.docx",
+        ):
+            r = c.get("/api/v1/onlyoffice/editor-config", {"file_url": file_url, "file_name": "a.docx"})
+            assert r.status_code == 403, f"越权路径被签出了 config: {file_url}"
+        assert not EditorSession.objects.filter(task_id=task_with_result.id, user=other).exists()
 
 
 class TestFileProxyEndpoint:
@@ -465,10 +490,13 @@ class TestSaveCallback:
         assert r.json() == {"error": 1}
 
     def test_same_doc_same_key_across_users(self, session_ctx: Any, api_client: Client, user: Any) -> None:
-        """两名律师同开同一份合同 → 同一 document key（DS 实时协同的前提）。"""
+        """同一文档换人打开仍是同一 document key（DS 实时协同的前提）。
+
+        签发端对他人任务只放行超管（b-0244-f1），故第二位用户取超管。
+        """
         from apps.testing.factories import LawyerFactory
 
-        other = LawyerFactory(username="oo_collaborator")
+        other = LawyerFactory(username="oo_collaborator", is_superuser=True)
         from ninja_jwt.tokens import RefreshToken
 
         c2 = Client()

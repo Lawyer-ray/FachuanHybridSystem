@@ -1,6 +1,9 @@
 """Module for browse policy."""
 
 import logging
+import os
+import shutil
+import subprocess
 import sys
 
 from django.conf import settings
@@ -11,6 +14,76 @@ from apps.core.utils.path import Path
 from .path_validator import FolderPathValidator
 
 logger = logging.getLogger(__name__)
+
+# 打开文件夹的子进程超时：文件管理器正常几百毫秒内返回，5 秒不返回按失败处理，
+# 避免请求线程被挂死。
+OPEN_FOLDER_TIMEOUT_SECONDS = 5
+
+_NO_GRAPHICAL_DESKTOP_REASON = "服务器无图形桌面，请在客户端打开或复制路径"
+
+
+def open_folder_in_os(path: str) -> tuple[bool, str]:
+    """用操作系统文件管理器打开本地文件夹，返回 ``(是否成功, 失败原因)``。
+
+    旧实现用 ``subprocess.Popen`` 裸启动，只有「能否 fork」这一个信号：在没有图形
+    桌面的服务器上（Linux 无 DISPLAY）xvfb 都不存在时 ``xdg-open`` 立刻非零退出，
+    请求却照样回 success=True——前端表现为「点了没反应」。这里改为同步执行并检查
+    returncode，把真实结果回传给调用方。
+    """
+    if sys.platform == "darwin":
+        program = "open"
+    elif sys.platform.startswith("win"):
+        program = "explorer"
+    else:
+        if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            return False, _NO_GRAPHICAL_DESKTOP_REASON
+        program = "xdg-open"
+
+    executable = shutil.which(program)
+    if executable is None:
+        return False, f"系统未安装 {program} 命令，{_NO_GRAPHICAL_DESKTOP_REASON}"
+
+    try:
+        completed = subprocess.run(
+            [executable, str(path)],
+            timeout=OPEN_FOLDER_TIMEOUT_SECONDS,
+            capture_output=True,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, f"打开文件夹超时（{program} {OPEN_FOLDER_TIMEOUT_SECONDS} 秒未返回）"
+    except OSError as e:
+        # 不把异常原文回传前端（CodeQL py/stack-trace-exposure）；详情只落服务端日志
+        logger.warning("无法启动 %s 打开文件夹: %s", program, e)
+        return False, f"无法启动 {program} 打开文件夹（详情见服务端日志）"
+
+    if completed.returncode != 0:
+        return False, f"打开文件夹失败（{program} 退出码 {completed.returncode}）"
+    return True, ""
+
+
+def is_open_folder_allowed(folder_path: str) -> bool:
+    """「打开文件夹」接口的路径白名单（与浏览根同源）。
+
+    旧实现两处各自硬编码 ``Path.home() ∪ /Volumes ∪ MEDIA_ROOT``：Linux 上
+    浏览根默认含 ``/mnt``（数据盘常见），浏览树里看得见也能绑定，点「打开文件夹」
+    却 403。现在统一取 ``FolderBrowsePolicy().get_browse_roots()`` ∪ home ∪ MEDIA_ROOT。
+    """
+    from django.conf import settings
+
+    target = Path(str(folder_path)).expanduser().resolve()
+    roots = [
+        *FolderBrowsePolicy().get_browse_roots(),
+        Path.home().resolve(),
+        Path(str(settings.MEDIA_ROOT)).resolve(),
+    ]
+    for root in roots:
+        try:
+            if target.is_relative_to(Path(str(root)).resolve()):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
 
 
 class FolderBrowsePolicy:

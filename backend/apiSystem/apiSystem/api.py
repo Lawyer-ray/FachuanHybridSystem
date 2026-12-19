@@ -47,7 +47,8 @@ class UTF8JSONRenderer(BaseRenderer):
         from apps.insight.services.capture import capture_api_response
 
         capture_api_response(request, data, response_status)
-        return json.dumps(data, ensure_ascii=False, default=str)
+        # 保留 default=str 的日期时间、Decimal 和枚举格式，只移除分隔符空格。
+        return json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
 # ============================================================
@@ -57,6 +58,8 @@ class UTF8JSONRenderer(BaseRenderer):
 _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "系统", "description": "系统信息与健康检查"},
     {"name": "资源监控", "description": "服务器资源使用与监控"},
+    {"name": "仪表盘", "description": "工作台仪表盘统计"},
+    {"name": "全局搜索", "description": "跨业务全局搜索"},
     {"name": "JWT认证", "description": "JWT 令牌获取与验证"},
     {"name": "认证登录", "description": "用户登录、登出与信息"},
     {"name": "律师管理", "description": "律师信息管理"},
@@ -67,6 +70,7 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "客户证件", "description": "客户身份证件管理"},
     {"name": "财产线索", "description": "客户财产线索管理"},
     {"name": "客户导入", "description": "批量导入客户数据"},
+    {"name": "客户上传链接", "description": "客户自助上传材料链接"},
     {"name": "案件管理", "description": "案件信息管理"},
     {"name": "案件当事人", "description": "案件当事人管理"},
     {"name": "案件指派", "description": "案件律师指派"},
@@ -87,6 +91,7 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "文件夹绑定", "description": "合同文件夹绑定"},
     {"name": "文件夹自动捕获", "description": "合同文件夹自动捕获"},
     {"name": "合同审查", "description": "AI 合同审查"},
+    {"name": "回传件核对", "description": "回传件与原件差异核对"},
     {"name": "文件模板", "description": "文档模板管理"},
     {"name": "文件夹模板", "description": "文件夹模板管理"},
     {"name": "替换词", "description": "文档占位符/替换词管理"},
@@ -94,12 +99,14 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "诉讼文书生成", "description": "AI 辅助诉讼文书生成"},
     {"name": "授权委托材料生成", "description": "授权委托书材料生成"},
     {"name": "财产保全材料生成", "description": "财产保全材料生成"},
+    {"name": "续封申请书", "description": "财产保全续封申请书生成"},
     {"name": "案件模板下载", "description": "案件模板文件下载"},
     {"name": "外部模板", "description": "外部文档模板管理"},
     {"name": "证据管理", "description": "证据材料管理"},
     {"name": "案件材料整理", "description": "案件证据材料分类整理"},
     {"name": "模拟庭审", "description": "AI 模拟庭审"},
     {"name": "案例检索", "description": "法律案例检索"},
+    {"name": "域外法查明", "description": "东盟域外法条查明与核验"},
     {"name": "梳理聊天记录", "description": "聊天记录梳理与导出"},
     {"name": "买卖纠纷计算", "description": "买卖合同纠纷利息计算"},
     {"name": "LPR利率", "description": "LPR 利率查询"},
@@ -111,10 +118,13 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "一张网担保", "description": "一张网担保信息查询"},
     {"name": "OA立案", "description": "OA 系统自动立案"},
     {"name": "OA盖章", "description": "OA 系统文书盖章申请"},
+    {"name": "OA归档", "description": "OA 系统文书归档"},
     {"name": "要素式转换", "description": "传统文书转要素式文书"},
     {"name": "LLM 服务", "description": "大语言模型服务接口"},
     {"name": "性能监控", "description": "自动化性能监控"},
     {"name": "文档处理", "description": "文档内容提取与处理"},
+    {"name": "文档解析", "description": "文档版面解析（MinerU / Textin）"},
+    {"name": "DOC 转 DOCX", "description": "DOC 文档转 DOCX"},
     {"name": "自动命名", "description": "AI 自动文件命名"},
     {"name": "AI工具", "description": "AI 集成工具接口"},
     {"name": "验证码识别", "description": "验证码 AI 识别"},
@@ -127,6 +137,8 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "企业数据查询", "description": "企业工商信息查询"},
     {"name": "重要日期提醒", "description": "案件重要日期提醒"},
     {"name": "收件箱", "description": "消息收件箱"},
+    {"name": "快递查询", "description": "快递物流轨迹查询"},
+    {"name": "任务队列", "description": "后台任务队列查询"},
     {"name": "案件工作人员", "description": "案件工作人员联系方式管理"},
     {"name": "社交登录", "description": "微信/Google 等社交平台登录"},
     {"name": "工作流引擎", "description": "诉讼工作流管理与审批"},
@@ -456,12 +468,20 @@ def liveness_probe(request: HttpRequest) -> dict[str, Any]:
 
 
 @api_v1.get("/health/ready", tags=["系统"])
-def readiness_probe(request: HttpRequest) -> dict[str, Any]:
+def readiness_probe(request: HttpRequest) -> HttpResponse:
     """
     就绪探针 (Kubernetes readiness probe)
     检查应用是否可以接收流量
     """
-    return HealthChecker.readiness_check()
+    # 未就绪必须回 503（K8s / 负载均衡据此摘流量），ninja 默认会把 dict 渲染成 200；
+    # 两个分支都直接构造 HttpResponse，JSON body 形状因此保持一致。
+    result = HealthChecker.readiness_check()
+    status_code = 200 if result.get("status") == "ready" else 503
+    return HttpResponse(
+        json.dumps(result, ensure_ascii=False),
+        content_type="application/json",
+        status=status_code,
+    )
 
 
 # ============================================================

@@ -242,6 +242,22 @@ class TestConcurrency:
         assert entails.calls == 5 * 4 // 2 * 2, "5 栏 = C(5,2) × 2 = 20 个方向"
 
 
+class TestConcurrencyDocsMatchConstant:
+    """docstring 里的并发口径必须等于 ``ENTAIL_CONCURRENCY``（b-0030-f7）。
+
+    模块说明曾写「并发 4 / 闸门 4」，常量早因真机事故降到 2——读文档的人会按 4 路并发
+    估算阶段耗时。数字只认常量，别在说明里复述一份会漂移的值。
+    """
+
+    def test_module_docstring_matches_constant(self) -> None:
+        module_doc = entail.__doc__ or ""
+        assert f"并发 {entail.ENTAIL_CONCURRENCY}" in module_doc
+        assert f"闸门 {entail.ENTAIL_CONCURRENCY}" in module_doc
+
+    def test_prefetch_docstring_matches_constant(self) -> None:
+        assert f"闸门 {entail.ENTAIL_CONCURRENCY}" in (entail.SyncEntails.prefetch.__doc__ or "")
+
+
 class TestParseEntailsKeyedFallback:
     """整段不是 JSON 时的兜底：只认具名键、只认唯一取值。
 

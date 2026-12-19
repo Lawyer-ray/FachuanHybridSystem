@@ -338,6 +338,13 @@ class CourtSMSService(SMSCaseBindingMixin, SMSDocumentMixin, SMSDownloadMixin):
 
         if received_at is None:
             received_at = timezone.now()
+        elif timezone.is_naive(received_at):
+            # naive 时间必须在这里补齐 Django 默认时区：幂等桶用 ``received_at.timestamp()``，
+            # 而 naive 的 timestamp() 按**进程 OS 时区**取 epoch，与落库时 Django 按
+            # ``TIME_ZONE`` 猜不同源——进程时区≠TIME_ZONE（UTC 的 CI runner 等）时，同一条
+            # 送达事件用 naive 与 aware 两种写法提交会落进相差 8 小时的两个桶，10 分钟去重
+            # 失效。入口归一化口径与 ``apps/contracts/api/oa_backfill_bot_api.py`` 一致。
+            received_at = timezone.make_aware(received_at)
 
         normalized_content = (content or "").strip()
 

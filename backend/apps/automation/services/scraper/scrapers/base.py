@@ -209,13 +209,16 @@ class BaseScraper:
         Returns:
             截图文件路径
         """
+        import os
         import tempfile
         from pathlib import Path
 
-        filename = f"{name}_{self.task.id}_{timezone.now().strftime('%Y%m%d_%H%M%S')}.png"
-        filepath = Path(tempfile.gettempdir()) / filename
-
         assert self.page is not None, "浏览器页面未初始化，请先调用 execute()"
+        # mkstemp：随机名、创建即 0600、O_EXCL —— 不跟随符号链接，其他用户不可读
+        stamp = timezone.now().strftime("%Y%m%d_%H%M%S")
+        fd, tmp_name = tempfile.mkstemp(prefix=f"{name}_{self.task.id}_{stamp}_", suffix=".png")
+        os.close(fd)
+        filepath = Path(tmp_name)
         self.page.screenshot(path=str(filepath))
         logger.info("截图已保存: %s", filepath)
 

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
+import inspect
 import logging
 import re
 import threading
@@ -25,16 +25,21 @@ logger = logging.getLogger(__name__)
 class RequestIdMiddleware:
     """双模中间件：sync 链直接执行，async 链返回协程由 Django handler await。
 
-    不设置 async_capable=True，让 Django 用 sync_to_async 包装本中间件。
-    __call__ 在线程中运行，async 路径返回协程由 Django handler await。
+    声明 sync_capable/async_capable=True，使 ASGI 下的中间件栈保持 async；
+    async 链上给实例打 inspect.markcoroutinefunction，Django 才按协程函数处理它。
     """
+
+    sync_capable = True
+    async_capable = True
 
     _is_async: bool
     get_response: Callable[..., Any]
 
     def __init__(self, get_response: Callable[[HttpRequest], HttpResponse]) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
         request_id = self._extract_request_id(request)

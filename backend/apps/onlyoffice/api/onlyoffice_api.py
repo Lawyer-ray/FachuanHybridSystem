@@ -24,7 +24,7 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
-from apps.core.exceptions import ValidationException
+from apps.core.exceptions import PermissionDenied, ValidationException
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..config import aget_config, get_config
@@ -39,7 +39,7 @@ from ..services.callback_service import (
     session_id_for_path,
 )
 from ..services.demo_session import DEMO_ACTORS
-from ..services.file_proxy import fetch_internal_file, resolve_user
+from ..services.file_proxy import can_access_path, fetch_internal_file, resolve_user
 from ..services.signing import (
     build_editor_config,
     decode_callback_token,
@@ -122,7 +122,11 @@ async def get_editor_config(  # pragma: no cover
     # 反解落盘目标，没会话就只能回 error 1（DS 报「未知 document key」，
     # 表现为点了保存文件纹丝不动）。
     if hit is not None:
-        domain, owner, _rest = hit
+        domain, owner, rest = hit
+        # 签发端必须与 `/onlyoffice/file` 同口径判权：下面会为请求者 upsert 会话行并
+        # 签出该路径的文件令牌，不判属主就是「任意登录用户可对他人任务/文件夹建会话」。
+        if not await sync_to_async(can_access_path)(domain, owner, rest, user):
+            raise PermissionDenied(message="无权访问该文件", code="PERMISSION_DENIED")
         if domain.key == "contract_review":
             _, document_key = await sync_to_async(get_or_refresh_session)(
                 task_id=owner, user=user, source_path=file_url, version=version

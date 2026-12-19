@@ -42,6 +42,7 @@ from django.utils import timezone
 
 from ...models import AgentSession
 from ...models.synthesis import AgentSynthesis, AgentSynthesisJob
+from ..chat.persist import run_background_db
 from .control_flow import MUST_PROPAGATE
 from .pipeline import NoUsableCandidatesError, SynthesisRequest, run_synthesis_pipeline
 
@@ -248,7 +249,7 @@ def run_synthesis_job(job_id: str) -> dict[str, Any]:
         logger.info("综合结论任务未认领（已取消 / 已在跑 / 已结束）job=%s", job_id)
         return {"job_id": job_id, "skipped": True}
     try:
-        status = asyncio.run(_supervise(job_id))
+        status = asyncio.run(run_background_db(_supervise, job_id))
     except MUST_PROPAGATE:
         raise
     except BaseException:

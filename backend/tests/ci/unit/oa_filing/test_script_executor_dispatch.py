@@ -220,8 +220,11 @@ class TestExecuteFiling:
         ensure_case.assert_called_once_with(8, user)
 
 
+# 下面 4 条会走 `_execute_session_job` → `heartbeat()` → `db_worker(touch_heartbeat)`：
+# db_worker 的线程收尾要 close_if_unusable_or_obsolete()，pytest-django 的 DB blocker
+# 会在 ensure_connection 里抛 RuntimeError，所以必须有 db fixture（模型仍由 MagicMock 桩替）。
 class TestRunInThread:
-    def test_success_marks_completed(self, monkeypatch: pytest.MonkeyPatch):
+    def test_success_marks_completed(self, monkeypatch: pytest.MonkeyPatch, db: Any):
         _bridge(monkeypatch)
         with patch("apps.oa_filing.models.FilingSession") as model:
             from apps.oa_filing.models import SessionStatus
@@ -230,7 +233,7 @@ class TestRunInThread:
             kwargs = model.objects.filter.return_value.update.call_args.kwargs
         assert kwargs["status"] == SessionStatus.COMPLETED
 
-    def test_failure_marks_failed_with_friendly_message(self, monkeypatch: pytest.MonkeyPatch):
+    def test_failure_marks_failed_with_friendly_message(self, monkeypatch: pytest.MonkeyPatch, db: Any):
         _bridge(monkeypatch, error=RuntimeError("Connection timed out"))
         with patch("apps.oa_filing.models.FilingSession") as model:
             from apps.oa_filing.models import SessionStatus
@@ -301,7 +304,7 @@ class TestExecuteStamp:
 
 
 class TestRunStampInThread:
-    def test_success_and_failure_paths(self, monkeypatch: pytest.MonkeyPatch):
+    def test_success_and_failure_paths(self, monkeypatch: pytest.MonkeyPatch, db: Any):
         with patch("apps.oa_filing.models.StampSession") as model:
             from apps.oa_filing.models import StampSessionStatus
 
@@ -385,7 +388,7 @@ class TestExecuteArchive:
 
 
 class TestRunArchiveInThread:
-    def test_success_and_failure_paths(self, monkeypatch: pytest.MonkeyPatch):
+    def test_success_and_failure_paths(self, monkeypatch: pytest.MonkeyPatch, db: Any):
         with patch("apps.oa_filing.models.ArchiveSession") as model:
             from apps.oa_filing.models import ArchiveSessionStatus
 

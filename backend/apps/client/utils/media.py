@@ -7,6 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from django.conf import settings
+from django.core.signals import setting_changed
 
 logger = logging.getLogger(__name__)
 
@@ -14,6 +15,24 @@ logger = logging.getLogger(__name__)
 _cached_media_root: Path | None = None
 _cached_media_root_str: str | None = None
 _cached_media_url: str | None = None
+
+
+def _reset_media_cache(sender: object | None = None, setting: str | None = None, **kwargs: object) -> None:
+    """MEDIA_ROOT/MEDIA_URL 变化（含 override_settings 进出）时清空两层缓存。
+
+    缓存是进程级全局，不失效会把首次读到的 MEDIA 配置钉住：
+    后续用例 override_settings(MEDIA_ROOT/MEDIA_URL=...) 仍拿到旧 URL。
+    """
+    global _cached_media_root, _cached_media_root_str, _cached_media_url
+    if setting not in {"MEDIA_ROOT", "MEDIA_URL"}:
+        return
+    _cached_media_root = None
+    _cached_media_root_str = None
+    _cached_media_url = None
+    resolve_media_url.cache_clear()
+
+
+setting_changed.connect(_reset_media_cache, dispatch_uid="apps.client.utils.media.reset_media_cache")
 
 
 def _get_media_root() -> tuple[Path, str, str]:

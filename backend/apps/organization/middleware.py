@@ -8,7 +8,7 @@ ApiTrailingSlashMiddleware: 去除 API 路径尾部斜杠。
 
 from __future__ import annotations
 
-import asyncio
+import inspect
 from typing import Any, cast
 
 from django.conf import settings
@@ -16,6 +16,7 @@ from django.core.cache import cache
 from django.http import HttpRequest, HttpResponse
 
 from apps.core.infrastructure.cache import CacheKeys, CacheTimeout
+from apps.core.middleware.probe_paths import LIVENESS_PATHS, probe_path
 from apps.organization.models import Lawyer
 
 from .services.wiring import build_org_access_computation_service
@@ -24,21 +25,25 @@ from .services.wiring import build_org_access_computation_service
 class OrgAccessMiddleware:
     """为认证用户设置 request.org_access。双模：async 链使用 async cache + sync_to_async ORM。"""
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
+        # 不求值 AuthMiddleware 的惰性用户：带 session cookie 的存活探针也不能碰 DB/缓存。
+        if probe_path(request) in LIVENESS_PATHS:
+            return self.get_response(request)
         user = getattr(request, "user", None)
-        if not user or not user.is_authenticated:
-            return self.get_response(request) if not self._is_async else self._pass(request)
-
         if self._is_async:
             return self._async_dispatch(request, user)
+        if not user or not user.is_authenticated:
+            return self.get_response(request)
         return self._sync_dispatch(request, user)
-
-    async def _pass(self, request: HttpRequest) -> HttpResponse:
-        return cast(HttpResponse, await self.get_response(request))
 
     def _sync_dispatch(self, request: HttpRequest, user: Any) -> HttpResponse:
         org_access = get_or_compute_org_access(user)
@@ -49,12 +54,18 @@ class OrgAccessMiddleware:
     async def _async_dispatch(self, request: HttpRequest, user: Any) -> HttpResponse:
         from asgiref.sync import sync_to_async
 
+        # 仅带 session 的请求需要在工作线程展开 SimpleLazyObject，避免同步 session I/O。
+        if user is not None and request.COOKIES.get(settings.SESSION_COOKIE_NAME):
+            await sync_to_async(bool)(user)
+        if not user or not user.is_authenticated:
+            return cast(HttpResponse, await self.get_response(request))
+
         cache_key = CacheKeys.user_org_access(user.id)
         org_access = await cache.aget(cache_key)
 
         if org_access is None:
             # ORM 查询用 sync_to_async 包装，cache 用原生 async
-            compute = sync_to_async(build_org_access_computation_service().compute, thread_sensitive=False)
+            compute = sync_to_async(build_org_access_computation_service().compute)
             org_access = await compute(user)
             await cache.aset(cache_key, org_access, CacheTimeout.MEDIUM)
 
@@ -85,16 +96,26 @@ def get_or_compute_org_access(user: Any) -> dict[str, Any] | None:
 class ApiTrailingSlashMiddleware:
     """去除 /api/ 路径的尾部斜杠。双模：纯 CPU 无 I/O。"""
 
+    sync_capable = True
+    async_capable = True
+
     def __init__(self, get_response: Any) -> None:
         self.get_response = get_response
-        self._is_async = asyncio.iscoroutinefunction(get_response)
+        self._is_async = inspect.iscoroutinefunction(get_response)
+        if self._is_async:
+            inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
         path = request.path_info or ""
         if path.startswith("/api/") and path != "/api/" and path.endswith("/"):
             request.path_info = path.rstrip("/")
 
+        if self._is_async:
+            return self._adispatch(request)
         return cast(HttpResponse, self.get_response(request))
+
+    async def _adispatch(self, request: HttpRequest) -> HttpResponse:
+        return cast(HttpResponse, await self.get_response(request))
 
 
 def invalidate_user_org_cache(user_id: int) -> None:

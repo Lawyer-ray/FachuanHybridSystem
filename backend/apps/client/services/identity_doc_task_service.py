@@ -31,6 +31,8 @@ logger = logging.getLogger("apps.client")
 
 RECOGNIZE_TASK_TARGET = "apps.client.tasks.execute_identity_doc_recognition"
 _RECOGNIZE_UPLOAD_REL_DIR = "client_docs/recognize"
+# 任务把失败/跳过写进 result 而不外抛：队列 status 仍是 success，轮询按 result 内的业务状态还原 failure
+_FAILED_RESULT_STATUSES = frozenset({"failed", "skipped"})
 
 
 class IdentityDocTaskService:
@@ -51,7 +53,10 @@ class IdentityDocTaskService:
         normalized_doc_type = (doc_type or "").strip() or "id_card"
         rel_path, _saved_name = save_uploaded_file(uploaded_file, rel_dir=_RECOGNIZE_UPLOAD_REL_DIR)
 
-        submitted = False
+        # 先提交记录、再入队（仓库口径，见 converter_service）：事务内入队时一旦回滚，
+        # 这里会删掉上传文件而队列任务仍在，worker 首行 read_bytes 必 FileNotFoundError。
+        record_id: int | None = None
+        enqueued = False
         try:
             with transaction.atomic():
                 record = ClientIdentityDocParseTask.objects.create(
@@ -59,17 +64,19 @@ class IdentityDocTaskService:
                     status=ClientIdentityDocParseTask.Status.PENDING,
                     created_by=user,
                 )
-                q_task_id = get_task_service_port().submit_task(
-                    RECOGNIZE_TASK_TARGET,
-                    rel_path,
-                    normalized_doc_type,
-                )
-                record_id = record.id
-                ClientIdentityDocParseTask.objects.filter(pk=record_id).update(q_task_id=q_task_id)
-            submitted = True
+            record_id = record.id
+            q_task_id = get_task_service_port().submit_task(
+                RECOGNIZE_TASK_TARGET,
+                rel_path,
+                normalized_doc_type,
+            )
+            enqueued = True
+            ClientIdentityDocParseTask.objects.filter(pk=record_id).update(q_task_id=q_task_id)
         finally:
-            if not submitted:
-                # 入队失败不留下永久 PENDING 记录（事务回滚）与孤儿文件
+            if not enqueued:
+                # 入队本身失败：删掉刚建的记录与上传文件，不留永久 PENDING 记录与孤儿文件
+                if record_id is not None:
+                    ClientIdentityDocParseTask.objects.filter(pk=record_id).delete()
                 delete_media_file(rel_path)
         logger.info(
             "证件识别任务已提交",
@@ -90,6 +97,9 @@ class IdentityDocTaskService:
         """
         record = self._resolve_record(task_id, user=user)
         info = TaskQueryService().get_task_status(record.q_task_id or task_id)
+        result = info.get("result")
+        if isinstance(result, dict) and result.get("status") in _FAILED_RESULT_STATUSES:
+            info["status"] = "failure"
         info["task_id"] = task_id
         self._sync_record_status(record, q_status=info["status"])
         return info
