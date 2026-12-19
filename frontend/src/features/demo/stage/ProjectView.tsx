@@ -29,7 +29,7 @@ import {
 } from '@/features/workbench'
 
 import { CLIENT_NAME, CONTRACT_NAME, DEMO_DEAL, DEMO_SERVICE_ITEMS } from '../fixtures'
-import type { ActivityFixture } from '../types'
+import type { ActivityFixture, RevisionFixture } from '../types'
 import { DEMO_TARGETS as T } from '../types'
 
 function todayStr(): string {
@@ -39,10 +39,17 @@ function todayStr(): string {
 
 export type AiState = 'waiting' | 'running' | 'done'
 
+/** 严重度 → 文案标签：与复审台 `RevisionList` 的「N 高 / N 中 / N 低」同口径，0 档不显示 */
+const SEVERITY_LABELS: [RevisionFixture['severity'], string][] = [
+  ['high', '高风险'],
+  ['medium', '中风险'],
+  ['low', '低风险'],
+]
+
 export function ProjectView({
   note,
   aiState,
-  findingsCount,
+  findings,
   onStartReview,
   activity,
   readOnly = false,
@@ -50,7 +57,8 @@ export function ProjectView({
 }: {
   note: string
   aiState: AiState
-  findingsCount: number
+  /** AI 初审的建议：条数与严重度分布都由它算出（不写死数字，避免与 fixture 漂移） */
+  findings: RevisionFixture[]
   onStartReview: () => void
   activity: ActivityFixture[]
   /** 客户法务视角：只读，不出现「打开复审台」 */
@@ -58,6 +66,9 @@ export function ProjectView({
   onBack?: () => void
 }) {
   const today = todayStr()
+  const breakdown = SEVERITY_LABELS.filter(([sev]) => findings.some((f) => f.severity === sev))
+    .map(([sev, label]) => `${label} ${findings.filter((f) => f.severity === sev).length}`)
+    .join(' / ')
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] max-[680px]:px-3 max-[680px]:pt-4">
       {readOnly && (
@@ -96,7 +107,7 @@ export function ProjectView({
                 title="客户来稿 · 保安服务合同"
                 action={
                   <Pill>
-                    {aiState === 'done' ? `AI 初审完成 · ${findingsCount} 条` : aiState === 'running' ? 'AI 初审中…' : '待审查'}
+                    {aiState === 'done' ? `AI 初审完成 · ${findings.length} 条` : aiState === 'running' ? 'AI 初审中…' : '待审查'}
                   </Pill>
                 }
               >
@@ -131,7 +142,7 @@ export function ProjectView({
                 )}
                 {aiState === 'done' && (
                   <div className="mt-3 text-meta text-status-green-fg">
-                    AI 初审完成：{findingsCount} 条建议（高风险 1 / 中 1 / 低 1），等待律师复审。
+                    AI 初审完成：{findings.length} 条建议{breakdown && `（${breakdown}）`}，等待律师复审。
                   </div>
                 )}
               </RailSection>
