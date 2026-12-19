@@ -2035,6 +2035,16 @@
               "title": "Is Our Client"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 100,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -2053,7 +2063,7 @@
             }
           }
         },
-        "description": "按关键字模糊检索当事人（仅返回检索填报所需的精简字段，不携带证件文档）。\n\nis_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。\n空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方\nPartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。",
+        "description": "按关键字模糊检索当事人（仅返回检索填报所需的精简字段，不携带证件文档）。\n\nis_our_client 用于区分检索范围：委托人传 true（我方当事人）、对方当事人传 false。\n空关键词直接返回空：此前会退化成无过滤全表序列化（唯一前端消费方\nPartyPicker 以 enabled: !!kw 保证只在有词时请求，此处是服务端兜底）。\nlimit 防单字符关键词一次返回全库客户（默认 100、上限 200）。",
         "tags": [
           "客户管理"
         ],
@@ -29413,7 +29423,7 @@
             }
           }
         },
-        "description": "获取LPR利率列表.\n\nArgs:\n    request: HTTP请求\n    start_date: 开始日期筛选\n    end_date: 结束日期筛选\n    limit: 返回数量限制\n\nReturns:\n    LPR利率列表",
+        "description": "获取LPR利率列表.\n\n走 LPRRateService 的共享 payload 缓存（按 -effective_date 排序），内存中\n过滤日期与切片 limit，不再每请求两次直查 DB。\n\nArgs:\n    request: HTTP请求\n    start_date: 开始日期筛选\n    end_date: 结束日期筛选\n    limit: 返回数量限制\n\nReturns:\n    LPR利率列表",
         "tags": [
           "LPR利率"
         ],
@@ -33244,7 +33254,7 @@
             }
           }
         },
-        "description": "把一个账号从池子里移除（凭据 + CLI 配置目录一起删）。\n\n为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会\n让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。",
+        "description": "把一个账号从池子里移除（凭据 + CLI 配置目录一起删）。\n\n为什么要能删：账号池是「额度容器」，加了新号之后旧号（离职、换套餐）留着只会\n让轮转把请求分给一个没额度的账号——每次都要多试一轮才落到能用的那个。\n\n账号是部署级全所共用的，删除/注销会立刻影响所有律师，只允许管理员操作。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33300,7 +33310,7 @@
             }
           }
         },
-        "description": "把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。\n\nRaises:\n    HttpError 400: 平台没配（没有 base_url / key）。\n    HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。",
+        "description": "把「AI 平台」里配的网关注册成 qoder 的自定义 provider（一键接自己的模型）。\n\n写的是全所共享的 qoder ``settings.json``，只允许管理员操作。\n\nRaises:\n    HttpError 400: 平台没配（没有 base_url / key）。\n    HttpError 502: Qoder 侧拒绝（例如账号没开通自定义模型）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -33326,7 +33336,7 @@
             }
           }
         },
-        "description": "取消接入（把 qoder 的 settings.json 里那条 provider 删掉）。",
+        "description": "取消接入（把 qoder 的 settings.json 里那条 provider 删掉；仅管理员）。",
         "tags": [
           "Agent 后端登录"
         ],
@@ -68336,6 +68346,14 @@
             ],
             "title": "Default Model"
           },
+          "thinking_levels": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Thinking Levels",
+            "type": "array"
+          },
           "models_age_seconds": {
             "anyOf": [
               {
@@ -69029,7 +69047,7 @@
         "type": "object"
       },
       "AgentSpecIn": {
-        "description": "本轮一个参与方：哪个后端 + 用哪个模型。",
+        "description": "本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。",
         "properties": {
           "kind": {
             "title": "Kind",
@@ -69045,6 +69063,17 @@
               }
             ],
             "title": "Model"
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thinking Level"
           }
         },
         "required": [

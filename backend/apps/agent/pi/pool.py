@@ -281,6 +281,7 @@ class PiProcessPool:
         skill_paths: list[str] | None = None,
         append_system_prompt: str | None = None,
         api_key: str | None = None,
+        thinking_level: str | None = None,
         isolated: bool = False,
         system_prompt: str | None = None,
     ) -> AsyncIterator[PiRpcSession]:
@@ -302,6 +303,9 @@ class PiProcessPool:
             api_key: 本轮编排层指定的网关 key（``RunContext.api_key``），原样转交
                 ``write_pi_config`` 写进 models.json；``None`` 时仍由写函数按
                 ``_next_key`` 轮转（旧行为）。
+            thinking_level: 本轮显式指定的思考档位（``RunContext.thinking_level``），
+                原样转交 ``write_pi_config`` → ``settings.json`` 的
+                ``modelThinkingLevels``；``None`` = 平台默认（旧行为）。
             isolated: 隔离运行（``RunContext.isolated``）。为 ``True`` 时本轮用一次性
                 临时根目录（cwd / ``PI_CODING_AGENT_DIR`` / session 文件都在里面）与
                 临时 pi session id，**不读不写** ``session_id`` 对应的会话历史；本轮结束
@@ -372,8 +376,13 @@ class PiProcessPool:
                     # 否则 async 上下文抛 SynchronousOnlyOperation。
                     from asgiref.sync import sync_to_async
 
+                    # 只有本轮显式给了档位才传 ``thinking_level``：``None`` 时调用
+                    # 形状与引入本参数前逐字一致（老调用方/桩的签名无需变更）。
+                    write_kwargs: dict[str, Any] = {"model_hint": effective_model or "", "api_key": api_key}
+                    if thinking_level is not None:
+                        write_kwargs["thinking_level"] = thinking_level
                     await sync_to_async(write_pi_config, thread_sensitive=True)(
-                        config_dir, self._config.mcp_endpoint, model_hint=effective_model or "", api_key=api_key
+                        config_dir, self._config.mcp_endpoint, **write_kwargs
                     )
                     if system_prompt is not None:
                         # 只会落到隔离目录（上面已拦住非隔离）：覆盖 write_pi_config 刚写的

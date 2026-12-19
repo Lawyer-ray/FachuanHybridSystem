@@ -180,6 +180,15 @@ public final class CopilotStore {
     public var backends: [BackendOption] = []
     public var selectedBackend: String?
     public var selectedModel: String?
+    /// 思考强度（off/low/high/xhigh/max；空串 = 不指定，走后端默认）。
+    public var selectedThinkingLevel: String = ""
+    /// 新会话归属（通用 / 项目 / 子项目）；send 时若当前会话为空先按它建会话。
+    public var selectedScope: SessionScope = .chat
+    /// 新建会话归属候选（项目=合同 / 子项目=案件）。
+    public var scopeOptions: [ScopeOption] = []
+    /// 上下文水位（done 事件或 stats 回填）。
+    public var contextUsage = ContextUsage()
+    public var isCompacting = false
 
     public private(set) var turnOutputTokens: Int = 0
     public private(set) var turnInputTokens: Int = 0
@@ -198,7 +207,32 @@ public final class CopilotStore {
 
     public func loadSessions() async {
         do {
-            sessions = try await api.listSessions(limit: 50)
+            sessions = try await api.listSessions(limit: 100, origin: nil, caseId: nil, contractId: nil)
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func loadScopeOptions() async {
+        do {
+            scopeOptions = try await api.fetchScopeOptions()
+        } catch {
+            // 归属候选是增强信息，拉不到就只显示「通用」
+        }
+    }
+
+    /// 手动压缩上下文（POST /sessions/{id}/compact）。
+    public func compactContext() async {
+        guard let sessionId = currentSessionId, !isCompacting, !isStreaming else { return }
+        isCompacting = true
+        defer { isCompacting = false }
+        do {
+            let receipt = try await api.compact(sessionId: sessionId)
+            if receipt.compacted {
+                contextUsage = ContextUsage(used: receipt.contextUsedTokens, total: receipt.contextTotalTokens)
+            } else {
+                errorMessage = "会话还没有对话历史，无需压缩"
+            }
         } catch {
             errorMessage = Self.errorMessage(for: error)
         }
@@ -214,6 +248,7 @@ public final class CopilotStore {
         messages = []
         approvals = []
         questions = []
+        contextUsage = ContextUsage()
         errorMessage = nil
         isLoadingHistory = true
 
@@ -229,14 +264,18 @@ public final class CopilotStore {
         }
         guard currentSessionId == sessionId else { return }
         await loadPending()
+        if let stats = try? await api.sessionStats(sessionId: sessionId), currentSessionId == sessionId {
+            contextUsage = ContextUsage(used: stats.contextUsedTokens, total: stats.contextTotalTokens)
+        }
         if currentSessionId == sessionId {
             isLoadingHistory = false
         }
     }
 
-    public func newSession(agentKind: String? = nil) async {
+    public func newSession(agentKind: String? = nil, scope: SessionScope? = nil) async {
         do {
-            let session = try await api.createSession(title: "", agentKind: agentKind)
+            let targetScope = scope ?? selectedScope
+            let session = try await api.createSession(title: "", agentKind: agentKind, scope: targetScope)
             if let index = sessions.firstIndex(where: { $0.sessionId == session.sessionId }) {
                 sessions[index] = session
             } else {
@@ -250,6 +289,7 @@ public final class CopilotStore {
             messages = []
             approvals = []
             questions = []
+            contextUsage = ContextUsage()
             errorMessage = nil
         } catch {
             errorMessage = Self.errorMessage(for: error)
@@ -328,7 +368,10 @@ public final class CopilotStore {
         turnCacheReadTokens = 0
         turnCacheWriteTokens = 0
 
-        let agents: [AgentSpec] = selectedBackend.map { [AgentSpec(kind: $0, model: selectedModel)] } ?? []
+        let thinking = selectedThinkingLevel.isEmpty ? nil : selectedThinkingLevel
+        let agents: [AgentSpec] = selectedBackend.map {
+            [AgentSpec(kind: $0, model: selectedModel, thinkingLevel: thinking)]
+        } ?? []
         let api = self.api
 
         streamTask = Task { [weak self] in
@@ -392,6 +435,12 @@ public final class CopilotStore {
                     }
                     if event.type == "error" {
                         self.errorMessage = event.message ?? "请求失败"
+                    }
+                    if event.type == "done", let used = event.contextUsedTokens {
+                        self.contextUsage = ContextUsage(
+                            used: used,
+                            total: event.contextTotalTokens ?? self.contextUsage.total
+                        )
                     }
                 }
                 self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)

@@ -14,9 +14,15 @@ public struct BotChatView: View {
     public let questions: [PendingQuestion]
     public let backends: [BackendOption]
     public let selectedBackend: String?
+    public let selectedModel: String
+    public let selectedThinkingLevel: String
+    public let contextUsage: ContextUsage
+    public let isCompacting: Bool
+    public let scopeOptions: [ScopeOption]
+    public let selectedScope: SessionScope
     public let userName: String?
     public let onSelectSession: (String) -> Void
-    public let onNewSession: () -> Void
+    public let onNewSession: (SessionScope) -> Void
     public let onDeleteSession: (String) -> Void
     public let onSend: (String, [OutgoingAttachment]) -> Void
     public let onStop: () -> Void
@@ -24,6 +30,10 @@ public struct BotChatView: View {
     public let onAnswer: (String, [QuestionAnswerItem], Bool) -> Void
     public let onRate: ((Int, String) -> Void)?
     public let onSelectBackend: ((String) -> Void)?
+    public let onSelectModel: ((String) -> Void)?
+    public let onSelectThinkingLevel: ((String) -> Void)?
+    public let onCompact: (() -> Void)?
+    public let onSelectScope: ((SessionScope) -> Void)?
     public let onLogout: (() -> Void)?
 
     @State private var draft = ""
@@ -35,13 +45,22 @@ public struct BotChatView: View {
         messages: [CopilotMessage], sessions: [AgentSession], currentSessionId: String?,
         isStreaming: Bool, isLoadingHistory: Bool = false,
         approvals: [PendingApproval], questions: [PendingQuestion],
-        backends: [BackendOption], selectedBackend: String?, userName: String? = nil,
-        onSelectSession: @escaping (String) -> Void, onNewSession: @escaping () -> Void,
+        backends: [BackendOption], selectedBackend: String?,
+        selectedModel: String = "", selectedThinkingLevel: String = "",
+        contextUsage: ContextUsage = ContextUsage(), isCompacting: Bool = false,
+        scopeOptions: [ScopeOption] = [], selectedScope: SessionScope = .chat,
+        userName: String? = nil,
+        onSelectSession: @escaping (String) -> Void,
+        onNewSession: @escaping (SessionScope) -> Void = { _ in },
         onDeleteSession: @escaping (String) -> Void,
         onSend: @escaping (String, [OutgoingAttachment]) -> Void, onStop: @escaping () -> Void,
         onApprove: @escaping (String, Bool, String) -> Void,
         onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
         onRate: ((Int, String) -> Void)? = nil, onSelectBackend: ((String) -> Void)? = nil,
+        onSelectModel: ((String) -> Void)? = nil,
+        onSelectThinkingLevel: ((String) -> Void)? = nil,
+        onCompact: (() -> Void)? = nil,
+        onSelectScope: ((SessionScope) -> Void)? = nil,
         onLogout: (() -> Void)? = nil
     ) {
         self.messages = messages; self.sessions = sessions
@@ -49,12 +68,23 @@ public struct BotChatView: View {
         self.isLoadingHistory = isLoadingHistory
         self.approvals = approvals; self.questions = questions
         self.backends = backends; self.selectedBackend = selectedBackend
+        self.selectedModel = selectedModel
+        self.selectedThinkingLevel = selectedThinkingLevel
+        self.contextUsage = contextUsage
+        self.isCompacting = isCompacting
+        self.scopeOptions = scopeOptions
+        self.selectedScope = selectedScope
         self.userName = userName
         self.onSelectSession = onSelectSession; self.onNewSession = onNewSession
         self.onDeleteSession = onDeleteSession; self.onSend = onSend
         self.onStop = onStop; self.onApprove = onApprove
         self.onAnswer = onAnswer; self.onRate = onRate
-        self.onSelectBackend = onSelectBackend; self.onLogout = onLogout
+        self.onSelectBackend = onSelectBackend
+        self.onSelectModel = onSelectModel
+        self.onSelectThinkingLevel = onSelectThinkingLevel
+        self.onCompact = onCompact
+        self.onSelectScope = onSelectScope
+        self.onLogout = onLogout
     }
 
     public var body: some View {
@@ -84,11 +114,14 @@ public struct BotChatView: View {
         .sheet(isPresented: $showSessions) {
             NavigationStack {
                 SessionListView(
-                    sessions: sessions, currentSessionId: currentSessionId, userName: userName,
+                    sessions: sessions, scopeOptions: scopeOptions,
+                    currentSessionId: currentSessionId, userName: userName,
+                    selectedScope: selectedScope,
                     onSelect: { id in showSessions = false; onSelectSession(id) },
-                    onNew: { showSessions = false; onNewSession() },
+                    onNewSession: { scope in showSessions = false; onNewSession(scope) },
                     onDelete: onDeleteSession,
-                    onLogout: onLogout
+                    onLogout: onLogout,
+                    onSelectScope: { onSelectScope?($0) }
                 )
                 .navigationTitle("会话")
                 .navigationBarTitleDisplayMode(.inline)
@@ -100,9 +133,14 @@ public struct BotChatView: View {
         #else
         NavigationSplitView {
             SessionListView(
-                sessions: sessions, currentSessionId: currentSessionId, userName: userName,
-                onSelect: onSelectSession, onNew: onNewSession, onDelete: onDeleteSession,
-                onLogout: onLogout
+                sessions: sessions, scopeOptions: scopeOptions,
+                currentSessionId: currentSessionId, userName: userName,
+                selectedScope: selectedScope,
+                onSelect: onSelectSession,
+                onNewSession: onNewSession,
+                onDelete: onDeleteSession,
+                onLogout: onLogout,
+                onSelectScope: { onSelectScope?($0) }
             )
             .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
         } detail: {
@@ -147,6 +185,27 @@ public struct BotChatView: View {
         }, set: { onSelectBackend?($0) })
     }
 
+    private var currentBackend: BackendOption? {
+        availableBackends.first { $0.kind == selectedBackend } ?? availableBackends.first
+    }
+
+    private var modelOptions: [String] {
+        currentBackend?.models ?? []
+    }
+
+    private var thinkingOptions: [String] {
+        let levels = currentBackend?.thinkingLevels ?? []
+        return levels.isEmpty ? ["off", "low", "high", "xhigh", "max"] : levels
+    }
+
+    private var modelSelectionBinding: Binding<String> {
+        Binding(get: { selectedModel }, set: { onSelectModel?($0) })
+    }
+
+    private var thinkingSelectionBinding: Binding<String> {
+        Binding(get: { selectedThinkingLevel }, set: { onSelectThinkingLevel?($0) })
+    }
+
     private var backendHeader: some View {
         HStack(spacing: FachuanSpacing.xs) {
             if availableBackends.isEmpty {
@@ -154,14 +213,55 @@ public struct BotChatView: View {
                     .font(FachuanType.meta)
                     .foregroundStyle(FachuanColor.mutedForeground)
             } else {
-                Picker("后端", selection: backendSelectionBinding) {
+                Picker("Agent", selection: backendSelectionBinding) {
                     ForEach(availableBackends) { Text($0.label).tag($0.kind) }
                 }
                 .labelsHidden()
                 .pickerStyle(.menu)
                 .font(FachuanType.meta)
+                .fixedSize()
             }
-            Spacer()
+            if !modelOptions.isEmpty {
+                Divider().frame(height: 16).overlay(FachuanColor.border)
+                Picker("模型", selection: modelSelectionBinding) {
+                    Text("默认模型").tag("")
+                    ForEach(modelOptions, id: \.self) { Text($0).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .font(FachuanType.meta)
+                .frame(maxWidth: 200)
+            }
+            Divider().frame(height: 16).overlay(FachuanColor.border)
+            Menu {
+                ForEach(thinkingOptions, id: \.self) { level in
+                    Button {
+                        onSelectThinkingLevel?(level)
+                    } label: {
+                        if level == selectedThinkingLevel {
+                            Label(thinkingLabel(level), systemImage: "checkmark")
+                        } else {
+                            Text(thinkingLabel(level))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "brain")
+                        .font(FachuanType.micro)
+                    Text(thinkingLabel(selectedThinkingLevel))
+                        .font(FachuanType.meta)
+                }
+                .foregroundStyle(FachuanColor.foreground)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("思考强度")
+
+            Spacer(minLength: FachuanSpacing.sm)
+
+            contextPill
+
             if isStreaming {
                 HStack(spacing: FachuanSpacing.xs) {
                     StreamingDots(tint: FachuanColor.statusBlueFg)
@@ -177,6 +277,46 @@ public struct BotChatView: View {
         .background(FachuanColor.background.opacity(0.96))
         .overlay(alignment: .bottom) {
             Rectangle().fill(FachuanColor.border.opacity(0.6)).frame(height: 1)
+        }
+    }
+
+    private func thinkingLabel(_ level: String) -> String {
+        switch level {
+        case "off": return "不思考"
+        case "minimal": return "极简"
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        case "xhigh": return "极高"
+        case "max": return "最大"
+        default: return level.isEmpty ? "默认" : level
+        }
+    }
+
+    @ViewBuilder
+    private var contextPill: some View {
+        if let percent = contextUsage.percent {
+            let high = percent >= 80
+            Button {
+                onCompact?()
+            } label: {
+                HStack(spacing: 3) {
+                    if isCompacting {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Circle()
+                            .fill(high ? FachuanColor.statusYellow : FachuanColor.statusGreen)
+                            .frame(width: 6, height: 6)
+                    }
+                    Text("上下文 \(percent)%")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(high ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(isCompacting || isStreaming)
+            .help("上下文水位：\(contextUsage.used ?? 0) / \(contextUsage.total ?? 0) tokens；点击压缩")
         }
     }
 
@@ -223,7 +363,7 @@ public struct BotChatView: View {
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .multilineTextAlignment(.center)
-            Button("新建会话", action: onNewSession)
+            Button("新建会话") { onNewSession(selectedScope) }
                 .buttonStyle(.borderedProminent)
                 .tint(FachuanColor.primary)
                 .controlSize(.small)
@@ -300,7 +440,7 @@ private func previewBackends() -> [BackendOption] {
         sessions: [AgentSession(sessionId: "s-1", title: "采购合同违约责任审查", updatedAt: "2026-12-19T10:30:00+08:00")],
         currentSessionId: "s-1", isStreaming: false, approvals: [], questions: [],
         backends: previewBackends(), selectedBackend: "pi", userName: "律师",
-        onSelectSession: { _ in }, onNewSession: {}, onDeleteSession: { _ in },
+        onSelectSession: { _ in }, onNewSession: { _ in }, onDeleteSession: { _ in },
         onSend: { _, _ in }, onStop: {}, onApprove: { _, _, _ in },
         onAnswer: { _, _, _ in }, onRate: { _, _ in }
     )

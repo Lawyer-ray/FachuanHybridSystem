@@ -55,9 +55,18 @@ private struct CopilotScreen: View {
             questions: store.questions,
             backends: store.backends,
             selectedBackend: store.selectedBackend,
+            selectedModel: store.selectedModel ?? "",
+            selectedThinkingLevel: store.selectedThinkingLevel,
+            contextUsage: store.contextUsage,
+            isCompacting: store.isCompacting,
+            scopeOptions: store.scopeOptions,
+            selectedScope: store.selectedScope,
             userName: model.user?.realName?.isEmpty == false ? model.user?.realName : model.user?.username,
             onSelectSession: { id in Task { await store.selectSession(id) } },
-            onNewSession: { Task { await store.newSession(agentKind: store.selectedBackend) } },
+            onNewSession: { scope in
+                store.selectedScope = scope
+                Task { await store.newSession(agentKind: store.selectedBackend, scope: scope) }
+            },
             onDeleteSession: { id in Task { await store.deleteSession(id) } },
             onSend: { text, attachments in store.send(text: text, attachments: attachments) },
             onStop: { store.stop() },
@@ -76,6 +85,10 @@ private struct CopilotScreen: View {
                     store.selectedModel = backend.defaultModel
                 }
             },
+            onSelectModel: { model in store.selectedModel = model },
+            onSelectThinkingLevel: { level in store.selectedThinkingLevel = level },
+            onCompact: { Task { await store.compactContext() } },
+            onSelectScope: { scope in store.selectedScope = scope },
             onLogout: { Task { await model.logout() } }
         )
         .overlay(alignment: .top) {

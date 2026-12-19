@@ -104,6 +104,7 @@ final class AppModel {
         Task { [weak self] in
             await created.loadBackends()
             await created.loadSessions()
+            await created.loadScopeOptions()
             if created.currentSessionId == nil, let first = created.sessions.first {
                 await created.selectSession(first.sessionId)
             }

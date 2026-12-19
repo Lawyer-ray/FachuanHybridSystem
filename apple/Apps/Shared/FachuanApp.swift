@@ -67,5 +67,18 @@ private struct AppRootView: View {
             }
             .tag(AppTab.web)
         }
+        .task {
+            await model.restore()
+            #if DEBUG
+            // 仅调试：本地验收免手输（FACHUAN_DEV_LOGIN=user:pass）
+            if model.user == nil,
+               let raw = ProcessInfo.processInfo.environment["FACHUAN_DEV_LOGIN"],
+               let colon = raw.firstIndex(of: ":") {
+                let user = String(raw[..<colon])
+                let pass = String(raw[raw.index(after: colon)...])
+                await model.login(username: user, password: pass)
+            }
+            #endif
+        }
     }
 }

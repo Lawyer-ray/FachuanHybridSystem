@@ -163,8 +163,8 @@ private actor NetStateMock: CopilotAPI {
     func setUploadError(_ error: FachuanAPIError?) { uploadError = error }
     func setAnswerReceipt(_ receipt: QuestionAnswerReceipt) { answerReceipt = receipt }
 
-    func listSessions(limit: Int) async throws -> [AgentSession] { [AgentSession(sessionId: "s1")] }
-    func createSession(title: String, agentKind: String?) async throws -> AgentSession { AgentSession(sessionId: "s1") }
+    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] { [AgentSession(sessionId: "s1")] }
+    func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession { AgentSession(sessionId: "s1") }
     func renameSession(sessionId: String, title: String) async throws -> AgentSession { AgentSession(sessionId: sessionId, title: title) }
     func deleteSession(sessionId: String) async throws -> Int { 1 }
     func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage] { [] }
@@ -173,6 +173,10 @@ private actor NetStateMock: CopilotAPI {
         SessionStats(outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
                      contextUsedTokens: nil, contextTotalTokens: nil, contextPercent: nil)
     }
+    func compact(sessionId: String) async throws -> CompactReceipt {
+        CompactReceipt(compacted: true, contextUsedTokens: 1, contextTotalTokens: 10)
+    }
+    func fetchScopeOptions() async throws -> [ScopeOption] { [] }
     func sendMessage(sessionId: String, message: String, agents: [AgentSpec], idempotencyKey: String) async throws -> AsyncThrowingStream<SSEFrame, Error> {
         AsyncThrowingStream { $0.finish() }
     }

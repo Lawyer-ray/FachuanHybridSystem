@@ -48,13 +48,17 @@ public protocol TokenStore: Sendable {
 /// `CopilotStore`（kit-state lane 消费）只依赖本协议。
 public protocol CopilotAPI: Sendable {
     // 会话
-    func listSessions(limit: Int) async throws -> [AgentSession]
-    func createSession(title: String, agentKind: String?) async throws -> AgentSession
+    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession]
+    func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession
+    /// 兼容便捷：建通用会话
     func renameSession(sessionId: String, title: String) async throws -> AgentSession
     func deleteSession(sessionId: String) async throws -> Int
     func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage]
     func fetchBackends() async throws -> [BackendOption]
     func sessionStats(sessionId: String) async throws -> SessionStats
+    func compact(sessionId: String) async throws -> CompactReceipt
+    /// 新建会话归属候选：项目（合同）与子项目（案件）。
+    func fetchScopeOptions() async throws -> [ScopeOption]
 
     // 对话流
     /// `POST /agent/sessions/{id}/messages`，返回逐帧 SSE 流。
@@ -77,4 +81,17 @@ public protocol CopilotAPI: Sendable {
     // 其它
     func rateMessage(messageId: Int, rating: String) async throws -> RatingReceipt
     func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt
+}
+
+
+// MARK: - Convenience defaults
+
+public extension CopilotAPI {
+    func listSessions(limit: Int = 50) async throws -> [AgentSession] {
+        try await listSessions(limit: limit, origin: nil, caseId: nil, contractId: nil)
+    }
+
+    func createSession(title: String = "", agentKind: String? = nil) async throws -> AgentSession {
+        try await createSession(title: title, agentKind: agentKind, scope: .chat)
+    }
 }

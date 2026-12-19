@@ -208,6 +208,8 @@ class AgentSpec:
     kind: str
     #: 空/None = 由后端按自身默认策略选（``pi`` 回落 ``_resolve_model()``）。
     model: str | None = None
+    #: 本轮思考档位（如 ``high`` / ``off``）；空/None = 平台默认。
+    thinking_level: str | None = None
 
 
 def normalize_agents(raw: Sequence[Any] | None) -> list[AgentSpec]:
@@ -253,12 +255,16 @@ def _as_agent_spec(item: Any) -> AgentSpec | None:
     if isinstance(item, Mapping):
         kind = str(item.get("kind") or "").strip()
         model = item.get("model")
-        return AgentSpec(kind=kind, model=_clean_model(model))
+        return AgentSpec(kind=kind, model=_clean_model(model), thinking_level=_clean_model(item.get("thinking_level")))
     # 其它对象的自然形态（``AgentSpecIn`` 实例 / 带同名属性的 DTO）
     kind = str(getattr(item, "kind", "") or "").strip()
     if not kind:
         return None
-    return AgentSpec(kind=kind, model=_clean_model(getattr(item, "model", None)))
+    return AgentSpec(
+        kind=kind,
+        model=_clean_model(getattr(item, "model", None)),
+        thinking_level=_clean_model(getattr(item, "thinking_level", None)),
+    )
 
 
 def _clean_model(model: Any) -> str | None:
@@ -500,6 +506,7 @@ async def _pump_lane(
     multi_lane: bool = False,
     tool_exclude: frozenset[str] | None = None,
     subscribe_external: bool = False,
+    thinking_level: str | None = None,
 ) -> None:
     """**一栏**后端：帧补齐 ``agent`` / ``run_id`` 后进共享队列，结束时放哨兵。
 
@@ -561,6 +568,8 @@ async def _pump_lane(
             # 这一栏自己的模型（None = 平台默认）。不传的话三栏会全部落到
             # 平台默认，界面上「三栏三模型」实际是三栏同模型，且没有任何报错。
             model=model,
+            # 这一栏自己的思考档位（None = 平台默认）。
+            thinking_level=thinking_level,
             # 这一栏自己的 key（None = 后端自己轮转）：三栏抢同一把会撞上
             # 网关每 key 3 并发的限流，表现为「某一栏卡 60 秒」。
             api_key=_lease_key(lease),
@@ -767,6 +776,7 @@ async def stream_multi(
     # 所以 ``specs`` 与 ``agents`` 一一对应，可以直接按下标取模型。
     agents = [spec.kind for spec in resolved]
     models = {spec.kind: spec.model for spec in resolved}
+    levels = {spec.kind: spec.thinking_level for spec in resolved}
 
     # 单栏：透传给 stream_chat，不经过合并逻辑。这不是优化，是**语义**——
     # 合并路径会吞掉 stream_chat 自己的 done 再补发，单栏时那样做只是多绕一圈，
@@ -784,6 +794,7 @@ async def stream_multi(
                 tool_selection=tool_selection,
                 agent_kind=single,
                 model=models[single],
+                thinking_level=levels[single],
                 api_key=_lease_key(lease),
                 # 单栏也是一轮真跑：幂等键必须透传到 record_user_message
                 idempotency_key=idempotency_key,
@@ -926,6 +937,7 @@ async def stream_multi(
                     tool_selection=tool_selection,
                     agent_kind=kind,
                     model=models[kind],
+                    thinking_level=levels[kind],
                     # 一栏一把：每栏拿到的 lease 就是它自己那把 key
                     lease=leases[kind],
                     memo=memos[kind],

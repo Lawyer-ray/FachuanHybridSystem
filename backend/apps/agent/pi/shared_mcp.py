@@ -241,6 +241,7 @@ def write_pi_config(
     model_hint: str = "",
     *,
     api_key: str | None = None,
+    thinking_level: str | None = None,
 ) -> Path:
     """写出 pi 的完整配置（MCP + 模型），返回 MCP 配置文件路径。
 
@@ -255,6 +256,9 @@ def write_pi_config(
     ``api_key`` 是本轮编排层指定的网关 key（``RunContext.api_key``），原样转交
     :func:`model_config.write_models_json`；``None`` 时写函数仍走 ``_next_key``
     轮转，行为与引入本参数前一致。
+
+    ``thinking_level`` 是本轮显式指定的思考档位（``RunContext.thinking_level``），
+    原样转交 :func:`_write_settings_json`；``None`` 时保持旧的平台默认逻辑。
 
     另写一份 ``AGENTS.md``（系统提示词）：pi 无条件读取工作目录的 AGENTS.md
     （与项目信任无关），这是给 agent 注入法穿助手人格的唯一挂载点。
@@ -284,7 +288,7 @@ def write_pi_config(
     # 必须写进隔离目录（PI_CODING_AGENT_DIR）：否则会沿用用户级
     # ~/.pi/agent/settings.json 里的默认 provider/model，我们生成的 models.json
     # 被静默绕过。
-    _write_settings_json(root, model_hint=model_hint, provider=provider)
+    _write_settings_json(root, model_hint=model_hint, provider=provider, thinking_level=thinking_level)
 
     # 2) MCP 配置
     #
@@ -329,7 +333,13 @@ def _atomic_write_text(path: Path, data: str) -> None:
             os.unlink(tmp_name)
 
 
-def _write_settings_json(target_dir: str | Path, *, model_hint: str = "", provider: Any = None) -> Path | None:
+def _write_settings_json(
+    target_dir: str | Path,
+    *,
+    model_hint: str = "",
+    provider: Any = None,
+    thinking_level: str | None = None,
+) -> Path | None:
     """写隔离目录的 ``settings.json``（pin provider/model + 思考等级 + 图像闸门）。
 
     不写这份文件的后果：pi 会读用户级 ``~/.pi/agent/settings.json``，那里的
@@ -346,6 +356,9 @@ def _write_settings_json(target_dir: str | Path, *, model_hint: str = "", provid
         target_dir: 会话临时目录（同时充当 PI_CODING_AGENT_DIR）。
         model_hint: 本会话使用的模型名。
         provider: 已查询的 LLMProvider；缺省 None 时自行查询（避免重复读库）。
+        thinking_level: 本轮显式指定的思考档位；``None`` = 平台默认（旧逻辑）。
+            非 ``None`` 时按 ``gateway_profile.resolve_thinking(level=...)`` 裁定：
+            模型不支持思考则不写，否则写用户选定的档位（平台关闭/选 off 时写 ``off``）。
 
     Returns:
         写出的路径；无法确定模型时返回 ``None``（不写，交给 pi 自己决定）。
@@ -379,7 +392,23 @@ def _write_settings_json(target_dir: str | Path, *, model_hint: str = "", provid
             "keepRecentTokens": 32768,
         },
     }
-    level = model_config.resolve_thinking_level(model_id, provider=provider)
+    level: str | None
+    if thinking_level is not None:
+        # 用户显式档位：语义（平台总开关 ∧ 模型能力 ∧ 非 off）由唯一权威
+        # ``gateway_profile.resolve_thinking`` 裁定；不支持的模型不写档位（下发思考
+        # 字段会被网关 400）。
+        from apps.core.llm.gateway_profile import model_supports_thinking, resolve_thinking
+
+        level = None
+        if model_supports_thinking(model_id):
+            directives = resolve_thinking(
+                model_id,
+                enable_thinking=bool(getattr(provider, "enable_thinking", False)),
+                level=thinking_level,
+            )
+            level = thinking_level if directives.enabled else "off"
+    else:
+        level = model_config.resolve_thinking_level(model_id, provider=provider)
     if level:
         settings["modelThinkingLevels"] = {f"{provider_name}/{model_id}": level}
 

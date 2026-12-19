@@ -1,37 +1,62 @@
-// 会话列表：品牌头 + 新建 + 当前高亮 + 删除 + 底部退出。
+// 会话侧边栏：通用对话 + 项目（合同）→ 子项目（案件）分组树 + 新建（选归属）。
 import SwiftUI
 import FachuanKit
 
 public struct SessionListView: View {
     public let sessions: [AgentSession]
+    public let scopeOptions: [ScopeOption]
     public let currentSessionId: String?
     public let userName: String?
+    public let selectedScope: SessionScope
     public let onSelect: (String) -> Void
-    public let onNew: () -> Void
+    public let onNewSession: (SessionScope) -> Void
     public let onDelete: (String) -> Void
     public let onLogout: (() -> Void)?
+    public let onSelectScope: (SessionScope) -> Void
+
+    @State private var collapsed: Set<String> = []
+    @State private var showScopePicker = false
 
     public init(
         sessions: [AgentSession],
+        scopeOptions: [ScopeOption] = [],
         currentSessionId: String?,
         userName: String? = nil,
+        selectedScope: SessionScope = .chat,
         onSelect: @escaping (String) -> Void,
-        onNew: @escaping () -> Void,
+        onNewSession: @escaping (SessionScope) -> Void,
         onDelete: @escaping (String) -> Void,
-        onLogout: (() -> Void)? = nil
+        onLogout: (() -> Void)? = nil,
+        onSelectScope: @escaping (SessionScope) -> Void = { _ in }
     ) {
         self.sessions = sessions
+        self.scopeOptions = scopeOptions
         self.currentSessionId = currentSessionId
         self.userName = userName
+        self.selectedScope = selectedScope
         self.onSelect = onSelect
-        self.onNew = onNew
+        self.onNewSession = onNewSession
         self.onDelete = onDelete
         self.onLogout = onLogout
+        self.onSelectScope = onSelectScope
+    }
+
+    private var tree: [SessionGroupNode] {
+        SessionTreeBuilder.build(sessions: sessions, scopeOptions: scopeOptions)
+    }
+
+    private var projectOptions: [ScopeOption] {
+        scopeOptions.filter { $0.kind == "contract" }
+    }
+
+    private var caseOptions: [ScopeOption] {
+        scopeOptions.filter { $0.kind == "case" }
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             header
+            scopeBar
             Divider().overlay(FachuanColor.border)
             if sessions.isEmpty {
                 emptyState
@@ -41,7 +66,20 @@ public struct SessionListView: View {
             footer
         }
         .background(FachuanColor.card)
+        .sheet(isPresented: $showScopePicker) {
+            ScopePickerSheet(
+                projectOptions: projectOptions,
+                caseOptions: caseOptions,
+                selected: selectedScope,
+                onPick: { scope in
+                    showScopePicker = false
+                    onSelectScope(scope)
+                }
+            )
+        }
     }
+
+    // MARK: Header
 
     private var header: some View {
         HStack(spacing: FachuanSpacing.sm) {
@@ -50,19 +88,69 @@ public struct SessionListView: View {
                 .font(FachuanType.lead.weight(.semibold))
                 .foregroundStyle(FachuanColor.foreground)
             Spacer()
-            Button(action: onNew) {
-                Image(systemName: "square.and.pencil")
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .frame(width: 26, height: 26)
-                    .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+            Button {
+                showScopePicker = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(FachuanColor.primaryForeground)
+                    .frame(width: 24, height: 24)
+                    .background(FachuanColor.primary, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("新建会话")
+            .help("新建会话（可选通用 / 项目 / 子项目）")
         }
         .padding(.horizontal, FachuanSpacing.md)
-        .padding(.vertical, FachuanSpacing.sm)
+        .padding(.top, FachuanSpacing.sm)
+        .padding(.bottom, FachuanSpacing.xs)
     }
+
+    /// 当前「新会话归属」条：通用 / 项目名 / 项目名 · 案件名
+    private var scopeBar: some View {
+        Button {
+            showScopePicker = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: scopeIcon(selectedScope.kind))
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                Text(selectedScope.title.isEmpty ? scopeLabel(selectedScope) : selectedScope.title)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.vertical, 6)
+            .background(FachuanColor.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.bottom, FachuanSpacing.sm)
+        .help("新会话归属：点击切换 通用 / 项目 / 子项目")
+    }
+
+    private func scopeLabel(_ scope: SessionScope) -> String {
+        switch scope.kind {
+        case .chat: return "通用对话"
+        case .contract: return "项目"
+        case .caseGroup: return "子项目"
+        }
+    }
+
+    private func scopeIcon(_ kind: SessionScope.Kind) -> String {
+        switch kind {
+        case .chat: return "bubble.left"
+        case .contract: return "folder"
+        case .caseGroup: return "folder.fill.badge.person.crop"
+        }
+    }
+
+    // MARK: List
 
     private var emptyState: some View {
         VStack(spacing: FachuanSpacing.sm) {
@@ -80,27 +168,9 @@ public struct SessionListView: View {
 
     private var sessionList: some View {
         ScrollView {
-            LazyVStack(spacing: 2) {
-                ForEach(sessions) { session in
-                    sessionRow(session)
-                        .contentShape(Rectangle())
-                        .onTapGesture { onSelect(session.sessionId) }
-                        .contextMenu {
-                            Button(role: .destructive) {
-                                onDelete(session.sessionId)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                        #if os(iOS)
-                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) {
-                                onDelete(session.sessionId)
-                            } label: {
-                                Label("删除", systemImage: "trash")
-                            }
-                        }
-                        #endif
+            LazyVStack(alignment: .leading, spacing: 2) {
+                ForEach(tree) { group in
+                    groupView(group, depth: 0)
                 }
             }
             .padding(.horizontal, FachuanSpacing.xs)
@@ -108,10 +178,104 @@ public struct SessionListView: View {
         }
     }
 
-    private func sessionRow(_ session: AgentSession) -> some View {
+    private func groupView(_ group: SessionGroupNode, depth: Int) -> AnyView {
+        AnyView(groupContentView(group, depth: depth))
+    }
+
+    @ViewBuilder
+    private func groupContentView(_ group: SessionGroupNode, depth: Int) -> some View {
+        let isCollapsed = collapsed.contains(group.id)
+        let isCurrentGroup = isCurrentGroupNode(group)
+        HStack(spacing: 5) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+            Image(systemName: groupIcon(group.kind))
+                .font(FachuanType.meta)
+                .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
+            Text(group.label)
+                .font(FachuanType.meta.weight(isCurrentGroup ? .semibold : .medium))
+                .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            let count = group.flattenedSessionCount()
+            if count > 1 {
+                Text("\(count)")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 12 + 6)
+        .padding(.trailing, FachuanSpacing.xs)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
+        }
+        .contextMenu {
+            if group.kind == .contract, let refId = group.refId {
+                Button {
+                    onSelectScope(SessionScope(kind: .contract, refId: refId, title: group.label))
+                    onNewSession(SessionScope(kind: .contract, refId: refId, title: group.label))
+                } label: {
+                    Label("在此项目新建会话", systemImage: "plus.bubble")
+                }
+            }
+            if group.kind == .caseGroup, let refId = group.refId {
+                Button {
+                    onSelectScope(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
+                    onNewSession(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
+                } label: {
+                    Label("在此子项目新建会话", systemImage: "plus.bubble")
+                }
+            }
+        }
+
+        if !isCollapsed {
+            if !group.sessions.isEmpty {
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(group.sessions) { session in
+                        sessionRow(session, depth: depth)
+                    }
+                }
+                .padding(.leading, CGFloat(depth) * 12 + 10)
+                .overlay(alignment: .leading) {
+                    Rectangle()
+                        .fill(FachuanColor.border.opacity(0.7))
+                        .frame(width: 1)
+                        .padding(.leading, CGFloat(depth) * 12 + 8)
+                        .padding(.vertical, 2)
+                }
+            }
+            ForEach(group.children) { child in
+                groupView(child, depth: depth + 1)
+            }
+        }
+    }
+
+    private func groupIcon(_ kind: SessionGroupNode.Kind) -> String {
+        switch kind {
+        case .chat: return "bubble.left.and.bubble.right"
+        case .contract: return "folder"
+        case .caseGroup: return "folder.fill"
+        case .task: return "clock"
+        }
+    }
+
+    private func isCurrentGroupNode(_ group: SessionGroupNode) -> Bool {
+        guard let currentSessionId else { return false }
+        if group.sessions.contains(where: { $0.sessionId == currentSessionId }) { return true }
+        return group.children.contains(where: isCurrentGroupNode)
+    }
+
+    private func sessionRow(_ session: AgentSession, depth: Int) -> some View {
         let isCurrent = session.sessionId == currentSessionId
-        return HStack(alignment: .center, spacing: FachuanSpacing.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+        return HStack(alignment: .center, spacing: FachuanSpacing.xs) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(displayTitle(session))
                     .font(FachuanType.small.weight(isCurrent ? .medium : .regular))
                     .foregroundStyle(isCurrent ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.85))
@@ -123,12 +287,31 @@ public struct SessionListView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, FachuanSpacing.sm)
-        .padding(.vertical, 7)
+        .padding(.leading, 6)
+        .padding(.trailing, FachuanSpacing.xs)
+        .padding(.vertical, 4)
         .background(
             isCurrent ? FachuanColor.muted : Color.clear,
             in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
         )
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect(session.sessionId) }
+        .contextMenu {
+            Button(role: .destructive) {
+                onDelete(session.sessionId)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+        #if os(iOS)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                onDelete(session.sessionId)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -155,5 +338,125 @@ public struct SessionListView: View {
     private func displayTitle(_ session: AgentSession) -> String {
         let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "新会话" : trimmed
+    }
+}
+
+/// 新建会话归属选择：通用 / 项目（合同）/ 子项目（案件，按所属项目分组展示）。
+struct ScopePickerSheet: View {
+    let projectOptions: [ScopeOption]
+    let caseOptions: [ScopeOption]
+    let selected: SessionScope
+    let onPick: (SessionScope) -> Void
+
+    @State private var search = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var filteredProjects: [ScopeOption] {
+        guard !search.isEmpty else { return projectOptions }
+        return projectOptions.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    }
+
+    private var filteredCases: [ScopeOption] {
+        guard !search.isEmpty else { return caseOptions }
+        return caseOptions.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("新会话归属")
+                    .font(FachuanType.title)
+                    .foregroundStyle(FachuanColor.foreground)
+                Spacer()
+                Button("取消") { dismiss() }
+                    .buttonStyle(.plain)
+                    .font(FachuanType.small)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            .padding(FachuanSpacing.md)
+            Divider().overlay(FachuanColor.border)
+            TextField("搜索项目 / 子项目", text: $search)
+                .textFieldStyle(.roundedBorder)
+                .font(FachuanType.small)
+                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.vertical, FachuanSpacing.sm)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    scopeRow(SessionScope.chat, icon: "bubble.left", subtitle: "不绑定任何项目")
+                    if !filteredProjects.isEmpty {
+                        sectionTitle("项目（合同）")
+                        ForEach(filteredProjects) { option in
+                            if let id = option.contractId {
+                                scopeRow(
+                                    SessionScope(kind: .contract, refId: id, title: option.name),
+                                    icon: "folder",
+                                    subtitle: option.name
+                                )
+                            }
+                        }
+                    }
+                    if !filteredCases.isEmpty {
+                        sectionTitle("子项目（案件）")
+                        ForEach(filteredCases) { option in
+                            if let id = Int(option.id.split(separator: ":").last ?? "") {
+                                scopeRow(
+                                    SessionScope(kind: .caseGroup, refId: id, title: option.name),
+                                    icon: "folder.fill",
+                                    subtitle: option.name
+                                )
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, FachuanSpacing.sm)
+                .padding(.bottom, FachuanSpacing.lg)
+            }
+        }
+        .frame(minWidth: 360, minHeight: 420)
+        .background(FachuanColor.background)
+    }
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(FachuanType.micro.weight(.medium))
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.top, FachuanSpacing.md)
+            .padding(.bottom, FachuanSpacing.xs)
+    }
+
+    private func scopeRow(_ scope: SessionScope, icon: String, subtitle: String) -> some View {
+        let isCurrent = selected.kind == scope.kind && selected.refId == scope.refId
+        return Button {
+            onPick(scope)
+            dismiss()
+        } label: {
+            HStack(spacing: FachuanSpacing.sm) {
+                Image(systemName: icon)
+                    .font(FachuanType.small)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(subtitle)
+                        .font(FachuanType.small)
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if isCurrent {
+                    Image(systemName: "checkmark")
+                        .font(FachuanType.meta.weight(.semibold))
+                        .foregroundStyle(FachuanColor.primary)
+                }
+            }
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.vertical, 7)
+            .background(
+                isCurrent ? FachuanColor.muted : Color.clear,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

@@ -49,6 +49,7 @@ private actor MockCopilotAPI: CopilotAPI {
     var approvalCalls: [ApprovalCall] = []
     var answerCalls: [AnswerCall] = []
     var createdAgentKinds: [String?] = []
+    var createdScopes: [SessionScope] = []
     var renameCalls: [RenameCall] = []
     var deleteCalls: [String] = []
 
@@ -81,16 +82,20 @@ private actor MockCopilotAPI: CopilotAPI {
 
     // MARK: - CopilotAPI
 
-    func listSessions(limit: Int) async throws -> [AgentSession] {
+    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
         sessions
     }
 
-    func createSession(title: String, agentKind: String?) async throws -> AgentSession {
+    func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
         createdAgentKinds.append(agentKind)
+        createdScopes.append(scope)
         let session = AgentSession(
             sessionId: "created-\(sessions.count + 1)",
             title: title,
-            agentKind: agentKind ?? "pi"
+            agentKind: agentKind ?? "pi",
+            origin: scope.origin,
+            caseId: scope.kind == .caseGroup ? scope.refId : nil,
+            contractId: scope.kind == .contract ? scope.refId : nil
         )
         sessions.append(session)
         return session
@@ -130,6 +135,14 @@ private actor MockCopilotAPI: CopilotAPI {
             contextTotalTokens: nil,
             contextPercent: nil
         )
+    }
+
+    func compact(sessionId: String) async throws -> CompactReceipt {
+        CompactReceipt(compacted: true, contextUsedTokens: 100, contextTotalTokens: 1000)
+    }
+
+    func fetchScopeOptions() async throws -> [ScopeOption] {
+        []
     }
 
     func sendMessage(

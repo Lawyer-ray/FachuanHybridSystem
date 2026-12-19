@@ -32,7 +32,7 @@ import logging
 import os
 import time
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .base import (
@@ -57,6 +57,7 @@ from .pydantic_ai_control import (
 from .pydantic_ai_gateway import (
     DEFAULT_LLM_TIMEOUT_SECONDS,
     GatewayPlan,
+    ModelCandidate,
     build_model,
     build_model_and_fallback,
     non_thinking_candidate,
@@ -162,6 +163,48 @@ def backend_capabilities() -> BackendCapabilities:
 def _system_prompt_text(ctx: RunContext) -> str:
     """同步渲染系统提示（供单测与同步调用方；运行中由 ``build_system_prompt`` 注入记忆快照）。"""
     return render_system_prompt(ctx)
+
+
+def apply_thinking_level(plan: GatewayPlan, level: str | None) -> GatewayPlan:
+    """把本轮显式思考档位覆盖到网关计划的每个候选上（``level`` 为空时原样返回）。
+
+    语义与 :func:`apps.core.llm.gateway_profile.resolve_thinking` 对齐：
+
+    - 模型不支持思考 → 候选原样（不注入任何思考字段）；
+    - ``level == "off"`` → 显式关思考（``thinking=False``，不带 effort）；
+    - 平台总开关关着（``thinking_enabled=False``）→ 保持关；
+    - 否则保持 ``thinking=True`` 并把 ``reasoning_effort`` 换成
+      :func:`gateway_profile.gateway_effort` 归一后的值（``medium`` 等非法档位
+      不原样下发，避免网关 400）。
+    """
+    cleaned = (level or "").strip().lower()
+    if not cleaned:
+        return plan
+
+    from apps.core.llm.gateway_profile import gateway_effort
+
+    def _apply(candidate: ModelCandidate) -> ModelCandidate:
+        if not candidate.supports_thinking:
+            return candidate
+        if cleaned == "off":
+            return replace(
+                candidate,
+                thinking_wire={"chat_template_kwargs": {"thinking": False}},
+                thinking_enabled=False,
+            )
+        if not candidate.thinking_enabled:
+            return candidate
+        return replace(
+            candidate,
+            thinking_wire={**candidate.thinking_wire, "reasoning_effort": gateway_effort(cleaned)},
+            thinking_enabled=True,
+        )
+
+    return replace(
+        plan,
+        primary=_apply(plan.primary),
+        fallbacks=tuple(_apply(candidate) for candidate in plan.fallbacks),
+    )
 
 
 # ── 序列化与事件翻译 ─────────────────────────────────────────────────────
@@ -468,6 +511,7 @@ class PydanticAiBackend:
         )
         try:
             plan = await resolve_gateway_plan(ctx)
+            plan = apply_thinking_level(plan, ctx.thinking_level)
             async with contextlib.aclosing(self._run_with_slots(ctx, plan)) as inner:
                 async for frame in inner:
                     yield frame
@@ -895,6 +939,7 @@ __all__ = [
     "PydanticAiRunResult",
     "TOOL_SEARCH_ENV",
     "TOOL_TIER_ENV",
+    "apply_thinking_level",
     "approval_enabled",
     "backend_capabilities",
     "guard_tool_result",

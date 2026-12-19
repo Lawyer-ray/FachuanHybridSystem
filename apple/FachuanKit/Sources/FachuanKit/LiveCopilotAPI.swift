@@ -12,16 +12,24 @@ public struct LiveCopilotAPI: CopilotAPI {
 
     // MARK: - 会话
 
-    public func listSessions(limit: Int) async throws -> [AgentSession] {
-        try await client.get("agent/sessions", query: ["limit": String(limit)])
+    public func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
+        var query = ["limit": String(limit)]
+        if let origin, !origin.isEmpty { query["origin"] = origin }
+        if let caseId { query["case_id"] = String(caseId) }
+        if let contractId { query["contract_id"] = String(contractId) }
+        return try await client.get("agent/sessions", query: query)
     }
 
-    public func createSession(title: String, agentKind: String?) async throws -> AgentSession {
+    public func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
         let kind = agentKind.flatMap { $0.isEmpty ? nil : $0 }
-        return try await client.post(
-            "agent/sessions",
-            body: CreateSessionRequest(title: title, agentKind: kind)
+        let body = CreateSessionRequest(
+            title: title,
+            origin: scope.origin,
+            caseId: scope.kind == .caseGroup ? scope.refId : nil,
+            contractId: scope.kind == .contract ? scope.refId : nil,
+            agentKind: kind
         )
+        return try await client.post("agent/sessions", body: body)
     }
 
     public func renameSession(sessionId: String, title: String) async throws -> AgentSession {
@@ -47,6 +55,47 @@ public struct LiveCopilotAPI: CopilotAPI {
 
     public func sessionStats(sessionId: String) async throws -> SessionStats {
         try await client.get("agent/sessions/\(sessionId)/stats")
+    }
+
+    public func compact(sessionId: String) async throws -> CompactReceipt {
+        // 后端 POST /sessions/{id}/compact 无请求体
+        try await client.post("agent/sessions/\(sessionId)/compact")
+    }
+
+    /// 新建会话归属候选：项目（合同）列表 + 子项目（案件）列表。
+    public func fetchScopeOptions() async throws -> [ScopeOption] {
+        async let contracts: ContractListPage = client.get(
+            "contracts/contracts",
+            query: ["page_size": "200", "slim": "true", "include_facets": "false"]
+        )
+        async let cases: [CaseSlim] = client.get(
+            "cases/cases",
+            query: ["slim": "true", "limit": "200"]
+        )
+        var options: [ScopeOption] = []
+        do {
+            for item in try await contracts.items {
+                guard let id = item.id else { continue }
+                options.append(ScopeOption(
+                    id: "contract:\(id)", kind: "contract", name: item.name,
+                    contractId: id, status: item.status
+                ))
+            }
+        } catch {
+            // 合同列表失败不阻塞案件：能拿到哪一类就展示哪一类
+        }
+        do {
+            for item in try await cases {
+                guard let id = item.id else { continue }
+                options.append(ScopeOption(
+                    id: "case:\(id)", kind: "case", name: item.name,
+                    contractId: item.contractId, status: item.status
+                ))
+            }
+        } catch {
+            // 同上
+        }
+        return options
     }
 
     // MARK: - 对话流
@@ -173,7 +222,26 @@ public struct LiveCopilotAPI: CopilotAPI {
 
 private struct CreateSessionRequest: Encodable {
     let title: String
+    let origin: String
+    let caseId: Int?
+    let contractId: Int?
     let agentKind: String?
+}
+
+private struct ContractListPage: Decodable {
+    struct Item: Decodable {
+        let id: Int?
+        let name: String
+        let status: String?
+    }
+    let items: [Item]
+}
+
+private struct CaseSlim: Decodable {
+    let id: Int?
+    let name: String
+    let status: String?
+    let contractId: Int?
 }
 
 private struct RenameSessionRequest: Encodable {

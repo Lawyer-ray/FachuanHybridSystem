@@ -119,10 +119,13 @@ public struct AgentHistoryMessage: Codable, Equatable, Sendable {
 public struct AgentSpec: Codable, Equatable, Sendable {
     public var kind: String
     public var model: String?
+    /// 思考档位（off/low/high/xhigh/max；nil = 平台默认）。
+    public var thinkingLevel: String?
 
-    public init(kind: String, model: String? = nil) {
+    public init(kind: String, model: String? = nil, thinkingLevel: String? = nil) {
         self.kind = kind
         self.model = model
+        self.thinkingLevel = thinkingLevel
     }
 }
 
@@ -150,8 +153,79 @@ public struct BackendOption: Codable, Equatable, Identifiable, Sendable {
     public var modelsStale: Bool?
     public var action: String?
     public var actionLabel: String?
+    /// 可选思考档位（后端 `gateway_profile.selectable_efforts()`，如 off/low/high/xhigh/max）。
+    public var thinkingLevels: [String]?
 
     public var id: String { kind }
+}
+
+/// 新建会话的归属范围（通用 / 项目=合同 / 子项目=案件）。
+public struct SessionScope: Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case chat
+        case contract
+        case caseGroup = "case"
+    }
+
+    public var kind: Kind
+    public var refId: Int?
+    public var title: String
+
+    public init(kind: Kind, refId: Int? = nil, title: String = "") {
+        self.kind = kind
+        self.refId = refId
+        self.title = title
+    }
+
+    public static let chat = SessionScope(kind: .chat)
+
+    /// 后端 `SessionIn` 的 origin 值
+    public var origin: String {
+        switch kind {
+        case .chat: return "chat"
+        case .contract: return "contract"
+        case .caseGroup: return "case"
+        }
+    }
+}
+
+/// 项目（合同）或子项目（案件）的选项（新建会话选择归属时用）。
+public struct ScopeOption: Codable, Equatable, Identifiable, Sendable {
+    public var id: String
+    public var kind: String // "contract" | "case"
+    public var name: String
+    public var contractId: Int?
+    public var status: String?
+
+    public init(id: String, kind: String, name: String, contractId: Int? = nil, status: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.contractId = contractId
+        self.status = status
+    }
+}
+
+/// 上下文水位（来自 `done` 事件或 `GET /sessions/{id}/stats`；未知为 nil）。
+public struct ContextUsage: Equatable, Sendable {
+    public var used: Int?
+    public var total: Int?
+
+    public init(used: Int? = nil, total: Int? = nil) {
+        self.used = used
+        self.total = total
+    }
+
+    public var percent: Int? {
+        guard let used, let total, total > 0 else { return nil }
+        return Int((Double(used) / Double(total) * 100).rounded())
+    }
+}
+
+public struct CompactReceipt: Codable, Equatable, Sendable {
+    public var compacted: Bool
+    public var contextUsedTokens: Int?
+    public var contextTotalTokens: Int?
 }
 
 public struct SessionStats: Codable, Equatable, Sendable {
