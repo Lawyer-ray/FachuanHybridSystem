@@ -129,3 +129,12 @@ apple/
 │   └── macOS/Info.plist
 └── FachuanKit/                     # 本地 Swift Package（其他 lane 维护）
 ```
+
+
+## 会话侧边栏与会话参数（2026-12-20）
+
+- 侧边栏按**项目（合同）→ 子项目（案件）**分组（`FachuanKit/SessionTree.swift` 的 `SessionTreeBuilder`，对齐 Web `groupSessions`）：通用对话 / 项目 / 子项目 / 后台任务；组头可折叠，右键可在项目/子项目下新建会话。
+- 顶部「归属条」与「＋」打开 `ScopePickerSheet`：选通用对话 / 项目（合同）/ 子项目（案件），新建会话即带上 `origin` + `contract_id`/`case_id`。
+- 会话顶栏控件：Agent（`/agent/backends`）· 模型（该后端的 `models`）· 思考强度（`thinking_levels`：off/low/high/xhigh/max）· 上下文水位（`done` 事件或 `/stats`；点击调用 `/compact`）。
+- 会话参数在每次 `send` 时随 `agents: [{kind, model, thinking_level}]` 下发（后端 `AgentSpecIn.thinking_level` → `RunContext.thinking_level` → pydantic-ai / pi / dsh / antigravity）。
+- 本地验收：`FACHUAN_DEV_LOGIN='user:pass'` 在 DEBUG 构建下自动登录（避免手输）；`-ApplePersistenceIgnoreState YES` 可绕过上次窗口状态恢复异常。

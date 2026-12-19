@@ -49,8 +49,8 @@ apple/
 | 重命名 | `PATCH /agent/sessions/{id}` | `{title}` |
 | 删除 | `DELETE /agent/sessions/{id}` | |
 | 历史消息 | `GET /agent/sessions/{id}/messages?limit=200[&before_id=]` | → `[AgentHistoryMessage]` |
-| 后端清单 | `GET /agent/backends` | → `[BackendOption]` |
-| 发消息（SSE） | `POST /agent/sessions/{id}/messages` | `{message, agents?: [{kind, model?}], idempotency_key?}`，响应 `text/event-stream` |
+| 后端清单 | `GET /agent/backends` | → `[BackendOption]`（含 `models`、`thinking_levels`） |
+| 发消息（SSE） | `POST /agent/sessions/{id}/messages` | `{message, agents?: [{kind, model?, thinking_level?}], idempotency_key?}`，响应 `text/event-stream` |
 | 中止 | `POST /agent/sessions/{id}/abort` | → `{success, disposition}` |
 | 审批决定 | `POST /agent/approval/{approval_id}/decide` | `{approved, reason?}` → `{success, approved, error?}` |
 | 待审批补拉 | `GET /agent/approvals/pending` | → `[{approval_id, session_id, tool_name, tool_args, risk_level, created_at, waiter_dead}]` |
@@ -59,6 +59,8 @@ apple/
 | 消息反馈 | `POST /agent/messages/{id}/rating` | `{rating: "up"\|"down"\|"none"}` |
 | 上传附件 | `POST /agent/sessions/{id}/attachments` | multipart `file` → `{attachment_id, filename, size, mime}` |
 | 会话统计 | `GET /agent/sessions/{id}/stats` | → `SessionStats` |
+| 压缩上下文 | `POST /agent/sessions/{id}/compact` | → `{compacted, context_used_tokens?, context_total_tokens?}` |
+| 归属候选 | `GET /contracts/contracts?page_size=200&slim=true` + `GET /cases/cases?slim=true&limit=200` | 新建会话的项目（合同）/ 子项目（案件） |
 
 ### SSE 帧格式
 
@@ -211,6 +213,7 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 ## 设计原则（所有 lane 共同遵守）
 
 - **不做多 agent 并排**（`agents` 数组永远 0 或 1 项）；不做 `ui_action` 执行；不做 BotWizard 配置。
+- 思考强度：`AgentSpec.thinkingLevel` 取值 `off|low|high|xhigh|max`（来自 `/agent/backends.thinking_levels`）；空 = 平台默认。
 - 流式正文的思维是「追加」，不要每帧重建整棵树：`CopilotMessage.content` 是普通 String，SwiftUI 用 `Text` 渲染
   Markdown 时按「已完成块 + 尾块」分块 memo（对应前端 PIT-007，可先整段渲染，标注优化点）。
 - `done` 后 `streaming=false`；`error` 帧不终止流（后端可能接着发 done）。
