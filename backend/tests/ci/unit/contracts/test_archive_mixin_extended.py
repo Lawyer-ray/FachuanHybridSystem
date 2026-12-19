@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core.exceptions import PermissionDenied
@@ -404,3 +404,4 @@ class TestContractArchiveMixinRowLevelAccess:
         ContractAssignment.objects.create(contract=contract, lawyer=lawyer)
         response = self._make_mixin().preview_archive_material_view(self._make_request(lawyer), contract.pk, 1)
         assert response.status_code == 404
+        assert json.loads(response.content) == {"success": False, "error": "材料不存在"}

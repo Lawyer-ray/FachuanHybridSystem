@@ -190,11 +190,18 @@ class TestFormatNormalizeAdminMethodGuard:
     @pytest.mark.django_db
     def test_destructive_views_require_post(self, client) -> None:
         from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Permission
 
         from apps.contract_review.models import ReviewTask
 
         base = "/admin/contract_review/formatnormalize"
         staff = get_user_model().objects.create_user(username="audit_b0090f2_staff", password="x", is_staff=True)
+        # 四个写路由先校验 ReviewTask 模型权限（b-0090-f1），再 require_POST；
+        # 这里要测的是方法守卫本身，所以先给齐权限，否则会停在权限 403 而到不了 405。
+        staff.user_permissions.add(
+            Permission.objects.get(codename="change_reviewtask"),
+            Permission.objects.get(codename="delete_reviewtask"),
+        )
         task = ReviewTask.objects.create(
             user=staff, contract_title="audit-b0090f2", original_file="probe.docx", output_file=""
         )

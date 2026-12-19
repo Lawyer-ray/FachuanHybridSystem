@@ -64,8 +64,9 @@ def test_main_repo_classes_are_not_gated_when_plugin_missing() -> None:
 
 def test_main_repo_cases_run_without_plugin() -> None:
     module = _load_target_without_plugins()
-    module.TestBaseScraper().test_is_playwright_available()
-    module.TestOwnerConfigManager().test_validate_owner_id_empty()
+    # 两个主仓用例内部各有 assert；这里断言调用能跑完并返回 None（未被 skip 门控吞掉）
+    assert module.TestBaseScraper().test_is_playwright_available() is None
+    assert module.TestOwnerConfigManager().test_validate_owner_id_empty() is None
 
 
 def test_plugin_dependent_classes_stay_skipped_when_plugin_missing() -> None:

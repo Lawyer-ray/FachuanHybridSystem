@@ -94,8 +94,7 @@ class ClientIdentityDocService:
         if ClientIdentityDoc.objects.filter(client_id=client_id, doc_type=doc_type).exists():
             raise self._doc_type_conflict()
 
-    @staticmethod
-    def _doc_type_conflict() -> ConflictError:
+    def _doc_type_conflict(self) -> ConflictError:
         """预检与并发兜底共用的 (client, doc_type) 唯一冲突业务错误。"""
         return ConflictError(
             message="该当事人已存在同类型证件，请先删除或替换原有证件",

@@ -22,15 +22,15 @@ def test_progress_updates_do_not_rewrite_result_payload_per_contract(lawyer: Any
     )
     service, cred = ContractOASyncService(), MagicMock()
     script = MagicMock(ensure_name_search_ready=AsyncMock(), close=AsyncMock())
-    with (
-        patch.object(service, "_update_session") as update_session,
-        patch.object(service, "_search_candidates_with_fallback_keywords", new=AsyncMock(return_value=[])),
-        patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", return_value=script),
-        allow_async_unsafe(),  # 事件循环里 sync ORM 写进度（生产走 allow_async_unsafe=True）
-    ):
-        final_payload = asyncio.run(
-            service._run_sync_inner(session=session, credential=cred, contracts=contracts, total_count=8, bot=None)
-        )
+    with patch.object(service, "_update_session") as update_session:
+        with patch.object(service, "_search_candidates_with_fallback_keywords", new=AsyncMock(return_value=[])):
+            with patch("apps.oa_filing.services.oa_scripts.jtn.case_import.JtnCaseImportScript", return_value=script):
+                with allow_async_unsafe():  # 事件循环里 sync ORM 写进度（生产走 allow_async_unsafe=True）
+                    final_payload = asyncio.run(
+                        service._run_sync_inner(
+                            session=session, credential=cred, contracts=contracts, total_count=8, bot=None
+                        )
+                    )
 
     writes = [c.kwargs["result_payload"] for c in update_session.call_args_list if "result_payload" in c.kwargs]
     # 哨兵：payload 写入次数与合同数无关（修复前 = 8 次，逐合同整包重写）；开跑快照须带全量缺 OA 清单

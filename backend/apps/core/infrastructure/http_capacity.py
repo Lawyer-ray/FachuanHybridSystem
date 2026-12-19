@@ -57,13 +57,15 @@ def limit_http(app: ASGI3Application) -> ASGI3Application:
 
     async def handle(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
         if scope["type"] != "http":
-            return await app(scope, receive, send)
+            await app(scope, receive, send)
+            return
         path = scope["path"].rstrip("/")
         prefix = scope.get("root_path", "").rstrip("/")
         if prefix and path.startswith(prefix + "/"):
             path = path[len(prefix) :]
         if scope["method"] in {"GET", "HEAD"} and path in LIVENESS_PATHS:
-            return await app(scope, receive, send)
+            await app(scope, receive, send)
+            return
         long_request = scope["method"] == "POST" and (path in _STREAM_PATHS or _AGENT_STREAM.fullmatch(path))
         lane = stream if long_request else regular
         if lane.active >= lane.limit:
@@ -92,5 +94,6 @@ def limit_http(app: ASGI3Application) -> ASGI3Application:
             await app(scope, receive, send)
         finally:
             lane.active -= 1
+        return
 
     return handle

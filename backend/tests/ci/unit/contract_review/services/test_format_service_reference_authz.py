@@ -83,6 +83,10 @@ class TestReferenceFileOwnership:
 
     def test_superuser_is_not_ownership_filtered(self, media_root: Path):
         """超级用户沿用 check_task_access 的放行口径，不做归属查询。"""
-        result, _, _, mock_model = _normalize(_OTHER_UPLOAD, is_superuser=True, owned=False)
+        result, _, task, mock_model = _normalize(_OTHER_UPLOAD, is_superuser=True, owned=False)
         assert result["status"] == "success"
-        mock_model.objects.filter.assert_not_called()
+        # 唯一的 filter 是写回时的 CAS 条件更新（按 id），不带 user_id 归属条件
+        ownership_filters = [c for c in mock_model.objects.filter.call_args_list if "user_id" in c.kwargs]
+        assert ownership_filters == []
+        mock_model.objects.filter.return_value.exclude.return_value.update.assert_called_once()
+        assert mock_model.objects.filter.call_args_list[0].kwargs == {"id": task.id}
