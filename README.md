@@ -151,7 +151,7 @@ make frontend       # 前端 Vite 热重载，:5090
 make q              # Django-Q 任务队列（文件变化自动重启）
 make mcp            # 重启共享 MCP + 工具面核对
 make ci             # 本地 CI（ruff + mypy + tsc + eslint + build + bandit + pip-audit）
-make ci-full        # 完整 CI（需 PostgreSQL：+ pytest + 覆盖率）
+make ci-full        # 完整 CI（需 PostgreSQL；日常全量验证走 GitHub draft PR 的 CI，仅复现时本地跑）
 ```
 
 ## 规模与口径

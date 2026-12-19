@@ -5,6 +5,7 @@
 #   ./scripts/ci-local.sh              # 默认 --quick（不需要数据库）
 #   ./scripts/ci-local.sh --quick      # 快速检查：lint + typecheck + vitest + frontend build
 #   ./scripts/ci-local.sh --full       # 完整检查：quick + 测试 + 覆盖率 + smoke（前端改跑 vitest --coverage）
+#                                      # 仅用于本地复现 CI 失败 / 改 CI 配置；日常全量验证丢给 GitHub draft PR CI
 #   ./scripts/ci-local.sh --frontend   # 仅前端
 #   ./scripts/ci-local.sh --backend    # 仅后端
 #

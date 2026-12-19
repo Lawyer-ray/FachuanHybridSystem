@@ -34,7 +34,7 @@ approval-parity: ## 审批分级跨语言一致性：Node 真执行 approval-rul
 ci: ## 快速本地 CI（不需要数据库：ruff + mypy + tsc + eslint + build + bandit + pip-audit）
 	@bash scripts/ci-local.sh --quick
 
-ci-full: ## 完整本地 CI（需要 PostgreSQL：ci + 测试 + 覆盖率 + smoke check）
+ci-full: ## 完整本地 CI（需要 PostgreSQL；日常全量验证走 GitHub draft PR CI，仅本地复现时用）
 	@bash scripts/ci-local.sh --full
 
 ci-backend: ## 仅后端 CI（快速模式）
@@ -284,7 +284,7 @@ help: ## 显示帮助信息
 	@echo "  ci          → backend-security-guard, backend-ruff-full, backend-mypy-curated, frontend"
 	@echo "  ci-full     → 上述 + backend-unit, backend-integration, backend-property, coverage"
 	@echo ""
-	@echo "推送前建议:  make ci-full"
+	@echo "全量验证:    丢给 GitHub draft PR 的 CI（gh pr create --draft）；make ci-full 仅用于本地复现"
 	@echo "日常开发:    make ci"
 	@echo "安装 hook:   make install-hooks"
 	@echo "启动服务:    make frontend / make backend / make q"
