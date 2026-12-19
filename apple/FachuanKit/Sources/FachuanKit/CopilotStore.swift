@@ -346,6 +346,14 @@ public final class CopilotStore {
                         mime: attachment.mime,
                         data: attachment.data
                     )
+                    // 上传是 await：期间切会话 / 停止 → 丢弃本轮，不往新会话推消息
+                    guard self.activeRunToken == runToken,
+                          self.currentSessionId == sessionId,
+                          !Task.isCancelled else {
+                        self.messages.removeAll { $0.id == userMessageId || $0.id == assistantId }
+                        self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
+                        return
+                    }
                     outgoing = Transcript.appendAttachmentBlock(
                         outgoing,
                         filename: receipt.filename,
@@ -365,7 +373,7 @@ public final class CopilotStore {
                 )
                 for try await frame in stream {
                     if Task.isCancelled { break }
-                    guard self.currentSessionId == sessionId else { break }
+                    guard self.activeRunToken == runToken, self.currentSessionId == sessionId else { break }
                     var event = frame.event
                     if event.sessionId == nil {
                         event.sessionId = sessionId
@@ -388,6 +396,9 @@ public final class CopilotStore {
                 }
                 self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
             } catch is CancellationError {
+                if !openedStream {
+                    self.messages.removeAll { $0.id == userMessageId || $0.id == assistantId }
+                }
                 self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
             } catch {
                 let cancelled = (error as? FachuanAPIError) == .cancelled

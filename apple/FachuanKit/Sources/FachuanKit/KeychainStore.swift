@@ -21,11 +21,15 @@ public struct KeychainStore: Sendable {
     }
 
     private var baseQuery: [String: Any] {
-        [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        #if os(macOS)
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
     }
 
     public func load() -> TokenPair? {
@@ -46,19 +50,34 @@ public struct KeychainStore: Sendable {
             throw KeychainStoreError.encodingFailed
         }
 
+        #if os(iOS)
+        let updateAttributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        #else
+        let updateAttributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecUseDataProtectionKeychain as String: true,
+        ]
+        #endif
         let updateStatus = SecItemUpdate(
             baseQuery as CFDictionary,
-            [
-                kSecValueData as String: data,
-                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ] as CFDictionary
+            updateAttributes as CFDictionary
         )
         if updateStatus == errSecSuccess { return }
 
         if updateStatus == errSecItemNotFound {
             var addQuery = baseQuery
             addQuery[kSecValueData as String] = data
+            #if os(iOS)
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #else
+            // macOS 传统 keychain 不支持 kSecAttrAccessible（SecItem.h：需 kSecUseDataProtectionKeychain 才生效）
+            addQuery[kSecUseDataProtectionKeychain as String] = true
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #endif
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             guard addStatus == errSecSuccess else {
                 throw KeychainStoreError.unexpectedStatus(addStatus)

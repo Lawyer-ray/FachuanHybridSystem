@@ -57,6 +57,7 @@ public struct BotChatView: View {
                     onAnswer(pending.questionId, answers, skipped)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     @ViewBuilder
@@ -220,6 +221,9 @@ public struct BotChatView: View {
             let filename = url.lastPathComponent
             let ext = url.pathExtension.lowercased()
             guard Self.allowedExtensions.contains(ext) else { continue }
+            // 先看文件大小再读，避免误选大文件整份读进内存
+            if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+               size > Self.maxAttachmentBytes { continue }
             guard let data = try? Data(contentsOf: url), data.count <= Self.maxAttachmentBytes else { continue }
             loaded.append(OutgoingAttachment(filename: filename, mime: Self.mime(forExtension: ext), data: data))
         }

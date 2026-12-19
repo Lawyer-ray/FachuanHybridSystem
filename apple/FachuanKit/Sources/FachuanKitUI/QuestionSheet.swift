@@ -85,8 +85,10 @@ public struct QuestionSheet: View {
                         get: { freeTexts[spec.id] ?? "" },
                         set: { value in
                             freeTexts[spec.id] = value
-                            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                selections[spec.id] = []   // 自由文本与选项互斥
+                            // 单选：自由文本与选项互斥；多选：文本与选择共存（与前端 question.ts 一致）
+                            if spec.allowMultiple != true,
+                               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                selections[spec.id] = []
                             }
                         }
                     )

@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import FachuanKit
 
 #if os(iOS)
 import UIKit
@@ -71,14 +72,26 @@ enum WebBridge {
           window.fetch = function (input, init) {
             var url = typeof input === 'string' ? input : (input && input.url) || '';
             var method = (init && init.method) || (input && input.method) || 'GET';
-            if (url.indexOf('/token/refresh') !== -1 && String(method).toUpperCase() === 'POST') {
+            try {
+              var parsed = new URL(url, location.href);
+              var sameOrigin = parsed.origin === location.origin;
+              var isRefresh = parsed.pathname.replace(/\\/$/, '').endsWith('/token/refresh');
+            } catch (e) { sameOrigin = false; isRefresh = false; }
+            if (isRefresh && sameOrigin && String(method).toUpperCase() === 'POST') {
               return new Promise(function (resolve) {
                 var id = ++seq;
-                pending[id] = resolve;
+                var done = false;
+                function finish(v) { if (done) return; done = true; delete pending[id]; resolve(v); }
+                pending[id] = finish;
+                var signal = init && init.signal;
+                if (signal) {
+                  if (signal.aborted) { finish(null); return; }
+                  signal.addEventListener('abort', function () { finish(null); }, { once: true });
+                }
                 try {
                   window.webkit.messageHandlers.\(messageHandlerName).postMessage({ type: 'refresh', id: id });
                 } catch (e) {
-                  resolve(null);
+                  finish(null);
                 }
               }).then(function (payload) {
                 if (payload && payload.access) {
@@ -109,42 +122,6 @@ enum WebBridge {
         #elseif os(macOS)
         NSWorkspace.shared.open(url)
         #endif
-    }
-}
-
-// MARK: - Origin helpers
-
-/// 页面 origin 判定：scheme + host + port 严格一致。
-///
-/// 白名单 = Web 入口自身 origin；只有入口本身是回环地址时才额外放行 `127.0.0.1` /
-/// `localhost`（本地联调）。生产入口是 https 公网域名，绝不放行本机端口——否则
-/// 页面里的链接/LLM 输出可把 token 带到本机服务。
-enum OriginPolicy {
-    static func key(scheme: String?, host: String?, port: Int?) -> String? {
-        guard let scheme = scheme?.lowercased(), scheme == "http" || scheme == "https",
-              let host = host?.lowercased(), !host.isEmpty else { return nil }
-        if let port { return "\(scheme)://\(host):\(port)" }
-        return "\(scheme)://\(host)"
-    }
-
-    static func key(of url: URL) -> String? {
-        key(scheme: url.scheme, host: url.host, port: url.port)
-    }
-
-    static func isLoopback(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return host == "127.0.0.1" || host == "localhost" || host == "::1"
-    }
-
-    static func allowedOrigins(for webURL: URL) -> Set<String> {
-        var allowed: Set<String> = []
-        if let own = key(of: webURL) { allowed.insert(own) }
-        if isLoopback(webURL) {
-            let port = webURL.port ?? 80
-            allowed.insert("http://127.0.0.1:\(port)")
-            allowed.insert("http://localhost:\(port)")
-        }
-        return allowed
     }
 }
 
@@ -216,8 +193,9 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
         coordinator.attach(webView)
-        coordinator.applyTokens(to: webView, tokens: coordinator.currentTokens)
-        coordinator.loadIfNeeded(force: true)
+        coordinator.applyTokens(to: webView, tokens: coordinator.currentTokens) {
+            coordinator.loadIfNeeded(force: true)
+        }
         return webView
     }
 
@@ -231,6 +209,9 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         if self.webURL != webURL {
             self.webURL = webURL
             self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+            if let webView = webView as WKWebView? {
+                applyTokens(to: webView, tokens: currentTokens)
+            }
         }
         let changed = (tokens?.access ?? "") != (currentTokens?.access ?? "")
             || (tokens?.refresh ?? "") != (currentTokens?.refresh ?? "")
@@ -259,37 +240,45 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
 
     /// 写同源 cookie（documentStart 脚本从 cookie 读，保证下次导航拿到最新 token）+
     /// 立即更新当前页 localStorage。
-    func applyTokens(to webView: WKWebView, tokens: (access: String, refresh: String)?) {
+    func applyTokens(
+        to webView: WKWebView,
+        tokens: (access: String, refresh: String)?,
+        completion: (() -> Void)? = nil
+    ) {
         currentTokens = tokens
-        guard let host = webURL.host else { return }
+        guard let host = webURL.host else {
+            completion?()
+            return
+        }
         let isSecure = webURL.scheme?.lowercased() == "https"
         let access = tokens?.access ?? ""
         let refresh = tokens?.refresh ?? ""
         let expired = Date(timeIntervalSince1970: 0)
-        let expires = access.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)
+        let accessExpires = access.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)
+        let refreshExpires = refresh.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)
 
         let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
-        let makeCookie: (String, String) -> HTTPCookie? = { name, value in
+        let makeCookie: (String, String, Date) -> HTTPCookie? = { name, value, expires in
             let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            var properties: [HTTPCookiePropertyKey: Any] = [
+            let properties: [HTTPCookiePropertyKey: Any] = [
                 .name: name,
                 .value: encoded,
                 .domain: host,
                 .path: "/",
                 .secure: isSecure ? "TRUE" : "FALSE",
-                .expires: name == WebBridge.accessCookieName ? expires : (refresh.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)),
+                .expires: expires,
             ]
-            // 清理时 value 为空串也写一次，配合 expires=1970 让 WebKit 删 cookie
-            if name == WebBridge.refreshCookieName && refresh.isEmpty {
-                properties[.expires] = expired
-            }
             return HTTPCookie(properties: properties)
         }
-        if let accessCookie = makeCookie(WebBridge.accessCookieName, access) {
-            cookieStore.setCookie(accessCookie, completionHandler: nil)
-        }
-        if let refreshCookie = makeCookie(WebBridge.refreshCookieName, refresh) {
-            cookieStore.setCookie(refreshCookie, completionHandler: nil)
+        let group = DispatchGroup()
+        for (name, value, expires) in [
+            (WebBridge.accessCookieName, access, accessExpires),
+            (WebBridge.refreshCookieName, refresh, refreshExpires),
+        ] {
+            if let cookie = makeCookie(name, value, expires) {
+                group.enter()
+                cookieStore.setCookie(cookie) { group.leave() }
+            }
         }
         let script: String
         if access.isEmpty || refresh.isEmpty {
@@ -307,7 +296,9 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             } catch (e) {}
             """
         }
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        webView.evaluateJavaScript(script) { _, _ in
+            group.notify(queue: .main) { completion?() }
+        }
     }
 
     // MARK: WKScriptMessageHandler（JS → 原生）
@@ -328,7 +319,10 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             guard let access = body["access"] as? String,
                   let refresh = body["refresh"] as? String,
                   !access.isEmpty, !refresh.isEmpty else { return }
-            currentTokens = (access: access, refresh: refresh)
+            let pair = (access: access, refresh: refresh)
+            currentTokens = pair
+            // cookie 必须同步（下一次导航的 documentStart 从 cookie 恢复 localStorage）
+            if let webView { applyTokens(to: webView, tokens: pair) }
             onTokenReceived(access, refresh)
         case "logout":
             currentTokens = nil

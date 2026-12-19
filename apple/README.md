@@ -52,7 +52,7 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 - iOS：`WindowGroup` 内 `TabView`（底部 Tab）。
 - macOS：`WindowGroup` 内 `TabView`（顶部 Tab），窗口默认 1100×760（`.defaultSize(width: 1100, height: 760)`，最小 900×600）。
-- 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（登录后 `tokenRevision` 变化触发重新注入 localStorage）。
+- 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（`AuthManager.setTokenChangeHandler` 回调更新 `model.tokens` → `WebTabView.update` → `applyTokens` 写 cookie + localStorage）。
 
 ## 配置与环境变量
 

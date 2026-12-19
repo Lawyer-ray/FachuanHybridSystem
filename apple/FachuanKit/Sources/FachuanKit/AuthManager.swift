@@ -40,6 +40,9 @@ public actor AuthManager: TokenStore {
     }
 
     public func save(tokens: TokenPair) async {
+        epoch &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
         persist(tokens)
         tokenChangeHandler?(tokens)
     }
@@ -69,6 +72,8 @@ public actor AuthManager: TokenStore {
             accessToken: nil
         )
         epoch &+= 1
+        refreshTask?.cancel()
+        refreshTask = nil
         let pair = TokenPair(access: response.access, refresh: response.refresh)
         persist(pair)
         tokenChangeHandler?(pair)
@@ -148,7 +153,11 @@ public actor AuthManager: TokenStore {
 
     public func refreshTokens() async throws -> TokenPair {
         if let inFlight = refreshTask {
-            return try await inFlight.value
+            let joinEpoch = epoch
+            let pair = try await inFlight.value
+            if epoch == joinEpoch { return pair }
+            // join 期间换了账号/登出：不能用旧账号的 pair
+            throw FachuanAPIError.cancelled
         }
         guard let current = currentTokens(), !current.refresh.isEmpty else {
             throw FachuanAPIError.unauthorized
@@ -174,8 +183,9 @@ public actor AuthManager: TokenStore {
             // 期间发生了 logout/clear/login：只把结果交回调用方，不落盘
             throw FachuanAPIError.cancelled
         } catch {
+            // 无论 epoch 是否已变都要清句柄，否则后续 refreshTokens() 永远复用这个已完成/失败的 task。
+            refreshTask = nil
             if epoch == startEpoch {
-                refreshTask = nil
                 if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
                     // refresh 被轮换/黑名单拒绝：只有「当前存的 refresh 仍是失败的那把」才清，
                     // 避免把另一条路径刚写入的新 pair 误清。
