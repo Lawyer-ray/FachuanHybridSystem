@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.contrib import admin
+from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, URLResolver, path, reverse
@@ -518,12 +519,22 @@ def tool_favorite_toggle_view(request: HttpRequest) -> HttpResponse:
     if len(tool_url) > _TOOL_FAVORITE_URL_MAX_LENGTH or len(tool_name) > _TOOL_FAVORITE_NAME_MAX_LENGTH:
         return HttpResponse(json.dumps({"error": "Field too long"}), status=400, content_type="application/json")
 
-    fav = ToolFavorite.objects.filter(user=request.user, tool_url=tool_url).first()
-    if fav:
-        fav.delete()
-        is_fav = False
-    else:
-        ToolFavorite.objects.create(user=request.user, tool_url=tool_url, tool_name=tool_name)
+    # 并发 POST（按钮双击 / 双标签页）会两边都读到「未收藏」、各自 create，后写的撞
+    # uniq_tool_favorite_user_url；读写收进同一事务，冲突时按约束名认「对端刚建好收藏」。
+    try:
+        with transaction.atomic():
+            fav = ToolFavorite.objects.filter(user=request.user, tool_url=tool_url).first()
+            if fav:
+                fav.delete()
+                is_fav = False
+            else:
+                ToolFavorite.objects.create(user=request.user, tool_url=tool_url, tool_name=tool_name)
+                is_fav = True
+    except IntegrityError as exc:
+        # 只认这一条唯一约束（PG 报约束名，SQLite 只报 UNIQUE constraint failed）：外键、
+        # 非空等其它完整性错误必须继续上抛，口径同 apps/agent/services/chat/stream.py。
+        if "uniq_tool_favorite_user_url" not in str(exc) and "UNIQUE constraint failed" not in str(exc):
+            raise
         is_fav = True
 
     return HttpResponse(
