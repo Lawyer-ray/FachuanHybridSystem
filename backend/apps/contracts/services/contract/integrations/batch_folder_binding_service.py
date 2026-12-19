@@ -470,14 +470,18 @@ class ContractBatchFolderBindingService:
             path = candidate["path"]
             score_data = self._score_candidate(candidate_name=name, targets=targets)
             score = float(score_data.get("score") or 0.0)
+            reason = str(score_data.get("reason") or "")
             if self._is_non_contract_dir(name):
-                score = max(0.0, score - 0.25)
+                # 非合同目录（未成交/归档/模板/示例）不参与自动绑定：减法惩罚压不住完全同名匹配
+                # （1.0 - 0.25 = 0.75 仍 >= AUTO_SCORE_THRESHOLD），故分数直接归零，只能人工选择
+                score = 0.0
+                reason = "非合同目录，不自动绑定"
             scored_candidates.append(
                 {
                     "path": path,
                     "name": name,
                     "score": round(score, 4),
-                    "reason": str(score_data.get("reason") or ""),
+                    "reason": reason,
                 }
             )
 

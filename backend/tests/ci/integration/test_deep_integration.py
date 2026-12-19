@@ -682,13 +682,28 @@ class TestEdgeCases:
 
     @pytest.mark.django_db
     def test_case_list_pagination(self, authenticated_client):
-        # Create many cases
-        for i in range(25):
-            _make_case(name=f"分页测试案件{i}")
+        """裸数组列表 + limit/offset 分页：默认上限不截断 25 条，显式分页真正切片且页间不重叠。"""
+        created_ids = {_make_case(name=f"分页测试案件{i}").id for i in range(25)}
+
+        # 不传 limit/offset：25 < CASES_DEFAULT_LIMIT(200)，默认上限下不得静默截断
         resp = authenticated_client.get("/api/v1/cases/cases")
         assert resp.status_code == 200
         data = resp.json()
         assert isinstance(data, list)
+        assert {item["id"] for item in data} == created_ids
+
+        # 显式 limit/offset：三页 10/10/5，长度和 == 并集基数 == 25 即页间不重叠
+        page_ids = []
+        for offset, expected_size in ((0, 10), (10, 10), (20, 5)):
+            page_resp = authenticated_client.get(
+                f"/api/v1/cases/cases?limit=10&offset={offset}"
+            )
+            assert page_resp.status_code == 200
+            page = page_resp.json()
+            assert len(page) == expected_size, f"offset={offset} 应返回 {expected_size} 条，实际 {len(page)}"
+            page_ids.append({item["id"] for item in page})
+        assert sum(len(ids) for ids in page_ids) == len(set().union(*page_ids)) == 25
+        assert set().union(*page_ids) == created_ids
 
     @pytest.mark.django_db
     def test_batch_case_creation_returns_unique_persisted_ids(self, authenticated_client, contract):

@@ -136,10 +136,17 @@ class TestCaseBindingService:
         assert case_dto.name == "Test Case"
 
     def test_bind_document_to_case_log_create_exception(self, svc):
+        """create_case_log 抛错 → 绑定失败。
+
+        本文件不开库：直接用 __wrapped__ 绕开 @transaction.atomic，否则进 atomic 就撞
+        pytest-django 禁库抛 RuntimeError，被 except Exception 吞成 BINDING_ERROR，
+        注入的 db error 永不触发、断言恒绿（见 b-0518-f2）。
+        """
         from apps.document_recognition.services.data_classes import DocumentType
 
         svc._case_service.get_case_by_id_internal.return_value = SimpleNamespace(name="Test")
         svc._case_service.create_case_log_internal.side_effect = RuntimeError("db error")
+        svc.create_case_log = svc.create_case_log.__wrapped__.__get__(svc)  # type: ignore[attr-defined]
 
         result = svc.bind_document_to_case(
             case_id=1,
@@ -149,6 +156,7 @@ class TestCaseBindingService:
         )
         assert result.success is False
         assert "BINDING_ERROR" in (result.error_code or "")
+        assert "db error" in (result.message or "")
 
     def test_bind_document_to_case_case_dto_none(self, svc):
         from apps.document_recognition.services.data_classes import DocumentType

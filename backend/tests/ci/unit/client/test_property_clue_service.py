@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from apps.client.services.property_clue_service import _CONTENT_TEMPLATES, _VALID_CLUE_TYPES, PropertyClueService
-from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.exceptions import ForbiddenError, NotFoundError, ValidationException
 
 
 def _mock_internal_query_service() -> MagicMock:
@@ -225,3 +225,48 @@ class TestListCluesByClientLimit:
         result = PropertyClueService().list_clues_by_client(client_id=client.id)
 
         assert len(result) == 200
+
+
+# ── 权限门禁负向覆盖（安全审计 B-13） ──────────────────────────────────
+
+
+def _user_without_client_perm() -> SimpleNamespace:
+    """已认证但无 client.* 权限的用户，用于验证三道门禁确实拒绝。"""
+    return SimpleNamespace(
+        id=1, is_authenticated=True, is_admin=False, is_superuser=False, has_perm=lambda _perm: False
+    )
+
+
+class TestPermissionGates:
+    """显式传入 user 时，view/change/delete 门禁必须拒绝无权限用户（审计 b-0443-f4）。"""
+
+    def test_get_clue_requires_view_perm(self) -> None:
+        with pytest.raises(ForbiddenError, match="无权限查看客户财产线索"):
+            PropertyClueService().get_clue(1, user=_user_without_client_perm())
+
+    def test_list_clues_by_client_requires_view_perm(self) -> None:
+        with pytest.raises(ForbiddenError, match="无权限查看客户财产线索"):
+            PropertyClueService().list_clues_by_client(1, user=_user_without_client_perm())
+
+    def test_update_clue_requires_change_perm(self, db: object) -> None:
+        svc = PropertyClueService()
+        clue = _make_clue()
+        with patch.object(svc, "get_clue", return_value=clue):
+            with pytest.raises(ForbiddenError, match="无权限修改客户财产线索"):
+                svc.update_clue(1, {"content": "无权修改"}, user=_user_without_client_perm())
+        clue.save.assert_not_called()
+
+    def test_delete_clue_requires_delete_perm(self, db: object) -> None:
+        svc = PropertyClueService()
+        clue = _make_clue()
+        with patch.object(svc, "get_clue", return_value=clue):
+            with pytest.raises(ForbiddenError, match="无权限删除客户财产线索"):
+                svc.delete_clue(1, user=_user_without_client_perm())
+        clue.delete.assert_not_called()
+
+    def test_delete_attachment_requires_delete_perm(self, db: object) -> None:
+        svc = PropertyClueService()
+        with patch("apps.client.services.property_clue_service.PropertyClueAttachment") as MockAtt:
+            with pytest.raises(ForbiddenError, match="无权限删除客户财产线索"):
+                svc.delete_attachment(1, user=_user_without_client_perm())
+        MockAtt.objects.get.assert_not_called()

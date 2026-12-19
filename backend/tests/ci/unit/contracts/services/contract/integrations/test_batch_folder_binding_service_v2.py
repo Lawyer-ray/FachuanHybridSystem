@@ -263,6 +263,24 @@ class TestRecommendFolder:
             candidates=candidates,
         )
         assert result["confidence"] <= 0.75
+        assert result["auto_selected"] is False
+        assert result["recommended_folder_path"] == ""
+
+    def test_non_contract_dir_never_auto_selected(self):
+        """目录名与合同名完全同名（归档）也不得自动预选，只能由管理员手动挑选。"""
+        svc = _make_service()
+        candidates = [_make_candidate(name="归档", path="/root/归档")]
+        result = svc._recommend_folder(
+            contract_name="归档",
+            contract_filing_number="",
+            oa_case_number="",
+            case_names=[],
+            case_filing_numbers=[],
+            candidates=candidates,
+        )
+        assert result["confidence"] == 0.0
+        assert result["auto_selected"] is False
+        assert result["recommended_folder_path"] == ""
 
 
 # ---------------------------------------------------------------------------

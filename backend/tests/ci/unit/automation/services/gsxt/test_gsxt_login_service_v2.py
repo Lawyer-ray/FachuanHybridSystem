@@ -8,6 +8,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 _MOD = "apps.automation.services.gsxt.gsxt_login_service"
+# _try_reverse_login 在函数体内 `from ...gsxt_reverse_login import reverse_login`，
+# patch 目标必须是真实来源模块，打在 _MOD 上只会凭空造一个没人读的属性。
+_REVERSE_MOD = "apps.automation.services.gsxt.gsxt_reverse_login"
 
 
 class TestGsxtLoginError:
@@ -125,19 +128,20 @@ class TestTryReverseLogin:
 
         credential = MagicMock()
         mock_reverse = MagicMock(side_effect=NotImplementedError("not configured"))
-        with patch.dict("sys.modules"):
-            with patch(f"{_MOD}.reverse_login", mock_reverse, create=True):
-                result = _try_reverse_login(credential, 1)
-                assert result is False
+        with patch(f"{_REVERSE_MOD}.reverse_login", mock_reverse):
+            result = _try_reverse_login(credential, 1)
+        assert result is False
+        mock_reverse.assert_called_once_with(credential.account, credential.password)
 
     def test_exception_returns_false(self):
         from apps.automation.services.gsxt.gsxt_login_service import _try_reverse_login
 
         credential = MagicMock()
         mock_reverse = MagicMock(side_effect=RuntimeError("failed"))
-        with patch(f"{_MOD}.reverse_login", mock_reverse, create=True):
+        with patch(f"{_REVERSE_MOD}.reverse_login", mock_reverse):
             result = _try_reverse_login(credential, 1)
-            assert result is False
+        assert result is False
+        mock_reverse.assert_called_once_with(credential.account, credential.password)
 
 
 class TestStartLoginGsxt:

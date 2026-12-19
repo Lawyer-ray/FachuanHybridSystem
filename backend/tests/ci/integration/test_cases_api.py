@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 
 import pytest
 
@@ -253,7 +255,6 @@ def test_delete_party(authenticated_client):
 # ===================================================================
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_list_assignments(authenticated_client, law_firm):
     case = _make_case()
@@ -265,7 +266,6 @@ def test_list_assignments(authenticated_client, law_firm):
     assert any(a["id"] == assignment.id for a in data)
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_create_assignment(authenticated_client, law_firm):
     case = _make_case()
@@ -280,7 +280,6 @@ def test_create_assignment(authenticated_client, law_firm):
     assert CaseAssignment.objects.filter(id=data["id"]).exists()
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_get_assignment_detail(authenticated_client, law_firm):
     case = _make_case()
@@ -291,7 +290,6 @@ def test_get_assignment_detail(authenticated_client, law_firm):
     assert resp.json()["id"] == assignment.id
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_update_assignment(authenticated_client, law_firm):
     case = _make_case()
@@ -312,7 +310,6 @@ def test_update_assignment(authenticated_client, law_firm):
     assert assignment.lawyer_id == lawyer2.id
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_delete_assignment(authenticated_client, law_firm):
     case = _make_case()
@@ -532,7 +529,6 @@ def test_list_grants(authenticated_client, law_firm):
     assert any(g["id"] == grant.id for g in data)
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_create_grant(authenticated_client, law_firm):
     case = _make_case()
@@ -557,7 +553,6 @@ def test_get_grant_detail(authenticated_client, law_firm):
     assert resp.json()["id"] == grant.id
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_update_grant(authenticated_client, law_firm):
     case = _make_case()
@@ -578,7 +573,6 @@ def test_update_grant(authenticated_client, law_firm):
     assert grant.grantee_id == grantee2.id
 
 
-@pytest.mark.skip(reason="org_access parameter mismatch - real bug to fix")
 @pytest.mark.django_db
 def test_delete_grant(authenticated_client, law_firm):
     case = _make_case()
@@ -843,3 +837,26 @@ def test_create_case_rejects_foreign_previous_case_over_http(authenticated_clien
     assert resp.status_code in (400, 422), resp.content
     assert "PREVIOUS_CASE_OTHER_CONTRACT" in resp.content.decode("utf-8")
     assert Case.objects.filter(name="越界二审").exists() is False
+
+
+def _unconditional_skip_decorators(func: ast.AST) -> list[str]:
+    """返回函数上的无条件 ``@pytest.mark.skip`` 装饰器源码（``skipif`` 不算）。"""
+    decorators = getattr(func, "decorator_list", [])
+    return [
+        ast.unparse(dec)
+        for dec in decorators
+        if ast.unparse(dec) == "pytest.mark.skip" or ast.unparse(dec).startswith("pytest.mark.skip(")
+    ]
+
+
+def test_no_unconditional_skip_in_cases_api_tests():
+    """本模块禁止无条件 skip：assignments/grants 六个写端点用例曾被永久静音（b-0342-f1）。"""
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    silenced = {
+        node.name: decs
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+        for decs in [_unconditional_skip_decorators(node)]
+        if decs
+    }
+    assert not silenced, f"发现无条件 skip，请删除或改为带条件的 skipif：{silenced}"
