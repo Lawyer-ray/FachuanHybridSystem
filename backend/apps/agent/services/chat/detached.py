@@ -453,7 +453,9 @@ class DetachedTurn:
 
     async def _drain(self, events: AsyncGenerator[StreamFrame, None]) -> None:
         """把转发流抽干（记账与逐帧落库都在流内部完成，这里只负责推进）。"""
-        async for _event in events:
+        # 循环变量用裸 `_`：`_event` 会被 CodeQL 报 py/unused-loop-variable
+        # （不认为下划线前缀等于「故意不用」），裸 `_` 是公认的丢弃写法。
+        async for _ in events:
             # 断连后不再有 ASGI send 帧为工具消息归还连接。
             await release_request_slot()
 
