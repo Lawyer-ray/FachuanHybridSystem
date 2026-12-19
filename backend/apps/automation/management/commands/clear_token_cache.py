@@ -8,10 +8,21 @@ from typing import Any
 
 from django.core.management.base import BaseCommand, CommandError
 
-try:
-    from plugins.court_automation.token.cache_manager import TokenCacheManager
-except ImportError:
-    TokenCacheManager = None  # type: ignore[assignment,misc]
+
+def _load_token_cache_manager() -> Any:
+    """插件类加载器；插件缺席（CI 无私有子模块）返回 None，由 handle() 守卫报错。
+
+    走函数而非 `try: import ... except ImportError: X = None  # type: ignore`：
+    plugins 子模块本地在位 / CI 缺席两态下，同一行 ignore 必有一侧被报 unused-ignore。
+    """
+    try:
+        from plugins.court_automation.token.cache_manager import TokenCacheManager
+    except ImportError:
+        return None
+    return TokenCacheManager
+
+
+TokenCacheManager: Any = _load_token_cache_manager()
 
 
 class Command(BaseCommand):
@@ -46,7 +57,7 @@ class Command(BaseCommand):
             manager.clear_all_cache()
             self.stdout.write(self.style.SUCCESS("已执行:全量清理 token 缓存"))
             return
-        manager.invalidate_site_cache(site, accounts=accounts or None)  # type: ignore[arg-type]
+        manager.invalidate_site_cache(site, accounts=accounts or None)
         if do_blacklist:
             manager.invalidate_blacklist_cache()
         masked: list[Any] = []

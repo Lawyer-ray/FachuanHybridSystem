@@ -11,16 +11,26 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
-try:
-    from plugins.court_automation.token.cache_manager import cache_manager
-    from plugins.court_automation.token.concurrency_optimizer import concurrency_optimizer
-    from plugins.court_automation.token.history_recorder import history_recorder
-    from plugins.court_automation.token.performance_monitor import performance_monitor
-except ImportError:
-    cache_manager = None  # type: ignore[assignment]
-    concurrency_optimizer = None  # type: ignore[assignment]
-    history_recorder = None  # type: ignore[assignment]
-    performance_monitor = None  # type: ignore[assignment]
+
+def _load_plugin_deps() -> tuple[Any, Any, Any, Any]:
+    """加载 court_automation 插件的四个依赖；任一缺失返回全 None（由 handle() 守卫报错）。
+
+    为什么走函数而不是 `try: import ... except ImportError: x = None  # type: ignore`：
+    ``plugins/`` 是私有子模块——本地在位时导入成功、CI 缺席时导入失败，同一行
+    ``type: ignore`` 在两侧必有一边被 mypy 报 unused-ignore（CI 实测 14 条）。
+    函数返回值标 ``Any`` 后，两种存在性下都不需要 ignore，也不影响其它检查。
+    """
+    try:
+        from plugins.court_automation.token.cache_manager import cache_manager
+        from plugins.court_automation.token.concurrency_optimizer import concurrency_optimizer
+        from plugins.court_automation.token.history_recorder import history_recorder
+        from plugins.court_automation.token.performance_monitor import performance_monitor
+    except ImportError:
+        return None, None, None, None
+    return cache_manager, concurrency_optimizer, history_recorder, performance_monitor
+
+
+cache_manager, concurrency_optimizer, history_recorder, performance_monitor = _load_plugin_deps()
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +47,7 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:  # pragma: no cover
         """执行优化任务"""
-        if any(
-            dep is None
-            for dep in (cache_manager, concurrency_optimizer, history_recorder, performance_monitor)
-        ):
+        if any(dep is None for dep in (cache_manager, concurrency_optimizer, history_recorder, performance_monitor)):
             raise CommandError("court_automation 插件未安装或导入失败,无法执行 Token 性能优化任务")
         self.stdout.write(self.style.SUCCESS(f"开始Token性能优化任务 - {timezone.now()}"))
 
