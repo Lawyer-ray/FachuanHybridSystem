@@ -194,7 +194,7 @@ class TestCasesWithTotalHeader:
         assert set(resp.json()[0].keys()) == CASE_OUT_KEYS - HEAVY_COLLECTIONS
 
     def test_total_header_on_case_number_branch(self, authenticated_client) -> None:
-        """案号分支不切片（历史行为），X-Total-Count 仍等于命中数。"""
+        """案号分支的 X-Total-Count 按命中全集口径算（不随 limit/offset 变，b-0063-f1）。"""
         from apps.cases.models import CaseNumber
 
         contract_id = _seed()

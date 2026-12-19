@@ -25,6 +25,7 @@ from apps.cases.schemas import (
     CaseFolderPathIn,
 )
 from apps.core.http.download import content_disposition
+from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security import get_request_access_context
 
 logger = logging.getLogger("apps.cases.api")
@@ -86,6 +87,7 @@ async def create_case_folder(request: HttpRequest, case_id: int, data: CaseFolde
 
 
 @router.post("/{case_id}/folder-upload")
+@rate_limit_from_settings("UPLOAD", by_user=True)
 async def upload_case_folder_files(request: HttpRequest, case_id: int, subpath: str = "") -> Any:
     """拖拽 / 多文件上传到 subpath 目录（multipart 字段名 files，同名自动加序号）。"""
     files = request.FILES.getlist("files") if hasattr(request, "FILES") else []

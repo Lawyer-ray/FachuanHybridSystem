@@ -83,6 +83,8 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
 
         from django.http import JsonResponse
 
+        from apps.core.exceptions import BusinessException, NotFoundError
+
         if not self.has_view_permission(request):  # type: ignore[attr-defined]
             return JsonResponse({"success": False, "error": "无权限"}, status=403)
 
@@ -148,7 +150,10 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
                 # 不能只凭 view 权限（B157-03）
                 if not self.has_change_permission(request):  # type: ignore[attr-defined]
                     return JsonResponse({"success": False, "error": "无权限"}, status=403)
-                body = json_mod.loads(request.body) if request.body else {}
+                try:
+                    body = json_mod.loads(request.body) if request.body else {}
+                except ValueError:
+                    return JsonResponse({"success": False, "error": "请求体不是合法 JSON"}, status=400)
                 subfolder = body.get("subfolder", "")
                 if not subfolder:
                     return JsonResponse({"success": False, "error": "请指定子文件夹"}, status=400)
@@ -177,6 +182,11 @@ class CaseAdminFolderImportMixin:  # pragma: no cover
 
             return JsonResponse({"success": False, "error": "Method not allowed"}, status=405)
 
+        except NotFoundError as e:
+            return JsonResponse({"success": False, "error": str(e.message)}, status=404)
+        except BusinessException as e:
+            logger.warning("邮件文件夹导入业务异常: case_id=%s, error=%s", object_id, str(e))
+            return JsonResponse({"success": False, "error": str(e.message)}, status=400)
         except Exception:
             logger.exception("邮件文件夹导入失败: case_id=%s", object_id)
             return JsonResponse({"success": False, "error": "导入失败，请查看服务器日志"}, status=500)

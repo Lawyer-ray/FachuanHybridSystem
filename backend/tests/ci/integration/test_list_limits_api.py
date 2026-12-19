@@ -88,6 +88,23 @@ class TestCasesLimit:
         assert qs.slices == [slice(0, 200)]
         assert result == []
 
+    def test_case_number_branch_respects_limit_and_offset(self, authenticated_client):
+        """案号分支同样受 limit/offset 约束（b-0063-f1）：命中多条时不得全量返回。"""
+        from apps.cases.models import CaseNumber
+
+        contract = ContractFactory()
+        for i in range(3):
+            case = CaseFactory(contract=contract)
+            CaseNumber.objects.create(case=case, number=f"（20XX）测{i}号")
+        resp = authenticated_client.get("/api/v1/cases/cases?case_number=测&limit=2")
+        assert resp.status_code == 200
+        assert len(resp.json()) == 2
+
+        resp = authenticated_client.get("/api/v1/cases/cases?case_number=测&limit=2&offset=1&with_total=true")
+        assert resp.status_code == 200
+        assert len(resp.json()) == 2
+        assert resp.headers["X-Total-Count"] == "3"  # 总数仍是命中全集，与 limit/offset 无关
+
 
 @pytest.mark.django_db
 class TestLawyersNoTruncation:
