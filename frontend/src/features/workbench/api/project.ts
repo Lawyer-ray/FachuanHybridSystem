@@ -23,22 +23,10 @@ import { DEFAULT_STAGES_BY_CASE_TYPE } from '../contract-enums'
 import { createFromTemplate, fetchSampleFile, type ProjectTemplate } from '../templates'
 import { casesApi, clientApi, contractsApi, inboxApi, organizationApi } from './client'
 
-/**
- * 当前律师 id（新建项目必须指派主办律师）。
- *
- * 先问 `organization/me`；该端点不可用时退回律师列表首位——这是老登录态
- * （没有 me 端点）的兜底，两者都拿不到才算真的无法建项目。
- */
+/** 当前身份只能由 /me 确认。目录按 ID 倒序，首位不是当前登录人。 */
 export async function currentLawyerId(): Promise<number> {
-  try {
-    const me = await organizationApi.get('me').json<{ id?: number }>()
-    if (me?.id != null) return Number(me.id)
-  } catch {
-    /* 端点不可用时走兜底 */
-  }
-  const list = await organizationApi.get('lawyers').json<{ id: number }[] | { items?: { id: number }[] }>()
-  const arr = Array.isArray(list) ? list : (list.items ?? [])
-  if (arr[0]?.id != null) return Number(arr[0].id)
+  const me = await organizationApi.get('me').json<{ id?: number }>()
+  if (typeof me?.id === 'number' && Number.isSafeInteger(me.id) && me.id > 0) return me.id
   throw new Error('无法确定当前律师，请重新登录后重试')
 }
 

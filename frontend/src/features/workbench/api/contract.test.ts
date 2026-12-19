@@ -99,6 +99,17 @@ describe('案件与律师只读列表', () => {
     expect(api.get).toHaveBeenCalledWith('cases', { searchParams: { contract_id: '15' } })
   })
 
+  it('批量查人：空集零请求，超过 100 分批并使用重复 ids', async () => {
+    const api = client('/api/v1/organization')
+    await expect(listLawyers({ ids: [] })).resolves.toEqual([])
+    expect(api.get).not.toHaveBeenCalled()
+    api.get.mockReturnValueOnce(respond([{ id: 1 }])).mockReturnValueOnce(respond([{ id: 101 }]))
+    const ids = Array.from({ length: 101 }, (_, i) => i + 1)
+    await expect(listLawyers({ ids })).resolves.toEqual([{ id: 1 }, { id: 101 }])
+    expect(api.get.mock.calls[0]?.[1].searchParams.getAll('ids')).toHaveLength(100)
+    expect(api.get.mock.calls[1]?.[1].searchParams.getAll('ids')).toEqual(['101'])
+  })
+
   it('listLawyers：GET organization/lawyers?slim=true（只要映射用的四个字段）', async () => {
     const api = client('/api/v1/organization')
     const rows = [{ id: 1, real_name: '李律师', phone: null, license_no: null, law_firm_name: '某律所' }]

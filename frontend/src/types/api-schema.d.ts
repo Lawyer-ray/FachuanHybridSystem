@@ -551,11 +551,11 @@ export interface paths {
         };
         /**
          * List Lawyers
-         * @description 律师列表。
+         * @description 按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。
          *
-         *     - slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做
-         *       「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。
-         *       全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。
+         *     slim=true 仅返回 id、real_name、phone、license_no、law_firm_name。
+         *     项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和
+         *     before_id 翻页，传上一页最后一个 ID，不查总数。
          */
         get: operations["apps_organization_api_lawyer_api_list_lawyers"];
         put?: never;
@@ -16230,7 +16230,7 @@ export interface components {
          * LawyerSlimOut
          * @description 列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。
          *
-         *     办案主页等列表页要按 500 人全量映射团队信息，但只需要这四个字段；
+         *     办案主页等列表页按指派人 ID 补齐团队信息，只需要这四个字段；
          *     完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL
          *     （每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条
          *     累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。
@@ -35124,6 +35124,9 @@ export interface operations {
                 search?: string | null;
                 law_firm_id?: number | null;
                 slim?: boolean;
+                ids?: number[] | null;
+                before_id?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -54380,4 +54383,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 925c470eef3a2511af77b9fe37f1bc73e1bda6c6983b73c22755d0f545f93bf6
+// openapi-json-sha256: ff28c013b0cdff108f0d6298cd78d59af38fbb28f46b40c1e623fa0353e5b00b

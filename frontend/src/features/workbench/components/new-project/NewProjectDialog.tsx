@@ -18,7 +18,7 @@ import type { ConflictSide } from '../../api/conflict'
 import type { IntakeAnalyzeResult } from '../../api/intake'
 import type { OaPreviewPayload } from '../../api/oa-link'
 import type { PartyClientHit } from '../../api'
-import type { LawyerListItem } from '../../types'
+import type { LawyerSource } from './use-lawyer-choices'
 import { listCauseDictionary } from '../../api/project-name'
 import { conflictSideOfRole } from '../../conflict-domain'
 import { parseProjectName } from '../../project-name-parse'
@@ -98,8 +98,8 @@ export interface NewProjectDialogProps {
   open: boolean
   onOpenChange: (v: boolean) => void
   onSubmit?: (p: NewProjectPayload) => Promise<void>
-  /** 主办律师候选（空数组则整块不出现）；`defaultLawyerId` 默认是当前登录人 */
-  lawyers?: LawyerListItem[]
+  /** 生产传分页查询，离线演示可传固定候选；默认主办取当前登录人。 */
+  lawyers?: LawyerSource
   defaultLawyerId?: number | null
   /** `side` 是**利冲立场**（不是法律地位）：只有对方当事人单侧，其余算我方（见 `conflictSideOfRole`） */
   onCheckConflicts?: (names: string[], side: ConflictSide) => Promise<ConflictResultLike>
@@ -170,7 +170,8 @@ function NewProjectDialogForm({
   const activeStages = useMemo(() => resolveStages(activeCaseType, pickedStages), [activeCaseType, pickedStages])
 
   /* ── 主办律师 / 子项目：子项目组件自己管表单，这里只收「提交时要带什么」 ── */
-  const [leadLawyer, setLeadLawyer] = useState<number | null>(defaultLawyerId ?? null)
+  const [chosenLawyer, setLeadLawyer] = useState<number | null>(null)
+  const leadLawyer = chosenLawyer ?? defaultLawyerId
   const [subProjectPayload, setSubProjectPayload] = useState<SubProjectPayload>({})
 
   /* ── 收费 ── */

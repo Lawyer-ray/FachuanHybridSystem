@@ -861,7 +861,9 @@ describe('DealDetailPage 右栏与档案', () => {
     await screen.findByText('梁某')
     expect(screen.getByText('法院联系人')).toBeTruthy()
     expect(screen.getAllByText('佛山市中级人民法院').length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/执业证号 144\*\*\*\*/)).toBeTruthy()
+    // 合同返回后再按指派 ID 拉执业信息，不依赖整所律师提前加载。
+    expect(await screen.findByText(/执业证号 144\*\*\*\*/)).toBeTruthy()
+    expect(lawyersMock).toHaveBeenCalledWith({ ids: [1], signal: expect.anything() })
     expect(screen.getByText('标的额')).toBeTruthy()
     expect(screen.getByText('¥50,000 · 半风险')).toBeTruthy()
     // 风险比例只在「涉案与收费」出现一次：右栏「合同要素」去掉了同卡重复的收费方式/风险比例/代理阶段
