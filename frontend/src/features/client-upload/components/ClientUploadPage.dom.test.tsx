@@ -10,6 +10,7 @@
  * - 提交成功后清空未选列表并回读已传列表。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { HTTPError } from 'ky'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { getLinkInfo, listUploadedFiles, uploadFiles, downloadResultFile, currentToken } = vi.hoisted(() => ({
@@ -45,6 +46,11 @@ const info = {
 
 const pdf = (name: string, size = 2048) => new File(['x'.repeat(size)], name, { type: 'application/pdf' })
 
+/** 与线上同形的失败：404 是后端 `_link_from_header` 的答复，其余是传输层错误 */
+const httpError = (status: number) =>
+  new HTTPError(new Response(null, { status }), new Request('http://localhost/api/v1/public/material-link'), {} as never)
+const transportError = (name: 'TimeoutError' | 'NetworkError') => Object.assign(new Error(name), { name })
+
 /** 项目文件夹链接 + 「律师回复」名录（下载按钮只在这组渲染） */
 async function renderReplies(files: { filename: string; size: number }[]) {
   getLinkInfo.mockResolvedValue({ ...info, folder_mode: true, target_subpath: '客户来稿' })
@@ -78,15 +84,31 @@ describe('ClientUploadPage', () => {
     expect(screen.getByText('正在打开…')).toBeTruthy()
   })
 
-  it('链接信息取不到：给「链接不存在或已关闭」，不渲染上传区', async () => {
-    getLinkInfo.mockRejectedValue(new Error('404'))
+  it('链接信息 404：给「链接不存在或已关闭」，不渲染上传区', async () => {
+    getLinkInfo.mockRejectedValue(httpError(404))
     render(<ClientUploadPage />)
     await waitFor(() => expect(screen.getByText('链接不存在或已关闭')).toBeTruthy())
     expect(screen.queryByText(/点击选择文件/)).toBeNull()
   })
 
+  it('非 404 失败（超时/断网）：不误报链接失效，给原因且可重试', async () => {
+    getLinkInfo
+      .mockRejectedValueOnce(transportError('TimeoutError'))
+      .mockRejectedValueOnce(transportError('NetworkError'))
+      .mockResolvedValue(info)
+    render(<ClientUploadPage />)
+    await waitFor(() => expect(screen.getByText('请求超时，请稍后重试')).toBeTruthy())
+    expect(screen.queryByText('链接不存在或已关闭')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(screen.getByText('网络异常，请检查网络后重试')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(screen.getByText('请上传本次诉讼材料')).toBeTruthy())
+  })
+
   it('同一实例换 token：坏链接后切到有效链接会恢复正常态', async () => {
-    getLinkInfo.mockRejectedValueOnce(new Error('404'))
+    getLinkInfo.mockRejectedValueOnce(httpError(404))
     const { rerender } = render(<ClientUploadPage />)
     await waitFor(() => expect(screen.getByText('链接不存在或已关闭')).toBeTruthy())
 

@@ -7,8 +7,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
+import { HTTPError } from 'ky'
 import { CheckCircle2, Download, FilePlus2, Loader2, ShieldCheck, UploadCloud } from 'lucide-react'
-import { LoadingBlock } from '@/components/shared/AsyncState'
+import { ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { BrandMark } from '@/components/shared/BrandMark'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -31,10 +32,21 @@ function replyRowKey(item: PublicFileItem, index: number): string {
   return `reply:${item.filename}:${item.size}:${index}`
 }
 
+/** 只有 404 是后端对「链接无效/已关闭」的明确答复；断网、超时、5xx、限流只是这次没取到 */
+const isLinkNotFound = (e: unknown): boolean => e instanceof HTTPError && e.response.status === 404
+
+/** 非 404 的文案：后端给了中文就用；传输层失败的英文串（Failed to fetch）对客户无意义 */
+const loadErrorMessage = (e: unknown): string =>
+  e instanceof HTTPError || (e as { name?: unknown } | null)?.name === 'TimeoutError'
+    ? errMessage(e, '服务暂时不可用，请重试')
+    : '网络异常，请检查网络后重试'
+
 export function ClientUploadPage() {
   const { token = '' } = useParams()
   const [info, setInfo] = useState<PublicLinkInfo | null>(null)
   const [invalid, setInvalid] = useState(false)
+  const [loadError, setLoadError] = useState('')
+  const [reloadKey, setReloadKey] = useState(0)
   const [uploaded, setUploaded] = useState<LinkFileItem[]>([])
   const [files, setFiles] = useState<File[]>([])
   const [remark, setRemark] = useState('')
@@ -51,6 +63,7 @@ export function ClientUploadPage() {
     // /u/:token 只改路由参数、不换组件实例：换链接时必须复位上一个链接的残留状态，
     // 否则 invalid 一旦置 true 会永久遮蔽后续成功返回的链接信息
     setInvalid(false)
+    setLoadError('')
     setInfo(null)
     setUploaded([])
     setFiles([])
@@ -72,13 +85,17 @@ export function ClientUploadPage() {
             /* 名录是辅助信息，读不到不影响上传 */
           })
       })
-      .catch(() => {
-        if (!cancelled) setInvalid(true)
+      .catch((e) => {
+        if (cancelled) return
+        // 取不到链接信息不等于链接已失效：只有 404 才落「链接不存在或已关闭」，
+        // 其余（超时/断网/5xx/限流）给可读原因 + 重试，否则客户会误以为链接作废而放弃上传
+        if (isLinkNotFound(e)) setInvalid(true)
+        else setLoadError(loadErrorMessage(e))
       })
     return () => {
       cancelled = true
     }
-  }, [token])
+  }, [token, reloadKey])
 
   const addFiles = useCallback((incoming: FileList | null) => {
     if (!incoming || incoming.length === 0) return
@@ -163,7 +180,11 @@ export function ClientUploadPage() {
     return (
       <main className="flex min-h-dvh flex-col items-center justify-center gap-6">
         <BrandMark size="lg" />
-        <LoadingBlock text="正在打开…" className="py-0 text-secondary-foreground" />
+        {loadError ? (
+          <ErrorBlock error={loadError} onRetry={() => setReloadKey((n) => n + 1)} className="mx-6" />
+        ) : (
+          <LoadingBlock text="正在打开…" className="py-0 text-secondary-foreground" />
+        )}
       </main>
     )
   }
