@@ -19,6 +19,7 @@ from asgiref.sync import async_to_sync
 
 from apps.agent.models import AgentMemory, AgentSession
 from apps.agent.services import memory_service
+from apps.core.exceptions import PermissionDenied
 from apps.organization.models import LawFirm, Lawyer, Team, TeamType
 
 TEST_PASSWORD = "x-test-12345678"  # pragma: allowlist secret
@@ -69,6 +70,42 @@ def colleague(firm: LawFirm, team: Team) -> Lawyer:
 @pytest.fixture()
 def outsider(other_firm: LawFirm) -> Lawyer:
     return Lawyer.objects.create_user(username="lawyer_c", real_name="丙律师", password=TEST_PASSWORD, law_firm=other_firm)
+
+
+@pytest.fixture(autouse=True)
+def _anchor_targets(lawyer: Lawyer) -> None:
+    """写侧校验锚点归属（审计 b-0030-f5）：预置律师本人有指派的项目/案件 701/702/9001。"""
+    from apps.cases.models import Case
+    from apps.contracts.models import Contract, ContractAssignment
+
+    for pk in (CONTRACT_ID, OTHER_CONTRACT_ID):
+        Contract.objects.create(pk=pk, name=f"项目{pk}", case_type="civil")
+        ContractAssignment.objects.create(contract_id=pk, lawyer=lawyer)
+    Case.objects.create(pk=CASE_ID, name="测试案件", contract_id=CONTRACT_ID).assignments.create(lawyer=lawyer)
+
+
+class TestAnchorAccess:
+    """写侧锚点归属：团队可见即可写；无本人指派（团队外）与不存在的锚点一律拒绝。"""
+
+    @pytest.mark.django_db
+    def test_rejects_unauthorized_anchors(self, lawyer: Lawyer) -> None:
+        from apps.cases.models import Case
+        from apps.contracts.models import Contract
+        foreign = Contract.objects.create(name="别人的项目", case_type="civil")
+        foreign_case = Case.objects.create(name="别人的案件", contract_id=CONTRACT_ID)
+        with pytest.raises(PermissionDenied):
+            memory_service.create_note(lawyer, content="越权写进别人项目", contract_id=foreign.pk)
+        with pytest.raises(PermissionDenied):
+            memory_service.create_note(lawyer, content="悬空项目锚点", contract_id=999_999)
+        with pytest.raises(PermissionDenied):
+            memory_service.create_note(lawyer, content="越权案件锚点", case_id=foreign_case.pk)
+        assert not AgentMemory.objects.exists()
+
+    @pytest.mark.django_db
+    def test_teammate_without_own_assignment_can_write(self, colleague: Lawyer) -> None:
+        # 口径是「同律师团队可见即可写」：colleague 对 701/9001 无本人指派，但同团队即可写
+        assert memory_service.create_note(colleague, content="团队判断", contract_id=CONTRACT_ID).pk
+        assert memory_service.create_note(colleague, content="团队判断二", case_id=CASE_ID).pk
 
 
 class TestWriteNote:
@@ -294,6 +331,7 @@ class TestCaseOnlyNoteGetsProjectAnchor:
 
         contract = Contract.objects.create(name="补锚点项目", case_type="civil")
         case = Case.objects.create(name="补锚点案件", contract=contract)
+        case.assignments.create(lawyer=lawyer)
 
         note = memory_service.create_note(lawyer, content="只给案件也要能出现在项目页", case_id=case.pk)
         assert note.case_id == case.pk
@@ -309,6 +347,7 @@ class TestCaseOnlyNoteGetsProjectAnchor:
         from apps.cases.models import Case
 
         case = Case.objects.create(name="无项目案件")
+        case.assignments.create(lawyer=lawyer)
         note = memory_service.create_note(lawyer, content="无项目可挂", case_id=case.pk)
         assert note.contract_id is None
         assert note.case_id == case.pk

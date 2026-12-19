@@ -97,6 +97,25 @@ def _require_anchor(*, contract_id: int | None, case_id: int | None) -> None:
         raise ValueError("项目笔记必须挂到项目（contract_id）或案件（case_id）上")
 
 
+def _ensure_anchor_access(lawyer: Lawyer, *, contract_id: int | None, case_id: int | None) -> None:
+    """锚点必须落在律师有权的项目/案件上：写侧口径是**团队可见即可写**（``org_access["lawyers"]``
+    是团队全集，与注入侧同一可见性；``org_access`` 必须按律师本人团队算，传 None 会退化成
+    「仅本人」把队友可写的口径收窄）。锚点值来自请求体（memory_api 原样透传），不校验等于
+    任何登录律师都能把笔记钉到别人的项目或不存在的 id 上。
+    """
+    from apps.organization.middleware import get_or_compute_org_access
+
+    org_access = get_or_compute_org_access(lawyer)
+    if contract_id is not None:
+        from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
+
+        ContractAccessPolicy().ensure_access(contract_id=contract_id, user=lawyer, org_access=org_access)
+    if case_id is not None:
+        from apps.cases.services.case.case_access_policy import CaseAccessPolicy
+
+        CaseAccessPolicy().ensure_access(case_id=case_id, user=lawyer, org_access=org_access)
+
+
 def _contract_of_case(case_id: int | None) -> int | None:
     """只给案件时补上项目锚点。
 
@@ -175,6 +194,7 @@ def create_note(
        ``supersede_id``——旧条留在库里（不删除），只是不再注入。
     """
     _require_anchor(contract_id=contract_id, case_id=case_id)
+    _ensure_anchor_access(lawyer, contract_id=contract_id, case_id=case_id)
     if contract_id is None:
         contract_id = _contract_of_case(case_id)
     raw = (content or "").strip()
