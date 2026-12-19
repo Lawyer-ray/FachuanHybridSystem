@@ -5,12 +5,17 @@
 未开池时仍尊重 Django 的持久连接和健康检查策略。
 """
 
+# ruff: noqa: UP047
+# 不用 PEP 695 的泛型语法（def f[**P, R]）：CodeQL 解析不了它，会把 P 当成本地变量报
+# py/uninitialized-local-variable（PR #765 实测 4 条 error，闸门要求新增 error=0）。
+# 与 apps/core/infrastructure/sync_async_bridge.py 同口径保留 ParamSpec/TypeVar 写法。
+
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine
 from concurrent.futures import ThreadPoolExecutor
 from functools import wraps
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
 
 from asgiref.sync import sync_to_async
 from django.db import connections
@@ -25,7 +30,14 @@ def _close_worker_connections() -> None:
             db.close_if_unusable_or_obsolete()
 
 
-def db_worker[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+# 不用 PEP 695 的 `def db_worker[**P, R](...)` 泛型语法：CodeQL 解析不了它，
+# 会把 P 当成本地变量报 `py/uninitialized-local-variable`（PR #765 实测 4 条 error，
+# 闸门要求新增 error 必须 0）。显式 ParamSpec/TypeVar 两处等价且无此问题。
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def db_worker(fn: Callable[P, R]) -> Callable[P, R]:
     """只包装独立同步线程的入口，不能用在请求线程或现有事务内部。"""
 
     @wraps(fn)
@@ -40,7 +52,7 @@ def db_worker[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
     return work
 
 
-def parallel_db[**P, R](
+def parallel_db(
     fn: Callable[P, R], *, executor: ThreadPoolExecutor | None = None
 ) -> Callable[P, Coroutine[Any, Any, R]]:
     """独立并行 ORM 单元。短查询直接用默认 sync_to_async，事务整体留在一个单元。"""
