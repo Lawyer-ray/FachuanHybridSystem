@@ -24,6 +24,17 @@ type DocEditorCtor = new (
 ) => { destroyEditor?: () => void }
 
 const CONFIG = { documentType: 'word', token: 'signed-token', document: { key: 'k1' } }
+const DS_ORIGIN = 'http://ds.local'
+
+/** 按插件桥白名单 origin 派发一条 selection（见 OfficeView 的 'message' 监听） */
+function dispatchPluginSelection(text: string) {
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      data: { source: 'fachuan-plugin', type: 'selection', text, explicit: true },
+      origin: DS_ORIGIN,
+    }),
+  )
+}
 
 beforeEach(() => {
   getEditorConfig.mockReset()
@@ -167,6 +178,40 @@ describe('OfficeView', () => {
     const before = getEditorConfig.mock.calls.length
     fireEvent.click(await findByText('重试'))
     await waitFor(() => expect(getEditorConfig.mock.calls.length).toBeGreaterThan(before))
+  })
+
+  it('换 onPluginMessage 后插件消息走新回调（监听只注册一次，不能读首帧闭包）', async () => {
+    const docEditor = vi.fn(function DocEditorMock() {
+      return {}
+    })
+    window.DocsAPI = { DocEditor: docEditor as unknown as DocEditorCtor }
+    getEditorConfig.mockResolvedValue({
+      enabled: true,
+      docserver_url: DS_ORIGIN,
+      config: CONFIG,
+      reason: '',
+    })
+    const oldCb = vi.fn()
+    const newCb = vi.fn()
+
+    const { rerender } = render(
+      <OfficeView fileUrl="/api/v1/inbox/fake-doc-old" fileName="old.docx" onPluginMessage={oldCb} />,
+    )
+    await waitFor(() => expect(docEditor).toHaveBeenCalled())
+
+    // 首帧回调可用（trustedOriginRef 已由 getEditorConfig 写入）
+    dispatchPluginSelection('sel-old')
+    expect(oldCb).toHaveBeenCalledTimes(1)
+
+    // 换文件：实例复用（父级不挂 key），内联 onPluginMessage 换成新闭包
+    rerender(
+      <OfficeView fileUrl="/api/v1/inbox/fake-doc-new" fileName="new.docx" onPluginMessage={newCb} />,
+    )
+    await waitFor(() => expect(docEditor).toHaveBeenCalledTimes(2))
+    dispatchPluginSelection('sel-new')
+
+    expect(newCb).toHaveBeenCalledTimes(1)
+    expect(oldCb).toHaveBeenCalledTimes(1)
   })
 
   it('卸载时调用 destroyEditor', async () => {

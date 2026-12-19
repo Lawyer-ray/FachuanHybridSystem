@@ -7,6 +7,8 @@
  *
  * 语义一个字都没改：`window.DocsAPI` 已在就直接 resolve；失败时把 Promise 置空，
  * 让下一次挂载能重试（不置空会让一次网络抖动永久卡死后继所有打开）。
+ *
+ * 「加载完」≠「可用」：`onload` 也要复核 `window.DocsAPI`，缺了就当失败（复位缓存 + 卸载节点）。
  */
 
 const API_JS = '/web-apps/apps/api/documents/api.js'
@@ -32,10 +34,18 @@ export function loadApiJs(docserverUrl: string): Promise<void> {
     el.src = `${docserverUrl.replace(/\/$/, '')}${API_JS}`
     el.async = true
     el.onload = () => {
+      if (!window.DocsAPI) {
+        el.remove()
+        fail('OnlyOffice api.js 未提供 DocsAPI')
+        return
+      }
       clearTimeout(timer)
       resolve()
     }
-    el.onerror = () => fail('OnlyOffice api.js 加载失败')
+    el.onerror = () => {
+      el.remove()
+      fail('OnlyOffice api.js 加载失败')
+    }
     document.head.appendChild(el)
   })
   apiScriptPromise = pending

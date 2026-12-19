@@ -108,12 +108,16 @@ export function OfficeView({
   /** 回调出口用 ref：进 effect 依赖会让画布每次渲染都重建（同 onEditorReady） */
   const onDirtyChangeRef = useRef(onDirtyChange)
   const onStateChangeRef = useRef(onStateChange)
+  const onPluginMessageRef = useRef(onPluginMessage)
   useEffect(() => {
     onDirtyChangeRef.current = onDirtyChange
   }, [onDirtyChange])
   useEffect(() => {
     onStateChangeRef.current = onStateChange
   }, [onStateChange])
+  useEffect(() => {
+    onPluginMessageRef.current = onPluginMessage
+  }, [onPluginMessage])
   useEffect(() => {
     onStateChangeRef.current?.(state)
   }, [state])
@@ -153,11 +157,12 @@ export function OfficeView({
       if (!trusted || e.origin !== trusted) return
       // 首次握手时记住插件窗口，后续 sendToPlugin 才有地方发
       if (d.type === 'ready' || d.type === 'hello') pluginWinRef.current = e.source as Window
-      onPluginMessage?.(d)
+      // 换文件时实例复用（父级无 key），读 ref 才不会把消息交给首帧闭包的旧回调
+      onPluginMessageRef.current?.(d)
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-    // onPluginMessage 同 onEditorReady：只是回调出口，换函数不需要重装监听
+    // onPluginMessage 走 ref（同 onDirtyChange）：只是回调出口，换函数不需要重装监听
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
