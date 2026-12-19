@@ -113,10 +113,19 @@ final class AppModel {
 
     // MARK: - WebView bridge
 
+    /// Web Tab 登录成功（nativeAuth 桥 tokenUpdate）：把 token 写进 Keychain **并**
+    /// 拉 /organization/me + 建 store —— 否则 Bot Tab 仍 user == nil，再要求登录一次。
     func saveWebTokens(access: String, refresh: String) {
         tokens = (access: access, refresh: refresh)
-        Task { [authManager] in
+        Task { [weak self, authManager] in
             await authManager.save(tokens: TokenPair(access: access, refresh: refresh))
+            if let me = await authManager.restoreSession() {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.user = me
+                    if self.store == nil { self.makeStore() }
+                }
+            }
         }
     }
 
@@ -127,6 +136,11 @@ final class AppModel {
         Task { [authManager] in
             await authManager.logout()
         }
+    }
+
+    /// 登录态变化时（Web 侧 refresh 成功）刷新 user 与 store 的引用
+    func ensureStoreIfNeeded() {
+        if user != nil && store == nil { makeStore() }
     }
 
     private static func describe(_ error: Error) -> String {

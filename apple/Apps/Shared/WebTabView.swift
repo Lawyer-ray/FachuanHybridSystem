@@ -216,8 +216,16 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         let changed = (tokens?.access ?? "") != (currentTokens?.access ?? "")
             || (tokens?.refresh ?? "") != (currentTokens?.refresh ?? "")
         if changed {
+            let wasSignedIn = !(currentTokens?.access ?? "").isEmpty
             currentTokens = tokens
+            if (tokens?.access ?? "").isEmpty { didReloadForInjectedTokens = false }
             applyTokens(to: webView, tokens: tokens)
+            // 登录态从无到有：页面若已加载（可能停在 /login），注入后重载一次
+            if !wasSignedIn, let token = tokens, !token.access.isEmpty,
+               webView.url != nil, lastLoadedURL != nil, !didReloadForInjectedTokens {
+                didReloadForInjectedTokens = true
+                webView.reload()
+            }
         }
         loadIfNeeded(force: false)
     }
@@ -319,6 +327,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             guard let access = body["access"] as? String,
                   let refresh = body["refresh"] as? String,
                   !access.isEmpty, !refresh.isEmpty else { return }
+            didReloadForInjectedTokens = false
             let pair = (access: access, refresh: refresh)
             currentTokens = pair
             // cookie 必须同步（下一次导航的 documentStart 从 cookie 恢复 localStorage）
@@ -326,6 +335,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             onTokenReceived(access, refresh)
         case "logout":
             currentTokens = nil
+            didReloadForInjectedTokens = true   // 登出后不自动 reload，停在登录页
             if let webView { applyTokens(to: webView, tokens: nil) }
             onLogout()
         case "refresh":
@@ -380,9 +390,20 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         decisionHandler(.allow)
     }
 
+    /// 已因为注入 token 而重载过一次的标记：避免 /login → 注入 → reload 死循环
+    private var didReloadForInjectedTokens = false
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // 页面加载完成后按当前 token 再写一次 localStorage（覆盖旧值）。
         applyTokens(to: webView, tokens: currentTokens)
+        // SPA 在 boot 时就读 localStorage 判登录态：首帧落在 /login 说明注入晚了一步，
+        // 注入完成后重载一次，让它带着新 token 重新启动（解决「两个 Tab 要登录两次」）。
+        if let token = currentTokens, !token.access.isEmpty,
+           let url = webView.url, url.path.hasPrefix("/login"),
+           !didReloadForInjectedTokens {
+            didReloadForInjectedTokens = true
+            webView.reload()
+        }
     }
 
     // MARK: WKUIDelegate（target=_blank / window.open）

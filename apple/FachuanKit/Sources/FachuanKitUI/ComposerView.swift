@@ -1,9 +1,10 @@
-// 输入区：多行输入 + 附件 + 发送/停止。中文输入法 PIT-006：不把裸 Enter 当发送。
+// 输入区：统一圆角面板（附件 + 多行输入 + 发送/停止）。中文输入法 PIT-006：不把裸 Enter 当发送。
 import SwiftUI
 
 public struct ComposerView: View {
     @Binding private var text: String
     private let isStreaming: Bool
+    private let isEnabled: Bool
     private let onSend: () -> Void
     private let onStop: () -> Void
     private let onPickAttachment: () -> Void
@@ -11,12 +12,14 @@ public struct ComposerView: View {
     public init(
         text: Binding<String>,
         isStreaming: Bool,
+        isEnabled: Bool = true,
         onSend: @escaping () -> Void,
         onStop: @escaping () -> Void,
         onPickAttachment: @escaping () -> Void
     ) {
         self._text = text
         self.isStreaming = isStreaming
+        self.isEnabled = isEnabled
         self.onSend = onSend
         self.onStop = onStop
         self.onPickAttachment = onPickAttachment
@@ -27,7 +30,7 @@ public struct ComposerView: View {
     }
 
     private var canSend: Bool {
-        !isStreaming && !trimmedText.isEmpty
+        isEnabled && !isStreaming && !trimmedText.isEmpty
     }
 
     public var body: some View {
@@ -36,9 +39,19 @@ public struct ComposerView: View {
             inputField
             actionButton
         }
-        .padding(.horizontal, FachuanSpacing.md)
-        .padding(.vertical, FachuanSpacing.sm)
-        .background(FachuanColor.background)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            FachuanColor.card,
+            in: RoundedRectangle(cornerRadius: FachuanRadius.panel)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.panel)
+                .stroke(FachuanColor.border, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.04), radius: 4, x: 0, y: 2)
+        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.vertical, FachuanSpacing.md)
     }
 
     private var attachmentButton: some View {
@@ -46,13 +59,11 @@ public struct ComposerView: View {
             Image(systemName: "paperclip")
                 .font(FachuanType.body)
                 .foregroundStyle(FachuanColor.mutedForeground)
-                .frame(width: 32, height: 32)
-                .background(
-                    FachuanColor.muted,
-                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                )
+                .frame(width: 28, height: 28)
         }
         .buttonStyle(.plain)
+        .disabled(isStreaming || !isEnabled)
+        .opacity(isStreaming || !isEnabled ? 0.4 : 1)
         .accessibilityLabel("添加附件")
     }
 
@@ -70,8 +81,9 @@ public struct ComposerView: View {
                 .font(FachuanType.body)
                 .foregroundStyle(FachuanColor.foreground)
                 .scrollContentBackground(.hidden)
-                .frame(minHeight: 36, maxHeight: 120)
+                .frame(minHeight: 36, maxHeight: 140)
                 .padding(.vertical, 4)
+                .disabled(!isEnabled)
                 #if os(macOS)
                 .onKeyPress { keyPress in
                     guard keyPress.key == .return,
@@ -84,15 +96,6 @@ public struct ComposerView: View {
                 }
                 #endif
         }
-        .padding(.horizontal, FachuanSpacing.xs)
-        .background(
-            FachuanColor.card,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                .stroke(FachuanColor.border, lineWidth: 1)
-        )
     }
 
     @ViewBuilder
@@ -100,26 +103,20 @@ public struct ComposerView: View {
         if isStreaming {
             Button(action: onStop) {
                 Image(systemName: "stop.fill")
-                    .font(FachuanType.small)
+                    .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(Color.white)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        FachuanColor.destructive,
-                        in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                    )
+                    .frame(width: 28, height: 28)
+                    .background(FachuanColor.destructive, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("停止")
         } else {
             Button(action: onSend) {
                 Image(systemName: "arrow.up")
-                    .font(FachuanType.small.weight(.semibold))
+                    .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        canSend ? FachuanColor.primary : FachuanColor.muted,
-                        in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                    )
+                    .frame(width: 28, height: 28)
+                    .background(canSend ? FachuanColor.primary : FachuanColor.muted, in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -134,20 +131,8 @@ private struct ComposerPreview: View {
 
     var body: some View {
         VStack(spacing: FachuanSpacing.lg) {
-            ComposerView(
-                text: $emptyText,
-                isStreaming: false,
-                onSend: {},
-                onStop: {},
-                onPickAttachment: {}
-            )
-            ComposerView(
-                text: $draftText,
-                isStreaming: true,
-                onSend: {},
-                onStop: {},
-                onPickAttachment: {}
-            )
+            ComposerView(text: $emptyText, isStreaming: false, onSend: {}, onStop: {}, onPickAttachment: {})
+            ComposerView(text: $draftText, isStreaming: true, onSend: {}, onStop: {}, onPickAttachment: {})
         }
         .padding(.vertical)
         .background(FachuanColor.background)

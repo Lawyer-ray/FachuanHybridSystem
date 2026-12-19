@@ -10,12 +10,32 @@ struct BotTabView: View {
         if model.isRestoring {
             ProgressView("正在恢复登录态…")
         } else if model.user == nil {
-            LoginView(model: model)
+            NativeLoginScreen(model: model)
         } else if let store = model.store {
             CopilotScreen(model: model, store: store)
         } else {
             ProgressView("正在准备会话…")
         }
+    }
+}
+
+/// 登录页：用 FachuanKitUI.LoginView 的外观，状态由 AppModel 持有。
+private struct NativeLoginScreen: View {
+    @Bindable var model: AppModel
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        LoginView(
+            username: $username,
+            password: $password,
+            isLoggingIn: model.isLoggingIn,
+            errorMessage: model.loginError,
+            onSubmit: {
+                let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task { await model.login(username: name, password: password) }
+            }
+        )
     }
 }
 
@@ -30,10 +50,12 @@ private struct CopilotScreen: View {
             sessions: store.sessions,
             currentSessionId: store.currentSessionId,
             isStreaming: store.isStreaming,
+            isLoadingHistory: store.isLoadingHistory,
             approvals: store.approvals,
             questions: store.questions,
             backends: store.backends,
             selectedBackend: store.selectedBackend,
+            userName: model.user?.realName?.isEmpty == false ? model.user?.realName : model.user?.username,
             onSelectSession: { id in Task { await store.selectSession(id) } },
             onNewSession: { Task { await store.newSession(agentKind: store.selectedBackend) } },
             onDeleteSession: { id in Task { await store.deleteSession(id) } },
@@ -53,101 +75,27 @@ private struct CopilotScreen: View {
                 if let backend = store.backends.first(where: { $0.kind == kind }) {
                     store.selectedModel = backend.defaultModel
                 }
-            }
+            },
+            onLogout: { Task { await model.logout() } }
         )
         .overlay(alignment: .top) {
             if let message = store.errorMessage {
-                Text(message)
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.statusRedFg)
-                    .padding(.horizontal, FachuanSpacing.md)
-                    .padding(.vertical, FachuanSpacing.sm)
-                    .background(FachuanColor.statusRedBg, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
-                    .padding(.top, FachuanSpacing.sm)
-                    .transition(.opacity)
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(message).lineLimit(2)
+                }
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.statusRedFg)
+                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.vertical, FachuanSpacing.sm)
+                .background(FachuanColor.statusRedBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FachuanRadius.card)
+                        .stroke(FachuanColor.statusRed.opacity(0.3), lineWidth: 1)
+                )
+                .padding(.top, 48)
+                .transition(.opacity)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Button("退出") {
-                    Task { await model.logout() }
-                }
-            }
-        }
-    }
-}
-
-/// 原生登录页：账号密码 → `AuthManager.login`（Playwright/passkey 等仍走 Web Tab）。
-private struct LoginView: View {
-    @Bindable var model: AppModel
-    @State private var username = ""
-    @State private var password = ""
-    @State private var showPassword = false
-
-    var body: some View {
-        VStack(spacing: FachuanSpacing.lg) {
-            Spacer()
-            Text("法穿 SI Copilot")
-                .font(FachuanType.display)
-                .foregroundStyle(FachuanColor.foreground)
-            Text("原生 Bot · 登录")
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
-
-            VStack(spacing: FachuanSpacing.sm) {
-                TextField("用户名", text: $username)
-                    .textContentType(.username)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-                HStack {
-                    Group {
-                        if showPassword {
-                            TextField("密码", text: $password)
-                        } else {
-                            SecureField("密码", text: $password)
-                        }
-                    }
-                    .textContentType(.password)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-                    Button(showPassword ? "隐藏" : "显示") { showPassword.toggle() }
-                        .font(FachuanType.meta)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-            }
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: 320)
-
-            if let error = model.loginError {
-                Text(error)
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.statusRedFg)
-            }
-
-            Button {
-                let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task { await model.login(username: name, password: password) }
-            } label: {
-                if model.isLoggingIn {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Text("登录").frame(maxWidth: 320)
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty || model.isLoggingIn)
-
-            Text("其他登录方式（通行密钥 / 社交登录）请使用「法穿 Web」标签。")
-                .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-            Spacer()
-        }
-        .padding(FachuanSpacing.xl)
-        .background(FachuanColor.background)
     }
 }

@@ -1,26 +1,32 @@
-// 会话列表：标题（空则「新会话」）+ updatedAt + 新建/删除/当前高亮。
+// 会话列表：品牌头 + 新建 + 当前高亮 + 删除 + 底部退出。
 import SwiftUI
 import FachuanKit
 
 public struct SessionListView: View {
     public let sessions: [AgentSession]
     public let currentSessionId: String?
+    public let userName: String?
     public let onSelect: (String) -> Void
     public let onNew: () -> Void
     public let onDelete: (String) -> Void
+    public let onLogout: (() -> Void)?
 
     public init(
         sessions: [AgentSession],
         currentSessionId: String?,
+        userName: String? = nil,
         onSelect: @escaping (String) -> Void,
         onNew: @escaping () -> Void,
-        onDelete: @escaping (String) -> Void
+        onDelete: @escaping (String) -> Void,
+        onLogout: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self.currentSessionId = currentSessionId
+        self.userName = userName
         self.onSelect = onSelect
         self.onNew = onNew
         self.onDelete = onDelete
+        self.onLogout = onLogout
     }
 
     public var body: some View {
@@ -32,22 +38,26 @@ public struct SessionListView: View {
             } else {
                 sessionList
             }
+            footer
         }
-        .background(FachuanColor.background)
+        .background(FachuanColor.card)
     }
 
     private var header: some View {
-        HStack {
-            Text("会话")
-                .font(FachuanType.title)
+        HStack(spacing: FachuanSpacing.sm) {
+            FachuanOrb(size: 20)
+            Text("法穿 Bot")
+                .font(FachuanType.lead.weight(.semibold))
                 .foregroundStyle(FachuanColor.foreground)
             Spacer()
             Button(action: onNew) {
-                Label("新建", systemImage: "square.and.pencil")
+                Image(systemName: "square.and.pencil")
                     .font(FachuanType.small)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .frame(width: 26, height: 26)
+                    .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
             }
-            .buttonStyle(.bordered)
-            .tint(FachuanColor.primary)
+            .buttonStyle(.plain)
             .accessibilityLabel("新建会话")
         }
         .padding(.horizontal, FachuanSpacing.md)
@@ -56,56 +66,46 @@ public struct SessionListView: View {
 
     private var emptyState: some View {
         VStack(spacing: FachuanSpacing.sm) {
+            Spacer()
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(FachuanType.display)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Text("暂无会话")
-                .font(FachuanType.body)
+                .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
+            Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(FachuanSpacing.xl)
     }
 
     private var sessionList: some View {
-        List {
-            ForEach(sessions) { session in
-                sessionRow(session)
-                    .listRowInsets(
-                        EdgeInsets(
-                            top: FachuanSpacing.xs,
-                            leading: FachuanSpacing.sm,
-                            bottom: FachuanSpacing.xs,
-                            trailing: FachuanSpacing.sm
-                        )
-                    )
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        onSelect(session.sessionId)
-                    }
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            onDelete(session.sessionId)
-                        } label: {
-                            Label("删除", systemImage: "trash")
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(sessions) { session in
+                    sessionRow(session)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onSelect(session.sessionId) }
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                onDelete(session.sessionId)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
-                    }
-                    #if os(iOS)
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            onDelete(session.sessionId)
-                        } label: {
-                            Label("删除", systemImage: "trash")
+                        #if os(iOS)
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                onDelete(session.sessionId)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
                         }
-                    }
-                    #endif
+                        #endif
+                }
             }
+            .padding(.horizontal, FachuanSpacing.xs)
+            .padding(.vertical, FachuanSpacing.xs)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(FachuanColor.background)
     }
 
     private func sessionRow(_ session: AgentSession) -> some View {
@@ -113,63 +113,47 @@ public struct SessionListView: View {
         return HStack(alignment: .center, spacing: FachuanSpacing.sm) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(displayTitle(session))
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(FachuanType.small.weight(isCurrent ? .medium : .regular))
+                    .foregroundStyle(isCurrent ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.85))
                     .lineLimit(1)
-                Text(displayUpdatedAt(session.updatedAt))
+                Text(fachuanShortDate(session.updatedAt))
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .monospacedDigit()
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, 7)
+        .background(
+            isCurrent ? FachuanColor.muted : Color.clear,
+            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+        )
+    }
+
+    @ViewBuilder
+    private var footer: some View {
+        if let onLogout {
+            Divider().overlay(FachuanColor.border)
+            HStack(spacing: FachuanSpacing.sm) {
+                FachuanAvatar(name: userName, size: 22)
+                Text(userName?.isEmpty == false ? (userName ?? "") : "已登录")
                     .font(FachuanType.meta)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(1)
+                Spacer()
+                Button("退出", action: onLogout)
+                    .font(FachuanType.meta)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(FachuanColor.mutedForeground)
             }
-            Spacer(minLength: 0)
-            if isCurrent {
-                Image(systemName: "checkmark")
-                    .font(FachuanType.meta.weight(.semibold))
-                    .foregroundStyle(FachuanColor.primary)
-            }
+            .padding(.horizontal, FachuanSpacing.md)
+            .padding(.vertical, FachuanSpacing.sm)
         }
-        .padding(FachuanSpacing.sm)
-        .background(
-            isCurrent ? FachuanColor.muted : Color.clear,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(isCurrent ? FachuanColor.border : Color.clear, lineWidth: 1)
-        )
     }
 
     private func displayTitle(_ session: AgentSession) -> String {
         let trimmed = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "新会话" : trimmed
     }
-
-    private func displayUpdatedAt(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        let normalized = trimmed.replacingOccurrences(of: "T", with: " ")
-        return normalized.count > 16 ? String(normalized.prefix(16)) : normalized
-    }
-}
-
-#Preview("Session list") {
-    SessionListView(
-        sessions: [
-            AgentSession(
-                sessionId: "s-1",
-                title: "采购合同违约责任审查",
-                updatedAt: "2026-12-19T10:30:00+08:00"
-            ),
-            AgentSession(
-                sessionId: "s-2",
-                title: "",
-                updatedAt: "2026-12-18T09:30:00+08:00"
-            ),
-        ],
-        currentSessionId: "s-1",
-        onSelect: { _ in },
-        onNew: {},
-        onDelete: { _ in }
-    )
-    .frame(width: 300, height: 420)
 }

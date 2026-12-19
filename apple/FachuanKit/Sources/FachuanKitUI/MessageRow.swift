@@ -1,16 +1,23 @@
-// 消息行：user 气泡右对齐、assistant 卡片左对齐、tool 折叠行。
+// 消息行：user 气泡右对齐、assistant 无卡片（orb + 正文）、tool 低调折叠行。
 import Foundation
 import SwiftUI
 import FachuanKit
 
 public struct MessageRow: View {
     public let message: CopilotMessage
+    public let userName: String?
     public let onRate: ((Int, String) -> Void)?
 
     @State private var thinkingExpanded: Bool
+    @State private var copied = false
 
-    public init(message: CopilotMessage, onRate: ((Int, String) -> Void)? = nil) {
+    public init(
+        message: CopilotMessage,
+        userName: String? = nil,
+        onRate: ((Int, String) -> Void)? = nil
+    ) {
         self.message = message
+        self.userName = userName
         self.onRate = onRate
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
@@ -29,26 +36,115 @@ public struct MessageRow: View {
     // MARK: - User
 
     private var userRow: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .bottom, spacing: FachuanSpacing.sm) {
             Spacer(minLength: 48)
-            Text(message.content)
-                .font(FachuanType.body)
-                .foregroundStyle(FachuanColor.primaryForeground)
-                .textSelection(.enabled)
-                .multilineTextAlignment(.leading)
-                .padding(.horizontal, FachuanSpacing.md)
-                .padding(.vertical, FachuanSpacing.sm)
-                .background(FachuanColor.primary, in: RoundedRectangle(cornerRadius: FachuanRadius.panel))
+            VStack(alignment: .trailing, spacing: FachuanSpacing.xs) {
+                userContextChips
+                let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    Text(message.content)
+                        .font(FachuanType.body)
+                        .foregroundStyle(FachuanColor.primaryForeground)
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, FachuanSpacing.md)
+                        .padding(.vertical, FachuanSpacing.sm)
+                        .background(
+                            FachuanColor.primary,
+                            in: UnevenRoundedRectangle(
+                                topLeadingRadius: FachuanRadius.panel,
+                                bottomLeadingRadius: FachuanRadius.panel,
+                                bottomTrailingRadius: FachuanRadius.tag,
+                                topTrailingRadius: FachuanRadius.panel
+                            )
+                        )
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let createdAt = message.createdAt {
+                    Text(fachuanClock(createdAt))
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+            }
+            FachuanAvatar(name: userName, size: 24)
         }
+    }
+
+    @ViewBuilder
+    private var userContextChips: some View {
+        VStack(alignment: .trailing, spacing: FachuanSpacing.xs) {
+            if let biz = message.bizHint {
+                chip(
+                    icon: "briefcase",
+                    text: "\(biz.kind == "case" ? "本案" : "本委托") · \(biz.title)",
+                    trailing: "#\(biz.refId)"
+                )
+            }
+            if let page = message.pageHint, !page.isEmpty {
+                chip(icon: "mappin", text: page, trailing: nil)
+            }
+            if let quote = message.quote, !quote.text.isEmpty {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Image(systemName: "quote.opening")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    Text(quote.text)
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, FachuanSpacing.sm)
+                .padding(.vertical, FachuanSpacing.xs)
+                .frame(maxWidth: 320, alignment: .leading)
+                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                        .stroke(FachuanColor.border, lineWidth: 1)
+                )
+            }
+            ForEach(Array(message.refs.enumerated()), id: \.offset) { _, ref in
+                chip(icon: ref.isFolder ? "folder" : "doc.text", text: ref.name, trailing: nil)
+            }
+        }
+    }
+
+    private func chip(icon: String, text: String, trailing: String?) -> some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: icon)
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.foreground)
+            Text(text)
+                .font(FachuanType.meta)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .lineLimit(1)
+            if let trailing {
+                Text(trailing)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, 3)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                .stroke(FachuanColor.border, lineWidth: 1)
+        )
     }
 
     // MARK: - Assistant
 
     private var assistantRow: some View {
-        HStack(alignment: .top) {
+        HStack(alignment: .top, spacing: FachuanSpacing.sm) {
+            FachuanOrb(size: 24)
+                .padding(.top, 1)
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                 if let model = message.model, !model.isEmpty {
-                    Text(model).font(FachuanType.micro).foregroundStyle(FachuanColor.mutedForeground)
+                    Text(model)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
                 }
 
                 if !message.thinking.isEmpty {
@@ -56,13 +152,10 @@ public struct MessageRow: View {
                 }
 
                 if !message.content.isEmpty {
-                    markdownBody
-                }
-
-                if message.streaming {
-                    Text("▍").font(FachuanType.small)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .accessibilityLabel("正在生成")
+                    MarkdownContentView(text: message.content)
+                } else if message.streaming && message.thinking.isEmpty {
+                    StreamingDots()
+                        .padding(.vertical, FachuanSpacing.sm)
                 }
 
                 if message.failed {
@@ -76,44 +169,32 @@ public struct MessageRow: View {
                     citationsRow
                 }
 
-                if let serverId = message.serverId {
-                    ratingRow(serverId: serverId)
+                if !message.streaming && (!message.content.isEmpty || message.serverId != nil) {
+                    actionRow
                 }
             }
-            .padding(FachuanSpacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-            .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border, lineWidth: 1))
-
-            Spacer(minLength: 24)
+            Spacer(minLength: 0)
         }
-    }
-
-    private var markdownBody: some View {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Group {
-            if let attributed = try? AttributedString(markdown: message.content, options: options) {
-                Text(attributed)
-            } else {
-                Text(message.content)
-            }
-        }
-        .font(FachuanType.body)
-        .foregroundStyle(FachuanColor.foreground)
-        .textSelection(.enabled)
-        .multilineTextAlignment(.leading)
     }
 
     private var thinkingView: some View {
         DisclosureGroup(isExpanded: $thinkingExpanded) {
             Text(message.thinking)
-                .font(FachuanType.small).foregroundStyle(FachuanColor.mutedForeground)
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.mutedForeground)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, FachuanSpacing.xs)
         } label: {
-            Text(message.thinkingDone ? "思考过程" : "正在思考…")
-                .font(FachuanType.meta).foregroundStyle(FachuanColor.mutedForeground)
+            HStack(spacing: FachuanSpacing.xs) {
+                if !message.thinkingDone {
+                    StreamingDots()
+                }
+                Text(message.thinkingDone ? "思考过程" : "正在思考…")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
         }
         .onChange(of: message.thinkingDone) { _, done in
             thinkingExpanded = !done
@@ -124,47 +205,68 @@ public struct MessageRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: FachuanSpacing.xs) {
                 ForEach(message.citations, id: \.citeNo) { citation in
-                    Text("[\(citation.citeNo)] \(citation.name)")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.foreground)
-                        .lineLimit(1)
-                        .padding(.horizontal, FachuanSpacing.sm)
-                        .padding(.vertical, 2)
-                        .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
-                        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.tag).stroke(FachuanColor.border, lineWidth: 1))
+                    HStack(spacing: 3) {
+                        Text("[\(citation.citeNo)]")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                        Text(citation.name)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.foreground)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, FachuanSpacing.sm)
+                    .padding(.vertical, 3)
+                    .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
                 }
             }
         }
     }
 
-    private func ratingRow(serverId: Int) -> some View {
-        HStack(spacing: FachuanSpacing.sm) {
-            ratingButton(
-                systemName: message.rating == "up" ? "hand.thumbsup.fill" : "hand.thumbsup",
-                label: "赞",
-                active: message.rating == "up",
-                action: { onRate?(serverId, message.rating == "up" ? "none" : "up") }
-            )
-            ratingButton(
-                systemName: message.rating == "down" ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-                label: "踩",
-                active: message.rating == "down",
-                action: { onRate?(serverId, message.rating == "down" ? "none" : "down") }
-            )
+    private var actionRow: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            if !message.content.isEmpty {
+                iconButton(systemName: copied ? "checkmark" : "doc.on.doc", label: "复制") {
+                    fachuanCopy(message.content)
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                }
+            }
+            if let serverId = message.serverId {
+                iconButton(
+                    systemName: message.rating == "up" ? "hand.thumbsup.fill" : "hand.thumbsup",
+                    label: "赞",
+                    active: message.rating == "up"
+                ) { onRate?(serverId, message.rating == "up" ? "none" : "up") }
+                iconButton(
+                    systemName: message.rating == "down" ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+                    label: "踩",
+                    active: message.rating == "down"
+                ) { onRate?(serverId, message.rating == "down" ? "none" : "down") }
+            }
+            if let createdAt = message.createdAt {
+                Text(fachuanClock(createdAt))
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .monospacedDigit()
+                    .padding(.leading, FachuanSpacing.xs)
+            }
         }
-        .padding(.top, FachuanSpacing.xs)
     }
 
-    private func ratingButton(
+    private func iconButton(
         systemName: String,
         label: String,
-        active: Bool,
+        active: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
                 .font(FachuanType.small)
                 .foregroundStyle(active ? FachuanColor.statusBlueFg : FachuanColor.mutedForeground)
+                .frame(width: 24, height: 24)
+                .background(active ? FachuanColor.statusBlueBg : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -182,30 +284,42 @@ public struct MessageRow: View {
     // MARK: - Tool
 
     private var toolRow: some View {
-        let preview = message.content.count > 200
-            ? String(message.content.prefix(200)) + "…"
+        let preview = message.content.count > 160
+            ? String(message.content.prefix(160)) + "…"
             : message.content
         return HStack(alignment: .top, spacing: FachuanSpacing.sm) {
             Image(systemName: "wrench.and.screwdriver")
-                .font(FachuanType.meta)
+                .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
+                .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(message.toolName ?? "工具调用")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.foreground)
-                if !preview.isEmpty {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Text(message.toolName ?? "工具调用")
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.foreground)
+                    if message.streaming {
+                        StreamingDots()
+                    }
+                }
+                if !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(preview)
                         .font(FachuanType.small)
                         .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(6)
+                        .lineLimit(3)
+                        .textSelection(.enabled)
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(FachuanSpacing.sm)
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.sm)
         .background(
-            FachuanColor.muted,
+            FachuanColor.muted.opacity(0.55),
             in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(FachuanColor.border.opacity(0.6), lineWidth: 1)
         )
     }
 }
@@ -217,19 +331,17 @@ private func previewCitations() -> [Citation] {
 
 #Preview("Message rows") {
     ScrollView {
-        VStack(alignment: .leading, spacing: FachuanSpacing.md) {
-            MessageRow(message: CopilotMessage(role: .user, content: "帮我看看这份合同的违约责任条款"))
+        VStack(alignment: .leading, spacing: FachuanSpacing.lg) {
+            MessageRow(message: CopilotMessage(role: .user, content: "帮我看看这份合同的违约责任条款"), userName: "律师")
             MessageRow(message: CopilotMessage(
                 serverId: 42, role: .assistant,
-                content: "根据合同第 12 条，**违约金**为合同总额的 10%。[1]",
+                content: "根据合同第 12 条，**违约金**为合同总额的 10%。[1]\n\n| 项 | 情况 |\n|---|---|\n| 名称 | 示例合同 |",
+                createdAt: Date(),
                 thinking: "先检索合同条款，再核对违约金比例。", thinkingDone: true,
                 model: "kimi-2.6", citations: previewCitations(), rating: "up"
-            ))
+            ), userName: "律师")
             MessageRow(message: CopilotMessage(
-                role: .assistant, content: "未完成的回答", failed: true, truncated: true
-            ))
-            MessageRow(message: CopilotMessage(
-                role: .tool, content: String(repeating: "工具输出内容", count: 60), toolName: "read_contract"
+                role: .tool, content: String(repeating: "工具输出内容", count: 30), toolName: "read_contract"
             ))
         }
         .padding()
