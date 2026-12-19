@@ -160,11 +160,11 @@ class TestChromeProcess:
     """chrome_process 工具测试。"""
 
     def test_is_cdp_ready_false(self) -> None:
-        from apps.core.services.browser.chrome_process import is_cdp_ready
-
         # 先拿一个刚释放的空闲端口而不是写死 19999：19999 是 netdata 默认端口，
         # 装了 netdata 的开发机（本仓作者机器就是）上会返回 True → 假红。
         import socket
+
+        from apps.core.services.browser.chrome_process import is_cdp_ready
 
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
@@ -275,8 +275,7 @@ class TestManualSession:
     @pytest.mark.asyncio
     async def test_headed_session_rejects_linux_without_display(self) -> None:
         """半自动会话需要 headed；Linux 无 DISPLAY/WAYLAND_DISPLAY 时给清晰 RuntimeError。"""
-        from apps.core.services.browser import create_browser_async_manual
-        from apps.core.services.browser import manual_session
+        from apps.core.services.browser import create_browser_async_manual, manual_session
 
         profile = BrowserProfile(name="jtn_no_display", headless=False)
         with (
