@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import subprocess
-from typing import Any
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from django.core.management.base import CommandError

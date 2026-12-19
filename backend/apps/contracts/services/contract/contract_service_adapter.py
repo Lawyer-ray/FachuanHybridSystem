@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from typing import Any, cast
+from typing import Any
 
 from apps.contracts.models import Contract, ContractAssignment, ContractParty
 from apps.core.dto import PartyRoleDTO, SupplementaryAgreementDTO
