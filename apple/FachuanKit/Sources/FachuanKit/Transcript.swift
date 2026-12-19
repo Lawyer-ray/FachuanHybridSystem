@@ -213,6 +213,7 @@ public enum Transcript {
                 : nil
             let truncated = metadata?["truncated"] == .bool(true)
             let rating = validRating(row.rating) ?? validRating(metadata?["rating"]?.stringValue)
+            let finishReason = metadata?["finish_reason"]?.stringValue
             let agentKind = role == .user ? nil : nonEmpty(row.agentKind)
 
             return CopilotMessage(
@@ -235,7 +236,8 @@ public enum Transcript {
                 refs: refs,
                 quote: quote,
                 pageHint: pageHint,
-                bizHint: bizHint
+                bizHint: bizHint,
+                finishReason: finishReason?.isEmpty == false ? finishReason : nil
             )
         }
     }

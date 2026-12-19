@@ -76,6 +76,9 @@ public enum StreamAccumulator {
             if let messageId = event.messageId {
                 messages[index].serverId = messageId
             }
+            messages[index].finishReason = event.finishReason ?? "ok"
+            if let used = event.contextUsedTokens { messages[index].contextUsedTokens = used }
+            if let total = event.contextTotalTokens { messages[index].contextTotalTokens = total }
 
         case "usage":
             // 由 store 通过 `usageFrom` 归集到 turn 统计。
@@ -302,12 +305,12 @@ public final class CopilotStore {
 
     // MARK: - Send / stream
 
-    public func send(text: String, attachments: [Data] = []) {
+    public func send(text: String, attachments: [OutgoingAttachment] = []) {
         guard let sessionId = currentSessionId else {
             errorMessage = "请先选择或新建会话"
             return
         }
-        guard !isStreaming else { return }
+        guard !isStreaming, !isLoadingHistory else { return }
 
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let idempotencyKey = UUID().uuidString
@@ -330,14 +333,18 @@ public final class CopilotStore {
 
         streamTask = Task { [weak self] in
             guard let self else { return }
+            // 阶段标记：附件阶段失败（还没落库、也没开流）要回滚气泡；
+            // 开流之后失败只标 failed，保留用户气泡（与前端 turn-send 同口径）。
+            var openedStream = false
             do {
+                // 附件按真实文件名/MIME 上传（后端按扩展名白名单校验），再拼引用块。
                 var outgoing = trimmed
-                for (index, data) in attachments.enumerated() {
+                for attachment in attachments {
                     let receipt = try await api.uploadAttachment(
                         sessionId: sessionId,
-                        filename: "attachment-\(index + 1)",
-                        mime: "application/octet-stream",
-                        data: data
+                        filename: attachment.filename,
+                        mime: attachment.mime,
+                        data: attachment.data
                     )
                     outgoing = Transcript.appendAttachmentBlock(
                         outgoing,
@@ -349,6 +356,7 @@ public final class CopilotStore {
                     self.messages[index].content = outgoing
                 }
 
+                openedStream = true
                 let stream = try await api.sendMessage(
                     sessionId: sessionId,
                     message: outgoing,
@@ -385,6 +393,11 @@ public final class CopilotStore {
                 let cancelled = (error as? FachuanAPIError) == .cancelled
                 if self.activeRunToken == runToken, self.currentSessionId == sessionId {
                     self.errorMessage = Self.errorMessage(for: error)
+                }
+                // 附件阶段失败：本轮未落库也未开流 → 撤掉本地用户气泡与占位，避免重输后重复提问。
+                // 开流后失败：保留用户气泡，占位标 failed（流可能已部分落库）。
+                if !openedStream, self.activeRunToken == runToken {
+                    self.messages.removeAll { $0.id == userMessageId || $0.id == assistantId }
                 }
                 self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
             }
@@ -429,8 +442,8 @@ public final class CopilotStore {
         let pendingApprovalRows = try? await api.pendingApprovals()
         guard currentSessionId == sessionId else { return }
         if let pendingApprovalRows {
-            for approval in pendingApprovalRows
-            where approval.sessionId == nil || approval.sessionId == sessionId {
+            // 严格相等：审批是合规闸门，缺 session_id 的项宁可丢弃也不能跨会话展示
+            for approval in pendingApprovalRows where approval.sessionId == sessionId {
                 if !approvals.contains(where: { $0.approvalId == approval.approvalId }) {
                     approvals.append(approval)
                 }
@@ -484,8 +497,12 @@ public final class CopilotStore {
                 answers: answers,
                 skipped: skipped
             )
-            if receipt.success {
+            if receipt.success || receipt.accepted == true {
+                // 超时后补交：后端 success=false 但 accepted=true（答案已记录，本轮已继续）
                 questions.removeAll { $0.questionId == question.questionId }
+                if let note = receipt.note, !note.isEmpty {
+                    errorMessage = note
+                }
             } else {
                 errorMessage = receipt.error ?? receipt.note ?? "提交答案失败"
             }

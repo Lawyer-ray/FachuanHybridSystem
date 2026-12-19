@@ -1,11 +1,12 @@
-// 待发送附件芯片行（附件以 Data 传入，回调按索引移除）。
+// 待发送附件芯片行（带真实文件名/MIME，回调按索引移除）。
 import SwiftUI
+import FachuanKit
 
 public struct AttachmentChipsView: View {
-    public let attachments: [Data]
+    public let attachments: [OutgoingAttachment]
     public let onRemove: (Int) -> Void
 
-    public init(attachments: [Data], onRemove: @escaping (Int) -> Void) {
+    public init(attachments: [OutgoingAttachment], onRemove: @escaping (Int) -> Void) {
         self.attachments = attachments
         self.onRemove = onRemove
     }
@@ -13,10 +14,12 @@ public struct AttachmentChipsView: View {
     public var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: FachuanSpacing.sm) {
-                ForEach(Array(attachments.enumerated()), id: \.offset) { index, data in
+                ForEach(Array(attachments.enumerated()), id: \.offset) { index, attachment in
                     HStack(spacing: FachuanSpacing.xs) {
                         Image(systemName: "doc").font(FachuanType.meta)
-                        Text("附件 \(index + 1) · \(data.count) B").font(FachuanType.meta)
+                        Text("\(attachment.filename) · \(attachment.data.count) B")
+                            .font(FachuanType.meta)
+                            .lineLimit(1)
                         Button {
                             onRemove(index)
                         } label: {
@@ -42,7 +45,10 @@ public struct AttachmentChipsView: View {
 
 #Preview("Attachment chips") {
     AttachmentChipsView(
-        attachments: [Data(repeating: 0, count: 1024), Data(repeating: 1, count: 2048)],
+        attachments: [
+            OutgoingAttachment(filename: "合同.pdf", mime: "application/pdf", data: Data(repeating: 0, count: 1024)),
+            OutgoingAttachment(filename: "证据.png", mime: "image/png", data: Data(repeating: 1, count: 2048)),
+        ],
         onRemove: { _ in }
     )
     .background(FachuanColor.background)

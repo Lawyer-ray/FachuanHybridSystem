@@ -318,7 +318,10 @@ final class StateCopilotStoreTests: XCTestCase {
         )
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
-        store.send(text: "请分析", attachments: [Data([1, 2, 3]), Data([4])])
+        store.send(text: "请分析", attachments: [
+            OutgoingAttachment(filename: "合同.pdf", mime: "application/pdf", data: Data([1, 2, 3])),
+            OutgoingAttachment(filename: "证据.png", mime: "image/png", data: Data([4])),
+        ])
 
         let matched = await eventually { await mock.sentCalls.count == 1 }
         XCTAssertTrue(matched)
@@ -326,8 +329,12 @@ final class StateCopilotStoreTests: XCTestCase {
         let uploads = await mock.uploadCalls
         XCTAssertEqual(uploads.count, 2)
         XCTAssertEqual(uploads[0].sessionId, "s1")
+        XCTAssertEqual(uploads[0].filename, "合同.pdf")
+        XCTAssertEqual(uploads[0].mime, "application/pdf")
         XCTAssertEqual(uploads[0].data, Data([1, 2, 3]))
         XCTAssertEqual(uploads[1].sessionId, "s1")
+        XCTAssertEqual(uploads[1].filename, "证据.png")
+        XCTAssertEqual(uploads[1].mime, "image/png")
         XCTAssertEqual(uploads[1].data, Data([4]))
 
         let expected = "请分析\n\n[已上传附件：材料.pdf (attachment_id=att-1)]\n[已上传附件：材料.pdf (attachment_id=att-1)]"

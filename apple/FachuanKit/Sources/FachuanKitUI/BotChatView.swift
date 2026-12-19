@@ -16,7 +16,7 @@ public struct BotChatView: View {
     public let onSelectSession: (String) -> Void
     public let onNewSession: () -> Void
     public let onDeleteSession: (String) -> Void
-    public let onSend: (String, [Data]) -> Void
+    public let onSend: (String, [OutgoingAttachment]) -> Void
     public let onStop: () -> Void
     public let onApprove: (String, Bool, String) -> Void
     public let onAnswer: (String, [QuestionAnswerItem], Bool) -> Void
@@ -24,7 +24,7 @@ public struct BotChatView: View {
     public let onSelectBackend: ((String) -> Void)?
 
     @State private var draft = ""
-    @State private var attachments: [Data] = []
+    @State private var attachments: [OutgoingAttachment] = []
     @State private var showFileImporter = false
     @State private var showSessions = false
 
@@ -34,7 +34,7 @@ public struct BotChatView: View {
         backends: [BackendOption], selectedBackend: String?,
         onSelectSession: @escaping (String) -> Void, onNewSession: @escaping () -> Void,
         onDeleteSession: @escaping (String) -> Void,
-        onSend: @escaping (String, [Data]) -> Void, onStop: @escaping () -> Void,
+        onSend: @escaping (String, [OutgoingAttachment]) -> Void, onStop: @escaping () -> Void,
         onApprove: @escaping (String, Bool, String) -> Void,
         onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
         onRate: ((Int, String) -> Void)? = nil, onSelectBackend: ((String) -> Void)? = nil
@@ -213,13 +213,33 @@ public struct BotChatView: View {
 
     private func handleImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result else { return }
-        var loaded: [Data] = []
+        var loaded: [OutgoingAttachment] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let data = try? Data(contentsOf: url) { loaded.append(data) }
+            let filename = url.lastPathComponent
+            let ext = url.pathExtension.lowercased()
+            guard Self.allowedExtensions.contains(ext) else { continue }
+            guard let data = try? Data(contentsOf: url), data.count <= Self.maxAttachmentBytes else { continue }
+            loaded.append(OutgoingAttachment(filename: filename, mime: Self.mime(forExtension: ext), data: data))
         }
         if !loaded.isEmpty { attachments.append(contentsOf: loaded) }
+    }
+
+    /// 与后端 `apps/agent/services/attachments.py` 的 ALLOWED_EXTENSIONS / MAX_SIZE_BYTES 对齐
+    private static let allowedExtensions: Set<String> = ["pdf", "docx", "doc", "png", "jpg", "jpeg", "tif", "tiff", "txt"]
+    private static let maxAttachmentBytes = 20 * 1024 * 1024
+    private static func mime(forExtension ext: String) -> String {
+        switch ext {
+        case "pdf": return "application/pdf"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "doc": return "application/msword"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "tif", "tiff": return "image/tiff"
+        case "txt": return "text/plain"
+        default: return "application/octet-stream"
+        }
     }
 
     private var pendingApprovalBinding: Binding<PendingApproval?> {

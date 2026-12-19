@@ -6,8 +6,13 @@ public actor AuthManager: TokenStore {
     private let baseURL: URL
     private let session: URLSession
     private var refreshTask: Task<TokenPair, Error>?
+    /// 刷新代际：clear/logout/login 时递增。刷新完成回来若代际已变（会话已登出/换号），
+    /// 丢弃结果不落盘——否则会把已登出会话的旧 token 写回钥匙串（把登出「复活」）。
+    private var epoch: Int = 0
     /// 钥匙串不可写时的内存兜底（例如受限测试环境）。
     private var memoryFallback: TokenPair?
+    /// token 变化通知（登录 / 刷新 / 登出）——AppModel 用它把新 token 重新注入 WebView。
+    private var tokenChangeHandler: (@Sendable (TokenPair?) -> Void)?
 
     public init(store: KeychainStore, baseURL: URL, session: URLSession = .shared) {
         self.store = store
@@ -16,6 +21,10 @@ public actor AuthManager: TokenStore {
     }
 
     // MARK: - TokenStore
+
+    public func setTokenChangeHandler(_ handler: (@Sendable (TokenPair?) -> Void)?) {
+        tokenChangeHandler = handler
+    }
 
     public func accessToken() async -> String? {
         guard let tokens = currentTokens() else { return nil }
@@ -32,13 +41,16 @@ public actor AuthManager: TokenStore {
 
     public func save(tokens: TokenPair) async {
         persist(tokens)
+        tokenChangeHandler?(tokens)
     }
 
     public func clear() async {
+        epoch &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         memoryFallback = nil
         store.clear()
+        tokenChangeHandler?(nil)
     }
 
     // MARK: - Session lifecycle
@@ -56,7 +68,10 @@ public actor AuthManager: TokenStore {
             bodyData: try Self.encode(LoginBody(username: username, password: password)),
             accessToken: nil
         )
-        persist(TokenPair(access: response.access, refresh: response.refresh))
+        epoch &+= 1
+        let pair = TokenPair(access: response.access, refresh: response.refresh)
+        persist(pair)
+        tokenChangeHandler?(pair)
 
         let fallback = LawyerUser(username: response.username ?? username)
         do {
@@ -97,16 +112,36 @@ public actor AuthManager: TokenStore {
                 accessToken: access
             )
             return user
+        } catch let error as FachuanAPIError where error == .unauthorized {
+            // 本地判未过期但服务端拒绝（时钟偏差 / 改密绑定）→ 刷新后重试一次
+            guard let refreshed = try? await refreshTokens() else {
+                await clear()
+                return nil
+            }
+            if let user: LawyerUser = try? await Self.sendJSON(
+                baseURL: baseURL,
+                session: session,
+                method: "GET",
+                path: "organization/me",
+                bodyData: nil,
+                accessToken: refreshed.access
+            ) {
+                return user
+            }
+            await clear()
+            return nil
         } catch {
             return nil
         }
     }
 
     public func logout() async {
+        epoch &+= 1
         refreshTask?.cancel()
         refreshTask = nil
         memoryFallback = nil
         store.clear()
+        tokenChangeHandler?(nil)
     }
 
     // MARK: - Single-flight refresh
@@ -120,6 +155,7 @@ public actor AuthManager: TokenStore {
         }
 
         let refreshValue = current.refresh
+        let startEpoch = epoch
         let baseURL = self.baseURL
         let session = self.session
         let task = Task<TokenPair, Error> {
@@ -129,15 +165,26 @@ public actor AuthManager: TokenStore {
 
         do {
             let pair = try await task.value
-            refreshTask = nil
-            persist(pair)
-            return pair
+            if epoch == startEpoch {
+                refreshTask = nil
+                persist(pair)
+                tokenChangeHandler?(pair)
+                return pair
+            }
+            // 期间发生了 logout/clear/login：只把结果交回调用方，不落盘
+            throw FachuanAPIError.cancelled
         } catch {
-            refreshTask = nil
-            if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
-                // refresh 被轮换/黑名单拒绝：旧 refresh 不可再重试，清掉本地凭证。
-                memoryFallback = nil
-                store.clear()
+            if epoch == startEpoch {
+                refreshTask = nil
+                if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
+                    // refresh 被轮换/黑名单拒绝：只有「当前存的 refresh 仍是失败的那把」才清，
+                    // 避免把另一条路径刚写入的新 pair 误清。
+                    if currentTokens()?.refresh == refreshValue {
+                        memoryFallback = nil
+                        store.clear()
+                        tokenChangeHandler?(nil)
+                    }
+                }
             }
             throw error
         }
@@ -146,11 +193,10 @@ public actor AuthManager: TokenStore {
     // MARK: - Storage helpers
 
     private func currentTokens() -> TokenPair? {
-        if let stored = store.load() {
-            memoryFallback = nil
-            return stored
-        }
-        return memoryFallback
+        // memoryFallback 只在「刚写钥匙串失败」时存在，此时它比钥匙串里的旧值更新，
+        // 必须优先返回（否则会用旧 refresh 去刷，已被轮换拉黑 → 401 → 清凭证）。
+        if let memoryFallback { return memoryFallback }
+        return store.load()
     }
 
     private func persist(_ tokens: TokenPair) {
@@ -166,6 +212,8 @@ public actor AuthManager: TokenStore {
 
     /// 提前 30 秒视为过期，避免请求发出瞬间失效。
     static func isExpired(_ token: String, now: Date = Date()) -> Bool {
+        // 解析不出 exp（非 JWT / 损坏）按「未知」处理不主动刷新，由 401 兜底
+        // （APIClient / SSE / restoreSession 的 401 → refresh → 重放一次）。
         guard let exp = expiration(of: token) else { return false }
         return now.timeIntervalSince1970 + 30 >= exp
     }
@@ -215,7 +263,10 @@ public actor AuthManager: TokenStore {
             bodyData: bodyData,
             accessToken: nil
         )
-        return TokenPair(access: response.access, refresh: response.refresh ?? refresh)
+        guard let access = response.access, !access.isEmpty else {
+            throw FachuanAPIError.unauthorized
+        }
+        return TokenPair(access: access, refresh: response.refresh ?? refresh)
     }
 
     private static func sendJSON<T: Decodable>(

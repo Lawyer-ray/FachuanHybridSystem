@@ -143,13 +143,13 @@ public struct MessageRow: View {
                 systemName: message.rating == "up" ? "hand.thumbsup.fill" : "hand.thumbsup",
                 label: "赞",
                 active: message.rating == "up",
-                action: { onRate?(serverId, "up") }
+                action: { onRate?(serverId, message.rating == "up" ? "none" : "up") }
             )
             ratingButton(
                 systemName: message.rating == "down" ? "hand.thumbsdown.fill" : "hand.thumbsdown",
                 label: "踩",
                 active: message.rating == "down",
-                action: { onRate?(serverId, "down") }
+                action: { onRate?(serverId, message.rating == "down" ? "none" : "down") }
             )
         }
         .padding(.top, FachuanSpacing.xs)

@@ -40,7 +40,8 @@ public struct LawyerUser: Codable, Equatable, Sendable {
 }
 
 public struct TokenRefreshResponse: Codable, Equatable, Sendable {
-    public var access: String
+    /// 后端 schema 里 `access` 可为 null（`str | None`），刷新失败时可能为 null。
+    public var access: String?
     public var refresh: String?
 }
 
@@ -58,6 +59,8 @@ public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
     public var contractId: Int?
     public var scopeName: String?
     public var taskState: String?
+    public var taskId: String?
+    public var taskFinishedAt: String?
     public var taskError: String?
     public var createdAt: String
     public var updatedAt: String
@@ -67,7 +70,8 @@ public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
     public init(sessionId: String, title: String = "", status: String = "", llmModel: String = "",
                 agentKind: String = "pi", botId: String? = nil, origin: String? = nil,
                 caseId: Int? = nil, contractId: Int? = nil, scopeName: String? = nil,
-                taskState: String? = nil, taskError: String? = nil,
+                taskState: String? = nil, taskId: String? = nil, taskFinishedAt: String? = nil,
+                taskError: String? = nil,
                 createdAt: String = "", updatedAt: String = "") {
         self.sessionId = sessionId
         self.title = title
@@ -80,6 +84,8 @@ public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
         self.contractId = contractId
         self.scopeName = scopeName
         self.taskState = taskState
+        self.taskId = taskId
+        self.taskFinishedAt = taskFinishedAt
         self.taskError = taskError
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -156,6 +162,21 @@ public struct SessionStats: Codable, Equatable, Sendable {
     public var contextUsedTokens: Int?
     public var contextTotalTokens: Int?
     public var contextPercent: Double?
+}
+
+/// 待发送附件（带真实文件名与 MIME —— 后端按扩展名白名单校验，写死名字会被 400）。
+public struct OutgoingAttachment: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var filename: String
+    public var mime: String
+    public var data: Data
+
+    public init(id: String = UUID().uuidString, filename: String, mime: String, data: Data) {
+        self.id = id
+        self.filename = filename
+        self.mime = mime
+        self.data = data
+    }
 }
 
 public struct AttachmentReceipt: Codable, Equatable, Sendable {
@@ -310,6 +331,10 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
     public var quote: SelectionQuote?
     public var pageHint: String?
     public var bizHint: BizHint?
+    /// `done.finish_reason`（轮级结论：ok / degraded / error / cancelled）
+    public var finishReason: String?
+    public var contextUsedTokens: Int?
+    public var contextTotalTokens: Int?
 
     public init(id: String = UUID().uuidString, serverId: Int? = nil, role: Role, content: String = "",
                 createdAt: Date? = nil, streaming: Bool = false, failed: Bool = false,
@@ -317,7 +342,8 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
                 agentKind: String? = nil, model: String? = nil, toolName: String? = nil,
                 toolCallId: String? = nil, citations: [Citation] = [], rating: String? = nil,
                 refs: [SentRefMeta] = [], quote: SelectionQuote? = nil, pageHint: String? = nil,
-                bizHint: BizHint? = nil) {
+                bizHint: BizHint? = nil, finishReason: String? = nil,
+                contextUsedTokens: Int? = nil, contextTotalTokens: Int? = nil) {
         self.id = id
         self.serverId = serverId
         self.role = role
@@ -338,6 +364,9 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
         self.quote = quote
         self.pageHint = pageHint
         self.bizHint = bizHint
+        self.finishReason = finishReason
+        self.contextUsedTokens = contextUsedTokens
+        self.contextTotalTokens = contextTotalTokens
     }
 }
 
@@ -350,12 +379,16 @@ public struct PendingApproval: Identifiable, Equatable, Sendable {
     public var riskLevel: String?
     public var needsSecondConfirmation: Bool
     public var agent: String?
+    /// 离线补拉时后端给的心跳状态：true = 等待进程已死，审批可能已失效。
+    public var waiterDead: Bool
+    public var createdAt: String?
 
     public var id: String { approvalId }
 
     public init(approvalId: String, sessionId: String? = nil, toolName: String,
                 toolArgs: [String: JSONValue] = [:], message: String = "",
-                riskLevel: String? = nil, needsSecondConfirmation: Bool = false, agent: String? = nil) {
+                riskLevel: String? = nil, needsSecondConfirmation: Bool = false, agent: String? = nil,
+                waiterDead: Bool = false, createdAt: String? = nil) {
         self.approvalId = approvalId
         self.sessionId = sessionId
         self.toolName = toolName
@@ -364,6 +397,8 @@ public struct PendingApproval: Identifiable, Equatable, Sendable {
         self.riskLevel = riskLevel
         self.needsSecondConfirmation = needsSecondConfirmation
         self.agent = agent
+        self.waiterDead = waiterDead
+        self.createdAt = createdAt
     }
 }
 
@@ -374,17 +409,21 @@ public struct PendingQuestion: Identifiable, Equatable, Sendable {
     public var timeoutSeconds: Double?
     public var agentKind: String?
     public var submitted: String?
+    /// 离线补拉（`GET /questions/pending`）返回的创建时间。
+    public var createdAt: String?
 
     public var id: String { questionId }
 
     public init(questionId: String, sessionId: String, questions: [QuestionSpec],
-                timeoutSeconds: Double? = nil, agentKind: String? = nil, submitted: String? = nil) {
+                timeoutSeconds: Double? = nil, agentKind: String? = nil, submitted: String? = nil,
+                createdAt: String? = nil) {
         self.questionId = questionId
         self.sessionId = sessionId
         self.questions = questions
         self.timeoutSeconds = timeoutSeconds
         self.agentKind = agentKind
         self.submitted = submitted
+        self.createdAt = createdAt
     }
 }
 
@@ -445,6 +484,10 @@ public struct AgentStreamEvent: Equatable, Sendable {
     public var finishReason: String?
     public var contextUsedTokens: Int?
     public var contextTotalTokens: Int?
+    /// `error.detail`（可操作参数：限流等待秒数 / 后端 / 模型等）
+    public var detail: [String: JSONValue]?
+    /// `unknown.raw`（未识别事件的原始载荷）
+    public var raw: [String: JSONValue]?
 
     public init(type: String) {
         self.type = type
@@ -485,10 +528,12 @@ extension AgentStreamEvent: Decodable {
             guard case .object(let value)? = obj[key] else { return nil }
             return value
         }
+        // 嵌套模型（Citation / QuestionSpec）同样按后端 snake_case 解码：
+        // 用裸 JSONDecoder() 会让 cite_no / allow_freeform 等字段静默变 nil。
         func decodeJSON<T: Decodable>(_ type: T.Type, from value: JSONValue?, as key: String) -> T? {
             guard let value else { return nil }
             guard let data = try? JSONValue.encodeValue(value),
-                  let decoded = try? JSONDecoder().decode(T.self, from: data) else { return nil }
+                  let decoded = try? FachuanJSON.decoder().decode(T.self, from: data) else { return nil }
             return decoded
         }
 
@@ -531,6 +576,8 @@ extension AgentStreamEvent: Decodable {
         finishReason = str("finish_reason")
         contextUsedTokens = int("context_used_tokens")
         contextTotalTokens = int("context_total_tokens")
+        detail = object("detail")
+        raw = object("raw")
     }
 }
 

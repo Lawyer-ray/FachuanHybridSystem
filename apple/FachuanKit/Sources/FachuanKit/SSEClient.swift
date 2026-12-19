@@ -8,20 +8,36 @@ public struct SSEClient: Sendable {
         self.session = session
     }
 
-    public func stream(request: URLRequest) -> AsyncThrowingStream<SSEFrame, Error> {
+    /// 读一条 SSE 流。`onUnauthorized` 非 nil 时，收到 401 会调它拿到新请求并重放一次
+    /// （与 APIClient 的 401 刷新语义一致：POST SSE 也同样需要刷新后重放）。
+    public func stream(
+        request: URLRequest,
+        onUnauthorized: (@Sendable () async throws -> URLRequest)? = nil
+    ) -> AsyncThrowingStream<SSEFrame, Error> {
         let session = self.session
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let (bytes, response) = try await session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw FachuanAPIError.invalidResponse
-                    }
-                    guard (200..<300).contains(http.statusCode) else {
+                    var currentRequest = request
+                    var retried = false
+                    var bytes: URLSession.AsyncBytes
+                    var response: URLResponse
+
+                    while true {
+                        (bytes, response) = try await session.bytes(for: currentRequest)
+                        guard let http = response as? HTTPURLResponse else {
+                            throw FachuanAPIError.invalidResponse
+                        }
+                        if (200..<300).contains(http.statusCode) { break }
                         var body = Data()
                         for try await byte in bytes {
                             body.append(byte)
                             if body.count >= 2048 { break }
+                        }
+                        if http.statusCode == 401, !retried, let onUnauthorized {
+                            retried = true
+                            currentRequest = try await onUnauthorized()
+                            continue
                         }
                         throw FachuanAPIError.http(
                             status: http.statusCode,
@@ -37,7 +53,7 @@ public struct SSEClient: Sendable {
                         try Task.checkCancellation()
                         if byte == 0x0A {
                             let line = Self.decodeLine(lineBytes)
-                            if let frame = try parser.consume(line: line) {
+                            if let frame = parser.consume(line: line) {
                                 continuation.yield(frame)
                             }
                             lineBytes.removeAll(keepingCapacity: true)
@@ -48,11 +64,11 @@ public struct SSEClient: Sendable {
                     try Task.checkCancellation()
                     if !lineBytes.isEmpty {
                         let line = Self.decodeLine(lineBytes)
-                        if let frame = try parser.consume(line: line) {
+                        if let frame = parser.consume(line: line) {
                             continuation.yield(frame)
                         }
                     }
-                    if let tail = try parser.finish() {
+                    if let tail = parser.finish() {
                         continuation.yield(tail)
                     }
                     continuation.finish()
@@ -83,9 +99,9 @@ private struct SSEFrameParser {
     private var frameId: Int?
     private var dataLines: [String] = []
 
-    mutating func consume(line: String) throws -> SSEFrame? {
+    mutating func consume(line: String) -> SSEFrame? {
         if line.isEmpty {
-            return try dispatch()
+            return dispatch()
         }
         if line.hasPrefix(":") {
             return nil
@@ -118,11 +134,12 @@ private struct SSEFrameParser {
         return nil
     }
 
-    mutating func finish() throws -> SSEFrame? {
-        try dispatch()
+    mutating func finish() -> SSEFrame? {
+        dispatch()
     }
 
-    private mutating func dispatch() throws -> SSEFrame? {
+    /// 坏帧 / EOF 半帧跳过（返回 nil），不终止整条流——与前端 parseSseEvent 容错一致。
+    private mutating func dispatch() -> SSEFrame? {
         guard !dataLines.isEmpty else {
             frameId = nil
             return nil
@@ -132,14 +149,10 @@ private struct SSEFrameParser {
         frameId = nil
         dataLines.removeAll(keepingCapacity: true)
 
-        guard let data = payload.data(using: .utf8) else {
-            throw FachuanAPIError.decoding("SSE 帧不是合法 UTF-8")
+        guard let data = payload.data(using: .utf8) else { return nil }
+        guard let event = try? FachuanJSON.decoder().decode(AgentStreamEvent.self, from: data) else {
+            return nil
         }
-        do {
-            let event = try FachuanJSON.decoder().decode(AgentStreamEvent.self, from: data)
-            return SSEFrame(id: id, event: event)
-        } catch {
-            throw FachuanAPIError.decoding("SSE 帧 JSON 解析失败")
-        }
+        return SSEFrame(id: id, event: event)
     }
 }

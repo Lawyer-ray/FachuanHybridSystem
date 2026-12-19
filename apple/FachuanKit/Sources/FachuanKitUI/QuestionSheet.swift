@@ -78,12 +78,17 @@ public struct QuestionSheet: View {
                 }
             }
 
-            if spec.allowFreeform == true {
+            if spec.allowFreeform ?? true {
                 styledField(
                     placeholder: "输入回答…",
                     text: Binding(
                         get: { freeTexts[spec.id] ?? "" },
-                        set: { freeTexts[spec.id] = $0 }
+                        set: { value in
+                            freeTexts[spec.id] = value
+                            if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                selections[spec.id] = []   // 自由文本与选项互斥
+                            }
+                        }
                     )
                 )
             }
@@ -126,7 +131,12 @@ public struct QuestionSheet: View {
     private func singleOptionRow(specId: String, option: QuestionOption) -> some View {
         let selected = selections[specId]?.contains(option.label) ?? false
         return Button {
-            selections[specId] = [option.label]
+            if selected {
+                selections[specId] = []          // 再点已选项取消
+            } else {
+                selections[specId] = [option.label]
+                freeTexts[specId] = ""            // 单选与自由文本互斥
+            }
         } label: {
             HStack(alignment: .top, spacing: FachuanSpacing.sm) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
@@ -184,7 +194,13 @@ public struct QuestionSheet: View {
             .buttonStyle(.bordered)
             Spacer()
             Button("提交") {
-                onAnswer(buildAnswers(), false)
+                let answers = buildAnswers()
+                // 零答案按 skipped 提交（与前端 store/question.ts 同口径）
+                if answers.isEmpty {
+                    onAnswer([], true)
+                } else {
+                    onAnswer(answers, false)
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(FachuanColor.primary)
@@ -195,16 +211,18 @@ public struct QuestionSheet: View {
     }
 
     private func buildAnswers() -> [QuestionAnswerItem] {
-        question.questions.map { spec in
+        question.questions.compactMap { spec in
             let selectedLabels = (spec.options ?? [])
                 .map(\.label)
                 .filter { selections[spec.id]?.contains($0) ?? false }
-            let text = spec.allowFreeform == true
+            let text = (spec.allowFreeform ?? true)
                 ? (freeTexts[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 : ""
-            let comment = spec.allowComment == true
+            let comment = (spec.allowComment ?? false)
                 ? (comments[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 : ""
+            // 未作答的题不回传（后端会把空答案标成 answered 而非 unanswered）
+            guard !selectedLabels.isEmpty || !text.isEmpty else { return nil }
             return QuestionAnswerItem(
                 id: spec.id,
                 selections: selectedLabels,

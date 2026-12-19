@@ -17,6 +17,8 @@ enum WebBridge {
     static let apiBaseURLKey = "api_base_url"
     static let accessTokenKey = "access_token"
     static let refreshTokenKey = "refresh_token"
+    static let accessCookieName = "fachuan_access"
+    static let refreshCookieName = "fachuan_refresh"
 
     /// JSON 字符串字面量（含引号），避免手工转义破坏 JS 语法。
     static func jsStringLiteral(_ value: String) -> String {
@@ -28,25 +30,70 @@ enum WebBridge {
         return String(array.dropFirst().dropLast())
     }
 
-    /// 把 API 基地址写入 `localStorage.api_base_url`（供前端 `getApiBaseUrl()` 优先读取）。
-    static func apiBaseURLJavaScript(apiBaseURL: URL) -> String? {
-        let raw = apiBaseURL.absoluteString
-        guard !raw.isEmpty else { return nil }
+    /// `documentStart` 引导脚本：
+    /// 1) 写 `api_base_url`；
+    /// 2) 从同源 cookie（原生刷新后即时写入）读 token 写 localStorage —— cookie 同步可读，
+    ///    每次导航拿到的都是最新 token，不把 token 焊死在 user script 里；
+    /// 3) 拦截前端对 `/token/refresh` 的 fetch，转交原生 `AuthManager` 单飞刷新
+    ///    （后端 refresh 轮换 + 黑名单：只允许一个刷新方）。
+    static func bootstrapScript(apiBaseURL: URL) -> String {
+        let apiLiteral = jsStringLiteral(apiBaseURL.absoluteString)
         return """
-        try {
-          localStorage.setItem('\(apiBaseURLKey)', \(jsStringLiteral(raw)));
-        } catch (e) {}
-        """
-    }
-
-    /// 把已登录 token 写入 `localStorage`；token 为空时不生成脚本。
-    static func tokenJavaScript(token: (access: String, refresh: String)?) -> String? {
-        guard let token, !token.access.isEmpty, !token.refresh.isEmpty else { return nil }
-        return """
-        try {
-          localStorage.setItem('\(accessTokenKey)', \(jsStringLiteral(token.access)));
-          localStorage.setItem('\(refreshTokenKey)', \(jsStringLiteral(token.refresh)));
-        } catch (e) {}
+        (function () {
+          try { localStorage.setItem('\(apiBaseURLKey)', \(apiLiteral)); } catch (e) {}
+          try {
+            var cookies = document.cookie.split('; ');
+            var found = {};
+            for (var i = 0; i < cookies.length; i++) {
+              var kv = cookies[i].split('=');
+              var k = kv.shift();
+              if (k === '\(accessCookieName)' || k === '\(refreshCookieName)') {
+                found[k] = decodeURIComponent(kv.join('='));
+              }
+            }
+            if (found['\(accessCookieName)'] && found['\(refreshCookieName)']) {
+              localStorage.setItem('\(accessTokenKey)', found['\(accessCookieName)']);
+              localStorage.setItem('\(refreshTokenKey)', found['\(refreshCookieName)']);
+            }
+          } catch (e) {}
+          if (window.__fachuanFetchPatched) return;
+          window.__fachuanFetchPatched = true;
+          var pending = {};
+          var seq = 0;
+          window.__fachuanResolveRefresh = function (id, payload) {
+            var resolve = pending[id];
+            if (!resolve) return;
+            delete pending[id];
+            resolve(payload);
+          };
+          var origFetch = window.fetch ? window.fetch.bind(window) : null;
+          if (!origFetch) return;
+          window.fetch = function (input, init) {
+            var url = typeof input === 'string' ? input : (input && input.url) || '';
+            var method = (init && init.method) || (input && input.method) || 'GET';
+            if (url.indexOf('/token/refresh') !== -1 && String(method).toUpperCase() === 'POST') {
+              return new Promise(function (resolve) {
+                var id = ++seq;
+                pending[id] = resolve;
+                try {
+                  window.webkit.messageHandlers.\(messageHandlerName).postMessage({ type: 'refresh', id: id });
+                } catch (e) {
+                  resolve(null);
+                }
+              }).then(function (payload) {
+                if (payload && payload.access) {
+                  return new Response(JSON.stringify({ access: payload.access, refresh: payload.refresh }), {
+                    status: 200, headers: { 'Content-Type': 'application/json' }
+                  });
+                }
+                return new Response(JSON.stringify({ detail: 'refresh failed' }), {
+                  status: 401, headers: { 'Content-Type': 'application/json' }
+                });
+              });
+            }
+            return origFetch(input, init);
+          };
+        })();
         """
     }
 
@@ -54,12 +101,50 @@ enum WebBridge {
         WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
 
+    /// 外链只放行 http/https（`file:` / 自定义 scheme / `data:` 一律丢弃）。
     static func openExternally(_ url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return }
         #if os(iOS)
         UIApplication.shared.open(url, options: [:], completionHandler: nil)
         #elseif os(macOS)
         NSWorkspace.shared.open(url)
         #endif
+    }
+}
+
+// MARK: - Origin helpers
+
+/// 页面 origin 判定：scheme + host + port 严格一致。
+///
+/// 白名单 = Web 入口自身 origin；只有入口本身是回环地址时才额外放行 `127.0.0.1` /
+/// `localhost`（本地联调）。生产入口是 https 公网域名，绝不放行本机端口——否则
+/// 页面里的链接/LLM 输出可把 token 带到本机服务。
+enum OriginPolicy {
+    static func key(scheme: String?, host: String?, port: Int?) -> String? {
+        guard let scheme = scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = host?.lowercased(), !host.isEmpty else { return nil }
+        if let port { return "\(scheme)://\(host):\(port)" }
+        return "\(scheme)://\(host)"
+    }
+
+    static func key(of url: URL) -> String? {
+        key(scheme: url.scheme, host: url.host, port: url.port)
+    }
+
+    static func isLoopback(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    static func allowedOrigins(for webURL: URL) -> Set<String> {
+        var allowed: Set<String> = []
+        if let own = key(of: webURL) { allowed.insert(own) }
+        if isLoopback(webURL) {
+            let port = webURL.port ?? 80
+            allowed.insert("http://127.0.0.1:\(port)")
+            allowed.insert("http://localhost:\(port)")
+        }
+        return allowed
     }
 }
 
@@ -73,65 +158,65 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
     private weak var webView: WKWebView?
     private var webURL: URL
     private var apiBaseURL: URL
-    private var allowedHosts: Set<String>
+    private var allowedOrigins: Set<String>
     private var lastLoadedURL: URL?
-    private let tokenProvider: () -> (access: String, refresh: String)?
+    private var currentTokens: (access: String, refresh: String)?
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
-    private var lastTokenRevision: Int
+    private let refreshHandler: () async -> (access: String, refresh: String)?
 
     init(
         webURL: URL,
         apiBaseURL: URL,
-        tokenRevision: Int,
-        tokenProvider: @escaping () -> (access: String, refresh: String)?,
+        tokens: (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
-        onLogout: @escaping () -> Void
+        onLogout: @escaping () -> Void,
+        refreshHandler: @escaping () async -> (access: String, refresh: String)?
     ) {
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
-        self.allowedHosts = WebViewCoordinator.allowedHosts(for: webURL)
-        self.lastTokenRevision = tokenRevision
-        self.tokenProvider = tokenProvider
+        self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+        self.currentTokens = tokens
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
+        self.refreshHandler = refreshHandler
         super.init()
     }
 
-    /// 白名单 = Web 入口主 host + `127.0.0.1` + `localhost`（本地联调）。
-    static func allowedHosts(for webURL: URL) -> Set<String> {
-        var hosts: Set<String> = ["127.0.0.1", "localhost"]
-        if let host = webURL.host?.lowercased(), !host.isEmpty {
-            hosts.insert(host)
+    /// 是否本站页面（scheme + host + port 严格一致）。
+    func isAllowed(url: URL) -> Bool {
+        guard let origin = OriginPolicy.key(of: url) else { return false }
+        return allowedOrigins.contains(origin)
+    }
+
+    func isAllowed(origin: WKSecurityOrigin) -> Bool {
+        guard let key = OriginPolicy.key(scheme: origin.protocol, host: origin.host, port: origin.port) else {
+            return false
         }
-        return hosts
+        return allowedOrigins.contains(key)
     }
 
     /// 创建配置好脚本与桥的 WebView（iOS / macOS 共用）。
     static func makeWebView(
         coordinator: WebViewCoordinator,
         apiBaseURL: URL,
-        token: (access: String, refresh: String)?
+        webURL: URL
     ) -> WKWebView {
         let configuration = WKWebViewConfiguration()
+        // 非持久化存储：注入的 token 只存在于当前 WebView 内存，不落 WebKit 磁盘。
+        configuration.websiteDataStore = .nonPersistent()
         let controller = configuration.userContentController
         controller.add(coordinator, name: WebBridge.messageHandlerName)
-        if let source = WebBridge.apiBaseURLJavaScript(apiBaseURL: apiBaseURL) {
-            controller.addUserScript(WebBridge.documentStartScript(source: source))
-        }
-        if let source = WebBridge.tokenJavaScript(token: token) {
-            controller.addUserScript(WebBridge.documentStartScript(source: source))
-        }
+        controller.addUserScript(
+            WebBridge.documentStartScript(source: WebBridge.bootstrapScript(apiBaseURL: apiBaseURL))
+        )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
-        #if os(iOS)
         webView.allowsBackForwardNavigationGestures = true
-        #elseif os(macOS)
-        webView.allowsBackForwardNavigationGestures = true
-        #endif
         coordinator.attach(webView)
+        coordinator.applyTokens(to: webView, tokens: coordinator.currentTokens)
         coordinator.loadIfNeeded(force: true)
         return webView
     }
@@ -140,30 +225,20 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         self.webView = webView
     }
 
-    func update(webURL: URL, apiBaseURL: URL, tokenRevision: Int, webView: WKWebView) {
+    func update(webURL: URL, apiBaseURL: URL, tokens: (access: String, refresh: String)?, webView: WKWebView) {
         self.webView = webView
         self.apiBaseURL = apiBaseURL
         if self.webURL != webURL {
             self.webURL = webURL
-            self.allowedHosts = WebViewCoordinator.allowedHosts(for: webURL)
+            self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+        }
+        let changed = (tokens?.access ?? "") != (currentTokens?.access ?? "")
+            || (tokens?.refresh ?? "") != (currentTokens?.refresh ?? "")
+        if changed {
+            currentTokens = tokens
+            applyTokens(to: webView, tokens: tokens)
         }
         loadIfNeeded(force: false)
-        if tokenRevision != lastTokenRevision {
-            lastTokenRevision = tokenRevision
-            injectTokens(into: webView)
-        }
-    }
-
-    /// 登录态变化后把 token 写进当前页面的 localStorage（Web Tab 与 Bot Tab 共用登录）。
-    func injectTokens(into webView: WKWebView) {
-        if let source = WebBridge.tokenJavaScript(token: tokenProvider()) {
-            webView.evaluateJavaScript(source, completionHandler: nil)
-        } else {
-            webView.evaluateJavaScript(
-                "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}",
-                completionHandler: nil
-            )
-        }
     }
 
     func loadIfNeeded(force: Bool) {
@@ -182,15 +257,57 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         self.webView = nil
     }
 
-    /// 非 http/https scheme、或 host 不在白名单的导航：系统浏览器打开并 cancel。
-    static func mustOpenExternally(url: URL, allowedHosts: Set<String>) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            return true
+    /// 写同源 cookie（documentStart 脚本从 cookie 读，保证下次导航拿到最新 token）+
+    /// 立即更新当前页 localStorage。
+    func applyTokens(to webView: WKWebView, tokens: (access: String, refresh: String)?) {
+        currentTokens = tokens
+        guard let host = webURL.host else { return }
+        let isSecure = webURL.scheme?.lowercased() == "https"
+        let access = tokens?.access ?? ""
+        let refresh = tokens?.refresh ?? ""
+        let expired = Date(timeIntervalSince1970: 0)
+        let expires = access.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)
+
+        let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
+        let makeCookie: (String, String) -> HTTPCookie? = { name, value in
+            let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: name,
+                .value: encoded,
+                .domain: host,
+                .path: "/",
+                .secure: isSecure ? "TRUE" : "FALSE",
+                .expires: name == WebBridge.accessCookieName ? expires : (refresh.isEmpty ? expired : Date().addingTimeInterval(30 * 24 * 3600)),
+            ]
+            // 清理时 value 为空串也写一次，配合 expires=1970 让 WebKit 删 cookie
+            if name == WebBridge.refreshCookieName && refresh.isEmpty {
+                properties[.expires] = expired
+            }
+            return HTTPCookie(properties: properties)
         }
-        guard let host = url.host?.lowercased(), !host.isEmpty else {
-            return true
+        if let accessCookie = makeCookie(WebBridge.accessCookieName, access) {
+            cookieStore.setCookie(accessCookie, completionHandler: nil)
         }
-        return !allowedHosts.contains(host)
+        if let refreshCookie = makeCookie(WebBridge.refreshCookieName, refresh) {
+            cookieStore.setCookie(refreshCookie, completionHandler: nil)
+        }
+        let script: String
+        if access.isEmpty || refresh.isEmpty {
+            script = """
+            try {
+              localStorage.removeItem('\(WebBridge.accessTokenKey)');
+              localStorage.removeItem('\(WebBridge.refreshTokenKey)');
+            } catch (e) {}
+            """
+        } else {
+            script = """
+            try {
+              localStorage.setItem('\(WebBridge.accessTokenKey)', \(WebBridge.jsStringLiteral(access)));
+              localStorage.setItem('\(WebBridge.refreshTokenKey)', \(WebBridge.jsStringLiteral(refresh)));
+            } catch (e) {}
+            """
+        }
+        webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
     // MARK: WKScriptMessageHandler（JS → 原生）
@@ -199,22 +316,46 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == WebBridge.messageHandlerName,
-              let body = message.body as? [String: Any],
-              let type = body["type"] as? String else {
-            return
-        }
+        guard message.name == WebBridge.messageHandlerName else { return }
+        // 只信任本站主框架发来的消息：iframe / 第三方页面不能覆盖 Keychain 或触发登出。
+        guard message.frameInfo.isMainFrame else { return }
+        guard isAllowed(origin: message.frameInfo.securityOrigin) else { return }
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
 
         switch type {
         case "tokenUpdate":
             guard let access = body["access"] as? String,
                   let refresh = body["refresh"] as? String,
-                  !access.isEmpty, !refresh.isEmpty else {
-                return
-            }
+                  !access.isEmpty, !refresh.isEmpty else { return }
+            currentTokens = (access: access, refresh: refresh)
             onTokenReceived(access, refresh)
         case "logout":
+            currentTokens = nil
+            if let webView { applyTokens(to: webView, tokens: nil) }
             onLogout()
+        case "refresh":
+            guard let id = body["id"] as? Int else { return }
+            let handler = refreshHandler
+            Task { @MainActor [weak self] in
+                let pair = await handler()
+                let payload: String
+                if let pair {
+                    payload = "{\"access\":\(WebBridge.jsStringLiteral(pair.access)),\"refresh\":\(WebBridge.jsStringLiteral(pair.refresh))}"
+                } else {
+                    payload = "null"
+                }
+                if let pair {
+                    self?.currentTokens = pair
+                    if let webView = self?.webView {
+                        self?.applyTokens(to: webView, tokens: pair)
+                    }
+                }
+                self?.webView?.evaluateJavaScript(
+                    "window.__fachuanResolveRefresh(\(id), \(payload))",
+                    completionHandler: nil
+                )
+            }
         default:
             break
         }
@@ -231,8 +372,14 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             decisionHandler(.allow)
             return
         }
-        if WebViewCoordinator.mustOpenExternally(url: url, allowedHosts: allowedHosts) {
-            WebBridge.openExternally(url)
+        if let scheme = url.scheme?.lowercased(), scheme == "about" || scheme == "blob" {
+            decisionHandler(.allow)
+            return
+        }
+        if !isAllowed(url: url) {
+            if navigationAction.targetFrame?.isMainFrame ?? true {
+                WebBridge.openExternally(url)
+            }
             decisionHandler(.cancel)
             return
         }
@@ -240,8 +387,8 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        // 页面加载完成后，如原生侧已有 token 再写一次 localStorage（覆盖旧值）。
-        injectTokens(into: webView)
+        // 页面加载完成后按当前 token 再写一次 localStorage（覆盖旧值）。
+        applyTokens(to: webView, tokens: currentTokens)
     }
 
     // MARK: WKUIDelegate（target=_blank / window.open）
@@ -252,7 +399,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url {
+        if let url = navigationAction.request.url, !isAllowed(url: url) {
             WebBridge.openExternally(url)
         }
         return nil
@@ -265,35 +412,35 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
 struct WebTabView: UIViewRepresentable {
     let url: URL
     let apiBaseURL: URL
-    let tokenRevision: Int
-    let tokenProvider: () -> (access: String, refresh: String)?
+    let tokens: (access: String, refresh: String)?
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
+    let refreshHandler: () async -> (access: String, refresh: String)?
 
     init(
         url: URL,
         apiBaseURL: URL,
-        tokenRevision: Int,
-        tokenProvider: @escaping () -> (access: String, refresh: String)?,
+        tokens: (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
-        onLogout: @escaping () -> Void
+        onLogout: @escaping () -> Void,
+        refreshHandler: @escaping () async -> (access: String, refresh: String)?
     ) {
         self.url = url
         self.apiBaseURL = apiBaseURL
-        self.tokenRevision = tokenRevision
-        self.tokenProvider = tokenProvider
+        self.tokens = tokens
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
+        self.refreshHandler = refreshHandler
     }
 
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
-            tokenRevision: tokenRevision,
-            tokenProvider: tokenProvider,
+            tokens: tokens,
             onTokenReceived: onTokenReceived,
-            onLogout: onLogout
+            onLogout: onLogout,
+            refreshHandler: refreshHandler
         )
     }
 
@@ -301,12 +448,12 @@ struct WebTabView: UIViewRepresentable {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
             apiBaseURL: apiBaseURL,
-            token: tokenProvider()
+            webURL: url
         )
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokenRevision: tokenRevision, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, webView: webView)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
@@ -317,35 +464,35 @@ struct WebTabView: UIViewRepresentable {
 struct WebTabView: NSViewRepresentable {
     let url: URL
     let apiBaseURL: URL
-    let tokenRevision: Int
-    let tokenProvider: () -> (access: String, refresh: String)?
+    let tokens: (access: String, refresh: String)?
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
+    let refreshHandler: () async -> (access: String, refresh: String)?
 
     init(
         url: URL,
         apiBaseURL: URL,
-        tokenRevision: Int,
-        tokenProvider: @escaping () -> (access: String, refresh: String)?,
+        tokens: (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
-        onLogout: @escaping () -> Void
+        onLogout: @escaping () -> Void,
+        refreshHandler: @escaping () async -> (access: String, refresh: String)?
     ) {
         self.url = url
         self.apiBaseURL = apiBaseURL
-        self.tokenRevision = tokenRevision
-        self.tokenProvider = tokenProvider
+        self.tokens = tokens
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
+        self.refreshHandler = refreshHandler
     }
 
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
-            tokenRevision: tokenRevision,
-            tokenProvider: tokenProvider,
+            tokens: tokens,
             onTokenReceived: onTokenReceived,
-            onLogout: onLogout
+            onLogout: onLogout,
+            refreshHandler: refreshHandler
         )
     }
 
@@ -353,12 +500,12 @@ struct WebTabView: NSViewRepresentable {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
             apiBaseURL: apiBaseURL,
-            token: tokenProvider()
+            webURL: url
         )
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokenRevision: tokenRevision, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, webView: webView)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {

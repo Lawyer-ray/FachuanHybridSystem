@@ -68,15 +68,26 @@ public struct LiveCopilotAPI: CopilotAPI {
         } catch {
             throw FachuanAPIError.decoding("请求体编码失败：\(error.localizedDescription)")
         }
-        let baseRequest = client.makeRequest(
+        var baseRequest = client.makeRequest(
             method: "POST",
             path: "agent/sessions/\(sessionId)/messages",
             body: data,
             contentType: "application/json",
             accept: "text/event-stream"
         )
+        // SSE 流在审批等待（默认 300s / 紧急 900s）或长工具调用期间没有任何字节：
+        // URLRequest 默认 60s 空闲超时会把连接掐断，后续 delta/done 全丢。
+        baseRequest.timeoutInterval = 3600
         let request = await client.authorizedRequest(baseRequest)
-        return sse.stream(request: request)
+        let tokenStore = client.tokenStore
+        let retryTemplate = baseRequest
+        return sse.stream(request: request) {
+            // 401 → 单飞刷新 → 用新 token 重放一次（与 APIClient 同语义）。
+            let refreshed = try await tokenStore.refreshTokens()
+            var retry = retryTemplate
+            retry.setValue("Bearer \(refreshed.access)", forHTTPHeaderField: "Authorization")
+            return retry
+        }
     }
 
     public func abort(sessionId: String) async throws -> AbortReceipt {
@@ -103,7 +114,9 @@ public struct LiveCopilotAPI: CopilotAPI {
                 message: "",
                 riskLevel: row.riskLevel,
                 needsSecondConfirmation: false,
-                agent: nil
+                agent: nil,
+                waiterDead: row.waiterDead ?? false,
+                createdAt: row.createdAt
             )
         }
     }
@@ -126,9 +139,8 @@ public struct LiveCopilotAPI: CopilotAPI {
                 questionId: row.questionId,
                 sessionId: row.sessionId ?? "",
                 questions: row.questions ?? [],
-                timeoutSeconds: row.timeoutSeconds,
-                agentKind: row.agentKind,
-                submitted: row.submitted
+                // timeout/agent/submitted 只在 SSE 事件里有；离线补拉端点只给 created_at
+                createdAt: row.createdAt
             )
         }
     }
@@ -208,7 +220,6 @@ private struct PendingQuestionDTO: Decodable {
     let questionId: String
     let sessionId: String?
     let questions: [QuestionSpec]?
-    let timeoutSeconds: Double?
-    let agentKind: String?
-    let submitted: String?
+    /// 该端点实际返回的只有 created_at（timeout/agent/submitted 仅 SSE 事件才有）
+    let createdAt: String?
 }

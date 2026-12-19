@@ -47,8 +47,7 @@ private struct AppRootView: View {
             WebTabView(
                 url: settings.webURLValue,
                 apiBaseURL: settings.apiBaseURLValue,
-                tokenRevision: model.tokenRevision,
-                tokenProvider: { model.currentTokensSync() },
+                tokens: model.tokens,
                 onTokenReceived: { access, refresh in
                     Task { @MainActor in
                         model.saveWebTokens(access: access, refresh: refresh)
@@ -58,15 +57,15 @@ private struct AppRootView: View {
                     Task { @MainActor in
                         model.webLogout()
                     }
+                },
+                refreshHandler: {
+                    await model.refreshTokensForWeb()
                 }
             )
             .tabItem {
                 Label("法穿 Web", systemImage: "globe")
             }
             .tag(AppTab.web)
-        }
-        .task {
-            await model.restore()
         }
     }
 }

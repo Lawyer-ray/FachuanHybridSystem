@@ -14,8 +14,9 @@ public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
         switch self {
         case .unauthorized:
             return "登录已过期，请重新登录"
-        case .http(let status, let body):
-            return "请求失败（HTTP \(status)）：\(body.prefix(200))"
+        case .http(let status, _):
+            // 不把服务端响应体回显到界面/截图（可能含业务参数）；body 仅供调试。
+            return "请求失败（HTTP \(status)）"
         case .invalidResponse:
             return "服务器返回了无法识别的响应"
         case .decoding(let message):

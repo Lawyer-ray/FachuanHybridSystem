@@ -5,7 +5,9 @@ import FachuanKit
 /// 应用级模型：登录态（AuthManager）、Bot 会话状态（CopilotStore）与 Web Tab 共用的 token 读取。
 ///
 /// **Token 单点**：只有 `AuthManager` 调 `/token/refresh`（后端 refresh 轮换 + 黑名单）。
-/// WebView 里的前端刷新后经 `nativeAuth` 桥把新 token 写回这里；Bot Tab 的请求走 `APIClient` 自动刷新。
+/// WebView 里的前端把刷新请求经 `nativeAuth` 桥交给原生（`refreshHandler`），
+/// 原生刷新完成后经 `AuthManager.setTokenChangeHandler` 回调这里更新 `tokens`，
+/// 再由 WebTabView 重新注入 localStorage。
 @MainActor
 @Observable
 final class AppModel {
@@ -16,23 +18,38 @@ final class AppModel {
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
     private(set) var isRestoring = true
+    /// WebView 注入用的最新 token（来源：Keychain / AuthManager 回调）。
+    private(set) var tokens: (access: String, refresh: String)?
     var isLoggingIn = false
     var loginError: String?
-
-    /// WebView 用来感知原生侧 token 变化（登录后重注 localStorage）。
-    private(set) var tokenRevision = 0
 
     init(settings: SettingsStore) {
         self.settings = settings
         self.authManager = AuthManager(store: keychain, baseURL: settings.apiBaseURLValue)
+        Task { [weak self, authManager] in
+            await authManager.setTokenChangeHandler { [weak self] pair in
+                Task { @MainActor in
+                    self?.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
+                }
+            }
+            await self?.restore()
+        }
     }
 
     // MARK: - Session lifecycle
 
     func restore() async {
+        let stored = await authManager.accessToken() != nil
+        guard stored else {
+            user = nil
+            tokens = nil
+            isRestoring = false
+            return
+        }
         let restored = await authManager.restoreSession()
         user = restored
         if restored != nil {
+            await refreshTokensFromKeychain()
             makeStore()
         }
         isRestoring = false
@@ -46,7 +63,7 @@ final class AppModel {
         do {
             let loggedIn = try await authManager.login(username: username, password: password)
             user = loggedIn
-            tokenRevision += 1
+            await refreshTokensFromKeychain()
             makeStore()
         } catch {
             loginError = Self.describe(error)
@@ -57,7 +74,25 @@ final class AppModel {
         await authManager.logout()
         user = nil
         store = nil
-        tokenRevision += 1
+        tokens = nil
+    }
+
+    /// 供 WebTab 的 refreshHandler 调用：走 AuthManager 的单飞刷新（唯一刷新方）。
+    func refreshTokensForWeb() async -> (access: String, refresh: String)? {
+        guard let pair = try? await authManager.refreshTokens() else { return nil }
+        let value = (access: pair.access, refresh: pair.refresh)
+        tokens = value
+        return value
+    }
+
+    private func refreshTokensFromKeychain() async {
+        if let access = await authManager.accessToken(),
+           let refresh = await authManager.refreshToken(),
+           !access.isEmpty, !refresh.isEmpty {
+            tokens = (access: access, refresh: refresh)
+        } else {
+            tokens = nil
+        }
     }
 
     // MARK: - Bot store
@@ -78,14 +113,8 @@ final class AppModel {
 
     // MARK: - WebView bridge
 
-    /// WebView 的 `documentStart` 脚本需要同步读 token；Keychain 是唯一来源。
-    func currentTokensSync() -> (access: String, refresh: String)? {
-        guard let pair = keychain.load() else { return nil }
-        return (access: pair.access, refresh: pair.refresh)
-    }
-
     func saveWebTokens(access: String, refresh: String) {
-        tokenRevision += 1
+        tokens = (access: access, refresh: refresh)
         Task { [authManager] in
             await authManager.save(tokens: TokenPair(access: access, refresh: refresh))
         }
@@ -94,7 +123,7 @@ final class AppModel {
     func webLogout() {
         user = nil
         store = nil
-        tokenRevision += 1
+        tokens = nil
         Task { [authManager] in
             await authManager.logout()
         }

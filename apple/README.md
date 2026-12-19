@@ -77,30 +77,40 @@ xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
 
 ## WebView ↔ 原生桥（`nativeAuth`）
 
-### 原生 → JS（`WKUserScript`，`documentStart`）
+### 引导脚本（`WKUserScript`，`documentStart`，仅主框架）
 
-1. `localStorage.setItem('api_base_url', '<apiBaseURL>')`（`apiBaseURL` 非空时注入；前端 `src/lib/api.ts` 的 `getApiBaseUrl()` 优先读它）
-2. 若已有 token：`localStorage.setItem('access_token', ...)` 与 `localStorage.setItem('refresh_token', ...)`（键名与 `src/lib/token.ts` 一致）
-
-页面 `didFinish` 时若原生侧已有 token，会再用 `evaluateJavaScript` 写一次 `localStorage`（覆盖旧值）。
+1. 写 `localStorage.api_base_url`（前端 `getApiBaseUrl()` 优先读它）。
+2. 从**同源 cookie**（`fachuan_access` / `fachuan_refresh`）读 token 写 `localStorage.access_token` / `refresh_token` ——
+   原生每次 token 变化都会把 cookie 与 localStorage 同步更新，所以页面每次导航拿到的都是最新 token
+   （旧版把 token 焊进 user script 的做法已废弃：下次导航会先写回已轮换拉黑的旧 refresh）。
+3. 拦截前端 `fetch('/token/refresh')`（patch `window.fetch`）→ `postMessage({type:'refresh', id})` 交给原生
+   `AuthManager.refreshTokens()` **单飞刷新**（后端 refresh 轮换 + 黑名单：只允许一个刷新方）→
+   原生把新 pair 写回 cookie/localStorage 并 resolve JS Promise → 前端拿到 `{access, refresh}` 正常续期。
 
 ### JS → 原生（`window.webkit.messageHandlers.nativeAuth.postMessage(...)`）
 
+只接受**本站主框架**（`frameInfo.isMainFrame` + `securityOrigin` 在允许 origin 内）的消息：
+
 | 消息 | 处理 |
 |---|---|
-| `{ "type": "tokenUpdate", "access": "…", "refresh": "…" }` | 回调 `onTokenReceived(access, refresh)` |
-| `{ "type": "logout" }` | 回调 `onLogout()` |
+| `{ "type": "tokenUpdate", "access": "…", "refresh": "…" }` | `AuthManager.save`（Keychain）+ 更新内存 token |
+| `{ "type": "logout" }` | `AuthManager.logout` + 清 WebView cookie/localStorage |
+| `{ "type": "refresh", "id": N }` | 调 `AuthManager.refreshTokens()`，回 `window.__fachuanResolveRefresh(N, payload)` |
 
-### 外链与白名单
+### 外链、白名单与存储
 
-- `WKUIDelegate.createWebViewWith`（`window.open` / `target=_blank`）：返回 `nil`，用系统浏览器打开（iOS `UIApplication.shared.open`，macOS `NSWorkspace.shared.open`）。
-- `WKNavigationDelegate.decidePolicyFor`：非 `http/https` scheme，或 host 不在白名单（Web 入口主 host + `127.0.0.1` + `localhost`）的导航 → `.cancel` 并用系统浏览器打开。
+- 允许 origin = Web 入口自身的 `scheme://host[:port]`；**只有入口本身是回环地址时**才额外放行
+  `127.0.0.1` / `localhost`（本地联调）。生产页面的链接/LLM 输出不能把 token 带到本机端口。
+- `WKNavigationDelegate.decidePolicyFor`：非允许 origin 的导航 → `.cancel`；主框架外链用系统浏览器打开。
+- `openExternally` 只放行 `http`/`https`（`file:`、`data:`、自定义 scheme 一律丢弃）。
+- `WKWebViewConfiguration.websiteDataStore = .nonPersistent()`：注入的 token 只存在 WebView 内存，不落 WebKit 磁盘。
 - `dismantle` 时移除 `nativeAuth` message handler，避免 `WKWebView` 循环引用。
 
 ## 已集成 / 未做
 
 - **已集成**：`KeychainStore` / `AuthManager`（单飞刷新，refresh 轮换落库）/ `APIClient` + `SSEClient` + `LiveCopilotAPI` / `Transcript` + `StreamAccumulator` + `CopilotStore` / `FachuanKitUI`（Theme + MessageRow + ComposerView + ApprovalSheet + QuestionSheet + SessionListView + BotChatView）/ `AppModel` 两 Tab 共用登录态。
-- **未做**：Web Tab 的 `<input type="file">` 上传与下载（`WKWebView` 需要 `WKWebUIDelegate` 的 runOpenPanel / 下载代理）；Bot 原生附件选择目前读取文件 Data 后以 `attachment-N` 上传；多 agent 并排；passkey / 社交登录（走 Web Tab）；Web Tab 的 401 刷新经 `nativeAuth` 回传原生接管（当前：Web 侧 JS 自己按 `lib/api.ts` 租约刷新，成功后 `nativeAuth` 写回 Keychain）。
+- **未做**：Web Tab 的 `<input type="file">` 上传与下载（`WKWebView` 需要 `WKWebUIDelegate` 的 runOpenPanel / 下载代理）；多 agent 并排；passkey / 社交登录（走 Web Tab）；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
+- **Token 单点**：`AuthManager` 是唯一刷新方；Bot Tab 的 `APIClient`/SSE 与 Web Tab 的 `fetch('/token/refresh')` 拦截都走它（`setTokenChangeHandler` 把新 pair 推给 `AppModel` → `WebTabView.applyTokens` 写 cookie + localStorage）。
 
 ## 目录（本 lane 维护的范围）
 
