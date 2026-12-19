@@ -38,10 +38,14 @@ class TestParseDocumentNoIdGuards:
 
     def test_non_post_rejected_with_405(self) -> None:
         staff = Lawyer.objects.create_user(username="pd_no_id_get", real_name="解析测试员", is_staff=True)
-        assert _call_view("GET", staff).status_code == 405
+        response = _call_view("GET", staff)
+        assert response.status_code == 405
+        assert json.loads(response.content)["error"] == "仅支持 POST 请求"
 
     def test_staff_without_change_permission_gets_403(self) -> None:
         staff = Lawyer.objects.create_user(username="pd_no_id_view", real_name="仅查看测试员", is_staff=True)
         staff.user_permissions.add(Permission.objects.get(content_type__app_label="cases", codename="view_case"))
         staff = get_user_model().objects.get(pk=staff.pk)
-        assert _call_view("POST", staff, {"temp_file_path": "case_documents/temp/missing.pdf"}).status_code == 403
+        response = _call_view("POST", staff, {"temp_file_path": "case_documents/temp/missing.pdf"})
+        assert response.status_code == 403
+        assert json.loads(response.content)["error"] == "无权限"

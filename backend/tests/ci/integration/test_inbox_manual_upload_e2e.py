@@ -274,6 +274,9 @@ def test_other_users_message_endpoints_are_404_for_non_admin(authenticated_clien
     )
     assert uploaded.status_code == 201, uploaded.content
     message_id = uploaded.json()["id"]
+    # 越权写尝试之前先钉住 subject / draft_state，收尾断言「404 且真没改动」
+    before_subject = InboxMessage.objects.get(pk=message_id).subject
+    before_draft = InboxMessage.objects.get(pk=message_id).draft_state
     boss.is_superuser = False
     boss.is_admin = False
     boss.save(update_fields=["is_superuser", "is_admin"])
@@ -294,6 +297,10 @@ def test_other_users_message_endpoints_are_404_for_non_admin(authenticated_clien
         )
         _assert_not_found(authenticated_client.get(f"/api/v1/inbox/messages/{message_id}/attachments/0/download"))
         _assert_not_found(authenticated_client.get(f"/api/v1/inbox/messages/{message_id}/attachments/0/preview"))
+        # 404 不能是「写一半才报错」：两次越权 PUT 之后消息必须与之前逐字段相同
+        after = InboxMessage.objects.get(pk=message_id)
+        assert after.subject == before_subject
+        assert after.draft_state == before_draft
     finally:
         boss = Lawyer.objects.get(username="testuser")
         boss.is_superuser = True

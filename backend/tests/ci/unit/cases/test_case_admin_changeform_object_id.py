@@ -31,12 +31,17 @@ class TestCaseAdminChangeformObjectId:
         return user
 
     def test_non_numeric_object_id_redirects_instead_of_500(self, client: Any) -> None:
-        """``/admin/cases/case/not-a-number/change/`` 走 Django 原生兜底，不是 500"""
+        """``/admin/cases/case/not-a-number/change/`` 走 Django 原生兑底，不是 500"""
         self._login_admin(client)
 
         response = client.get("/admin/cases/case/not-a-number/change/")
 
         assert response.status_code in (302, 403)
+        # 302 时必须回 admin 首页而不是指向敌对的 change URL；403 时不得泄漏下载 body
+        if response.status_code == 302:
+            assert response["Location"] == "/admin/"
+        else:
+            assert not response["Content-Type"].startswith("application/pdf")
 
     def test_unknown_numeric_object_id_redirects(self, client: Any) -> None:
         """对照：数字但不存在的主键同样是 302/403（回归基线）"""
@@ -45,3 +50,9 @@ class TestCaseAdminChangeformObjectId:
         response = client.get("/admin/cases/case/999999999/change/")
 
         assert response.status_code in (302, 403)
+        # 不存在的主键不得渲染 change 表单（那正是「错 ID 当成真记录」的回归）：
+        # 302 回 admin 首页；403 也必须没有 change 表单特征内容
+        if response.status_code == 302:
+            assert response["Location"] == "/admin/"
+        else:
+            assert "变更".encode() not in response.content
