@@ -1,0 +1,493 @@
+import Foundation
+import Observation
+
+/// 纯函数式的 SSE 事件归并：把一帧 `AgentStreamEvent` 应用到转录与待办卡片。
+public enum StreamAccumulator {
+    /// 把一帧事件应用到消息/审批/提问列表。
+    public static func apply(
+        _ event: AgentStreamEvent,
+        to messages: inout [CopilotMessage],
+        approvals: inout [PendingApproval],
+        questions: inout [PendingQuestion]
+    ) {
+        switch event.type {
+        case "delta":
+            guard let chunk = event.content, !chunk.isEmpty,
+                  let index = currentAssistantIndex(in: messages) else { return }
+            messages[index].content += chunk
+            messages[index].thinkingDone = true
+
+        case "thinking":
+            guard let index = currentAssistantIndex(in: messages) else { return }
+            if let chunk = event.content, !chunk.isEmpty {
+                messages[index].thinking += chunk
+            }
+            messages[index].thinkingDone = false
+
+        case "tool_call":
+            applyToolCall(event, to: &messages)
+
+        case "tool_result":
+            applyToolResult(event, to: &messages)
+
+        case "tool_cancelled":
+            guard let index = toolIndex(matching: event.toolCallId, in: messages) else { return }
+            messages[index].streaming = false
+
+        case "citations":
+            let incoming = Transcript.narrowCitations(event.citations)
+            guard !incoming.isEmpty,
+                  let index = currentAssistantIndex(in: messages) else { return }
+            messages[index].citations = Transcript.mergeCitations(messages[index].citations, incoming)
+
+        case "approval_request":
+            guard let approvalId = event.approvalId, !approvalId.isEmpty else { return }
+            if approvals.contains(where: { $0.approvalId == approvalId }) { return }
+            approvals.append(PendingApproval(
+                approvalId: approvalId,
+                sessionId: event.sessionId,
+                toolName: event.toolName ?? "",
+                toolArgs: event.toolArgs ?? [:],
+                message: event.message ?? "",
+                riskLevel: event.riskLevel,
+                needsSecondConfirmation: event.needsSecondConfirmation ?? false,
+                agent: event.agent
+            ))
+
+        case "question_request":
+            guard let questionId = event.questionId, !questionId.isEmpty,
+                  let specs = event.questions, !specs.isEmpty else { return }
+            if questions.contains(where: { $0.questionId == questionId }) { return }
+            questions.append(PendingQuestion(
+                questionId: questionId,
+                sessionId: event.sessionId ?? "",
+                questions: specs,
+                timeoutSeconds: event.timeoutSeconds,
+                agentKind: event.agent
+            ))
+
+        case "error":
+            guard let index = currentAssistantIndex(in: messages) else { return }
+            messages[index].failed = true
+
+        case "done":
+            guard let index = currentAssistantIndex(in: messages) else { return }
+            messages[index].streaming = false
+            if let messageId = event.messageId {
+                messages[index].serverId = messageId
+            }
+
+        case "usage":
+            // 由 store 通过 `usageFrom` 归集到 turn 统计。
+            break
+
+        default:
+            // meta / activity / compaction / ui_action / ui_snapshot_request / unknown 不入转录
+            break
+        }
+    }
+
+    /// 从 `usage` 事件提取四个 token 计数；非 usage 或全空返回 nil。
+    public static func usageFrom(_ event: AgentStreamEvent) -> (output: Int, input: Int, cacheRead: Int, cacheWrite: Int)? {
+        guard event.type == "usage" else { return nil }
+        guard event.outputTokens != nil || event.inputTokens != nil
+            || event.cacheReadTokens != nil || event.cacheWriteTokens != nil else { return nil }
+        return (
+            output: event.outputTokens ?? 0,
+            input: event.inputTokens ?? 0,
+            cacheRead: event.cacheReadTokens ?? 0,
+            cacheWrite: event.cacheWriteTokens ?? 0
+        )
+    }
+
+    // MARK: - Tool helpers
+
+    private static func applyToolCall(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
+        if let index = toolIndex(matching: event.toolCallId, in: messages) {
+            if let name = event.name, !name.isEmpty {
+                messages[index].toolName = name
+            }
+            if let agent = event.agent, !agent.isEmpty {
+                messages[index].agentKind = agent
+            }
+            messages[index].streaming = true
+            return
+        }
+        messages.append(CopilotMessage(
+            role: .tool,
+            content: "",
+            streaming: true,
+            agentKind: nonEmpty(event.agent),
+            toolName: nonEmpty(event.name),
+            toolCallId: nonEmpty(event.toolCallId)
+        ))
+    }
+
+    private static func applyToolResult(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
+        let result = event.result ?? ""
+        if let index = toolIndex(matching: event.toolCallId, in: messages) {
+            messages[index].content = result
+            messages[index].truncated = false
+            messages[index].streaming = false
+            if let name = event.name, !name.isEmpty, messages[index].toolName == nil {
+                messages[index].toolName = name
+            }
+            return
+        }
+        messages.append(CopilotMessage(
+            role: .tool,
+            content: result,
+            streaming: false,
+            truncated: false,
+            agentKind: nonEmpty(event.agent),
+            toolName: nonEmpty(event.name),
+            toolCallId: nonEmpty(event.toolCallId)
+        ))
+    }
+
+    // MARK: - Lookup helpers
+
+    private static func currentAssistantIndex(in messages: [CopilotMessage]) -> Int? {
+        messages.lastIndex { $0.role == .assistant && $0.streaming }
+    }
+
+    private static func toolIndex(matching callId: String?, in messages: [CopilotMessage]) -> Int? {
+        guard let callId, !callId.isEmpty else { return nil }
+        return messages.lastIndex { $0.role == .tool && $0.toolCallId == callId }
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+}
+
+/// 法穿 Bot 的会话状态机（Swift Observation）。
+@MainActor
+@Observable
+public final class CopilotStore {
+    public var sessions: [AgentSession] = []
+    public var currentSessionId: String?
+    public var messages: [CopilotMessage] = []
+    public var approvals: [PendingApproval] = []
+    public var questions: [PendingQuestion] = []
+    public var isStreaming: Bool = false
+    public var isLoadingHistory: Bool = false
+    public var errorMessage: String?
+    public var backends: [BackendOption] = []
+    public var selectedBackend: String?
+    public var selectedModel: String?
+
+    public private(set) var turnOutputTokens: Int = 0
+    public private(set) var turnInputTokens: Int = 0
+    public private(set) var turnCacheReadTokens: Int = 0
+    public private(set) var turnCacheWriteTokens: Int = 0
+
+    private let api: any CopilotAPI
+    private var streamTask: Task<Void, Never>?
+    private var activeRunToken: UUID?
+
+    public init(api: any CopilotAPI) {
+        self.api = api
+    }
+
+    // MARK: - Sessions
+
+    public func loadSessions() async {
+        do {
+            sessions = try await api.listSessions(limit: 50)
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func selectSession(_ sessionId: String) async {
+        streamTask?.cancel()
+        streamTask = nil
+        activeRunToken = nil
+        isStreaming = false
+
+        currentSessionId = sessionId
+        messages = []
+        approvals = []
+        questions = []
+        errorMessage = nil
+        isLoadingHistory = true
+
+        do {
+            let rows = try await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil)
+            if currentSessionId == sessionId {
+                messages = Transcript.historyToMessages(rows)
+            }
+        } catch {
+            if currentSessionId == sessionId {
+                errorMessage = Self.errorMessage(for: error)
+            }
+        }
+        guard currentSessionId == sessionId else { return }
+        await loadPending()
+        if currentSessionId == sessionId {
+            isLoadingHistory = false
+        }
+    }
+
+    public func newSession(agentKind: String? = nil) async {
+        do {
+            let session = try await api.createSession(title: "", agentKind: agentKind)
+            if let index = sessions.firstIndex(where: { $0.sessionId == session.sessionId }) {
+                sessions[index] = session
+            } else {
+                sessions.insert(session, at: 0)
+            }
+            streamTask?.cancel()
+            streamTask = nil
+            activeRunToken = nil
+            isStreaming = false
+            currentSessionId = session.sessionId
+            messages = []
+            approvals = []
+            questions = []
+            errorMessage = nil
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func deleteSession(_ sessionId: String) async {
+        do {
+            _ = try await api.deleteSession(sessionId: sessionId)
+            sessions.removeAll { $0.sessionId == sessionId }
+            if currentSessionId == sessionId {
+                streamTask?.cancel()
+                streamTask = nil
+                activeRunToken = nil
+                isStreaming = false
+                currentSessionId = nil
+                messages = []
+                approvals = []
+                questions = []
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func renameSession(id: String, title: String) async {
+        do {
+            let updated = try await api.renameSession(sessionId: id, title: title)
+            if let index = sessions.firstIndex(where: { $0.sessionId == updated.sessionId }) {
+                sessions[index] = updated
+            } else if let index = sessions.firstIndex(where: { $0.sessionId == id }) {
+                sessions[index].title = title
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func loadBackends() async {
+        do {
+            let options = try await api.fetchBackends()
+            backends = options
+            if selectedBackend == nil {
+                if let first = options.first(where: { $0.available }) ?? options.first {
+                    selectedBackend = first.kind
+                    selectedModel = first.defaultModel
+                }
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    // MARK: - Send / stream
+
+    public func send(text: String, attachments: [Data] = []) {
+        guard let sessionId = currentSessionId else {
+            errorMessage = "请先选择或新建会话"
+            return
+        }
+        guard !isStreaming else { return }
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let idempotencyKey = UUID().uuidString
+        let userMessageId = UUID().uuidString
+        let assistantId = UUID().uuidString
+        let runToken = UUID()
+
+        messages.append(CopilotMessage(id: userMessageId, role: .user, content: trimmed))
+        messages.append(CopilotMessage(id: assistantId, role: .assistant, content: "", streaming: true))
+        isStreaming = true
+        errorMessage = nil
+        activeRunToken = runToken
+        turnOutputTokens = 0
+        turnInputTokens = 0
+        turnCacheReadTokens = 0
+        turnCacheWriteTokens = 0
+
+        let agents: [AgentSpec] = selectedBackend.map { [AgentSpec(kind: $0, model: selectedModel)] } ?? []
+        let api = self.api
+
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                var outgoing = trimmed
+                for (index, data) in attachments.enumerated() {
+                    let receipt = try await api.uploadAttachment(
+                        sessionId: sessionId,
+                        filename: "attachment-\(index + 1)",
+                        mime: "application/octet-stream",
+                        data: data
+                    )
+                    outgoing = Transcript.appendAttachmentBlock(
+                        outgoing,
+                        filename: receipt.filename,
+                        attachmentId: receipt.attachmentId
+                    )
+                }
+                if let index = self.messages.firstIndex(where: { $0.id == userMessageId }) {
+                    self.messages[index].content = outgoing
+                }
+
+                let stream = try await api.sendMessage(
+                    sessionId: sessionId,
+                    message: outgoing,
+                    agents: agents,
+                    idempotencyKey: idempotencyKey
+                )
+                for try await frame in stream {
+                    if Task.isCancelled { break }
+                    guard self.currentSessionId == sessionId else { break }
+                    var event = frame.event
+                    if event.sessionId == nil {
+                        event.sessionId = sessionId
+                    }
+                    StreamAccumulator.apply(
+                        event,
+                        to: &self.messages,
+                        approvals: &self.approvals,
+                        questions: &self.questions
+                    )
+                    if let usage = StreamAccumulator.usageFrom(event) {
+                        self.turnOutputTokens += usage.output
+                        self.turnInputTokens += usage.input
+                        self.turnCacheReadTokens += usage.cacheRead
+                        self.turnCacheWriteTokens += usage.cacheWrite
+                    }
+                    if event.type == "error" {
+                        self.errorMessage = event.message ?? "请求失败"
+                    }
+                }
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
+            } catch is CancellationError {
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
+            } catch {
+                let cancelled = (error as? FachuanAPIError) == .cancelled
+                if self.activeRunToken == runToken, self.currentSessionId == sessionId {
+                    self.errorMessage = Self.errorMessage(for: error)
+                }
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
+            }
+        }
+    }
+
+    public func stop() {
+        streamTask?.cancel()
+        streamTask = nil
+        activeRunToken = nil
+        isStreaming = false
+        for index in messages.indices where messages[index].streaming {
+            messages[index].streaming = false
+        }
+        guard let sessionId = currentSessionId else { return }
+        let api = self.api
+        Task {
+            try? await api.abort(sessionId: sessionId)
+        }
+    }
+
+    private func completeRun(sessionId: String, assistantId: String, runToken: UUID, failed: Bool) {
+        if let index = messages.firstIndex(where: { $0.id == assistantId }) {
+            if messages[index].streaming {
+                messages[index].streaming = false
+            }
+            if failed {
+                messages[index].failed = true
+            }
+        }
+        guard activeRunToken == runToken else { return }
+        activeRunToken = nil
+        streamTask = nil
+        isStreaming = false
+    }
+
+    // MARK: - Approvals / questions
+
+    public func loadPending() async {
+        guard let sessionId = currentSessionId else { return }
+
+        let pendingApprovalRows = try? await api.pendingApprovals()
+        guard currentSessionId == sessionId else { return }
+        if let pendingApprovalRows {
+            for approval in pendingApprovalRows
+            where approval.sessionId == nil || approval.sessionId == sessionId {
+                if !approvals.contains(where: { $0.approvalId == approval.approvalId }) {
+                    approvals.append(approval)
+                }
+            }
+        }
+
+        let pendingQuestionRows = try? await api.pendingQuestions()
+        guard currentSessionId == sessionId else { return }
+        if let pendingQuestionRows {
+            for question in pendingQuestionRows where question.sessionId == sessionId {
+                if !questions.contains(where: { $0.questionId == question.questionId }) {
+                    questions.append(question)
+                }
+            }
+        }
+    }
+
+    public func approve(_ approval: PendingApproval, approved: Bool, reason: String = "") async {
+        do {
+            let result = try await api.decideApproval(
+                approvalId: approval.approvalId,
+                approved: approved,
+                reason: reason
+            )
+            if result.success {
+                approvals.removeAll { $0.approvalId == approval.approvalId }
+            } else {
+                errorMessage = result.error ?? "审批提交失败"
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    public func answer(question: PendingQuestion, answers: [QuestionAnswerItem], skipped: Bool = false) async {
+        do {
+            let receipt = try await api.answerQuestion(
+                questionId: question.questionId,
+                answers: answers,
+                skipped: skipped
+            )
+            if receipt.success {
+                questions.removeAll { $0.questionId == question.questionId }
+            } else {
+                errorMessage = receipt.error ?? receipt.note ?? "提交答案失败"
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    // MARK: - Helpers
+
+    private static func errorMessage(for error: Error) -> String {
+        if let apiError = error as? FachuanAPIError {
+            return apiError.errorDescription ?? "请求失败"
+        }
+        return error.localizedDescription
+    }
+}
