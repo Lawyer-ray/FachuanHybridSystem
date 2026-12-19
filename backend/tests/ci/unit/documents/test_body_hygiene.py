@@ -58,6 +58,17 @@ NORMAL_COMPLAINT_BODY = (
 )
 
 
+#: 正常判决正文（去标识化）：含 3 处「需要」、1 处「本节」、1 处「应当写」，全为常见法律用词。
+NORMAL_JUDGMENT_BODY = (
+    "本院经审理查明：原告与被告于2026年5月8日签订承包合同，约定被告承包案涉地块，"
+    "承包期限自2026年6月1日起至2030年11月23日止。\n"
+    "合同签订后，被告未按约支付承包金。截至2026年11月16日，被告尚欠承包金300000.00元。\n"
+    "本节所涉欠款均已逾期，被告需要就上述欠款承担付款义务，原告对此需要举证证明。\n"
+    "被告辩称其需要核对他方结算资料，但未提交相应证据。\n"
+    "综上，被告的行为已构成违约，应当写判决如下：被告于本判决生效之日起十日内支付上述款项。"
+)
+
+
 class TestLooksLikeReasoning:
     def test_real_leak_sample_is_reasoning(self) -> None:
         assert looks_like_reasoning(REAL_LEAK_SAMPLE) is True
@@ -78,6 +89,14 @@ class TestLooksLikeReasoning:
 
     def test_single_incidental_marker_is_below_threshold(self) -> None:
         assert looks_like_reasoning("注意：被告的付款期限已经届满。") is False
+
+    def test_normal_judgment_body_with_common_legal_words_is_not_reasoning(self) -> None:
+        """「需要/本节/应当写」是常见法律用词：不判推演，正文与 warnings 原样返回。"""
+        assert len(NORMAL_JUDGMENT_BODY) >= 200
+        assert looks_like_reasoning(NORMAL_JUDGMENT_BODY) is False
+        body, warnings = sanitize_llm_body(NORMAL_JUDGMENT_BODY)
+        assert body == NORMAL_JUDGMENT_BODY
+        assert warnings == []
 
     def test_self_question_variant_is_recognized(self) -> None:
         """真机样本里写的是「能推出吗？」（少一个「来」），不能只认报告里的写法。"""
@@ -115,6 +134,20 @@ class TestStripReasoning:
 
     def test_normal_body_is_returned_unchanged(self) -> None:
         assert strip_reasoning(NORMAL_COMPLAINT_BODY) == NORMAL_COMPLAINT_BODY
+
+    def test_quoted_question_in_normal_body_is_kept(self) -> None:
+        """正文引述的问句（含「？」）不能因被判成推演而被无条件删掉。"""
+        text = f"{NORMAL_JUDGMENT_BODY}\n原告主张：被告是否已收到催告？送达回证在卷佐证该事实。"
+        body, _ = sanitize_llm_body(text)
+        assert "是否已收到催告" in body
+        assert "送达回证在卷佐证该事实" in body
+
+    def test_salvaged_sentence_starting_with_section_word_is_kept(self) -> None:
+        """回收时句首「本节」是正常法律措辞，不能当规划句删掉（只有「需要…」这类祈使句才算）。"""
+        text = f"{NORMAL_COMPLAINT_BODY}\n本节所涉欠款均已逾期，被告应承担付款义务。\n{REAL_LEAK_SAMPLE}"
+        cleaned = strip_reasoning(text)
+        assert "本节所涉欠款均已逾期" in cleaned
+        assert "需要" not in cleaned
 
 
 class TestNumericSanity:
