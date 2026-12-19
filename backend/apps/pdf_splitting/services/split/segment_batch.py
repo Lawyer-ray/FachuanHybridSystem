@@ -71,7 +71,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from .limiter import DEFAULT_SEGMENT_CONCURRENCY, global_limiter, segment_concurrency
+from .limiter import global_limiter, segment_concurrency
 from .split_models import SegmentDraft
 
 logger = logging.getLogger("apps.pdf_splitting")

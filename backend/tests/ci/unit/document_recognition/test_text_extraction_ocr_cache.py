@@ -184,7 +184,6 @@ class TestOcrPageCache:
 
     def test_cache_write_failure_does_not_break_recognition(self, tmp_path: Path) -> None:
         pdf = _write_pdf(tmp_path)
-        media = tmp_path / "media"
         svc = TextExtractionService()
         ctx, _page = _fake_doc()
         broken_root = tmp_path / "not-a-dir"
