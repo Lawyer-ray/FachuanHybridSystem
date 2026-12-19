@@ -12,6 +12,8 @@
  *    见组件文件头的阶梯快照（P20-102）；
  * 6. 抽屉里的行内编辑自己处理 Esc（重命名输入框）时，内层处理器先跑、抽屉照旧关；
  *    内层 `preventDefault()` 就只取消编辑不关抽屉（Esc 不能像 Tab 那样走 capture）。
+ * 7. 宽度受视口夹取：aside 靠 right-0 贴右，写死宽度大于视口时左边缘落到负 x，
+ *    被外层 overflow-hidden 硬裁，所以必须带 maxWidth=100vw。
  */
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -136,6 +138,23 @@ describe('DetailDrawer · 模态行为', () => {
     expect(layer).not.toBeNull()
     expect(layer?.className).toContain('z-[110]')
     expect(layer?.className).not.toContain('z-[80]')
+  })
+
+  it('宽度受视口夹取：maxWidth=100vw，窄屏下左边缘不会落到视口外', () => {
+    const { rerender } = setup()
+    const dialog = screen.getByRole('dialog')
+    expect(dialog.style.width).toBe('520px')
+    expect(dialog.style.maxWidth).toBe('100vw')
+
+    // 调用方传更宽的固定像素（480/560）时同样要夹到视口宽度
+    rerender(
+      <DetailDrawer open title="材料详情" width={560} onClose={vi.fn()}>
+        内容
+      </DetailDrawer>,
+    )
+    const widened = screen.getByRole('dialog')
+    expect(widened.style.width).toBe('560px')
+    expect(widened.style.maxWidth).toBe('100vw')
   })
 
   it('挂到 body 上而不是调用方的 DOM 树里（否则 ancestor 的 transform 会把 fixed 带偏）', () => {

@@ -13,6 +13,23 @@ import {
 } from '@/lib/identity-doc'
 
 /**
+ * 三条入口（粘贴 / 选图 / 拖入）共用的本地预检：非图片与超大文件在组件内说清原因、
+ * 不外发 `/identity-doc/recognize`。此前只有粘贴过滤了 `image/`，选图只靠 `accept` 提示
+ * （切成「所有文件」就绕过了）、拖入完全不校验，非图片还会先裂一张预览图。
+ * 20MB：手机原图 2~8MB 留足余量，后端另有 nginx 200m 与 PIL 像素护栏兜底。
+ */
+const IDENTITY_DOC_MAX_BYTES = 20 * 1024 * 1024
+
+/** 非图片 / 超过上限一律本地拒绝，理由由调用方就地显示 */
+function identityDocRejectReason(file: { type: string; size: number }): string | null {
+  if (!file.type.startsWith('image/')) return '这不是图片：请拖入或选择证件照片（JPG / PNG 等）'
+  if (file.size > IDENTITY_DOC_MAX_BYTES) {
+    return `图片超过 ${IDENTITY_DOC_MAX_BYTES / 1024 / 1024}MB，请压缩或截图后再识别`
+  }
+  return null
+}
+
+/**
  * 「粘贴 / 拖入 / 选一张证件照片 → 自动填表」的唯一实现。
  *
  * 律师手上通常就是一张截图 / 照片，Ctrl+V 最省事，所以**三条入口**都接：粘贴、选图、拖入。
@@ -120,6 +137,12 @@ export function IdentityDocScan({
 
   const takeFile = useCallback(
     (file: File | Blob) => {
+      // 三条入口共用这一道闸：被拒的连预览图都不生成，更不会外发识别
+      const reason = identityDocRejectReason(file)
+      if (reason) {
+        setError(reason)
+        return
+      }
       // 换图时把上一张的 object URL 释放掉（不释放会一直占着内存）
       if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current)
       let url: string | null = null
@@ -140,7 +163,11 @@ export function IdentityDocScan({
     if (!listenPaste) return
     const onPaste = (e: ClipboardEvent) => {
       if (disabled) return
-      const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'))
+      const items = Array.from(e.clipboardData?.items ?? [])
+      // 剪贴板里同时有文字（网页选区 / Word 的图文混排）时让位给默认粘贴：监听挂在 document 上，
+      // 抢占就会把正在输入框里粘的文字吞掉，还白跑一次最坏 120s 的识别、回来覆盖已填内容
+      if (items.some((i) => i.type.startsWith('text/'))) return
+      const item = items.find((i) => i.type.startsWith('image/'))
       const file = item?.getAsFile()
       if (!file) return
       e.preventDefault()
