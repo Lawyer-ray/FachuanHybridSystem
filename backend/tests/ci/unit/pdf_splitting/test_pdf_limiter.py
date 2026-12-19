@@ -77,20 +77,25 @@ class TestConcurrencyLimiter:
         time.sleep(0.2)
         with lock:
             assert active == 2
-            assert peak == 2
         release.set()
         for thread in threads:
             thread.join(timeout=5)
         assert all(not thread.is_alive() for thread in threads)
         with lock:
             assert active == 0
-            assert peak == 2
+            assert peak == 2  # 上限 2 + 6 线程：只能到 2，不能退化成串行也不能超
 
     def test_slot_releases_on_exception(self) -> None:
         """worker 里抛异常也必须还 slot，否则后续整条流水线会永久卡死。"""
         gate = limiter.ConcurrencyLimiter(1)
-        with pytest.raises(RuntimeError, match="boom"), gate.slot():
-            raise RuntimeError("boom")
+
+        def _worker_raises() -> None:
+            with gate.slot():
+                raise RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            _worker_raises()
+        # 异常那轮已归还 slot：再取一次能拿到、且能正常退出（不死锁）。
         with gate.slot():
             pass
 
