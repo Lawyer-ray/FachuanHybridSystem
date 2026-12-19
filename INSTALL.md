@@ -484,45 +484,18 @@ DJANGO_GZIP_MIDDLEWARE=0
 > 进程内缓存，限流桶、缓存、下载票据全部分裂（限流失效、票据到另一个 worker 上校验不过）。
 > 它只适用于本地单机单进程豁免。
 
-**4) PostgreSQL 调优**：`backend/config/postgres/custom.conf` 保留 `max_connections = 300`，并给出
-本地开发的温和调优（`shared_buffers`/`effective_cache_size`/`work_mem`/`random_page_cost` 等）。
-该文件在 Docker compose 里是**整份** `postgresql.conf`；Ubuntu 宿主装的 PG **别整份替换**主配置，
-只把想要的行抄进 `/etc/postgresql/<ver>/main/conf.d/fachuan.conf` 再 `systemctl reload postgresql`。
-
-别手抄（`custom.conf` 注释里那套是按 60GB 宿主写的，抄到 16GB 机器上 `shared_buffers=8GB` 会吃光内存）：
-用 `scripts/ops/pg_tuning_host.sh` 按本机 `/proc/meminfo` 推算，**只读打印**，自己 tee 进去：
+**4) PostgreSQL 调优**：`backend/config/postgres/custom.conf` 是 Docker 示例，不能整份替换宿主配置。
+参考 [连接预算、慢查询观测与回滚](scripts/ops/systemd/README.md)，先从 PG 取上限和实际峰值，
+再用只读脚本预演。下面数字仅为计算示例，不能据此直接部署：
 
 ```bash
-bash scripts/ops/pg_tuning_host.sh --print                 # 先看要写什么
-bash scripts/ops/pg_tuning_host.sh --print --ram-mb 16384  # 也可按指定内存预演（换机器前）
-bash scripts/ops/pg_tuning_host.sh --print | \
-  sudo tee /etc/postgresql/18/main/conf.d/fachuan.conf
-sudo systemctl reload postgresql
+DB_NAME=test_fachuan_dev bash scripts/ops/pg_tuning_host.sh --dry-run --ram-mb 16384 \
+  --max-connections 100 --web-connections 40 --background-connections 32 --reserve-connections 20
 ```
 
-生成的片段（关于内存的量随机器变，其余固定）：
-
-```ini
-max_connections = 300
-shared_buffers = <RAM/8>                  # 例如 60GB 宿主 -> 7744MB
-effective_cache_size = <RAM/2>            # 例如 60GB 宿主 -> 30977MB（只给规划器看，不真占内存）
-work_mem = 16MB
-maintenance_work_mem = 1GB
-wal_buffers = 16MB
-checkpoint_completion_target = 0.9
-random_page_cost = 1.1
-effective_io_concurrency = 200
-```
-
-**连接预算公式**（调任何一处 worker 数之前先算）：
-
-```
-(web_workers + qcluster_workers) x 每 worker 线程/连接上限  <  max_connections
-```
-
-例：`WEB_CONCURRENCY=4` + `DJANGO_Q_WORKERS=4`，每个进程按 5–10 条常驻/峰值连接算 = 40–80，
-对 `max_connections=300` 还有三倍余量；把两者各提到 16 就要重新对账（还要算上 MCP 的
-`FACHUAN_MCP_THREAD_LIMIT` 与 Broker 的 `FACHUAN_KEY_BROKER_WORKERS`）。
+Web 按所有实例、worker、数据库别名汇总，后台包括两类队列、MCP、Broker、额外线程；
+滚动发布重叠和管理员保留槽也要预留。脚本不会自动抬高连接上限。不要直接覆盖系统文件；
+`shared_buffers`、`wal_buffers`、`max_connections` 和 `shared_preload_libraries` 的修改需要计划重启，reload 不够。
 
 **5) 宿主体检 + 文件描述符与进程数**：unit 已设 `LimitNOFILE=65536`、`TasksMax=4096`（长连接 +
 每个 agent 一个子进程，默认 1024 不够）；手工前台跑时对应 `ulimit -n 65536`。装服务前先跑一次

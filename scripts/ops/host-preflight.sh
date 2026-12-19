@@ -108,15 +108,13 @@ else
 fi
 
 # ── CPU 与内存（只报告，没有对错）──────────────────────────
-# worker 数不是纯按核数定：uvicorn workers + qcluster workers 直接乘进 PG 连接预算，
-# 定之前先看 INSTALL.md §3.7 的连接预算公式
 NCORES="$(nproc 2>/dev/null || echo '?')"
-report info "nproc" "${NCORES}" "worker 数按核数 + PG 连接预算一起定（INSTALL.md §3.7）"
+report info "nproc" "${NCORES}" "扩容前核算 PG 的 Web + 后台 + 预留连接（scripts/ops/systemd/README.md）"
 
 if command -v free >/dev/null 2>&1; then
   # 按行号取（第 2 行内存、第 3 行 swap），不匹配标签文字 —— 标签会随 LANG 变中文
   FREE_LINE="$(free -m | awk 'NR==2 {printf "total %sMB available %sMB ", $2, $7} NR==3 {printf "swap %sMB", $2}' || true)"
-  report info "free -m" "${FREE_LINE}" "PG 调优片段按总内存推算：bash scripts/ops/pg_tuning_host.sh --print"
+  report info "free -m" "${FREE_LINE}" "PG 只读预览：bash scripts/ops/pg_tuning_host.sh --print（内存受限时加 --ram-mb）"
 else
   report "?" "free -m" "?" "未找到 free 命令"
 fi

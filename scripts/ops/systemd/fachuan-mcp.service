@@ -17,6 +17,7 @@ Type=simple
 User=@USER@
 WorkingDirectory=@REPO@/backend
 Environment=PYTHONPATH=apiSystem:.
+Environment=PGAPPNAME=fachuan-mcp
 Environment=FACHUAN_MCP_TRANSPORT=streamable-http
 EnvironmentFile=@REPO@/backend/.env
 ExecStart=@PYTHON@ -m mcp_server

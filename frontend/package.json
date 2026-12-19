@@ -16,7 +16,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "gen:api": "openapi-typescript ../backend/openapi.json -o src/types/api-schema.d.ts",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "node --test scripts/precompress.test.mjs && vitest run --coverage",
     "precompress": "node scripts/precompress.mjs dist"
   },
   "dependencies": {
@@ -40,6 +40,7 @@
     "remark-gfm": "^4.0.1",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.3",
+    "web-vitals": "^6.2.3",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

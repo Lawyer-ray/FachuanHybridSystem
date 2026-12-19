@@ -17,6 +17,7 @@ User=@USER@
 WorkingDirectory=@REPO@/backend
 # 相对路径靠 WorkingDirectory 解析：apiSystem 是 Django settings 包，. 是 apps/mcp_server 所在层
 Environment=PYTHONPATH=apiSystem:.
+Environment=PGAPPNAME=fachuan-key-broker
 EnvironmentFile=@REPO@/backend/.env
 ExecStart=@PYTHON@ -m apps.core.llm.broker
 Restart=always

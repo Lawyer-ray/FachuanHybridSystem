@@ -4,7 +4,7 @@
 # 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
 #
 # 占位符：@REPO@ 仓库根绝对路径；@PYTHON@ backend/.venv 解释器；@USER@ 运行用户。
-# worker 数由 .env 的 DJANGO_Q_WORKERS 控制（默认 4；OCR/PDF/浏览器任务重，可到 8-12）。
+# DJANGO_Q_WORKERS 默认 4；扩容前单独核算队列连接峰值和 OCR/PDF 内存（见本目录 README）。
 
 [Unit]
 Description=Fachuan Django-Q cluster (manage.py qcluster)
@@ -17,6 +17,7 @@ User=@USER@
 WorkingDirectory=@REPO@/backend/apiSystem
 EnvironmentFile=@REPO@/backend/.env
 Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
+Environment=PGAPPNAME=fachuan-qcluster
 ExecStart=@PYTHON@ manage.py qcluster
 Restart=always
 RestartSec=3

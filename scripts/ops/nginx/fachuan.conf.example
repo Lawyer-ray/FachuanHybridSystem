@@ -1,8 +1,7 @@
 # Fachuan 生产部署 nginx 反向代理示例（Ubuntu）
 #
-# 这是**示例**，不是可直接生效的配置：里面有两处 @REPO@ 占位符（`/static/` 和
-# `/protected_media/` 的 alias，仓库根绝对路径；与 scripts/ops/systemd/ 同一套占位符），
-# 必须换成你机器上的真实路径。
+# 这是**示例**，不是可直接生效的配置：@REPO@ 占位符与 scripts/ops/systemd/ 相同，
+# 替换为机器上的仓库根绝对路径。
 # 复制与启用：
 #   REPO=$(cd "$(dirname <本文件>)"/../../.. && pwd)            # 或在你的仓库根执行 pwd
 #   sudo cp scripts/ops/nginx/fachuan.conf.example /etc/nginx/sites-available/fachuan.conf
@@ -35,6 +34,14 @@
 #   (b) 纯内网 HTTP（只有 80，无证书）：.env 必须设 SECURE_SSL_REDIRECT=false，
 #       否则非 DEBUG 下 Django 默认 true，请求会被 301 到 https://… 而本机没监听 443
 
+# 与 server 并列放在 http 内；HTTP/HTTPS 共用一份。keepalive 是每个 nginx worker
+# 可保留的空闲连接数，不限制并发；空闲超时略短于 uvicorn 默认的 5s，不影响活动长流。
+upstream fachuan_web {
+    server 127.0.0.1:8002;
+    keepalive 32;
+    keepalive_timeout 4s;
+}
+
 server {
     listen 80;
     server_name _;                     # 生产环境换成你的域名
@@ -46,16 +53,38 @@ server {
     gzip on;
     gzip_min_length 1024;
     gzip_proxied any;
+    gzip_vary on;                      # 缓存按 Accept-Encoding 区分压缩与原文
     gzip_types application/json application/javascript text/css image/svg+xml;
-    # 预压缩产物直出：前端构建后 `node frontend/scripts/precompress.mjs` 会在 dist 里
-    # 生成同名 `.gz`，开了这行 nginx 直接发它、不再现场 zlib 压（需 nginx 带
-    # --with-http_gzip_static_module）。注意它**不受**上面 gzip_min_length 约束：
-    # 只看同级有没有 .gz，所以哪些文件该压由 precompress.mjs 的 MIN_BYTES 定。
-    gzip_static on;
+    gzip_static on;                    # 需 --with-http_gzip_static_module；不看 gzip_min_length
+
+    # 可选：同域托管前端时一起启用下面各块；默认仍由下方 / 兜底反代。
+    # frontend 下 pnpm build 同时生成 .gz / .br，发布时与原文件一同更新。
+    # 仅在已加载 ngx_http_brotli_static_module 时去掉内层 #，再用 nginx -t 验证。
+    # 无模块时保留内层注释，按 Accept-Encoding 回退 gzip / 原文。不要用 always。
+    # root @REPO@/frontend/dist;
+    # location /assets/ {
+    #     try_files $uri =404;
+    #     expires 1y;                 # 仅含内容哈希的构建资源
+    #     # brotli_static on;
+    # }
+    # location /pdfjs/ { try_files $uri =404; }
+    # location /demo-materials/ { try_files $uri =404; }
+    # location = /index.html {
+    #     expires -1;                 # 每次复验，避免引用上一版的 chunk
+    #     # brotli_static on;
+    # }
+    # location = / { rewrite ^ /index.html last; }
+    # 只对白名单内的 SPA 路由兜底（同步 frontend/src/app/paths.ts），
+    # 不截获 /admin/、/social/、/api/、/health/ 及受保护的媒体。
+    # location ~ ^/(login|social-callback|u|inbox|material-prep|projects|bot|settings|assistant|demo|clients)(/|$) {
+    #     rewrite ^ /index.html last;
+    # }
 
     # 健康探针：不打访问日志，供监控/LB 高频探测
     location = /api/v1/health/live {
-        proxy_pass http://127.0.0.1:8002;
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -65,7 +94,7 @@ server {
 
     # agent 流式接口（SSE / 长流）：必须关缓冲，否则逐字输出变成整段超时后一次性返回
     location /api/v1/agent/ {
-        proxy_pass http://127.0.0.1:8002;
+        proxy_pass http://fachuan_web;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -82,7 +111,7 @@ server {
 
     # 其余 API：OCR、文书解析、批量导出同样可能跑几十秒，超时放宽到 300s
     location /api/ {
-        proxy_pass http://127.0.0.1:8002;
+        proxy_pass http://fachuan_web;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;
@@ -118,7 +147,9 @@ server {
     # proxy_buffering off：未配 MEDIA_X_ACCEL_PREFIX 时由 Django 流式读文件，缓冲会把
     # 大文件整份攒在内存再吐（且超时）；开了 X-Accel 也无害。
     location /media/ {
-        proxy_pass http://127.0.0.1:8002;
+        proxy_pass http://fachuan_web;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -126,9 +157,9 @@ server {
     }
 
     # 兜底：其余路径（Django admin 页面等）反代到后端。
-    # 若前端构建产物（frontend/dist）也要由 nginx 托管，在这里加 root/try_files。
+    # 前端同域托管见上方可选 SPA 块；不要在这里拦截后端页面。
     location / {
-        proxy_pass http://127.0.0.1:8002;
+        proxy_pass http://fachuan_web;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
         proxy_set_header Host $host;

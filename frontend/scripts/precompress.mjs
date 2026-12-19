@@ -1,70 +1,66 @@
 #!/usr/bin/env node
 /**
- * 构建期预压缩：为 frontend/dist 下的文本静态资源生成 .gz 同级文件，
- * 供 nginx `gzip_static on;` 零实时压缩直出（Phase 5 / 2026-12-17）。
- *
- * 为什么不在 nginx 里实时压：每个静态资源首次回源都要 nginx worker 现场 zlib 压缩；
- * 构建期压一次后 gzip_static 直接发 .gz（模块已编译进 homebrew nginx：--with-http_gzip_static_module）。
- * 部署侧接线看 `scripts/ops/nginx/fachuan.conf.example` 的 gzip 段：`gzip_static on;`
- * 开了才会真的吃本脚本的产物（否则白压），哪些类型值得压也对齐那里的 `gzip_types`。
- *
- * 用法：node scripts/precompress.mjs [distDir]   （默认 frontend/dist）
- * 幂等：每次都重写 .gz（构建产物 hash 名变，旧 .gz 随之被 vite 的 emptyOutDir 清掉）。
+ * 前端生产构建：node scripts/precompress.mjs [distDir]（默认当前目录下的 dist）。
+ * 只在构建产物目录运行：下列类型的 .gz / .br 同级文件由本脚本维护，含孤儿清理。
+ * nginx 接线示例见 scripts/ops/nginx/fachuan.conf.example。
  */
-import { readdirSync, statSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
-import { gzipSync, constants as zlibConstants } from 'node:zlib'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 
 const ROOT = process.argv[2] || join(process.cwd(), 'dist')
-// 下限不是从 nginx 抄来的：`gzip_static` **不看** `gzip_min_length`——它只看同级有没有
-// `.gz`，有就直接发。所以这条线是自己定的：太小的文件压完反而更大（gzip 头 + 字典
-// 开销吃掉了收益），发 .gz 等于白耗一次请求体积。
+// nginx 静态压缩模块只看同级文件，不受 gzip_min_length 限制。
 const MIN_BYTES = 1024
-// 不收 woff2：woff2 内部已经过 brotli 压缩，外层再 gzip 基本只增不减（woff 才值得压）。
 const COMPRESSIBLE = /\.(js|mjs|css|html|svg|json|woff|txt)$/i
+// 样本上 8 → 9 只再省约 0.3%，耗时约为 3 倍；gzip 保留默认 level 6。
+const BROTLI_OPTIONS = { params: { [constants.BROTLI_PARAM_QUALITY]: 8 } }
 
-function walk(dir, out = []) {
-  let entries
-  try {
-    entries = readdirSync(dir)
-  } catch {
-    return out
+// 只进入真实目录；readdirSync 的 recursive 模式可能跟随链接，误删 dist 外的副本。
+function* walk(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const file = join(dir, entry.name)
+    if (entry.isDirectory()) yield* walk(file)
+    else if (entry.isFile()) yield file
   }
-  for (const name of entries) {
-    const full = join(dir, name)
-    let st
-    try {
-      st = statSync(full)
-    } catch {
-      continue
-    }
-    if (st.isDirectory()) walk(full, out)
-    else out.push(full)
+}
+
+const sources = []
+const stale = new Set()
+for (const file of walk(ROOT)) {
+  if (COMPRESSIBLE.test(file)) {
+    sources.push(file)
+  } else if (/\.(gz|br)$/.test(file)) {
+    const source = file.slice(0, -3)
+    // 旧版曾压缩 woff2；它本身已经过 Brotli，只清理旧副本。
+    if (COMPRESSIBLE.test(source) || /\.woff2$/i.test(source)) stale.add(file)
   }
-  return out
+}
+
+// 每种编码单独判断收益。没有副本时，按回退到原文的大小统计。
+function save(file, compressed, rawSize) {
+  if (compressed.length >= rawSize) return rawSize
+  if (stale.delete(file)) unlinkSync(file)
+  writeFileSync(file, compressed, { flag: 'wx' })
+  return compressed.length
 }
 
 let count = 0
 let rawBytes = 0
 let gzBytes = 0
-for (const file of walk(ROOT)) {
-  if (!COMPRESSIBLE.test(file)) continue
-  if (file.endsWith('.gz')) continue
-  let buf
-  try {
-    buf = readFileSync(file)
-  } catch {
-    continue
-  }
+let brBytes = 0
+for (const file of sources) {
+  const buf = readFileSync(file)
   if (buf.length < MIN_BYTES) continue
-  // 默认档（level 6）：构建机器一次性压使用 Z_BEST_COMPRESSION（9）多花的 CPU 在 CI 上
-  // 肉眼可见，而体积差通常 <1%；这是构建期一次性产物，不需要用最慢的档赌那 1%。
-  const gz = gzipSync(buf, { level: zlibConstants.Z_DEFAULT_COMPRESSION })
-  writeFileSync(`${file}.gz`, gz)
+  gzBytes += save(`${file}.gz`, gzipSync(buf), buf.length)
+  brBytes += save(`${file}.br`, brotliCompressSync(buf, BROTLI_OPTIONS), buf.length)
   count += 1
   rawBytes += buf.length
-  gzBytes += gz.length
 }
+// 重跑时原文件可能已被删掉、变小或变得不再适合压缩。
+for (const file of stale) unlinkSync(file)
 
-const pct = rawBytes > 0 ? ((gzBytes / rawBytes) * 100).toFixed(1) : '0'
-console.log(`precompress: ${count} files → .gz (${(rawBytes / 1024).toFixed(0)}KB → ${(gzBytes / 1024).toFixed(0)}KB, ${pct}%) in ${relative(process.cwd(), ROOT) || '.'}`)
+function size(bytes) {
+  const pct = rawBytes ? ((bytes / rawBytes) * 100).toFixed(1) : '0'
+  return `${(bytes / 1024).toFixed(0)} KiB (${pct}%)`
+}
+console.log(`precompress: ${count} files, ${(rawBytes / 1024).toFixed(0)} KiB → .gz ${size(gzBytes)}, .br ${size(brBytes)} in ${relative(process.cwd(), ROOT) || '.'}`)

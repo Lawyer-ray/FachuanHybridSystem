@@ -29,8 +29,8 @@ WorkingDirectory=@REPO@/backend/apiSystem
 EnvironmentFile=@REPO@/backend/.env
 Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
 # worker 数：Environment 与 ExecStart 的 --workers 必须同值（拓扑判定与真实进程数对齐），
-# 两处都填同一个 @WEB_WORKERS@ 占位符。多核机器可调大，但调大前先核算
-# PostgreSQL max_connections：(uvicorn workers + qcluster workers) x 每 worker 线程/连接上限。
+# 两处都填同一个 @WEB_WORKERS@ 占位符。扩容前先算 Web 连接峰值 + 后台 + 预留（见本目录 README）。
+Environment=PGAPPNAME=fachuan-web
 Environment=WEB_CONCURRENCY=@WEB_WORKERS@
 ExecStart=@PYTHON@ -m uvicorn apiSystem.asgi:application --host 127.0.0.1 --port 8002 --workers @WEB_WORKERS@
 Restart=always

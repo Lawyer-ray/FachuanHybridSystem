@@ -27,6 +27,7 @@ WorkingDirectory=@REPO@/backend/apiSystem
 EnvironmentFile=@REPO@/backend/.env
 Environment=PYTHONPATH=@REPO@/backend/apiSystem:@REPO@/backend
 Environment=Q_CLUSTER_NAME=long
+Environment=PGAPPNAME=fachuan-qcluster-long
 ExecStart=@PYTHON@ manage.py qcluster
 Restart=always
 RestartSec=3
