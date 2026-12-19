@@ -1,0 +1,246 @@
+// 提问弹窗：按 QuestionSpec 渲染单选/多选/自由文本/comment，收集 QuestionAnswerItem。
+import Foundation
+import SwiftUI
+import FachuanKit
+
+public struct QuestionSheet: View {
+    public let question: PendingQuestion
+    public let onAnswer: ([QuestionAnswerItem], Bool) -> Void
+
+    @State private var selections: [String: Set<String>] = [:]
+    @State private var freeTexts: [String: String] = [:]
+    @State private var comments: [String: String] = [:]
+
+    public init(question: PendingQuestion, onAnswer: @escaping ([QuestionAnswerItem], Bool) -> Void) {
+        self.question = question
+        self.onAnswer = onAnswer
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: FachuanSpacing.lg) {
+                    header
+                    ForEach(question.questions, id: \.id) { spec in
+                        specCard(spec)
+                    }
+                }
+                .padding(FachuanSpacing.lg)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider().overlay(FachuanColor.border)
+            footer
+        }
+        .background(FachuanColor.background)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            Text("请回答问题")
+                .font(FachuanType.title)
+                .foregroundStyle(FachuanColor.foreground)
+            if let timeout = question.timeoutSeconds, timeout > 0 {
+                Text("请在 \(Int(timeout)) 秒内作答")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+        }
+    }
+
+    private func specCard(_ spec: QuestionSpec) -> some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            Text(spec.question)
+                .font(FachuanType.lead)
+                .foregroundStyle(FachuanColor.foreground)
+
+            if let context = spec.context, !context.isEmpty {
+                Text(context)
+                    .font(FachuanType.small)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+
+            if let options = spec.options, !options.isEmpty {
+                if spec.allowMultiple == true {
+                    VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                        ForEach(options, id: \.label) { option in
+                            Toggle(isOn: multipleBinding(specId: spec.id, label: option.label)) {
+                                optionLabel(option)
+                            }
+                            .toggleStyle(.switch)
+                        }
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                        ForEach(options, id: \.label) { option in
+                            singleOptionRow(specId: spec.id, option: option)
+                        }
+                    }
+                }
+            }
+
+            if spec.allowFreeform == true {
+                styledField(
+                    placeholder: "输入回答…",
+                    text: Binding(
+                        get: { freeTexts[spec.id] ?? "" },
+                        set: { freeTexts[spec.id] = $0 }
+                    )
+                )
+            }
+
+            if spec.allowComment == true {
+                styledField(
+                    placeholder: "补充说明（可选）",
+                    text: Binding(
+                        get: { comments[spec.id] ?? "" },
+                        set: { comments[spec.id] = $0 }
+                    )
+                )
+            }
+        }
+        .padding(FachuanSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            FachuanColor.card,
+            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(FachuanColor.border, lineWidth: 1)
+        )
+    }
+
+    private func optionLabel(_ option: QuestionOption) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(option.label)
+                .font(FachuanType.body)
+                .foregroundStyle(FachuanColor.foreground)
+            if let description = option.description, !description.isEmpty {
+                Text(description)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+        }
+    }
+
+    private func singleOptionRow(specId: String, option: QuestionOption) -> some View {
+        let selected = selections[specId]?.contains(option.label) ?? false
+        return Button {
+            selections[specId] = [option.label]
+        } label: {
+            HStack(alignment: .top, spacing: FachuanSpacing.sm) {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                    .font(FachuanType.body)
+                    .foregroundStyle(selected ? FachuanColor.primary : FachuanColor.mutedForeground)
+                optionLabel(option)
+                Spacer(minLength: 0)
+            }
+            .padding(FachuanSpacing.sm)
+            .background(
+                selected ? FachuanColor.muted : Color.clear,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func multipleBinding(specId: String, label: String) -> Binding<Bool> {
+        Binding(
+            get: { selections[specId]?.contains(label) ?? false },
+            set: { isOn in
+                var set = selections[specId] ?? []
+                if isOn {
+                    set.insert(label)
+                } else {
+                    set.remove(label)
+                }
+                selections[specId] = set
+            }
+        )
+    }
+
+    private func styledField(placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text)
+            .font(FachuanType.body)
+            .foregroundStyle(FachuanColor.foreground)
+            .textFieldStyle(.plain)
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.vertical, FachuanSpacing.xs)
+            .background(
+                FachuanColor.background,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                    .stroke(FachuanColor.border, lineWidth: 1)
+            )
+    }
+
+    private var footer: some View {
+        HStack(spacing: FachuanSpacing.sm) {
+            Button("跳过") {
+                onAnswer([], true)
+            }
+            .buttonStyle(.bordered)
+            Spacer()
+            Button("提交") {
+                onAnswer(buildAnswers(), false)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(FachuanColor.primary)
+        }
+        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.vertical, FachuanSpacing.md)
+        .background(FachuanColor.background)
+    }
+
+    private func buildAnswers() -> [QuestionAnswerItem] {
+        question.questions.map { spec in
+            let selectedLabels = (spec.options ?? [])
+                .map(\.label)
+                .filter { selections[spec.id]?.contains($0) ?? false }
+            let text = spec.allowFreeform == true
+                ? (freeTexts[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            let comment = spec.allowComment == true
+                ? (comments[spec.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            return QuestionAnswerItem(
+                id: spec.id,
+                selections: selectedLabels,
+                text: text,
+                comment: comment
+            )
+        }
+    }
+}
+
+private func previewQuestion() -> PendingQuestion {
+    let json = #"""
+    [
+      {
+        "id": "scope",
+        "question": "需要审查合同的哪些范围？",
+        "context": "可多选，也可补充其他范围。",
+        "options": [
+          { "label": "全文", "description": "逐条审查全部条款" },
+          { "label": "仅违约责任", "description": "聚焦违约金与赔偿" }
+        ],
+        "allowMultiple": true,
+        "allowFreeform": true,
+        "allowComment": true
+      }
+    ]
+    """#
+    let specs = (try? JSONDecoder().decode([QuestionSpec].self, from: Data(json.utf8))) ?? []
+    return PendingQuestion(
+        questionId: "q-1",
+        sessionId: "s-1",
+        questions: specs,
+        timeoutSeconds: 120
+    )
+}
+
+#Preview("Question") {
+    QuestionSheet(question: previewQuestion(), onAnswer: { _, _ in })
+}
