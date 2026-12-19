@@ -25,6 +25,8 @@ class Command(BaseCommand):
         parser.add_argument("--execute", action="store_true", default=False, help="实际执行;不传则仅输出计划")
 
     def handle(self, *args, **options: Any) -> None:  # type: ignore[no-untyped-def]  # pragma: no cover
+        if TokenCacheManager is None:
+            raise CommandError("TokenCacheManager 不可用:court_automation 插件未安装或导入失败")
         manager = TokenCacheManager()
         site = options.get("site") or None
         accounts: list[Any] = list(options.get("account") or [])

@@ -209,6 +209,12 @@ class TestCollectTextFragments:
         result = engine._collect_text_fragments({"markdown": "content"})
         assert "content" in result
 
+    def test_error_envelope_keys_not_collected(self):
+        """上游错误信封里的错误文案/追踪标识不是 OCR 正文。"""
+        engine = self._engine()
+        envelope = {"errorCode": 10010, "errorMsg": "task queue full", "logId": "trace-0001"}
+        assert engine._collect_text_fragments(envelope) == []
+
     def test_numeric_value(self):
         engine = self._engine()
         result = engine._collect_text_fragments(42)
@@ -328,6 +334,13 @@ class TestParseJsonlResponse:
     def test_empty_jsonl(self):
         engine = self._engine()
         result = engine._parse_jsonl_response("", "pp_ocrv5")
+        assert result.text == ""
+        assert result.raw_texts == []
+
+    def test_error_envelope_job_result_yields_empty_text(self):
+        """无容器错误体（errorCode/errorMsg）的错误文案不得当正文写进结果。"""
+        engine = self._engine()
+        result = engine._parse_job_result('{"errorCode": 10010, "errorMsg": "task queue full"}', "pp_ocrv5")
         assert result.text == ""
         assert result.raw_texts == []
 
@@ -991,6 +1004,19 @@ def _async_return(value: Any):
     return _inner
 
 
+class _StreamResp:
+    """``download_images`` 的 ``client.stream`` 响应替身基类：可 with、可 iter_bytes。"""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return None
+
+    def iter_bytes(self):
+        yield self.content
+
+
 class TestDownloadImages:
     """印章/照片下载：失败容忍、并发、已有字节不重下。"""
 
@@ -999,7 +1025,9 @@ class TestDownloadImages:
 
         return PaddleOCRApiEngine(model="paddleocr_vl_1_6")
 
-    def _image(self, key: str, url: str = "https://cdn.test/a.jpg", data: bytes | None = None):
+    # 公网字面量 IP：下载前会校验 URL 出站合法性（私网/环回/链路本地一律拒），
+    # 用字面量 IP 免掉 DNS 解析，测试不依赖网络。
+    def _image(self, key: str, url: str = "https://93.184.216.34/a.jpg", data: bytes | None = None):
         from apps.automation.services.ocr.paddleocr_api_service import PaddleOCRApiImage
 
         return PaddleOCRApiImage(key=key, url=url, data=data)
@@ -1020,7 +1048,7 @@ class TestDownloadImages:
         engine = self._engine()
         img = self._image("imgs/seal.jpg")
 
-        class _Resp:
+        class _Resp(_StreamResp):
             status_code = 200
             content = b"seal-bytes"
 
@@ -1034,7 +1062,7 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def get(self, url):
+            def stream(self, method, url):
                 return _Resp()
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
@@ -1046,7 +1074,7 @@ class TestDownloadImages:
         engine = self._engine()
         img = self._image("imgs/gone.jpg")
 
-        class _Resp:
+        class _Resp(_StreamResp):
             status_code = 404
             content = b""
 
@@ -1060,13 +1088,13 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def get(self, url):
+            def stream(self, method, url):
                 return _Resp()
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
             out = engine.download_images([img])
         assert out[0].data is None
-        assert out[0].url == "https://cdn.test/a.jpg"
+        assert out[0].url == "https://93.184.216.34/a.jpg"
 
     def test_network_exception_is_swallowed(self):
         import httpx as _httpx
@@ -1084,19 +1112,32 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def get(self, url):
+            def stream(self, method, url):
                 raise _httpx.ConnectError("boom")
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
             out = engine.download_images([img])
         assert out[0].data is None
 
+    def test_same_key_across_pages_keeps_own_bytes(self):
+        """跨页同名 key 是两张不同的图，回填字节不能串。"""
+        client_cls = MagicMock()
+        client_cls.return_value.__enter__.return_value.get.side_effect = lambda url: MagicMock(
+            status_code=200, content=url.encode()
+        )
+        imgs = [self._image("imgs/seal.jpg", url=f"https://cdn.test/p{i}.jpg") for i in (1, 2)]
+        with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", client_cls):
+            # 串行与线程池两条分支都要按入参对齐，不能按 key 对齐
+            for max_workers in (1, 4):
+                out = self._engine().download_images(imgs, max_workers=max_workers)
+                assert [i.data for i in out] == [b"https://cdn.test/p1.jpg", b"https://cdn.test/p2.jpg"]
+
     def test_multiple_images_concurrent_path(self):
         """两张以上会走线程池分支，返回值顺序必须与入参一致。"""
         engine = self._engine()
         imgs = [self._image("imgs/1.jpg"), self._image("imgs/2.jpg")]
 
-        class _Resp:
+        class _Resp(_StreamResp):
             status_code = 200
 
             def __init__(self, body):
@@ -1112,13 +1153,48 @@ class TestDownloadImages:
             def __exit__(self, *a):
                 return None
 
-            def get(self, url):
+            def stream(self, method, url):
                 return _Resp(url.encode())
 
         with patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", _Client):
             out = engine.download_images(imgs)
         assert [i.key for i in out] == ["imgs/1.jpg", "imgs/2.jpg"]
-        assert out[0].data == b"https://cdn.test/a.jpg"
+        assert out[0].data == b"https://93.184.216.34/a.jpg"
+
+    def test_non_public_url_and_oversized_body_are_rejected(self, monkeypatch):
+        """修复前：内网 URL 被原样发 GET、超大响应整份返回；修复后两者均被拒。"""
+        from apps.automation.services.ocr import paddleocr_api_service as mod
+
+        seen: list[str] = []
+
+        class _Client(_StreamResp):
+            status_code = 200
+            # 超过 `_MAX_IMAGE_BYTES`（10 MB）的响应体：修复后应在流式读取中被中止。
+            content = b"A" * (10 * 1024 * 1024 + 1)
+
+            def __init__(self, *a, **k):
+                pass
+
+            def _hit(self, url):
+                seen.append(url)
+                return self  # 自身兼作响应替身（_StreamResp 提供 with / iter_bytes）
+
+            # 同时支持修复前的 client.get 与修复后的 client.stream：修复前应是断言失败
+            # （真的发出请求、真的返回字节），而不是 AttributeError。
+            def get(self, url):
+                return self._hit(url)
+
+            def stream(self, method, url):
+                return self._hit(url)
+
+        monkeypatch.setattr(mod.httpx, "Client", _Client)
+        imgs = [
+            self._image("imgs/meta.jpg", "http://169.254.169.254/latest/meta-data/"),
+            self._image("imgs/big.jpg", "https://93.184.216.34/big.jpg"),
+        ]
+        out = self._engine().download_images(imgs, max_workers=1)
+        assert seen == ["https://93.184.216.34/big.jpg"], f"非 https / 非公网 URL 不得发出请求: {seen}"
+        assert [i.data for i in out] == [None, None], "超大响应体不得被整份返回"
 
 
 def persist_images(*args, **kwargs):
@@ -1171,6 +1247,16 @@ class TestPersistImages:
         storage.save.side_effect = lambda name, content: name
         persist_images([self._image("imgs/a.jpg")], storage=storage, prefix="p")
         storage.delete.assert_called_once_with("p/a.jpg")
+
+    def test_same_key_across_pages_writes_distinct_files(self):
+        """跨页同名 key 落盘不能互相覆盖：前一页的印章/照片同样是证据。"""
+        storage = MagicMock()
+        storage.exists.return_value = False
+        storage.save.side_effect = lambda name, content: name
+        imgs = [self._image("imgs/seal.jpg", data=b"p1"), self._image("imgs/seal.jpg", data=b"p2")]
+        out = persist_images(imgs, storage=storage, prefix="p")
+        assert len({call.args[0] for call in storage.save.call_args_list}) == 2
+        assert len(set(out.values())) == 2
 
     def test_save_failure_does_not_raise(self):
         storage = MagicMock()
@@ -1580,3 +1666,47 @@ class TestPageOrientation:
         parsed = engine._parse_response(data, "pp_structure_v3")
 
         assert parsed.tables and parsed.tables[0].page_angle == 0
+
+class TestPdfPageAccounting:
+    """未传 ``page_count`` 的 PDF：日额度要记响应里的实际页数（OCR 端点模型没有 layout_results）。"""
+
+    @staticmethod
+    def _engine() -> Any:
+        from apps.automation.services.ocr import paddleocr_api_service as svc
+
+        with patch("apps.automation.services.ocr.paddleocr_api_service.SystemConfigService"):
+            engine = svc.PaddleOCRApiEngine(model="pp_ocrv5")
+        engine._config_service = MagicMock()
+        engine._config_service.get_value.side_effect = lambda key, default="": (
+            "https://job.example/api" if key == svc._UNIFIED_JOB_API_URL_KEY else "tok"
+        )
+        engine._pool_key = f"test-pages-{id(engine)}"  # 隔离凭证池，避免跨用例污染
+        return engine
+
+    def _used_pages(self, result_text: str) -> int:
+        """跑一次「未传 page_count 的 PDF」识别，返回该 Key 今日已记账页数。"""
+        def _resp(status: int, payload: dict | None = None, text: str = "") -> Any:
+            return MagicMock(status_code=status, text=text, **{"json.return_value": payload or {}})
+
+        engine = self._engine()
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.post.return_value = _resp(200, {"data": {"jobId": "job-1"}})
+        client.get.side_effect = [
+            _resp(200, {"data": {"state": "done", "resultUrl": {"jsonUrl": "https://r.test/x"}}}),
+            _resp(200, text=result_text),
+        ]
+        with (
+            patch("apps.automation.services.ocr.paddleocr_api_service.httpx.Client", return_value=client),
+            patch("time.sleep"),
+        ):
+            engine.recognize_bytes(b"%PDF-1.4 stub", is_pdf=True)
+        return engine._credential_pool().snapshot()[0]["used_pages"]
+
+    def test_单行响应按_ocrResults_条目数记账(self) -> None:
+        ocr_results = [{"prunedResult": {"rec_texts": [f"第{idx}页正文"]}} for idx in range(1, 4)]
+        assert self._used_pages(json.dumps({"result": {"ocrResults": ocr_results}})) == 3
+
+    def test_jsonl_响应逐行累加页数(self) -> None:
+        line = json.dumps({"result": {"ocrResults": [{"prunedResult": {"rec_texts": ["x"]}}] * 2}})
+        assert self._used_pages("\n".join([line, line])) == 4

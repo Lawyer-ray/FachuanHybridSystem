@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from django.utils import timezone
@@ -123,6 +125,12 @@ class TestBatchDeleteDocuments:
         with pytest.raises((ValidationException, BusinessException)):
             service.batch_delete_documents([999999])
 
+    def test_nonexistent_id_keeps_no_documents_found_code(self, service):
+        """不存在的 id 必须原样透传 ValidationException(NO_DOCUMENTS_FOUND)，不得被宽 except 改写成 BATCH_DELETE_FAILED。"""
+        with pytest.raises(ValidationException) as exc_info:
+            service.batch_delete_documents([999999])
+        assert exc_info.value.code == "NO_DOCUMENTS_FOUND"
+
     def test_deletes_records(self, service, pending_doc, failed_doc):
         result = service.batch_delete_documents([pending_doc.id, failed_doc.id])
         assert result["deleted_records"] == 2
@@ -181,6 +189,22 @@ class TestGetDocumentStatistics:
     def test_date_stats_length(self, service, pending_doc):
         result = service.get_document_statistics()
         assert len(result["date_stats"]) == 30
+
+    def test_date_stats_axis_anchored_to_local_date_in_early_morning_window(self, service, pending_doc, monkeypatch):
+        """本地 00:00-08:00 窗口内，日期轴末位必须是本地当天，且桶内计数不丢（UTC 日与本地日相差一天）。"""
+        app_tz = ZoneInfo("Asia/Shanghai")
+        # created_at = 本地 2026-12-20 01:00（= UTC 2026-12-19 17:00）
+        CourtDocument.objects.filter(pk=pending_doc.pk).update(created_at=datetime(2026, 12, 20, 1, 0, tzinfo=app_tz))
+        # now = 本地 2026-12-20 03:00（= UTC 2026-12-19 19:00）
+        fixed_now = datetime(2026, 12, 20, 3, 0, tzinfo=app_tz).astimezone(UTC)
+        monkeypatch.setattr(timezone, "now", lambda: fixed_now)
+
+        result = service.get_document_statistics()
+
+        date_stats = result["date_stats"]
+        assert date_stats[-1]["date"] == "12-20"
+        assert date_stats[-1]["total"] == 1
+        assert sum(item["total"] for item in date_stats) == result["total_documents"]
 
     def test_file_size_stats(self, service, success_doc):
         result = service.get_document_statistics()

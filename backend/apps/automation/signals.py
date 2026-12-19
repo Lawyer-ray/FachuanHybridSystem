@@ -6,6 +6,9 @@
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +17,20 @@ from django.db.models.signals import post_delete
 from django.dispatch import receiver
 
 logger = logging.getLogger("apps.automation")
+
+# post_delete 信号表是进程全局的：按 dispatch_uid disconnect/connect 会把其它线程/上下文
+# 对该信号的消费一并摘掉。暂停清理只能用上下文局部标志，作用域天然限于当前调用链。
+_suppress_court_document_cleanup: ContextVar[bool] = ContextVar("suppress_court_document_cleanup", default=False)
+
+
+@contextmanager
+def suppress_court_document_local_file_cleanup() -> Iterator[None]:
+    """在 with 块内暂停 cleanup_court_document_local_file 的物理文件清理（仅当前上下文）。"""
+    token = _suppress_court_document_cleanup.set(True)
+    try:
+        yield
+    finally:
+        _suppress_court_document_cleanup.reset(token)
 
 
 @receiver(post_delete, dispatch_uid="cleanup_court_document_local_file")
@@ -27,6 +44,8 @@ def cleanup_court_document_local_file(sender: type, **kwargs: Any) -> None:  # p
     from .models.court_document import CourtDocument
 
     if sender is not CourtDocument:
+        return
+    if _suppress_court_document_cleanup.get():
         return
     instance = kwargs["instance"]
     if not instance.local_file_path:

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import subprocess
 from typing import Any
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+from django.core.management.base import CommandError
 from django.test import Client
 
 
@@ -216,10 +218,38 @@ class TestDummyServices:
         assert result["file_name"] == "test.pdf"
 
 
-class TestCheckDjangoQ:
-    """_check_django_q is too tightly coupled to test in isolation.
-    It spawns subprocesses and polls django-q Task objects.
-    Coverage for this method is intentionally left to integration tests.
-    """
+def _daemon_proc() -> MagicMock:
+    """常驻 qcluster 替身：没被 terminate/kill 之前 wait 必超时（真实 qcluster 不自退）。"""
+    proc = MagicMock(returncode=None)
 
-    pass
+    def _wait(timeout: float | None = None) -> int:
+        if proc.returncode is None:
+            raise subprocess.TimeoutExpired(cmd="manage.py qcluster", timeout=timeout or 0)
+        return proc.returncode
+
+    proc.wait.side_effect = _wait
+    proc.terminate.side_effect = lambda: setattr(proc, "returncode", 0)
+    proc.kill.side_effect = lambda: setattr(proc, "returncode", -9)
+    return proc
+
+
+class TestCheckDjangoQ:
+    """qcluster 是常驻进程：`_check_django_q` 的收尾必须先 terminate，不能裸 wait（审计 b-0040-f1）。"""
+
+    def test_qcluster_is_stopped_instead_of_leaking(self) -> None:
+        from apps.automation.management.commands.smoke_check import Command
+
+        for task in (MagicMock(success=True, result="42"), MagicMock(success=False, stopped=True, result="boom")):
+            proc = _daemon_proc()
+            with (
+                patch("apps.automation.management.commands.smoke_check.SubprocessRunner") as runner_cls,
+                patch("apps.core.tasking.submit_task", return_value="smoke-task-id"),
+                patch("django_q.models.Task") as task_model,
+            ):
+                runner_cls.return_value.popen.return_value = proc
+                task_model.objects.filter.return_value.first.return_value = task
+                try:
+                    Command()._check_django_q()
+                except CommandError:
+                    pass
+            assert proc.terminate.called

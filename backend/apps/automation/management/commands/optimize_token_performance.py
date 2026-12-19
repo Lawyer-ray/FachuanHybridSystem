@@ -8,7 +8,7 @@ import asyncio
 import logging
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 try:
@@ -37,6 +37,11 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:  # pragma: no cover
         """执行优化任务"""
+        if any(
+            dep is None
+            for dep in (cache_manager, concurrency_optimizer, history_recorder, performance_monitor)
+        ):
+            raise CommandError("court_automation 插件未安装或导入失败,无法执行 Token 性能优化任务")
         self.stdout.write(self.style.SUCCESS(f"开始Token性能优化任务 - {timezone.now()}"))
 
         # 运行异步任务

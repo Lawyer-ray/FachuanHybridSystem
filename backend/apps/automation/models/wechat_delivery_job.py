@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 from django.db import models
+from django.db.models import Q
 
 
 class WeChatDeliveryJob(models.Model):
@@ -29,10 +30,10 @@ class WeChatDeliveryJob(models.Model):
     - ``FAILED`` / ``SKIPPED`` 想重投，必须先把 ``status`` 改回 ``PENDING``（并接受
       ``attempts`` 继续累加），否则把同一个 job id 丢回队列会被直接跳过；
     - ``UNCERTAIN`` 重投前**必须**先在微信里人工核对是否已发出；
-    - **已知缺口**：worker 在 ``RUNNING`` 状态被强杀（进程被杀 / 机器重启）时该行**永远
-      停在 RUNNING**，既不会被重投也不会被任何人发现（没有 sweeper / 管理命令）。
-      这个缺口需要后台链路补一个僵尸行收口（``RUNNING`` 超过预算 → 置 ``UNCERTAIN``），
-      不在本表/本 worker 的职责范围内。
+    - **``RUNNING`` 僵尸行**：worker 在投递窗口内被强杀（进程被杀 / 机器重启）时
+      `_mark_entry_failure` 根本不会执行，该行就**永远停在 RUNNING**（并占住
+      ``idempotency_key``）。收口入口是 ``manage.py sweep_stale_wechat_delivery_jobs``：
+      超过预算仍停在 ``RUNNING`` 的行置 ``UNCERTAIN``，由人工核对微信后再决定是否重投。
     """
 
     id: int
@@ -67,6 +68,17 @@ class WeChatDeliveryJob(models.Model):
         verbose_name = "微信本机投递任务"
         verbose_name_plural = "微信本机投递任务"
         ordering: ClassVar = ["-id"]
+        constraints = [
+            # 同一幂等键只允许一条「在队列中」（PENDING/RUNNING）的行，空键不参与判重。
+            # 判据必须落在数据库上：provider 的「先查后建」在两个请求并发时两边都会
+            # 查空，各插一行 → 同一份文书发给客户两次（发出不可撤销）。终态行
+            # （SENT/FAILED/SKIPPED）离开条件索引，人工重投不受影响。
+            models.UniqueConstraint(
+                fields=["idempotency_key"],
+                condition=Q(idempotency_key__gt="") & Q(status__in=["pending", "running"]),
+                name="wechat_job_active_idem_uniq",
+            ),
+        ]
 
     def __str__(self) -> str:
         return f"微信投递 #{self.id} - {self.chat_name} - {self.get_status_display()}"

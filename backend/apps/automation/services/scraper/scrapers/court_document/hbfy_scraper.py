@@ -76,7 +76,27 @@ class HbfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
             raise ValueError("湖北免账号链接缺少 msg 参数")
 
         # follow_redirects=True 对齐 requests.Session 默认行为（httpx 默认不跟）
-        session = court_client(follow_redirects=True)
+        # court_client 不做兜底关闭，必须 with 住：返回/抛异常都要确定性释放连接池
+        with court_client(follow_redirects=True) as session:
+            files = self._download_public_documents_http_first(session, msg, download_dir)
+
+        if files:
+            return {
+                "source": "dzsd.hbfy.gov.cn",
+                "mode": "public_http",
+                "files": files,
+                "downloaded_count": len(files),
+                "failed_count": 0,
+                "message": f"湖北免账号模式下载成功: {len(files)} 份",
+            }
+
+        logger.warning("湖北免账号HTTP链路未下载到文书，降级Playwright重试")
+        return self._run_public_mode_playwright(http_failure_reason="HTTP 分支未下载到任何文书")
+
+    def _download_public_documents_http_first(
+        self, session: httpx.Client, msg: str, download_dir: Path
+    ) -> list[str]:  # pragma: no cover
+        """在调用方已打开的会话上取短信详情并下载文书（会话生命周期由调用方的 with 管）。"""
         session.headers.update(
             {
                 "User-Agent": (
@@ -91,19 +111,7 @@ class HbfyCourtScraper(DaolvSifaSongdaScraper):  # pragma: no cover
         if self._public_need_captcha(sms_info) or not self._public_has_downloadable_docs(sms_info):
             sms_info = self._find_public_sms_info_with_captcha(session, msg)
 
-        files = self._download_public_documents(session, sms_info, download_dir)
-        if files:
-            return {
-                "source": "dzsd.hbfy.gov.cn",
-                "mode": "public_http",
-                "files": files,
-                "downloaded_count": len(files),
-                "failed_count": 0,
-                "message": f"湖北免账号模式下载成功: {len(files)} 份",
-            }
-
-        logger.warning("湖北免账号HTTP链路未下载到文书，降级Playwright重试")
-        return self._run_public_mode_playwright(http_failure_reason="HTTP 分支未下载到任何文书")
+        return self._download_public_documents(session, sms_info, download_dir)
 
     def _extract_public_msg_code(self, url: str) -> str:
         match = re.search(r"/hb/msg=([A-Za-z0-9]+)", url)

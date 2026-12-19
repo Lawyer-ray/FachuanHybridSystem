@@ -310,26 +310,26 @@ class TestZxfwInterceptMixin:
         from apps.automation.services.scraper.scrapers.court_document._zxfw_intercept_mixin import ZxfwInterceptMixin
 
         mixin = ZxfwInterceptMixin()
-        with pytest.raises(ValueError, match="API 拦截超时"):
+        with pytest.raises(CourtDocumentDownloadError, match="API 拦截超时"):
             mixin._process_api_data_and_download(None, Path("/tmp"))
 
     def test_process_api_data_non_dict_raises(self):
         from apps.automation.services.scraper.scrapers.court_document._zxfw_intercept_mixin import ZxfwInterceptMixin
 
         mixin = ZxfwInterceptMixin()
-        with pytest.raises(ValueError, match="API 响应格式错误"):
+        with pytest.raises(CourtDocumentDownloadError, match="API 响应格式错误"):
             mixin._process_api_data_and_download("not a dict", Path("/tmp"))
 
     def test_process_api_data_missing_data_raises(self):
         from apps.automation.services.scraper.scrapers.court_document._zxfw_intercept_mixin import ZxfwInterceptMixin
 
         mixin = ZxfwInterceptMixin()
-        with pytest.raises(ValueError, match="缺少 data 字段"):
+        with pytest.raises(CourtDocumentDownloadError, match="缺少 data 字段"):
             mixin._process_api_data_and_download({"other": "val"}, Path("/tmp"))
 
     def test_process_api_data_empty_data_raises(self):
         from apps.automation.services.scraper.scrapers.court_document._zxfw_intercept_mixin import ZxfwInterceptMixin
 
         mixin = ZxfwInterceptMixin()
-        with pytest.raises(ValueError, match="没有文书数据"):
+        with pytest.raises(CourtDocumentDownloadError, match="没有文书数据"):
             mixin._process_api_data_and_download({"data": []}, Path("/tmp"))

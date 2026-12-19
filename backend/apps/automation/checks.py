@@ -54,8 +54,10 @@ def check_scraper_dependencies(app_configs: Any, **kwargs: Any) -> list[CheckMes
             )
         )
 
-    # 检查 MEDIA_ROOT
-    if not hasattr(settings, "MEDIA_ROOT"):
+    # 检查 MEDIA_ROOT：Django global_settings 默认 MEDIA_ROOT=""（属性恒存在），
+    # 用 hasattr 判「缺失」恒为假，只能按空值判；口径与 storage_service 的
+    # MEDIA_ROOT_NOT_CONFIGURED 一致。
+    if not str(getattr(settings, "MEDIA_ROOT", "") or "").strip():
         errors.append(
             Error(
                 "未配置 MEDIA_ROOT",
