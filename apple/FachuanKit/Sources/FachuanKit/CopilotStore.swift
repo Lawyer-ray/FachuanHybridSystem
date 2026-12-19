@@ -33,6 +33,10 @@ public enum StreamAccumulator {
         case "tool_cancelled":
             guard let index = toolIndex(matching: event.toolCallId, in: messages) else { return }
             messages[index].streaming = false
+            if messages[index].toolState == nil || messages[index].toolState == .running || messages[index].toolState == .paused {
+                messages[index].toolState = .stopped
+            }
+            if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
 
         case "citations":
             let incoming = Transcript.narrowCitations(event.citations)
@@ -106,6 +110,7 @@ public enum StreamAccumulator {
     // MARK: - Tool helpers
 
     private static func applyToolCall(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
+        let state: ToolState = event.status == "paused" ? .paused : .running
         if let index = toolIndex(matching: event.toolCallId, in: messages) {
             if let name = event.name, !name.isEmpty {
                 messages[index].toolName = name
@@ -114,6 +119,9 @@ public enum StreamAccumulator {
                 messages[index].agentKind = agent
             }
             messages[index].streaming = true
+            messages[index].toolState = state
+            if messages[index].toolStartedAt == nil { messages[index].toolStartedAt = Date() }
+            if let args = event.arguments { messages[index].toolArgs = args }
             return
         }
         messages.append(CopilotMessage(
@@ -122,16 +130,25 @@ public enum StreamAccumulator {
             streaming: true,
             agentKind: nonEmpty(event.agent),
             toolName: nonEmpty(event.name),
-            toolCallId: nonEmpty(event.toolCallId)
+            toolCallId: nonEmpty(event.toolCallId),
+            toolState: state,
+            toolStartedAt: Date(),
+            toolArgs: event.arguments
         ))
     }
 
     private static func applyToolResult(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
         let result = event.result ?? ""
+        let state: ToolState = event.isError == true ? .error : .ok
         if let index = toolIndex(matching: event.toolCallId, in: messages) {
             messages[index].content = result
             messages[index].truncated = false
             messages[index].streaming = false
+            // 先到终态胜：已 stopped 的保持 stopped（与 Web applyToolResult 幂等同口径）
+            if messages[index].toolState != .stopped {
+                messages[index].toolState = state
+            }
+            messages[index].toolEndedAt = Date()
             if let name = event.name, !name.isEmpty, messages[index].toolName == nil {
                 messages[index].toolName = name
             }
@@ -144,7 +161,9 @@ public enum StreamAccumulator {
             truncated: false,
             agentKind: nonEmpty(event.agent),
             toolName: nonEmpty(event.name),
-            toolCallId: nonEmpty(event.toolCallId)
+            toolCallId: nonEmpty(event.toolCallId),
+            toolState: state,
+            toolEndedAt: Date()
         ))
     }
 
@@ -189,6 +208,10 @@ public final class CopilotStore {
     /// 上下文水位（done 事件或 stats 回填）。
     public var contextUsage = ContextUsage()
     public var isCompacting = false
+    /// 已排队（插话 / 追问）的原文（流式中有效；撤回后清空）。
+    public var queuedSteers: [String] = []
+    /// 正在等待插话/追问回执（防重入）。
+    public var isSteering: Bool = false
 
     public private(set) var turnOutputTokens: Int = 0
     public private(set) var turnInputTokens: Int = 0
@@ -248,6 +271,7 @@ public final class CopilotStore {
         messages = []
         approvals = []
         questions = []
+        queuedSteers = []
         contextUsage = ContextUsage()
         errorMessage = nil
         isLoadingHistory = true
@@ -289,6 +313,7 @@ public final class CopilotStore {
             messages = []
             approvals = []
             questions = []
+            queuedSteers = []
             contextUsage = ContextUsage()
             errorMessage = nil
         } catch {
@@ -361,6 +386,7 @@ public final class CopilotStore {
         messages.append(CopilotMessage(id: userMessageId, role: .user, content: trimmed))
         messages.append(CopilotMessage(id: assistantId, role: .assistant, content: "", streaming: true))
         isStreaming = true
+        queuedSteers = []
         errorMessage = nil
         activeRunToken = runToken
         turnOutputTokens = 0
@@ -469,6 +495,7 @@ public final class CopilotStore {
         streamTask = nil
         activeRunToken = nil
         isStreaming = false
+        queuedSteers = []
         for index in messages.indices where messages[index].streaming {
             messages[index].streaming = false
         }
@@ -488,10 +515,158 @@ public final class CopilotStore {
                 messages[index].failed = true
             }
         }
+        // 收尾结算：仍在 running/paused 的工具行（断线/停止时 tool_result 不会再来）
+        for index in messages.indices where messages[index].role == .tool {
+            if messages[index].toolState == .running || messages[index].toolState == .paused || messages[index].streaming {
+                messages[index].streaming = false
+                messages[index].toolState = failed ? .error : .stopped
+                if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
+            }
+        }
         guard activeRunToken == runToken else { return }
         activeRunToken = nil
         streamTask = nil
         isStreaming = false
+    }
+
+    // MARK: - Live controls (steer / follow-up / queue / tool cancel / regenerate)
+
+    /// 运行中插话：本轮工具调用后、下次模型调用前生效。失败写 errorMessage（409=本轮已结束）。
+    public func steer(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sessionId = currentSessionId, !trimmed.isEmpty, isStreaming, !isSteering else { return }
+        isSteering = true
+        defer { isSteering = false }
+        do {
+            let receipt = try await api.steer(sessionId: sessionId, message: trimmed)
+            if receipt.success {
+                queuedSteers.append(trimmed)
+            } else {
+                errorMessage = "插话未被接受"
+            }
+        } catch {
+            if case FachuanAPIError.http(409, _) = error {
+                errorMessage = "本轮对话已结束，插话未送达"
+            } else {
+                errorMessage = Self.errorMessage(for: error)
+            }
+        }
+    }
+
+    /// 本轮结束后自动续跑这条追加消息。
+    public func followUp(text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let sessionId = currentSessionId, !trimmed.isEmpty, isStreaming, !isSteering else { return }
+        isSteering = true
+        defer { isSteering = false }
+        do {
+            let receipt = try await api.followUp(sessionId: sessionId, message: trimmed)
+            if receipt.success {
+                queuedSteers.append(trimmed)
+            } else {
+                errorMessage = "追问未被接受"
+            }
+        } catch {
+            if case FachuanAPIError.http(409, _) = error {
+                errorMessage = "本轮对话已结束，追问未送达"
+            } else {
+                errorMessage = Self.errorMessage(for: error)
+            }
+        }
+    }
+
+    /// 撤回已排队的插话 / 追问。
+    public func revokeQueuedSteers() async {
+        guard let sessionId = currentSessionId, !queuedSteers.isEmpty else { return }
+        do {
+            _ = try await api.clearQueue(sessionId: sessionId)
+            queuedSteers = []
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    /// 单点取消一个运行中的工具调用（不影响整轮）。
+    public func cancelTool(_ toolCallId: String) async {
+        guard let sessionId = currentSessionId, !toolCallId.isEmpty else { return }
+        do {
+            let receipt = try await api.cancelTool(sessionId: sessionId, toolCallId: toolCallId)
+            if receipt.ok {
+                if let index = messages.lastIndex(where: { $0.role == .tool && $0.toolCallId == toolCallId }) {
+                    messages[index].toolState = .stopped
+                    messages[index].toolEndedAt = Date()
+                }
+            } else if !receipt.reason.isEmpty {
+                errorMessage = receipt.reason
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
+    /// 重生成 / 续写（复用原提问，旧回答由服务端标 superseded；流结束后刷新历史去旧）。
+    public func regenerate(fromMessageId: Int, mode: RegenerateMode) {
+        guard let sessionId = currentSessionId, !isStreaming else { return }
+        guard let target = messages.first(where: { $0.serverId == fromMessageId }) else {
+            errorMessage = "这条回答还没落库，暂时不能重生成"
+            return
+        }
+        let lane = target.agentKind
+        let assistantId = UUID().uuidString
+        let runToken = UUID()
+        messages.append(CopilotMessage(
+            id: assistantId, role: .assistant, content: "", streaming: true,
+            agentKind: lane, model: target.model
+        ))
+        isStreaming = true
+        errorMessage = nil
+        activeRunToken = runToken
+        let api = self.api
+        streamTask = Task { [weak self] in
+            guard let self else { return }
+            var opened = false
+            do {
+                opened = true
+                let stream = try await api.regenerate(
+                    sessionId: sessionId, fromMessageId: fromMessageId,
+                    mode: mode, agent: lane
+                )
+                for try await frame in stream {
+                    if Task.isCancelled { break }
+                    guard self.activeRunToken == runToken, self.currentSessionId == sessionId else { break }
+                    var event = frame.event
+                    if event.sessionId == nil { event.sessionId = sessionId }
+                    StreamAccumulator.apply(event, to: &self.messages, approvals: &self.approvals, questions: &self.questions)
+                    if let usage = StreamAccumulator.usageFrom(event) {
+                        self.turnOutputTokens += usage.output
+                        self.turnInputTokens += usage.input
+                        self.turnCacheReadTokens += usage.cacheRead
+                        self.turnCacheWriteTokens += usage.cacheWrite
+                    }
+                    if event.type == "error" { self.errorMessage = event.message ?? "重生成失败" }
+                    if event.type == "done", let used = event.contextUsedTokens {
+                        self.contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? self.contextUsage.total)
+                    }
+                }
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
+                // 服务端是真相：superseded 旧气泡与新主键都在那边 → 重拉历史
+                if self.currentSessionId == sessionId {
+                    if let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil) {
+                        self.messages = Transcript.historyToMessages(rows)
+                    }
+                }
+            } catch is CancellationError {
+                if !opened { self.messages.removeAll { $0.id == assistantId } }
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
+            } catch {
+                let cancelled = (error as? FachuanAPIError) == .cancelled
+                if self.activeRunToken == runToken, self.currentSessionId == sessionId {
+                    self.errorMessage = Self.errorMessage(for: error)
+                }
+                if !opened, self.activeRunToken == runToken { self.messages.removeAll { $0.id == assistantId } }
+                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
+            }
+        }
     }
 
     // MARK: - Approvals / questions

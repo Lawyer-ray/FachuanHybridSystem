@@ -145,6 +145,55 @@ private actor MockCopilotAPI: CopilotAPI {
         []
     }
 
+    var steerCalls: [SteerCall] = []
+    var followUpCalls: [SteerCall] = []
+    var clearQueueCalls: [String] = []
+    var cancelToolCalls: [(String, String)] = []
+    var regenerated: [(String, Int, RegenerateMode, String?)] = []
+    var replayReturn: [AgentStreamEvent] = []
+    var steerResult = SteerReceipt(success: true, disposition: "queued")
+
+    struct SteerCall: Sendable, Equatable {
+        var sessionId: String
+        var message: String
+    }
+
+    func steer(sessionId: String, message: String) async throws -> SteerReceipt {
+        steerCalls.append(SteerCall(sessionId: sessionId, message: message))
+        return steerResult
+    }
+
+    func followUp(sessionId: String, message: String) async throws -> SteerReceipt {
+        followUpCalls.append(SteerCall(sessionId: sessionId, message: message))
+        return steerResult
+    }
+
+    func clearQueue(sessionId: String) async throws -> ClearQueueReceipt {
+        clearQueueCalls.append(sessionId)
+        return ClearQueueReceipt(success: true, messages: ["已撤回"])
+    }
+
+    func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt {
+        cancelToolCalls.append((sessionId, toolCallId))
+        return ToolCancelReceipt(ok: true, reason: "已请求取消", toolCallId: toolCallId)
+    }
+
+    func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] {
+        replayReturn
+    }
+
+    func regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agent: String?
+    ) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+        regenerated.append((sessionId, fromMessageId, mode, agent))
+        let (stream, continuation) = AsyncThrowingStream<SSEFrame, Error>.makeStream()
+        self.continuation = continuation
+        return stream
+    }
+
     func sendMessage(
         sessionId: String,
         message: String,

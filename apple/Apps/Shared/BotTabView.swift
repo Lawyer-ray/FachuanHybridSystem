@@ -62,6 +62,14 @@ private struct CopilotScreen: View {
             scopeOptions: store.scopeOptions,
             selectedScope: store.selectedScope,
             userName: model.user?.realName?.isEmpty == false ? model.user?.realName : model.user?.username,
+            queuedSteers: store.queuedSteers,
+            isSteering: store.isSteering,
+            canSteer: store.backends.first(where: { $0.kind == store.selectedBackend })?.capabilities?.steer ?? true,
+            onSteer: { text in Task { await store.steer(text: text) } },
+            onFollowUp: { text in Task { await store.followUp(text: text) } },
+            onRevokeQueued: { Task { await store.revokeQueuedSteers() } },
+            onRegenerate: { messageId, mode in store.regenerate(fromMessageId: messageId, mode: mode) },
+            onCancelTool: { toolCallId in Task { await store.cancelTool(toolCallId) } },
             onSelectSession: { id in Task { await store.selectSession(id) } },
             onNewSession: { scope in
                 store.selectedScope = scope

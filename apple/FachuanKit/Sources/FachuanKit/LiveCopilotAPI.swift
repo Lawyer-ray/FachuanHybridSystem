@@ -98,7 +98,70 @@ public struct LiveCopilotAPI: CopilotAPI {
         return options
     }
 
+    // MARK: - 运行中控制
+
+    public func steer(sessionId: String, message: String) async throws -> SteerReceipt {
+        try await client.post("agent/sessions/\(sessionId)/steer", body: SteerRequest(message: message))
+    }
+
+    public func followUp(sessionId: String, message: String) async throws -> SteerReceipt {
+        try await client.post("agent/sessions/\(sessionId)/follow-up", body: SteerRequest(message: message))
+    }
+
+    public func clearQueue(sessionId: String) async throws -> ClearQueueReceipt {
+        try await client.delete("agent/sessions/\(sessionId)/queue")
+    }
+
+    public func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt {
+        try await client.post("agent/sessions/\(sessionId)/tools/\(toolCallId)/cancel")
+    }
+
+    public func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] {
+        let frames: [JSONValue] = try await client.get(
+            "agent/sessions/\(sessionId)/events/replay",
+            query: ["last_event_id": String(lastEventId)]
+        )
+        var events: [AgentStreamEvent] = []
+        for frame in frames {
+            guard let data = try? JSONValue.encodeValue(frame),
+                  let event = try? FachuanJSON.decoder().decode(AgentStreamEvent.self, from: data) else { continue }
+            events.append(event)
+        }
+        return events
+    }
+
     // MARK: - 对话流
+
+    public func regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agent: String?
+    ) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+        var body = RegenerateRequest(fromMessageId: fromMessageId, mode: mode.rawValue)
+        if let agent, !agent.isEmpty { body.agents = [agent] }
+        let data: Data
+        do { data = try FachuanJSON.encoder().encode(body) } catch {
+            throw FachuanAPIError.decoding("请求体编码失败：\(error.localizedDescription)")
+        }
+        var baseRequest = client.makeRequest(
+            method: "POST",
+            path: "agent/sessions/\(sessionId)/regenerate",
+            body: data,
+            contentType: "application/json",
+            accept: "text/event-stream"
+        )
+        baseRequest.timeoutInterval = 3600
+        let request = await client.authorizedRequest(baseRequest)
+        let tokenStore = client.tokenStore
+        let retryTemplate = baseRequest
+        return sse.stream(request: request) {
+            let refreshed = try await tokenStore.refreshTokens()
+            var retry = retryTemplate
+            retry.setValue("Bearer \(refreshed.access)", forHTTPHeaderField: "Authorization")
+            return retry
+        }
+    }
 
     public func sendMessage(
         sessionId: String,
@@ -246,6 +309,16 @@ private struct CaseSlim: Decodable {
 
 private struct RenameSessionRequest: Encodable {
     let title: String
+}
+
+private struct SteerRequest: Encodable {
+    let message: String
+}
+
+private struct RegenerateRequest: Encodable {
+    let fromMessageId: Int
+    let mode: String
+    var agents: [String]?
 }
 
 private struct SendMessageRequest: Encodable {

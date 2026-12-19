@@ -7,6 +7,8 @@ public struct MessageRow: View {
     public let message: CopilotMessage
     public let userName: String?
     public let onRate: ((Int, String) -> Void)?
+    public let onRegenerate: ((Int, RegenerateMode) -> Void)?
+    public let onCancelTool: ((String) -> Void)?
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
@@ -14,11 +16,15 @@ public struct MessageRow: View {
     public init(
         message: CopilotMessage,
         userName: String? = nil,
-        onRate: ((Int, String) -> Void)? = nil
+        onRate: ((Int, String) -> Void)? = nil,
+        onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
+        onCancelTool: ((String) -> Void)? = nil
     ) {
         self.message = message
         self.userName = userName
         self.onRate = onRate
+        self.onRegenerate = onRegenerate
+        self.onCancelTool = onCancelTool
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
 
@@ -223,8 +229,30 @@ public struct MessageRow: View {
         }
     }
 
+    private var canRegenerate: Bool {
+        guard message.role == .assistant, message.serverId != nil else { return false }
+        if message.streaming { return false }
+        return message.finishReason == nil || message.finishReason == "ok" || message.finishReason == "degraded"
+    }
+
+    private var canContinue: Bool {
+        guard message.role == .assistant, message.serverId != nil, !message.streaming else { return false }
+        if message.truncated { return true }
+        return message.finishReason == "cancelled" || message.finishReason == "error"
+    }
+
     private var actionRow: some View {
         HStack(spacing: FachuanSpacing.xs) {
+            if canRegenerate, let serverId = message.serverId, let onRegenerate {
+                buttonLabel(systemName: "arrow.clockwise", label: "重生成") {
+                    onRegenerate(serverId, .regenerate)
+                }
+            }
+            if canContinue, let serverId = message.serverId, let onRegenerate {
+                buttonLabel(systemName: "arrow.uturn.forward", label: "继续写") {
+                    onRegenerate(serverId, .continue)
+                }
+            }
             if !message.content.isEmpty {
                 iconButton(systemName: copied ? "checkmark" : "doc.on.doc", label: "复制") {
                     fachuanCopy(message.content)
@@ -252,6 +280,21 @@ public struct MessageRow: View {
                     .padding(.leading, FachuanSpacing.xs)
             }
         }
+    }
+
+    private func buttonLabel(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: systemName).font(FachuanType.micro)
+                Text(label).font(FachuanType.meta)
+            }
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(FachuanColor.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private func iconButton(
@@ -284,28 +327,55 @@ public struct MessageRow: View {
     // MARK: - Tool
 
     private var toolRow: some View {
+        let state = ToolView.state(of: message)
+        let (stateText, tone) = ToolView.label(for: state)
         let preview = message.content.count > 160
             ? String(message.content.prefix(160)) + "…"
             : message.content
+        let duration = ToolView.durationText(message)
+        let argsSummary = ToolView.argsSummary(message.toolArgs)
         return HStack(alignment: .top, spacing: FachuanSpacing.sm) {
-            Image(systemName: "wrench.and.screwdriver")
+            Image(systemName: toolIcon(ToolView.kind(of: message.toolName)))
                 .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .foregroundStyle(toneColor(tone))
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: FachuanSpacing.xs) {
-                    Text(message.toolName ?? "工具调用")
+                    Text(ToolView.shortName(message.toolName))
                         .font(FachuanType.meta.weight(.medium))
                         .foregroundStyle(FachuanColor.foreground)
-                    if message.streaming {
+                    if state == .running || state == .paused {
                         StreamingDots()
                     }
+                    Text(stateText)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(toneColor(tone))
+                    if let duration {
+                        Text(duration)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                    }
+                    Spacer(minLength: 0)
+                    if state == .running, let callId = message.toolCallId, let onCancelTool {
+                        Button("停止") { onCancelTool(callId) }
+                            .font(FachuanType.micro)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .help("只取消这一个工具调用，不影响本轮")
+                    }
+                }
+                if let argsSummary, !argsSummary.isEmpty {
+                    Text(argsSummary)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .lineLimit(1)
                 }
                 if !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(preview)
                         .font(FachuanType.small)
                         .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(3)
+                        .lineLimit(state == .error ? 4 : 2)
                         .textSelection(.enabled)
                 }
             }
@@ -319,8 +389,28 @@ public struct MessageRow: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(FachuanColor.border.opacity(0.6), lineWidth: 1)
+                .stroke(tone == .error ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6), lineWidth: 1)
         )
+    }
+
+    private func toolIcon(_ kind: ToolKind) -> String {
+        switch kind {
+        case .read: return "doc.text"
+        case .search: return "magnifyingglass"
+        case .write: return "square.and.pencil"
+        case .execute: return "terminal"
+        case .fetch: return "globe"
+        case .other: return "wrench.and.screwdriver"
+        }
+    }
+
+    private func toneColor(_ tone: ToolStateTone) -> Color {
+        switch tone {
+        case .muted: return FachuanColor.mutedForeground
+        case .ok: return FachuanColor.statusGreenFg
+        case .warn: return FachuanColor.statusYellowFg
+        case .error: return FachuanColor.statusRedFg
+        }
     }
 }
 

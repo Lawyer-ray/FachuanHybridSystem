@@ -21,6 +21,14 @@ public struct BotChatView: View {
     public let scopeOptions: [ScopeOption]
     public let selectedScope: SessionScope
     public let userName: String?
+    public let queuedSteers: [String]
+    public let isSteering: Bool
+    public let canSteer: Bool
+    public let onSteer: ((String) -> Void)?
+    public let onFollowUp: ((String) -> Void)?
+    public let onRevokeQueued: (() -> Void)?
+    public let onRegenerate: ((Int, RegenerateMode) -> Void)?
+    public let onCancelTool: ((String) -> Void)?
     public let onSelectSession: (String) -> Void
     public let onNewSession: (SessionScope) -> Void
     public let onDeleteSession: (String) -> Void
@@ -50,6 +58,12 @@ public struct BotChatView: View {
         contextUsage: ContextUsage = ContextUsage(), isCompacting: Bool = false,
         scopeOptions: [ScopeOption] = [], selectedScope: SessionScope = .chat,
         userName: String? = nil,
+        queuedSteers: [String] = [], isSteering: Bool = false, canSteer: Bool = true,
+        onSteer: ((String) -> Void)? = nil,
+        onFollowUp: ((String) -> Void)? = nil,
+        onRevokeQueued: (() -> Void)? = nil,
+        onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
+        onCancelTool: ((String) -> Void)? = nil,
         onSelectSession: @escaping (String) -> Void,
         onNewSession: @escaping (SessionScope) -> Void = { _ in },
         onDeleteSession: @escaping (String) -> Void,
@@ -75,6 +89,14 @@ public struct BotChatView: View {
         self.scopeOptions = scopeOptions
         self.selectedScope = selectedScope
         self.userName = userName
+        self.queuedSteers = queuedSteers
+        self.isSteering = isSteering
+        self.canSteer = canSteer
+        self.onSteer = onSteer
+        self.onFollowUp = onFollowUp
+        self.onRevokeQueued = onRevokeQueued
+        self.onRegenerate = onRegenerate
+        self.onCancelTool = onCancelTool
         self.onSelectSession = onSelectSession; self.onNewSession = onNewSession
         self.onDeleteSession = onDeleteSession; self.onSend = onSend
         self.onStop = onStop; self.onApprove = onApprove
@@ -153,12 +175,18 @@ public struct BotChatView: View {
         VStack(spacing: 0) {
             backendHeader
             messageArea
+            if !queuedSteers.isEmpty {
+                queuedSteerBar
+            }
             if !attachments.isEmpty {
                 AttachmentChipsView(attachments: attachments, onRemove: { attachments.remove(at: $0) })
             }
             ComposerView(
                 text: $draft, isStreaming: isStreaming, isEnabled: !isLoadingHistory,
+                isSteering: isSteering, canSteer: canSteer,
                 onSend: sendDraft, onStop: onStop,
+                onSteer: { text in onSteer?(text) },
+                onFollowUp: { text in onFollowUp?(text) },
                 onPickAttachment: { showFileImporter = true }
             )
         }
@@ -172,6 +200,25 @@ public struct BotChatView: View {
                 onApprove(approval.approvalId, approved, reason)
             }
         }
+    }
+
+    private var queuedSteerBar: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: "text.bubble")
+                .font(FachuanType.micro)
+            Text("已插话 \(queuedSteers.count) 条，将在本轮生效")
+                .font(FachuanType.meta)
+                .lineLimit(1)
+            Spacer()
+            if let onRevokeQueued {
+                Button("撤回", action: onRevokeQueued)
+                    .font(FachuanType.meta)
+                    .buttonStyle(.plain)
+            }
+        }
+        .foregroundStyle(FachuanColor.mutedForeground)
+        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.vertical, 4)
     }
 
     private var availableBackends: [BackendOption] { backends.filter(\.available) }
@@ -262,6 +309,22 @@ public struct BotChatView: View {
 
             contextPill
 
+            Menu {
+                Button("导出 Markdown") { exportSession(markdown: true) }
+                Button("导出纯文本") { exportSession(markdown: false) }
+                Button("导出 Markdown（含思考与工具）") {
+                    exportSession(markdown: true, includeThinking: true, includeTools: true)
+                }
+            } label: {
+                Image(systemName: "square.and.arrow.up")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(messages.isEmpty)
+            .help("导出当前会话为 Markdown / 纯文本")
+
             if isStreaming {
                 HStack(spacing: FachuanSpacing.xs) {
                     StreamingDots(tint: FachuanColor.statusBlueFg)
@@ -337,8 +400,11 @@ public struct BotChatView: View {
                 } else {
                     LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
                         ForEach(messages) { message in
-                            MessageRow(message: message, userName: userName, onRate: onRate)
-                                .id(message.id)
+                            MessageRow(
+                                message: message, userName: userName, onRate: onRate,
+                                onRegenerate: onRegenerate, onCancelTool: onCancelTool
+                            )
+                            .id(message.id)
                         }
                     }
                     .frame(maxWidth: 780, alignment: .leading)
@@ -376,6 +442,30 @@ public struct BotChatView: View {
     private func scrollToLast(_ proxy: ScrollViewProxy) {
         guard let lastId = messages.last?.id else { return }
         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(lastId, anchor: .bottom) }
+    }
+
+    private func exportSession(markdown: Bool, includeThinking: Bool = false, includeTools: Bool = false) {
+        let options = SessionExportOptions(includeThinking: includeThinking, includeTools: includeTools)
+        let text = markdown ? SessionExporter.toMarkdown(messages, options: options)
+            : SessionExporter.toPlainText(messages, options: options)
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = SessionExporter.filename(messages)
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            try? text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        #else
+        // iOS：写到临时目录并调起系统分享
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(SessionExporter.filename(messages))
+        if (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil {
+            let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+               let root = scene.windows.first?.rootViewController {
+                root.present(activity, animated: true)
+            }
+        }
+        #endif
     }
 
     private func sendDraft() {

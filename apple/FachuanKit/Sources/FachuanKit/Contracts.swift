@@ -60,6 +60,18 @@ public protocol CopilotAPI: Sendable {
     /// 新建会话归属候选：项目（合同）与子项目（案件）。
     func fetchScopeOptions() async throws -> [ScopeOption]
 
+    // 运行中控制（对齐 Web steer / follow-up / queue / abort）
+    /// 运行中插话：本轮工具调用后、下次模型调用前生效。
+    func steer(sessionId: String, message: String) async throws -> SteerReceipt
+    /// 本轮结束后自动续跑这条消息。
+    func followUp(sessionId: String, message: String) async throws -> SteerReceipt
+    /// 撤回已排队的插话 / 追问。
+    func clearQueue(sessionId: String) async throws -> ClearQueueReceipt
+    /// 单点取消一个运行中的工具调用（不影响整轮）。
+    func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt
+    /// 断线重连：回放 `lastEventId` 之后的控制帧（无 Redis 时返回空）。
+    func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent]
+
     // 对话流
     /// `POST /agent/sessions/{id}/messages`，返回逐帧 SSE 流。
     /// 非 2xx 抛 `FachuanAPIError`；用户点「停止」时取消调用方的 Task 即可。
@@ -68,6 +80,14 @@ public protocol CopilotAPI: Sendable {
         message: String,
         agents: [AgentSpec],
         idempotencyKey: String
+    ) async throws -> AsyncThrowingStream<SSEFrame, Error>
+
+    /// 重生成 / 续写（复用原提问，不新落用户消息）。
+    func regenerate(
+        sessionId: String,
+        fromMessageId: Int,
+        mode: RegenerateMode,
+        agent: String?
     ) async throws -> AsyncThrowingStream<SSEFrame, Error>
 
     func abort(sessionId: String) async throws -> AbortReceipt

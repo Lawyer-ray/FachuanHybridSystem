@@ -177,6 +177,22 @@ private actor NetStateMock: CopilotAPI {
         CompactReceipt(compacted: true, contextUsedTokens: 1, contextTotalTokens: 10)
     }
     func fetchScopeOptions() async throws -> [ScopeOption] { [] }
+    func steer(sessionId: String, message: String) async throws -> SteerReceipt {
+        SteerReceipt(success: true, disposition: "queued")
+    }
+    func followUp(sessionId: String, message: String) async throws -> SteerReceipt {
+        SteerReceipt(success: true, disposition: "queued")
+    }
+    func clearQueue(sessionId: String) async throws -> ClearQueueReceipt {
+        ClearQueueReceipt(success: true, messages: [])
+    }
+    func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt {
+        ToolCancelReceipt(ok: true, reason: "", toolCallId: toolCallId)
+    }
+    func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] { [] }
+    func regenerate(sessionId: String, fromMessageId: Int, mode: RegenerateMode, agent: String?) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
     func sendMessage(sessionId: String, message: String, agents: [AgentSpec], idempotencyKey: String) async throws -> AsyncThrowingStream<SSEFrame, Error> {
         AsyncThrowingStream { $0.finish() }
     }

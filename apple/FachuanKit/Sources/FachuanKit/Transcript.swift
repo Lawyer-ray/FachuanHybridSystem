@@ -215,6 +215,12 @@ public enum Transcript {
             let rating = validRating(row.rating) ?? validRating(metadata?["rating"]?.stringValue)
             let finishReason = metadata?["finish_reason"]?.stringValue
             let agentKind = role == .user ? nil : nonEmpty(row.agentKind)
+            // tool 历史行：成功/失败由 metadata 的 is_error 判定（无 toolState 时回落）
+            var toolState: ToolState?
+            if role == .tool {
+                toolState = metadata?["is_error"] == .bool(true) ? .error : .ok
+            }
+            let toolArgs = metadata?["tool_args"]
 
             return CopilotMessage(
                 id: "db-\(row.messageId)",
@@ -237,7 +243,9 @@ public enum Transcript {
                 quote: quote,
                 pageHint: pageHint,
                 bizHint: bizHint,
-                finishReason: finishReason?.isEmpty == false ? finishReason : nil
+                finishReason: finishReason?.isEmpty == false ? finishReason : nil,
+                toolState: toolState,
+                toolArgs: toolArgs
             )
         }
     }

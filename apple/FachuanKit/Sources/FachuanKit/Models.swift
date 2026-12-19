@@ -222,6 +222,54 @@ public struct ContextUsage: Equatable, Sendable {
     }
 }
 
+public struct SteerReceipt: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var disposition: String
+
+    public init(success: Bool, disposition: String) {
+        self.success = success
+        self.disposition = disposition
+    }
+}
+
+public struct ClearQueueReceipt: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var messages: [String]
+
+    public init(success: Bool, messages: [String]) {
+        self.success = success
+        self.messages = messages
+    }
+}
+
+public struct ToolCancelReceipt: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var reason: String
+    public var toolCallId: String
+
+    public init(ok: Bool, reason: String = "", toolCallId: String = "") {
+        self.ok = ok
+        self.reason = reason
+        self.toolCallId = toolCallId
+    }
+}
+
+/// 工具调用运行态（对齐 Web `ToolRunState.toolState` 六态）。
+public enum ToolState: String, Codable, Sendable {
+    case preparing
+    case running
+    case paused
+    case ok
+    case error
+    case stopped
+}
+
+/// 重生成 / 续写模式（后端 `RegenerateIn.mode`）。
+public enum RegenerateMode: String, Codable, Sendable {
+    case regenerate
+    case `continue`
+}
+
 public struct CompactReceipt: Codable, Equatable, Sendable {
     public var compacted: Bool
     public var contextUsedTokens: Int?
@@ -409,6 +457,11 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
     public var finishReason: String?
     public var contextUsedTokens: Int?
     public var contextTotalTokens: Int?
+    /// 工具行：运行态 / 起止时刻 / 入参（仅 tool 角色使用）。
+    public var toolState: ToolState?
+    public var toolStartedAt: Date?
+    public var toolEndedAt: Date?
+    public var toolArgs: JSONValue?
 
     public init(id: String = UUID().uuidString, serverId: Int? = nil, role: Role, content: String = "",
                 createdAt: Date? = nil, streaming: Bool = false, failed: Bool = false,
@@ -417,7 +470,9 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
                 toolCallId: String? = nil, citations: [Citation] = [], rating: String? = nil,
                 refs: [SentRefMeta] = [], quote: SelectionQuote? = nil, pageHint: String? = nil,
                 bizHint: BizHint? = nil, finishReason: String? = nil,
-                contextUsedTokens: Int? = nil, contextTotalTokens: Int? = nil) {
+                contextUsedTokens: Int? = nil, contextTotalTokens: Int? = nil,
+                toolState: ToolState? = nil, toolStartedAt: Date? = nil,
+                toolEndedAt: Date? = nil, toolArgs: JSONValue? = nil) {
         self.id = id
         self.serverId = serverId
         self.role = role
@@ -441,6 +496,10 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
         self.finishReason = finishReason
         self.contextUsedTokens = contextUsedTokens
         self.contextTotalTokens = contextTotalTokens
+        self.toolState = toolState
+        self.toolStartedAt = toolStartedAt
+        self.toolEndedAt = toolEndedAt
+        self.toolArgs = toolArgs
     }
 }
 
