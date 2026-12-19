@@ -36,6 +36,25 @@ def resolve_user(uid: str) -> Any:
         return None
 
 
+def can_access_path(domain: Any, owner_id: Any, rest: str, user: Any) -> bool:
+    """请求者能否引用该站内路径（与 `fetch_internal_file` 同口径）；签发前必须先判，
+    否则任意登录用户可用他人任务/文件夹路径建 EditorSession 并签出文件令牌。"""
+    from django.core.exceptions import ObjectDoesNotExist
+
+    from .domain_registry import is_owner_or_admin
+
+    if domain.resolve_for_proxy is not None:
+        return domain.resolve_for_proxy(user, owner_id, rest) is not None
+
+    from apps.contract_review.services.wiring import get_review_service
+
+    try:
+        task = get_review_service().get_task_status(owner_id)
+    except ObjectDoesNotExist:
+        return False
+    return is_owner_or_admin(user, domain.get_owner_id(task))
+
+
 def fetch_internal_file(path: str, user: Any) -> FileResponse | None:
     """按签名里的用户身份读取站内文件；不支持/无权/业务失败返回 None。
 
