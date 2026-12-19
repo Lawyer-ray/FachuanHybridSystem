@@ -751,7 +751,15 @@ class TestBrowserServiceInstanceCache:
                 patch("apps.core.services.browser.launcher.launch_browser_instance", side_effect=_launch),
             ):
                 service = BrowserService()
-                threads = [threading.Thread(target=lambda: service._get_or_create_browser(profile)) for _ in range(2)]
+                # 两线程必须同时在飞：顺序起停时 CPython 可能复用已退出线程的 ident，
+                # 后一个线程撞上同一缓存键 → created 只有 1（CI 实测偶发 1 == 2）。
+                barrier = threading.Barrier(2)
+
+                def _worker() -> None:
+                    barrier.wait(timeout=5)
+                    service._get_or_create_browser(profile)
+
+                threads = [threading.Thread(target=_worker) for _ in range(2)]
                 for t in threads:
                     t.start()
                 for t in threads:
