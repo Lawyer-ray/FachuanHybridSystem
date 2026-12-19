@@ -5,6 +5,7 @@ from typing import Any
 
 from django.db import close_old_connections
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.legal_research.services.task.case_download_service import CaseDownloadService
 from apps.legal_research.services.task.executor import LegalResearchExecutor
 
@@ -27,7 +28,7 @@ def execute_legal_research_task(task_id: str) -> dict[str, Any]:  # pragma: no c
     # 隔离到独立线程：既隔离上游异步上下文，也让 close_old_connections
     # 的清理边界与执行线程对齐。
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="legal-research-executor") as pool:
-        future = pool.submit(executor.run, task_id=task_id)
+        future = pool.submit(db_worker(executor.run), task_id=task_id)
         try:
             return future.result()
         finally:
@@ -41,7 +42,7 @@ def execute_case_download_task(task_id: int) -> dict[str, Any]:  # pragma: no co
     # _run_orm_safely 摆渡，无需 allow_async_unsafe 放行。
     service = CaseDownloadService()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="case-download-executor") as pool:
-        future = pool.submit(service.execute_task, task_id=task_id)
+        future = pool.submit(db_worker(service.execute_task), task_id=task_id)
         try:
             return future.result()
         finally:

@@ -108,7 +108,6 @@ async def _resolve_mcp_user() -> tuple[bool, Any | None]:
     raw = passthrough_authorization()
     if not raw:
         return False, None
-    from asgiref.sync import sync_to_async
     from ninja_jwt.exceptions import TokenError
     from ninja_jwt.tokens import AccessToken
 
@@ -117,7 +116,7 @@ async def _resolve_mcp_user() -> tuple[bool, Any | None]:
     try:
         token = AccessToken(raw.removeprefix("Bearer ").strip())
         user_id = token["user_id"]
-        user = await sync_to_async(Lawyer.objects.get, thread_sensitive=False)(id=user_id)
+        user = await Lawyer.objects.aget(id=user_id)
     except (TokenError, KeyError, Lawyer.DoesNotExist):
         logger.warning("核实器重建当前用户身份失败，按无法核实处理", exc_info=True)
         return True, None

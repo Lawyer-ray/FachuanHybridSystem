@@ -16,6 +16,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.http import HttpRequest
 from ninja import Router
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security.auth import JWTOrSessionAuth
 
@@ -224,10 +225,10 @@ async def extract_text(request: HttpRequest) -> dict[str, Any]:  # pragma: no co
         async with _image_sem():
             try:
                 image_bytes = _decode_image_data(img.get("data", ""))
-                # thread_sensitive=False：外层 Semaphore(8)+gather 的并发才有意义；
+                # OCR 会读取系统配置；parallel_db 归还连接并保留 Semaphore(8)+gather 的并发。
                 # 默认值会把所有调用串到单一共享线程（PaddleOCR 路径内部
                 # time.sleep 轮询最长 120s，会造成进程级队头阻塞）。
-                text_result = await sync_to_async(ocr.extract_text, thread_sensitive=False)(image_bytes)
+                text_result = await parallel_db(ocr.extract_text)(image_bytes)
                 return {
                     "filename": img.get("filename", ""),
                     "ocr_text": text_result.text,

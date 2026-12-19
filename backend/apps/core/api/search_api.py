@@ -9,6 +9,8 @@ from asgiref.sync import sync_to_async
 from django.http import HttpRequest
 from ninja import Router, Schema
 
+from apps.core.infrastructure.db_workers import parallel_db
+
 router = Router()
 
 
@@ -80,20 +82,19 @@ async def global_search(request: HttpRequest, q: str = "", limit: int = 5) -> di
     org_access = await sync_to_async(resolve_request_org_access)(request, user)
 
     # 6 个独立 DB 搜索并发执行，延迟降为最慢那一个
-    # W2 修复：thread_sensitive=False 让每个调用在独立线程中真正并行
+    # 各查询在独立工作线程归还连接，不能等请求收尾线程代劳。
     #
     # return_exceptions=True 是**降级隔离**，不是吞错：任一类查询炸了（典型是
     # 模型加了字段但迁移没上、某表缺列），此前 gather 直接把异常抛出去，整个
     # 检索面板 500「啥都搜不出来」——一个坏类别连坐了另外五个好类别。
     # 现在坏的那个只让自己那类返回空（并记 ERROR 日志留痕），其余类别照常出结果。
-    stf = sync_to_async(thread_sensitive=False)
     raw = await asyncio.gather(
-        stf(search_clients)(q, limit, user=user, org_access=org_access),
-        stf(search_cases)(q, limit, user=user, org_access=org_access),
-        stf(search_contracts)(q, limit, user=user, org_access=org_access),
-        stf(search_inbox)(q, limit, user=user, org_access=org_access),
-        stf(search_court_sms)(q, limit, user=user, org_access=org_access),
-        stf(search_contacts)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_clients)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_cases)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_contracts)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_inbox)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_court_sms)(q, limit, user=user, org_access=org_access),
+        parallel_db(search_contacts)(q, limit, user=user, org_access=org_access),
         return_exceptions=True,
     )
 

@@ -53,7 +53,7 @@ async def lookup_contract(request: HttpRequest, payload: StampApplyIn) -> Any:
 async def apply_stamp(request: HttpRequest, payload: StampApplyIn) -> Any:
     """发起盖章申请（异步执行，返回 session 供轮询）。"""
     service = _get_task_executor_service()
-    return await sync_to_async(service.execute_stamp, thread_sensitive=False)(
+    return await sync_to_async(service.execute_stamp)(
         payload.file_path,
         request.user,
         payload.site_name,

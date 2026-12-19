@@ -675,7 +675,7 @@ async def _close_round(
 ) -> None:
     """收尾：停掉仍在跑的栏、补落断连时未落库的栏、释放席位与订阅。
 
-    由 ``stream_multi`` 的 ``finally`` 通过 ``ensure_future`` + ``shield`` 调用：
+    由 ``stream_multi`` 的 ``finally`` 通过 ``persist.await_cleanup`` 调用：
     真取消（客户端断开）时若让 ``CancelledError`` 直接打断，已经流出的次栏正文
     就永久丢了（下次打开会话只剩主栏）。与 ``stream.py`` 的取消落库路径同一口径。
 
@@ -701,7 +701,7 @@ async def _close_round(
     for kind in agents[1:]:  # 主答由 ``stream_chat`` 自己落库，不重复落
         if kind in persisted:
             continue
-        await _persist_answer(session, kind, memos[kind], turn_no=turn_no)
+        await persist.run_background_db(_persist_answer, session, kind, memos[kind], turn_no=turn_no)
     await stack.aclose()
     await bus.unregister(session_id, external_queue)
 
@@ -991,13 +991,11 @@ async def stream_multi(
             clear_multi_lane_session(str(session.session_id))
         # 提前退出（客户端断开 / 被取消）的收尾：停掉仍在跑的栏，并按栏补落库。
         #
-        # 这一段**屏蔽外层取消**：真取消时若让 ``CancelledError`` 直接打断，
-        # 已流出的次栏正文就永久丢了（下次打开会话只剩主栏）。做法与
-        # ``stream.py`` 的取消落库路径同一口径（ensure_future + shield）。
+        # 屏蔽外层取消并等各栏真正收尾，防止请求先退出、次栏正文来不及落库。
         #
         # finally 里**不能 yield**（GeneratorExit 路径上会抛 RuntimeError，
         # 表现为 SSE 被截断），收尾只做 await。
-        closing = asyncio.ensure_future(
+        await persist.await_cleanup(
             _close_round(
                 session=session,
                 agents=agents,
@@ -1014,9 +1012,6 @@ async def stream_multi(
                 turn_no=turn,
             )
         )
-        closing.add_done_callback(persist._log_task_failure)
-        with contextlib.suppress(asyncio.CancelledError):
-            await asyncio.shield(closing)
 
     failed = [kind for kind, is_ok in ok.items() if not is_ok]
     if failed and len(failed) == len(agents):

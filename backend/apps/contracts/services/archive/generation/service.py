@@ -1,16 +1,16 @@
 """归档文书批量生成服务 facade。
 
 保持 ArchiveGenerationService 的公共 API 不变，内部实现委托给子模块。
-新增 async 版本（_a 前缀），CPU 密集操作通过 asyncio.to_thread 卸载。
+异步版本通过 parallel_db 卸载含材料查询的归档处理。
 """
 
 from __future__ import annotations
 
-import asyncio
 from pathlib import Path
 from typing import Any
 
 from apps.contracts.models import Contract
+from apps.core.infrastructure.db_workers import parallel_db
 
 from . import document_generator as doc_gen
 from . import download_handler, folder_builder, pdf_utils, products, template_finder
@@ -70,7 +70,7 @@ class ArchiveGenerationService:
 
     async def agenerate_archive_folder(self, contract: Contract) -> dict[str, Any]:
         """异步版归档文件夹生成（CPU 密集，卸载到线程池）。"""
-        return await asyncio.to_thread(folder_builder.generate_archive_folder, contract)
+        return await parallel_db(folder_builder.generate_archive_folder)(contract)
 
     # ---- PDF 工具 ----
 
@@ -79,4 +79,4 @@ class ArchiveGenerationService:
 
     async def ascale_pages_to_a4(self, contract: Contract) -> dict[str, Any]:
         """异步版 A4 缩放（CPU 密集，卸载到线程池）。"""
-        return await asyncio.to_thread(pdf_utils.scale_pages_to_a4, contract)
+        return await parallel_db(pdf_utils.scale_pages_to_a4)(contract)

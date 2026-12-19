@@ -25,6 +25,7 @@ from apps.core.middleware.db_statement_timeout import (
 )
 
 _MIDDLEWARE_PATH = "apps.core.middleware.db_statement_timeout.DbStatementTimeoutMiddleware"
+_LIVENESS_PATHS = ["/health", "/health/", "/api/v1/health/live", "/api/v1/health/live/"]
 
 
 def _ok_view(request: HttpRequest) -> HttpResponse:
@@ -232,7 +233,7 @@ class TestTimeoutResolution:
 
 
 # ============================================================
-# 探针路径超时：/health* 与 /api/v1/health* 用更短的值
+# 纯存活探针不触碰 DB，其他健康检查使用更短的超时
 # ============================================================
 
 
@@ -240,16 +241,16 @@ class TestHealthProbeTimeout:
     def test_default_health_timeout_is_1_5_seconds(self) -> None:
         assert DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS == 1_500
 
+    @pytest.mark.parametrize("path", [*_LIVENESS_PATHS, "/health/?probe=1"])
+    def test_liveness_skips_timeout_sql(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        middleware, fake_conn = _make(monkeypatch)
+        response = _run(middleware, fake_conn, path=path)
+        assert response.status_code == 200
+        assert fake_conn.executed == []
+
     @pytest.mark.parametrize(
         "path",
-        [
-            "/api/v1/health/ready",
-            "/api/v1/health/live",
-            "/api/v1/health",
-            "/api/v1/health/detail",
-            "/health/",
-            "/health",
-        ],
+        ["/api/v1/health/ready", "/api/v1/health/ready/", "/api/v1/health", "/api/v1/health/detail"],
     )
     def test_probe_path_uses_short_timeout(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
         middleware, fake_conn = _make(monkeypatch)
@@ -263,7 +264,16 @@ class TestHealthProbeTimeout:
 
     @pytest.mark.parametrize(
         "path",
-        ["/api/v1/contracts", "/admin/", "/api/v1/cases/", "/"],
+        [
+            "/api/v1/contracts",
+            "/admin/",
+            "/api/v1/cases/",
+            "/",
+            "/health-check",
+            "/health/detail",
+            "/api/v1/health/live/extra",
+            "/api/v1/health/ready-next",
+        ],
     )
     def test_regular_path_keeps_60s(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
         middleware, fake_conn = _make(monkeypatch)
@@ -461,6 +471,25 @@ class TestAsyncPath:
 
         assert response.status_code == 200
         assert fake_conn.executed == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", _LIVENESS_PATHS)
+    async def test_async_liveness_skips_worker_and_sql(self, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
+        middleware, fake_conn, order = self._make_async(monkeypatch)
+        request = HttpRequest()
+        request.path = "/mounted" + path
+        request.path_info = path
+        with (
+            patch.object(mw_module, "settings", SimpleNamespace(DEBUG=False)),
+            patch.object(mw_module, "connection", fake_conn),
+            patch.object(mw_module, "sync_to_async") as offload,
+        ):
+            response = await middleware(request)
+
+        assert response.status_code == 200
+        assert order == ["view"]
+        assert fake_conn.executed == []
+        offload.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_async_probe_path_uses_short_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:

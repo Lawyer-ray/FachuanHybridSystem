@@ -47,7 +47,8 @@ class UTF8JSONRenderer(BaseRenderer):
         from apps.insight.services.capture import capture_api_response
 
         capture_api_response(request, data, response_status)
-        return json.dumps(data, ensure_ascii=False, default=str)
+        # 保留 default=str 的日期时间、Decimal 和枚举格式，只移除分隔符空格。
+        return json.dumps(data, ensure_ascii=False, default=str, separators=(",", ":"))
 
 
 # ============================================================

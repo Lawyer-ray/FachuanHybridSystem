@@ -63,7 +63,7 @@ class DocumentParsingTaskDispatchService:
         生成 seed 并挂到任务上，worker 据此把 callback 参数发给云端；未配置时
         seed 保持空串，worker 走原有轮询，行为与引入回调之前一致。
         """
-        parsing_task = await sync_to_async(DocumentParsingTask.objects.create, thread_sensitive=False)(
+        parsing_task = await sync_to_async(DocumentParsingTask.objects.create)(
             file_name=file_name,
             file_path=str(file_path),
             file_size=file_size,
@@ -71,10 +71,8 @@ class DocumentParsingTaskDispatchService:
             created_by=created_by,
         )
         try:
-            callback_seed = await sync_to_async(self._prepare_callback, thread_sensitive=False)(
-                parsing_task.id, backend
-            )
-            task_id = await sync_to_async(submit_task, thread_sensitive=False)(
+            callback_seed = await sync_to_async(self._prepare_callback)(parsing_task.id, backend)
+            task_id = await sync_to_async(submit_task)(
                 PARSE_TASK_TARGET,
                 str(file_path),
                 Path(file_name).suffix.lstrip("."),
@@ -90,7 +88,7 @@ class DocumentParsingTaskDispatchService:
         except SUBMIT_ERRORS as e:
             await sync_to_async(self._mark_submit_failed)(parsing_task.id, e)
             raise
-        await sync_to_async(self._record_q_task_id, thread_sensitive=False)(parsing_task.id, task_id)
+        await sync_to_async(self._record_q_task_id)(parsing_task.id, task_id)
         return str(parsing_task.id)
 
     async def submit_extract_text_task(
@@ -110,7 +108,7 @@ class DocumentParsingTaskDispatchService:
         ``document_parsing_{id}`` 约定回写状态（extract 结果的 method 键
         由 hook 兼容映射到 backend_used）。
         """
-        parsing_task = await sync_to_async(DocumentParsingTask.objects.create, thread_sensitive=False)(
+        parsing_task = await sync_to_async(DocumentParsingTask.objects.create)(
             file_name=file_name,
             file_path=str(file_path),
             file_size=file_size,
@@ -118,7 +116,7 @@ class DocumentParsingTaskDispatchService:
             created_by=created_by,
         )
         try:
-            task_id = await sync_to_async(submit_task, thread_sensitive=False)(
+            task_id = await sync_to_async(submit_task)(
                 EXTRACT_TEXT_TASK_TARGET,
                 str(file_path),
                 backend,
@@ -130,7 +128,7 @@ class DocumentParsingTaskDispatchService:
         except SUBMIT_ERRORS as e:
             await sync_to_async(self._mark_submit_failed)(parsing_task.id, e)
             raise
-        await sync_to_async(self._record_q_task_id, thread_sensitive=False)(parsing_task.id, task_id)
+        await sync_to_async(self._record_q_task_id)(parsing_task.id, task_id)
         return str(parsing_task.id)
 
     def _prepare_callback(self, record_id: int, backend: str) -> str:

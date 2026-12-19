@@ -21,6 +21,7 @@ from apps.contract_review.services.extraction.title_extractor import generate_ou
 from apps.contract_review.services.formatting.docx_revision_tool import enable_track_changes
 from apps.core.exceptions import ValidationException
 from apps.core.filesystem.upload_paths import MediaEntity
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.llm.service import LLMService, get_llm_service
 from apps.core.services.storage_service import sanitize_upload_filename, to_media_abs, validate_upload
 
@@ -640,8 +641,8 @@ def process_review(task_id_str: str) -> None:  # pragma: no cover
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 futures: dict[Future[object], str] = {
-                    pool.submit(_run_review): "review",
-                    pool.submit(_run_report): "report",
+                    pool.submit(db_worker(_run_review)): "review",
+                    pool.submit(db_worker(_run_report)): "report",
                 }
                 for future in as_completed(futures):
                     kind = futures[future]

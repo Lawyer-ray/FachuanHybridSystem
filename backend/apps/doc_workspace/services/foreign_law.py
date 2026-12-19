@@ -60,6 +60,8 @@ from typing import Any, Protocol
 
 import httpx
 
+from apps.core.infrastructure.db_workers import db_worker
+
 from ..models import Consequence, Delivery, Jurisdiction, RiskSource, RuleClass, Severity, SourceWeight, Stage, Verdict
 from .foreign_law_findings import (
     STATUS_MISSING_LAW,
@@ -674,7 +676,7 @@ def gather(
 
     def _run() -> list[CitationEvidence]:
         for citation in citations:
-            future = citation_pool.submit(_verify_one, citation)
+            future = citation_pool.submit(db_worker(_verify_one), citation)
             try:
                 item = future.result(timeout=CITATION_TIMEOUT_SECONDS)
             except FutureTimeout:

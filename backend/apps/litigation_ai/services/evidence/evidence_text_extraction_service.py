@@ -1,8 +1,9 @@
 """Business logic services."""
 
-import asyncio
 import logging
 from typing import Any
+
+from apps.core.infrastructure.db_workers import parallel_db
 
 logger = logging.getLogger("apps.litigation_ai")
 
@@ -86,4 +87,4 @@ class EvidenceTextExtractionService:
         self, file_path: str, max_pages: int | None = None
     ) -> list[dict[str, Any]]:  # pragma: no cover
         """异步版本 — 将 PDF 解析和 OCR 卸载到线程池."""
-        return await asyncio.to_thread(self.extract_chunks, file_path, max_pages)
+        return await parallel_db(self.extract_chunks)(file_path, max_pages)

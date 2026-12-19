@@ -7,6 +7,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.legal_research.models import LegalResearchTask
 from apps.legal_research.services.executor_components.policy_mixin import DualReviewPolicy
 from apps.legal_research.services.executor_components.result_persistence import _extract_similarity_metadata
@@ -549,7 +550,7 @@ class ExecutorScoringMixin:  # pragma: no cover
         effective_concurrency = max(1, min(concurrency, len(candidates)))
         with ThreadPoolExecutor(max_workers=effective_concurrency) as pool:
             future_map = {
-                pool.submit(_score_one, detail): (detail, coarse_score, coarse_reason)
+                pool.submit(db_worker(_score_one), detail): (detail, coarse_score, coarse_reason)
                 for detail, coarse_score, coarse_reason in candidates
             }
             for future in as_completed(future_map):

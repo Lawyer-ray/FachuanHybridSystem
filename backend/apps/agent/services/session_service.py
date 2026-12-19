@@ -344,12 +344,12 @@ async def fork_session(*, session_id: str, user_id: int | None) -> AgentSession 
         metadata={"forked_from": str(original.session_id)},
     )
 
-    # 复制 pydantic-ai 结构化历史（热 LRU / 跨进程共享缓存）
-    from asgiref.sync import sync_to_async
+    # 两级缓存都未命中时会从 DB 回填，复制历史的工作线程也要归还连接。
+    from apps.core.infrastructure.db_workers import parallel_db
 
     from ..backends.pydantic_ai_history import fork_session_history
 
-    await sync_to_async(fork_session_history, thread_sensitive=False)(
+    await parallel_db(fork_session_history)(
         str(original.session_id),
         str(forked.session_id),
     )

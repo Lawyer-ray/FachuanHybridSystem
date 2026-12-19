@@ -148,6 +148,7 @@ def _drain_stream(session: AgentSession, user_message: str, user_id: int | None)
     用 ``asyncio.run``：django-q worker 是同步的，而 stream_chat 是异步生成器。
     这与项目里其他后台任务（gsxt 登录、报表生成）的做法一致。
     """
+    from .chat.persist import run_background_db
     from .chat_service import close_pool, stream_chat
 
     async def _run() -> int:
@@ -162,7 +163,7 @@ def _drain_stream(session: AgentSession, user_message: str, user_id: int | None)
             await close_pool()
         return chars
 
-    return asyncio.run(_run())
+    return asyncio.run(run_background_db(_run))
 
 
 def _humanize(exc: BaseException) -> str:

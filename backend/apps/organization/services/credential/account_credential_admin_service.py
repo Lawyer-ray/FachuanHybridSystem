@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.utils import timezone
 
+from apps.core.infrastructure.db_workers import db_worker
+
 if TYPE_CHECKING:
     from apps.core.interfaces import IAutomationService, IAutoTokenAcquisitionService
     from apps.organization.models import AccountCredential
@@ -164,7 +166,7 @@ class AccountCredentialAdminService:
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             futures = {
                 executor.submit(
-                    self._execute_single_login,
+                    db_worker(self._execute_single_login),
                     credential=credential,
                     admin_user=admin_user,
                     trigger_reason="batch_manual_trigger_admin",

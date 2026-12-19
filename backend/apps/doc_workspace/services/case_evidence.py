@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
 from apps.core.exceptions import BusinessException
+from apps.core.infrastructure.db_workers import db_worker
 
 logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ def gather(
 
     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="doc-review-cases")
     try:
-        future = pool.submit(_run)
+        future = pool.submit(db_worker(_run))
         evidence.hits = future.result(timeout=timeout_seconds)
     except FutureTimeout:
         evidence.timeout = True

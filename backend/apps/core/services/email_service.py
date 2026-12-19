@@ -13,6 +13,8 @@ from django.core.mail import send_mail
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
 
+from apps.core.infrastructure.db_workers import db_worker
+
 from .email_config_service import EmailConfigService
 
 logger = logging.getLogger(__name__)
@@ -164,7 +166,9 @@ class EmailService:
         expires_minutes: int = 30,
     ) -> bool:
         """Async version of send_password_reset_email — delegates to thread pool to avoid blocking the event loop."""
-        return await asyncio.to_thread(cls.send_password_reset_email, to_email, username, reset_url, expires_minutes)
+        return await asyncio.to_thread(
+            db_worker(cls.send_password_reset_email), to_email, username, reset_url, expires_minutes
+        )
 
     @classmethod
     async def asend_password_changed_notification(  # pragma: no cover
@@ -173,4 +177,4 @@ class EmailService:
         username: str,
     ) -> bool:
         """Async version of send_password_changed_notification — delegates to thread pool."""
-        return await asyncio.to_thread(cls.send_password_changed_notification, to_email, username)
+        return await asyncio.to_thread(db_worker(cls.send_password_changed_notification), to_email, username)

@@ -70,10 +70,12 @@ from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError
 from django.utils import timezone
+
+from apps.core.infrastructure.db_workers import parallel_db
+from apps.core.infrastructure.pooled_http import release_request_slot
 
 from ...backends import BackendError, StreamFrame
 from ...models import AgentMessage, AgentSession
@@ -373,7 +375,9 @@ class DetachedTurn:
         self.detached = True
         if self.memo is not None:
             self.memo.parts = list(self.parts)
-        self.task = asyncio.create_task(self._run(events), name=f"agent-detached:{self.run_id}")
+        self.task = asyncio.create_task(
+            persist.run_background_db(self._run, events), name=f"agent-detached:{self.run_id}"
+        )
         _running.add(self.task)
         _running_turns[self.task] = self
         self.task.add_done_callback(_forget)
@@ -392,9 +396,9 @@ class DetachedTurn:
 
     async def _run(self, events: AsyncGenerator[StreamFrame, None]) -> None:
         """后台消费到自然结束（或超时），然后正常收尾落库。"""
-        self._live_handle = await self._live_snapshot()
         drained_ok = False
         try:
+            self._live_handle = await self._live_snapshot()
             await asyncio.wait_for(self._drain(events), timeout=DETACHED_TIMEOUT_S)
             drained_ok = True
         except TimeoutError:
@@ -435,20 +439,23 @@ class DetachedTurn:
                         exc_info=True,
                     )
                 self.follow_ok = False
-            with contextlib.suppress(Exception):
-                await events.aclose()
-            with contextlib.suppress(Exception):
-                await self._release_live()
             try:
-                await self.finish(cancelled=False, follow_ok=self.follow_ok, error_kind=self.error_kind)
-            except _FINISH_ERRORS:
-                # 收尾失败不能静默：以前 suppress(Exception) 会把它吞得无影无踪。
-                logger.exception("detached 收尾落库失败 session=%s run=%s", self.session.pk, self.run_id)
+                with contextlib.suppress(Exception):
+                    await events.aclose()
+                with contextlib.suppress(Exception):
+                    await self._release_live()
+            finally:
+                # 取消也可能落在关流/注销期间，仍要保住已经收到的回答。
+                try:
+                    await self.finish(cancelled=False, follow_ok=self.follow_ok, error_kind=self.error_kind)
+                except _FINISH_ERRORS:
+                    logger.exception("detached 收尾落库失败 session=%s run=%s", self.session.pk, self.run_id)
 
     async def _drain(self, events: AsyncGenerator[StreamFrame, None]) -> None:
         """把转发流抽干（记账与逐帧落库都在流内部完成，这里只负责推进）。"""
         async for _event in events:
-            pass
+            # 断连后不再有 ASGI send 帧为工具消息归还连接。
+            await release_request_slot()
 
     async def _live_snapshot(self) -> Any | None:
         """抓本轮的 ``live_sessions`` 句柄（拿不到返回 ``None``，不报错）。"""
@@ -497,6 +504,16 @@ class DetachedTurn:
             # 「被截断」的助手消息，历史里同一轮就有两份回答。
             return self.model, None, None
 
+        # 先在原 task 判定落库权，再整体保护记账和正文；不能只 shield 最后一次
+        # acreate，否则在写 AgentRun 时被取消就丢了正文。续跑已有自己的 ORM 线程。
+        if cancelled:
+            await release_request_slot()
+            return await persist.await_cleanup(persist.run_background_db(self._save, cancelled, follow_ok, error_kind))
+        return await persist.await_cleanup(self._save(cancelled, follow_ok, error_kind))
+
+    async def _save(
+        self, cancelled: bool, follow_ok: bool, error_kind: str
+    ) -> tuple[str | None, int | None, int | None]:
         used_model, context_used, context_total = await self._pull_backend_result()
 
         # 运行记录落库（成功 / 取消 / 出错三态都记）。
@@ -522,10 +539,7 @@ class DetachedTurn:
             context_total_tokens=context_total,
         )
 
-        # 助手文本落库放在收尾：取消/出错路径已流出的部分回答同样要保住（用户
-        # 看着三段回答按停止，重开会话不能全没）。取消路径里允许 await（禁止的
-        # 只是 yield）；若外层任务仍在取消中，await 会立刻抛 CancelledError——
-        # 用 shield 保住写入，外层继续上抛、内层后台完成。
+        # 助手文本落库放在收尾：取消/出错路径已流出的部分回答同样要保住。
         assistant_text = "".join(self.parts).strip()
         assistant_metadata: dict[str, Any] = {}
         if assistant_text:
@@ -577,35 +591,23 @@ class DetachedTurn:
         if assistant_text and not self.persist_assistant:
             logger.debug("助手正文交由调用方落库 session=%s run=%s", self.session_id, self.run_id)
         elif assistant_text:
-            metadata = assistant_metadata
-            persist_coro = AgentMessage.objects.acreate(
-                session=self.session,
-                role=AgentMessage.Role.ASSISTANT,
-                content=assistant_text,
-                metadata=metadata,
-                # 单后端轮次也标注来源：历史回放要靠它区分双答轮次的两栏与
-                # 普通轮次的一条（空串 = 引入本字段前的旧数据）。
-                agent_kind=self.agent_kind,
-                turn_no=self.turn_no,
-            )
-            if cancelled:
-                task = asyncio.ensure_future(persist_coro)
-                task.add_done_callback(persist._log_task_failure)
-                with contextlib.suppress(asyncio.CancelledError):
-                    message = await asyncio.shield(task)
-                    self.assistant_message_id = message.pk
-                    if self.memo is not None:
-                        self.memo.message_id = message.pk
-            else:
-                try:
-                    message = await persist_coro
-                    self.assistant_message_id = message.pk
-                    if self.memo is not None:
-                        # 主键交回调用方：多答要用它把**轮级** finish_reason 写进
-                        # 这一行（见 ``multi._stamp_turn_finish_reason``）。
-                        self.memo.message_id = message.pk
-                except DatabaseError:
-                    logger.warning("助手消息落库失败", exc_info=True)
+            try:
+                message = await AgentMessage.objects.acreate(
+                    session=self.session,
+                    role=AgentMessage.Role.ASSISTANT,
+                    content=assistant_text,
+                    metadata=assistant_metadata,
+                    # 单后端轮次也标注来源：历史回放要靠它区分双答轮次的两栏与
+                    # 普通轮次的一条（空串 = 引入本字段前的旧数据）。
+                    agent_kind=self.agent_kind,
+                    turn_no=self.turn_no,
+                )
+                self.assistant_message_id = message.pk
+                if self.memo is not None:
+                    # 主键交回调用方：多答要用它把**轮级** finish_reason 写进这一行。
+                    self.memo.message_id = message.pk
+            except DatabaseError:
+                logger.warning("助手消息落库失败", exc_info=True)
 
         # 会话收尾后异步抽取个人记忆（→ pending，等律师确认）。
         #
@@ -614,7 +616,7 @@ class DetachedTurn:
         # 且 pi core 等 shutdown handler 无超时，同步调 LLM 会把关闭拖死。
         # 取消的运行同样入队：用户按停止不代表前面说的偏好不值得记。
         try:
-            await asyncio.shield(sync_to_async(enqueue_extraction, thread_sensitive=False)(self.session_id))
+            await parallel_db(enqueue_extraction)(self.session_id)
         except (DatabaseError, OSError, RuntimeError, ValueError):
             logger.warning("记忆抽取入队失败（不影响对话）", exc_info=True)
 

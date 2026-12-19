@@ -7,12 +7,15 @@ SETTINGS 开关关闭不记、写指标抛错不影响响应、settings 注册�
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import threading
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from django.conf import settings
+from django.core.cache import InvalidCacheBackendError
 from django.http import HttpRequest, HttpResponse
 
 from apps.core.middleware import request_metrics as mw_module
@@ -20,6 +23,15 @@ from apps.core.middleware.request_metrics import RequestMetricsMiddleware
 
 _MIDDLEWARE_PATH = "apps.core.middleware.request_metrics.RequestMetricsMiddleware"
 _REQUEST_ID_PATH = "apps.core.middleware.request_id.RequestIdMiddleware"
+_EXCLUDED_PATHS = [
+    "/health",
+    "/api/v1/health",
+    "/api/v1/health/live",
+    "/api/v1/health/ready",
+    "/resource/metrics",
+    "/api/v1/resource/metrics",
+    "/api/v1/resource/metrics/prometheus",
+]
 
 
 def _request(path: str = "/api/v1/cases/42", method: str = "GET") -> HttpRequest:
@@ -91,6 +103,72 @@ class TestAsyncChain:
         assert kwargs["status_code"] == 200
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("cancel", [False, True])
+    async def test_slow_cache_does_not_block_loop(self, metrics_enabled: None, cancel: bool) -> None:
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+        release = threading.Event()
+        expected = HttpResponse("ok", status=202)
+
+        async def view(request: HttpRequest) -> HttpResponse:
+            return expected
+
+        def slow_record(**kwargs: Any) -> None:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(timeout=3), "缓存写入阻塞了唤醒它的事件循环"
+
+        with patch.object(mw_module, "record_request", slow_record):
+            task = asyncio.create_task(RequestMetricsMiddleware(view)(_request()))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=3)
+                assert not task.done()
+                if cancel:
+                    task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await task
+                else:
+                    release.set()
+                    assert await task is expected
+            finally:
+                release.set()
+
+    @pytest.mark.asyncio
+    async def test_metric_values_frozen_before_thread_queue(self, metrics_enabled: None) -> None:
+        request = _request()
+        response = HttpResponse(status=201)
+        recorder = MagicMock()
+
+        async def view(request: HttpRequest) -> HttpResponse:
+            clock.monotonic.return_value = 1.125
+            return response
+
+        async def delayed(**kwargs: Any) -> None:
+            clock.monotonic.return_value = 5.0
+            request.path = "/changed"
+            request.method = "DELETE"
+            response.status_code = 500
+            recorder(**kwargs)
+
+        with (
+            patch.object(mw_module, "time") as clock,
+            patch.object(mw_module, "sync_to_async", return_value=delayed),
+            patch.object(mw_module, "record_request", recorder),
+        ):
+            clock.monotonic.return_value = 1.0
+            assert await RequestMetricsMiddleware(view)(request) is response
+
+        recorder.assert_called_once_with(method="GET", path="/api/v1/cases/42", status_code=201, duration_ms=125)
+
+    @pytest.mark.asyncio
+    async def test_cancelled_view_propagates_without_recording(self, metrics_enabled: None) -> None:
+        async def view(request: HttpRequest) -> HttpResponse:
+            raise asyncio.CancelledError
+
+        with patch.object(mw_module, "sync_to_async") as offload, pytest.raises(asyncio.CancelledError):
+            await RequestMetricsMiddleware(view)(_request())
+        offload.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_async_exception_path_records_500(self, metrics_enabled: None) -> None:
         recorder = MagicMock()
 
@@ -106,26 +184,53 @@ class TestAsyncChain:
 
 
 class TestExcludedPaths:
-    @pytest.mark.parametrize("path", ["/health", "/api/v1/health", "/resource/metrics"])
-    def test_probe_paths_are_not_recorded(self, metrics_enabled: None, path: str) -> None:
+    @pytest.mark.parametrize("path", _EXCLUDED_PATHS)
+    @pytest.mark.parametrize("suffix", ["", "/"])
+    def test_probe_paths_are_not_recorded(self, metrics_enabled: None, path: str, suffix: str) -> None:
         recorder = MagicMock()
 
         def view(request: HttpRequest) -> HttpResponse:
             return HttpResponse("ok")
 
         with patch.object(mw_module, "record_request", recorder):
-            RequestMetricsMiddleware(view)(_request(path=path))
+            RequestMetricsMiddleware(view)(_request(path=path + suffix))
 
         recorder.assert_not_called()
 
-    def test_probe_prefix_is_not_a_match(self, metrics_enabled: None) -> None:
-        """排除的是整条路径：``/health/detail`` 这类业务路径仍要记。"""
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", _EXCLUDED_PATHS)
+    async def test_mounted_probes_skip_thread(self, metrics_enabled: None, path: str) -> None:
+        async def view(request: HttpRequest) -> HttpResponse:
+            return HttpResponse(status=503)
+
+        request = _request(path="/mounted" + path + "/")
+        request.path_info = path + "/"
+        request.META["QUERY_STRING"] = "window_minutes=5"
+        with patch.object(mw_module, "sync_to_async") as offload:
+            response = await RequestMetricsMiddleware(view)(request)
+        assert response.status_code == 503
+        offload.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/health/detail",
+            "/api/v1/health/detail",
+            "/api/v1/resource/health",
+            "/api/v1/health/live/extra",
+            "/api/v1/health/ready-next",
+            "/api/v1/resource/metrics/prometheus-extra",
+        ],
+    )
+    def test_probe_prefix_is_not_a_match(self, metrics_enabled: None, path: str) -> None:
+        """排除的是整条路径：诊断和业务路径仍要记。"""
         recorder = MagicMock()
 
         with patch.object(mw_module, "record_request", recorder):
-            RequestMetricsMiddleware(lambda request: HttpResponse("ok"))(_request(path="/health/detail"))
+            RequestMetricsMiddleware(lambda request: HttpResponse("ok"))(_request(path=path))
 
         recorder.assert_called_once()
+        assert recorder.call_args.kwargs["path"] == path
 
 
 class TestSwitchOff:
@@ -152,8 +257,11 @@ class TestMetricsFailureIsSideChannel:
         recorder.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_record_request_error_does_not_affect_async_response(self, metrics_enabled: None) -> None:
-        recorder = MagicMock(side_effect=ConnectionError("redis down"))
+    @pytest.mark.parametrize("error", [ConnectionError("redis down"), InvalidCacheBackendError("missing backend")])
+    async def test_record_request_error_does_not_affect_async_response(
+        self, metrics_enabled: None, error: Exception
+    ) -> None:
+        recorder = MagicMock(side_effect=error)
 
         async def view(request: HttpRequest) -> HttpResponse:
             return HttpResponse("payload", status=200)
@@ -163,6 +271,17 @@ class TestMetricsFailureIsSideChannel:
 
         assert response.status_code == 200
         recorder.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_failed_offload_preserves_view_exception(self, metrics_enabled: None) -> None:
+        async def view(request: HttpRequest) -> HttpResponse:
+            raise ValueError("view failed")
+
+        with (
+            patch.object(mw_module, "sync_to_async", side_effect=RuntimeError("executor unavailable")),
+            pytest.raises(ValueError, match="view failed"),
+        ):
+            await RequestMetricsMiddleware(view)(_request())
 
 
 class TestDualModeDeclaration:

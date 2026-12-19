@@ -32,6 +32,7 @@ from ninja.files import UploadedFile
 from pydantic import ValidationError
 
 from apps.core.exceptions import NotFoundError, ValidationException
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.security.auth import JWTOrSessionAuth
 from apps.documents.models import PreservationRenewalRecord
 from apps.documents.services.generation.preservation_renewal.errors import RECOVERABLE_ERRORS
@@ -445,10 +446,8 @@ async def extract_renewal_draft(
     """
     if case_id is not None:
         await _ensure_case_access(request, case_id)
-    # 抽取要过 OCR + LLM，是长任务：走显式 executor，不占 thread_sensitive 串行队列，
-    # 也不用 thread_sensitive=False（那个和连接池叠加会漏连接）。
-    loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_EXTRACT_EXECUTOR, _run_extract, files, _request_user(request), case_id)
+    # 保留 OCR + LLM 的独立并发上限，并在写入识别记录的同一线程归还连接。
+    return await parallel_db(_run_extract, executor=_EXTRACT_EXECUTOR)(files, _request_user(request), case_id)
 
 
 @router.post("/extract/stream", summary="上传法院文书，流式回报进度并返回要素")

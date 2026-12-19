@@ -38,6 +38,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
+from apps.core.infrastructure.db_workers import db_worker
+
 logger = logging.getLogger("apps.core")
 
 #: 默认心跳间隔（秒）。必须显著小于判死阈值，否则写库抖动会把活任务判死。
@@ -99,7 +101,7 @@ def heartbeat_block(
     stop = threading.Event()
     thread = threading.Thread(
         target=_heartbeat_loop,
-        args=(beat, interval, stop, name, on_exit),
+        args=(db_worker(beat), interval, stop, name, on_exit),
         name=name,
         # daemon：主流程被强杀（reload / OOM / 硬超时）时也不留线程吊住进程退出。
         daemon=True,

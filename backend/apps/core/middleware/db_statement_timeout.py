@@ -1,5 +1,8 @@
 """请求级 PostgreSQL statement_timeout 中间件（web 防慢 SQL，不误伤 Django-Q worker）。
 
+原生池化的 ASGI 请求改用借出时设置、归还时重置，避免仅为设置超时
+而提前占用池槽。下述同线程 SET/RESET 适用于其余部署。
+
 背景：``settings._pg_options`` 里的 statement_timeout 仅 DEBUG 注入。生产不能全局
 开（Django-Q worker 与 web 共用 default alias，批量分析/OA 同步的长 SQL 会被杀），
 因此改为请求级方案：本中间件在进入视图前对当前线程的 default 连接执行
@@ -20,7 +23,7 @@ statement_timeout 保持连接级默认（生产不注入）。
 
 双模（sync_capable=async_capable=True）：DB 写操作走 psycopg 同步协议，无法在
 事件循环线程里直接执行。sync 链路在当前线程 set/reset；async 链路的 set/reset
-与生效判定全部经 ``sync_to_async(..., thread_sensitive=True)`` 落到
+与连接类型判定经 ``sync_to_async(..., thread_sensitive=True)`` 落到
 thread-sensitive 工作线程——与视图内 thread-sensitive 的 ORM 调用共享同一
 执行线程，thread-local 的 ``django.db.connection`` 因此是同一个连接对象，
 set/reset 与视图查询严格落在同一连接上，不存在连接错配，也避开在事件循环线程上
@@ -41,6 +44,9 @@ from django.conf import settings
 from django.db import connection
 from django.http import HttpRequest, HttpResponse
 
+from apps.core.infrastructure.pooled_http import in_pooled_request, statement_timeout
+from apps.core.middleware.probe_paths import HEALTH_PROBE_PATHS, LIVENESS_PATHS, probe_path
+
 logger = logging.getLogger(__name__)
 
 ENV_NAME: Final[str] = "DB_WEB_STATEMENT_TIMEOUT_MS"
@@ -50,15 +56,13 @@ ENV_NAME: Final[str] = "DB_WEB_STATEMENT_TIMEOUT_MS"
 # 60s 提供 2-3 个数量级余量；生产若出现合法长语句，调 env 即可，无需改代码。
 DEFAULT_WEB_STATEMENT_TIMEOUT_MS: Final[int] = 60_000
 
-# 探针路径专用超时（默认 1.5s）：``/health*`` 与 ``/api/v1/health*`` 是编排器 /
-# 负载均衡的同步探活口（K8s 探针默认 timeout 1s、间隔 1-10s），要的是「快失败」。
+# 依赖 DB 的健康检查专用超时（默认 1.5s）：编排器 / 负载均衡的同步探活口
+# （K8s 探针默认 timeout 1s、间隔 1-10s）要的是「快失败」。
 # 走 60s 默认值时，DB 一锁就会把 Gunicorn 工作进程按在探针请求上直到探针超时，
 # 探针风暴叠上慢 SQL → 进程池耗尽 → 整个站点不可用。env 可覆盖；0/负数代表
 # 探针路径不设请求级保护（与总开关语义一致）。
 ENV_HEALTH_NAME: Final[str] = "DB_HEALTH_STATEMENT_TIMEOUT_MS"
 DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS: Final[int] = 1_500
-# 探针路径前缀，与 urls.py 的 ``/health/`` 和 ``/api/v1/health*`` 对齐。
-HEALTH_PATH_PREFIXES: Final[tuple[str, ...]] = ("/health", "/api/v1/health")
 
 # set_config 第三参 is_local=false → session 级（跨语句、跨事务生效），与 reset 配对。
 _SET_SQL: Final[str] = "SELECT set_config('statement_timeout', %s, false)"
@@ -87,11 +91,6 @@ def _resolve_health_timeout_ms() -> int:
     return _resolve_env_ms(ENV_HEALTH_NAME, DEFAULT_HEALTH_STATEMENT_TIMEOUT_MS)
 
 
-def _is_health_probe_path(path: str) -> bool:
-    """探针路径判定：``/health*`` 与 ``/api/v1/health*``。"""
-    return path.startswith(HEALTH_PATH_PREFIXES)
-
-
 class DbStatementTimeoutMiddleware:
     """为每个 web 请求设置/重置 PostgreSQL statement_timeout。
 
@@ -100,10 +99,9 @@ class DbStatementTimeoutMiddleware:
     - default 连接 vendor 为 postgresql（sqlite/mysql 环境跳过）
     - 超时值 > 0（DB_WEB_STATEMENT_TIMEOUT_MS=0 可作为线上快速关闭开关，探针路径同样关闭）
 
-    探针路径（``/health*``、``/api/v1/health*``）用更短的 ``health_timeout_ms``（默认 1.5s，
-    ``DB_HEALTH_STATEMENT_TIMEOUT_MS`` 可覆盖），让探活在 DB 锁等待时快速失败而不是
-    把工作进程按到探针超时；其余路径仍用 ``timeout_ms``（默认 60s）。sync 与 async 链
-    共用同一个路径判定（``_timeout_for_path``）。
+    纯存活探针不依赖 DB，直接放行。其余已注册的健康检查用 ``health_timeout_ms``
+    （默认 1.5s，``DB_HEALTH_STATEMENT_TIMEOUT_MS`` 可覆盖），让探活在 DB 锁等待时
+    快速失败；普通路径仍用 ``timeout_ms``（默认 60s）。
 
     流式响应（SSE/StreamingHttpResponse）说明：finally 在响应对象返回时执行 reset，
     流式生成器在响应阶段之后执行的后继查询不受保护（与现状一致，无破坏）。
@@ -126,11 +124,12 @@ class DbStatementTimeoutMiddleware:
             inspect.markcoroutinefunction(self)
 
     def __call__(self, request: HttpRequest) -> Any:
-        if self._is_async:
-            return self._adispatch(request)
-        if not self._should_apply(request):
+        timeout_ms = self._timeout_for_path(probe_path(request))
+        if timeout_ms <= 0 or settings.DEBUG:
             return self.get_response(request)
-        if not self._apply(request):
+        if self._is_async:
+            return self._adispatch(request, timeout_ms)
+        if not self._apply(timeout_ms):
             # SET 失败（连接异常等）：不 reset（未生效就无所谓残留），请求照常放行。
             return self.get_response(request)
         try:
@@ -138,11 +137,12 @@ class DbStatementTimeoutMiddleware:
         finally:
             self._reset()
 
-    async def _adispatch(self, request: HttpRequest) -> Any:
-        """async 链：生效判定、SET、RESET 全部在 thread-sensitive 工作线程执行。"""
-        if not await sync_to_async(self._should_apply, thread_sensitive=True)(request):
-            return await self.get_response(request)
-        if not await sync_to_async(self._apply, thread_sensitive=True)(request):
+    async def _adispatch(self, request: HttpRequest, timeout_ms: int) -> Any:
+        """async 链：连接类型判定、SET、RESET 全部在 thread-sensitive 工作线程执行。"""
+        if in_pooled_request():
+            with statement_timeout(timeout_ms):
+                return await self.get_response(request)
+        if not await sync_to_async(self._apply, thread_sensitive=True)(timeout_ms):
             # SET 失败（连接异常等）：不 reset，请求照常放行（与 sync 路径一致）。
             return await self.get_response(request)
         try:
@@ -153,26 +153,21 @@ class DbStatementTimeoutMiddleware:
     def _timeout_for_path(self, path: str) -> int:
         """本路径生效的超时（ms）；<=0 表示不设请求级保护。
 
-        总开关（DB_WEB_STATEMENT_TIMEOUT_MS=0/负数）优先：关掉就全关，含探针路径；
-        否则探针路径用 ``health_timeout_ms``，其余路径用 ``timeout_ms``。
+        总开关关闭或纯存活探针不设超时；其余健康检查用 ``health_timeout_ms``，
+        普通路径用 ``timeout_ms``。
         """
-        if self.timeout_ms <= 0:
+        if self.timeout_ms <= 0 or path in LIVENESS_PATHS:
             return 0
-        if _is_health_probe_path(path):
+        if path in HEALTH_PROBE_PATHS or path == "/api/v1/health/detail":
             return self.health_timeout_ms
         return self.timeout_ms
 
-    def _should_apply(self, request: HttpRequest) -> bool:
-        if settings.DEBUG:
-            return False
+    def _apply(self, timeout_ms: int) -> bool:
         if connection.vendor != "postgresql":
             return False
-        return self._timeout_for_path(request.path) > 0
-
-    def _apply(self, request: HttpRequest) -> bool:
         try:
             with connection.cursor() as cursor:
-                cursor.execute(_SET_SQL, [str(self._timeout_for_path(request.path))])
+                cursor.execute(_SET_SQL, [str(timeout_ms)])
         except Exception:
             logger.exception("设置 statement_timeout 失败，本请求跳过请求级保护")
             return False

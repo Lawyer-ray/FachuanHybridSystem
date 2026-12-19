@@ -2,12 +2,12 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from asgiref.sync import sync_to_async
 from django.http import FileResponse, HttpRequest
 from ninja import Router
 
 from apps.contract_review.schemas.format_schemas import FormatNormalizeIn, FormatNormalizeOut
 from apps.contract_review.services.format_service import FormatTaskService
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ async def normalize_format(  # pragma: no cover
 ) -> dict[str, Any]:
     """对合同文件进行格式规范化"""
     service = _get_format_task_service()
-    return await sync_to_async(service.normalize_document, thread_sensitive=False)(
+    return await parallel_db(service.normalize_document)(
         task_id=payload.task_id,
         user=request.user,
         reference_file=payload.reference_file,

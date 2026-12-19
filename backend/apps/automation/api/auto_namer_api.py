@@ -5,12 +5,12 @@
 
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from ninja import File, Router
 from ninja.files import UploadedFile
 
 from apps.automation.schemas import AutoToolProcessIn, AutoToolProcessOut
 from apps.automation.services.ai.prompts import DEFAULT_FILENAME_PROMPT
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 router = Router(tags=["自动命名"])
@@ -38,7 +38,7 @@ async def auto_namer_process(  # pragma: no cover
     service = _get_auto_namer_service()
 
     # 调用服务处理文档并生成命名建议
-    result = await sync_to_async(service.process_document_for_naming, thread_sensitive=False)(
+    result = await parallel_db(service.process_document_for_naming)(
         uploaded_file=file, prompt=prompt, model=model, limit=limit, preview_page=preview_page
     )
 
@@ -86,7 +86,7 @@ async def auto_namer_process_by_path(
 
     from apps.automation.services.document.document_processing import extract_document_content
 
-    extraction = await sync_to_async(extract_document_content, thread_sensitive=False)(
+    extraction = await parallel_db(extract_document_content)(
         file_path.as_posix(), limit=payload.limit, preview_page=payload.preview_page
     )
 
@@ -95,7 +95,7 @@ async def auto_namer_process_by_path(
         return AutoToolProcessOut(text=None, llm_response=None, error="文档中没有提取到文字内容，无法生成命名")
 
     # 调用服务生成文件名
-    filename_suggestion = await sync_to_async(service.generate_filename, thread_sensitive=False)(
+    filename_suggestion = await parallel_db(service.generate_filename)(
         document_content=text_value, prompt=payload.prompt, model=payload.model
     )
 

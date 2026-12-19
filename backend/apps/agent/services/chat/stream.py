@@ -30,6 +30,8 @@ from django.core.cache import cache
 from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
 
+from apps.core.infrastructure.pooled_http import release_request_slot
+
 from ...backends import BackendError, BackendErrorKind, RunContext
 from ...backends import get as get_backend
 from ...backends.builtin import ensure_registered
@@ -662,6 +664,8 @@ async def stream_chat(
         # 直接用注册表里那个后端实例：收尾事实按 ``run_id`` 归集在它身上
         # （``result_for(run_id)``），并发会话各取各的，不会互相覆盖。
         effective_tool_selection = await _resolve_effective_tool_selection(session, tool_selection)
+        # 读取授权后可能长时间等待首个模型事件，不能一直占着数据库连接。
+        await release_request_slot()
         ctx = RunContext(
             run_id=run_id,
             session=session,
@@ -757,8 +761,8 @@ async def stream_chat(
             # 路径上的 await 会把「用户按停止」变成「等半天没反应」——改成派一个
             # 后台任务去关：既不会卡住前端，也不会因 GC 时机不确定而泄漏子进程。
             # 已交接（``state.detached``）时**不关**：那个流正由后台任务接着跑。
-            if not stream_exhausted and not state.detached:
-                task = asyncio.ensure_future(watched.aclose())
+            if not stream_exhausted and not state.detached and detached.stream_is_live(watched):
+                task = asyncio.create_task(persist.run_background_db(watched.aclose))
                 task.add_done_callback(persist._log_task_failure)
 
     except (GeneratorExit, asyncio.CancelledError):
@@ -808,15 +812,14 @@ async def stream_chat(
         # 注意：生成器的 finally 里**不能 yield**。客户端断开时本协程会收到
         # GeneratorExit，此时再 yield 会抛 RuntimeError（"async generator ignored
         # GeneratorExit"），表现为 SSE 被截断、curl 返回 CURLE_PARTIAL_FILE(18)。
-        if external_queue is not None:
-            await bus.unregister(str(session.session_id), external_queue)
-
-        # 收尾（取后端收尾事实 → AgentRun → 助手正文 → 记忆抽取入队）只有这一份，
-        # 主路径与断线续跑共用；上下文水位由它交回来给下面的 done 帧用。
-        # 已交接给后台任务时它是空操作——那一轮的收尾由后台任务独占执行。
-        _, context_used, context_total = await state.finish(
-            cancelled=cancelled, follow_ok=follow_ok, error_kind=error_kind
-        )
+        try:
+            if external_queue is not None:
+                await bus.unregister(str(session.session_id), external_queue)
+        finally:
+            # 退订期间被取消也要落库。已交接时这里是空操作，收尾由后台任务独占。
+            _, context_used, context_total = await state.finish(
+                cancelled=cancelled, follow_ok=follow_ok, error_kind=error_kind
+            )
 
     if follow_ok:
         # 线上**唯一**的那条 done（每栏各一条）。三个字段不能省：

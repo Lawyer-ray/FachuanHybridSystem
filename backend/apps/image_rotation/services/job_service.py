@@ -11,6 +11,7 @@ from django.core.files.base import ContentFile
 from django.db import transaction
 
 from apps.core.exceptions import NotFoundError
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.protocols import IOcrService
 
 from ..models import ImageRotationJob, ImageRotationJobStatus, ImageRotationPage
@@ -169,10 +170,8 @@ async def arun_ocr(
     """异步版本：有界并发对任务所有页面重跑 OCR + 建议重命名.
 
     OCR 是 CPU/网络密集型，不能跑在 ``sync_to_async`` 默认的 thread_sensitive=True
-    里（那样所有页会在同一个线程上串行）；这里用 ``thread_sensitive=False`` 把每页
-    丢给默认线程池，再用信号量封顶（单页引擎会话被多线程共用已是 pdf_splitting 的
-    现状，provider 解析已加锁）。读取源图与 ``page.save`` 仍留在 thread_sensitive=True
-    的主线程上，避开 Django ORM 的线程局部连接问题。
+    里（那样所有页会在同一个线程上串行）；这里用 ``parallel_db`` 并发处理每页，
+    归还 provider 解析时借用的连接。读取源图与 ``page.save`` 仍走默认线程。
     """
     from apps.core.interfaces import ServiceLocator
     from apps.image_rotation.services.auto_rename_service import AutoRenameService
@@ -196,7 +195,7 @@ async def arun_ocr(
         async with semaphore:
             try:
                 image_bytes = await sync_to_async(page.source_image.read)()
-                text_result = await sync_to_async(ocr_service.extract_text, thread_sensitive=False)(image_bytes)
+                text_result = await parallel_db(ocr_service.extract_text)(image_bytes)
                 page.ocr_text = text_result.text
 
                 if text_result.text.strip():
