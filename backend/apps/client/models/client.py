@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models.functions import Upper
 from simple_history.models import HistoricalRecords
 
 if TYPE_CHECKING:
@@ -84,6 +85,12 @@ class Client(models.Model):
             models.Index(fields=["client_type"]),
             models.Index(fields=["phone"]),
             models.Index(fields=["is_our_client"]),
-            # 全局搜索 name__icontains 走 trigram（随数据增长上保险）
             GinIndex(fields=["name"], name="client_client_name_trgm", opclasses=["gin_trgm_ops"]),
+            # 当事人列表按三个 icontains 取并集，裸列索引不匹配 UPPER(列::text)。
+            GinIndex(
+                OpClass(Upper("name"), name="gin_trgm_ops"),
+                OpClass(Upper("phone"), name="gin_trgm_ops"),
+                OpClass(Upper("id_number"), name="gin_trgm_ops"),
+                name="cases_client_upper_trgm",
+            ),
         ]
