@@ -387,6 +387,8 @@ class TestSubmitSms:
         MockCourtSMS.objects.create.return_value = sms_obj
         MockCourtSMS.objects.filter.return_value.order_by.return_value.first.return_value = None
         mock_submit.return_value = "task-uuid"
+        # timezone 整体被 mock：显式声明「视为 aware」，submit_sms 才会原样透传传入的时间
+        MockTz.is_naive.return_value = False
 
         result = svc.submit_sms("content", received_at=custom_dt)
         create_kw = MockCourtSMS.objects.create.call_args
