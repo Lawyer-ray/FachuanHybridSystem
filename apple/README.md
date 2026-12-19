@@ -47,12 +47,12 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 | Tab | 视图 | 说明 |
 |---|---|---|
-| 法穿 Bot | `Apps/Shared/BotTabPlaceholderView.swift` | SwiftUI 原生会话页；当前是壳占位，显示「法穿 Bot · 原生会话（集成中）」。集成阶段接 `CopilotStore` + `FachuanKitUI`。 |
+| 法穿 Bot | `Apps/Shared/BotTabView.swift` → `FachuanKitUI.BotChatView` | SwiftUI 原生会话页：登录门（`AuthManager`）→ `CopilotStore` 绑定 `BotChatView`（流式消息、Composer、审批/提问 Sheet、会话列表）。 |
 | 法穿 Web | `Apps/Shared/WebTabView.swift` | `WKWebView` 加载现有 React 前端。iOS 用 `UIViewRepresentable`，macOS 用 `NSViewRepresentable`，同一份文件内 `#if os(iOS)` / `#if os(macOS)` 分支。 |
 
 - iOS：`WindowGroup` 内 `TabView`（底部 Tab）。
 - macOS：`WindowGroup` 内 `TabView`（顶部 Tab），窗口默认 1100×760（`.defaultSize(width: 1100, height: 760)`，最小 900×600）。
-- 整个 App 入口（`FachuanApp.swift`）当前**不 import `FachuanKit` / `FachuanKitUI`**（等各 lane 交付后再接入），桥的接口用闭包表达。
+- 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（登录后 `tokenRevision` 变化触发重新注入 localStorage）。
 
 ## 配置与环境变量
 
@@ -97,11 +97,10 @@ xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
 - `WKNavigationDelegate.decidePolicyFor`：非 `http/https` scheme，或 host 不在白名单（Web 入口主 host + `127.0.0.1` + `localhost`）的导航 → `.cancel` 并用系统浏览器打开。
 - `dismantle` 时移除 `nativeAuth` message handler，避免 `WKWebView` 循环引用。
 
-## 当前集成点（TODO）
+## 已集成 / 未做
 
-- **Token**：目前只在 `WebSessionState`（`FachuanApp.swift`）内存里。kit-net lane 的 `KeychainStore` / `AuthManager` 交付后替换：启动 `restoreSession()`、`onTokenReceived` 写 `AuthManager.save(tokens:)`、`onLogout` 走 `AuthManager.logout()`；Token 单点——只有 `AuthManager` 能调 `/token/refresh`。
-- **Bot Tab**：占位待 ui-bot（`FachuanKitUI`）+ kit-state（`CopilotStore`）接入。
-- **Web 文件上传/下载**：`<input type="file">` 与下载暂不支持（先不做）。
+- **已集成**：`KeychainStore` / `AuthManager`（单飞刷新，refresh 轮换落库）/ `APIClient` + `SSEClient` + `LiveCopilotAPI` / `Transcript` + `StreamAccumulator` + `CopilotStore` / `FachuanKitUI`（Theme + MessageRow + ComposerView + ApprovalSheet + QuestionSheet + SessionListView + BotChatView）/ `AppModel` 两 Tab 共用登录态。
+- **未做**：Web Tab 的 `<input type="file">` 上传与下载（`WKWebView` 需要 `WKWebUIDelegate` 的 runOpenPanel / 下载代理）；Bot 原生附件选择目前读取文件 Data 后以 `attachment-N` 上传；多 agent 并排；passkey / 社交登录（走 Web Tab）；Web Tab 的 401 刷新经 `nativeAuth` 回传原生接管（当前：Web 侧 JS 自己按 `lib/api.ts` 租约刷新，成功后 `nativeAuth` 写回 Keychain）。
 
 ## 目录（本 lane 维护的范围）
 
@@ -111,8 +110,9 @@ apple/
 ├── README.md
 ├── Apps/
 │   ├── Shared/
-│   │   ├── FachuanApp.swift        # @main + 两个 Tab + WebSessionState（临时 token 容器）
-│   │   ├── BotTabPlaceholderView.swift
+│   │   ├── FachuanApp.swift        # @main + 两个 Tab
+│   │   ├── AppModel.swift          # AuthManager + CopilotStore + Web token 读写
+│   │   ├── BotTabView.swift        # 登录门 + BotChatView 绑定
 │   │   ├── WebTabView.swift        # WKWebView 跨平台封装 + nativeAuth 桥
 │   │   └── SettingsStore.swift     # UserDefaults + 环境变量
 │   ├── iOS/Info.plist
