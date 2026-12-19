@@ -48,8 +48,10 @@ export interface KnownParty {
  * 服务端按 `name__icontains` 检索，命中项有两类：真名的超集（材料里写的是简称 /
  * 带职务尾巴），以及手机号/证件号撞上的无关项。只认前一类，且要求候选名够长
  * （≥4 字）—— 认错主体比不填更糟，律师根本不会去核对一个「看起来对」的委托人。
+ *
+ * 命中项泛型化只为让调用方拿回自己命中的那条（api/cases.ts 要复用它的 client id）。
  */
-export function pickSameParty(name: string, hits: readonly SearcherHit[]): SearcherHit | null {
+export function pickSameParty<T extends SearcherHit>(name: string, hits: readonly T[]): T | null {
   const exact = hits.find((h) => h.name === name)
   if (exact) return exact
   return hits.find((h) => h.name.includes(name) && name.length >= 4) ?? null

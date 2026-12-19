@@ -3,8 +3,9 @@ import { toast } from 'sonner'
 import { createApiClient } from '@/lib/api'
 import type { BundleMat, CaseRow } from '../types'
 import { firstRotationOf } from '../draft/page-rotation'
+import { pickSameParty } from '../draft/party-lookup'
 import { bindProvenance } from './assign-provenance'
-import { clientApi } from './client'
+import { clientApi, lookupClients } from './client'
 import { contractsApi } from './contracts'
 import { inboxApi } from './inbox-packs'
 import { extractPdfPages } from './pdf-split'
@@ -164,7 +165,12 @@ async function segmentUploadBlob(
     }
   }
 
-  if (unknownPageCount || coversWholeSource) {
+  // 页数未知：段的 pageStart..pageEnd 是拿兜底的 pages=1 猜出来的，按它切页就是把
+  // 整卷静默截成第 1 页（且 cut 成功 → degraded:false，律师什么都看不到）。
+  // 所以这里一律整包上传，与页数=0 同口径；有旋转也没地方落地，交给调用方提示。
+  if (unknownPageCount) return { blob: original, degraded: false, rotationSkipped: Boolean(rotations) }
+
+  if (coversWholeSource) {
     // 覆盖整份时可以省掉切页往返；但**有旋转时不能省**——服务端要先烧角度再切，
     // 不切就没有任何地方能落地这个角度。
     if (!rotations) return { blob: original, degraded: false, rotationSkipped: false }
@@ -179,8 +185,14 @@ async function segmentUploadBlob(
   return { blob: cut, degraded: false, rotationSkipped: false }
 }
 
-/** 建客户（归案生成合同时要用） */
+/** 建客户（归案生成合同时要用）：客户库已有该主体就复用其 id，不重复新建 ——`Client.name`
+ * 无唯一约束、后端也不查重，不先检索就会每次归案多出一条同名档案，把同一当事人的案件/合同关联
+ * 拆到多个 client id 上。同一主体按 pickSameParty 判定，`is_our_client` 是属性、不参与判定。
+ */
 async function ensureClient(p: { name: string; isOur: boolean }): Promise<number | null> {
+  // 检索失败与「查无此人」同口径：回落到下面的新建分支，不能因为检索挂了就不归案
+  const hit = pickSameParty(p.name, await lookupClients(p.name).catch(() => []))
+  if (hit) return Number(hit.id)
   try {
     const r = await clientApi
       .post('clients', {
@@ -207,12 +219,10 @@ export async function currentLawyerId(): Promise<number> {
     const me = await orgApi.get('me').json<{ id?: number }>()
     if (me?.id != null) return Number(me.id)
   } catch {
-    // /me 请求失败不能回落成「律师列表第一条」：那会把无关律师写成主办/签约律师
-    throw new Error('无法确定当前律师，请重新登录')
+    /* /me 请求失败与下面「200 但没给 id」同属无法确定当前律师，统一在函数末尾抛错 */
   }
-  const list = await orgApi.get('lawyers').json<{ id: number }[] | { items?: { id: number }[] }>()
-  const arr = Array.isArray(list) ? list : (list.items ?? [])
-  if (arr[0]?.id != null) return Number(arr[0].id)
+  // 绝不回落成律师列表第一条：那会把无关律师写成主办/签约律师
+  // （合同 lawyer_ids 与案件 assignments 都直接用它，见 createCaseForAssign）
   throw new Error('无法确定当前律师，请重新登录')
 }
 
@@ -275,6 +285,8 @@ interface CreatedCase {
   caseId: number
   caseName: string
   contractId: number | null
+  /** 建客户失败而没进案件当事人的名字（我方/对方）：案件会缺该当事人，收尾必须点名 */
+  missingParties: string[]
 }
 
 /**
@@ -290,18 +302,23 @@ async function createCaseForAssign(
   if (opts.target !== 'new') {
     const caseId = opts.caseId ?? 0
     const c = await casesApi.get(`cases/${caseId}`).json<{ name?: string }>()
-    return { caseId, caseName: c?.name ?? '', contractId: null }
+    return { caseId, caseName: c?.name ?? '', contractId: null, missingParties: [] }
   }
 
   let contractId: number | null = null
   const me = await currentLawyerId()
 
   // ① 客户：委托人（我方）+ 对方当事人
+  // ensureClient 失败只回 null：当事人就这样静默从案件里消失（案件照常建成），
+  // 所以每个没建出来的名字都记下来，由归案收尾点名提示。
+  const missingParties: string[] = []
   const ourId = opts.parties.our ? await ensureClient({ name: opts.parties.our, isOur: true }) : null
+  if (opts.parties.our && ourId == null) missingParties.push(opts.parties.our)
   const theirIds: number[] = []
   for (const n of opts.parties.their.split(/[、,，]/).map((x) => x.trim()).filter(Boolean)) {
     const id = await ensureClient({ name: n, isOur: false })
-    if (id) theirIds.push(id)
+    if (id == null) missingParties.push(n)
+    else theirIds.push(id)
   }
 
   // ② 合同（委托关系）—— 失败不阻断
@@ -326,8 +343,10 @@ async function createCaseForAssign(
       })
       .json<{ id?: number }>()
     contractId = c?.id != null ? Number(c.id) : null
-  } catch {
-    /* 合同建不出来也能归案，只是 OA 立案用不了 */
+  } catch (e) {
+    // 合同建不出来也能归案，只是 OA 立案用不了；但要留下痕迹——
+    // 空 catch 会让调用方看到「已归案」的成功提示，直到立案才发现没有委托合同。
+    console.warn('[assignPack] 委托合同未建成，案件将没有 OA 立案依据', e)
   }
 
   // ③ 案件：一次建齐 案件 + 当事人 + 主办律师 + 管辖法院
@@ -358,7 +377,7 @@ async function createCaseForAssign(
     .json<{ id?: number; name?: string }>()
   const caseId = Number(created?.id)
   if (!Number.isFinite(caseId)) throw new Error('建案失败：后端未返回案件 id')
-  return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId }
+  return { caseId, caseName: created?.name ?? (opts.caseName ?? ''), contractId, missingParties }
 }
 
 /**
@@ -419,8 +438,17 @@ async function bindSegments(
  * 唯一留在编排层的判断是「有降级要提示」——它属于整次归案的收尾，不是绑段本身。
  */
 export async function assignPack(opts: AssignPackOptions): Promise<AssignResult> {
-  const { caseId, caseName, contractId } = await createCaseForAssign(opts)
+  const { caseId, caseName, contractId, missingParties } = await createCaseForAssign(opts)
   const { boundCount, unsplitCount, rotationSkippedCount } = await bindSegments(opts, caseId)
+
+  // 建客户失败原本被 ensureClient 吞成 null：案件照常建成，律师侧零提示，
+  // 看到的只是「已归案」。缺了哪个当事人必须大声说出来。
+  if (missingParties.length > 0) {
+    toast.warning(
+      `有 ${missingParties.length} 位当事人未能建进客户库（${missingParties.join('、')}），案件里会缺这些当事人，可到办案详情手动补`,
+      { id: 'assign-party' },
+    )
+  }
 
   // 降级是静默的（材料照样绑上），但律师得知道有几份点开还是整卷——
   // 否则「为什么这份证据也有 164 页」只能靠猜。
@@ -435,6 +463,13 @@ export async function assignPack(opts: AssignPackOptions): Promise<AssignResult>
   const failedCount = opts.segments.length - boundCount
   if (failedCount > 0) {
     toast.warning(`有 ${failedCount} 份材料未能归案（上传或绑定失败），可到办案详情手动补传`, { id: 'assign-failed' })
+  }
+  // 合同建失败同样是静默降级：案件建了、材料绑上了，但没有委托合同 → OA 立案没有依据。
+  // `target='existing'` 时 contractId 本来就合法为 null（不建合同），必须门控，不能误报。
+  if (opts.target === 'new' && contractId === null) {
+    toast.warning('案件已建，但委托合同未生成 —— 本案暂无 OA 立案依据，可到办案详情补建', {
+      id: 'assign-contract',
+    })
   }
 
   return { caseId, caseName, contractId, boundCount, unsplitCount }
