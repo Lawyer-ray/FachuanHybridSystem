@@ -1054,7 +1054,7 @@ class TestFormatApiDownloadNormalizedAssertionGuard:
     """锁定 download_normalized 用例的断言严格度：非 NotFoundError 异常必须让它失败。"""
 
     def test_task_not_found_case_rejects_non_not_found_error(self, monkeypatch):
-        import apps.contract_review.api.format_api as format_api
+        from apps.contract_review.api import format_api
 
         def _raise_attribute_error(request, task_id):
             raise AttributeError("非 404 异常")

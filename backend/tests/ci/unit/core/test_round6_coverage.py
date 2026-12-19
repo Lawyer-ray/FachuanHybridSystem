@@ -6,7 +6,6 @@ Targets: health checker, resource checkers
 from __future__ import annotations
 
 from collections.abc import Iterator
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
