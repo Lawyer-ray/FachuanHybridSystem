@@ -8,11 +8,13 @@
 """
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.db.models import Q
-from django.http import HttpRequest, HttpResponse
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 from django.template.response import TemplateResponse
 from django.urls import path
 from django.utils.html import format_html
@@ -127,6 +129,18 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
     def has_delete_permission(self, request: HttpRequest, obj: Any = None) -> bool:  # pragma: no cover
         return False
 
+    def _with_permission(
+        self, view: Callable[..., HttpResponseBase], permission: str
+    ) -> Callable[..., HttpResponseBase]:  # pragma: no cover
+        """admin_view 只校验 is_staff；补齐 ReviewTask 模型权限，不复用硬返回 False 的 has_*_permission（审计 b-0090-f1）。"""
+
+        def wrapped(request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponseBase:
+            if not request.user.has_perm(f"contract_review.{permission}_reviewtask"):
+                raise PermissionDenied
+            return view(request, *args, **kwargs)
+
+        return wrapped
+
     def get_urls(self) -> list[Any]:  # pragma: no cover
         custom = [
             path(
@@ -141,7 +155,7 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             ),
             path(
                 "<uuid:task_id>/execute/",
-                self.admin_site.admin_view(require_POST(self.execute_view)),
+                self.admin_site.admin_view(self._with_permission(require_POST(self.execute_view), "change")),
                 name="contract_review_formatnormalize_execute",
             ),
             path(
@@ -151,17 +165,17 @@ class FormatNormalizeAdmin(admin.ModelAdmin):  # pragma: no cover
             ),
             path(
                 "<uuid:task_id>/delete/",
-                self.admin_site.admin_view(require_POST(self.delete_view)),
+                self.admin_site.admin_view(self._with_permission(require_POST(self.delete_view), "delete")),
                 name="contract_review_formatnormalize_delete",
             ),
             path(
                 "batch-execute/",
-                self.admin_site.admin_view(require_POST(self.batch_execute_view)),
+                self.admin_site.admin_view(self._with_permission(require_POST(self.batch_execute_view), "change")),
                 name="contract_review_formatnormalize_batch_execute",
             ),
             path(
                 "batch-delete/",
-                self.admin_site.admin_view(require_POST(self.batch_delete_view)),
+                self.admin_site.admin_view(self._with_permission(require_POST(self.batch_delete_view), "delete")),
                 name="contract_review_formatnormalize_batch_delete",
             ),
         ]

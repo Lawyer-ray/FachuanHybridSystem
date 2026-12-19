@@ -27,14 +27,14 @@ import os
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.utils import timezone
 from docx import Document
 
 from apps.contract_review.models import ReviewTask
-from apps.core.exceptions import BusinessException
+from apps.core.exceptions import BusinessException, ConflictError
 
 from .direct_edit_service import locate_paragraph
 
@@ -101,8 +101,26 @@ def apply_to_task(
 
     path = _task_output_path(task)
 
+    # 读-改-写整段持跨进程互斥锁（与文件夹侧写盘同源的 `_exclusive_file_lock`）：
+    # 没有它，两次并发直改各自读到同一份旧字节，后写者整份覆盖先落盘的修订，而
+    # 两端都收到 applied=True —— 这条链路不记 DocumentVersion，丢掉的修订无从回溯。
+    from apps.contract_review.services.patch.service import _exclusive_file_lock
+
+    with _exclusive_file_lock(path):
+        return _apply_to_task_locked(
+            task=task, path=path, selection=selection, suggested=suggested, user=user, author=author
+        )
+
+
+def _apply_to_task_locked(
+    *, task: ReviewTask, path: Path, selection: str, suggested: str, user: Any, author: str
+) -> dict[str, Any]:
+    """持锁后的主体：读产物 → 落修订痕迹 → 原子替换回同一路径。"""
+    task_id = task.id
+
     from apps.contract_review.services.formatting.docx_revision_tool import DocxRevisionTool, enable_track_changes
 
+    base_mtime_ns = path.stat().st_mtime_ns
     doc = Document(str(path))
     para = locate_paragraph(doc, selection)
     if para is None:
@@ -128,8 +146,19 @@ def apply_to_task(
 
     buf = BytesIO()
     doc.save(buf)
+    # 前值校验：锁外的写者（别的进程里的编辑器回写、手工替换）不受这把锁约束，
+    # 只有 mtime 能发现它。比的是我们自己两次 stat 的同一口径，故不设跨机容差。
+    actual_mtime_ns = path.stat().st_mtime_ns
+    if actual_mtime_ns != base_mtime_ns:
+        raise ConflictError(
+            message="文件已被他人修改，请重新打开后再操作",
+            code="FILE_MODIFIED",
+            errors={"mtime": actual_mtime_ns / 1e9, "expect": base_mtime_ns / 1e9},
+        )
     # 原子替换：先写临时文件再 os.replace，避免写一半异常/断电留下截断的唯一产物
-    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    # 临时名带 uuid 片段：只用 pid 时同进程的两个线程共用同一个 .tmp，一个线程
+    # os.replace 掉之后另一个再 open('wb')，就是截断写或 FileNotFoundError → 500
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}-{uuid4().hex[:8]}")
     try:
         with open(tmp, "wb") as out:
             out.write(buf.getvalue())
