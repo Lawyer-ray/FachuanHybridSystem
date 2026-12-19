@@ -448,6 +448,18 @@ public final class CopilotStore {
         }
     }
 
+    /// 给一条已落库消息点赞/点踩（`rating`: `up` / `down` / `none`）。
+    public func rate(messageId: Int, rating: String) async {
+        do {
+            let receipt = try await api.rateMessage(messageId: messageId, rating: rating)
+            if let index = messages.firstIndex(where: { $0.serverId == receipt.messageId }) {
+                messages[index].rating = receipt.rating.isEmpty ? nil : receipt.rating
+            }
+        } catch {
+            errorMessage = Self.errorMessage(for: error)
+        }
+    }
+
     public func approve(_ approval: PendingApproval, approved: Bool, reason: String = "") async {
         do {
             let result = try await api.decideApproval(

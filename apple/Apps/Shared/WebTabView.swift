@@ -78,10 +78,12 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
     private let tokenProvider: () -> (access: String, refresh: String)?
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
+    private var lastTokenRevision: Int
 
     init(
         webURL: URL,
         apiBaseURL: URL,
+        tokenRevision: Int,
         tokenProvider: @escaping () -> (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void
@@ -89,6 +91,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
         self.allowedHosts = WebViewCoordinator.allowedHosts(for: webURL)
+        self.lastTokenRevision = tokenRevision
         self.tokenProvider = tokenProvider
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
@@ -137,7 +140,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         self.webView = webView
     }
 
-    func update(webURL: URL, apiBaseURL: URL, webView: WKWebView) {
+    func update(webURL: URL, apiBaseURL: URL, tokenRevision: Int, webView: WKWebView) {
         self.webView = webView
         self.apiBaseURL = apiBaseURL
         if self.webURL != webURL {
@@ -145,6 +148,22 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             self.allowedHosts = WebViewCoordinator.allowedHosts(for: webURL)
         }
         loadIfNeeded(force: false)
+        if tokenRevision != lastTokenRevision {
+            lastTokenRevision = tokenRevision
+            injectTokens(into: webView)
+        }
+    }
+
+    /// 登录态变化后把 token 写进当前页面的 localStorage（Web Tab 与 Bot Tab 共用登录）。
+    func injectTokens(into webView: WKWebView) {
+        if let source = WebBridge.tokenJavaScript(token: tokenProvider()) {
+            webView.evaluateJavaScript(source, completionHandler: nil)
+        } else {
+            webView.evaluateJavaScript(
+                "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}",
+                completionHandler: nil
+            )
+        }
     }
 
     func loadIfNeeded(force: Bool) {
@@ -222,8 +241,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // 页面加载完成后，如原生侧已有 token 再写一次 localStorage（覆盖旧值）。
-        guard let source = WebBridge.tokenJavaScript(token: tokenProvider()) else { return }
-        webView.evaluateJavaScript(source, completionHandler: nil)
+        injectTokens(into: webView)
     }
 
     // MARK: WKUIDelegate（target=_blank / window.open）
@@ -247,6 +265,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
 struct WebTabView: UIViewRepresentable {
     let url: URL
     let apiBaseURL: URL
+    let tokenRevision: Int
     let tokenProvider: () -> (access: String, refresh: String)?
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
@@ -254,12 +273,14 @@ struct WebTabView: UIViewRepresentable {
     init(
         url: URL,
         apiBaseURL: URL,
+        tokenRevision: Int,
         tokenProvider: @escaping () -> (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void
     ) {
         self.url = url
         self.apiBaseURL = apiBaseURL
+        self.tokenRevision = tokenRevision
         self.tokenProvider = tokenProvider
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
@@ -269,6 +290,7 @@ struct WebTabView: UIViewRepresentable {
         WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
+            tokenRevision: tokenRevision,
             tokenProvider: tokenProvider,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout
@@ -284,7 +306,7 @@ struct WebTabView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokenRevision: tokenRevision, webView: webView)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
@@ -295,6 +317,7 @@ struct WebTabView: UIViewRepresentable {
 struct WebTabView: NSViewRepresentable {
     let url: URL
     let apiBaseURL: URL
+    let tokenRevision: Int
     let tokenProvider: () -> (access: String, refresh: String)?
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
@@ -302,12 +325,14 @@ struct WebTabView: NSViewRepresentable {
     init(
         url: URL,
         apiBaseURL: URL,
+        tokenRevision: Int,
         tokenProvider: @escaping () -> (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void
     ) {
         self.url = url
         self.apiBaseURL = apiBaseURL
+        self.tokenRevision = tokenRevision
         self.tokenProvider = tokenProvider
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
@@ -317,6 +342,7 @@ struct WebTabView: NSViewRepresentable {
         WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
+            tokenRevision: tokenRevision,
             tokenProvider: tokenProvider,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout
@@ -332,7 +358,7 @@ struct WebTabView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokenRevision: tokenRevision, webView: webView)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {
