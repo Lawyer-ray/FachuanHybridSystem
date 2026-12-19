@@ -46,6 +46,27 @@ _DualReviewPolicy = DualReviewPolicy
 _AdaptiveThresholdPolicy = AdaptiveThresholdPolicy
 
 
+def _detail_matches_task_filters(*, detail: Any, task: Any) -> bool:
+    """任务级法院/案由硬过滤：法院在 detail.court_text 上精确匹配、案由在 title + case_digest 内匹配
+    （数据源检索不支持这两个过滤，只能在取到详情后落地；条件为空或详情字段取不到时不筛）。
+    """
+
+    def _norm(value: Any) -> str:
+        return re.sub(r"\s+", "", str(value or "")).lower()
+
+    court_filter = _norm(getattr(task, "court_filter", ""))
+    if court_filter:
+        detail_court = _norm(getattr(detail, "court_text", ""))
+        if detail_court and detail_court != court_filter:
+            return False
+    cause_filter = _norm(getattr(task, "cause_of_action_filter", ""))
+    if cause_filter:
+        haystack = _norm(f"{getattr(detail, 'title', '') or ''} {getattr(detail, 'case_digest', '') or ''}")
+        if haystack and cause_filter not in haystack:
+            return False
+    return True
+
+
 class LegalResearchExecutor(  # pragma: no cover
     ExecutorTaskLifecycleMixin,
     ExecutorSourceGatewayMixin,
@@ -162,11 +183,7 @@ class LegalResearchExecutor(  # pragma: no cover
                     field_queries = self._build_field_queries_from_elements(elements)
                     if field_queries:
                         logger.info("字段级检索条件: %s", field_queries, extra={"task_id": str(task.id)})
-                    # 自动填充案由筛选（若用户未手动指定）
-                    cause_of_action = str(elements.get("cause_of_action", "") or "").strip()
-                    if cause_of_action and not str(getattr(task, "cause_of_action_filter", "") or "").strip():
-                        task.cause_of_action_filter = cause_of_action
-                        logger.info("自动填充案由筛选: %s", cause_of_action, extra={"task_id": str(task.id)})
+                    # 案由已由 field_queries 的 causeOfAction 子句进入检索式，不再回填 task.cause_of_action_filter（否则未显式筛选的任务也会被硬过滤）。
             if (not single_search_mode) and query_variant_enabled and query_variant_max_count > 0:
                 llm_variants = self._generate_llm_query_variants(
                     keyword=task.keyword,
@@ -312,6 +329,12 @@ class LegalResearchExecutor(  # pragma: no cover
                             ttl_seconds=detail_cache_ttl_seconds,
                         )
                         if detail is None:
+                            skipped += 1
+                            query_metric["skipped"] = query_metric.get("skipped", 0) + 1
+                            self._update_progress(task=task, scanned=scanned, matched=matched, skipped=skipped)
+                            continue
+
+                        if not _detail_matches_task_filters(detail=detail, task=task):
                             skipped += 1
                             query_metric["skipped"] = query_metric.get("skipped", 0) + 1
                             self._update_progress(task=task, scanned=scanned, matched=matched, skipped=skipped)
