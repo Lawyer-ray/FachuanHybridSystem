@@ -207,7 +207,7 @@ public final class CopilotStore {
 
     public func loadSessions() async {
         do {
-            sessions = try await api.listSessions(limit: 100, origin: nil, caseId: nil, contractId: nil)
+            sessions = try await api.listSessions(limit: 200, origin: nil, caseId: nil, contractId: nil)
         } catch {
             errorMessage = Self.errorMessage(for: error)
         }
