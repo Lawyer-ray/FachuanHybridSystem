@@ -30,6 +30,20 @@ beforeAll(async () => {
     } else if (url === '/text') {
       res.writeHead(400, { 'content-type': 'text/plain' })
       res.end('纯文本错误体')
+    } else if (url === '/django-debug') {
+      // 2026-12-19 真实事故：DEBUG 下未捕获 OperationalError 返回整页调试 HTML
+      res.writeHead(500, { 'content-type': 'text/html; charset=utf-8' })
+      res.end(
+        '<!DOCTYPE html><html><body><h1>OperationalError at /api/v1/contracts/contracts</h1>' +
+          '<pre>connection failed: FATAL: sorry, too many clients already</pre>' +
+          '<h2>Installed Applications:</h2></body></html>',
+      )
+    } else if (url === '/error-html-in-json') {
+      res.writeHead(500)
+      res.end(JSON.stringify({ message: '<!DOCTYPE html><html><body>debug page</body></html>' }))
+    } else if (url === '/stack-text') {
+      res.writeHead(500, { 'content-type': 'text/plain' })
+      res.end('Traceback (most recent call last):\n  File "x.py", line 1\nOperationalError: too many clients\n')
     } else if (url === '/empty') {
       res.writeHead(400)
       res.end()
@@ -83,6 +97,25 @@ describe('errMessage：与 ky v2 HTTPError 的真实契约', () => {
   it('纯文本响应体 → data 为文本原样透出', async () => {
     const err = await catchOf('/text')
     expect(errMessage(err, 'fallback')).toBe('纯文本错误体')
+  })
+
+  it('Django DEBUG 整页报错 HTML → 绝不能透出，回落 fallback', async () => {
+    const err = await catchOf('/django-debug')
+    const out = errMessage(err, '加载失败，请重试')
+    expect(out).toBe('加载失败，请重试')
+    expect(out).not.toContain('OperationalError')
+    expect(out).not.toContain('Installed Applications')
+    expect(out).not.toContain('<!DOCTYPE')
+  })
+
+  it('JSON 的 message 字段嵌了调试页 HTML → 同样回落 fallback', async () => {
+    const err = await catchOf('/error-html-in-json')
+    expect(errMessage(err, 'fallback')).toBe('fallback')
+  })
+
+  it('纯文本堆栈摘要 → 回落 fallback', async () => {
+    const err = await catchOf('/stack-text')
+    expect(errMessage(err, 'fallback')).toBe('fallback')
   })
 
   it('空响应体 → data undefined → 返回 fallback', async () => {

@@ -75,6 +75,17 @@ afterEach(() => {
 })
 
 describe('createApiClient 骨架', () => {
+  it('仅停止容量拒绝的自动重试，不改变普通 503 和 401', () => {
+    createApiClient()
+    const { retry } = kyMocks.create.mock.calls.at(-1)![0] as {
+      retry: { shouldRetry: (ctx: { error: { response: Response } }) => boolean | undefined }
+    }
+    const decide = (response: Response) => retry.shouldRetry({ error: { response } })
+    expect(decide(new Response(null, { status: 503, headers: { 'X-Web-Capacity': 'busy' } }))).toBe(false)
+    expect(decide(new Response(null, { status: 503 }))).toBeUndefined()
+    expect(decide(new Response(null, { status: 401 }))).toBeUndefined()
+  })
+
   it('ky.create 拿到 prefix=API_BASE_URL，默认导出 api 实例也基于同一工厂', () => {
     expect(API_BASE_URL).toBe('/api/v1')
     const client = createApiClient()

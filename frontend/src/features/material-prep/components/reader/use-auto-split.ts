@@ -4,6 +4,7 @@ import { detectAutoSplitConflicts, type AutoSplitConflict } from '../../draft'
 import type { DraftState, PdfSplitSegmentSuggestion } from '../../types'
 import { useReader } from '../../store'
 import { usePollSession } from '@/hooks/use-poll-session'
+import { errMessage } from '@/lib/errors'
 import { applyAutoSplitResults, summarizeAutoSplitResults, type RerunChoice } from './auto-split-apply'
 import { runOfficeTrack, runPdfTrack, runPhotoTrack } from './auto-split-tracks'
 import { autoSplitTargetsOf } from './auto-split-targets'
@@ -172,7 +173,7 @@ export function useAutoSplit() {
       // 律师亲手按了「停止识别」也一样：服务端回 cancelled 是**他要的结果**，
       // 摆成红色「识别失败」等于把正确操作报成故障。
       if (lease.isStale() || isAutoSplitStopping(openId)) return
-      toast.error(error instanceof Error ? error.message : '云端材料识别失败')
+      toast.error(errMessage(error, '云端材料识别失败'))
     } finally {
       releaseAutoSplitStopper(stopperToken)
       // 过期会话不得复位：新会话正在跑，复位会让按钮可点、进度条消失

@@ -27,6 +27,7 @@ import { Brain } from 'lucide-react'
 import { fetchMemoryScopes, listMemories } from '../../memory-api'
 import type { MemoryKind } from '../../types'
 import { Sheet, SheetBody, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { errMessage } from '@/lib/errors'
 import { cn } from '@/lib/utils'
 import { ActiveMemoryList } from './ActiveMemoryList'
 import { CuratePrompt } from './CuratePrompt'
@@ -112,7 +113,7 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
               kind={draftKind}
               onKindChange={setDraftKind}
               creating={createMutation.isPending}
-              error={createMutation.isError ? createMutation.error.message : null}
+              error={createMutation.isError ? errMessage(createMutation.error, '保存失败，请稍后重试') : null}
               onSubmit={() => createMutation.mutate({ content: draft.trim(), kind: draftKind })}
             />
 
@@ -130,13 +131,15 @@ export function MemoryDrawer({ open, onOpenChange }: { open: boolean; onOpenChan
 
           {/* 列表读取失败写在 promoteOpen 分支之外：策展表单展开时也看得见（之前只在列表分支里） */}
           {memoriesQuery.isError && (
-            <p className="mt-4 text-small text-destructive">加载失败：{memoriesQuery.error.message}</p>
+            <p className="mt-4 text-small text-destructive">
+              加载失败：{errMessage(memoriesQuery.error, '加载失败，请稍后重试')}
+            </p>
           )}
 
           {/* 作用域查询失败不走 mutationCache，不写出来就是「策展入口凭空消失」；给一个重试 */}
           {scopesQuery.isError && (
             <p className="mt-4 text-small text-destructive">
-              可策展范围加载失败：{scopesQuery.error.message}
+              可策展范围加载失败：{errMessage(scopesQuery.error, '加载失败，请稍后重试')}
               <button
                 type="button"
                 className="ml-1.5 cursor-pointer underline underline-offset-2"

@@ -32,6 +32,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Check, Copy, ExternalLink, Loader2, X } from 'lucide-react'
 
+import { errMessage } from '@/lib/errors'
 import { fetchQoderLoginStatus, startQoderLogin } from '../api'
 import type { QoderLoginState } from '../types'
 
@@ -88,8 +89,8 @@ export function AgentLoginDialog({
     } catch (error) {
       if (closedRef.current) return
       // 后端 503 的文案就是给我们直接显示的（"未找到 qodercli" 之类）；
-      // ky 的 HTTPError 把响应体包在 message 里，取不到就退回一句通用话。
-      setMessage(error instanceof Error && error.message ? error.message : '无法发起登录，请稍后重试。')
+      // HTTPError 的 message 是英文技术串，用 errMessage 抽出后端正文，取不到再退通用话。
+      setMessage(errMessage(error, '无法发起登录，请稍后重试。'))
       setPhase('failed')
     }
   }, [flow])
