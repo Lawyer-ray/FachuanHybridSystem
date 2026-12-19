@@ -73927,6 +73927,14 @@
       "description": "服务器资源使用与监控"
     },
     {
+      "name": "仪表盘",
+      "description": "工作台仪表盘统计"
+    },
+    {
+      "name": "全局搜索",
+      "description": "跨业务全局搜索"
+    },
+    {
       "name": "JWT认证",
       "description": "JWT 令牌获取与验证"
     },
@@ -73965,6 +73973,10 @@
     {
       "name": "客户导入",
       "description": "批量导入客户数据"
+    },
+    {
+      "name": "客户上传链接",
+      "description": "客户自助上传材料链接"
     },
     {
       "name": "案件管理",
@@ -74047,6 +74059,10 @@
       "description": "AI 合同审查"
     },
     {
+      "name": "回传件核对",
+      "description": "回传件与原件差异核对"
+    },
+    {
       "name": "文件模板",
       "description": "文档模板管理"
     },
@@ -74075,6 +74091,10 @@
       "description": "财产保全材料生成"
     },
     {
+      "name": "续封申请书",
+      "description": "财产保全续封申请书生成"
+    },
+    {
       "name": "案件模板下载",
       "description": "案件模板文件下载"
     },
@@ -74097,6 +74117,10 @@
     {
       "name": "案例检索",
       "description": "法律案例检索"
+    },
+    {
+      "name": "域外法查明",
+      "description": "东盟域外法条查明与核验"
     },
     {
       "name": "梳理聊天记录",
@@ -74143,6 +74167,10 @@
       "description": "OA 系统文书盖章申请"
     },
     {
+      "name": "OA归档",
+      "description": "OA 系统文书归档"
+    },
+    {
       "name": "要素式转换",
       "description": "传统文书转要素式文书"
     },
@@ -74157,6 +74185,14 @@
     {
       "name": "文档处理",
       "description": "文档内容提取与处理"
+    },
+    {
+      "name": "文档解析",
+      "description": "文档版面解析（MinerU / Textin）"
+    },
+    {
+      "name": "DOC 转 DOCX",
+      "description": "DOC 文档转 DOCX"
     },
     {
       "name": "自动命名",
@@ -74205,6 +74241,14 @@
     {
       "name": "收件箱",
       "description": "消息收件箱"
+    },
+    {
+      "name": "快递查询",
+      "description": "快递物流轨迹查询"
+    },
+    {
+      "name": "任务队列",
+      "description": "后台任务队列查询"
     },
     {
       "name": "案件工作人员",
