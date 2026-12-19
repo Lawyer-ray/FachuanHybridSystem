@@ -162,8 +162,14 @@ class TestChromeProcess:
     def test_is_cdp_ready_false(self) -> None:
         from apps.core.services.browser.chrome_process import is_cdp_ready
 
-        # 没有 Chrome 运行时应该返回 False
-        assert is_cdp_ready(port=19999) is False
+        # 先拿一个刚释放的空闲端口而不是写死 19999：19999 是 netdata 默认端口，
+        # 装了 netdata 的开发机（本仓作者机器就是）上会返回 True → 假红。
+        import socket
+
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            unused_port = sock.getsockname()[1]
+        assert is_cdp_ready(port=unused_port) is False
 
 
 class TestChromeProcessLaunchArgs:

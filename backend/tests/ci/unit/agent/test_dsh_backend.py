@@ -93,6 +93,24 @@ def _in_process_concurrency_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(event_bus, "raw_redis_client", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_central_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件不碰中央 Key Broker（开发机 .env 里有 FACHUAN_KEY_BROKER_URL，CI 没有）。
+
+    ``dsh_config.build_config`` 走 ``broker_health.effective_broker_url()``：配了 Broker 时
+    会把 base_url 改成 ``http://127.0.0.1:8012/v1``、api_key 固定成 ``broker-local``，
+    于是 ``test_maps_base_url_key_and_model`` 这类断言 provider 直连的用例在开发机上
+    失败、CI 上却绿。清掉 env 再复位状态机（否则前一个用例探活成功会留在 TTL 窗口里）。
+    """
+    from apps.core.llm import broker_health
+
+    for name in ("FACHUAN_KEY_BROKER_URL", "FACHUAN_KEY_BROKER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    broker_health.reset_health_state()
+    yield
+    broker_health.reset_health_state()
+
+
 class TestIdentity:
     def test_kind_is_dsh(self) -> None:
         assert DshBackend.kind == "dsh"
