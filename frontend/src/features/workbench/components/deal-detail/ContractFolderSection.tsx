@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Loader2 } from 'lucide-react'
 
+import { LoadingBlock } from '@/components/shared/AsyncState'
 import { getContractFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import { FolderBindDialog } from './FolderBindDialog'
@@ -64,14 +64,17 @@ export function ContractFolderSection({
       {bindingQ.isPending ? (
         <>
           <SectionHeader />
-          <div className="flex items-center gap-1.5 py-2 text-meta text-muted-foreground">
-            <Loader2 className="size-3 animate-spin" /> 正在读取绑定…
-          </div>
+          {/* 右栏节是紧密形态：靠 className 收窄，不另写一份裸 spinner（那样会掉 role="status"） */}
+          <LoadingBlock size="sm" text="正在读取绑定…" className="justify-start py-2 text-meta" />
         </>
       ) : bindingQ.isError ? (
         <>
           <SectionHeader />
-          <div className="flex flex-wrap items-center gap-2 py-1.5 text-meta text-muted-foreground">
+          {/* 保持本节现有的紧凑灰字样式（与同目录其余右栏节一致），只补上读屏播报 */}
+          <div
+            role="alert"
+            className="flex flex-wrap items-center gap-2 py-1.5 text-meta text-muted-foreground"
+          >
             <span>文件夹绑定读取失败</span>
             <button
               type="button"

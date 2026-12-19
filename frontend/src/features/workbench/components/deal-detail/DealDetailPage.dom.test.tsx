@@ -520,7 +520,7 @@ describe('DealDetailPage 程序链与案件节', () => {
     expect(within(card).getByText('4 在办 · 0 已结')).toBeTruthy()
 
     // 四个案子互不相干 → 四条单案线 → **四行**（没有「线 → 案件」两层，也没有折叠三角）
-    const tree = within(card).getByRole('tree', { name: '项目总览' })
+    const tree = within(card).getByRole('group', { name: '项目总览' })
     expect(within(tree).getAllByTitle(/^跳到 /)).toHaveLength(4)
     expect(within(tree).getByTitle('跳到 某运业公司诉某电器公司买卖合同纠纷')).toBeTruthy()
     expect(within(tree).queryAllByRole('button', { expanded: false })).toHaveLength(0)
@@ -561,7 +561,7 @@ describe('DealDetailPage 程序链与案件节', () => {
       makeCase({ id: 4, current_stage: '二审', previous_case_id: 3, start_date: '2026-06-02', group_name: '乙案' }),
     ])
     setupUi()
-    const tree = await screen.findByRole('tree', { name: '项目总览' })
+    const tree = await screen.findByRole('group', { name: '项目总览' })
     // 两条线 → 两个可折叠分支，分支上写明程序链与案件数（各一次）
     expect(within(tree).getAllByText('一审 → 二审 · 2 个案件')).toHaveLength(2)
     // 线名（案组名）只挂在分支那一行，不写进每个案件
