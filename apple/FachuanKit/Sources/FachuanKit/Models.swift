@@ -1,0 +1,560 @@
+import Foundation
+
+// MARK: - Auth
+
+public struct TokenPair: Codable, Equatable, Sendable {
+    public var access: String
+    public var refresh: String
+
+    public init(access: String, refresh: String) {
+        self.access = access
+        self.refresh = refresh
+    }
+}
+
+public struct LoginResponse: Codable, Equatable, Sendable {
+    public var access: String
+    public var refresh: String
+    public var username: String?
+}
+
+public struct LawyerUser: Codable, Equatable, Sendable {
+    public var id: Int?
+    public var username: String
+    public var realName: String?
+    public var phone: String?
+    public var isAdmin: Bool?
+    public var isActive: Bool?
+    public var avatarUrl: String?
+
+    public init(id: Int? = nil, username: String, realName: String? = nil, phone: String? = nil,
+                isAdmin: Bool? = nil, isActive: Bool? = nil, avatarUrl: String? = nil) {
+        self.id = id
+        self.username = username
+        self.realName = realName
+        self.phone = phone
+        self.isAdmin = isAdmin
+        self.isActive = isActive
+        self.avatarUrl = avatarUrl
+    }
+}
+
+public struct TokenRefreshResponse: Codable, Equatable, Sendable {
+    public var access: String
+    public var refresh: String?
+}
+
+// MARK: - Agent sessions / messages
+
+public struct AgentSession: Codable, Equatable, Identifiable, Sendable {
+    public var sessionId: String
+    public var title: String
+    public var status: String
+    public var llmModel: String
+    public var agentKind: String
+    public var botId: String?
+    public var origin: String?
+    public var caseId: Int?
+    public var contractId: Int?
+    public var scopeName: String?
+    public var taskState: String?
+    public var taskError: String?
+    public var createdAt: String
+    public var updatedAt: String
+
+    public var id: String { sessionId }
+
+    public init(sessionId: String, title: String = "", status: String = "", llmModel: String = "",
+                agentKind: String = "pi", botId: String? = nil, origin: String? = nil,
+                caseId: Int? = nil, contractId: Int? = nil, scopeName: String? = nil,
+                taskState: String? = nil, taskError: String? = nil,
+                createdAt: String = "", updatedAt: String = "") {
+        self.sessionId = sessionId
+        self.title = title
+        self.status = status
+        self.llmModel = llmModel
+        self.agentKind = agentKind
+        self.botId = botId
+        self.origin = origin
+        self.caseId = caseId
+        self.contractId = contractId
+        self.scopeName = scopeName
+        self.taskState = taskState
+        self.taskError = taskError
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct AgentHistoryMessage: Codable, Equatable, Sendable {
+    public var messageId: Int
+    public var role: String
+    public var content: String
+    public var toolName: String
+    public var agentKind: String?
+    public var rating: String?
+    public var createdAt: String
+    public var metadata: [String: JSONValue]?
+
+    public init(messageId: Int, role: String, content: String, toolName: String = "",
+                agentKind: String? = nil, rating: String? = nil, createdAt: String = "",
+                metadata: [String: JSONValue]? = nil) {
+        self.messageId = messageId
+        self.role = role
+        self.content = content
+        self.toolName = toolName
+        self.agentKind = agentKind
+        self.rating = rating
+        self.createdAt = createdAt
+        self.metadata = metadata
+    }
+}
+
+public struct AgentSpec: Codable, Equatable, Sendable {
+    public var kind: String
+    public var model: String?
+
+    public init(kind: String, model: String? = nil) {
+        self.kind = kind
+        self.model = model
+    }
+}
+
+public struct BackendCapabilities: Codable, Equatable, Sendable {
+    public var streaming: Bool?
+    public var toolCalls: Bool?
+    public var approval: Bool?
+    public var compaction: Bool?
+    public var manualCompaction: Bool?
+    public var steer: Bool?
+    public var concurrentInSession: Bool?
+    public var skillDelivery: String?
+}
+
+public struct BackendOption: Codable, Equatable, Identifiable, Sendable {
+    public var kind: String
+    public var label: String
+    public var description: String
+    public var available: Bool
+    public var reason: String
+    public var capabilities: BackendCapabilities?
+    public var models: [String]?
+    public var defaultModel: String?
+    public var modelsAgeSeconds: Int?
+    public var modelsStale: Bool?
+    public var action: String?
+    public var actionLabel: String?
+
+    public var id: String { kind }
+}
+
+public struct SessionStats: Codable, Equatable, Sendable {
+    public var outputTokens: Int
+    public var inputTokens: Int
+    public var cacheReadTokens: Int
+    public var cacheWriteTokens: Int
+    public var contextUsedTokens: Int?
+    public var contextTotalTokens: Int?
+    public var contextPercent: Double?
+}
+
+public struct AttachmentReceipt: Codable, Equatable, Sendable {
+    public var attachmentId: String
+    public var filename: String
+    public var size: Int
+    public var mime: String
+}
+
+public struct AbortReceipt: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var disposition: String
+}
+
+public struct RatingReceipt: Codable, Equatable, Sendable {
+    public var messageId: Int
+    public var rating: String
+}
+
+public struct ApprovalDecideResult: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var approved: Bool
+    public var error: String?
+}
+
+public struct QuestionAnswerItem: Codable, Equatable, Sendable {
+    public var id: String
+    public var selections: [String]
+    public var text: String
+    public var comment: String
+
+    public init(id: String, selections: [String] = [], text: String = "", comment: String = "") {
+        self.id = id
+        self.selections = selections
+        self.text = text
+        self.comment = comment
+    }
+}
+
+public struct QuestionAnswerReceipt: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var accepted: Bool?
+    public var note: String?
+    public var error: String?
+}
+
+// MARK: - Citations / questions
+
+public struct Citation: Codable, Equatable, Sendable {
+    public var citeNo: Int
+    public var kind: String
+    public var refId: Int?
+    public var name: String
+    public var page: Int?
+    public var clause: String?
+    public var chunkId: Int?
+    public var text: String?
+    public var keywords: [String]?
+}
+
+public struct QuestionOption: Codable, Equatable, Sendable {
+    public var label: String
+    public var description: String?
+}
+
+public struct QuestionSpec: Codable, Equatable, Sendable {
+    public var id: String
+    public var question: String
+    public var context: String?
+    public var options: [QuestionOption]?
+    public var allowFreeform: Bool?
+    public var allowMultiple: Bool?
+    public var allowComment: Bool?
+}
+
+// MARK: - Transcript models (shared between store & UI)
+
+public struct SentRefMeta: Equatable, Sendable {
+    public var kind: String // "contract" | "case"
+    public var ownerId: Int
+    public var subpath: String
+    public var name: String
+    public var isFolder: Bool
+
+    public init(kind: String, ownerId: Int, subpath: String, name: String, isFolder: Bool = false) {
+        self.kind = kind
+        self.ownerId = ownerId
+        self.subpath = subpath
+        self.name = name
+        self.isFolder = isFolder
+    }
+}
+
+public struct SelectionQuote: Equatable, Sendable {
+    public var kind: String
+    public var ownerId: Int
+    public var subpath: String
+    public var name: String
+    public var text: String
+
+    public init(kind: String, ownerId: Int, subpath: String, name: String, text: String) {
+        self.kind = kind
+        self.ownerId = ownerId
+        self.subpath = subpath
+        self.name = name
+        self.text = text
+    }
+}
+
+public struct BizHint: Equatable, Sendable {
+    public var kind: String
+    public var title: String
+    public var refId: Int
+
+    public init(kind: String, title: String, refId: Int) {
+        self.kind = kind
+        self.title = title
+        self.refId = refId
+    }
+}
+
+public enum ChatRole: String, Codable, Sendable {
+    case user
+    case assistant
+    case tool
+}
+
+public struct CopilotMessage: Identifiable, Equatable, Sendable {
+    public enum Role: String, Sendable {
+        case user
+        case assistant
+        case tool
+    }
+
+    public var id: String
+    public var serverId: Int?
+    public var role: Role
+    public var content: String
+    public var createdAt: Date?
+    public var streaming: Bool
+    public var failed: Bool
+    public var truncated: Bool
+    public var thinking: String
+    public var thinkingDone: Bool
+    public var agentKind: String?
+    public var model: String?
+    public var toolName: String?
+    public var toolCallId: String?
+    public var citations: [Citation]
+    public var rating: String?
+    public var refs: [SentRefMeta]
+    public var quote: SelectionQuote?
+    public var pageHint: String?
+    public var bizHint: BizHint?
+
+    public init(id: String = UUID().uuidString, serverId: Int? = nil, role: Role, content: String = "",
+                createdAt: Date? = nil, streaming: Bool = false, failed: Bool = false,
+                truncated: Bool = false, thinking: String = "", thinkingDone: Bool = false,
+                agentKind: String? = nil, model: String? = nil, toolName: String? = nil,
+                toolCallId: String? = nil, citations: [Citation] = [], rating: String? = nil,
+                refs: [SentRefMeta] = [], quote: SelectionQuote? = nil, pageHint: String? = nil,
+                bizHint: BizHint? = nil) {
+        self.id = id
+        self.serverId = serverId
+        self.role = role
+        self.content = content
+        self.createdAt = createdAt
+        self.streaming = streaming
+        self.failed = failed
+        self.truncated = truncated
+        self.thinking = thinking
+        self.thinkingDone = thinkingDone
+        self.agentKind = agentKind
+        self.model = model
+        self.toolName = toolName
+        self.toolCallId = toolCallId
+        self.citations = citations
+        self.rating = rating
+        self.refs = refs
+        self.quote = quote
+        self.pageHint = pageHint
+        self.bizHint = bizHint
+    }
+}
+
+public struct PendingApproval: Identifiable, Equatable, Sendable {
+    public var approvalId: String
+    public var sessionId: String?
+    public var toolName: String
+    public var toolArgs: [String: JSONValue]
+    public var message: String
+    public var riskLevel: String?
+    public var needsSecondConfirmation: Bool
+    public var agent: String?
+
+    public var id: String { approvalId }
+
+    public init(approvalId: String, sessionId: String? = nil, toolName: String,
+                toolArgs: [String: JSONValue] = [:], message: String = "",
+                riskLevel: String? = nil, needsSecondConfirmation: Bool = false, agent: String? = nil) {
+        self.approvalId = approvalId
+        self.sessionId = sessionId
+        self.toolName = toolName
+        self.toolArgs = toolArgs
+        self.message = message
+        self.riskLevel = riskLevel
+        self.needsSecondConfirmation = needsSecondConfirmation
+        self.agent = agent
+    }
+}
+
+public struct PendingQuestion: Identifiable, Equatable, Sendable {
+    public var questionId: String
+    public var sessionId: String
+    public var questions: [QuestionSpec]
+    public var timeoutSeconds: Double?
+    public var agentKind: String?
+    public var submitted: String?
+
+    public var id: String { questionId }
+
+    public init(questionId: String, sessionId: String, questions: [QuestionSpec],
+                timeoutSeconds: Double? = nil, agentKind: String? = nil, submitted: String? = nil) {
+        self.questionId = questionId
+        self.sessionId = sessionId
+        self.questions = questions
+        self.timeoutSeconds = timeoutSeconds
+        self.agentKind = agentKind
+        self.submitted = submitted
+    }
+}
+
+// MARK: - SSE events
+
+/// 一个 SSE 帧（`id:` 行 + `data:` JSON 帧）。
+public struct SSEFrame: Equatable, Sendable {
+    public var id: Int?
+    public var event: AgentStreamEvent
+
+    public init(id: Int? = nil, event: AgentStreamEvent) {
+        self.id = id
+        self.event = event
+    }
+}
+
+/// 后端 `apps/agent/sse_types.py` 的 15 种事件统一承载结构。
+///
+/// 用「一个 struct + 全可选字段」而不是带关联值的 enum：后端契约会加字段，
+/// 结构体解码对新字段天然宽容，且 `dispatch` 只需按 `type` 分派。
+public struct AgentStreamEvent: Equatable, Sendable {
+    public let type: String
+    public var runId: String?
+    public var agent: String?
+    public var parentRunId: String?
+    public var sessionId: String?
+    public var agents: [String]?
+    public var content: String?
+    public var status: String?
+    public var position: Int?
+    public var reason: String?
+    public var toolCallId: String?
+    public var name: String?
+    public var arguments: JSONValue?
+    public var result: String?
+    public var isError: Bool?
+    public var approvalId: String?
+    public var toolName: String?
+    public var toolArgs: [String: JSONValue]?
+    public var message: String?
+    public var riskLevel: String?
+    public var needsSecondConfirmation: Bool?
+    public var outputTokens: Int?
+    public var inputTokens: Int?
+    public var cacheReadTokens: Int?
+    public var cacheWriteTokens: Int?
+    public var questionId: String?
+    public var questions: [QuestionSpec]?
+    public var timeoutSeconds: Double?
+    public var callId: String?
+    public var action: String?
+    public var route: String?
+    public var phase: String?
+    public var citations: [Citation]?
+    public var code: String?
+    public var scope: String?
+    public var messageId: Int?
+    public var finishReason: String?
+    public var contextUsedTokens: Int?
+    public var contextTotalTokens: Int?
+
+    public init(type: String) {
+        self.type = type
+    }
+}
+
+extension AgentStreamEvent: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case type, agent, content, status, position, reason, name, result, message, phase, citations, code, scope, action, route, arguments
+    }
+
+    public init(from decoder: Decoder) throws {
+        let obj = try decoder.singleValueContainer().decode([String: JSONValue].self)
+        func str(_ key: String) -> String? {
+            guard case .string(let value)? = obj[key] else { return nil }
+            return value
+        }
+        func int(_ key: String) -> Int? {
+            guard case .int(let value)? = obj[key] else { return nil }
+            return value
+        }
+        func double(_ key: String) -> Double? {
+            switch obj[key] {
+            case .double(let value)?: return value
+            case .int(let value)?: return Double(value)
+            default: return nil
+            }
+        }
+        func bool(_ key: String) -> Bool? {
+            guard case .bool(let value)? = obj[key] else { return nil }
+            return value
+        }
+        func strings(_ key: String) -> [String]? {
+            guard case .array(let value)? = obj[key] else { return nil }
+            return value.compactMap(\.stringValue)
+        }
+        func object(_ key: String) -> [String: JSONValue]? {
+            guard case .object(let value)? = obj[key] else { return nil }
+            return value
+        }
+        func decodeJSON<T: Decodable>(_ type: T.Type, from value: JSONValue?, as key: String) -> T? {
+            guard let value else { return nil }
+            guard let data = try? JSONValue.encodeValue(value),
+                  let decoded = try? JSONDecoder().decode(T.self, from: data) else { return nil }
+            return decoded
+        }
+
+        self.init(type: str("type") ?? "unknown")
+        runId = str("run_id")
+        agent = str("agent")
+        parentRunId = str("parent_run_id")
+        sessionId = str("session_id")
+        agents = strings("agents")
+        content = str("content")
+        status = str("status")
+        position = int("position")
+        reason = str("reason")
+        toolCallId = str("tool_call_id")
+        name = str("name")
+        arguments = obj["arguments"]
+        result = str("result")
+        isError = bool("is_error")
+        approvalId = str("approval_id")
+        toolName = str("tool_name")
+        toolArgs = object("tool_args")
+        message = str("message")
+        riskLevel = str("risk_level")
+        needsSecondConfirmation = bool("needs_second_confirmation")
+        outputTokens = int("output_tokens")
+        inputTokens = int("input_tokens")
+        cacheReadTokens = int("cache_read_tokens")
+        cacheWriteTokens = int("cache_write_tokens")
+        questionId = str("question_id")
+        questions = decodeJSON([QuestionSpec].self, from: obj["questions"], as: "questions")
+        timeoutSeconds = double("timeout_seconds")
+        callId = str("call_id")
+        action = str("action")
+        route = str("route")
+        phase = str("phase")
+        citations = decodeJSON([Citation].self, from: obj["citations"], as: "citations")
+        code = str("code")
+        scope = str("scope")
+        messageId = int("message_id")
+        finishReason = str("finish_reason")
+        contextUsedTokens = int("context_used_tokens")
+        contextTotalTokens = int("context_total_tokens")
+    }
+}
+
+extension JSONValue {
+    /// 把已解码的 JSONValue 重新编码为 Data（供二次解码嵌套模型）。
+    public static func encodeValue(_ value: JSONValue) throws -> Data {
+        try JSONEncoder().encode(value)
+    }
+}
+
+// MARK: - JSON coding helper
+
+public enum FachuanJSON {
+    /// 后端契约全部是 snake_case；统一用 `.convertFromSnakeCase` 解码。
+    public static func decoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return decoder
+    }
+
+    /// 请求体编码同样用 snake_case（Swift 属性 camelCase → JSON snake_case）。
+    public static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        return encoder
+    }
+}

@@ -1,0 +1,8 @@
+# SwiftPM / Xcode 构建产物（不入库）
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.xcworkspace/xcuserdata/
+.DS_Store
