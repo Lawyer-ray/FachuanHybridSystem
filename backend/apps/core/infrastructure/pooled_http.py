@@ -11,7 +11,7 @@ from typing import Any
 from asgiref.sync import ThreadSensitiveContext, sync_to_async
 from asgiref.typing import ASGI3Application, ASGIReceiveCallable, ASGISendCallable, ASGISendEvent, Scope
 from django.conf import settings
-from django.db import DEFAULT_DB_ALIAS, close_old_connections, connection
+from django.db import DEFAULT_DB_ALIAS, close_old_connections, connection, connections
 from django.db.backends.signals import connection_created
 from django.dispatch import receiver
 
@@ -76,6 +76,27 @@ async def release_request_slot() -> None:
     if request is not None and request.used:
         request.used = False
         await sync_to_async(_release_idle)()
+
+
+def close_request_connections(app: ASGI3Application) -> ASGI3Application:
+    """非池化 ASGI：每请求独占线程，结束前在该线程内关闭连接。
+
+    2026-12-19 故障：ASGI 下 Django 每个请求创建一个 ThreadSensitiveContext
+    执行器线程，请求结束线程即销毁；``request_finished`` 触发的
+    ``close_old_connections`` 只看 CONN_MAX_AGE，未过期的连接（默认 60/600s）
+    跟着线程一起变成孤儿，物理连接留在 PG，直到 ``too many clients``。
+    池化路径由 pooled_http 的借还生命周期处理；未开池时在这里用同一个
+    执行器线程主动 ``close_all()``（``CONN_MAX_AGE=0`` 时是幂等空操作）。
+    """
+
+    async def handle(scope: Scope, receive: ASGIReceiveCallable, send: ASGISendCallable) -> None:
+        async with ThreadSensitiveContext():
+            try:
+                await app(scope, receive, send)
+            finally:
+                await sync_to_async(connections.close_all)()
+
+    return handle
 
 
 def pooled_http(app: ASGI3Application) -> ASGI3Application:

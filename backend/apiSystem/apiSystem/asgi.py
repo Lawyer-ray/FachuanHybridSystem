@@ -30,12 +30,17 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apiSystem.settings")
 django_asgi_app = get_asgi_application()
 
 from apps.core.infrastructure.db_workers import db_worker
-from apps.core.infrastructure.pooled_http import pool_enabled, pooled_http
+from apps.core.infrastructure.http_capacity import limit_http
+from apps.core.infrastructure.pooled_http import close_request_connections, pool_enabled, pooled_http
 
 # django-stubs 的回调使用 Mapping，asgiref 使用等价的 TypedDict 事件。
 _http_app = cast(ASGI3Application, django_asgi_app)
 if pool_enabled():
     _http_app = pooled_http(_http_app)
+else:
+    # 非池化：每请求线程退出前关闭连接，避免 CONN_MAX_AGE>0 时连接变孤儿（too many clients）。
+    _http_app = close_request_connections(_http_app)
+_http_app = limit_http(_http_app)
 
 try:
     import asyncio

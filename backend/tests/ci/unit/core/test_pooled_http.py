@@ -140,6 +140,39 @@ async def test_stream_releases_only_idle_sse_and_handles_send_error(
 
 
 @pytest.mark.asyncio
+async def test_non_pooled_request_closes_connections_on_request_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """非池化 ASGI：请求结束在同一条执行器线程上关闭连接，避免线程销毁后连接变孤儿。"""
+    closed: list[threading.Thread] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        await sync_to_async(lambda: closed.append(threading.current_thread()))()
+
+    monkeypatch.setattr(
+        pooled_http, "connections", MagicMock(close_all=lambda: closed.append(threading.current_thread()))
+    )
+    wrapped: Any = pooled_http.close_request_connections(app)
+    await wrapped({}, None, None)
+    # close_all 落在同一个 ThreadSensitiveContext 执行器线程上（与请求体同线程）
+    assert len(closed) == 2 and closed[0] is closed[1] and closed[0] is not threading.current_thread()
+
+
+@pytest.mark.asyncio
+async def test_non_pooled_request_closes_connections_on_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[threading.Thread] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        raise BrokenPipeError
+
+    monkeypatch.setattr(
+        pooled_http, "connections", MagicMock(close_all=lambda: calls.append(threading.current_thread()))
+    )
+    wrapped: Any = pooled_http.close_request_connections(app)
+    with pytest.raises(BrokenPipeError):
+        await wrapped({}, None, None)
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["/health/", "/api/v1/health/live/"])
 async def test_liveness_does_not_resolve_session_user(path: str) -> None:
     def unavailable() -> None:
