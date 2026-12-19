@@ -80,6 +80,10 @@ class TeamService:
         if law_firm is None:
             raise NotFoundError(message="律所不存在", code="LAWFIRM_NOT_FOUND")
 
+        # 团队不允许跨律所创建：非超级管理员只能在本律所下建团队（与 update_team 的挂靠护栏一致）
+        if not (user and user.is_superuser) and law_firm.pk != getattr(user, "law_firm_id", None):
+            raise PermissionDenied(message="仅可在本律所范围内创建团队", code="CROSS_FIRM_FORBIDDEN")
+
         team = Team.objects.create(name=data.name, team_type=data.team_type, law_firm=law_firm)
 
         logger.info(

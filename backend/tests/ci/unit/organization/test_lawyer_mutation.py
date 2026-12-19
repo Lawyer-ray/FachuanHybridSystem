@@ -9,6 +9,8 @@ import pytest
 
 from apps.core.exceptions import ConflictError, PermissionDenied, ValidationException
 from apps.organization.dtos import LawyerUpdateDTO
+from apps.organization.models import LawFirm, Lawyer, Team, TeamType
+from apps.organization.services.access.organization_access_policy import OrganizationAccessPolicy
 from apps.organization.services.lawyer.mutation import LawyerMutationService
 
 
@@ -215,3 +217,46 @@ class TestPasswordPolicy:
         svc = LawyerMutationService(access_policy=access_policy)
         # 强密码不抛异常，且返回 None（无错误信息）
         assert svc._validate_password_strength("StrongPass123", _make_lawyer()) is None
+
+
+# ── 团队归属=特权字段（安全审计 b-0248-f1）──────────────────────────────────
+
+
+class TestTeamMembershipRequiresAdmin:
+    def test_non_admin_self_team_change_rejected(self, db: object) -> None:
+        """非管理员自助改 lawyer_team_ids/biz_team_ids 被拒（团队决定 org_access 可见面）。"""
+        firm = LawFirm.objects.create(name="t_b0248_firm")
+        lawyer_team = Team.objects.create(name="t_b0248_lt", team_type=TeamType.LAWYER, law_firm=firm)
+        biz_team = Team.objects.create(name="t_b0248_bt", team_type=TeamType.BIZ, law_firm=firm)
+        lawyer = Lawyer.objects.create_user(
+            username="t_b0248_self", password="StrongPass123", law_firm=firm, is_admin=False
+        )
+        svc = LawyerMutationService(access_policy=OrganizationAccessPolicy())
+
+        with pytest.raises(PermissionDenied) as exc_info:
+            svc.update_lawyer(lawyer, LawyerUpdateDTO(lawyer_team_ids=[lawyer_team.id]), lawyer)
+        assert exc_info.value.code == "TEAM_CHANGE_FORBIDDEN"
+        with pytest.raises(PermissionDenied):
+            svc.update_lawyer(lawyer, LawyerUpdateDTO(biz_team_ids=[biz_team.id]), lawyer)
+        assert list(lawyer.lawyer_teams.values_list("id", flat=True)) == []
+        assert list(lawyer.biz_teams.values_list("id", flat=True)) == []
+        # 个人资料字段仍可本人更新；重复提交相同团队集合不算变更
+        svc.update_lawyer(lawyer, LawyerUpdateDTO(real_name="New Name"), lawyer)
+        lawyer.lawyer_teams.add(lawyer_team)
+        svc.update_lawyer(lawyer, LawyerUpdateDTO(lawyer_team_ids=[lawyer_team.id]), lawyer)
+        lawyer.refresh_from_db()
+        assert lawyer.real_name == "New Name"
+
+    def test_admin_team_change_allowed(self, db: object) -> None:
+        """本所管理员仍可调整律师团队归属（保留既有管理流程）。"""
+        firm = LawFirm.objects.create(name="t_b0248_firm2")
+        team = Team.objects.create(name="t_b0248_lt2", team_type=TeamType.LAWYER, law_firm=firm)
+        admin = Lawyer.objects.create_user(
+            username="t_b0248_admin", password="StrongPass123", law_firm=firm, is_admin=True
+        )
+        staff = Lawyer.objects.create_user(
+            username="t_b0248_staff", password="StrongPass123", law_firm=firm, is_admin=False
+        )
+        svc = LawyerMutationService(access_policy=OrganizationAccessPolicy())
+        svc.update_lawyer(staff, LawyerUpdateDTO(lawyer_team_ids=[team.id]), admin)
+        assert list(staff.lawyer_teams.values_list("id", flat=True)) == [team.id]
