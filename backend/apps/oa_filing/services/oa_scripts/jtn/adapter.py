@@ -52,6 +52,7 @@ logger = logging.getLogger("apps.oa_filing.jtn_adapter")
 # 二审再审族（0302/0303/0305/0307）= 03上诉人/04被上诉人/21原审原告/22原审被告/23原审第三人；
 # 仲裁执行申诉族（0304/0308/0309/0314）= 05申请人/06被申请人；
 # 0310 申请再审=再审族+申请人族混合；0315 全量；06/07 仲裁/涉外=05/06/09。
+# 行政（04xx）/刑事（05xx）阶段尚未逐阶段实测，刻意不在此表凭空造值。
 _WHICH_SIDE_OPTIONS_BY_STAGE: dict[str, frozenset[str]] = {
     "0301": frozenset({"01", "02", "09"}),
     "0302": frozenset({"03", "04", "21", "22", "23"}),
@@ -140,6 +141,8 @@ def map_which_side_value(legal_status: str, stage: str) -> str:
 
     OA 的选项随阶段变化（执行/仲裁是 05申请人/06被申请人，不是 01/02），
     顺序：本族值 → 同义族值 → 该阶段含 01 用 01 → 最小可用值。
+    阶段不在实测选项表内（行政 04xx / 刑事 05xx）时返回空串，由用户在 OA 页
+    手选：填 01 等于无条件把被告方写成原告，且 OA 侧无任何校验能拦住。
     """
     options = _WHICH_SIDE_OPTIONS_BY_STAGE.get(stage, frozenset())
     litigation, special = _WHICH_SIDE_BY_STATUS.get(str(legal_status or ""), ("", ""))
@@ -151,6 +154,13 @@ def map_which_side_value(legal_status: str, stage: str) -> str:
         if "01" in options:
             return "01"
         return sorted(options)[0]
+    if stage:
+        logger.warning(
+            "阶段 %s 无 OA 代理何方实测选项表，which_side 留空由用户在 OA 手选（legal_status=%s）",
+            stage,
+            legal_status,
+        )
+        return ""
     return "01"
 
 
