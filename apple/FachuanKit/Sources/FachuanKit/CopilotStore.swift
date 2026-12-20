@@ -210,6 +210,8 @@ public final class CopilotStore {
     public var isCompacting = false
     /// 已排队（插话 / 追问）的原文（流式中有效；撤回后清空）。
     public var queuedSteers: [String] = []
+    /// 当前轮 SSE 的帧号游标（`id:` 行；断线回放 `events/replay?last_event_id=` 用）。
+    public private(set) var lastEventId: Int = 0
     /// 正在等待插话/追问回执（防重入）。
     public var isSteering: Bool = false
 
@@ -288,9 +290,7 @@ public final class CopilotStore {
         }
         guard currentSessionId == sessionId else { return }
         await loadPending()
-        if let stats = try? await api.sessionStats(sessionId: sessionId), currentSessionId == sessionId {
-            contextUsage = ContextUsage(used: stats.contextUsedTokens, total: stats.contextTotalTokens)
-        }
+        await refreshContextUsage(sessionId: sessionId)
         if currentSessionId == sessionId {
             isLoadingHistory = false
         }
@@ -387,6 +387,7 @@ public final class CopilotStore {
         messages.append(CopilotMessage(id: assistantId, role: .assistant, content: "", streaming: true))
         isStreaming = true
         queuedSteers = []
+        lastEventId = 0
         errorMessage = nil
         activeRunToken = runToken
         turnOutputTokens = 0
@@ -405,6 +406,7 @@ public final class CopilotStore {
             // 阶段标记：附件阶段失败（还没落库、也没开流）要回滚气泡；
             // 开流之后失败只标 failed，保留用户气泡（与前端 turn-send 同口径）。
             var openedStream = false
+            var receivedFrame = false
             do {
                 // 附件按真实文件名/MIME 上传（后端按扩展名白名单校验），再拼引用块。
                 var outgoing = trimmed
@@ -443,6 +445,8 @@ public final class CopilotStore {
                 for try await frame in stream {
                     if Task.isCancelled { break }
                     guard self.activeRunToken == runToken, self.currentSessionId == sessionId else { break }
+                    receivedFrame = true
+                    if let id = frame.id, id > self.lastEventId { self.lastEventId = id }
                     var event = frame.event
                     if event.sessionId == nil {
                         event.sessionId = sessionId
@@ -486,6 +490,11 @@ public final class CopilotStore {
                     self.messages.removeAll { $0.id == userMessageId || $0.id == assistantId }
                 }
                 self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
+                // 真断线（非用户停止，且流已真正开始产出过帧）：按 lastEventId 回放控制帧，
+                // 再对齐历史（与 Web 同口径）。开流即失败（根本没收到帧）不回放、不覆盖本地失败占位。
+                if openedStream && receivedFrame && !cancelled && !Task.isCancelled {
+                    await self.recoverFromDisconnect(sessionId: sessionId, lastEventId: self.lastEventId)
+                }
             }
         }
     }
@@ -498,11 +507,38 @@ public final class CopilotStore {
         queuedSteers = []
         for index in messages.indices where messages[index].streaming {
             messages[index].streaming = false
+            if messages[index].role == .assistant {
+                // 停止 = 截断：标 truncated，让「继续写」（canContinue）可用（与 Web markInterrupted 同口径）
+                messages[index].truncated = true
+            }
+        }
+        for index in messages.indices where messages[index].role == .tool {
+            if messages[index].toolState == .running || messages[index].toolState == .paused || messages[index].streaming {
+                messages[index].streaming = false
+                messages[index].toolState = .stopped
+                if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
+            }
         }
         guard let sessionId = currentSessionId else { return }
         let api = self.api
-        Task {
-            try? await api.abort(sessionId: sessionId)
+        Task { [weak self] in
+            _ = try? await api.abort(sessionId: sessionId)
+            // 等服务端把已流出的部分冻结落库后对齐主键/内容（短暂延迟后重拉历史）
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let self, self.currentSessionId == sessionId, !self.isStreaming else { return }
+            if let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil) {
+                let loaded = Transcript.historyToMessages(rows)
+                // 只替换已有部分：保留本地仍在的未落库气泡（理论上停止后服务端已落库）
+                self.messages = loaded
+                await self.refreshContextUsage(sessionId: sessionId)
+            }
+        }
+    }
+
+    /// 从 /stats 回填上下文水位（增强信息，失败静默）。
+    public func refreshContextUsage(sessionId: String) async {
+        if let stats = try? await api.sessionStats(sessionId: sessionId), currentSessionId == sessionId {
+            contextUsage = ContextUsage(used: stats.contextUsedTokens, total: stats.contextTotalTokens)
         }
     }
 
@@ -527,6 +563,29 @@ public final class CopilotStore {
         activeRunToken = nil
         streamTask = nil
         isStreaming = false
+    }
+
+    /// 断线恢复：按 `last_event_id` 回放漏掉的控制帧（审批/提问/done 等），再把转录与
+    /// 服务端历史对齐（历史刷新会带回落库的 assistant 行）。与 Web `replayMissedFrames` 同口径。
+    private func recoverFromDisconnect(sessionId: String, lastEventId: Int) async {
+        guard currentSessionId == sessionId else { return }
+        var recovered = false
+        if lastEventId > 0, let events = try? await api.replayEvents(sessionId: sessionId, lastEventId: lastEventId) {
+            for var event in events {
+                if event.sessionId == nil { event.sessionId = sessionId }
+                StreamAccumulator.apply(event, to: &messages, approvals: &approvals, questions: &questions)
+                if event.type == "done", let used = event.contextUsedTokens {
+                    contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? contextUsage.total)
+                }
+                recovered = true
+            }
+        }
+        if let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil),
+           !rows.isEmpty || messages.isEmpty {
+            messages = Transcript.historyToMessages(rows)
+            await refreshContextUsage(sessionId: sessionId)
+        }
+        _ = recovered
     }
 
     // MARK: - Live controls (steer / follow-up / queue / tool cancel / regenerate)
@@ -625,6 +684,7 @@ public final class CopilotStore {
         streamTask = Task { [weak self] in
             guard let self else { return }
             var opened = false
+            var receivedFrame = false
             do {
                 opened = true
                 let stream = try await api.regenerate(
@@ -634,6 +694,8 @@ public final class CopilotStore {
                 for try await frame in stream {
                     if Task.isCancelled { break }
                     guard self.activeRunToken == runToken, self.currentSessionId == sessionId else { break }
+                    receivedFrame = true
+                    if let id = frame.id, id > self.lastEventId { self.lastEventId = id }
                     var event = frame.event
                     if event.sessionId == nil { event.sessionId = sessionId }
                     StreamAccumulator.apply(event, to: &self.messages, approvals: &self.approvals, questions: &self.questions)

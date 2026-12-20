@@ -16,6 +16,7 @@ public struct SessionListView: View {
 
     @State private var collapsed: Set<String> = []
     @State private var showScopePicker = false
+    @State private var query = ""
 
     public init(
         sessions: [AgentSession],
@@ -42,7 +43,8 @@ public struct SessionListView: View {
     }
 
     private var tree: [SessionGroupNode] {
-        SessionTreeBuilder.build(sessions: sessions, scopeOptions: scopeOptions)
+        let base = SessionTreeBuilder.build(sessions: sessions, scopeOptions: scopeOptions)
+        return SessionTreeBuilder.filter(base, query: query)
     }
 
     private var projectOptions: [ScopeOption] {
@@ -57,8 +59,9 @@ public struct SessionListView: View {
         VStack(spacing: 0) {
             header
             scopeBar
+            searchField
             Divider().overlay(FachuanColor.border)
-            if sessions.isEmpty {
+            if sessions.isEmpty || tree.isEmpty {
                 emptyState
             } else {
                 sessionList
@@ -134,6 +137,34 @@ public struct SessionListView: View {
         .help("新会话归属：点击切换 通用 / 项目 / 子项目")
     }
 
+    private var searchField: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+            TextField("搜索会话", text: $query)
+                .textFieldStyle(.plain)
+                .font(FachuanType.meta)
+                .foregroundStyle(FachuanColor.foreground)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空搜索")
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, 5)
+        .background(FachuanColor.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.bottom, FachuanSpacing.sm)
+    }
+
     private func scopeLabel(_ scope: SessionScope) -> String {
         switch scope.kind {
         case .chat: return "通用对话"
@@ -158,7 +189,7 @@ public struct SessionListView: View {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(FachuanType.display)
                 .foregroundStyle(FachuanColor.mutedForeground)
-            Text("暂无会话")
+            Text(query.isEmpty ? "暂无会话" : "无匹配会话")
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Spacer()

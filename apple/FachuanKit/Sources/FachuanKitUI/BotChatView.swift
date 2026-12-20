@@ -48,6 +48,8 @@ public struct BotChatView: View {
     @State private var attachments: [OutgoingAttachment] = []
     @State private var showFileImporter = false
     @State private var showSessions = false
+    @State private var isAtBottom = true
+    @State private var dropTargeted = false
 
     public init(
         messages: [CopilotMessage], sessions: [AgentSession], currentSessionId: String?,
@@ -195,6 +197,19 @@ public struct BotChatView: View {
             isPresented: $showFileImporter, allowedContentTypes: [.data],
             allowsMultipleSelection: true, onCompletion: handleImport
         )
+        #if os(macOS)
+        .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            handleDrop(providers)
+        }
+        .overlay {
+            if dropTargeted {
+                RoundedRectangle(cornerRadius: FachuanRadius.panel)
+                    .stroke(FachuanColor.statusBlue.opacity(0.6), style: StrokeStyle(lineWidth: 2, dash: [6]))
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
         .sheet(item: pendingApprovalBinding) { approval in
             ApprovalSheet(approval: approval) { approved, reason in
                 onApprove(approval.approvalId, approved, reason)
@@ -406,6 +421,11 @@ public struct BotChatView: View {
                             )
                             .id(message.id)
                         }
+                        Color.clear
+                            .frame(height: 1)
+                            .id("bottom-anchor")
+                            .onAppear { isAtBottom = true }
+                            .onDisappear { isAtBottom = false }
                     }
                     .frame(maxWidth: 780, alignment: .leading)
                     .padding(.horizontal, FachuanSpacing.lg)
@@ -413,9 +433,30 @@ public struct BotChatView: View {
                     .frame(maxWidth: .infinity)
                 }
             }
-            .onChange(of: messages.last?.content.count) { _, _ in scrollToLast(proxy) }
+            .onChange(of: messages.last?.content.count) { _, _ in
+                if isAtBottom { scrollToLast(proxy) }
+            }
             .onChange(of: messages.count) { _, _ in scrollToLast(proxy) }
             .onAppear { scrollToLast(proxy) }
+            .overlay(alignment: .bottomTrailing) {
+                if !isAtBottom && !messages.isEmpty {
+                    Button {
+                        scrollToLast(proxy)
+                    } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(FachuanColor.foreground)
+                            .frame(width: 30, height: 30)
+                            .background(FachuanColor.card, in: Circle())
+                            .overlay(Circle().stroke(FachuanColor.border, lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, FachuanSpacing.lg)
+                    .padding(.bottom, 12)
+                    .accessibilityLabel("回到底部")
+                }
+            }
         }
     }
 
@@ -439,9 +480,13 @@ public struct BotChatView: View {
         .padding(.top, 60)
     }
 
-    private func scrollToLast(_ proxy: ScrollViewProxy) {
-        guard let lastId = messages.last?.id else { return }
-        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(lastId, anchor: .bottom) }
+    private func scrollToLast(_ proxy: ScrollViewProxy, animated: Bool = true) {
+        guard !messages.isEmpty else { return }
+        if animated {
+            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom-anchor", anchor: .bottom) }
+        } else {
+            proxy.scrollTo("bottom-anchor", anchor: .bottom)
+        }
     }
 
     private func exportSession(markdown: Bool, includeThinking: Bool = false, includeTools: Bool = false) {
@@ -479,6 +524,39 @@ public struct BotChatView: View {
 
     private func handleImport(_ result: Result<[URL], Error>) {
         guard case .success(let urls) = result else { return }
+        addAttachments(from: urls)
+    }
+
+    #if os(macOS)
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let group = DispatchGroup()
+        var urls: [URL] = []
+        let lock = NSLock()
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                var url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let u = item as? URL {
+                    url = u
+                }
+                if let url {
+                    lock.lock()
+                    urls.append(url)
+                    lock.unlock()
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            addAttachments(from: urls)
+        }
+        return !providers.isEmpty
+    }
+    #endif
+
+    private func addAttachments(from urls: [URL]) {
         var loaded: [OutgoingAttachment] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()

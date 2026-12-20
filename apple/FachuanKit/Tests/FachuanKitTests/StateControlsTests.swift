@@ -281,3 +281,147 @@ final class StateControlsTests: XCTestCase {
         XCTAssertEqual(ToolView.state(of: CopilotMessage(role: .tool, content: "")), .running)
     }
 }
+
+// MARK: - Disconnect recovery / scroll / search / plain text
+
+final class StateRecoveryTests: XCTestCase {
+    private actor RecoverMock: CopilotAPI {
+        var replayEventsToReturn: [AgentStreamEvent] = []
+        var historyToReturn: [AgentHistoryMessage] = []
+        var statsToReturn = SessionStats(outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+                                          contextUsedTokens: 5, contextTotalTokens: 100, contextPercent: 5)
+        var failSend = false
+        var continuation: AsyncThrowingStream<SSEFrame, Error>.Continuation?
+
+        func setReplay(_ events: [AgentStreamEvent]) { replayEventsToReturn = events }
+        func setHistory(_ rows: [AgentHistoryMessage]) { historyToReturn = rows }
+        func setFailSend(_ fail: Bool) { failSend = fail }
+        func hasContinuation() -> Bool { continuation != nil }
+        func failNow() { continuation?.finish(throwing: FachuanAPIError.network("连接中断")); continuation = nil }
+        func finish() { continuation?.finish(); continuation = nil }
+
+        func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] { [] }
+        func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession { AgentSession(sessionId: "s1") }
+        func renameSession(sessionId: String, title: String) async throws -> AgentSession { AgentSession(sessionId: sessionId, title: title) }
+        func deleteSession(sessionId: String) async throws -> Int { 1 }
+        func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage] { historyToReturn }
+        func fetchBackends() async throws -> [BackendOption] { [] }
+        func sessionStats(sessionId: String) async throws -> SessionStats { statsToReturn }
+        func compact(sessionId: String) async throws -> CompactReceipt { CompactReceipt(compacted: true, contextUsedTokens: 5, contextTotalTokens: 100) }
+        func fetchScopeOptions() async throws -> [ScopeOption] { [] }
+        func steer(sessionId: String, message: String) async throws -> SteerReceipt { SteerReceipt(success: true, disposition: "queued") }
+        func followUp(sessionId: String, message: String) async throws -> SteerReceipt { SteerReceipt(success: true, disposition: "queued") }
+        func clearQueue(sessionId: String) async throws -> ClearQueueReceipt { ClearQueueReceipt(success: true, messages: []) }
+        func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt { ToolCancelReceipt(ok: true, reason: "", toolCallId: toolCallId) }
+        func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] { replayEventsToReturn }
+        func regenerate(sessionId: String, fromMessageId: Int, mode: RegenerateMode, agent: String?) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+            AsyncThrowingStream { $0.finish() }
+        }
+        func sendMessage(sessionId: String, message: String, agents: [AgentSpec], idempotencyKey: String) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+            if failSend { throw FachuanAPIError.network("连接中断") }
+            let (stream, cont) = AsyncThrowingStream<SSEFrame, Error>.makeStream()
+            continuation = cont
+            return stream
+        }
+        func abort(sessionId: String) async throws -> AbortReceipt { AbortReceipt(success: true, disposition: "aborted") }
+        func decideApproval(approvalId: String, approved: Bool, reason: String) async throws -> ApprovalDecideResult { ApprovalDecideResult(success: true, approved: approved, error: nil) }
+        func pendingApprovals() async throws -> [PendingApproval] { [] }
+        func answerQuestion(questionId: String, answers: [QuestionAnswerItem], skipped: Bool) async throws -> QuestionAnswerReceipt { QuestionAnswerReceipt(success: true, accepted: true, note: nil, error: nil) }
+        func pendingQuestions() async throws -> [PendingQuestion] { [] }
+        func rateMessage(messageId: Int, rating: String) async throws -> RatingReceipt { RatingReceipt(messageId: messageId, rating: rating) }
+        func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt { AttachmentReceipt(attachmentId: "a", filename: filename, size: data.count, mime: mime) }
+    }
+
+    private func ev(_ type: String, _ configure: (inout AgentStreamEvent) -> Void = { _ in }) -> AgentStreamEvent {
+        var e = AgentStreamEvent(type: type); configure(&e); return e
+    }
+
+    @MainActor
+    private func eventually(_ condition: @escaping @MainActor () async -> Bool, timeout: TimeInterval = 3) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return await condition()
+    }
+
+    @MainActor
+    func testDisconnectTriggersReplayAndHistoryRefresh() async {
+        let mock = RecoverMock()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("s1")   // 此时历史为空
+        store.selectedBackend = "pi"
+        store.send(text: "问题")
+        _ = await eventually { await mock.hasContinuation() }
+        // 收到一帧后才算「真断线」（receivedFrame=true）
+        let cont = await mock.continuation
+        cont?.yield(SSEFrame(id: 7, event: ev("delta") { $0.content = "部分" }))
+        _ = await eventually { store.messages.last?.content == "部分" }
+        await mock.setHistory([
+            AgentHistoryMessage(messageId: 1, role: "user", content: "问题"),
+            AgentHistoryMessage(messageId: 2, role: "assistant", content: "服务端落库的完整回答"),
+        ])
+        await mock.setReplay([ev("done") { $0.messageId = 2; $0.finishReason = "ok"; $0.contextUsedTokens = 9; $0.contextTotalTokens = 100 }])
+        await mock.failNow()
+        let recovered = await eventually {
+            store.messages.contains(where: { $0.content == "服务端落库的完整回答" })
+        }
+        XCTAssertTrue(recovered)
+        XCTAssertFalse(store.isStreaming)
+        XCTAssertEqual(store.contextUsage.used, 5) // 来自 /stats 回填
+    }
+
+    @MainActor
+    func testStopMarksAssistantTruncatedAndSettlesTools() async {
+        let mock = RecoverMock()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("s1")
+        store.selectedBackend = "pi"
+        store.send(text: "问题")
+        _ = await eventually { await mock.hasContinuation() }
+        // 喂一段 delta + 一个 running 工具
+        let cont = await mock.continuation
+        cont?.yield(SSEFrame(id: 1, event: ev("delta") { $0.content = "部分" }))
+        _ = await eventually { store.messages.last?.content == "部分" }
+        cont?.yield(SSEFrame(id: 2, event: ev("tool_call") { $0.toolCallId = "t1"; $0.name = "read_file" }))
+        _ = await eventually { store.messages.contains { $0.role == .tool } }
+        XCTAssertEqual(store.lastEventId, 2)
+        store.stop()
+        XCTAssertTrue(store.messages.last { $0.role == .assistant }?.truncated == true)
+        XCTAssertEqual(store.messages.last { $0.role == .tool }?.toolState, .stopped)
+    }
+
+    func testMarkdownPlainText() {
+        let md = "## 标题\n\n**加粗** 和 [链接](https://x.test) 与 `code`\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- 项\n"
+        let plain = MarkdownPlainText.render(md)
+        XCTAssertFalse(plain.contains("##"))
+        XCTAssertFalse(plain.contains("**"))
+        XCTAssertFalse(plain.contains("]("))
+        XCTAssertFalse(plain.contains("`"))
+        XCTAssertFalse(plain.contains("|---"))
+        XCTAssertTrue(plain.contains("加粗 和 链接 与 code"))
+        XCTAssertTrue(plain.contains("• 项"))
+    }
+
+    func testSessionTreeFilterKeepsAncestors() {
+        let tree = SessionTreeBuilder.build(
+            sessions: [
+                AgentSession(sessionId: "k1", title: "采购合同审查", origin: "case", caseId: 10, contractId: 5, scopeName: "张三案"),
+                AgentSession(sessionId: "c1", title: "无关会话", origin: "chat"),
+            ],
+            scopeOptions: [
+                ScopeOption(id: "contract:5", kind: "contract", name: "示例委托", contractId: 5),
+                ScopeOption(id: "case:10", kind: "case", name: "张三案", contractId: 5),
+            ]
+        )
+        let filtered = SessionTreeBuilder.filter(tree, query: "采购")
+        let contract = filtered.first { $0.kind == .contract }
+        XCTAssertNotNil(contract, "祖先分组必须保留")
+        let caseGroup = contract?.children.first { $0.kind == .caseGroup }
+        XCTAssertEqual(caseGroup?.sessions.map(\.sessionId), ["k1"])
+        XCTAssertNil(filtered.first { $0.kind == .chat })
+        let none = SessionTreeBuilder.filter(tree, query: "不存在")
+        XCTAssertTrue(none.isEmpty)
+    }
+}

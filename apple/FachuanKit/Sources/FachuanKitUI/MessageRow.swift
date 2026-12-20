@@ -259,6 +259,9 @@ public struct MessageRow: View {
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
+                iconButton(systemName: "textformat", label: "复制纯文本") {
+                    fachuanCopy(MarkdownPlainText.render(message.content))
+                }
             }
             if let serverId = message.serverId {
                 iconButton(

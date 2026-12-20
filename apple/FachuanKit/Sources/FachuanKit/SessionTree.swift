@@ -139,4 +139,25 @@ public enum SessionTreeBuilder {
         // 组间排序：按组内最新会话时间倒序（同 Web groupSessions）
         return nodes.sorted { latest($0.sessions + $0.children.flatMap(\.sessions)) > latest($1.sessions + $1.children.flatMap(\.sessions)) }
     }
+
+    /// 搜索过滤：保留命中会话、含命中子项的分组与路径上的祖先分组；组名命中时保留整组。
+    public static func filter(_ nodes: [SessionGroupNode], query: String) -> [SessionGroupNode] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return nodes }
+        var out: [SessionGroupNode] = []
+        for node in nodes {
+            let nameHit = node.label.localizedCaseInsensitiveContains(q)
+            if nameHit {
+                out.append(node)
+                continue
+            }
+            let children = filter(node.children, query: q)
+            let sessions = node.sessions.filter { $0.title.localizedCaseInsensitiveContains(q) }
+            if !sessions.isEmpty || !children.isEmpty {
+                out.append(SessionGroupNode(id: node.id, kind: node.kind, label: node.label, refId: node.refId,
+                                            sessions: sessions, children: children))
+            }
+        }
+        return out
+    }
 }
