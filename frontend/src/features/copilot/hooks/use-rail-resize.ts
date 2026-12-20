@@ -16,11 +16,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { beginDrag } from '@/lib/drag-listeners'
 
 const RAIL_WIDTH_KEY = 'copilot:rail-width'
-/** 下限=原固定宽度；上限靠面板宽度动态钳制 */
-const MIN_WIDTH = 180
-const DEFAULT_WIDTH = 220
-/** 拖宽后右侧对话区至少要剩这么多，否则只看得见侧栏 */
-const CHAT_MIN = 280
+/** 预留分组缩进、滚动条与任务徽标，旧的过窄偏好也按新默认值显示。 */
+const MIN_WIDTH = 260
+const DEFAULT_WIDTH = 300
+export const CHAT_MIN = 320
+/** 小于此净宽时用覆盖式列表，不再从对话区或会话名里挤空间。 */
+export const RAIL_LAYOUT_MIN = MIN_WIDTH + CHAT_MIN
 
 function readStoredWidth(): number {
   try {
@@ -85,7 +86,7 @@ export function useRailResize(panelWidth: number): RailResize {
         onMove,
         () => {
           endDragRef.current = null
-          if (target !== width) {
+          if (target !== startWidth) {
             setWidth(target)
             try {
               localStorage.setItem(RAIL_WIDTH_KEY, String(target))

@@ -7,7 +7,7 @@
  * - localStorage 记忆值非法/读取抛错回落默认 600
  * - 拖动中直改 CSS 变量、不触发 React 重渲染；松手才提交 state 并持久化
  * - 只响应主键（button===0）
- * - railCapable = 视口够宽 && 宽度 >= 560
+ * - 并排时扣除左边框后，至少容得下 260px 侧栏和 320px 正文
  */
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -83,6 +83,38 @@ describe('usePanelResize：初始宽度', () => {
 })
 
 describe('usePanelResize：railCapable', () => {
+  it('面板缩放遵守窗口上限，回到宽屏恢复拖宽偏好且不改写', () => {
+    localStorage.setItem(WIDTH_KEY, '950')
+    const { result } = renderHook(() => usePanelResize(true))
+    expect(result.current.width).toBe(950)
+    act(() => {
+      setViewport(785)
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(result.current.width).toBe(465)
+    expect(result.current.railCapable).toBe(false)
+    act(() => {
+      setViewport(1340)
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(result.current.width).toBe(950)
+    expect(result.current.railCapable).toBe(true)
+    expect(localStorage.getItem(WIDTH_KEY)).toBe('950')
+  })
+
+  it('无宽度偏好时也要先按可用空间限制默认值', () => {
+    setViewport(785)
+    const { result } = renderHook(() => usePanelResize(true))
+    expect(result.current.width).toBe(465)
+    expect(result.current.railCapable).toBe(false)
+  })
+
+  it.each([[580, false], [581, true]] as const)('外宽 %i 扣除边框后是否足够并排', (width, capable) => {
+    localStorage.setItem(WIDTH_KEY, String(width))
+    const { result } = renderHook(() => usePanelResize(true))
+    expect(result.current.railCapable).toBe(capable)
+  })
+
   it('视口够宽且宽度达阈值时为 true', () => {
     localStorage.setItem(WIDTH_KEY, '600')
     const { result } = renderHook(() => usePanelResize(true))

@@ -279,6 +279,21 @@ describe('CopilotPanel：会话栏切换', () => {
     expect(localStorage.getItem('copilot:rail')).toBe('1')
   })
 
+  it('从覆盖式切回并排时只显示一份列表，再缩小时不重开覆盖层', () => {
+    const { rerender } = renderPanel()
+    fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }))
+    expect(screen.getByTestId('sidebar-overlay')).toBeTruthy()
+    resizeMock.railCapable = true
+    rerender(<CopilotPanel open onClose={vi.fn()} />)
+    expect(screen.getByTestId('sidebar-rail')).toBeTruthy()
+    expect(screen.queryByTestId('sidebar-overlay')).toBeNull()
+    resizeMock.railCapable = false
+    rerender(<CopilotPanel open onClose={vi.fn()} />)
+    expect(screen.queryByTestId('sidebar-overlay')).toBeNull()
+    expect(screen.queryByTestId('sidebar-rail')).toBeNull()
+    expect(localStorage.getItem('copilot:rail')).toBeNull()
+  })
+
   it('上次收起过（copilot:rail=0）时初始不显示常驻会话栏', () => {
     resizeMock.railCapable = true
     localStorage.setItem('copilot:rail', '0')
