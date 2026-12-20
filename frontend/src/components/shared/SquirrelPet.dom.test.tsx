@@ -65,27 +65,35 @@ describe('左上角松鼠', () => {
 
   it('对外品牌默认静态，触屏不会卡在好奇表情', () => {
     motion(true)
-    const { container } = render(<><BrandMark size="lg" /><SquirrelPet size={24} /></>)
-    expect(container.querySelector('img[src="/fachuan.svg"][alt=""][width="28"]')).not.toBeNull()
-    const pet = container.querySelector('.fc-pet')!
-    const tail = pet.querySelector<HTMLElement>('.fc-pet__tail')!
-    tail.animate = vi.fn()
-    fireEvent.pointerMove(pet, { pointerType: 'touch', clientX: 8, clientY: 8 })
-    fireEvent.pointerDown(pet, { pointerType: 'touch', button: 0 })
-    const frames = vi.mocked(tail.animate).mock.calls[0]?.[0] as Array<{ backgroundPositionY: string }>
-    expect(frames).toHaveLength(17)
-    expect(frames[0]?.backgroundPositionY).toBe('0%')
-    expect(frames[8]?.backgroundPositionY).toBe('100%')
-    expect(frames.at(-1)?.backgroundPositionY).toBe('0%')
-    // 每格必须是整格百分比，避免 WebKit 把尾巴滚成半格残片。
-    expect(frames.every((frame) => parseFloat(frame.backgroundPositionY) % 12.5 === 0)).toBe(true)
-    expect(pet.querySelector('[data-curious]')).toBeNull()
+    vi.useFakeTimers()
+    try {
+      const { container } = render(<><BrandMark size="lg" /><SquirrelPet size={24} /></>)
+      expect(container.querySelector('img[src="/fachuan.svg"][alt=""][width="28"]')).not.toBeNull()
+      const pet = container.querySelector('.fc-pet')!
+      const tail = pet.querySelector<HTMLElement>('.fc-pet__tail')!
+      fireEvent.pointerMove(pet, { pointerType: 'touch', clientX: 8, clientY: 8 })
+      fireEvent.pointerDown(pet, { pointerType: 'touch', button: 0 })
+      // rAF 逐格写入整数格：390ms 后停在最后一格，再 540ms 收回 0 格。
+      // rAF 逐格写入整数格：展开到 100% 再收回 0%，中间只能出现整格百分比。
+      const seen: string[] = []
+      for (let elapsed = 0; elapsed < 1200; elapsed += 16) {
+        act(() => vi.advanceTimersByTime(16))
+        seen.push(tail.style.backgroundPositionY)
+      }
+      expect(seen).toContain('100%')
+      expect(seen.at(-1)).toBe('0%')
+      expect(seen.every((value) => parseFloat(value) % 12.5 === 0)).toBe(true)
+      expect(pet.querySelector('[data-curious]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
-  it('尾巴只做整格跳帧，不靠自定义属性小数过渡（WKWebView 会把半格尾巴画散）', () => {
-    expect(css).not.toContain('@property --fc-pet-frame')
-    expect(css).toContain('transition: background-position-y 520ms steps(8, end);')
-    expect(css).toContain('background-position-y: 100%;')
+  it('尾巴只做整格跳帧，不靠 CSS 过渡（半途反向会从半格位置插值）', () => {
+    expect(css).not.toContain('@property')
+    expect(css).not.toContain('transition: --fc-pet-frame')
+    expect(css).not.toContain('steps(8, end)')
+    expect(css).not.toContain('background-position-y: 100%')
   })
 
   it('尾巴外形、内纹和高光各有九个不同的帧，防止生成时覆盖首帧', () => {
