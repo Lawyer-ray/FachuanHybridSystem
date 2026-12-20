@@ -324,10 +324,13 @@ class LoopbackGateway:
 
         body = normalize_request_body(await request.body(), route.extra_body)
         headers = {
-            "authorization": f"Bearer {route.api_key}",
             "content-type": request.headers.get("content-type", "application/json"),
             "accept": request.headers.get("accept", "*/*"),
         }
+        from apps.core.llm.provider_endpoint import api_key_is_placeholder
+
+        if not api_key_is_placeholder(route.api_key):
+            headers["authorization"] = f"Bearer {route.api_key}"
         # SSE 长连接：httpx 的全局超时必须关掉，否则 5s 后就断流；代理自身
         # 不做超时，超时判定交给网关与 harness（harness 会解析 Retry-After 重试）。
         # S113（ruff）/ B113（bandit）：同一个决定要两套扫描器各标一次——

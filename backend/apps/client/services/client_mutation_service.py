@@ -30,6 +30,7 @@ class ClientMutationService:
     _UPDATABLE_FIELDS: set[str] = {
         "name",
         "phone",
+        "wechat_alias",
         "address",
         "client_type",
         "id_number",

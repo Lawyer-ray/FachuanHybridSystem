@@ -7,7 +7,7 @@ import { matLabel, setInfoSource, setInfoValue } from '../../draft'
 import { useReader } from '../../store'
 import type { PageRect } from './ui'
 
-/** 标来源 ⇒ 框选 ⇒ RapidOCR 的完整流程：点页记来源、拖框取字、确认填入 */
+/** 标来源 ⇒ 框选 ⇒ 本地 OCR 的完整流程：点页记来源、拖框取字、确认填入 */
 
 /** 取字请求代次：换包/关包或再次框选后，旧请求的迟到响应不得再写 store */
 let ocrRunSeq = 0

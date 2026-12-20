@@ -219,6 +219,35 @@ class TestParseImage:
         assert "line2" in result.text
         assert result.parse_method == "rapidocr"
 
+    def test_ocr_mac_vision_provider_marks_parse_method(self, tmp_path: Path) -> None:
+        img = tmp_path / "test.jpg"
+        img.write_bytes(b"\xff\xd8\xff\xe0")
+
+        mock_ocr = MagicMock()
+        mock_ocr.recognize.return_value = "vision text"
+        mock_ocr.service.provider = " MAC_VISION "
+
+        backend = LocalBackend()
+        with patch.object(backend, "_get_ocr_service", return_value=mock_ocr):
+            result = backend._parse_image(str(img))
+
+        assert result.text == "vision text"
+        assert result.parse_method == "mac_vision"
+
+    def test_ocr_non_string_provider_defaults_to_rapidocr(self, tmp_path: Path) -> None:
+        """MagicMock 桩的 provider 不是字符串：不能当 mac_vision，保持 rapidocr。"""
+        img = tmp_path / "test.jpg"
+        img.write_bytes(b"\xff\xd8\xff\xe0")
+
+        mock_ocr = MagicMock()
+        mock_ocr.recognize.return_value = "line1\nline2"
+
+        backend = LocalBackend()
+        with patch.object(backend, "_get_ocr_service", return_value=mock_ocr):
+            result = backend._parse_image(str(img))
+
+        assert result.parse_method == "rapidocr"
+
     def test_ocr_empty_result(self, tmp_path: Path) -> None:
         img = tmp_path / "test.jpg"
         img.write_bytes(b"\xff\xd8\xff\xe0")

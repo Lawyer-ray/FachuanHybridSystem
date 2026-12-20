@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { SquirrelPet } from './SquirrelPet'
 
 /**
  * 法穿 SI Copilot 品牌字标（全站唯一一处）。
@@ -14,17 +15,20 @@ export function BrandMark({
   size = 'sm',
   className,
   subClassName,
+  pet = false,
 }: {
   size?: 'sm' | 'lg'
+  /** 只在应用导航启用；对外的客户上传页保持静态。 */
+  pet?: boolean
   className?: string
   /**
    * 副标（SI Copilot）自己的类名。
    *
-   * 手机导航栏里「品牌 + 检索 + AI + 新建项目 + 头像」五样并排：品牌全称要 94px，
-   * 挤掉的是「新建项目」的文字。窄屏只留「法穿」两个字、副标收起，产品名仍然在。
+   * 窄屏收起副标，保留松鼠图标和「法穿」，给导航动作留出空间。
    */
   subClassName?: string
 }) {
+  const iconSize = size === 'sm' ? 24 : 28
   return (
     <span
       className={cn(
@@ -33,6 +37,11 @@ export function BrandMark({
         className,
       )}
     >
+      {pet ? (
+        <SquirrelPet size={iconSize} className="mr-1.5" />
+      ) : (
+        <img src="/fachuan.svg" alt="" width={iconSize} height={iconSize} className="mr-1.5 flex-none" />
+      )}
       <span className="font-bold text-foreground">法穿</span>
       <span
         className={cn(

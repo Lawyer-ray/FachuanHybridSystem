@@ -76,12 +76,16 @@ class SessionRenameIn(Schema):
 
 
 class AgentSpecIn(Schema):
-    """本轮一个参与方：哪个后端 + 用哪个模型。"""
+    """本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。"""
 
     #: 后端 kind（``SessionIn.agent_kind`` 的合法取值）。
     kind: str
     #: 该栏用的模型；空/``None`` = 用平台默认（与引入本字段前的行为一致）。
     model: str | None = None
+    #: 本轮的思考档位（``off`` / ``minimal`` / ``low`` / ``medium`` / ``high`` /
+    #: ``xhigh`` / ``max``）；空/``None`` = 平台默认（与引入本字段前的行为一致）。
+    #: 各 harness 的合法档位见 ``GET /agent/backends`` 的 ``thinking_levels``。
+    thinking_level: str | None = None
 
 
 class MessageIn(Schema):

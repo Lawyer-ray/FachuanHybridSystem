@@ -3888,7 +3888,7 @@
             }
           }
         },
-        "description": "获取案件列表（contract_id 可按合同过滤，供前端详情按需加载）\n\n限额策略（返回信封保持裸数组，供前端 workbench/material-prep 现状消费）：\n- 显式传 limit 时按它截断，上限 2000（向后兼容，上限内任意 limit 均生效）；\n- 未传 limit 时应用默认上限 200——含带过滤参数的宽过滤（如 status=active），\n  防止单请求全表序列化。窄过滤消费方（contract_id 明细）结果集远小于 200，不受影响。\n- offset（默认 0）供 MCP 信封 truncated=true 时续取；不传行为不变。\n\n瘦身与总数（两个都是**可选增量**，不传时与历史响应逐字节一致）：\n- slim=true：列表项换成 CaseSlimOut（标量列与 CaseOut 同口径，剔除 7 个嵌套\n  集合：parties / assignments / logs / case_numbers / supervising_authorities /\n  chats / contacts）。预取同步裁剪，否则 SQL 一条也不省。\n- with_total=true：总量走**响应头 X-Total-Count**（真实总数，不受 limit/offset\n  影响），响应体不变。\n\n服务端分页的两个下推参数（同样不传时行为不变）：\n- search=<kw>：name 或 cause_of_action 含关键词（icontains，大小写不敏感）。\n- sort=filable_first：待立案优先（无案号且 status=active 的排在前，同组内\n  id DESC）；其他值一律当作没传，保持默认 -id。\n**为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在\n前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。\n两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则\nX-Total-Count 与翻页对不上。case_number 分支保持历史行为（不切片、不排序），\n这两个参数只作用于列表分支。\n\n╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗\n║ 本端点已有 3 个消费方直接按裸数组消费：                      ║\n║   frontend/src/features/workbench（按 contract_id 拉案件明细）      ║\n║   frontend/src/features/material-prep                          ║\n║   MCP 信封（旧 offset 续取路径）                                ║\n║ 明文改信封 = 三个消费方同时红，且前端类型是生成物。总数是新增的     ║\n║ 可选信息，放在响应头就能拿到，没必要为它换整个信封。              ║\n╚════════════════════════════════════════════╝",
+        "description": "获取案件列表（contract_id 可按合同过滤，供前端详情按需加载）\n\n限额策略（返回信封保持裸数组，供前端 workbench/material-prep 现状消费）：\n- 显式传 limit 时按它截断，上限 2000（向后兼容，上限内任意 limit 均生效）；\n- 未传 limit 时应用默认上限 200——含带过滤参数的宽过滤（如 status=active），\n  防止单请求全表序列化。窄过滤消费方（contract_id 明细）结果集远小于 200，不受影响。\n- offset（默认 0）供 MCP 信封 truncated=true 时续取；不传行为不变。\n\n瘦身与总数（两个都是**可选增量**，不传时与历史响应逐字节一致）：\n- slim=true：列表项换成 CaseSlimOut（标量列与 CaseOut 同口径，剔除 7 个嵌套\n  集合：parties / assignments / logs / case_numbers / supervising_authorities /\n  chats / contacts）。预取同步裁剪，否则 SQL 一条也不省。\n- with_total=true：总量走**响应头 X-Total-Count**（真实总数，不受 limit/offset\n  影响），响应体不变。\n\n服务端分页的两个下推参数（同样不传时行为不变）：\n- search=<kw>：name 或 cause_of_action 含关键词（icontains，大小写不敏感）。\n- sort=filable_first：待立案优先（无案号且 status=active 的排在前，同组内\n  id DESC）；其他值一律当作没传，保持默认 -id。\n**为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在\n前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。\n两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则\nX-Total-Count 与翻页对不上。case_number 分支同样受 limit/offset 约束\n（不排序），search/sort 这两个参数只作用于列表分支。\n\n╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗\n║ 本端点已有 3 个消费方直接按裸数组消费：                      ║\n║   frontend/src/features/workbench（按 contract_id 拉案件明细）      ║\n║   frontend/src/features/material-prep                          ║\n║   MCP 信封（旧 offset 续取路径）                                ║\n║ 明文改信封 = 三个消费方同时红，且前端类型是生成物。总数是新增的     ║\n║ 可选信息，放在响应头就能拿到，没必要为它换整个信封。              ║\n╚════════════════════════════════════════════╝",
         "tags": [
           "案件管理"
         ],
@@ -13178,7 +13178,7 @@
             }
           }
         },
-        "description": "排队代收一条送达（短信 + 手机号后四位）。\n\n返回的 `mode` 是**预计**取数方式；真正的结果从\n`GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。",
+        "description": "排队代收一条送达（短信 + 手机号后四位）。\n\n返回的 `mode` 是**预计**取数方式；真正的结果从\n`GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。\n\n每次调用都入队一个 Django-Q 任务，浏览器模式要起 Chromium（见 `services/sms/collect/jobs.py`），\n所以挂 TASK 桶限流——与 `cases`/`contracts`/`contract_review` 的入队类端点同一个口径。",
         "tags": [
           "法院短信处理"
         ],
@@ -19244,6 +19244,45 @@
             "JWTOrSessionAuth": []
           }
         ]
+      },
+      "patch": {
+        "operationId": "apps_message_hub_api_inbox_api_update_draft_status",
+        "summary": "Update Draft Status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "title": "Message Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "只打标材料包状态（status / assign），draft_state 的其余字段服务端合并。\n\n前端曾走「GET 详情取整份 draft_state → 拼接 → 整份 PUT /draft」的读-改-写：\nGET 与 PUT 之间落地的草稿（阅读器防抖保存、另一 tab）会被旧快照整份覆盖，\n打标报成功但拆分结果静默丢失。",
+        "tags": [
+          "收件箱"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftStatusIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
       }
     },
     "/api/v1/inbox/messages/{message_id}": {
@@ -23012,7 +23051,7 @@
             }
           }
         },
-        "description": "创建文件模板",
+        "description": "创建文件模板（全局配置，仅管理员，安全审计 b-0171-f1）",
         "tags": [
           "文件模板"
         ],
@@ -23131,7 +23170,7 @@
             }
           }
         },
-        "description": "更新文件模板",
+        "description": "更新文件模板（全局配置，仅管理员，安全审计 b-0171-f1）",
         "tags": [
           "文件模板"
         ],
@@ -23179,7 +23218,7 @@
             }
           }
         },
-        "description": "删除文件模板(软删除)",
+        "description": "删除文件模板(软删除，全局配置，仅管理员，安全审计 b-0171-f1)",
         "tags": [
           "文件模板"
         ],
@@ -27465,6 +27504,131 @@
         },
         "tags": [
           "合同审查"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wechat-intake/config": {
+      "get": {
+        "operationId": "apps_wechat_intake_api_intake_api_get_wechat_intake_config",
+        "summary": "Get Wechat Intake Config",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeConfigOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wechat-intake/scan": {
+      "post": {
+        "operationId": "apps_wechat_intake_api_intake_api_scan_wechat_intake",
+        "summary": "Scan Wechat Intake",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeScanOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WeChatIntakeScanIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wechat-intake/records": {
+      "get": {
+        "operationId": "apps_wechat_intake_api_intake_api_list_wechat_intake_records",
+        "summary": "List Wechat Intake Records",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeRecordsOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
         ],
         "security": [
           {
@@ -37645,7 +37809,7 @@
         "type": "object"
       },
       "ClientOut": {
-        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。\n\n2026-12 当事人 360 上线时扩了 case_count / contract_count /\nidentity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，\n旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，\n未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。",
+        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。\n\n2026-12 当事人 360 上线时扩了 case_count / contract_count /\nidentity_doc_status / created_at / updated_at：新增字段只加不删，\n旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，\n未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。",
         "properties": {
           "id": {
             "anyOf": [
@@ -37680,6 +37844,11 @@
             ],
             "default": "",
             "title": "联系电话"
+          },
+          "wechat_alias": {
+            "default": "",
+            "title": "Wechat Alias",
+            "type": "string"
           },
           "address": {
             "anyOf": [
@@ -37820,6 +37989,18 @@
             ],
             "default": "",
             "title": "Phone"
+          },
+          "wechat_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Wechat Alias"
           },
           "address": {
             "anyOf": [
@@ -38168,6 +38349,17 @@
               }
             ],
             "title": "Phone"
+          },
+          "wechat_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wechat Alias"
           },
           "address": {
             "anyOf": [
@@ -56038,6 +56230,31 @@
         "title": "DraftIn",
         "type": "object"
       },
+      "DraftStatusIn": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "assign": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assign"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "DraftStatusIn",
+        "type": "object"
+      },
       "MessageRenameOut": {
         "description": "消息重命名确认（返回更新后的标题）。",
         "properties": {
@@ -63261,6 +63478,262 @@
         "title": "VersionChainOut",
         "type": "object"
       },
+      "WeChatIntakeConfigOut": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "messages_path": {
+            "title": "Messages Path",
+            "type": "string"
+          },
+          "messages_path_exists": {
+            "title": "Messages Path Exists",
+            "type": "boolean"
+          },
+          "auto_review": {
+            "title": "Auto Review",
+            "type": "boolean"
+          },
+          "review_user": {
+            "title": "Review User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "messages_path",
+          "messages_path_exists",
+          "auto_review",
+          "review_user"
+        ],
+        "title": "WeChatIntakeConfigOut",
+        "type": "object"
+      },
+      "WeChatIntakeRecordOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "message_key": {
+            "title": "Message Key",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "local_id": {
+            "title": "Local Id",
+            "type": "integer"
+          },
+          "file_title": {
+            "title": "File Title",
+            "type": "string"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "file_ext": {
+            "title": "File Ext",
+            "type": "string"
+          },
+          "message_timestamp": {
+            "title": "Message Timestamp",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_name": {
+            "default": "",
+            "title": "Client Name",
+            "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "contract_name": {
+            "default": "",
+            "title": "Contract Name",
+            "type": "string"
+          },
+          "contract_log_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Log Id"
+          },
+          "review_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Task Id"
+          },
+          "folder_subpath": {
+            "default": "",
+            "title": "Folder Subpath",
+            "type": "string"
+          },
+          "error_message": {
+            "default": "",
+            "title": "Error Message",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message_key",
+          "username",
+          "local_id",
+          "file_title",
+          "file_path",
+          "file_ext",
+          "message_timestamp",
+          "status",
+          "created_at"
+        ],
+        "title": "WeChatIntakeRecordOut",
+        "type": "object"
+      },
+      "WeChatIntakeScanOut": {
+        "properties": {
+          "total_file_messages": {
+            "default": 0,
+            "title": "Total File Messages",
+            "type": "integer"
+          },
+          "processed": {
+            "default": 0,
+            "title": "Processed",
+            "type": "integer"
+          },
+          "filed": {
+            "default": 0,
+            "title": "Filed",
+            "type": "integer"
+          },
+          "review_created": {
+            "default": 0,
+            "title": "Review Created",
+            "type": "integer"
+          },
+          "review_skipped": {
+            "default": 0,
+            "title": "Review Skipped",
+            "type": "integer"
+          },
+          "unmatched_client": {
+            "default": 0,
+            "title": "Unmatched Client",
+            "type": "integer"
+          },
+          "no_contract": {
+            "default": 0,
+            "title": "No Contract",
+            "type": "integer"
+          },
+          "no_binding": {
+            "default": 0,
+            "title": "No Binding",
+            "type": "integer"
+          },
+          "skipped": {
+            "default": 0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WeChatIntakeRecordOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "WeChatIntakeScanOut",
+        "type": "object"
+      },
+      "WeChatIntakeScanIn": {
+        "properties": {
+          "limit": {
+            "default": 500,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "WeChatIntakeScanIn",
+        "type": "object"
+      },
+      "WeChatIntakeRecordsOut": {
+        "properties": {
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WeChatIntakeRecordOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "items"
+        ],
+        "title": "WeChatIntakeRecordsOut",
+        "type": "object"
+      },
       "FormatNormalizeOut": {
         "description": "格式规范化输出",
         "properties": {
@@ -68449,6 +68922,14 @@
             ],
             "title": "Default Model"
           },
+          "thinking_levels": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Thinking Levels",
+            "type": "array"
+          },
           "models_age_seconds": {
             "anyOf": [
               {
@@ -69142,7 +69623,7 @@
         "type": "object"
       },
       "AgentSpecIn": {
-        "description": "本轮一个参与方：哪个后端 + 用哪个模型。",
+        "description": "本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。",
         "properties": {
           "kind": {
             "title": "Kind",
@@ -69158,6 +69639,17 @@
               }
             ],
             "title": "Model"
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Thinking Level"
           }
         },
         "required": [
@@ -74365,6 +74857,10 @@
     {
       "name": "工作流引擎",
       "description": "诉讼工作流管理与审批"
+    },
+    {
+      "name": "微信来件",
+      "description": "客户微信文件自动入卷与合同审查"
     }
   ]
 }

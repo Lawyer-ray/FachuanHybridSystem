@@ -79,6 +79,8 @@ def _backend_option(
     ``models_age_seconds`` / ``models_stale`` 只有「清单会过期」的后端（qoder）会填，
     其余保持 ``None`` / ``False``（没有这个概念的字段不要编一个 0）。
     """
+    from apps.core.llm.gateway_profile import selectable_efforts
+
     label, description = _BACKEND_LABELS.get(kind, (kind, ""))
     model_names = list(models or [])
     return BackendOptionOut(
@@ -89,6 +91,7 @@ def _backend_option(
         reason=reason,
         capabilities=capabilities,
         models=model_names,
+        thinking_levels=list(selectable_efforts()),
         # 显式给的 default 优先（qoder 的默认是 ``Auto``，不一定是列表第一项）
         default_model=default_model or (model_names[0] if model_names else None),
         models_age_seconds=models_age_seconds,

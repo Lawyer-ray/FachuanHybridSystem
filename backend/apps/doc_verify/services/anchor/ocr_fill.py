@@ -18,9 +18,11 @@
 
 ## 引擎顺序：PaddleOCR-VL 优先，本地兜底（可用环境变量切换）
 
-取字有两个引擎，**默认仍是本地 rapidocr**，靠 ``FACHUAN_DOC_VERIFY_OCR_ENGINE`` 显式切：
+取字有两个引擎，**默认仍是本地**，靠 ``FACHUAN_DOC_VERIFY_OCR_ENGINE`` 显式切：
 
-- ``local``（默认）：本地 rapidocr（``OCRService.recognize_bytes``）——毫秒级、无网络、无额度；
+- ``local``（默认）：本地识别（``OCRService.recognize_bytes``）——毫秒级、无网络、无额度。
+  全局 OCR provider 也不能把这条路径变成云端调用：``mac_vision`` 直接用且不建 RapidOCR
+  ONNX；``paddleocr_api`` 换成显式 ``OCRService(provider="auto")``（平台感知本地）；
 - ``paddleocr_vl`` / ``auto``：先交给 PaddleOCR-VL（云端作业 API，``PaddleOCRApiEngine``），
   **单页云端失败或返回空就当场回落本地**，并把回落记进日志。
 
@@ -369,24 +371,39 @@ def _recognize_png_cloud(image_png: bytes, *, page_index: int) -> str:
 
 
 def _ocr_service() -> Any:
-    """拿到 OCR 服务，并**当场把引擎建起来**。
-
-    为什么必须在这一步建：模型缺失 / 会话初始化异常与「这一页没认出字」在
-    ``recognize_bytes`` 里长得一样，都是抛异常；若不提前建，模型缺失会被记成
-    「每页都失败 → 只是没认出字」，而契约要求 ``engine="unavailable"``（灰色「无法核对」）。
-    提前建的代价只有一次：引擎本身是进程级单例（``ocr_service.get_ocr_engine`` 有锁）。
+    """拿到本次回传件取字要用的 OCR 服务；只有 ``local`` 会当场把本地引擎建起来。
 
     入口与其他调用方一致走 ``ServiceLocator``（同 ``apps/evidence/services/ai`` 一线），
-    再触发底层 ``OCRService.ocr`` 惰性属性把 ``get_ocr_engine()`` 跑起来。
+    但这里**按全局 provider 分流**，因为本层承诺的是「本地取字、无网络、无额度」：
+
+    - ``local``：提前触发 ``engine_holder.ocr``。模型缺失 / 会话初始化异常与「这一页没认出字」
+      在 ``recognize_bytes`` 里长得一样，都是抛异常；若不提前建，模型缺失会被记成「每页都
+      失败 → 只是没认出字」，而契约要求 ``engine="unavailable"``（灰色「无法核对」）。
+      提前建的代价只有一次：引擎本身是进程级单例（``ocr_service.get_ocr_engine`` 有锁）。
+    - ``mac_vision`` / ``auto``（其它值同理）：**不碰** ``.ocr``。本地 RapidOCR 的 ONNX
+      会话首次加载约 20s / ~2GB，全局 provider 已经绕开它时不该因为探测白建一遍。
+    - ``paddleocr_api``：全局 provider 是云端，直接用 ``recognize_bytes`` 会打云端，违背
+      「local 不动网络、不耗额度」的承诺；返回显式本地平台感知的
+      ``OCRService(provider="auto")``（Darwin 有 Vision 走 Vision，否则本地 RapidOCR），
+      不碰原云端配置。``OCRService`` 延迟导入，避免本模块 import 期就拉起重依赖。
     """
     try:
         from apps.core.interfaces import ServiceLocator
 
         service = ServiceLocator.get_ocr_service()
         # 适配器（OCRServiceAdapter）里真正的引擎持有者是 ``.service``；直接注入
-        # OCRService 实现时就是它自己——两种都能取到 ``.ocr`` 属性
+        # OCRService 实现时就是它自己
         engine_holder = getattr(service, "service", service)
-        getattr(engine_holder, "ocr", None)  # 触发引擎初始化（模型在这里加载 / 报错）
+        raw_provider = getattr(engine_holder, "provider", "local")
+        provider = raw_provider.strip() if isinstance(raw_provider, str) else ""
+        if not provider:
+            provider = "local"
+        if provider == "paddleocr_api":
+            from apps.automation.services.ocr.ocr_service import OCRService
+
+            return OCRService(provider="auto")
+        if provider == "local":
+            getattr(engine_holder, "ocr", None)  # 触发引擎初始化（模型在这里加载 / 报错）
         return service
     except _OCR_ERRORS as exc:
         raise _OcrUnavailable(f"OCR 服务不可用（import 失败 / 初始化异常 / 模型缺失）：{exc}") from exc

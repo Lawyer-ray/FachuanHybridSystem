@@ -33,6 +33,8 @@ env/
 .venv/
 backend/venv311/
 backend/venv312/
+# Node（frontend/.gitignore 只管 frontend/ 内；仓库根或其它目录现造的 node_modules 由这条兜底）
+node_modules/
 # IDE
 .idea/
 .vscode/
@@ -53,11 +55,16 @@ backend/venv312/
 local_settings.py
 db.sqlite3
 *.sqlite3
-# SQLite 全系列变体（-shm/-wal 已单列，此处涵盖 *.sqlite / *.db 等）
+# SQLite 全系列变体（含 WAL 模式产出的 -wal/-shm 与回滚日志 -journal）
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+*.sqlite-journal
+*.sqlite3-journal
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 !.mypy_cache/**/*.db
 media/
 staticfiles/
@@ -73,10 +80,12 @@ backend/apiSystem/htmlcov/
 # 合同绑定了仓内文件夹」的情形——`*.docx` 虽然全局忽略，但 `*.pdf` 不是，漏进来就是大二进制。
 # 仓内没有任何被追踪的「归档文件夹」路径，所以按名字整目录忽略不会误伤模板或夹具。
 **/归档文件夹/
-# Environment
+# Environment（.env.* 覆盖 .env.production/.env.test/.env.before-restore-* 等变体；示例文件保留入库）
 .env
 .env.local
 .env.*.local
+.env.*
+!.env.example
 # macOS
 .DS_Store
 **/.DS_Store
@@ -100,6 +109,7 @@ agents.md
 logs/
 # Testing
 .coverage
+.coverage.*
 htmlcov/
 .tox/
 .nox/
@@ -143,6 +153,8 @@ celerybeat.pid
 *.tmp
 *.temp
 *.bak
+*.orig
+*.rej
 .cache/
 **/.cache/
 # LLM benchmark scripts (contain hardcoded API keys)
@@ -237,6 +249,11 @@ articles/
 backend/bilibili_screenshot.png
 *.png
 !backend/apps/**/static/**/*.png
+!frontend/public/apple-touch-icon.png
+!apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset/*.png
+!apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/FachuanMark.imageset/FachuanMark.png
+!apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/PineForest.imageset/PineForest.png
+!apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/Squirrel*.imageset/Squirrel*.png
 /assets/videos/ggbond-competition-20260128.mp4
 
 # 表格与 Office 文档（业务数据，普遍含真实当事人/员工信息，不入库）
@@ -267,6 +284,7 @@ docs/*
 backend/apiSystem/db_new.sqlite3
 *.sqlite3-shm
 *.sqlite3-wal
+*.sqlite3-journal
 
 # 用户上传的媒体文件
 backend/media/
@@ -443,3 +461,7 @@ _wt/
 scripts/wechat/bin/
 scripts/macos_accel/.build/
 scripts/macos_accel/bin/
+
+# SwiftPM 构建缓存（swift build 在哪个目录跑就在哪现造 `.build/`，含 CACHEDIR.TAG，不入库）
+.build/
+.swiftpm/

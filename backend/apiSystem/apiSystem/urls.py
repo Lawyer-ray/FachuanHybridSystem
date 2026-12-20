@@ -14,6 +14,7 @@ from django.contrib import admin
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
+from django.templatetags.static import static as static_url
 from django.urls import URLPattern, include, path, re_path
 
 from apps.core.api.media_protected import serve_protected_media
@@ -31,12 +32,18 @@ def api_redirect(request: HttpRequest) -> HttpResponseRedirect:
     new_path = request.path.replace("/api/", "/api/v1/", 1)
     if request.META.get("QUERY_STRING"):
         new_path += "?" + request.META["QUERY_STRING"]
-    return HttpResponseRedirect(new_path)
+    # CodeQL py/url-redirection：new_path 来自用户输入，必须用 Django 的 host/scheme
+    # 白名单校验后才重定向（只允许本 host 的相对跳转，挡掉 //evil.com 一类开放重定向）。
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    if url_has_allowed_host_and_scheme(new_path, allowed_hosts={request.get_host()}):
+        return HttpResponseRedirect(new_path)
+    return HttpResponseRedirect("/api/v1/")
 
 
-def favicon_view(request: HttpRequest) -> HttpResponse:
-    """返回空的favicon响应，避免404错误"""
-    return HttpResponse(status=204)  # No Content
+def favicon_view(request: HttpRequest) -> HttpResponseRedirect:
+    """兼容直接请求站点根目录图标的浏览器，交给静态文件服务缓存。"""
+    return HttpResponseRedirect(static_url("core/images/favicon.ico"))
 
 
 def chrome_devtools_probe_view(request: HttpRequest) -> HttpResponse:

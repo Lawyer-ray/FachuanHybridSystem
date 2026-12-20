@@ -785,6 +785,9 @@ class DshBackend:
         与 `pi/rpc_client.py` 的 `_clean_env` 是同一个坑、同一种解法。
         """
         sdk_config = DeepSeekHarnessConfig(**config.sdk_kwargs())
+        # 本轮显式思考档位（None = 平台默认，sdk_kwargs() 不传即保持 SDK 默认）。
+        if ctx.thinking_level:
+            sdk_config.reasoning_effort = ctx.thinking_level
         # 用**本模块自己的 executor**（`_executor`，thread_name_prefix="dsh-run"），
         # 不用 ``sync_to_async(..., thread_sensitive=False)``。
         #

@@ -38,7 +38,7 @@ import { deleteSession, renameSession } from '../api'
 import { useSkillDrawer } from '../skill-drawer'
 import { MemoryDrawer } from './memory/MemoryDrawer'
 import { groupSessions } from '../domain'
-import { useRailResize } from '../hooks/use-rail-resize'
+import { CHAT_MIN, useRailResize } from '../hooks/use-rail-resize'
 import { SESSIONS_QUERY_PREFIX, sessionsQueryOptions } from '../session-queries'
 import { useCopilot } from '../store'
 import type { AgentSession, SessionGroup } from '../types'
@@ -135,11 +135,15 @@ export function SessionSidebar({ variant, onClose, panelWidth = 0 }: SessionSide
     <div
       className={rootClass}
       ref={isRail ? setRailRef : undefined}
-      // rail 宽度走 CSS 变量：拖动中直改它，不触发整树重渲染
-      style={isRail ? ({ '--copilot-rail-w': `${railWidth}px`, width: 'var(--copilot-rail-w)' } as React.CSSProperties) : undefined}
+      // 外层抽屉拖动时不经 React，同一帧按容器宽度给正文让出空间。
+      style={isRail ? ({
+        '--copilot-rail-w': `${railWidth}px`,
+        width: 'var(--copilot-rail-w)',
+        maxWidth: `calc(100% - ${CHAT_MIN}px)`,
+        display: 'var(--copilot-rail-display, flex)',
+      } as React.CSSProperties) : undefined}
     >
-      {/* 右缘拖宽把手：默认 180px 时客户全称被截成（委托方全称被截断），
-          隔着几个项目分不清；拖宽即可读全名（宽度持久化） */}
+      {/* 右缘拖宽把手：手动调整后保留偏好。 */}
       {isRail && (
         <div
           role="separator"

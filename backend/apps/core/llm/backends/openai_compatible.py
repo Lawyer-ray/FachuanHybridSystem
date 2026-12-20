@@ -24,6 +24,7 @@ from apps.core.llm.key_pool import (
     rate_limit_wait_seconds,
     shared_pool,
 )
+from apps.core.llm.provider_endpoint import KEYLESS_API_KEY, api_key_is_placeholder
 
 from .base import BackendConfig, ILLMBackend, LLMResponse, LLMStreamChunk, LLMUsage, OpenAIProviderConfig
 
@@ -458,6 +459,20 @@ class OpenAICompatibleBackend:
             return False
         return True
 
+    @staticmethod
+    def _keyless_request_kwargs(api_key: str) -> dict[str, Any]:
+        """免鉴权平台（空 Key / 占位 Key）的请求参数：显式省略 Authorization 头。
+
+        为什么不能只把空密钥传给 SDK：``openai`` SDK 在无密钥时会抛
+        ``Missing credentials``（构造期）与 ``Could not resolve authentication method``
+        （请求期）。构造期给一个非空占位值绕过校验，请求期再用 ``omit`` 把
+        ``Authorization`` 头整个移除——本机/内网的 Ollama、llama.cpp、vLLM
+        不需要鉴权，也不该收到伪造的 Bearer。
+        """
+        if api_key_is_placeholder(api_key):
+            return {"extra_headers": {"Authorization": openai.omit}}
+        return {}
+
     def _build_sync_client(self, api_key: str, base_url: str, timeout_seconds: float) -> openai.OpenAI:
         timeout_val = float(timeout_seconds)
         cache_key = (api_key, base_url, timeout_val)
@@ -472,8 +487,13 @@ class OpenAICompatibleBackend:
             timeout=timeout_val,
             limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
         )
+        # 免鉴权平台：SDK 构造期必须看到非空 Key（否则抛 Missing credentials），
+        # 请求期用 ``openai.omit`` 把 Authorization 头整个去掉（见 _keyless_request_kwargs）。
+        # 不能写进 default_headers：SDK 的 _validate_headers 只认每次请求的
+        # custom_headers 里的 omit，构造期 default_headers 被合并后仍看不到 omit。
+        effective_key = KEYLESS_API_KEY if api_key_is_placeholder(api_key) else api_key
         client = openai.OpenAI(
-            api_key=api_key,
+            api_key=effective_key,
             base_url=base_url,
             timeout=timeout_val,
             http_client=http_client,
@@ -508,8 +528,9 @@ class OpenAICompatibleBackend:
             timeout=timeout_val,
             limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
         )
+        effective_key = KEYLESS_API_KEY if api_key_is_placeholder(api_key) else api_key
         client = openai.AsyncOpenAI(
-            api_key=api_key,
+            api_key=effective_key,
             base_url=base_url,
             timeout=timeout_val,
             http_client=http_async_client,
@@ -798,7 +819,7 @@ class OpenAICompatibleBackend:
         start_time = time.time()
         client = self._build_sync_client(api_key=api_key, base_url=base_url, timeout_seconds=timeout)
         try:
-            response = client.chat.completions.create(**payload)
+            response = client.chat.completions.create(**payload, **self._keyless_request_kwargs(api_key))
         except Exception as error:
             self._raise_mapped_error(error, timeout, base_url)
         return self._build_response(response, used_model, start_time)
@@ -814,7 +835,7 @@ class OpenAICompatibleBackend:
         start_time = time.time()
         client = await self._build_async_client(api_key=api_key, base_url=base_url, timeout_seconds=timeout)
         try:
-            response = await client.chat.completions.create(**payload)
+            response = await client.chat.completions.create(**payload, **self._keyless_request_kwargs(api_key))
         except Exception as error:
             self._raise_mapped_error(error, timeout, base_url)
         return self._build_response(response, used_model, start_time)
@@ -942,14 +963,14 @@ class OpenAICompatibleBackend:
     def _create_sync_stream(self, api_key: str, base_url: str, timeout: float, payload: dict[str, Any]) -> Any:
         client = self._build_sync_client(api_key=api_key, base_url=base_url, timeout_seconds=timeout)
         try:
-            return client.chat.completions.create(**payload)
+            return client.chat.completions.create(**payload, **self._keyless_request_kwargs(api_key))
         except Exception as error:
             self._raise_mapped_error(error, timeout, base_url)
 
     async def _create_async_stream(self, api_key: str, base_url: str, timeout: float, payload: dict[str, Any]) -> Any:
         client = await self._build_async_client(api_key=api_key, base_url=base_url, timeout_seconds=timeout)
         try:
-            return await client.chat.completions.create(**payload)
+            return await client.chat.completions.create(**payload, **self._keyless_request_kwargs(api_key))
         except Exception as error:
             self._raise_mapped_error(error, timeout, base_url)
 
@@ -1190,7 +1211,9 @@ class OpenAICompatibleBackend:
         def _embed_once(api_key: str) -> list[list[float]]:
             client = self._build_sync_client(api_key=api_key, base_url=base_url, timeout_seconds=request_timeout)
             try:
-                response = client.embeddings.create(model=used_model, input=texts)
+                response = client.embeddings.create(
+                    model=used_model, input=texts, **self._keyless_request_kwargs(api_key)
+                )
             except Exception as error:
                 self._raise_mapped_error(error, request_timeout, base_url)
             vectors: list[list[float]] = []
@@ -1258,7 +1281,9 @@ class OpenAICompatibleBackend:
         async def _aembed_once(api_key: str) -> list[list[float]]:
             client = await self._build_async_client(api_key=api_key, base_url=base_url, timeout_seconds=request_timeout)
             try:
-                response = await client.embeddings.create(model=used_model, input=texts)
+                response = await client.embeddings.create(
+                    model=used_model, input=texts, **self._keyless_request_kwargs(api_key)
+                )
             except Exception as error:
                 self._raise_mapped_error(error, request_timeout, base_url)
             vectors: list[list[float]] = []

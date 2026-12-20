@@ -437,6 +437,12 @@ class RunContext:
     #: 声明 ``capabilities.tool_calls = False`` 的后端可忽略此字段。
     tool_selection: str | None
 
+    #: 本轮**显式指定**的思考档位（如 ``high`` / ``off``）；``None`` = 平台默认。
+    #: 语义统一由 ``gateway_profile.resolve_thinking(level=...)`` 裁定：
+    #: ``enabled = supported and enable_thinking and level != "off"``。
+    #: 声明不支持思考/档位的后端可忽略此字段。
+    thinking_level: str | None = None
+
     #: 本轮**指定**的网关 API key；``None`` 表示由后端按自己的轮转口径选。
     #:
     #: ## 为什么 key 要由编排层指定而不是后端自己轮转

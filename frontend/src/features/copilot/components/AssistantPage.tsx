@@ -31,7 +31,8 @@ import { useActiveSession } from '../hooks/use-active-session'
 import { useCopilotDrop } from '../hooks/use-copilot-drop'
 import { useRecipient } from '../hooks/use-recipient'
 import { useSessionRoute } from '../hooks/use-session-route'
-import { readStoredRailOpen, storeRailOpen } from '../persistence'
+import { RAIL_LAYOUT_MIN } from '../hooks/use-rail-resize'
+import { useSessionRail } from '../hooks/use-session-rail'
 import { useCopilot } from '../store'
 
 import { BotWizardDialog } from './BotWizardDialog'
@@ -86,23 +87,12 @@ export function AssistantPage() {
 
   // 会话列表：宽屏常驻可折叠（偏好与抽屉共用一份），窄屏收成覆盖层
   const isWideUp = useMediaQuery(WIDE_QUERY)
-  const [railOpen, setRailOpen] = useState(readStoredRailOpen)
-  const [listOverlayOpen, setListOverlayOpen] = useState(false)
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false)
-  // 正文净宽：会话栏可拖宽，上限按「净宽 - 对话区最小宽度」钳制（useRailResize）
+  // 有实测净宽后按容器兜底：宽屏也可能只给 Bot 留下单栏空间。
   const [bodyRef, bodyWidth] = useElementWidth<HTMLDivElement>()
-  const railVisible = railOpen && isWideUp
-
-  const toggleList = () => {
-    if (!isWideUp) {
-      setListOverlayOpen((v) => !v)
-      return
-    }
-    setRailOpen((v) => {
-      storeRailOpen(!v)
-      return !v
-    })
-  }
+  const { railVisible, listOverlayOpen, toggleList, closeOverlay } = useSessionRail(
+    isWideUp && (bodyWidth === 0 || bodyWidth >= RAIL_LAYOUT_MIN),
+  )
 
   // 页面级拖拽投放（双通道）：与抽屉共用 use-copilot-drop，拖进来的文件同样进上传流
   const drop = useCopilotDrop()
@@ -135,14 +125,14 @@ export function AssistantPage() {
         currentAgentKind={currentAgentKind}
         onNewSession={() => {
           void switchSession(null)
-          setListOverlayOpen(false)
+          closeOverlay()
         }}
         onExitFullscreen={exitFullscreen}
       />
 
       <div ref={bodyRef} className="relative flex min-h-0 flex-1">
         {railVisible && <SessionSidebar variant="rail" panelWidth={bodyWidth} />}
-        {listOverlayOpen && <SessionSidebar variant="overlay" onClose={() => setListOverlayOpen(false)} />}
+        {listOverlayOpen && <SessionSidebar variant="overlay" onClose={closeOverlay} />}
         {/* 对话区：min-w-0 + flex-1 —— 宽度全给消息与多栏并排，不设 max-w */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* 与面板同一套宿主端口（两处挂载由 releaseUiToolPorts 的归属校验防互清） */}

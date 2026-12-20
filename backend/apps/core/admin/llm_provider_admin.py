@@ -19,8 +19,8 @@ logger = logging.getLogger("apps.core.admin.llm_provider")
 
 _PLACEHOLDERS: dict[str, str] = {
     "name": "如：律所 kimi",
-    "base_url": "https://api.example.com/v1",
-    "api_keys": "每行一个 Key；限模型的 Key 写成 sk-xxx|kimi-2.6,glm53",  # pragma: allowlist secret
+    "base_url": "https://api.example.com/v1（或 http://127.0.0.1:11434/v1 本地 Ollama）",
+    "api_keys": "每行一个 Key；限模型的 Key 写成 sk-xxx|kimi-2.6,glm53；本机/内网免鉴权平台可留空",  # pragma: allowlist secret
     "default_model": "如：kimi26",
     "extra_models": "逗号分隔，如：kimi26,kimi26-128k",
     "enable_thinking": "推理模型建议开启",
@@ -122,7 +122,12 @@ class LLMProviderAdmin(admin.ModelAdmin):
     def get_form(self, request: HttpRequest, obj: Any = None, change: bool = False, **kwargs: Any) -> Any:
         form = super().get_form(request, obj, **kwargs)
         if "api_keys" in form.base_fields:
-            form.base_fields["api_keys"].help_text = "留空表示不修改已保存的 Key"
+            form.base_fields["api_keys"].help_text = (
+                "留空表示不修改已保存的 Key；新建本机/内网免鉴权平台（如 Ollama、llama.cpp）时"
+                "可直接留空，运行时不会发送 Authorization 头"
+                if obj is not None
+                else "每行一个 Key；本机/内网免鉴权平台（Ollama、llama.cpp 等）可留空"
+            )
         # rpm/tpm 与并发上限同栏，最容易被当成 copilot 的限流开关：把适用范围写在字段下方。
         # 文案取自 gateway_profile.RATE_LIMIT_CHANNEL_NOTE（不写字面量——这个口径只有一处）。
         for rate_field_name in ("rpm_limit", "tpm_limit"):

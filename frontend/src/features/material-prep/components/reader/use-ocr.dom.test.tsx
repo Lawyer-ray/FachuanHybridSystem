@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * useReaderOcr（标来源 ⇒ 框选 ⇒ RapidOCR）单测（jsdom）。
+ * useReaderOcr（标来源 ⇒ 框选 ⇒ 本地 OCR）单测（jsdom）。
  *
  * mock 只打外围副作用层：@/lib/pdf 的渲染 / 编码原语、../../api 的取字节与
  * OCR 上传、sonner toast。useReader store 与 draft 纯函数保持真实，覆盖

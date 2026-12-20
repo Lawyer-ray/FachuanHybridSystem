@@ -220,7 +220,7 @@ def backend_capabilities() -> BackendCapabilities:
     )
 
 
-def thinking_extra(settings: Any, model: str) -> dict[str, Any]:
+def thinking_extra(settings: Any, model: str, level: str | None = None) -> dict[str, Any]:
     """本轮该注入网关的思考字段；不该开思考时返回空 dict。
 
     ## 为什么必须在这里补（而不是指望 SDK）
@@ -244,6 +244,8 @@ def thinking_extra(settings: Any, model: str) -> dict[str, Any]:
       ``wire_fields``）——同一张特征表、同一份白名单，不再从 ``pi.model_config``
       取 ``DEFAULT_THINKING_LEVEL`` / ``gateway_effort``（那是第二个权威，
       ``kimi-k2`` 就曾在两条通道上判出相反的思考结论）。
+    - ``level`` 是本轮显式档位（``RunContext.thinking_level``）；``None`` = 平台
+      默认（与引入本参数前逐字一致）。
 
     Returns:
         ``wire_fields`` 的产物：
@@ -257,7 +259,7 @@ def thinking_extra(settings: Any, model: str) -> dict[str, Any]:
 
     if settings is None:
         return {}
-    directives = resolve_thinking(model, enable_thinking=bool(getattr(settings, "enable_thinking", False)))
+    directives = resolve_thinking(model, enable_thinking=bool(getattr(settings, "enable_thinking", False)), level=level)
     if not directives.enabled:
         # 平台没开思考，或该模型不是推理模型：一个字段都不注入（给非推理模型发思考
         # 参数会被网关 400）。显式 ``thinking=false`` 属服务通道语义，Agent 通道不开就不发。
@@ -663,7 +665,7 @@ class AntigravityBackend:
             base_url=resolved.base_url,
             api_key=resolved.api_key,
             model=resolved.model,
-            thinking=thinking_extra(settings, resolved.model),
+            thinking=thinking_extra(settings, resolved.model, ctx.thinking_level),
         )
 
     async def _run(self, ctx: RunContext, target: ResolvedTarget) -> AsyncGenerator[StreamFrame, None]:

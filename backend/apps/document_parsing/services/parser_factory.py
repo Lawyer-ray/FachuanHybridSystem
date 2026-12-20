@@ -97,11 +97,16 @@ AUTO_BACKEND = "auto"
 #: 本机版面后端名（``_BACKEND_REGISTRY`` 的键；本机跑 Docling，macOS / Linux 皆可）
 LOCAL_LAYOUT_BACKEND = "layout"
 
-#: 没有任何可用云平台时，``auto`` 是否允许落到**本机**版面后端 ``layout``（SystemConfig；默认关）。
+#: macOS 原生加速 sidecar 版面后端名（``_BACKEND_REGISTRY`` 的键）
+MACOS_ACCEL_LAYOUT_BACKEND = "macos_accel"
+
+#: 没有任何可用云平台时，``auto`` 是否允许落到**本机**版面后端（``layout``，或显式开启且
+#: 可用的 ``macos_accel``；SystemConfig；默认关）。
 #:
 #: 为什么默认关：``layout`` 在本机跑 Docling（MPS + Apple Vision OCR），同一份 37 页卷宗要
-#: 几十秒，且是单机的 CPU/GPU。它至今只由材料预处理**显式点名**（``create_parser("layout")``），
-#: 默认打开等于把所有走 ``auto`` 的入口一起换成这条慢路径。
+#: 几十秒，且是单机的 CPU/GPU。它至今只由材料预处理**显式点名**（经
+#: ``resolve_local_layout_backend()`` 选后端），默认打开等于把所有走 ``auto`` 的入口一起换成
+#: 这条慢路径。
 #: 反过来，「有版面块和坐标」确实比「只有文本行」强，所以留一个**显式**开关，而不是靠平台
 #: 探测自动决定——开不开是部署的选择，不该由代码替部署拍板。
 ALLOW_LOCAL_LAYOUT_KEY = "DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT"
@@ -149,20 +154,36 @@ def _allow_local_layout() -> bool:
 
 
 def _local_layout_available() -> bool:
-    """本机能不能真跑 Docling 版面：docling 可导入即可（macOS / Linux 同等对待）。
+    """本机能不能真跑版面后端：Docling 可用（macOS / Linux 同等对待）或 macos_accel sidecar 已开且可用。
 
-    判据**复用** ``layout_backend`` 的 ``_docling_module_missing``，不另写一份：它就是那边
-    降级链的第一环（装没装 docling），抄一份迟早劈叉，而劈叉的表现是「auto 选了 layout，
-    parse 时又降级回 local」——白付探测和排障成本，拿到的仍是本地文本行。
+    判据**复用** ``layout_backend`` 的 ``_docling_module_missing`` 与
+    ``macos_accel_backend`` 的开关/可用性判断，不另写一份：它们就是各后端降级链的
+    前几级，抄一份迟早劈叉，而劈叉的表现是「auto 选了 layout，parse 时又降级回 local」
+    ——白付探测和排障成本，拿到的仍是本地文本行。
     平台不再是前提：Linux/Ubuntu 上 docling 跑 CPU + 可用 OCR 后端，见 layout_backend。
     """
-    from apps.document_parsing.services.backends import layout_backend
+    from apps.document_parsing.services.backends import layout_backend, macos_accel_backend
 
-    return not layout_backend._docling_module_missing()
+    if not layout_backend._docling_module_missing():
+        return True
+    return macos_accel_backend.is_macos_accel_enabled() and macos_accel_backend.is_macos_accel_available()
+
+
+def resolve_local_layout_backend() -> str:
+    """本机版面后端选路：``macos_accel``（显式开启且 sidecar 可用）或 ``layout``。
+
+    开关判定复用 ``macos_accel_backend.is_macos_accel_enabled()``（只有显式 ``1/true/yes``
+    才算开），不复制环境变量解析；默认开关关时恒返回 ``layout``，不探活 sidecar。
+    """
+    from apps.document_parsing.services.backends import macos_accel_backend
+
+    if macos_accel_backend.is_macos_accel_enabled() and macos_accel_backend.is_macos_accel_available():
+        return MACOS_ACCEL_LAYOUT_BACKEND
+    return LOCAL_LAYOUT_BACKEND
 
 
 def _local_layout_auto_allowed() -> bool:
-    """没有云平台时能不能落 ``layout``：开关开了**且**本机真能用 Docling。
+    """没有云平台时能不能落本机版面：开关开了**且**本机真能用任一版面后端。
 
     两件事必须分开判：开关是运维意图，可用性是机器事实。只看开关会让「没装 docling 的机器
     上有人开了开关」变成一条每次解析都报「未知后端」的坑；只看可用性则等于默认行为被机器
@@ -173,7 +194,7 @@ def _local_layout_auto_allowed() -> bool:
     if _local_layout_available():
         return True
     logger.info(
-        "%s 已开启，但本机 docling 版面不可用（未安装 docling），auto 仍回退 local",
+        "%s 已开启，但本机版面后端不可用（未安装 docling 且 macos_accel sidecar 未开/不可用），auto 仍回退 local",
         ALLOW_LOCAL_LAYOUT_KEY,
     )
     return False
@@ -249,9 +270,10 @@ def resolve_auto_backend() -> str:
     下发回调参数之前要先知道 auto 实际落到哪个平台，否则不知道要不要带回调、
     带哪个平台的，所以这个内部函数额外提供一个公开名字供任务执行侧使用。
 
-    本机版面后端 ``layout`` **只在** ``DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT=1`` 且确实没有
-    可用云平台时才被选中（且本机要真能跑 Docling，否则仍回退 ``local``）；有云平台时它不
-    参与竞争——云端有版面块与更强的表格识别，也不占本机 CPU/GPU。
+    本机版面后端（``resolve_local_layout_backend()``：默认 ``layout``，macOS sidecar 显式
+    开启且可用时为 ``macos_accel``）**只在** ``DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT=1`` 且确实
+    没有可用云平台时才被选中（且本机要真能跑 Docling 或 sidecar，否则仍回退 ``local``）；
+    有云平台时它不参与竞争——云端有版面块与更强的表格识别，也不占本机 CPU/GPU。
 
     「可用云平台」只认 ``CLOUD_BACKEND_CHOICES``：``DocumentParseProvider.ProviderType``
     现在也有 ``layout`` 这个值，provider 表里出现一行 layout 时不能把它当成云平台。
@@ -263,8 +285,9 @@ def resolve_auto_backend() -> str:
     ]
     if not providers:
         if _local_layout_auto_allowed():
-            logger.info("无可用解析平台，auto 回退到本机版面后端 layout")
-            return LOCAL_LAYOUT_BACKEND
+            local_layout = resolve_local_layout_backend()
+            logger.info("无可用解析平台，auto 回退到本机版面后端 %s", local_layout)
+            return local_layout
         logger.info("未配置任何解析平台，auto 回退到 local")
         return "local"
     providers = sorted(providers, key=lambda p: (p.priority, p.pk))

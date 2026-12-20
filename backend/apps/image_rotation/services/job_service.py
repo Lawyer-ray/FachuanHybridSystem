@@ -127,18 +127,15 @@ def run_ocr(
     user: Any = None,
 ) -> list[ImageRotationPage]:
     """对任务所有页面重跑 OCR + 建议重命名."""
-    from apps.core.interfaces import ServiceLocator
     from apps.image_rotation.services.auto_rename_service import AutoRenameService
 
     job, pages = get_job_detail(job_id, user=user)
 
     if ocr_service is None:
-        if provider != "local":
-            from apps.automation.services.ocr.ocr_service import OCRService
+        from apps.automation.services.ocr.ocr_service import OCRService
 
-            ocr_service = OCRService(use_v5=True, provider=provider)
-        else:
-            ocr_service = ServiceLocator.get_ocr_service()
+        # 「本地」显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
+        ocr_service = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
 
     rename_service = AutoRenameService()
 
@@ -173,18 +170,15 @@ async def arun_ocr(
     里（那样所有页会在同一个线程上串行）；这里用 ``parallel_db`` 并发处理每页，
     归还 provider 解析时借用的连接。读取源图与 ``page.save`` 仍走默认线程。
     """
-    from apps.core.interfaces import ServiceLocator
     from apps.image_rotation.services.auto_rename_service import AutoRenameService
 
     job, pages = await sync_to_async(get_job_detail)(job_id, user=user)
 
     if ocr_service is None:
-        if provider != "local":
-            from apps.automation.services.ocr.ocr_service import OCRService
+        from apps.automation.services.ocr.ocr_service import OCRService
 
-            ocr_service = OCRService(use_v5=True, provider=provider)
-        else:
-            ocr_service = ServiceLocator.get_ocr_service()
+        # 「本地」显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
+        ocr_service = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
 
     rename_service = AutoRenameService()
 

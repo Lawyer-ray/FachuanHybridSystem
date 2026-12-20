@@ -301,7 +301,7 @@ async function runTextTrack(args: {
 }
 
 /**
- * 图片轨：单页取字（RapidOCR）。
+ * 图片轨：单页取字（本地 OCR，Mac 为 Apple Vision）。
  *
  * 图片不参与「分段」（本就只有一页），它要的是把这一页的文字填进段里。
  * 单独一轨是为了**避免图片识别失败拖垮 PDF 分段这条主线**。

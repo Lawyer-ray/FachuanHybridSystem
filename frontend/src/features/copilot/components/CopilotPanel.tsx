@@ -2,7 +2,7 @@
  * Copilot 右侧常驻面板：导航栏图标唤起，AppShell 懒加载挂载。
  *
  * 布局：宽度可拖拽调整（左缘把手，`--copilot-w` 变量驱动，松手持久化）；
- * 宽度 ≥560px 时左侧 180px 会话栏常驻（双栏），收窄或窄屏用覆盖式列表。
+ * 侧栏和正文能并排时会话栏常驻，收窄或窄屏用覆盖式列表。
  * 非模态 dock：z-[100] 高于页面与全屏阅读器（z-[80]），低于菜单类
  * portal（z-[120]）与弹窗基线（z-[130]）。路由切换不影响本面板（挂在
  * 壳层），流式收发归 store，收起面板流不断；开/收带滑入滑出动画。
@@ -26,7 +26,7 @@ import { useActiveSession } from '../hooks/use-active-session'
 import { useCopilotDrop } from '../hooks/use-copilot-drop'
 import { usePanelResize } from '../hooks/use-panel-resize'
 import { useRecipient } from '../hooks/use-recipient'
-import { readStoredRailOpen, storeRailOpen } from '../persistence'
+import { useSessionRail } from '../hooks/use-session-rail'
 import { useCopilot } from '../store'
 
 import { BotWizardDialog } from './BotWizardDialog'
@@ -74,7 +74,7 @@ export function CopilotPanel({
   // 由 `setUiToolPorts` 做归属校验，先后卸载不会互相清空（见 store/ui-tools.ts）。
   // 端口注入拆成组件（{@link UiToolHost}）：面板不依赖 router，无 Router 时它渲染 null
   const isSmUp = useMediaQuery('(min-width: 640px)')
-  const { width, railCapable, setPanelRef, onHandlePointerDown } = usePanelResize(isSmUp)
+  const { width, bodyWidth, railCapable, setPanelRef, onHandlePointerDown } = usePanelResize(isSmUp)
 
   // 滚轮囚闭：面板是 fixed 浮层，wheel 事件在非滚动区（头部/输入框）或滚动区
   // 到边界时会「链」到下层页面。React 的 onWheel 是 passive 监听无法 preventDefault，
@@ -114,26 +114,11 @@ export function CopilotPanel({
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
   }, [])
-  // 常驻会话栏开关（持久化，与独立页共用一份）；窄屏/收窄时的覆盖式列表开关（瞬态）
-  const [railOpen, setRailOpen] = useState(readStoredRailOpen)
-  const [listOverlayOpen, setListOverlayOpen] = useState(false)
-
-  const railVisible = railOpen && railCapable
+  const { railVisible, listOverlayOpen, toggleList, closeOverlay } = useSessionRail(railCapable)
   const draggingFiles = useCopilot((s) => s.draggingFiles)
   const [treeDrawerOpen, setTreeDrawerOpen] = useState(false)
   // 面板级拖拽投放（双通道）：与详情页嵌入面板共用 use-copilot-drop
   const drop = useCopilotDrop()
-
-  const toggleList = () => {
-    if (railCapable) {
-      setRailOpen((v) => {
-        storeRailOpen(!v)
-        return !v
-      })
-    } else {
-      setListOverlayOpen((v) => !v)
-    }
-  }
 
   return (
     <aside
@@ -176,17 +161,15 @@ export function CopilotPanel({
           currentAgentKind={currentAgentKind}
           onNewSession={() => {
             void switchSession(null)
-            setListOverlayOpen(false)
+            closeOverlay()
           }}
           onClose={onClose}
           onExpand={onExpand}
         />
 
         <div className="relative flex min-h-0 flex-1">
-          {railVisible && <SessionSidebar variant="rail" panelWidth={width} />}
-          {listOverlayOpen && (
-            <SessionSidebar variant="overlay" onClose={() => setListOverlayOpen(false)} />
-          )}
+          {railVisible && <SessionSidebar variant="rail" panelWidth={bodyWidth} />}
+          {listOverlayOpen && <SessionSidebar variant="overlay" onClose={closeOverlay} />}
           {/* AI 操作页面的端口注入 + 运行横幅。端口注入做成组件是为了让面板在无 Router 的
               单测环境里也能渲染（面板本身不依赖 router，见 onExpand 注释）。 */}
           <UiToolHost />

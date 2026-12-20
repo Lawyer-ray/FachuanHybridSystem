@@ -6,9 +6,17 @@
 |------|------|------|----------|------|
 | MinerU | `mineru` | 云端 | PDF/DOC/PPT/Excel/图片 | 通过 MinerU 云 API 解析 |
 | TextinParse | `textin` | 云端 | PDF/DOC/图片/OFD/RTF/HTML/CSV/TXT | 通过 TextinParse 云 API（xparse-client SDK）解析，格式覆盖更广 |
-| 本地 | `local` | 本地 | PDF | 使用 PyMuPDF + RapidOCR，无网络依赖 |
+| 本地 | `local` | 本地 | PDF/图片 | 使用 PyMuPDF + OCR，无网络依赖（图片 OCR 按 `OCR_PROVIDER` 实际 provider 标注 `mac_vision` / `rapidocr`） |
+| 本地面板 | `layout` | 本地 | PDF | macOS 上用 Docling + Apple Vision 补版面；非 macOS/未装 docling 时降级 `local` |
+| macOS 原生加速 | `macos_accel` | 本地 | PDF | 本机 `fachuan-macos-accel` sidecar 快路径；仅显式开启且 sidecar 可用时启用，默认关，失败整篇回落 `layout` |
 
 云端后端（`mineru` / `textin`）含 HTTP 上传 + 轮询，阻塞时间长，API 层会自动走异步路径（通过后端 `requires_async_execution` 属性判断）。
+
+### 本地版面后端与本机选路
+
+- `DOCUMENT_PARSE_ALLOW_LOCAL_LAYOUT`（SystemConfig，默认 `0`）：`backend="auto"` 在无可用云平台时是否允许回退本机版面后端；默认关保持回退 `local`。
+- `FACHUAN_MACOS_ACCEL`（环境变量，默认未设 = 关）：仅显式 `1` / `true` / `yes` 且本机 sidecar healthz 可用时，本机补版面（`pdf_splitting`）与 `auto` 本机回退选 `macos_accel`，否则选 `layout`（不复制环境变量判据，统一由 `parser_factory.resolve_local_layout_backend()` 选路）。
+- 本地图片 OCR 的 `parse_method` 按 `OCR_PROVIDER` 实际 provider 标注：`mac_vision` → `mac_vision`，其余（含默认本地 RapidOCR）→ `rapidocr`。
 
 ## 配置入口
 

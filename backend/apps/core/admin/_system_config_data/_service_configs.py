@@ -106,10 +106,11 @@ def get_ocr_configs() -> list[dict[str, Any]]:
             "key": "OCR_PROVIDER",
             "category": "ocr",
             "description": (
-                "OCR 引擎选择（local=本地 RapidOCR / paddleocr_api=百度 PaddleOCR API / "
+                "OCR 引擎选择（auto=自动，macOS 优先 Apple Vision、其他平台 RapidOCR，默认 / "
+                "local=本地 RapidOCR / paddleocr_api=百度 PaddleOCR API / "
                 "mac_vision=macOS Vision 本地，仅 Darwin，不可用或失败自动回落 local）"
             ),
-            "value": "paddleocr_api",
+            "value": "auto",
             "is_secret": False,
         },
         {

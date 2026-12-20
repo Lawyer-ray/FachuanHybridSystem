@@ -230,6 +230,9 @@ class PiBackend:
             # 编排层按轮次分配的 key（见 ``key_scheduler``）：它会被写进本会话的
             # models.json。``None`` 时写函数仍走 ``_next_key`` 轮转（旧行为）。
             api_key=ctx.api_key,
+            # 本轮思考档位（None = 平台默认）；由 ``write_pi_config`` 写进
+            # settings.json 的 ``modelThinkingLevels``（pi 官方思考开关）。
+            thinking_level=ctx.thinking_level,
             **isolation_kwargs,
         ) as pi_session:
             # 同时消费两个来源：pi 事件流 + 外部总线（审批请求）。

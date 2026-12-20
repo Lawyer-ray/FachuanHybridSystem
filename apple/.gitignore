@@ -1,0 +1,14 @@
+# SwiftPM / Xcode 构建产物（不入库）
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+*.xcworkspace/xcuserdata/
+# xcodebuild 产物：测试报告 / 归档 / 符号化 / 安装包；CONFIGURATION_BUILD_DIR 指回仓内时也会现造 *.app
+*.xcresult/
+*.xcarchive/
+*.dSYM/
+*.ipa
+*.app/
+.DS_Store

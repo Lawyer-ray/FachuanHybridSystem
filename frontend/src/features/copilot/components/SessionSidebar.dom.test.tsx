@@ -96,6 +96,18 @@ describe('SessionSidebar：列表态', () => {
     container.remove()
   })
 
+  it('长任务标题保留全文提示、运行状态和切换入口', async () => {
+    const title = '整理证据目录并标注材料缺失与时间缺口'
+    apiMock.listSessions.mockResolvedValue([{ ...session('job', title), origin: 'task', task_state: 'running' }])
+    const { container } = renderSidebar()
+    const label = await within(container).findByText(title)
+    expect(label.getAttribute('title')).toBe(title)
+    expect(within(container).getByText('运行中')).toBeTruthy()
+    fireEvent.click(label)
+    expect(switchSpy).toHaveBeenCalledWith('job')
+    container.remove()
+  })
+
   it('当前会话标记 aria-current，其余不标记', async () => {
     const { container } = renderSidebar()
     await waitFor(() => expect(within(container).getByText('第二')).toBeTruthy())

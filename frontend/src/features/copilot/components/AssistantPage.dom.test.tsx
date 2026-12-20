@@ -199,6 +199,23 @@ describe('AssistantPage：会话列表', () => {
     expect(localStorage.getItem('copilot:rail')).toBe('1')
   })
 
+  it('窄屏列表打开后放大窗口，覆盖层不应挡住重新出现的对话区', () => {
+    const client = newQueryClient()
+    const page = () => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><AssistantPage /></MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(page())
+    fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }))
+    expect(screen.getByTestId('sidebar-overlay')).toBeTruthy()
+    mediaMock.useMediaQuery.mockReturnValue(true)
+    rerender(page())
+    expect(screen.queryByTestId('sidebar-overlay')).toBeNull()
+    expect(screen.getByTestId('sidebar-rail')).toBeTruthy()
+    expect(localStorage.getItem('copilot:rail')).toBeNull()
+  })
+
   it('上次在抽屉里收起过（copilot:rail=0）时初始不显示会话栏', () => {
     mediaMock.useMediaQuery.mockReturnValue(true)
     localStorage.setItem('copilot:rail', '0')

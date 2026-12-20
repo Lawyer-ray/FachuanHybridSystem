@@ -218,16 +218,21 @@ class TestExtractText:
         img_data = base64.b64encode(b"img").decode()
         req = MagicMock()
         req.body = json.dumps({"images": [{"data": img_data, "filename": "a.jpg"}]}).encode()
-        with patch("apps.core.infrastructure.service_locator.ServiceLocator.get_ocr_service") as mock_get:
+        with (
+            patch("apps.automation.services.ocr.ocr_service.OCRService") as mock_cls,
+            patch("apps.core.interfaces.ServiceLocator.get_ocr_service") as mock_locator,
+        ):
             mock_ocr = MagicMock()
             mock_result = MagicMock()
             mock_result.text = "hello"
             mock_result.raw_texts = ["hello"]
             mock_ocr.extract_text.return_value = mock_result
-            mock_get.return_value = mock_ocr
+            mock_cls.return_value = mock_ocr
             result = await extract_text(req)
             assert result["success"] is True
             assert result["results"][0]["ocr_text"] == "hello"
+            mock_cls.assert_called_once_with(use_v5=True, provider="auto")
+            mock_locator.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_exception(self) -> None:

@@ -1,0 +1,456 @@
+import AppKit
+import CryptoKit
+import SwiftUI
+import XCTest
+import FachuanKit
+@testable import FachuanKitUI
+
+/// 无 App 宿主的壳层测试。身份、URL 会话、偏好、设备密钥和文件目录全部隔离。
+private actor FixtureAuth: AppAuthentication {
+    private var pair: TokenPair?
+    private var handler: (@Sendable (TokenPair?) -> Void)?
+    private var hold = false
+    private var paused: CheckedContinuation<Void, Never>?
+    private var unavailable = false
+    var isPaused: Bool { paused != nil }
+    func pauseNextRestore() { hold = true }
+    func failNextRestore() { unavailable = true }
+    func release() { paused?.resume(); paused = nil }
+    func setTokenChangeHandler(_ handler: (@Sendable (TokenPair?) -> Void)?) { self.handler = handler }
+    func accessToken() -> String? { pair?.access }
+    func refreshToken() -> String? { pair?.refresh }
+    func save(tokens: TokenPair) { pair = tokens; handler?(pair) }
+    func clear() { pair = nil; handler?(nil) }
+    func logout() { clear() }
+    func refreshTokens() throws -> TokenPair {
+        guard let pair else { throw FachuanAPIError.unauthorized }
+        return pair
+    }
+    func login(username: String, password: String) throws -> LawyerUser {
+        save(tokens: TokenPair(access: username, refresh: UUID().uuidString))
+        return user(username)
+    }
+    func restoreSession() async -> LawyerUser? {
+        guard let name = pair?.access else { return nil }
+        if unavailable { unavailable = false; return nil }
+        if hold {
+            hold = false
+            await withCheckedContinuation { paused = $0 }
+        }
+        return user(name)
+    }
+    private func user(_ name: String) -> LawyerUser {
+        LawyerUser(id: name == "inactive" ? 1 : Int(name), username: name, isActive: name != "inactive")
+    }
+}
+
+private final class FakeNotificationSink: AppNotificationSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _posts: [(title: String, body: String, identifier: String, userInfo: [String: String])] = []
+    private var _withdrawn: [[String]] = []
+    private var _authorizationRequests = 0
+
+    var posts: [(title: String, body: String, identifier: String, userInfo: [String: String])] { lock.withLock { _posts } }
+    var withdrawn: [[String]] { lock.withLock { _withdrawn } }
+    var authorizationRequests: Int { lock.withLock { _authorizationRequests } }
+
+    func requestAuthorization() async { lock.withLock { _authorizationRequests += 1 } }
+    func post(title: String, body: String, identifier: String, userInfo: [String: String]) {
+        lock.withLock { _posts.append((title, body, identifier, userInfo)) }
+    }
+    func withdraw(_ identifiers: [String]) { lock.withLock { _withdrawn.append(identifiers) } }
+}
+
+private final class FixtureTransport: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, request.httpMethod == "GET", ["h1.test", "h2.test"].contains(url.host) else {
+            XCTFail("装配测试不应有写请求或真实地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let body: String
+        switch url.path {
+        case "/api/v1/agent/sessions":
+            body = #"""
+            [{"session_id":"A","title":"甲","origin":"case","case_id":1,"scope_name":"采购","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""},
+             {"session_id":"B","title":"乙","origin":"case","case_id":2,"scope_name":"租赁","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""}]
+            """#
+        case "/api/v1/contracts/contracts": body = #"{"items":[]}"#
+        case "/api/v1/cases/cases": body = #"[{"id":1,"name":"采购"},{"id":2,"name":"租赁"}]"#
+        case _ where url.path.hasSuffix("/stats"):
+            body = #"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0}"#
+        default: body = "[]"
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+/// 专用于首发的隔离传输：第一次消息流以空 EOF 结束，点同次重试才返回正文与终帧。
+private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var posts: [String] = []
+    static var writes: [String] { lock.withLock { posts } }
+    static func reset() { lock.withLock { posts = [] } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, url.host == "first.test" else {
+            XCTFail("不得请求外部地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let row = #"{"session_id":"created","title":"首发","origin":"chat","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""}"#
+        let body: String
+        var mime = "application/json"
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/v1/agent/sessions"): body = Self.writes.isEmpty ? "[]" : "[\(row)]"
+        case ("GET", "/api/v1/contracts/contracts"): body = #"{"items":[]}"#
+        case ("GET", "/api/v1/cases/cases"): body = #"[{"id":1,"name":"采购"}]"#
+        case ("GET", _): body = "[]"
+        case ("POST", "/api/v1/agent/sessions"):
+            Self.lock.withLock { Self.posts.append("create") }
+            body = row
+        case ("POST", "/api/v1/agent/sessions/created/messages"):
+            Self.lock.withLock { Self.posts.append("message") }
+            mime = "text/event-stream"
+            body = Self.writes.count == 2 ? "" : "data: {\"type\":\"delta\",\"content\":\"已收到\"}\n\ndata: {\"type\":\"done\",\"message_id\":8,\"finish_reason\":\"ok\"}\n\n"
+        default:
+            XCTFail("只允许首发会话和普通消息")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@MainActor
+final class BotAssemblyTests: XCTestCase {
+    private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    private let key = SymmetricKey(size: .bits256)
+    private let auth = FixtureAuth()
+
+    private func model(host: String = "h1.test", notificationsEnabled: Bool = false,
+                       sink: (any AppNotificationSink)? = nil) -> AppModel {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        defaults.register(defaults: ["fachuan.draft.A": "未知归属", "fachuan.draft.new": "旧稿",
+                                     "fachuan.lastSessionId": "B", "fachuan.notificationsEnabled": notificationsEnabled])
+        defaults.set(notificationsEnabled, forKey: "fachuan.notificationsEnabled")
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://\(host)/api/v1", "FACHUAN_WEB_URL": "https://\(host)",
+        ])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [host == "first.test" ? FirstSendTransport.self : FixtureTransport.self]
+        return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
+                        draftStorage: { [directory, key] in
+            ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
+        }, notificationSink: sink)
+    }
+
+    private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(3)
+        while !(await condition()) {
+            if ContinuousClock.now >= end { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func ready(_ app: AppModel, session: String = "A") async throws -> CopilotStore {
+        try await waitFor { app.store?.currentSessionId == session && app.store?.isScopeConfirmed == true }
+        return try XCTUnwrap(app.store)
+    }
+
+    func testR04R05FirstQuickPromptAndManualRetryUseOneCreatedSessionAndKeepNextDraft() async throws {
+        FirstSendTransport.reset()
+        let app = model(host: "first.test")
+        await app.login(username: "1", password: "")
+        let store = try XCTUnwrap(app.store)
+        try await waitFor { !store.scopeOptions.isEmpty }
+        XCTAssertNil(store.currentSessionId)
+        XCTAssertTrue(FirstSendTransport.writes.isEmpty)
+        let empty = BotComposerInput(store: store)
+        empty.quickPrompt("空态首问")
+        empty.quickPrompt("重复点击")
+        let next = BotComposerInput(store: store)
+        next.text.wrappedValue = "正在打的下一问"
+        try await waitFor { store.runStatus?.canRetry == true }
+        XCTAssertEqual(store.currentSessionId, "created")
+        let retryInput = BotComposerInput(store: store)
+        let turn = try XCTUnwrap(retryInput.status?.id)
+        XCTAssertEqual(retryInput.owner?.selection.generation, next.owner?.selection.generation)
+        XCTAssertFalse(next.isCurrent()) // 同一编辑器焦点，旧键的附件回调仍作废。
+        next.text.wrappedValue = "迟到输入"
+        next.retry(turn)
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message"])
+        retryInput.synchronize(turn)
+        try await waitFor { store.runStatus?.canRetry == true }
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message"])
+        retryInput.retry(turn)
+        retryInput.retry(turn)
+        try await waitFor { store.runStatus == nil && store.messages.last?.serverId == 8 }
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message", "message"])
+        XCTAssertEqual(store.messages.map(\.content), ["空态首问", "已收到"])
+        XCTAssertEqual(store.draft.text, "正在打的下一问")
+        XCTAssertTrue(store.recoverableSends.isEmpty)
+        await app.logout()
+    }
+
+    func testMacBotSidebarLayoutRespectsActualSplitViewLimitsAtMinimumWindow() async throws {
+        _ = NSApplication.shared
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        store.setDraftText("窗口缩放不换稿", for: store.draftOwner)
+        let initial = store.draft
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1340, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = NSHostingController(rootView: BotTabView(model: app, onWebLogin: {}))
+        func sidebar(in view: NSView) -> NSSplitViewItem? {
+            if let split = view as? NSSplitView, let controller = split.delegate as? NSSplitViewController,
+               let item = controller.splitViewItems.first, item.behavior == .sidebar { return item }
+            for subview in view.subviews { if let found = sidebar(in: subview) { return found } }
+            return nil
+        }
+        let content = try XCTUnwrap(window.contentView)
+        for size in [NSSize(width: 1340, height: 900), NSSize(width: 900, height: 600)] {
+            window.setContentSize(size)
+            try await waitFor {
+                content.layoutSubtreeIfNeeded()
+                return (sidebar(in: content)?.viewController.view.bounds.width ?? 0) > 0
+            }
+            let item = try XCTUnwrap(sidebar(in: content))
+            // 测系统的分栏项而不是 SwiftUI 声明值；工具栏修饰顺序曾让实际宽度回落到 140 pt。
+            XCTAssertEqual(item.minimumThickness, 272, accuracy: 1)
+            XCTAssertEqual(item.maximumThickness, 368, accuracy: 1)
+            let measured = item.viewController.view.bounds.width
+            XCTAssertGreaterThanOrEqual(measured, 272)
+            XCTAssertGreaterThanOrEqual(size.width - measured, 520)
+            XCTAssertEqual(store.draft, initial)
+        }
+        await app.logout()
+    }
+
+    func testR02NativeAndWebLogoutAccountSwitchAndDeployment() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let first = try await ready(app)
+        XCTAssertTrue(first.draft.isEmpty) // 未归属的旧偏好不参与恢复
+        let input = BotComposerInput(store: first)
+        XCTAssertTrue(input.isCurrent())
+        input.text.wrappedValue = "只有甲可见"
+        input.background.wrappedValue = true
+        input.addAttachments([OutgoingAttachment(filename: "甲.txt", mime: "text/plain", data: Data([1]))])
+        await app.selectSession("B")
+        XCTAssertFalse(input.isCurrent())
+        XCTAssertTrue(first.draft.isEmpty)
+        await app.logout()
+        XCTAssertNil(app.user)
+        XCTAssertNil(app.store)
+        XCTAssertNil(app.lastSessionId)
+        XCTAssertTrue(first.sessions.isEmpty && first.scopeOptions.isEmpty && first.draft.isEmpty)
+        await app.login(username: "2", password: "")
+        let second = try await ready(app)
+        XCTAssertTrue(second.draft.isEmpty)
+        app.saveWebTokens(access: "1", refresh: UUID().uuidString)
+        XCTAssertNil(app.store)
+        let returned = try await ready(app, session: "B")
+        await app.selectSession("A")
+        input.text.wrappedValue = "旧绑定"
+        input.addAttachments([OutgoingAttachment(filename: "迟到.txt", mime: "text/plain", data: Data([2]))])
+        XCTAssertEqual(returned.draft.text, "只有甲可见")
+        XCTAssertEqual(returned.draft.sendMode, .background)
+        XCTAssertEqual(returned.draft.attachments.map(\.needsReselection), [true])
+        app.webLogout()
+        XCTAssertTrue(returned.draft.isEmpty && returned.sessions.isEmpty)
+        XCTAssertNil(app.tokens)
+        XCTAssertNil(app.store)
+        await app.login(username: "unknown", password: "")
+        let unknown = try await ready(app)
+        XCTAssertTrue(unknown.draftsInMemoryOnly && unknown.draft.isEmpty)
+        await app.logout()
+        let other = model(host: "h2.test")
+        await other.login(username: "1", password: "")
+        let fresh = try await ready(other)
+        XCTAssertTrue(fresh.draft.isEmpty)
+        await other.logout()
+    }
+
+    func testR03AndR07ComposerRejectsOldCallbacksAndBackgroundMaterials() async throws {
+        // 与正式 BotTabView 共用装配；FixtureTransport 会把任意写请求判为失败。
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        let first = BotComposerInput(store: store)
+        first.text.wrappedValue = "甲案提问"
+        first.background.wrappedValue = true
+        let file = OutgoingAttachment(filename: "甲.txt", mime: "text/plain", data: Data([1]))
+        first.addAttachments([file])
+        let mention = MentionCandidate(kind: "document", label: "甲.txt", subpath: "目录/甲.txt", ownerKind: "case", ownerId: 1)
+        XCTAssertTrue(first.pickMention(mention))
+        store.setPendingQuote(.init(kind: "case", ownerId: 1, subpath: "目录/甲.txt", name: "甲.txt", text: "虚构选段"),
+                              for: store.draftOwner)
+
+        // 每次呈现捕获对应 revision。点后台时必须检查整稿，而非只取文字。
+        let filled = BotComposerInput(store: store)
+        let original = store.draft
+        filled.submit(.background)
+        XCTAssertTrue(store.errorMessage?.contains("普通发送") == true)
+        XCTAssertFalse(store.isSubmitting)
+        XCTAssertEqual(store.draft, original)
+
+        await app.selectSession("B")
+        let other = BotComposerInput(store: store)
+        XCTAssertTrue(other.draft.isEmpty)
+        XCTAssertFalse(other.background.wrappedValue)
+        other.text.wrappedValue = "乙案提问"
+        filled.text.wrappedValue = "延迟的甲案输入"
+        filled.quickPrompt("甲案快捷卡")
+        filled.submit(.background)
+        XCTAssertEqual(store.draft.text, "乙案提问")
+        XCTAssertFalse(store.draft.hasMaterials)
+        XCTAssertNil(store.errorMessage)
+
+        await app.selectSession("A")
+        XCTAssertFalse(filled.isCurrent())
+        filled.removeAttachment(file.id)
+        filled.removeMention(0)
+        filled.removeQuote()
+        other.addAttachments([file])
+        XCTAssertEqual(store.draft, original)
+        await app.logout()
+    }
+
+    func testR02OldWebResponseCannotReattachAndFailedIdentityCheckCanRetry() async throws {
+        let app = model()
+        await auth.pauseNextRestore()
+        app.saveWebTokens(access: "1", refresh: UUID().uuidString)
+        try await waitFor { await self.auth.isPaused }
+        let replacement = UUID().uuidString
+        await auth.failNextRestore()
+        app.saveWebTokens(access: "2", refresh: replacement)
+        try await waitFor { !app.isRestoring }
+        XCTAssertNil(app.store)
+        XCTAssertNotNil(app.loginError)
+        app.saveWebTokens(access: "2", refresh: replacement)
+        await auth.release()
+        let second = try await ready(app)
+        XCTAssertNil(app.loginError)
+        XCTAssertEqual(app.user?.id, 2)
+        XCTAssertTrue(app.store === second)
+        app.saveWebTokens(access: "2", refresh: replacement)
+        XCTAssertTrue(app.store === second)
+        await app.logout()
+    }
+
+    func testR02InactiveIdentityCannotOpenTheAccountsPrivateDraft() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        store.setDraftText("停用前的草稿", for: store.draftOwner)
+        await app.logout()
+        app.saveWebTokens(access: "inactive", refresh: UUID().uuidString)
+        try await waitFor { !app.isRestoring }
+        XCTAssertNil(app.user)
+        XCTAssertNil(app.store)
+        XCTAssertNil(app.tokens)
+        XCTAssertNotNil(app.loginError)
+        await app.login(username: "1", password: "")
+        let reactivated = try await ready(app)
+        XCTAssertEqual(reactivated.draft.text, "停用前的草稿")
+        XCTAssertNil(app.loginError)
+        await app.logout()
+    }
+
+    func testR02ExpiredCredentialViewCannotReadOrRefreshAsTheNextUser() async throws {
+        let old = LoginCredentials(auth)
+        _ = try await auth.login(username: "1", password: "")
+        old.invalidate()
+        _ = try await auth.login(username: "2", password: "")
+        do { _ = try await old.accessToken(); XCTFail("不应返回新用户凭据") } catch is CancellationError {}
+        do { _ = try await old.refreshTokens(); XCTFail("不应为旧请求刷新新凭据") } catch is CancellationError {}
+    }
+
+    func testR11R13AppOwnsSingleMonitorGatesNotificationsAndValidatesTaps() async throws {
+        let sink = FakeNotificationSink()
+        let app = model(notificationsEnabled: false, sink: sink)
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        let monitor = try XCTUnwrap(app.taskMonitor)
+        XCTAssertTrue(monitor.isRunning)
+        monitor.stop() // 避免后台定时请求干扰断言
+        monitor.start()
+        XCTAssertTrue(app.taskMonitor === monitor, "每个账号只一个监控器")
+
+        // 关闭通知：任务转终态不发系统通知（应用内 monitor.tasks 仍更新）。
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T", taskId: "t1", taskState: "queued", title: "虚构任务"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T", taskId: "t1", taskState: "succeeded", title: "虚构任务"))
+        XCTAssertEqual(monitor.taskState(for: "T"), .succeeded)
+        XCTAssertTrue(sink.posts.isEmpty)
+
+        // 打开开关后才有授权请求；任务再次转终态仅一条、文案脱敏。
+        app.settings.notificationsEnabled = true
+        app.notificationsSettingChanged(true)
+        try await waitFor { sink.authorizationRequests == 1 }
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "running", title: "虚构任务二"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "failed", title: "虚构任务二"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "failed", title: "虚构任务二"))
+        XCTAssertEqual(sink.posts.count, 1)
+        XCTAssertEqual(sink.posts.first?.title, "后台任务失败")
+        XCTAssertFalse(sink.posts.first?.title.contains("虚构任务二") == true)
+        XCTAssertFalse(sink.posts.first?.body.contains("虚构任务二") == true)
+        XCTAssertEqual(sink.posts.first?.userInfo["sessionId"], "T2")
+
+        // 通知点击：伪造会话不导航；合法会话才切到该会话（不调用任何审批/写入）。
+        let forged = try XCTUnwrap(sink.posts.first?.userInfo).merging(["sessionId": "forged-id"]) { _, v in v }
+        app.handleNotificationTap(userInfo: forged)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNotEqual(store.currentSessionId, "forged-id")
+        app.handleNotificationTap(userInfo: sink.posts.first!.userInfo)
+        try await waitFor { store.currentSessionId == "T2" }
+
+        // 退登：监控器停止、撤回通知、清空账号投影。
+        await app.logout()
+        XCTAssertNil(app.taskMonitor)
+        XCTAssertFalse(monitor.isRunning)
+        XCTAssertEqual(sink.withdrawn.last?.isEmpty, false, "退登撤回本次登录投递的通知")
+    }
+
+    func testR02ProtectedArchiveRequiresOriginalKeyAndAccountEvenAfterFileCopy() async throws {
+        let base = URL(string: "https://h1.test/api/v1")!
+        let first = AccountNamespace(apiURL: base, userID: 1)
+        let second = AccountNamespace(apiURL: base, userID: 2)
+        let bytes = Data("虚构选段与正文".utf8)
+        let storage = ProtectedDraftStorage(directory: directory) { [key] _, _ in key }
+        try storage.write(bytes, for: first)
+        let file = directory.appending(path: first.identifier)
+        let sealed = try Data(contentsOf: file)
+        XCTAssertNil(sealed.range(of: bytes))
+        XCTAssertEqual(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
+        let reopened = ProtectedDraftStorage(directory: directory) { [key] _, create in
+            XCTAssertFalse(create)
+            return key
+        }
+        XCTAssertEqual(try reopened.read(for: first), bytes)
+        try sealed.write(to: directory.appending(path: second.identifier))
+        XCTAssertThrowsError(try reopened.read(for: second))
+        let wrongKey = ProtectedDraftStorage(directory: directory) { _, _ in SymmetricKey(size: .bits256) }
+        XCTAssertThrowsError(try wrongKey.read(for: first))
+        let locked = ProtectedDraftStorage(directory: directory) { _, create in
+            XCTAssertFalse(create)
+            throw CocoaError(.fileReadNoPermission)
+        }
+        XCTAssertThrowsError(try locked.read(for: first))
+        XCTAssertEqual(try Data(contentsOf: file), sealed)
+    }
+}

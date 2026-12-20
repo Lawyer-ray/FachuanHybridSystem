@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none" width="512" height="512" role="img">
+<title>Fachuan · Smile</title>
+<defs>
+  <linearGradient id="fc0-brush" x1="212" y1="8" x2="196" y2="182" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFDA3C"/><stop offset=".4" stop-color="#FFA40B"/><stop offset="1" stop-color="#FF5419"/>
+  </linearGradient>
+  <linearGradient id="fc0-tail" x1="196" y1="119" x2="129" y2="244" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FF8E0B"/><stop offset=".53" stop-color="#FF4213"/><stop offset="1" stop-color="#E90D50"/>
+  </linearGradient>
+  <linearGradient id="fc0-flare" x1="181" y1="38" x2="171" y2="186" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FF8312"/><stop offset=".56" stop-color="#FF4209"/><stop offset="1" stop-color="#D60B39"/>
+  </linearGradient>
+  <linearGradient id="fc0-tuft" x1="201" y1="38" x2="179" y2="164" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFF7AA"/><stop offset="1" stop-color="#FFAC12"/>
+  </linearGradient>
+  <linearGradient id="fc0-ear" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#FF9213"/><stop offset="1" stop-color="#F94A0D"/></linearGradient>
+  <radialGradient id="fc0-head" cx="78" cy="60" r="117" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFC833"/><stop offset=".55" stop-color="#FF8E12"/><stop offset="1" stop-color="#FF4211"/>
+  </radialGradient>
+  <linearGradient id="fc0-chin" x1="82" y1="128" x2="82" y2="210" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#FFF9CD"/><stop offset="1" stop-color="#FFBF41"/>
+  </linearGradient>
+</defs>
+<path fill="url(#fc0-brush)" d="M130 188C157 165 219 106 188 81C174 81 163 74 158 59C150 35 166 11 191 11C227 11 249 55 249 110C249 177 195 222 105 226Z"/>
+<path fill="url(#fc0-flare)" d="M109 217Q135 185 161 162C187 137 198 108 188 81C174 81 163 74 158 59C151 28 208 14 221 78C234 142 179 189 109 217Z"/>
+<path fill="url(#fc0-tuft)" d="M161 162C187 137 198 108 188 81C174 81 163 74 158 59C169 83 212 56 177 36C216 39 221 124 161 162Z"/>
+<g transform="rotate(-6 87 140)">
+  <path fill="url(#fc0-ear)" d="M36 103C18 88 20 50 39 42C53 36 68 52 69 80Z M138 103C156 88 154 50 135 42C121 36 106 52 105 80Z"/>
+  <path fill="url(#fc0-head)" d="M9 151C9 109 38 69 87 69C136 69 165 109 165 151L84 190Z"/>
+  <path fill="#FFEE9C" d="M72 70.3Q87 67.7 102 70.3C96 76 94 96 87 96C80 96 78 76 72 70.3Z"/>
+  <path fill="url(#fc0-chin)" d="M9 151C27 132 54 145 72 133Q87 123 102 133C120 145 147 132 165 151C165 191 130 210 87 210C44 210 9 191 9 151Z"/>
+  <path d="M41 122C45 112 56 112 60 122M114 122C118 112 129 112 133 122" stroke="#471530" stroke-width="8.2" stroke-linecap="round"/>
+  <path fill="#471530" d="M79 139C79 133.5 95 133.5 95 139C95 142.5 90 147 87 147C84 147 79 142.5 79 139Z"/>
+</g>
+<path fill="url(#fc0-tail)" d="M10.577 159.093C61 234 227 180 249 110C249 184 193 245 125 245C65 245 16 211 10.577 159.093Z"/>
+</svg>

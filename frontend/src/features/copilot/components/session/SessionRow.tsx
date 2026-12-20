@@ -120,18 +120,12 @@ export function SessionRow({
       }}
     >
       <MessageSquare className={`h-3 w-3 flex-none ${active ? 'text-foreground/70' : 'text-muted-foreground/70'}`} />
-      <span className="min-w-0 flex-1 truncate">{session.title || '未命名对话'}</span>
-      {badge && (
-        <StatusBadge tone={badge.tone} size="xs" className="flex-none" title={`后台任务：${badge.label}`}>
-          {badge.label}
-        </StatusBadge>
-      )}
-      {!compact && (
-        <span className="flex-none text-meta text-muted-foreground">
-          {formatSessionStamp(session.updated_at)}
-        </span>
-      )}
-      <span className="hidden flex-none gap-0.5 group-hover:flex">
+      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={session.title || undefined}>
+        {session.title || '未命名对话'}
+      </span>
+      {/* 操作浮在标题末端，不参与行高计算。否则悬停挤出第二行会把下一条会话推走。
+          两个 24px 按钮 + 2px 内隙 + 6px 行间隙 = 56px；徽标和时间始终另占一列。 */}
+      <span className="relative -my-1 -ml-14 hidden flex-none gap-0.5 rounded-ctl bg-secondary shadow-sm group-hover:flex group-focus-visible:flex focus-within:flex">
         <button
           type="button"
           className="flex h-6 w-6 items-center justify-center rounded-ctl text-muted-foreground hover:bg-card hover:text-foreground"
@@ -161,6 +155,16 @@ export function SessionRow({
           <Trash2 className="h-3 w-3" />
         </button>
       </span>
+      {badge && (
+        <StatusBadge tone={badge.tone} size="xs" className="flex-none" title={`后台任务：${badge.label}`}>
+          {badge.label}
+        </StatusBadge>
+      )}
+      {!compact && (
+        <span className="flex-none text-meta text-muted-foreground">
+          {formatSessionStamp(session.updated_at)}
+        </span>
+      )}
     </div>
   )
 }

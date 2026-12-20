@@ -1,0 +1,216 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
+
+@main
+struct FachuanApp: App {
+    @StateObject private var settings: SettingsStore
+    @State private var model: AppModel
+
+    init() {
+        let settings = SettingsStore()
+        _settings = StateObject(wrappedValue: settings)
+        _model = State(initialValue: AppModel(settings: settings))
+        NotificationCenterBridge.installSystemDelegate()
+    }
+
+    @SceneBuilder
+    var body: some Scene {
+        #if os(macOS)
+        mainWindow
+            .commands { FachuanCommands() }
+
+        Settings { SettingsView(settings: settings, onNotificationsChanged: { model.notificationsSettingChanged($0) }) }
+        #else
+        WindowGroup {
+            AppRootView(settings: settings, model: model)
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private var mainWindow: some Scene {
+        let windows = WindowGroup {
+            AppRootView(settings: settings, model: model)
+                .frame(minWidth: 900, minHeight: 600)
+        }
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+
+        // 确定目标显示器后再算新窗口尺寸，不在启动时猜主屏，也不覆盖系统恢复的窗口。
+        if #available(macOS 15, *) {
+            return windows.defaultWindowPlacement { _, context in
+                WindowPlacement(size: Self.initialWindowSize(in: context.defaultDisplay.visibleRect.size))
+            }
+        }
+        let visible = NSScreen.main?.visibleFrame.size
+        return windows.defaultSize(visible.map(Self.initialWindowSize(in:)) ?? CGSize(width: 1440, height: 900))
+    }
+
+    // 宽屏上能放下收件箱的五列卡片。
+    private static func initialWindowSize(in available: CGSize) -> CGSize {
+        CGSize(
+            width: min(1800, (available.width * 0.9).rounded()),
+            height: min(1120, (available.height * 0.9).rounded())
+        )
+    }
+    #endif
+}
+
+/// 顶层标签：Bot（原生会话） / Web（内嵌前端）。
+private enum AppTab: Hashable {
+    case bot
+    case web
+}
+
+private struct AppRootView: View {
+    @ObservedObject var settings: SettingsStore
+    let model: AppModel
+    @State private var selectedTab: AppTab = .bot
+    @State private var returnToLogin = false
+
+    #if os(macOS)
+    // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
+    @State private var hasOpenedWeb = false
+    #endif
+
+    var body: some View {
+        Group {
+            #if os(macOS)
+            macOSTabs
+                .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
+            #else
+            iOSTabs
+                .preferredColorScheme(Self.preferredScheme(settings.appearance))
+            #endif
+        }
+        .task {
+            model.applyAppearance()
+            NotificationCenterBridge.installTapHandler { [model] userInfo in
+                model.handleNotificationTap(userInfo: userInfo)
+            }
+            await model.restore()
+            #if DEBUG
+            // 仅调试：本地验收免手输（FACHUAN_DEV_LOGIN=user:pass）
+            if model.user == nil,
+               let raw = ProcessInfo.processInfo.environment["FACHUAN_DEV_LOGIN"],
+               let colon = raw.firstIndex(of: ":") {
+                let user = String(raw[..<colon])
+                let pass = String(raw[raw.index(after: colon)...])
+                await model.login(username: user, password: pass)
+            }
+            #endif
+        }
+    }
+
+    private static func preferredScheme(_ raw: String) -> ColorScheme? {
+        switch raw {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
+    private var botTab: some View {
+        BotTabView(model: model, onWebLogin: {
+            returnToLogin = model.needsAccessVerification
+            selectedTab = .web
+        }, isActive: selectedTab == .bot)
+    }
+
+    @ViewBuilder
+    private var webTab: some View {
+        if model.needsAccessVerification {
+            AccessVerificationView(
+                site: model.apiURL,
+                dataStore: model.webDataStore,
+                session: model.session
+            ) {
+                model.needsAccessVerification = false
+                model.loginError = nil
+                if returnToLogin { selectedTab = .bot }
+                returnToLogin = false
+            }
+        } else {
+            webContent
+        }
+    }
+
+    private var webContent: some View {
+        WebTabView(
+            url: model.webURL,
+            apiBaseURL: model.apiURL,
+            dataStore: model.webDataStore,
+            onAccessRequired: { model.needsAccessVerification = true },
+            tokens: model.tokens,
+            onTokenReceived: { access, refresh in
+                Task { @MainActor in
+                    model.saveWebTokens(access: access, refresh: refresh)
+                }
+            },
+            onLogout: {
+                Task { @MainActor in
+                    model.webLogout()
+                }
+            },
+            refreshHandler: {
+                await model.refreshTokensForWeb()
+            }
+        )
+    }
+
+    #if os(macOS)
+    private var macOSTabs: some View {
+        ZStack {
+            tabContent(.bot) { botTab }
+            if hasOpenedWeb || selectedTab == .web {
+                tabContent(.web) { webTab }
+            }
+        }
+        .toolbar {
+            // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
+            ToolbarItem(placement: .primaryAction) { Spacer() }
+            ToolbarItem(placement: .primaryAction) {
+                Picker("视图切换", selection: $selectedTab) {
+                    Text("Bot").tag(AppTab.bot)
+                    Text("Web").tag(AppTab.web)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 104)
+                .help("切换 Bot / Web")
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .web { hasOpenedWeb = true }
+            // 隐藏的一方可能还握着第一响应者（如 WebView 里的输入框），切页时主动让出焦点。
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+    }
+
+    private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
+        let active = selectedTab == tab
+        return content()
+            .opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .disabled(!active)
+    }
+    #else
+    private var iOSTabs: some View {
+        TabView(selection: $selectedTab) {
+            botTab
+                .tabItem {
+                    Label("Bot", systemImage: "bubble.left.and.bubble.right")
+                }
+                .tag(AppTab.bot)
+
+            webTab
+                .tabItem {
+                    Label("Web", systemImage: "globe")
+                }
+                .tag(AppTab.web)
+        }
+    }
+    #endif
+}

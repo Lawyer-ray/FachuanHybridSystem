@@ -43,6 +43,9 @@ class BackendOptionOut(Schema):
     #: 未指定模型时该后端会用的那个（UI 预填用）。
     #: ``None`` = 没有可用平台/默认模型，此时 ``models`` 也应为空。
     default_model: str | None = None
+    #: 本轮可选的思考档位（来自 ``gateway_profile.selectable_efforts()``，
+    #: 即 ``["off", "low", "high", "xhigh", "max"]``）。
+    thinking_levels: list[str] = []
     #: 这份 ``models`` 有多旧（秒）；``None`` = 不适用（该后端没有会过期的清单，
     #: 或还没有清单可发）。
     models_age_seconds: int | None = None

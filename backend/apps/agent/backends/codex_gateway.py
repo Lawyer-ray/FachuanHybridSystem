@@ -132,7 +132,11 @@ class _Handler(BaseHTTPRequestHandler):
             return
         length = int(self.headers.get("content-length") or 0)
         payload = self.rfile.read(length) if length else b""
-        headers = {"content-type": "application/json", "authorization": f"Bearer {lease.api_key}"}
+        headers = {"content-type": "application/json"}
+        from apps.core.llm.provider_endpoint import api_key_is_placeholder
+
+        if not api_key_is_placeholder(lease.api_key):
+            headers["authorization"] = f"Bearer {lease.api_key}"
         headers.update(lease.extra_headers)
         # SSRF 闸门（CodeQL `Partial server-side request forgery`）：**host 一律从租约
         # 里取、绝不从请求路径拼**。客户端只能影响 path，scheme/netloc 全部来自这张

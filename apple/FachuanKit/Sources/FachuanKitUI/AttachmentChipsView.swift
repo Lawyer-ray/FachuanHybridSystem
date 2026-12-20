@@ -1,0 +1,128 @@
+import SwiftUI
+import FachuanKit
+
+/// 材料条折叠模型（纯函数）：超过上限时只露出前几份，其余收成「另有 N 份」。
+public struct AttachmentFold: Equatable, Sendable {
+    public let visibleCount: Int
+    public let hiddenCount: Int
+
+    public init(visibleCount: Int, hiddenCount: Int) {
+        self.visibleCount = visibleCount
+        self.hiddenCount = hiddenCount
+    }
+}
+
+public enum MaterialFoldModel {
+    public static let defaultLimit = 3
+    public static let mentionLimit = 4
+
+    public static func fold(total: Int, expanded: Bool, limit: Int = defaultLimit) -> AttachmentFold {
+        let count = max(0, total)
+        guard limit > 0, count > limit, !expanded else {
+            return AttachmentFold(visibleCount: count, hiddenCount: 0)
+        }
+        return AttachmentFold(visibleCount: limit, hiddenCount: count - limit)
+    }
+}
+
+/// 使用本地 ID 移除，而非可能已在异步回调间变化的数组下标。
+public struct AttachmentChipsView: View {
+    public let attachments: [DraftAttachment]
+    public let onRemove: (String) -> Void
+    public let foldLimit: Int
+    @State private var expanded = false
+
+    public init(
+        attachments: [DraftAttachment],
+        onRemove: @escaping (String) -> Void,
+        foldLimit: Int = MaterialFoldModel.defaultLimit
+    ) {
+        self.attachments = attachments
+        self.onRemove = onRemove
+        self.foldLimit = foldLimit
+    }
+
+    /// 失效项给出明确原因，而不是只换一个颜色。
+    public static func invalidReason(_ attachment: DraftAttachment) -> String? {
+        attachment.needsReselection ? "原件已失效，需重新选择" : nil
+    }
+
+    public var body: some View {
+        if !attachments.isEmpty {
+            let fold = MaterialFoldModel.fold(total: attachments.count, expanded: expanded, limit: foldLimit)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: FachuanSpacing.sm) {
+                    ForEach(Array(attachments.prefix(fold.visibleCount))) { attachment in
+                        chip(attachment)
+                    }
+                    if fold.hiddenCount > 0 {
+                        Button {
+                            expanded = true
+                        } label: {
+                            Text("另有 \(fold.hiddenCount) 份")
+                                .font(FachuanType.meta)
+                                .foregroundStyle(FachuanColor.foreground)
+                                .padding(.horizontal, FachuanSpacing.sm)
+                                .padding(.vertical, FachuanSpacing.xs)
+                                .background(FachuanColor.secondary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("展开另外 \(fold.hiddenCount) 份材料")
+                    } else if expanded && attachments.count > foldLimit {
+                        Button("收起") {
+                            expanded = false
+                        }
+                        .font(FachuanType.meta)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .padding(.horizontal, FachuanSpacing.xs)
+                    }
+                }
+                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.vertical, FachuanSpacing.xs)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chip(_ attachment: DraftAttachment) -> some View {
+        let invalid = Self.invalidReason(attachment)
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: invalid == nil ? "doc" : "exclamationmark.triangle.fill")
+                .font(FachuanType.meta)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(attachment.filename + (invalid == nil ? " · \(attachment.size) B" : ""))
+                    .font(FachuanType.meta)
+                    .lineLimit(1)
+                if let invalid {
+                    Text("失效：\(invalid)")
+                        .font(FachuanType.micro)
+                        .lineLimit(1)
+                }
+            }
+            Button { onRemove(attachment.id) } label: {
+                Image(systemName: "xmark").font(FachuanType.micro)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("移除附件 \(attachment.filename)")
+        }
+        .foregroundStyle(invalid == nil ? FachuanColor.foreground : FachuanColor.statusYellowFg)
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.xs)
+        .background(
+            invalid == nil ? FachuanColor.muted : FachuanColor.statusYellowBg,
+            in: RoundedRectangle(cornerRadius: FachuanRadius.tag)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.tag)
+                .stroke(invalid == nil ? Color.clear : FachuanColor.statusYellowFg.opacity(0.5), lineWidth: 1)
+        )
+        .help(invalid.map { "\(attachment.filename)：\($0)" } ?? attachment.filename)
+    }
+}
+
+#Preview("Attachment chips") {
+    AttachmentChipsView(attachments: [DraftAttachment(OutgoingAttachment(
+        filename: "合同.pdf", mime: "application/pdf", data: Data(repeating: 0, count: 1024)
+    ))], onRemove: { _ in })
+}

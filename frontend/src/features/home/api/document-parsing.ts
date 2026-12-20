@@ -25,7 +25,7 @@ export const PARSE_BACKENDS: { value: ParseBackend; label: string; desc: string 
   { value: 'auto', label: '自动', desc: '后端挑最高优先级启用平台' },
   { value: 'mineru', label: 'MinerU', desc: 'VLM 视觉模型，擅长版面与复杂表格' },
   { value: 'textin', label: 'TextinParse', desc: '格式更广（OFD/RTF/HTML/CSV），含标题树' },
-  { value: 'local', label: '本地', desc: 'PyMuPDF + RapidOCR，无网络依赖，仅 PDF/图片' },
+  { value: 'local', label: '本地', desc: 'PyMuPDF + 本地 OCR（Mac 为 Apple Vision），无网络依赖，仅 PDF/图片' },
 ]
 
 /**

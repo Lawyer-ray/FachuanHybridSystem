@@ -37,12 +37,13 @@ const clientApi = createApiClient({ prefix: '/api/v1/client' })
 /**
  * 证件识别请求超时：**不能吃 ky 的 10s 默认值**（2026-12-01 实测踩坑）。
  *
- * 这条链路在后端是「提交云端 Job → 轮询取结果」（`OCR_PROVIDER=paddleocr_api`，
- * PaddleOCR-VL-1.6），不是本地 RapidOCR。`logs/api.log` 里那次真实失败：
+ * 这条链路在后端的 OCR 路径由 `OCR_PROVIDER` 决定：macOS 下 `auto`/`mac_vision`
+ * 优先 Apple Vision 本地识别；`paddleocr_api` 时走云端 Job（PaddleOCR-VL-1.6，
+ * 「提交云端 Job → 轮询取结果」）。`logs/api.log` 里那次真实失败：
  * `16:54:41` 收到请求 → `16:54:46` job=pending → `16:55:58` job=done，**整条 77 秒**；
  * ky 默认 10s 一到就抛 `TimeoutError`，`errMessage` 把它翻成「请求超时，请稍后重试」——
  * 用户以为识别失败，其实后端还在跑、最后是成功的，结果被白扔（弹窗里字段一个都没填）。
- * 本地 RapidOCR 兜底冷启动也要 20s 上下（模型加载），同样过不了 10s。
+ * 本地 OCR 兜底冷启动也要 20s 上下（模型加载），同样过不了 10s。
  *
  * 给 120s：覆盖实测最坏值并留余量。真要更久（云端排队）就中断并让人手填——
  * 识别只是**预填**，不是建档的必经路径，无限等下去比超时更糟。

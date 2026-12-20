@@ -223,18 +223,19 @@ class TestRunOcr:
         assert built.extract_text.call_count == 2
         assert len(pages) == 2
 
-    def test_local_provider_uses_service_locator(self) -> None:
+    def test_local_provider_builds_auto_ocr_service(self) -> None:
         job = self._job()
-        located = MagicMock()
-        located.extract_text.return_value = SimpleNamespace(text="t")
+        built = MagicMock()
+        built.extract_text.return_value = SimpleNamespace(text="t")
         with (
             patch("apps.image_rotation.services.auto_rename_service.AutoRenameService") as rename_cls,
-            patch("apps.core.interfaces.ServiceLocator.get_ocr_service", return_value=located),
+            patch("apps.automation.services.ocr.ocr_service.OCRService", return_value=built) as m_cls,
         ):
             rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
             run_ocr(job.id, provider="local")
 
-        assert located.extract_text.call_count == 2
+        m_cls.assert_called_once_with(use_v5=True, provider="auto")
+        assert built.extract_text.call_count == 2
 
 
 @pytest.mark.django_db(transaction=True)

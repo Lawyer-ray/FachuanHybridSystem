@@ -484,6 +484,7 @@ async def stream_chat(
     detachable: bool = True,
     agent_kind: str = "",
     model: str | None = None,
+    thinking_level: str | None = None,
     api_key: str | None = None,
     context: ContextPrep | None = None,
     turn: int | None = None,
@@ -542,6 +543,9 @@ async def stream_chat(
         model: 本轮**显式指定**的模型（用户逐栏选的）。``None`` = 由后端按自身
             默认策略选，与引入本字段前的行为逐字一致。多答时每栏各传各的，
             所以它不能是会话级属性。
+        thinking_level: 本轮**显式指定**的思考档位（如 ``high`` / ``off``）。
+            ``None`` = 平台默认，与引入本字段前的行为逐字一致；语义统一由
+            ``gateway_profile.resolve_thinking(level=...)`` 裁定。
         api_key: 本轮**指定**的网关 key（由 ``stream_multi`` 的轮次级分配给出）。
             ``None`` = 后端按自己的轮转口径（``_next_key``）选，与引入本参数前
             逐字一致——拿不到 key 池时就是这条路径，不能报错。多答时每栏各传
@@ -711,6 +715,7 @@ async def stream_chat(
             # 「三栏各自轮转」，撞在同一把上时只有『某栏卡 60 秒』这一个症状。
             model=model,
             api_key=api_key,
+            thinking_level=thinking_level,
             tool_selection=effective_tool_selection,
             # 多栏并答的写降级：本栏属于多栏时，写类工具已被从工具面摘掉
             # （``--exclude-tools``），审批层还会再拒一次。单栏两个值保持默认，

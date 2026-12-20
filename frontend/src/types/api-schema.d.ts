@@ -1499,8 +1499,8 @@ export interface paths {
          *     **为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在
          *     前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。
          *     两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则
-         *     X-Total-Count 与翻页对不上。case_number 分支保持历史行为（不切片、不排序），
-         *     这两个参数只作用于列表分支。
+         *     X-Total-Count 与翻页对不上。case_number 分支同样受 limit/offset 约束
+         *     （不排序），search/sort 这两个参数只作用于列表分支。
          *
          *     ╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗
          *     ║ 本端点已有 3 个消费方直接按裸数组消费：                      ║
@@ -5355,6 +5355,9 @@ export interface paths {
          *
          *     返回的 `mode` 是**预计**取数方式；真正的结果从
          *     `GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。
+         *
+         *     每次调用都入队一个 Django-Q 任务，浏览器模式要起 Chromium（见 `services/sms/collect/jobs.py`），
+         *     所以挂 TASK 桶限流——与 `cases`/`contracts`/`contract_review` 的入队类端点同一个口径。
          */
         post: operations["apps_automation_api_court_sms_collect_api_start_collect"];
         delete?: never;
@@ -7994,7 +7997,15 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Draft Status
+         * @description 只打标材料包状态（status / assign），draft_state 的其余字段服务端合并。
+         *
+         *     前端曾走「GET 详情取整份 draft_state → 拼接 → 整份 PUT /draft」的读-改-写：
+         *     GET 与 PUT 之间落地的草稿（阅读器防抖保存、另一 tab）会被旧快照整份覆盖，
+         *     打标报成功但拆分结果静默丢失。
+         */
+        patch: operations["apps_message_hub_api_inbox_api_update_draft_status"];
         trace?: never;
     };
     "/api/v1/inbox/messages/{message_id}": {
@@ -9718,7 +9729,7 @@ export interface paths {
         put?: never;
         /**
          * Create Document Template
-         * @description 创建文件模板
+         * @description 创建文件模板（全局配置，仅管理员，安全审计 b-0171-f1）
          */
         post: operations["apps_documents_api_document_api_create_document_template"];
         delete?: never;
@@ -9761,13 +9772,13 @@ export interface paths {
         get: operations["apps_documents_api_document_api_get_document_template"];
         /**
          * Update Document Template
-         * @description 更新文件模板
+         * @description 更新文件模板（全局配置，仅管理员，安全审计 b-0171-f1）
          */
         put: operations["apps_documents_api_document_api_update_document_template"];
         post?: never;
         /**
          * Delete Document Template
-         * @description 删除文件模板(软删除)
+         * @description 删除文件模板(软删除，全局配置，仅管理员，安全审计 b-0171-f1)
          */
         delete: operations["apps_documents_api_document_api_delete_document_template"];
         options?: never;
@@ -11606,6 +11617,57 @@ export interface paths {
         };
         /** Get Models */
         get: operations["apps_contract_review_api_review_api_get_models"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wechat-intake/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Wechat Intake Config */
+        get: operations["apps_wechat_intake_api_intake_api_get_wechat_intake_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wechat-intake/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan Wechat Intake */
+        post: operations["apps_wechat_intake_api_intake_api_scan_wechat_intake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wechat-intake/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Wechat Intake Records */
+        get: operations["apps_wechat_intake_api_intake_api_list_wechat_intake_records"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16468,7 +16530,7 @@ export interface components {
          *     此前安全审计加的「前 3 后 4」打码已撤除）。
          *
          *     2026-12 当事人 360 上线时扩了 case_count / contract_count /
-         *     identity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，
+         *     identity_doc_status / created_at / updated_at：新增字段只加不删，
          *     旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，
          *     未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
          */
@@ -16487,6 +16549,11 @@ export interface components {
              * @default
              */
             phone: string | null;
+            /**
+             * Wechat Alias
+             * @default
+             */
+            wechat_alias: string;
             /**
              * 住所地
              * @default
@@ -16557,6 +16624,11 @@ export interface components {
              * @default
              */
             phone: string | null;
+            /**
+             * Wechat Alias
+             * @default
+             */
+            wechat_alias: string | null;
             /**
              * Address
              * @default
@@ -16712,6 +16784,8 @@ export interface components {
             is_our_client?: boolean | null;
             /** Phone */
             phone?: string | null;
+            /** Wechat Alias */
+            wechat_alias?: string | null;
             /** Address */
             address?: string | null;
             /** Client Type */
@@ -25294,6 +25368,15 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** DraftStatusIn */
+        DraftStatusIn: {
+            /** Status */
+            status: string;
+            /** Assign */
+            assign?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /**
          * MessageRenameOut
          * @description 消息重命名确认（返回更新后的标题）。
@@ -28845,6 +28928,148 @@ export interface components {
             /** Items */
             items: components["schemas"]["DocumentVersionOut"][];
         };
+        /** WeChatIntakeConfigOut */
+        WeChatIntakeConfigOut: {
+            /** Enabled */
+            enabled: boolean;
+            /** Messages Path */
+            messages_path: string;
+            /** Messages Path Exists */
+            messages_path_exists: boolean;
+            /** Auto Review */
+            auto_review: boolean;
+            /** Review User */
+            review_user: string;
+        };
+        /** WeChatIntakeRecordOut */
+        WeChatIntakeRecordOut: {
+            /** Id */
+            id: number;
+            /** Message Key */
+            message_key: string;
+            /** Username */
+            username: string;
+            /** Local Id */
+            local_id: number;
+            /** File Title */
+            file_title: string;
+            /** File Path */
+            file_path: string;
+            /** File Ext */
+            file_ext: string;
+            /** Message Timestamp */
+            message_timestamp: number;
+            /** Status */
+            status: string;
+            /** Client Id */
+            client_id?: number | null;
+            /**
+             * Client Name
+             * @default
+             */
+            client_name: string;
+            /** Contract Id */
+            contract_id?: number | null;
+            /**
+             * Contract Name
+             * @default
+             */
+            contract_name: string;
+            /** Contract Log Id */
+            contract_log_id?: number | null;
+            /** Review Task Id */
+            review_task_id?: string | null;
+            /**
+             * Folder Subpath
+             * @default
+             */
+            folder_subpath: string;
+            /**
+             * Error Message
+             * @default
+             */
+            error_message: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** WeChatIntakeScanOut */
+        WeChatIntakeScanOut: {
+            /**
+             * Total File Messages
+             * @default 0
+             */
+            total_file_messages: number;
+            /**
+             * Processed
+             * @default 0
+             */
+            processed: number;
+            /**
+             * Filed
+             * @default 0
+             */
+            filed: number;
+            /**
+             * Review Created
+             * @default 0
+             */
+            review_created: number;
+            /**
+             * Review Skipped
+             * @default 0
+             */
+            review_skipped: number;
+            /**
+             * Unmatched Client
+             * @default 0
+             */
+            unmatched_client: number;
+            /**
+             * No Contract
+             * @default 0
+             */
+            no_contract: number;
+            /**
+             * No Binding
+             * @default 0
+             */
+            no_binding: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Failed
+             * @default 0
+             */
+            failed: number;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["WeChatIntakeRecordOut"][];
+        };
+        /** WeChatIntakeScanIn */
+        WeChatIntakeScanIn: {
+            /**
+             * Limit
+             * @default 500
+             */
+            limit: number;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /** WeChatIntakeRecordsOut */
+        WeChatIntakeRecordsOut: {
+            /** Total */
+            total: number;
+            /** Items */
+            items: components["schemas"]["WeChatIntakeRecordOut"][];
+        };
         /**
          * FormatNormalizeOut
          * @description 格式规范化输出
@@ -31609,6 +31834,11 @@ export interface components {
             models: string[];
             /** Default Model */
             default_model?: string | null;
+            /**
+             * Thinking Levels
+             * @default []
+             */
+            thinking_levels: string[];
             /** Models Age Seconds */
             models_age_seconds?: number | null;
             /**
@@ -32003,13 +32233,15 @@ export interface components {
         };
         /**
          * AgentSpecIn
-         * @description 本轮一个参与方：哪个后端 + 用哪个模型。
+         * @description 本轮一个参与方：哪个后端 + 用哪个模型 + 思考档位。
          */
         AgentSpecIn: {
             /** Kind */
             kind: string;
             /** Model */
             model?: string | null;
+            /** Thinking Level */
+            thinking_level?: string | null;
         };
         /**
          * MessageIn
@@ -44786,6 +45018,30 @@ export interface operations {
             };
         };
     };
+    apps_message_hub_api_inbox_api_update_draft_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftStatusIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_message_hub_api_inbox_api_get_message: {
         parameters: {
             query?: never;
@@ -49556,6 +49812,73 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_wechat_intake_api_intake_api_get_wechat_intake_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeConfigOut"];
+                };
+            };
+        };
+    };
+    apps_wechat_intake_api_intake_api_scan_wechat_intake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WeChatIntakeScanIn"] | null;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeScanOut"];
+                };
+            };
+        };
+    };
+    apps_wechat_intake_api_intake_api_list_wechat_intake_records: {
+        parameters: {
+            query?: {
+                limit?: number;
+                status?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeRecordsOut"];
+                };
             };
         };
     };
@@ -54423,4 +54746,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: c6d67ffaaaa8c7964a7612eb4b8a1aeb49a557b1cdf0e8ad274a26fd63ad9152
+// openapi-json-sha256: 5f3cf9138b2ad09b62ed22407c69939cde665dd353062064e43453e44cdedfd8

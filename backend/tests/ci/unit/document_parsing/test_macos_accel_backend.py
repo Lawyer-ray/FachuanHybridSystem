@@ -300,6 +300,25 @@ _FAKE_PAGE_RESULT: dict[str, Any] = {
 }
 
 
+class TestSwitchHelper:
+    """公开开关 helper：只有显式 1/true/yes 才返回 True。"""
+
+    @pytest.mark.parametrize("env_value", ["1", "true", "TRUE", "yes", " Yes "])
+    def test_explicit_enable_values(self, monkeypatch: pytest.MonkeyPatch, env_value: str) -> None:
+        monkeypatch.setenv(macos_accel_backend.SWITCH_ENV, env_value)
+
+        assert macos_accel_backend.is_macos_accel_enabled() is True
+
+    @pytest.mark.parametrize("env_value", [None, "", "0", "false", "no", "auto", "on"])
+    def test_other_values_disabled(self, monkeypatch: pytest.MonkeyPatch, env_value: str | None) -> None:
+        if env_value is None:
+            monkeypatch.delenv(macos_accel_backend.SWITCH_ENV, raising=False)
+        else:
+            monkeypatch.setenv(macos_accel_backend.SWITCH_ENV, env_value)
+
+        assert macos_accel_backend.is_macos_accel_enabled() is False
+
+
 class TestBackendSwitch:
     """开关判定：只有显式 1/true/yes 才启用；未设 / auto / 0 全部走既有 LayoutBackend。"""
 

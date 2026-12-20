@@ -42,9 +42,29 @@ afterEach(() => {
 })
 
 describe('useRailResize：初始宽度', () => {
-  it('无记忆时用默认 220', () => {
+  it('默认 300，能读清相近的中文会话名', () => {
     const { result } = renderHook(() => useRailResize(PANEL_WIDTH))
-    expect(result.current.width).toBe(220)
+    expect(result.current.width).toBe(300)
+  })
+
+  it.each([180, 220, 259])('旧窄栏偏好 %i 不能重新挤窄列表，也不擅自重写偏好', (stored) => {
+    localStorage.setItem(RAIL_WIDTH_KEY, String(stored))
+    const { result } = renderHook(() => useRailResize(PANEL_WIDTH))
+    expect(result.current.width).toBe(300)
+    expect(localStorage.getItem(RAIL_WIDTH_KEY)).toBe(String(stored))
+  })
+
+  it('缩小宿主时保留 320 的正文空间，重新展开恢复偏好', () => {
+    localStorage.setItem(RAIL_WIDTH_KEY, '380')
+    const { result, rerender } = renderHook((width) => useRailResize(width), { initialProps: PANEL_WIDTH })
+    expect(result.current.width).toBe(380)
+    rerender(600)
+    expect(result.current.width).toBe(280)
+    rerender(580)
+    expect(result.current.width).toBe(260)
+    rerender(PANEL_WIDTH)
+    expect(result.current.width).toBe(380)
+    expect(localStorage.getItem(RAIL_WIDTH_KEY)).toBe('380')
   })
 
   it('合法记忆值沿用', () => {
@@ -56,20 +76,20 @@ describe('useRailResize：初始宽度', () => {
   it('低于下限的记忆值回落默认', () => {
     localStorage.setItem(RAIL_WIDTH_KEY, '100')
     const { result } = renderHook(() => useRailResize(PANEL_WIDTH))
-    expect(result.current.width).toBe(220)
+    expect(result.current.width).toBe(300)
   })
 
   it('记忆值非数字回落默认', () => {
     localStorage.setItem(RAIL_WIDTH_KEY, 'abc')
     const { result } = renderHook(() => useRailResize(PANEL_WIDTH))
-    expect(result.current.width).toBe(220)
+    expect(result.current.width).toBe(300)
   })
 
   it('超过「面板宽 - 对话区最小宽」的记忆值被钳制', () => {
-    // 上限 = 800 - 280 = 520
+    // 上限 = 800 - 320 = 480
     localStorage.setItem(RAIL_WIDTH_KEY, '900')
     const { result } = renderHook(() => useRailResize(PANEL_WIDTH))
-    expect(result.current.width).toBe(520)
+    expect(result.current.width).toBe(480)
   })
 
   it('panelWidth 未知（0）时不钳上限（单测直接渲染侧栏的场景）', () => {
@@ -103,19 +123,19 @@ describe('useRailResize：拖拽', () => {
     expect(document.body.style.userSelect).toBe('none')
     expect(document.body.style.cursor).toBe('col-resize')
 
-    // 侧栏在左，向右拖 100px → 220 + 100 = 320
+    // 侧栏在左，向右拖 100px → 300 + 100 = 400
     act(() => {
       window.dispatchEvent(pointer('pointermove', 200))
     })
-    expect(node.style.getPropertyValue('--copilot-rail-w')).toBe('320px')
+    expect(node.style.getPropertyValue('--copilot-rail-w')).toBe('400px')
     // 此时 state 尚未提交
-    expect(result.current.width).toBe(220)
+    expect(result.current.width).toBe(300)
 
     act(() => {
       window.dispatchEvent(pointer('pointerup', 200))
     })
-    expect(result.current.width).toBe(320)
-    expect(localStorage.getItem(RAIL_WIDTH_KEY)).toBe('320')
+    expect(result.current.width).toBe(400)
+    expect(localStorage.getItem(RAIL_WIDTH_KEY)).toBe('400')
     expect(document.body.style.userSelect).toBe('')
     expect(document.body.style.cursor).toBe('')
     node.remove()
@@ -132,7 +152,7 @@ describe('useRailResize：拖拽', () => {
     act(() => {
       window.dispatchEvent(pointer('pointerup', -5000))
     })
-    expect(result.current.width).toBe(180)
+    expect(result.current.width).toBe(260)
   })
 
   it('pointercancel 也收尾：提交宽度并复位样式（触摸被系统手势打断）', () => {
@@ -153,7 +173,7 @@ describe('useRailResize：拖拽', () => {
     act(() => {
       window.dispatchEvent(pointer('pointercancel', 200))
     })
-    expect(result.current.width).toBe(320)
+    expect(result.current.width).toBe(400)
     expect(document.body.style.userSelect).toBe('')
     expect(document.body.style.cursor).toBe('')
     node.remove()
@@ -184,6 +204,15 @@ describe('useRailResize：拖拽', () => {
     unmount()
     expect(document.body.style.userSelect).toBe('')
     expect(document.body.style.cursor).toBe('')
+  })
+
+  it('在收窄的宿主上只点击分隔条，不能把临时上限保存成新偏好', () => {
+    localStorage.setItem(RAIL_WIDTH_KEY, '380')
+    const { result } = renderHook(() => useRailResize(600))
+    expect(result.current.width).toBe(280)
+    act(() => result.current.onHandlePointerDown(pointer('pointerdown', 100) as never))
+    act(() => { window.dispatchEvent(pointer('pointerup', 100)) })
+    expect(localStorage.getItem(RAIL_WIDTH_KEY)).toBe('380')
   })
 
   it('未移动直接松手：不写 localStorage', () => {

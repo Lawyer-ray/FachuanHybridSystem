@@ -74,7 +74,7 @@ _FALLBACK_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def _accel_enabled() -> bool:
+def is_macos_accel_enabled() -> bool:
     """``FACHUAN_MACOS_ACCEL`` 是否显式开启。
 
     未设与 ``auto`` 都返回 False：默认行为必须与现有 ``layout`` / ``LocalBackend`` 一致
@@ -205,7 +205,7 @@ class MacosAccelBackend(LayoutBackend):
         Raises:
             FileNotFoundError: 文件不存在
         """
-        if not _accel_enabled():
+        if not is_macos_accel_enabled():
             # 开关未显式置 1（未设 / auto / 0）：保持既有 layout 链路，行为一位不变。
             return super().parse_document(
                 file_path,
@@ -327,4 +327,4 @@ class MacosAccelBackend(LayoutBackend):
         return parsed
 
 
-__all__ = ["MacosAccelBackend", "SWITCH_ENV"]
+__all__ = ["MacosAccelBackend", "SWITCH_ENV", "is_macos_accel_enabled"]

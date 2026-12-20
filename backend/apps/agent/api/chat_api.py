@@ -440,6 +440,7 @@ async def send_message(  # pragma: no cover
                 user_id=user_id,
                 agent_kind=specs[0].kind,
                 model=specs[0].model,
+                thinking_level=specs[0].thinking_level,
                 # 同一次发送的重试复用同一个键：重复提交不建新一轮（见
                 # ``record_user_message``）；空串 = 老客户端，不去重。
                 idempotency_key=payload.idempotency_key,
