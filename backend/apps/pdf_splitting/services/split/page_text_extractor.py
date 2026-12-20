@@ -519,10 +519,10 @@ class PageTextExtractor:
             # LockedCloudBackendUnavailable），不能拿本地面板顶替。锁定意味着可预期——
             # 悄悄换成别的实现，用这份结果做的比对与复核就失去意义了。
             return {}
-        from apps.document_parsing.services.parser_factory import create_parser
+        from apps.document_parsing.services.parser_factory import create_parser, resolve_local_layout_backend
 
         try:
-            parsed = create_parser("layout").parse_document(str(pdf_path), file_type="pdf")
+            parsed = create_parser(resolve_local_layout_backend()).parse_document(str(pdf_path), file_type="pdf")
         except (OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
             # 刻意不写一揽子宽捕获：结构棘轮按文本计数，而这里的失败本应只有
             # 「文件读不动 / 后端内部报错 / 形状对不上」几类。真冒出别的异常，

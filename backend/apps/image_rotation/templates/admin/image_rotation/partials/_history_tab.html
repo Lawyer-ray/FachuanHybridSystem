@@ -30,7 +30,7 @@
                     <button class="action-btn" @click="viewJobDetail(job.id)">查看</button>
                     <button class="action-btn" @click="renameJobFromHistory(job.id)">重命名</button>
                     <button class="action-btn" @click="reOcrJob(job.id, 'local')" :disabled="reOcrProcessing && reOcrJobId === job.id">
-                        <span x-show="!(reOcrProcessing && reOcrJobId === job.id)">RapidOCR</span>
+                        <span x-show="!(reOcrProcessing && reOcrJobId === job.id)">本地 OCR</span>
                         <span x-show="reOcrProcessing && reOcrJobId === job.id">处理中...</span>
                     </button>
                     <button class="action-btn" @click="reOcrJob(job.id, 'paddleocr_api')" :disabled="reOcrProcessing && reOcrJobId === job.id">PaddleOCR</button>

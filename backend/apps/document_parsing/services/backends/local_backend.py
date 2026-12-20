@@ -1,4 +1,4 @@
-"""本地文档解析后端（PyMuPDF + RapidOCR）"""
+"""本地文档解析后端（PyMuPDF + OCRService；图片 OCR 按实际 provider 标注 ``mac_vision`` / ``rapidocr``）"""
 
 import logging
 from pathlib import Path
@@ -8,6 +8,22 @@ from apps.document_parsing.protocols.document_parser_protocol import ParsedDocum
 from apps.document_parsing.services.block_builder import attach_blocks
 
 logger = logging.getLogger(__name__)
+
+
+def _ocr_parse_method(ocr_service: Any) -> str:
+    """按 OCRService 实际 provider 标注图片解析方法：``mac_vision`` 或 ``rapidocr``。
+
+    优先取对象自身的 ``provider``（直接传入 ``OCRService``），否则取适配器的
+    ``.service.provider``（``ServiceLocator.get_ocr_service()`` 返回 ``OCRServiceAdapter``）。
+    测试里的 MagicMock 桩 provider 不是字符串，一律按默认 ``rapidocr`` 处理。
+    """
+    provider = getattr(ocr_service, "provider", None)
+    if not isinstance(provider, str):
+        service = getattr(ocr_service, "service", None)
+        provider = getattr(service, "provider", None)
+    if isinstance(provider, str) and provider.strip().lower() == "mac_vision":
+        return "mac_vision"
+    return "rapidocr"
 
 
 class LocalBackend:
@@ -212,7 +228,6 @@ class LocalBackend:
             raise RuntimeError("OCR 服务不可用")
 
         try:
-            # 使用 RapidOCR 提取文本
             result = ocr_service.recognize(file_path)
 
             text = result.strip() if result else ""
@@ -221,7 +236,7 @@ class LocalBackend:
                 ParsedDocument(
                     text=text,
                     metadata={"file_type": "image"},
-                    parse_method="rapidocr",
+                    parse_method=_ocr_parse_method(ocr_service),
                 ),
                 allow_line_fallback=True,
             )

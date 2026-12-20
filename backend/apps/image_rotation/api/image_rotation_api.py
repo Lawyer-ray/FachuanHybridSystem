@@ -204,14 +204,10 @@ async def extract_text(request: HttpRequest) -> dict[str, Any]:  # pragma: no co
     if not images:
         return {"success": True, "results": []}
 
-    if provider != "local":
-        from apps.automation.services.ocr.ocr_service import OCRService
+    from apps.automation.services.ocr.ocr_service import OCRService
 
-        ocr = OCRService(use_v5=True, provider=provider)
-    else:
-        from apps.core.interfaces import ServiceLocator
-
-        ocr = ServiceLocator.get_ocr_service()
+    # 「本地」按钮显式走 auto（按平台选本地引擎），不跟随全局 OCR_PROVIDER（线上是云端）
+    ocr = OCRService(use_v5=True, provider="auto" if provider == "local" else provider)
 
     async def _extract_one(img: dict[str, Any]) -> dict[str, Any]:
         async with _image_sem():

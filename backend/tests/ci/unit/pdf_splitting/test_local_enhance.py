@@ -6,10 +6,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
+from apps.document_parsing.protocols.document_parser_protocol import ParsedBlock, ParsedDocument
+from apps.document_parsing.services import parser_factory
 from apps.pdf_splitting.services.split.local_table_engine import grid_entries_to_engine_tables, tables_by_page
-from apps.pdf_splitting.services.split.page_text_extractor import apply_local_layouts
+from apps.pdf_splitting.services.split.page_text_extractor import PageTextExtractor, apply_local_layouts
 from apps.pdf_splitting.services.split.split_models import PageDescriptor
 from apps.pdf_splitting.services.split.table_geometry_pass import _candidates_from_tables
 
@@ -164,3 +169,30 @@ class TestOnlyMissingLayout:
 
         assert applied == 1
         assert page.layout == local[1]
+
+
+class TestLocalLayoutBackendRouting:
+    """本地补版面按 ``resolve_local_layout_backend()`` 选路（不探真 sidecar）。"""
+
+    def test_local_layout_uses_resolved_macos_accel_backend(self, tmp_path: Path) -> None:
+        selected: list[str] = []
+        parsed = ParsedDocument(
+            text="正文",
+            metadata={"parse_method": "macos_accel"},
+            blocks=[ParsedBlock(type="text", text="正文", page_no=1)],
+        )
+
+        def _create_parser(backend: str) -> Any:
+            selected.append(backend)
+            return SimpleNamespace(parse_document=lambda path, *, file_type: parsed)
+
+        stats: dict[str, Any] = {"cloud_backend": None}
+        with (
+            patch.object(parser_factory, "resolve_local_layout_backend", return_value="macos_accel"),
+            patch.object(parser_factory, "create_parser", side_effect=_create_parser),
+        ):
+            layouts = PageTextExtractor()._parse_local_layouts(tmp_path / "case.pdf", stats=stats, want_layout=True)
+
+        assert selected == ["macos_accel"]
+        assert stats["layout_local_backend"] == "macos_accel"
+        assert 1 in layouts

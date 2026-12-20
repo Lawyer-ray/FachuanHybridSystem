@@ -6,7 +6,7 @@
 2. 非 Darwin / 缺 pyobjc（``is_mac_vision_available()`` 为 False）自动回落本地 RapidOCR；
 3. Vision 抛出具体异常（RuntimeError/OSError/ValueError/ImportError/AttributeError）时
    同样回落 RapidOCR，不穿透、不吞成空串；
-4. 线上默认 provider 仍是 local（``OCR_PROVIDER`` 种子值不变），admin 枚举补上 mac_vision。
+4. 默认 provider 为 auto（macOS Vision 可用时 mac_vision，否则 local），admin 枚举补上 auto/mac_vision。
 """
 
 from __future__ import annotations
@@ -120,22 +120,33 @@ def test_provider_mac_vision_extract_text_falls_back_when_unavailable(
     assert result.raw_texts == ["本地兜底"]
 
 
-def test_default_provider_still_local(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_default_provider_is_auto_without_mac_vision(monkeypatch: pytest.MonkeyPatch) -> None:
     from apps.core.services.system_config_service import SystemConfigService
 
     monkeypatch.setattr(SystemConfigService, "get_value", lambda self, key, default="": None)
-    assert _get_ocr_provider() == "local"
+    monkeypatch.setattr(mac_vision, "is_mac_vision_available", lambda: False)
+    assert _get_ocr_provider() == "auto"
     assert OCRService().provider == "local"
 
 
-def test_ocr_provider_enum_has_mac_vision() -> None:
+def test_auto_provider_uses_mac_vision_when_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.core.services.system_config_service import SystemConfigService
+
+    monkeypatch.setattr(SystemConfigService, "get_value", lambda self, key, default="": "  ")
+    monkeypatch.setattr(mac_vision, "is_mac_vision_available", lambda: True)
+    assert _get_ocr_provider() == "auto"
+    assert OCRService().provider == "mac_vision"
+
+
+def test_ocr_provider_enum_has_auto_and_mac_vision() -> None:
     from apps.core.admin._system_config_data._service_configs import get_ocr_configs
     from apps.core.admin.forms.system_config_admin_form import _ENUM_CONFIGS
 
     values = [value for value, _label in _ENUM_CONFIGS["OCR_PROVIDER"]]
-    assert "mac_vision" in values
-    assert {"paddleocr_api", "local"} <= set(values)
+    assert values[0] == "auto"
+    assert {"paddleocr_api", "local", "mac_vision"} <= set(values)
 
     provider_cfg = next(item for item in get_ocr_configs() if item["key"] == "OCR_PROVIDER")
-    assert provider_cfg["value"] == "paddleocr_api"
+    assert provider_cfg["value"] == "auto"
+    assert "auto" in provider_cfg["description"]
     assert "mac_vision" in provider_cfg["description"]

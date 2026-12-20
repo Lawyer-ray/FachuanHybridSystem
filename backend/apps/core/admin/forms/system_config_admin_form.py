@@ -28,6 +28,7 @@ _MULTI_KEY_CONFIGS = {"TIANYANCHA_MCP_API_KEY", "QCC_MCP_API_KEY", "PADDLEOCR_AP
 #: 值一律用小写下划线键（与代码里的模型表一致），展示文案写人话。
 _ENUM_CONFIGS: dict[str, tuple[tuple[str, str], ...]] = {
     "OCR_PROVIDER": (
+        ("auto", "自动（macOS 优先 Apple Vision，其他平台 RapidOCR）"),
         ("paddleocr_api", "PaddleOCR 云端 API（推荐）"),
         ("local", "本地 RapidOCR（生僻字易错，仅离线备用）"),
         ("mac_vision", "macOS Vision（本地，仅 Darwin）"),

@@ -18,7 +18,7 @@ export function HintBar({
       {pick ? (
         <>
           <span className="min-w-0 flex-1 max-[760px]:hidden">
-            给「{field || '字段'}」取字：在页面上按住拖一个框 → RapidOCR 识别；只点一下则只记页码
+            给「{field || '字段'}」取字：在页面上按住拖一个框 → 本地 OCR 识别；只点一下则只记页码
           </span>
           <span className="hidden min-w-0 flex-1 leading-snug max-[760px]:inline">
             给「{field || '字段'}」取字：按住拖框识别，点一下只记页码

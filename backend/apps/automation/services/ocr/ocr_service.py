@@ -6,7 +6,8 @@ from __future__ import annotations
 OCR 服务 - 统一路由层
 
 根据 SystemConfig 中的 OCR_PROVIDER 配置，自动路由到：
-- local: 本地 RapidOCR 引擎（默认）
+- auto: macOS 优先 Apple Vision，其他平台 RapidOCR（默认）
+- local: 本地 RapidOCR 引擎
 - paddleocr_api: 百度 PaddleOCR API 云端引擎
 - mac_vision: macOS Vision 本地引擎（仅 Darwin，不可用或失败自动回落 local）
 
@@ -17,11 +18,15 @@ import io
 import logging
 import re
 import threading
+from pathlib import Path
 from typing import Any
 
 from PIL import Image
 
-from apps.core.protocols.ocr_types import OCRTextResult
+from apps.core.protocols.ocr_types import OCRRawResult, OCRTextResult
+
+# Vision 千分比 bbox 量纲（0–1000，左上原点）
+_VISION_BBOX_SCALE = 1000
 
 logger = logging.getLogger(__name__)
 
@@ -92,10 +97,41 @@ def _build_ocr_engine(use_v5: bool) -> Any:
 
 
 def _get_ocr_provider() -> str:  # pragma: no cover
-    """从 SystemConfig 获取 OCR 提供者"""
+    """从 SystemConfig 获取 OCR 提供者（未配置/空值默认 auto）"""
     from apps.core.services.system_config_service import SystemConfigService
 
-    return str(SystemConfigService().get_value("OCR_PROVIDER", "local") or "local")
+    raw = str(SystemConfigService().get_value("OCR_PROVIDER", "auto") or "").strip().lower()
+    return raw or "auto"
+
+
+def _decode_image_size(image_bytes: bytes) -> tuple[int, int]:
+    """PIL 解码图片宽高；失败按 1000×1000 兜底（与 Vision 千分比框同量纲）。"""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            width, height = img.size
+    except (OSError, ValueError, TypeError, Image.DecompressionBombError):
+        return _VISION_BBOX_SCALE, _VISION_BBOX_SCALE
+    if width <= 0 or height <= 0:
+        return _VISION_BBOX_SCALE, _VISION_BBOX_SCALE
+    return width, height
+
+
+def _vision_blocks_to_raw_result(blocks: list[dict[str, Any]], image_bytes: bytes) -> OCRRawResult:
+    """Vision 千分比 bbox 文本块 → RapidOCR 形状的四点像素框结果。"""
+    width, height = _decode_image_size(image_bytes)
+    txts: list[str] = []
+    scores: list[float] = []
+    boxes: list[list[list[float]]] = []
+    for block in blocks:
+        x0, y0, x1, y1 = (float(value) for value in block["bbox"])
+        left = x0 * width / _VISION_BBOX_SCALE
+        top = y0 * height / _VISION_BBOX_SCALE
+        right = x1 * width / _VISION_BBOX_SCALE
+        bottom = y1 * height / _VISION_BBOX_SCALE
+        txts.append(str(block["text"]))
+        scores.append(float(block["confidence"]))
+        boxes.append([[left, top], [right, top], [right, bottom], [left, bottom]])
+    return OCRRawResult(txts=txts, scores=scores, boxes=boxes)
 
 
 class OCRService:
@@ -116,8 +152,14 @@ class OCRService:
 
     @property
     def provider(self) -> str:
-        """获取当前 OCR 提供者"""
-        return self._provider or _get_ocr_provider()
+        """获取当前 OCR 提供者（归一并将 auto/空值解析为 mac_vision 或 local）"""
+        raw = self._provider if self._provider is not None else _get_ocr_provider()
+        normalized = str(raw or "").strip().lower()
+        if normalized in ("", "auto"):
+            from apps.automation.services.ocr.mac_vision import is_mac_vision_available
+
+            return "mac_vision" if is_mac_vision_available() else "local"
+        return normalized
 
     @property
     def ocr(self) -> Any:
@@ -171,13 +213,15 @@ class OCRService:
             (结果列表, 置信度列表)
             结果列表格式: [[box, text, score], ...]
         """
-        if self.provider == "paddleocr_api":
+        provider = self.provider
+        if provider == "paddleocr_api":
             logger.warning("PaddleOCR API 模式不支持带位置信息的识别，降级到本地 RapidOCR")
             # 降级到本地引擎
             result = self.ocr(image_path)
+        elif provider == "mac_vision":
+            vision_result = self._recognize_raw_via_mac_vision_path(image_path)
+            result = vision_result if vision_result is not None else self.ocr(image_path)
         else:
-            # mac_vision 也不接此分支：Vision bbox 是千分比 [x0,y0,x1,y1]（左上原点），
-            # 与本方法 [[x, y], ...] 四点像素坐标契约不同，硬转会误导下游；保持本地 RapidOCR。
             result = self.ocr(image_path)
 
         if result and result.boxes is not None:
@@ -199,6 +243,10 @@ class OCRService:
         Returns:
             RapidOCR 原始结果对象，包含 .txts, .boxes, .scores 等属性
         """
+        if self.provider == "mac_vision":
+            vision_result = self._recognize_raw_via_mac_vision(image_bytes)
+            if vision_result is not None:
+                return vision_result
         return self.ocr(image_bytes)
 
     def recognize_bytes(self, image_bytes: bytes) -> str:  # pragma: no cover
@@ -275,11 +323,75 @@ class OCRService:
             logger.warning("macOS Vision OCR 失败，降级到本地 RapidOCR: %s", e)
             return None
 
+    def _recognize_raw_via_mac_vision(self, image_bytes: bytes) -> OCRRawResult | None:
+        """macOS Vision 识别字节并转成 RapidOCR 形状结果；不可用或失败返回 None。"""
+        try:
+            engine = self._mac_vision_engine_or_none()
+            if engine is None:
+                return None
+            blocks = engine.recognize_bytes_with_layout(image_bytes)
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision OCR 失败，降级到本地 RapidOCR: %s", e)
+            return None
+        return _vision_blocks_to_raw_result(blocks, image_bytes)
+
+    def _recognize_raw_via_mac_vision_path(self, image_path: str) -> OCRRawResult | None:
+        """macOS Vision 识别图片文件并转成 RapidOCR 形状结果；不可用或失败返回 None。"""
+        try:
+            engine = self._mac_vision_engine_or_none()
+            if engine is None:
+                return None
+            image_bytes = Path(image_path).read_bytes()
+            blocks = engine.recognize_bytes_with_layout(image_bytes)
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision OCR 失败，降级到本地 RapidOCR: %s", e)
+            return None
+        return _vision_blocks_to_raw_result(blocks, image_bytes)
+
+    def _recognize_layout_via_mac_vision(self, image_bytes: bytes) -> Any | None:
+        """macOS Vision 版面结果 → ``PaddleOCRApiResult`` 形状（1000×1000 千分比帧）。
+
+        供 ``pdf_splitting.ocr_handler.vl_page_layout`` 消费：``layout_results`` 与
+        PaddleOCR-VL 的 ``layoutParsingResults[].prunedResult`` 结构一致。
+        """
+        try:
+            engine = self._mac_vision_engine_or_none()
+            if engine is None:
+                return None
+            blocks = engine.recognize_bytes_with_layout(image_bytes)
+        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
+            logger.warning("macOS Vision 版面解析失败: %s", e)
+            return None
+
+        from apps.automation.services.ocr.paddleocr_response_parser import PaddleOCRApiResult
+
+        raw_texts = [str(block["text"]) for block in blocks]
+        parsing_res_list = [
+            {
+                "block_label": "text",
+                "block_content": str(block["text"]),
+                "block_bbox": list(block["bbox"]),
+            }
+            for block in blocks
+        ]
+        return PaddleOCRApiResult(
+            text="\n".join(raw_texts),
+            raw_texts=raw_texts,
+            model="mac_vision",
+            layout_results=[
+                {
+                    "prunedResult": {
+                        "width": _VISION_BBOX_SCALE,
+                        "height": _VISION_BBOX_SCALE,
+                        "parsing_res_list": parsing_res_list,
+                    }
+                }
+            ],
+        )
+
     def _recognize_via_paddleocr_path(self, image_path: str) -> str:  # pragma: no cover
         """通过 PaddleOCR API 识别图片文件"""
         try:
-            from pathlib import Path
-
             file_bytes = Path(image_path).read_bytes()
             is_pdf = image_path.lower().endswith(".pdf")
             api_result = self.paddleocr_engine.recognize_bytes(file_bytes, is_pdf=is_pdf)
@@ -317,18 +429,22 @@ class OCRService:
         副产品（``PaddleOCRApiResult.images``）在那一层就被丢掉了。而卷宗里印章的位置
         与图样本身是证据（“这枚章盖在哪、是什么章”），不能在提取文字时连坐丢掉。
 
-        只有 ``paddleocr_api`` 走云端版面解析时才有 images；本地 RapidOCR 是逐行文本识
-        别，没有版面概念，所以此路径返回 None——调用方据此走“无图”分支，而不是
-        拿到一个带空 images 的假结果。
+        ``paddleocr_api`` 走云端版面解析时才有 images；``mac_vision`` 只产出文字块的
+        ``layout_results``（images 为空）；本地 RapidOCR 是逐行文本识别，没有版面概念，
+        所以此路径返回 None——调用方据此走“无图”分支，而不是拿到一个带空 images 的假结果。
 
         Args:
             image_bytes: 图片字节数据
 
         Returns:
             ``PaddleOCRApiResult``（含 ``text`` / ``raw_texts`` / ``images``）；
-            非云端 provider 或调用失败时返回 None。
+            mac_vision 返回带 ``layout_results`` 的同形状结果；
+            非云端/非 mac_vision provider 或调用失败时返回 None。
         """
-        if self.provider != "paddleocr_api":
+        provider = self.provider
+        if provider == "mac_vision":
+            return self._recognize_layout_via_mac_vision(image_bytes)
+        if provider != "paddleocr_api":
             return None
         # 捕获口径与 ``_recognize_via_paddleocr_bytes`` 对齐：``PaddleOCRApiEngine`` 的
         # 全部失败出口（未配置 / Key 全冷却 / 轮询 4xx / Job 失败 / 超时）都是

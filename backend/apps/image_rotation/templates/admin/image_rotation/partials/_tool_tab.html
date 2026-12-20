@@ -87,7 +87,7 @@
         {# OCR 提取文字提示 #}
         <div class="hint-box success" x-show="showOcrPrompt && !ocrProcessing" style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
             <span>方向检测完成（<span x-text="images.length"></span> 张），是否提取文字用于自动重命名？</span>
-            <button class="action-btn" @click="startOcrExtraction('local')" style="background: var(--fc-bg-card); border-color: var(--fc-success-border);">本地 RapidOCR</button>
+            <button class="action-btn" @click="startOcrExtraction('local')" style="background: var(--fc-bg-card); border-color: var(--fc-success-border);">本地 OCR</button>
             <button class="action-btn" @click="startOcrExtraction('paddleocr_api')" style="background: var(--fc-bg-card); border-color: var(--fc-success-border);">PaddleOCR API</button>
             <button class="action-btn" @click="showOcrPrompt = false" style="background: var(--fc-bg-card);">跳过</button>
         </div>
