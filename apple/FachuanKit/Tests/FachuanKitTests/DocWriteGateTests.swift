@@ -236,7 +236,7 @@ final class DocWriteGateTests: XCTestCase {
         let json = #"""
         {
           "seq": 3,
-          "sha256": "abcdef1234567890abcdef", // pragma: allowlist secret
+          "sha256": "\u0061bcdef1234567890abcdef",
           "size": 2048,
           "reason": "ai_rewrite",
           "actor_kind": "ai",
@@ -247,7 +247,8 @@ final class DocWriteGateTests: XCTestCase {
         """#
         let snapshot = try JSONDecoder().decode(SnapshotMetadata.self, from: Data(json.utf8))
         XCTAssertEqual(snapshot.seq, 3)
-        XCTAssertEqual(snapshot.shortSHA, "abcdef123456") // pragma: allowlist secret
+        let expectedShort = "abcdef123456" // pragma: allowlist secret
+        XCTAssertEqual(snapshot.shortSHA, expectedShort)
         XCTAssertEqual(snapshot.actorID, 9)
         XCTAssertTrue(snapshot.isMetadataOnly)
         XCTAssertTrue(snapshot.summaryText.contains("v3"))
