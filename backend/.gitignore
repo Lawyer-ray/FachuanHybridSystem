@@ -3,4 +3,5 @@
 /models/
 **/test_*.docx
 **/test_*.pdf
-backend/plugins.zip
+# 本文件在 backend/ 目录内，带斜杠的 `backend/plugins.zip` 只会匹配 backend/backend/plugins.zip（永远不生效）
+/plugins.zip

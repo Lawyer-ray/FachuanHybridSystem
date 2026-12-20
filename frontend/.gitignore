@@ -10,6 +10,8 @@ lerna-debug.log*
 node_modules
 dist
 dist-ssr
+# `pnpm build:sourcemap` 的显式产出目录（package.json:14），不随 dist 发布但也在仓内
+/dist-sourcemaps/
 *.local
 
 # Editor directories and files
