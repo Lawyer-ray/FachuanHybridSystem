@@ -101,6 +101,29 @@ public protocol CopilotAPI: Sendable {
     // 其它
     func rateMessage(messageId: Int, rating: String) async throws -> RatingReceipt
     func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt
+
+    // 域补充（后台任务 / 技能 / 用量 / 文件夹 / 全局搜索 / UI 回传）
+    /// 该会话「后台还有什么在跑」。
+    func fetchBackground(sessionId: String) async throws -> BackgroundOut
+    /// 把会话提交为后台任务。
+    func submitTask(message: String, title: String, scope: SessionScope) async throws -> AgentTaskReceipt
+    func cancelTask(sessionId: String) async throws -> TaskCancelReceipt
+    func fetchSkills() async throws -> [SkillOut]
+    func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt
+    func fetchUsage(days: Int) async throws -> UsageSummary
+    func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries
+    func createFolderRef(sessionId: String, kind: String, ownerId: Int, subpath: String) async throws -> AttachmentReceipt
+    func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult
+    func submitUiActionResult(callId: String, outcome: String, code: String, detail: String, observedLocation: String) async throws
+    func submitUiSnapshot(
+        requestId: String,
+        state: [String: JSONValue],
+        route: String,
+        note: String?,
+        availableActions: [String],
+        blockedActions: [String],
+        privateState: [String: JSONValue]
+    ) async throws
 }
 
 
@@ -113,5 +136,58 @@ public extension CopilotAPI {
 
     func createSession(title: String = "", agentKind: String? = nil) async throws -> AgentSession {
         try await createSession(title: title, agentKind: agentKind, scope: .chat)
+    }
+
+    // 域补充默认实现：未实现的 API 客户端（含测试 mock）不必逐条补，调用即报「未实现」。
+    func fetchBackground(sessionId: String) async throws -> BackgroundOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func submitTask(message: String, title: String, scope: SessionScope) async throws -> AgentTaskReceipt {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func cancelTask(sessionId: String) async throws -> TaskCancelReceipt {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchSkills() async throws -> [SkillOut] {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchUsage(days: Int) async throws -> UsageSummary {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func createFolderRef(sessionId: String, kind: String, ownerId: Int, subpath: String) async throws -> AttachmentReceipt {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func submitUiActionResult(callId: String, outcome: String, code: String, detail: String, observedLocation: String) async throws {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func submitUiSnapshot(
+        requestId: String,
+        state: [String: JSONValue],
+        route: String,
+        note: String?,
+        availableActions: [String],
+        blockedActions: [String],
+        privateState: [String: JSONValue]
+    ) async throws {
+        throw FachuanAPIError.network("未实现")
     }
 }

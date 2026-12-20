@@ -11,12 +11,18 @@ public struct SessionListView: View {
     public let onSelect: (String) -> Void
     public let onNewSession: (SessionScope) -> Void
     public let onDelete: (String) -> Void
+    /// 重命名（inline 编辑提交后回调）；nil = 不提供重命名入口。
+    public let onRename: ((String, String) -> Void)?
     public let onLogout: (() -> Void)?
     public let onSelectScope: (SessionScope) -> Void
 
     @State private var collapsed: Set<String> = []
     @State private var showScopePicker = false
     @State private var query = ""
+    @State private var renamingSessionId: String?
+    @State private var renameDraft = ""
+    @State private var deletingSession: AgentSession?
+    @FocusState private var renameFocused: String?
 
     public init(
         sessions: [AgentSession],
@@ -27,6 +33,7 @@ public struct SessionListView: View {
         onSelect: @escaping (String) -> Void,
         onNewSession: @escaping (SessionScope) -> Void,
         onDelete: @escaping (String) -> Void,
+        onRename: ((String, String) -> Void)? = nil,
         onLogout: (() -> Void)? = nil,
         onSelectScope: @escaping (SessionScope) -> Void = { _ in }
     ) {
@@ -38,6 +45,7 @@ public struct SessionListView: View {
         self.onSelect = onSelect
         self.onNewSession = onNewSession
         self.onDelete = onDelete
+        self.onRename = onRename
         self.onLogout = onLogout
         self.onSelectScope = onSelectScope
     }
@@ -69,6 +77,18 @@ public struct SessionListView: View {
             footer
         }
         .background(FachuanColor.card)
+        .alert("删除会话？", isPresented: Binding(
+            get: { deletingSession != nil },
+            set: { if !$0 { deletingSession = nil } }
+        ), presenting: deletingSession) { session in
+            Button("删除", role: .destructive) {
+                onDelete(session.sessionId)
+                deletingSession = nil
+            }
+            Button("取消", role: .cancel) { deletingSession = nil }
+        } message: { session in
+            Text("将删除「\(displayTitle(session))」及其全部消息与审批记录，不可恢复。")
+        }
         .sheet(isPresented: $showScopePicker) {
             ScopePickerSheet(
                 projectOptions: projectOptions,
@@ -303,46 +323,122 @@ public struct SessionListView: View {
         return group.children.contains(where: isCurrentGroupNode)
     }
 
+    @ViewBuilder
     private func sessionRow(_ session: AgentSession, depth: Int) -> some View {
         let isCurrent = session.sessionId == currentSessionId
-        return HStack(alignment: .center, spacing: FachuanSpacing.xs) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(displayTitle(session))
-                    .font(FachuanType.small.weight(isCurrent ? .medium : .regular))
-                    .foregroundStyle(isCurrent ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.85))
-                    .lineLimit(1)
-                Text(fachuanShortDate(session.updatedAt))
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .monospacedDigit()
+        if renamingSessionId == session.sessionId {
+            TextField("会话名称", text: $renameDraft)
+                .textFieldStyle(.plain)
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.foreground)
+                .focused($renameFocused, equals: session.sessionId)
+                .padding(.horizontal, FachuanSpacing.sm)
+                .padding(.vertical, 4)
+                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                        .stroke(FachuanColor.primary.opacity(0.5), lineWidth: 1)
+                )
+                .padding(.leading, 6)
+                .padding(.trailing, FachuanSpacing.xs)
+                .padding(.vertical, 2)
+                .onAppear {
+                    renameDraft = displayTitle(session)
+                    renameFocused = session.sessionId
+                }
+                .onSubmit { commitRename(session) }
+                #if os(macOS)
+                .onExitCommand { renamingSessionId = nil }
+                #endif
+                .onChange(of: renameFocused) { _, focused in
+                    if focused != session.sessionId, renamingSessionId == session.sessionId {
+                        commitRename(session)
+                    }
+                }
+        } else {
+            HStack(alignment: .center, spacing: FachuanSpacing.xs) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
+                        Text(displayTitle(session))
+                            .font(FachuanType.small.weight(isCurrent ? .medium : .regular))
+                            .foregroundStyle(isCurrent ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.85))
+                            .lineLimit(1)
+                        if let badge = TaskBadge.badge(for: session.taskState) {
+                            taskBadge(badge)
+                        }
+                    }
+                    Text(fachuanShortDate(session.updatedAt))
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, 6)
-        .padding(.trailing, FachuanSpacing.xs)
-        .padding(.vertical, 4)
-        .background(
-            isCurrent ? FachuanColor.muted : Color.clear,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { onSelect(session.sessionId) }
-        .contextMenu {
-            Button(role: .destructive) {
-                onDelete(session.sessionId)
-            } label: {
-                Label("删除", systemImage: "trash")
+            .padding(.leading, 6)
+            .padding(.trailing, FachuanSpacing.xs)
+            .padding(.vertical, 4)
+            .background(
+                isCurrent ? FachuanColor.muted : Color.clear,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { onSelect(session.sessionId) }
+            .contextMenu {
+                if onRename != nil {
+                    Button {
+                        startRename(session)
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                }
+                Button(role: .destructive) {
+                    deletingSession = session
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
             }
-        }
-        #if os(iOS)
-        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            Button(role: .destructive) {
-                onDelete(session.sessionId)
-            } label: {
-                Label("删除", systemImage: "trash")
+            #if os(iOS)
+            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                Button(role: .destructive) {
+                    deletingSession = session
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
             }
+            #endif
         }
-        #endif
+    }
+
+    private func startRename(_ session: AgentSession) {
+        renameDraft = session.title
+        renamingSessionId = session.sessionId
+    }
+
+    private func commitRename(_ session: AgentSession) {
+        guard renamingSessionId == session.sessionId else { return }
+        let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingSessionId = nil
+        if !title.isEmpty, title != session.title {
+            onRename?(session.sessionId, title)
+        }
+    }
+
+    private func taskBadge(_ badge: TaskBadge.Badge) -> some View {
+        let fg: Color
+        let bg: Color
+        switch badge.tone {
+        case "yellow": fg = FachuanColor.statusYellowFg; bg = FachuanColor.statusYellowBg
+        case "blue": fg = FachuanColor.statusBlueFg; bg = FachuanColor.statusBlueBg
+        case "green": fg = FachuanColor.statusGreenFg; bg = FachuanColor.statusGreenBg
+        case "red": fg = FachuanColor.statusRedFg; bg = FachuanColor.statusRedBg
+        default: fg = FachuanColor.mutedForeground; bg = FachuanColor.muted
+        }
+        return Text(badge.label)
+            .font(FachuanType.micro)
+            .foregroundStyle(fg)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 1)
+            .background(bg, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
     }
 
     @ViewBuilder

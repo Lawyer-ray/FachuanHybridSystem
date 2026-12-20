@@ -306,6 +306,28 @@ public struct AttachmentReceipt: Codable, Equatable, Sendable {
     public var filename: String
     public var size: Int
     public var mime: String
+    /// 引用型附件（拖拽绑定文件夹文件）的归属：合同或案件 + 相对路径；上传型为 nil。
+    public var refOwnerKind: String?
+    public var refContractId: Int?
+    public var refSubpath: String?
+
+    public init(
+        attachmentId: String,
+        filename: String,
+        size: Int,
+        mime: String,
+        refOwnerKind: String? = nil,
+        refContractId: Int? = nil,
+        refSubpath: String? = nil
+    ) {
+        self.attachmentId = attachmentId
+        self.filename = filename
+        self.size = size
+        self.mime = mime
+        self.refOwnerKind = refOwnerKind
+        self.refContractId = refContractId
+        self.refSubpath = refSubpath
+    }
 }
 
 public struct AbortReceipt: Codable, Equatable, Sendable {
@@ -607,6 +629,8 @@ public struct AgentStreamEvent: Equatable, Sendable {
     public var questions: [QuestionSpec]?
     public var timeoutSeconds: Double?
     public var callId: String?
+    /// `ui_snapshot_request.request_id`（原生端回执 submitUiSnapshot 用）
+    public var requestId: String?
     public var action: String?
     public var route: String?
     public var phase: String?
@@ -699,6 +723,7 @@ extension AgentStreamEvent: Decodable {
         questions = decodeJSON([QuestionSpec].self, from: obj["questions"], as: "questions")
         timeoutSeconds = double("timeout_seconds")
         callId = str("call_id")
+        requestId = str("request_id")
         action = str("action")
         route = str("route")
         phase = str("phase")
@@ -736,5 +761,321 @@ public enum FachuanJSON {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         return encoder
+    }
+}
+
+// MARK: - 域补充契约（后台任务 / 技能 / 用量 / 文件夹 / 全局搜索）
+
+public struct BackgroundItem: Codable, Equatable, Sendable {
+    public var kind: String
+    public var id: String
+    public var label: String
+    public var status: String
+    public var agent: String
+    public var startedAt: String
+
+    public init(
+        kind: String,
+        id: String,
+        label: String = "",
+        status: String = "",
+        agent: String = "",
+        startedAt: String = ""
+    ) {
+        self.kind = kind
+        self.id = id
+        self.label = label
+        self.status = status
+        self.agent = agent
+        self.startedAt = startedAt
+    }
+}
+
+public struct BackgroundOut: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var items: [BackgroundItem]
+    public var running: Int
+
+    public init(sessionId: String, items: [BackgroundItem] = [], running: Int = 0) {
+        self.sessionId = sessionId
+        self.items = items
+        self.running = running
+    }
+}
+
+public struct SkillOut: Codable, Equatable, Sendable {
+    public var key: String
+    public var name: String
+    public var title: String
+    public var description: String
+    public var scope: String
+    public var scopeWeight: Int
+    public var source: String
+    public var enabled: Bool
+    public var editable: Bool
+    public var version: Int
+    public var status: String
+    public var reviewStatus: String
+    public var reviewNote: String
+    public var publishedVersion: Int
+    public var hasUnpublishedChanges: Bool
+    public var effective: Bool
+    public var canEdit: Bool
+    public var canSubmit: Bool
+    public var canReview: Bool
+    public var canArchive: Bool
+    public var canRestore: Bool
+    public var canPromote: Bool
+
+    public init(
+        key: String,
+        name: String,
+        title: String = "",
+        description: String = "",
+        scope: String = "",
+        scopeWeight: Int = 0,
+        source: String = "",
+        enabled: Bool = true,
+        editable: Bool = false,
+        version: Int = 0,
+        status: String = "active",
+        reviewStatus: String = "none",
+        reviewNote: String = "",
+        publishedVersion: Int = 0,
+        hasUnpublishedChanges: Bool = false,
+        effective: Bool = true,
+        canEdit: Bool = false,
+        canSubmit: Bool = false,
+        canReview: Bool = false,
+        canArchive: Bool = false,
+        canRestore: Bool = false,
+        canPromote: Bool = false
+    ) {
+        self.key = key
+        self.name = name
+        self.title = title
+        self.description = description
+        self.scope = scope
+        self.scopeWeight = scopeWeight
+        self.source = source
+        self.enabled = enabled
+        self.editable = editable
+        self.version = version
+        self.status = status
+        self.reviewStatus = reviewStatus
+        self.reviewNote = reviewNote
+        self.publishedVersion = publishedVersion
+        self.hasUnpublishedChanges = hasUnpublishedChanges
+        self.effective = effective
+        self.canEdit = canEdit
+        self.canSubmit = canSubmit
+        self.canReview = canReview
+        self.canArchive = canArchive
+        self.canRestore = canRestore
+        self.canPromote = canPromote
+    }
+}
+
+public struct SkillListOut: Codable, Equatable, Sendable {
+    public var skills: [SkillOut]
+
+    public init(skills: [SkillOut] = []) {
+        self.skills = skills
+    }
+}
+
+public struct SkillToggleReceipt: Codable, Equatable, Sendable {
+    public var key: String
+    public var enabled: Bool
+
+    public init(key: String, enabled: Bool) {
+        self.key = key
+        self.enabled = enabled
+    }
+}
+
+public struct UsageSummary: Codable, Equatable, Sendable {
+    public var runs: Int
+    public var okRuns: Int
+    public var errorRuns: Int
+    public var cancelledRuns: Int
+    public var inputTokens: Int
+    public var outputTokens: Int
+    public var totalTokens: Int
+    public var cacheReadTokens: Int
+    public var cacheWriteTokens: Int
+    public var cacheHitRate: Double
+    public var toolCalls: Int
+    public var avgDurationMs: Double
+    public var errorRate: Double
+    public var monthTokens: Int
+    public var budgetTokens: Int
+    public var budgetWarn: Bool
+
+    public init(
+        runs: Int = 0,
+        okRuns: Int = 0,
+        errorRuns: Int = 0,
+        cancelledRuns: Int = 0,
+        inputTokens: Int = 0,
+        outputTokens: Int = 0,
+        totalTokens: Int = 0,
+        cacheReadTokens: Int = 0,
+        cacheWriteTokens: Int = 0,
+        cacheHitRate: Double = 0,
+        toolCalls: Int = 0,
+        avgDurationMs: Double = 0,
+        errorRate: Double = 0,
+        monthTokens: Int = 0,
+        budgetTokens: Int = 0,
+        budgetWarn: Bool = false
+    ) {
+        self.runs = runs
+        self.okRuns = okRuns
+        self.errorRuns = errorRuns
+        self.cancelledRuns = cancelledRuns
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.totalTokens = totalTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.cacheHitRate = cacheHitRate
+        self.toolCalls = toolCalls
+        self.avgDurationMs = avgDurationMs
+        self.errorRate = errorRate
+        self.monthTokens = monthTokens
+        self.budgetTokens = budgetTokens
+        self.budgetWarn = budgetWarn
+    }
+}
+
+public struct AgentTaskReceipt: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var taskId: String
+    public var taskState: String
+    public var title: String
+
+    public init(sessionId: String, taskId: String, taskState: String, title: String = "") {
+        self.sessionId = sessionId
+        self.taskId = taskId
+        self.taskState = taskState
+        self.title = title
+    }
+}
+
+public struct TaskCancelReceipt: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var taskState: String
+    public var message: String
+
+    public init(success: Bool, taskState: String = "", message: String = "") {
+        self.success = success
+        self.taskState = taskState
+        self.message = message
+    }
+}
+
+public struct FolderEntry: Codable, Equatable, Sendable {
+    public var name: String
+    public var subpath: String
+
+    public init(name: String, subpath: String) {
+        self.name = name
+        self.subpath = subpath
+    }
+}
+
+public struct FolderFileEntry: Codable, Equatable, Sendable {
+    public var name: String
+    public var subpath: String
+    public var size: Int
+    public var modifiedAt: String
+
+    public init(name: String, subpath: String, size: Int = 0, modifiedAt: String = "") {
+        self.name = name
+        self.subpath = subpath
+        self.size = size
+        self.modifiedAt = modifiedAt
+    }
+}
+
+public struct FolderEntries: Codable, Equatable, Sendable {
+    public var browsable: Bool
+    public var message: String?
+    public var pathDisplay: String
+    public var subpath: String
+    public var parentSubpath: String
+    public var folders: [FolderEntry]
+    public var files: [FolderFileEntry]
+
+    public init(
+        browsable: Bool,
+        message: String? = nil,
+        pathDisplay: String = "",
+        subpath: String = "",
+        parentSubpath: String = "",
+        folders: [FolderEntry] = [],
+        files: [FolderFileEntry] = []
+    ) {
+        self.browsable = browsable
+        self.message = message
+        self.pathDisplay = pathDisplay
+        self.subpath = subpath
+        self.parentSubpath = parentSubpath
+        self.folders = folders
+        self.files = files
+    }
+}
+
+public struct SearchResultItem: Codable, Equatable, Sendable {
+    public var id: Int
+    public var title: String
+    public var subtitle: String
+    public var side: String
+    public var caseType: String
+    public var contractId: Int?
+    public var contractName: String
+
+    public init(
+        id: Int,
+        title: String,
+        subtitle: String = "",
+        side: String = "",
+        caseType: String = "",
+        contractId: Int? = nil,
+        contractName: String = ""
+    ) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.side = side
+        self.caseType = caseType
+        self.contractId = contractId
+        self.contractName = contractName
+    }
+}
+
+public struct GlobalSearchResult: Codable, Equatable, Sendable {
+    public var clients: [SearchResultItem]
+    public var cases: [SearchResultItem]
+    public var contracts: [SearchResultItem]
+    public var inbox: [SearchResultItem]
+    public var courtSms: [SearchResultItem]
+    public var contacts: [SearchResultItem]
+
+    public init(
+        clients: [SearchResultItem] = [],
+        cases: [SearchResultItem] = [],
+        contracts: [SearchResultItem] = [],
+        inbox: [SearchResultItem] = [],
+        courtSms: [SearchResultItem] = [],
+        contacts: [SearchResultItem] = []
+    ) {
+        self.clients = clients
+        self.cases = cases
+        self.contracts = contracts
+        self.inbox = inbox
+        self.courtSms = courtSms
+        self.contacts = contacts
     }
 }

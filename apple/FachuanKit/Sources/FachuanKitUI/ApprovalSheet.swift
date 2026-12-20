@@ -1,4 +1,5 @@
 // 工具审批弹窗：工具名 / 风险徽标 / 参数预览 / 拒绝理由 / 二次确认。
+import Foundation
 import SwiftUI
 import FachuanKit
 
@@ -25,16 +26,72 @@ func fachuanReadableJSON(_ value: JSONValue) -> String {
     }
 }
 
+/// UI 模块共用的时间解析与倒计时格式化（审批/提问倒计时、后台任务已跑时长）。
+public enum FachuanTime {
+    /// 后端时间串 → Date：ISO 8601（含/不含小数秒）与无时区的 `yyyy-MM-dd'T'HH:mm:ss`。
+    public static func parse(_ raw: String?) -> Date? {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: trimmed) { return date }
+        iso.formatOptions = [.withInternetDateTime]
+        if let date = iso.date(from: trimmed) { return date }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: trimmed) { return date }
+        }
+        return nil
+    }
+
+    /// 剩余秒数 → `mm:ss`（负数按 0）。
+    public static func countdown(_ seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        return String(format: "%d:%02d", clamped / 60, clamped % 60)
+    }
+
+    /// 已跑时长：不足 1 秒给 0.1s 精度，不足 1 分钟给整秒，再往上 `NmSSs`（对齐 Web `formatElapsed`）。
+    public static func elapsed(_ seconds: TimeInterval) -> String {
+        let ms = max(0, seconds) * 1000
+        if ms < 1000 {
+            return String(format: "%.1fs", (ms / 100).rounded(.down) / 10)
+        }
+        let total = Int((ms / 1000).rounded())
+        if total < 60 { return "\(total)s" }
+        return "\(total / 60)m" + String(format: "%02d", total % 60) + "s"
+    }
+}
+
 public struct ApprovalSheet: View {
     public let approval: PendingApproval
     public let onDecide: (Bool, String) -> Void
 
     @State private var reason: String = ""
     @State private var showSecondConfirmation = false
+    /// 收到时刻：`createdAt` 解析不出来时当窗口起点
+    @State private var receivedAt = Date()
 
     public init(approval: PendingApproval, onDecide: @escaping (Bool, String) -> Void) {
         self.approval = approval
         self.onDecide = onDecide
+    }
+
+    /// 有可解析的 `createdAt` 就是离线补拉回来的卡（窗口 7200s，从服务端创建时间起算）
+    private var offline: Bool { FachuanTime.parse(approval.createdAt) != nil }
+
+    private var windowSeconds: Int {
+        ApprovalWindow.seconds(riskLevel: approval.riskLevel, offline: offline)
+    }
+
+    private var windowStart: Date { FachuanTime.parse(approval.createdAt) ?? receivedAt }
+
+    /// critical 与后端标了 `needsSecondConfirmation` 的都要二次确认
+    private var needsSecondConfirmation: Bool {
+        approval.needsSecondConfirmation
+            || (approval.riskLevel ?? "").trimmingCharacters(in: .whitespaces).lowercased() == "critical"
     }
 
     private var trimmedReason: String {
@@ -61,6 +118,26 @@ public struct ApprovalSheet: View {
         }
     }
 
+    /// 剩余窗口每秒刷新；不决定就按拒绝处理（fail-closed），所以数字必须看得见。
+    private var countdownBadge: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = max(0, windowSeconds - Int(context.date.timeIntervalSince(windowStart)))
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                    .font(FachuanType.micro)
+                if remaining > 0 {
+                    Text(FachuanTime.countdown(remaining))
+                        .monospacedDigit()
+                } else {
+                    Text("已超时（按拒绝处理）")
+                }
+            }
+            .font(FachuanType.micro)
+            .foregroundStyle(remaining > 0 ? FachuanColor.mutedForeground : FachuanColor.statusRedFg)
+            .accessibilityLabel(remaining > 0 ? "剩余 \(FachuanTime.countdown(remaining))" : "已超时")
+        }
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             HStack(alignment: .center) {
@@ -68,12 +145,19 @@ public struct ApprovalSheet: View {
                     .font(FachuanType.title)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer()
+                countdownBadge
                 Text(riskBadge.label)
                     .font(FachuanType.micro)
                     .foregroundStyle(riskBadge.fg)
                     .padding(.horizontal, FachuanSpacing.sm)
                     .padding(.vertical, 2)
                     .background(riskBadge.bg, in: Capsule())
+            }
+
+            if approval.waiterDead {
+                Text("等待进程已失效，该审批可能已超时")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.statusRedFg)
             }
 
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -156,7 +240,7 @@ public struct ApprovalSheet: View {
                 .tint(FachuanColor.destructive)
 
                 Button("同意") {
-                    if approval.needsSecondConfirmation {
+                    if needsSecondConfirmation {
                         showSecondConfirmation = true
                     } else {
                         onDecide(true, trimmedReason)

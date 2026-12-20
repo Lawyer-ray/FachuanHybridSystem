@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import FachuanKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// 应用级模型：登录态（AuthManager）、Bot 会话状态（CopilotStore）与 Web Tab 共用的 token 读取。
 ///
@@ -77,6 +80,42 @@ final class AppModel {
         tokens = nil
     }
 
+    // MARK: - Shell settings
+
+    /// 上次打开的会话 id（存在 `SettingsStore`，重启后恢复）。
+    var lastSessionId: String? {
+        get { settings.lastSessionId }
+        set { settings.lastSessionId = newValue }
+    }
+
+    /// 主会话在 BotTabView 选会话后调用：切会话并记住它（重启后恢复这个会话）。
+    func selectSession(_ id: String) async {
+        guard let store else { return }
+        await store.selectSession(id)
+        settings.lastSessionId = id
+    }
+
+    /// 任务完成等需要提醒时发本地通知；设置里关了「系统通知」就静默。
+    func postNotification(title: String, body: String) {
+        guard settings.notificationsEnabled else { return }
+        NotificationCenterBridge.post(title: title, body: body)
+    }
+
+    /// 把设置里的外观选择落到 App 级（`NSApp.appearance`）。
+    /// iOS 无此概念：SwiftUI 侧靠 `.preferredColorScheme` 应用，所以这里空操作。
+    func applyAppearance() {
+        #if os(macOS)
+        switch settings.appearance {
+        case "light":
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark":
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        default:
+            NSApp.appearance = nil
+        }
+        #endif
+    }
+
     /// 供 WebTab 的 refreshHandler 调用：走 AuthManager 的单飞刷新（唯一刷新方）。
     func refreshTokensForWeb() async -> (access: String, refresh: String)? {
         guard let pair = try? await authManager.refreshTokens() else { return nil }
@@ -105,10 +144,19 @@ final class AppModel {
             await created.loadBackends()
             await created.loadSessions()
             await created.loadScopeOptions()
-            if created.currentSessionId == nil, let first = created.sessions.first {
-                await created.selectSession(first.sessionId)
+            if created.currentSessionId == nil {
+                // 先回上次的会话，不在了（或没存过）再回落第一条。
+                let preferred = self?.settings.lastSessionId
+                if let preferred, created.sessions.contains(where: { $0.sessionId == preferred }) {
+                    await created.selectSession(preferred)
+                } else if let first = created.sessions.first {
+                    await created.selectSession(first.sessionId)
+                }
             }
-            _ = self
+            // 只在真的选中了会话时记住它：会话列表拉取失败（空列表）不能把存过的值抹掉。
+            if let current = created.currentSessionId {
+                self?.settings.lastSessionId = current
+            }
         }
     }
 

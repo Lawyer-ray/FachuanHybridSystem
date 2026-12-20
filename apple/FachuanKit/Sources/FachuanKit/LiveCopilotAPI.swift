@@ -279,6 +279,125 @@ public struct LiveCopilotAPI: CopilotAPI {
             data: data
         )
     }
+
+    // MARK: - 域补充（后台任务 / 技能 / 用量 / 文件夹 / 全局搜索 / UI 回传）
+
+    public func fetchBackground(sessionId: String) async throws -> BackgroundOut {
+        try await client.get("agent/sessions/\(sessionId)/background")
+    }
+
+    public func submitTask(message: String, title: String, scope: SessionScope) async throws -> AgentTaskReceipt {
+        // 后端 `TaskIn` 只有 case_id / contract_id 两个归属字段（origin 固定 task），
+        // 归属口径与 createSession 一致：通用会话两项都不传。
+        try await client.post(
+            "agent/tasks",
+            body: SubmitTaskRequest(
+                message: message,
+                title: title,
+                caseId: scope.kind == .caseGroup ? scope.refId : nil,
+                contractId: scope.kind == .contract ? scope.refId : nil
+            )
+        )
+    }
+
+    public func cancelTask(sessionId: String) async throws -> TaskCancelReceipt {
+        try await client.delete("agent/tasks/\(sessionId)")
+    }
+
+    public func fetchSkills() async throws -> [SkillOut] {
+        // 端点回执是 {skills: [...]}，协议出口给裸列表。
+        let list: SkillListOut = try await client.get("agent/skills")
+        return list.skills
+    }
+
+    public func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt {
+        // key 形如 `builtin:web-research` / `skill:<uuid>`。`FachuanEndpoint.url` 用
+        // `URLComponents.path` 拼路径，预编码的 `%3A` 会被二次编码成 `%253A`（服务端解出
+        // `builtin%3A...` 就查不到技能），所以传原始 key：`:` 是合法 pchar 原样保留，
+        // `/ ? # %`、空格与中文由 URLComponents 各自编一次。
+        try await client.patch("agent/skills/\(key)", body: SkillToggleRequest(enabled: enabled))
+    }
+
+    public func fetchUsage(days: Int) async throws -> UsageSummary {
+        try await client.get("agent/usage", query: ["days": String(days)])
+    }
+
+    public func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries {
+        // 合同 / 案件两个路由族（回执同构），都挂 `?subpath=`（空串省略，与 Web 同形）。
+        let path: String
+        switch scope.kind {
+        case .contract:
+            guard let id = scope.refId else {
+                return FolderEntries(browsable: false, message: "未指定合同")
+            }
+            path = "contracts/\(id)/folder-entries"
+        case .caseGroup:
+            guard let id = scope.refId else {
+                return FolderEntries(browsable: false, message: "未指定案件")
+            }
+            path = "cases/\(id)/folder-entries"
+        case .chat:
+            // 通用会话没有绑定文件夹：用后端自己那套「不可浏览 + 一句原因」表示，不当错误。
+            return FolderEntries(browsable: false, message: "该会话没有绑定文件夹")
+        }
+        var query: [String: String] = [:]
+        if !subpath.isEmpty { query["subpath"] = subpath }
+        return try await client.get(path, query: query)
+    }
+
+    public func createFolderRef(
+        sessionId: String,
+        kind: String,
+        ownerId: Int,
+        subpath: String
+    ) async throws -> AttachmentReceipt {
+        try await client.post(
+            "agent/sessions/\(sessionId)/folder-refs",
+            body: FolderRefRequest(kind: kind, ownerId: ownerId, subpath: subpath)
+        )
+    }
+
+    public func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult {
+        try await client.get("search", query: ["q": query, "limit": String(limit)])
+    }
+
+    public func submitUiActionResult(
+        callId: String,
+        outcome: String,
+        code: String,
+        detail: String,
+        observedLocation: String
+    ) async throws {
+        let body = UiActionResultRequest(
+            callId: callId,
+            outcome: outcome,
+            code: code,
+            detail: detail,
+            observedLocation: observedLocation
+        )
+        // 回执（accepted / success / note）只影响等待方，调用方不留；解成 JSONValue 后丢弃。
+        let _: JSONValue = try await client.post("agent/ui-action-results", body: body)
+    }
+
+    public func submitUiSnapshot(
+        requestId: String,
+        state: [String: JSONValue],
+        route: String,
+        note: String?,
+        availableActions: [String],
+        blockedActions: [String],
+        privateState: [String: JSONValue]
+    ) async throws {
+        let body = UiSnapshotRequest(
+            state: state,
+            route: route,
+            note: note,
+            availableActions: availableActions,
+            blockedActions: blockedActions,
+            privateState: privateState
+        )
+        let _: JSONValue = try await client.post("agent/ui-snapshots/\(requestId)", body: body)
+    }
 }
 
 // MARK: - Request DTOs
@@ -339,6 +458,42 @@ private struct QuestionAnswerRequest: Encodable {
 
 private struct MessageRatingRequest: Encodable {
     let rating: String
+}
+
+private struct SubmitTaskRequest: Encodable {
+    let message: String
+    let title: String
+    let caseId: Int?
+    let contractId: Int?
+}
+
+private struct SkillToggleRequest: Encodable {
+    let enabled: Bool
+}
+
+private struct FolderRefRequest: Encodable {
+    let kind: String
+    let ownerId: Int
+    let subpath: String
+}
+
+private struct UiActionResultRequest: Encodable {
+    let callId: String
+    let outcome: String
+    let code: String
+    let detail: String
+    let observedLocation: String
+}
+
+/// `state` / `privateState` 是 `[String: JSONValue]`：`FachuanJSON.encoder()` 的
+/// `.convertToSnakeCase` 只改 CodingKeys，不改字典键，页面状态里的 camelCase 键原样上行。
+private struct UiSnapshotRequest: Encodable {
+    let state: [String: JSONValue]
+    let route: String
+    let note: String?
+    let availableActions: [String]
+    let blockedActions: [String]
+    let privateState: [String: JSONValue]
 }
 
 // MARK: - Response DTOs

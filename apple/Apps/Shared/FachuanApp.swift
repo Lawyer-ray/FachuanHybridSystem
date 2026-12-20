@@ -14,21 +14,18 @@ struct FachuanApp: App {
         _model = State(initialValue: AppModel(settings: settings))
     }
 
+    @SceneBuilder
     var body: some Scene {
         #if os(macOS)
-        let windows = WindowGroup {
+        WindowGroup {
             AppRootView(settings: settings, model: model)
                 .frame(minWidth: 900, minHeight: 600)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .defaultSize(Self.fallbackInitialSize)
+        .commands { FachuanCommands() }
 
-        if #available(macOS 15, *) {
-            return windows.defaultWindowPlacement { _, context in
-                WindowPlacement(size: Self.initialWindowSize(in: context.defaultDisplay.visibleRect.size))
-            }
-        }
-        let size = NSScreen.main.map { Self.initialWindowSize(in: $0.visibleFrame.size) }
-        return windows.defaultSize(size ?? CGSize(width: 1440, height: 900))
+        Settings { SettingsView(settings: settings) }
         #else
         WindowGroup {
             AppRootView(settings: settings, model: model)
@@ -37,6 +34,9 @@ struct FachuanApp: App {
     }
 
     #if os(macOS)
+    private static var fallbackInitialSize: CGSize {
+        NSScreen.main.map { initialWindowSize(in: $0.visibleFrame.size) } ?? CGSize(width: 1440, height: 900)
+    }
     // 只影响新窗口。给菜单栏、Dock 之外的桌面留白，宽屏上能放下收件箱的五列卡片。
     private static func initialWindowSize(in available: CGSize) -> CGSize {
         CGSize(
@@ -67,11 +67,14 @@ private struct AppRootView: View {
         Group {
             #if os(macOS)
             macOSTabs
+                .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
             #else
             iOSTabs
+                .preferredColorScheme(Self.preferredScheme(settings.appearance))
             #endif
         }
         .task {
+            model.applyAppearance()
             await model.restore()
             #if DEBUG
             // 仅调试：本地验收免手输（FACHUAN_DEV_LOGIN=user:pass）
@@ -83,6 +86,14 @@ private struct AppRootView: View {
                 await model.login(username: user, password: pass)
             }
             #endif
+        }
+    }
+
+    private static func preferredScheme(_ raw: String) -> ColorScheme? {
+        switch raw {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
         }
     }
 

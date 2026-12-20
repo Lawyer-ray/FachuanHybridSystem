@@ -127,11 +127,12 @@ enum WebBridge {
 
 // MARK: - Coordinator
 
-/// 承载 `WKScriptMessageHandler` / `WKNavigationDelegate` / `WKUIDelegate`。
+/// 承载 `WKScriptMessageHandler` / `WKNavigationDelegate` / `WKUIDelegate` / `WKDownloadDelegate`。
 ///
 /// 引用关系：`WKWebView` 强持有 `configuration` → 强持有 `userContentController` → 强持有本 Coordinator；
 /// 本 Coordinator 只 `weak` 持有 `WKWebView`，避免循环引用（`dismantle` 时再移除 message handler）。
-final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
+final class WebViewCoordinator: NSObject,
+    WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private weak var webView: WKWebView?
     private var webURL: URL
     private var apiBaseURL: URL
@@ -387,7 +388,49 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
             decisionHandler(.cancel)
             return
         }
+        // `a[download]` 这类明确的下载链接：转下载，不覆盖当前页面。
+        if navigationAction.shouldPerformDownload {
+            decisionHandler(.download)
+            return
+        }
         decisionHandler(.allow)
+    }
+
+    /// 响应阶段：WebView 展示不了的 MIME（zip / docx / xlsx …）或
+    /// `Content-Disposition: attachment` 一律转下载，其余照旧 allow。
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse,
+        decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+    ) {
+        if !navigationResponse.canShowMIMEType {
+            decisionHandler(.download)
+            return
+        }
+        if let http = navigationResponse.response as? HTTPURLResponse,
+           let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+           disposition.lowercased().hasPrefix("attachment") {
+            decisionHandler(.download)
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    /// `.download` 决策之后 WebKit 把 `WKDownload` 交给原生：不设 delegate 就没人指定落盘路径。
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        download.delegate = self
     }
 
     /// 已因为注入 token 而重载过一次的标记：避免 /login → 注入 → reload 死循环
@@ -406,7 +449,7 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         }
     }
 
-    // MARK: WKUIDelegate（target=_blank / window.open）
+    // MARK: WKUIDelegate（target=_blank / window.open / 文件上传）
 
     func webView(
         _ webView: WKWebView,
@@ -419,6 +462,48 @@ final class WebViewCoordinator: NSObject, WKScriptMessageHandler, WKNavigationDe
         }
         return nil
     }
+
+    #if os(macOS)
+    /// `<input type="file">`：macOS 用 NSOpenPanel 选文件回给 WebKit。
+    /// iOS 侧这个 delegate 方法要 iOS 18.4+（部署目标 17.0），且需配
+    /// UIDocumentPicker 的选中回调，本轮只保证 macOS 可用。
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping ([URL]?) -> Void
+    ) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+        panel.canChooseDirectories = parameters.allowsDirectories
+        panel.canChooseFiles = true
+        completionHandler(panel.runModal() == .OK ? panel.urls : nil)
+    }
+    #endif
+
+    // MARK: WKDownloadDelegate（macOS 11.3+ / iOS 14.5+，部署目标满足）
+
+    /// 下载落盘位置：macOS 用 NSSavePanel 让用户选；iOS 先落临时目录。
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String,
+        completionHandler: @escaping (URL?) -> Void
+    ) {
+        #if os(macOS)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedFilename
+        completionHandler(panel.runModal() == .OK ? panel.url : nil)
+        #else
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(suggestedFilename)
+        completionHandler(destination)
+        #endif
+    }
+
+    /// 下载完成 / 失败：文件已写到目的地（或用户取消），原生不再弹任何提示。
+    func downloadDidFinish(_ download: WKDownload) {}
+
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {}
 }
 
 // MARK: - SwiftUI 封装

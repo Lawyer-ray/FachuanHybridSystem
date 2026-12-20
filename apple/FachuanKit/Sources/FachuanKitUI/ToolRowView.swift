@@ -1,0 +1,224 @@
+// 工具行：六态图标 + 折叠摘要（短名 / 状态词 / 耗时 / 停止）；
+// 展开看改写 diff、入参（美化 JSON）与 `ToolContent.format` 后的返回原文。
+import SwiftUI
+import FachuanKit
+
+public struct ToolRowView: View {
+    public let message: CopilotMessage
+    public let onCancelTool: ((String) -> Void)?
+
+    @State private var expanded = false
+
+    public init(message: CopilotMessage, onCancelTool: ((String) -> Void)? = nil) {
+        self.message = message
+        self.onCancelTool = onCancelTool
+    }
+
+    private var state: ToolState {
+        ToolView.state(of: message)
+    }
+
+    /// 改写类工具只在结算（ok / error）后画 diff：运行中参数还没长全，画出来是半截。
+    private var settledRewrite: RewriteArgs? {
+        guard state == .ok || state == .error else { return nil }
+        guard DiffModel.isRewriteTool(message.toolName) else { return nil }
+        return DiffModel.rewriteArgs(from: message.toolArgs)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            header
+            if expanded {
+                expandedContent
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.sm)
+        .background(
+            FachuanColor.muted.opacity(0.55),
+            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(
+                    state == .error ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6),
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private var header: some View {
+        let (stateText, tone) = ToolView.label(for: state)
+        let name = ToolView.shortName(message.toolName)
+        return HStack(spacing: FachuanSpacing.xs) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    stateIcon
+                        .frame(width: 12, height: 12)
+                    Text(name)
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                    Text(stateText)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(toneColor(tone))
+                    if let duration = ToolView.durationText(message) {
+                        Text(duration)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name)，\(stateText)")
+            Spacer(minLength: 0)
+            if state == .running, let callId = message.toolCallId, let onCancelTool {
+                Button("停止") { onCancelTool(callId) }
+                    .font(FachuanType.micro)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .help("只取消这一个工具调用，不影响本轮")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var stateIcon: some View {
+        switch state {
+        case .preparing:
+            Circle()
+                .fill(FachuanColor.mutedForeground.opacity(0.4))
+                .frame(width: 8, height: 8)
+        case .running:
+            ProgressView()
+                .controlSize(.mini)
+        case .paused:
+            Image(systemName: "pause.fill")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.statusYellowFg)
+        case .ok:
+            Image(systemName: "checkmark")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.statusGreenFg)
+        case .error:
+            Image(systemName: "xmark")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.statusRedFg)
+        case .stopped:
+            Image(systemName: "minus")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+        }
+    }
+
+    @ViewBuilder
+    private var expandedContent: some View {
+        let output = ToolContent.format(message.content)
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            if let rewrite = settledRewrite {
+                DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
+            }
+            if let args = message.toolArgs {
+                VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                    Text("入参")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    ScrollView {
+                        Text(prettyArgs(args))
+                            .font(FachuanType.meta.monospaced())
+                            .foregroundStyle(FachuanColor.foreground)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: 160)
+                }
+            }
+            if !output.isEmpty {
+                VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                    Text("返回")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    ScrollView {
+                        Text(output)
+                            .font(FachuanType.meta.monospaced())
+                            .foregroundStyle(FachuanColor.foreground)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxHeight: 280)
+                }
+            }
+            if settledRewrite == nil && message.toolArgs == nil && output.isEmpty {
+                Text("（无返回内容）")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+        }
+        .padding(.top, FachuanSpacing.xs)
+    }
+
+    /// 入参美化：对象按键排序逐行展开；其余走同一个 `fachuanReadableJSON`。
+    private func prettyArgs(_ args: JSONValue) -> String {
+        if case .object(let fields) = args, !fields.isEmpty {
+            return fields.keys.sorted().map { key in
+                "\(key): \(fachuanReadableJSON(fields[key] ?? .null))"
+            }.joined(separator: "\n")
+        }
+        return fachuanReadableJSON(args)
+    }
+
+    private func toneColor(_ tone: ToolStateTone) -> Color {
+        switch tone {
+        case .muted: return FachuanColor.mutedForeground
+        case .ok: return FachuanColor.statusGreenFg
+        case .warn: return FachuanColor.statusYellowFg
+        case .error: return FachuanColor.statusRedFg
+        }
+    }
+}
+
+#Preview("Tool rows") {
+    ScrollView {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            ToolRowView(message: CopilotMessage(
+                role: .tool,
+                content: String(repeating: "工具返回内容", count: 30),
+                toolName: "mcp__fachuan__read_contract",
+                toolState: .ok,
+                toolStartedAt: Date().addingTimeInterval(-1.2),
+                toolEndedAt: Date(),
+                toolArgs: .object(["path": .string("示例采购合同.pdf")])
+            ))
+            ToolRowView(message: CopilotMessage(
+                role: .tool,
+                content: String(repeating: "改写结果", count: 20),
+                toolName: "mcp__fachuan__rewrite_folder_file",
+                toolState: .ok,
+                toolStartedAt: Date().addingTimeInterval(-0.8),
+                toolEndedAt: Date(),
+                toolArgs: .object([
+                    "subpath": .string("示例采购合同.docx"),
+                    "original": .string("第一条 甲方应于 5 日内支付预付款。\n第二条 每日按千分之一支付违约金。"),
+                    "replacement": .string("第一条 甲方应于 5 日内支付预付款。\n第二条 每日按千分之三支付违约金。"),
+                ])
+            ))
+            ToolRowView(message: CopilotMessage(
+                role: .tool,
+                content: "",
+                toolName: "mcp__fachuan__search_cases",
+                toolCallId: "call-1",
+                toolState: .running
+            ), onCancelTool: { _ in })
+        }
+        .padding()
+    }
+    .background(FachuanColor.background)
+}

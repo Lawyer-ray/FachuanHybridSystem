@@ -10,11 +10,21 @@ public struct QuestionSheet: View {
     @State private var selections: [String: Set<String>] = [:]
     @State private var freeTexts: [String: String] = [:]
     @State private var comments: [String: String] = [:]
+    /// 收到时刻：`createdAt` 解析不出来时当倒计时起点
+    @State private var receivedAt = Date()
 
     public init(question: PendingQuestion, onAnswer: @escaping ([QuestionAnswerItem], Bool) -> Void) {
         self.question = question
         self.onAnswer = onAnswer
     }
+
+    /// 倒计时窗口（秒）；未给或非正数 = 不限时
+    private var timeoutSeconds: Int? {
+        guard let raw = question.timeoutSeconds, raw > 0 else { return nil }
+        return Int(raw.rounded())
+    }
+
+    private var countdownStart: Date { FachuanTime.parse(question.createdAt) ?? receivedAt }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -39,11 +49,30 @@ public struct QuestionSheet: View {
             Text("请回答问题")
                 .font(FachuanType.title)
                 .foregroundStyle(FachuanColor.foreground)
-            if let timeout = question.timeoutSeconds, timeout > 0 {
-                Text("请在 \(Int(timeout)) 秒内作答")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+            if let timeout = timeoutSeconds {
+                questionCountdown(timeout)
             }
+        }
+    }
+
+    /// 提问超时不是「失效」而是「本轮按假设继续，仍可补答」——文案必须说清楚，
+    /// 否则律师会以为自己错过了、答案送不到（对齐 Web `QuestionCountdown`）。
+    private func questionCountdown(_ timeout: Int) -> some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remaining = max(0, timeout - Int(context.date.timeIntervalSince(countdownStart)))
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                    .font(FachuanType.meta)
+                if remaining > 0 {
+                    Text("\(FachuanTime.countdown(remaining)) 后按假设继续")
+                        .monospacedDigit()
+                } else {
+                    Text("已超时，仍可补答")
+                }
+            }
+            .font(FachuanType.meta)
+            .foregroundStyle(remaining > 0 ? FachuanColor.mutedForeground : FachuanColor.statusYellowFg)
+            .accessibilityLabel(remaining > 0 ? "剩余 \(FachuanTime.countdown(remaining))" : "已超时，仍可补答")
         }
     }
 

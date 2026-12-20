@@ -365,3 +365,42 @@ public enum Transcript {
         return nil
     }
 }
+
+// MARK: - Outbound anchors (builders)
+
+extension Transcript {
+    /// 构建业务归属锚点行（发送侧；与 `splitBizHintLine` 严格互逆）。
+    /// 通用模式或缺少归属 id 时原样返回正文。
+    public static func buildBizHintBlock(scope: SessionScope, title: String, text: String) -> String {
+        guard scope.kind != .chat, let refId = scope.refId else { return text }
+        let unit = scope.kind == .caseGroup ? "本案" : "本委托"
+        let idKey = scope.kind == .caseGroup ? "case_id" : "contract_id"
+        let normalized = normalizeBizHintTitle(title)
+        return "[当前业务：\(unit)“\(normalized)” \(idKey)=\(refId)]\n\(text)"
+    }
+
+    /// 构建框选引用块（发送侧；与 `splitQuoteBlock` 严格互逆）。
+    public static func buildSelectionQuoteBlock(_ quote: SelectionQuote) -> String {
+        let oneLine = quote.text
+            .replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let ns = oneLine as NSString
+        let capped = ns.length > 400 ? ns.substring(to: 400) + "……" : oneLine
+        let text = capped.replacingOccurrences(of: "\"", with: "”")
+        let idKey = quote.kind == "case" ? "case_id" : "contract_id"
+        return "[已引用选段：\"\(text)\" (\(idKey)=\(quote.ownerId), subpath=\"\(quote.subpath)\")]"
+    }
+
+    /// 构建页面锚点行（发送侧；与 `splitPageHintLine` 严格互逆）。
+    public static func buildPageHintBlock(page: String, text: String) -> String {
+        return "[当前页面：\(page)]\n\(text)"
+    }
+
+    /// 标题进锚点前的整形：换行归一成空格，引号归一成「“”」。
+    private static func normalizeBizHintTitle(_ raw: String) -> String {
+        raw.replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "「", with: "“")
+            .replacingOccurrences(of: "」", with: "”")
+    }
+}

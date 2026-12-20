@@ -325,4 +325,51 @@ final class StateStreamAccumulatorTests: XCTestCase {
         XCTAssertEqual(value?.cacheRead, 0)
         XCTAssertEqual(value?.cacheWrite, 0)
     }
+
+    func testApplyLaneWritesOnlyTheMatchingLane() {
+        var messages: [CopilotMessage] = [
+            CopilotMessage(id: "a1", role: .assistant, content: "", streaming: true, agentKind: "pi"),
+            CopilotMessage(id: "a2", role: .assistant, content: "", streaming: true, agentKind: "dsh"),
+        ]
+        var approvals: [PendingApproval] = []
+        var questions: [PendingQuestion] = []
+
+        let handled = StreamAccumulator.applyLane(
+            makeEvent("delta") { $0.agent = "dsh"; $0.content = "乙" },
+            to: &messages, approvals: &approvals, questions: &questions
+        )
+        XCTAssertTrue(handled)
+        XCTAssertEqual(messages[0].content, "")
+        XCTAssertEqual(messages[1].content, "乙")
+
+        let doneHandled = StreamAccumulator.applyLane(
+            makeEvent("done") { $0.agent = "pi"; $0.messageId = 9; $0.finishReason = "ok" },
+            to: &messages, approvals: &approvals, questions: &questions
+        )
+        XCTAssertTrue(doneHandled)
+        XCTAssertFalse(messages[0].streaming)
+        XCTAssertEqual(messages[0].serverId, 9)
+        XCTAssertTrue(messages[1].streaming, "done 只收自己那一栏")
+    }
+
+    func testApplyLaneReturnsFalseWithoutMatchingLane() {
+        var messages: [CopilotMessage] = [
+            CopilotMessage(id: "a1", role: .assistant, content: "", streaming: true, agentKind: "pi"),
+        ]
+        var approvals: [PendingApproval] = []
+        var questions: [PendingQuestion] = []
+
+        let noAgent = StreamAccumulator.applyLane(
+            makeEvent("delta") { $0.content = "不应写入" },
+            to: &messages, approvals: &approvals, questions: &questions
+        )
+        XCTAssertFalse(noAgent)
+
+        let unknownLane = StreamAccumulator.applyLane(
+            makeEvent("delta") { $0.agent = "dsh"; $0.content = "不应写入" },
+            to: &messages, approvals: &approvals, questions: &questions
+        )
+        XCTAssertFalse(unknownLane)
+        XCTAssertEqual(messages[0].content, "")
+    }
 }

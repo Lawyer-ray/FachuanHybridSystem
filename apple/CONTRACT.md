@@ -219,3 +219,75 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 - `done` 后 `streaming=false`；`error` 帧不终止流（后端可能接着发 done）。
 - Token 单点：**只有 `AuthManager` 能调 `/token/refresh`**；WebView 里的 JS 刷新要经 `nativeAuth` 桥回来。
 - 隐私：日志不得输出 token、消息正文、文件路径；测试夹具不用真实姓名/案号/手机号（用 `privacy-allow` 或明显假数据）。
+
+
+## 2026-12-20 补齐（对齐 Codex / Claude 的成熟度）
+
+> 本次并行交付（domain / net / state / ui-render / ui-composer / shell 六条 lane）后的现行口径。
+
+### 新增 `CopilotAPI` 端点（`Contracts.swift`，全部带默认实现；`LiveCopilotAPI` 真实实现）
+
+| 方法 | 后端端点 |
+|---|---|
+| `fetchBackground(sessionId:)` | `GET /agent/sessions/{id}/background` |
+| `submitTask(message:title:scope:)` | `POST /agent/tasks` |
+| `cancelTask(sessionId:)` | `DELETE /agent/tasks/{session_id}` |
+| `fetchSkills()` / `toggleSkill(key:enabled:)` | `GET /agent/skills` · `PATCH /agent/skills/{key}` |
+| `fetchUsage(days:)` | `GET /agent/usage?days=` |
+| `fetchFolderEntries(scope:subpath:)` | `GET /contracts|/cases/{id}/folder-entries?subpath=` |
+| `createFolderRef(sessionId:kind:ownerId:subpath:)` | `POST /agent/sessions/{id}/folder-refs` |
+| `globalSearch(query:limit:)` | `GET /search?q=&limit=` |
+| `submitUiActionResult(...)` | `POST /agent/ui-action-results` |
+| `submitUiSnapshot(...)` | `POST /agent/ui-snapshots/{request_id}` |
+
+`AttachmentReceipt` 追加 `refOwnerKind / refContractId / refSubpath`（folder-ref 回执，optional，默认 nil）；`AgentStreamEvent` 追加 `requestId`（`ui_snapshot_request.request_id`）。
+
+### `CopilotStore` 新增状态与动作
+
+- 轮询与后台：`background: BackgroundOut?`、`refreshBackground()`、`startPolling(intervalNanoseconds:)` / `stopPolling()` / `pollingRequested`（**默认不自动启动**，`BotTabView` 的 `.task` 调 `startPolling()`）、`refreshSessions()`（completeRun / recoverFromDisconnect / stop / submitTask / cancelTask 后静默刷新）。
+- 历史与错误：`isLoadingOlder` / `noMoreHistory` / `loadOlderHistory()`（首条 `serverId` 作 `before_id`，`< 200` 判到底）、`lastErrorCode` / `lastErrorScope` / `lastErrorDetail` / `dismissError()`。
+- 域能力：`skills` / `loadSkills()` / `toggleSkill`、`usage` / `loadUsage(days:)`、`loadFolderEntries(scope:subpath:)` / `loadScopeFolderRows(scope:)`（根层 + 前 6 子目录，带缓存）、`globalSearch(query:)` / `globalSearchCandidates(query:)`、`submitTask(text:)`、`cancelTask()`。
+- 多栏：`selectedAgents: [AgentSpec]`（`maxAnswerAgents = 5`）、`activeLaneAgents`；`StreamAccumulator.applyLane(_:to:approvals:questions:) -> Bool`（按 `event.agent` 找 `agentKind` 匹配且 streaming 的 assistant 栏，找不到返回 false 回落旧 `apply`；旧 `apply` 签名与单栏行为逐字不变）；`done(agent)` 逐栏收尾，`activeLaneAgents` 空才 `completeRun`。
+- 出站引用：`pendingQuote` / `setPendingQuote(_:)`、`pendingMentions` / `addMention(_:)`（按 kind+refId+label+subpath 去重）/ `removeMention(at:)` / `clearMentions()`；发送时 `currentScope` → `Transcript.buildBizHintBlock`、`pendingQuote` → `buildSelectionQuoteBlock`、`pendingMentions` → `Mention.refBlock`、folder-ref 附件 → `Mention.refBlock`；本地 user 气泡经 `Transcript.split*` 拆成 `content/refs/quote/pageHint/bizHint`（实时与历史回放一致）；开流成功后清 `pendingQuote` / `pendingMentions`。
+- UI 帧：`uiActionBanner: (action, state)?`（`ui_copilot_open` 回 `ok`，其余 `aborted/unsupported`，1.2s 自清）；`ui_snapshot_request` 回空态（`state:[:]`, `note:"原生端无页面状态"`）；`handleUIFrame` 在 `send` 与 `regenerate` 流循环里调用。
+- `selectSession` 在 `isStreaming` 时先 `stop()` 并 fire-and-forget `api.abort(old)`；加载后回填 `noMoreHistory` / `currentScope` / `currentScopeTitle` / `selectedModel` / `selectedBackend`。
+
+### 新纯函数域（`FachuanKit/Sources/FachuanKit/`）
+
+| 文件 | 内容（对齐 Web） |
+|---|---|
+| `CitationView.swift` | `kindLabel` / `locationNote`（clause 优先，page 走 pageSpanNote 口径）/ `splitCiteSegments`（只认 `[Kn]` 且已知编号）/ `highlightNSRanges` |
+| `ToolContent.swift` | `format`（MCP 信封 → 字面转义 → JSON 美化 → HTML 兜底）/ `splitPageSpans`（`[page: N]` 切段合并） |
+| `DiffModel.swift` | `RewriteArgs` / `isRewriteTool` / `rewriteArgs(from:)` / `lines(original:replacement:)`（LCS，>4M 单元退化全删全增） |
+| `Mention.swift` | `MentionCandidate` / `MentionToken` / `detectToken` / `insert` / `refBlock` |
+| `SlashCommand.swift` | `SlashItem` / `items(skills:hasSession:compactionEnabled:)` / `filter` / `query(from:)` |
+| `BackgroundModel.swift` | `TaskBadge.badge(for:)` / `ApprovalWindow.seconds(riskLevel:offline:)` / `isExpiredOffline` |
+| `Transcript.swift`（追加） | `buildBizHintBlock` / `buildSelectionQuoteBlock` / `buildPageHintBlock` |
+
+### `FachuanKitUI` 新增
+
+- `MarkdownContentView(text:citations:streaming:)`：`splitStreamingBlocks` 流式分块缓存；`[Kn]` 行内角标通过 `OpenURLAction` 触发 `CitationPopover`；代码块复制/语言/滚动；表格「复制表格」TSV。
+- `MessageRow` 接入 `ToolRowView`（六态图标 + 展开 `ToolContent.format` 全文 + `DiffView`（rewrite_folder_file）+ 停止）与 `CitationPopover`；思考块「深度思考中… / 已深度思考（N 字）」。
+- 新组件：`CitationPopover` / `ToolRowView` / `DiffView` / `MultiAnswerView`（按 `agentKind` 分栏，`ViewThatFits` 宽度 ≥600 并排）/ `SlashMenuView` / `MentionMenuView` / `QuotedBar`（含 `MentionChips`）/ `BackgroundRunsBar` / `FolderTreeSheet` / `SkillDrawerSheet`。
+- `ComposerView` 新参数（全带默认值）：`sessionId` / `mentionCandidates` / `onMentionQuery` / `onPickMention` / `slashItems` / `skills` / `hasSession` / `compactionEnabled` / `onCompact` / `onManageSkills` / `onSendAsTask` / `outputTokens` / `inputTokens` / `contextUsage` / `isCompacting` / `onPasteAttachment` / `onPickFolder`；`@`/`/` 菜单共用 `Mention.detectToken`，↑↓/Enter/Esc，⌘↩ 发送，草稿按会话存 `UserDefaults`。
+- `BotChatView` 新参数（全带默认值）：`onSendAsTask` / `onMentionQuery` / `pendingMentions` / `onPickMention` / `onRemoveMention` / `pendingQuote` / `onRemoveQuote` / `skills` / `hasSession` / `onManageSkills` / `onToggleSkill` / `background` / `uiActionBanner` / `errorMessage` / `lastErrorDetail` / `onDismissError` / `onRetry` / `onLoadOlder` / `hasOlder` / `isLoadingOlder` / `currentScope` / `onCancelTask` / `onLoadFolder` / `onRenameSession`；`messageGroups` 把连续非 user 消息交给 `MultiAnswerView`（单栏时等价旧逐条渲染）；`quickPrompts(for:)` 四卡空态；`ScopeContextBar`（本委托/本案/task 徽标+取消）；`uiActionBannerView`；`errorBanner`（详情+重试+关闭）；附件拒绝提示。
+- `ApprovalSheet`：倒计时（`ApprovalWindow`）、`waiterDead` 红字提示；`QuestionSheet`：倒计时 + 「已超时，仍可补答」。
+- `SessionListView`：inline 重命名（`onRename`）、删除二次确认 alert、`TaskBadge` 任务态徽标。
+
+### App 壳（`Apps/`）
+
+- `SettingsStore` 追加 `appearance / notificationsEnabled / defaultBackend`；`AppModel` 追加 `lastSessionId`（makeStore 优先恢复，未命中回落第一条）、`selectSession(_:)`、`postNotification`、`applyAppearance`；`NotificationCenterBridge`（授权 + 本地通知 + `.fachuanNewSession / .fachuanFocusSearch / .fachuanOpenSettings`）。
+- `FachuanApp`（macOS）：`Settings { SettingsView(settings:) }` 场景 + `.commands { FachuanCommands() }`（⌘N / ⌘K）+ appearance 应用（iOS `.preferredColorScheme`）；`BotTabView.CopilotScreen` 接入 store 新字段/回调、`.task` 起轮询 + `loadSkills`、`.onDisappear` 停轮询、`.onReceive(.fachuanNewSession)`、任务终态本地通知。
+- `WebTabView`：`WKDownloadDelegate` + `decidePolicyFor navigationResponse` 下载；macOS `runOpenPanelWith`（NSOpenPanel）；iOS 17 未实现（API 18.4+）。
+- Info.plist：双端 `CFBundleURLTypes` scheme `fachuan`；macOS 加 `LSApplicationCategoryType`。
+- 脚本/CI：`apple/scripts/build-macos.sh` / `build-ios.sh`；`.github/workflows/apple-ci.yml`（swift test + FachuanMac 无签名构建，paths `apple/**`）。
+- 图标：`Apps/Shared/Assets.xcassets/AppIcon.appiconset` 由仓库根 `scripts/generate_brand_icons.py` 从 `frontend/public/fachuan.svg` 统一生成（iOS/macOS/Web/Django 同源）。
+
+### 未做（边界）
+
+- 原生 Text 选区无法编程获取 → 没有「选中即引用到输入框」浮条；`replace` 走 `@` 引用 / `FolderTreeSheet`。
+- `ui_action` / `ui_snapshot_request` 只在 `send` / `regenerate` 流循环处理，断线回放（`recoverFromDisconnect`）不做回执。
+- 多栏下无 `agent` 的 tool 帧落旧 `apply`（写 nil `agentKind` 的 tool 行）。
+- `/agent/bots`（收件人 / BotWizard）、`/review` 评审、`/synthesis` 综合结论、`/memory` 记忆抽屉未接原生 UI。
+- iOS 17 的 WebView `<input type="file">` 上传未实现（需 iOS 18.4+ `runOpenPanelWith` 或完整 `UIDocumentPicker` 委托）。
+- `selectSession` 恢复轮询用默认 8s 间隔（未保存自定义 interval）。
