@@ -63,6 +63,7 @@ public actor AuthManager: TokenStore {
             let username: String
             let password: String
         }
+        let loginEpoch = epoch
         let response: LoginResponse = try await Self.sendJSON(
             baseURL: baseURL,
             session: session,
@@ -71,6 +72,7 @@ public actor AuthManager: TokenStore {
             bodyData: try Self.encode(LoginBody(username: username, password: password)),
             accessToken: nil
         )
+        guard epoch == loginEpoch, !Task.isCancelled else { throw CancellationError() }
         guard !response.access.isEmpty, !response.refresh.isEmpty else {
             throw FachuanAPIError.invalidResponse
         }
@@ -81,9 +83,10 @@ public actor AuthManager: TokenStore {
         persist(pair)
         tokenChangeHandler?(pair)
 
-        let fallback = LawyerUser(username: response.username ?? username)
+        let profileEpoch = epoch
+        let user: LawyerUser
         do {
-            let user: LawyerUser = try await Self.sendJSON(
+            user = try await Self.sendJSON(
                 baseURL: baseURL,
                 session: session,
                 method: "GET",
@@ -91,16 +94,18 @@ public actor AuthManager: TokenStore {
                 bodyData: nil,
                 accessToken: response.access
             )
-            return user
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // 拉 /organization/me 失败不阻塞登录：token 已存，后续页面可再补拉。
-            return fallback
+            // 拉 /organization/me 失败时只允许临时内存草稿，不猜测账号 ID。
+            user = LawyerUser(username: response.username ?? username)
         }
+        guard profileEpoch == epoch, !Task.isCancelled else { throw CancellationError() }
+        return user
     }
 
     public func restoreSession() async -> LawyerUser? {
+        let restoring = epoch
         guard let tokens = currentTokens() else { return nil }
         let access: String
         if Self.isExpired(tokens.access) || tokens.access.isEmpty {
@@ -119,11 +124,12 @@ public actor AuthManager: TokenStore {
                 bodyData: nil,
                 accessToken: access
             )
-            return user
+            return epoch == restoring ? user : nil
         } catch let error as FachuanAPIError where error == .unauthorized {
-            // 本地判未过期但服务端拒绝（时钟偏差 / 改密绑定）→ 刷新后重试一次
+            // 旧身份的 401 不能刷新或清除后来登录的账号。
+            guard epoch == restoring else { return nil }
             guard let refreshed = try? await refreshTokens() else {
-                await clear()
+                if epoch == restoring { await clear() }
                 return nil
             }
             if let user: LawyerUser = try? await Self.sendJSON(
@@ -134,9 +140,9 @@ public actor AuthManager: TokenStore {
                 bodyData: nil,
                 accessToken: refreshed.access
             ) {
-                return user
+                return epoch == restoring ? user : nil
             }
-            await clear()
+            if epoch == restoring { await clear() }
             return nil
         } catch {
             return nil
@@ -186,9 +192,9 @@ public actor AuthManager: TokenStore {
             // 期间发生了 logout/clear/login：只把结果交回调用方，不落盘
             throw FachuanAPIError.cancelled
         } catch {
-            // 无论 epoch 是否已变都要清句柄，否则后续 refreshTokens() 永远复用这个已完成/失败的 task。
-            refreshTask = nil
+            // 旧账号的任务不得清除新账号已经启动的单飞刷新。
             if epoch == startEpoch {
+                refreshTask = nil
                 if let apiError = error as? FachuanAPIError, apiError == .unauthorized {
                     // refresh 被轮换/黑名单拒绝：只有「当前存的 refresh 仍是失败的那把」才清，
                     // 避免把另一条路径刚写入的新 pair 误清。

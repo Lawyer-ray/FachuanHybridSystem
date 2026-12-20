@@ -8,7 +8,7 @@ public enum Transcript {
     // MARK: - Patterns
 
     private static let sentRefPattern =
-        #"^\[已引用(文件|目录)：(.+?) \((?:attachment_id=[0-9a-f-]+, )?(contract_id|case_id)=(\d+), subpath="(.+?)"\)\]$"#
+        #"^\[已引用(文件|目录)：(.+?) \((?:attachment_id=[\w-]+, )?(contract_id|case_id)=(\d+), subpath="(.+?)"\)\]$"#
     private static let sentQuotePattern =
         #"^\[已引用选段："(.+?)" \((contract_id|case_id)=(\d+), subpath="(.+?)"\)\]$"#
     private static let pageHintPattern = #"^\[当前页面：(.+?)\]$"#
@@ -161,40 +161,37 @@ public enum Transcript {
 
     // MARK: - History mapping
 
+    /// 实时气泡和历史回放走同一个解析器。选段可以在锚点前，旧历史也可能把选段放在正文后。
+    static func userBubble(id: String, content: String) -> CopilotMessage {
+        let quote = splitQuoteBlock(content)
+        let page = splitPageHintLine(quote.body)
+        let business = splitBizHintLine(page.body)
+        let refs = splitRefBlocks(business.body)
+        var message = CopilotMessage(id: id, role: .user, content: refs.body, refs: refs.refs,
+                                     quote: quote.quote, pageHint: page.pageHint, bizHint: business.bizHint)
+        if refs.body.contains("[已上传附件：") {
+            var kept: [String] = []
+            for line in refs.body.components(separatedBy: "\n") {
+                if let groups = match(#"^\[已上传附件：(.+?) \(attachment_id=[\w-]+\)\]$"#, in: line), let name = groups[1] {
+                    message.attachmentNames.append(name)
+                } else { kept.append(line) }
+            }
+            message.content = trimNewlines(kept.joined(separator: "\n"))
+        }
+        return message
+    }
+
     /// 历史消息 → 转录气泡。
     public static func historyToMessages(_ rows: [AgentHistoryMessage]) -> [CopilotMessage] {
         rows.map { row in
             let role = mapRole(row.role)
-            var body = row.content
-            var pageHint: String?
-            var bizHint: BizHint?
-            var refs: [SentRefMeta] = []
-            var quote: SelectionQuote?
-
-            if role == .user {
-                let hintSplit = splitPageHintLine(body)
-                pageHint = hintSplit.pageHint
-                body = hintSplit.body
-
-                let bizSplit = splitBizHintLine(body)
-                bizHint = bizSplit.bizHint
-                body = bizSplit.body
-
-                let refsSplit = splitRefBlocks(body)
-                refs = refsSplit.refs
-                body = refsSplit.body
-
-                let quoteSplit = splitQuoteBlock(body)
-                quote = quoteSplit.quote
-                body = quoteSplit.body
-            }
-
+            let user = role == .user ? userBubble(id: "db-\(row.messageId)", content: row.content) : nil
             let metadata = row.metadata
             let content: String
             if role == .tool {
                 content = String(row.content.prefix(2000))
             } else {
-                content = body
+                content = user?.content ?? row.content
             }
 
             let rawToolName = row.toolName
@@ -222,7 +219,7 @@ public enum Transcript {
             }
             let toolArgs = metadata?["tool_args"]
 
-            return CopilotMessage(
+            var message = CopilotMessage(
                 id: "db-\(row.messageId)",
                 serverId: row.messageId,
                 role: role,
@@ -239,14 +236,16 @@ public enum Transcript {
                 toolCallId: toolCallId(from: metadata),
                 citations: citations,
                 rating: rating,
-                refs: refs,
-                quote: quote,
-                pageHint: pageHint,
-                bizHint: bizHint,
+                refs: user?.refs ?? [],
+                quote: user?.quote,
+                pageHint: user?.pageHint,
+                bizHint: user?.bizHint,
                 finishReason: finishReason?.isEmpty == false ? finishReason : nil,
                 toolState: toolState,
                 toolArgs: toolArgs
             )
+            message.attachmentNames = user?.attachmentNames ?? []
+            return message
         }
     }
 
@@ -381,14 +380,23 @@ extension Transcript {
 
     /// 构建框选引用块（发送侧；与 `splitQuoteBlock` 严格互逆）。
     public static func buildSelectionQuoteBlock(_ quote: SelectionQuote) -> String {
-        let oneLine = quote.text
-            .replacingOccurrences(of: #"\s*\n\s*"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let ns = oneLine as NSString
-        let capped = ns.length > 400 ? ns.substring(to: 400) + "……" : oneLine
-        let text = capped.replacingOccurrences(of: "\"", with: "”")
         let idKey = quote.kind == "case" ? "case_id" : "contract_id"
-        return "[已引用选段：\"\(text)\" (\(idKey)=\(quote.ownerId), subpath=\"\(quote.subpath)\")]"
+        return "[已引用选段：\"\(outgoingQuoteText(quote))\" (\(idKey)=\(quote.ownerId), subpath=\"\(quote.subpath)\")]"
+    }
+
+    /// 和协议块共用折行、转义及上限；预览不能暗示选段会全文发送。
+    public static func outgoingQuoteText(_ quote: SelectionQuote) -> String {
+        let oneLine = quote.text
+            .replacingOccurrences(of: #"\s*\R\s*"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\"", with: "”")
+        guard oneLine.utf16.count > 400 else { return oneLine }
+        var prefix = ""
+        for character in oneLine {
+            guard prefix.utf16.count + character.utf16.count <= 400 else { break }
+            prefix.append(character)
+        }
+        return prefix + "……"
     }
 
     /// 构建页面锚点行（发送侧；与 `splitPageHintLine` 严格互逆）。

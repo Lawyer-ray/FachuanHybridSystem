@@ -112,6 +112,9 @@ public struct MessageRow: View {
             ForEach(Array(message.refs.enumerated()), id: \.offset) { _, ref in
                 chip(icon: ref.isFolder ? "folder" : "doc.text", text: ref.name, trailing: nil)
             }
+            ForEach(Array(message.attachmentNames.enumerated()), id: \.offset) { _, name in
+                chip(icon: "paperclip", text: name, trailing: nil)
+            }
         }
     }
 

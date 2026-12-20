@@ -11,23 +11,20 @@ public struct ComposerView: View {
     private let isEnabled: Bool
     private let isSteering: Bool
     private let canSteer: Bool
-    private let onSend: () -> Void
+    @Binding private var bgMode: Bool
+    private let onSubmit: (SendMode) -> Void
+    private let onPreview: (() -> Void)?
     private let onStop: () -> Void
-    private let onSteer: (String) -> Void
-    private let onFollowUp: ((String) -> Void)?
     private let onPickAttachment: () -> Void
-    // 以下为对齐 Web Composer 的新增项（全部带默认值，现有调用方不受影响）
-    private let sessionId: String?
     private let mentionCandidates: [MentionCandidate]
     private let onMentionQuery: ((String) async -> [MentionCandidate])?
-    private let onPickMention: ((MentionCandidate) -> Void)?
+    private let onPickMention: ((MentionCandidate) -> Bool)?
     private let slashItems: [SlashItem]?
     private let skills: [SkillOut]
     private let hasSession: Bool
     private let compactionEnabled: Bool
     private let onCompact: (() -> Void)?
     private let onManageSkills: (() -> Void)?
-    private let onSendAsTask: ((String) -> Void)?
     private let outputTokens: Int
     private let inputTokens: Int
     private let contextUsage: ContextUsage?
@@ -35,7 +32,6 @@ public struct ComposerView: View {
     private let onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)?
     private let onPickFolder: (() -> Void)?
 
-    @State private var bgMode = false
     /// 当前识别到的 `@` / `/` token（草稿末尾近似光标；TextEditor 拿不到光标位置）
     @State private var menuToken: MentionToken?
     /// Esc 关掉的 token 起点：同一个 token 不再弹（继续打字也不弹，改字才弹）
@@ -51,22 +47,20 @@ public struct ComposerView: View {
         isEnabled: Bool = true,
         isSteering: Bool = false,
         canSteer: Bool = true,
-        onSend: @escaping () -> Void,
+        background: Binding<Bool> = .constant(false),
+        onSubmit: @escaping (SendMode) -> Void,
+        onPreview: (() -> Void)? = nil,
         onStop: @escaping () -> Void,
-        onSteer: @escaping (String) -> Void = { _ in },
-        onFollowUp: ((String) -> Void)? = nil,
         onPickAttachment: @escaping () -> Void,
-        sessionId: String? = nil,
         mentionCandidates: [MentionCandidate] = [],
         onMentionQuery: ((String) async -> [MentionCandidate])? = nil,
-        onPickMention: ((MentionCandidate) -> Void)? = nil,
+        onPickMention: ((MentionCandidate) -> Bool)? = nil,
         slashItems: [SlashItem]? = nil,
         skills: [SkillOut] = [],
         hasSession: Bool = false,
         compactionEnabled: Bool = true,
         onCompact: (() -> Void)? = nil,
         onManageSkills: (() -> Void)? = nil,
-        onSendAsTask: ((String) -> Void)? = nil,
         outputTokens: Int = 0,
         inputTokens: Int = 0,
         contextUsage: ContextUsage? = nil,
@@ -79,12 +73,11 @@ public struct ComposerView: View {
         self.isEnabled = isEnabled
         self.isSteering = isSteering
         self.canSteer = canSteer
-        self.onSend = onSend
+        self._bgMode = background
+        self.onSubmit = onSubmit
+        self.onPreview = onPreview
         self.onStop = onStop
-        self.onSteer = onSteer
-        self.onFollowUp = onFollowUp
         self.onPickAttachment = onPickAttachment
-        self.sessionId = sessionId
         self.mentionCandidates = mentionCandidates
         self.onMentionQuery = onMentionQuery
         self.onPickMention = onPickMention
@@ -94,7 +87,6 @@ public struct ComposerView: View {
         self.compactionEnabled = compactionEnabled
         self.onCompact = onCompact
         self.onManageSkills = onManageSkills
-        self.onSendAsTask = onSendAsTask
         self.outputTokens = outputTokens
         self.inputTokens = inputTokens
         self.contextUsage = contextUsage
@@ -115,27 +107,12 @@ public struct ComposerView: View {
         isEnabled && isStreaming && canSteer && !trimmedText.isEmpty && !isSteering
     }
 
-    /// 草稿按会话存 `UserDefaults`：切会话/重启都不丢（律师常写一整段事实）。
-    public static func draftKey(sessionId: String?) -> String {
-        "fachuan.draft." + (sessionId ?? "new")
-    }
-
-    /// 提交当前输入：流式中 → 插话（steer）；后台模式 → 交给 `onSendAsTask`；否则 → 发送。
+    /// 按钮与 ⌘↩ 只表达意图。校验、快照交接和失败恢复都由同一个所有者处理。
     private func submit() {
         if isStreaming {
-            guard canSteerNow else { return }
-            let value = trimmedText
-            text = ""
-            onSteer(value)
-        } else {
-            guard canSend else { return }
-            if bgMode, let onSendAsTask {
-                let value = trimmedText
-                text = ""
-                onSendAsTask(value)
-            } else {
-                onSend()
-            }
+            if canSteerNow { onSubmit(.steer) }
+        } else if canSend {
+            onSubmit(bgMode ? .background : .message)
         }
     }
 
@@ -149,16 +126,8 @@ public struct ComposerView: View {
         }
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.md)
-        .onAppear { restoreDraftIfNeeded() }
-        .onChange(of: sessionId) { _, newValue in
-            // 切会话：每次输入已把旧稿写进旧 key，这里只负责载入新会话的稿子
-            text = UserDefaults.standard.string(forKey: Self.draftKey(sessionId: newValue)) ?? ""
-            dismissedTokenStart = nil
-        }
-        .onChange(of: text) { _, newValue in
-            UserDefaults.standard.set(newValue, forKey: Self.draftKey(sessionId: sessionId))
-            refreshMenus()
-        }
+        .onChange(of: text) { _, _ in refreshMenus() }
+        .onDisappear { mentionQueryTask?.cancel() }
         #if os(macOS)
         .onPasteCommand(of: [.png, .tiff, .image]) { providers in
             handlePaste(providers)
@@ -243,6 +212,7 @@ public struct ComposerView: View {
 
     /// 草稿变化后重新识别 token，并刷新候选（`@` 走异步查询或本地过滤；`/` 走命令过滤）。
     private func refreshMenus() {
+        mentionQueryTask?.cancel()
         let caret = (text as NSString).length
         guard let token = Mention.detectToken(text: text, caretUTF16: caret) else {
             menuToken = nil
@@ -261,7 +231,6 @@ public struct ComposerView: View {
             slashIndex = 0
             if let onMentionQuery {
                 let query = token.query
-                mentionQueryTask?.cancel()
                 mentionItems = []
                 mentionIndex = 0
                 mentionQueryTask = Task { @MainActor in
@@ -284,9 +253,9 @@ public struct ComposerView: View {
     }
 
     private func pickMention(_ candidate: MentionCandidate, token: MentionToken) {
+        guard onPickMention?(candidate) != false else { dismissMenu(); return }
         text = Mention.insert(text: text, token: token, insertText: "@\(candidate.label) ").text
         closeMenu()
-        onPickMention?(candidate)
     }
 
     private func pickSlash(_ item: SlashItem, token: MentionToken) {
@@ -294,10 +263,10 @@ public struct ComposerView: View {
         if item.kind == "skill" {
             text = Mention.insert(text: text, token: token, insertText: "/skill:\(item.id) ").text
         } else if item.id == "compact" {
-            text = ""
+            text = Mention.insert(text: text, token: token, insertText: "").text
             onCompact?()
         } else if item.id == "manage-skills" {
-            text = ""
+            text = Mention.insert(text: text, token: token, insertText: "").text
             onManageSkills?()
         } else {
             text = Mention.insert(text: text, token: token, insertText: "/\(item.id) ").text
@@ -347,15 +316,6 @@ public struct ComposerView: View {
         }
     }
 
-    // MARK: - 草稿持久化
-
-    private func restoreDraftIfNeeded() {
-        guard text.isEmpty else { return }
-        guard let saved = UserDefaults.standard.string(forKey: Self.draftKey(sessionId: sessionId)),
-              !saved.isEmpty else { return }
-        text = saved
-    }
-
     // MARK: - 子视图
 
     private var hintRow: some View {
@@ -364,11 +324,9 @@ public struct ComposerView: View {
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Spacer()
-            if let onFollowUp, canSteer, !trimmedText.isEmpty {
+            if canSteer, !trimmedText.isEmpty {
                 Button("本轮结束后追问") {
-                    let value = trimmedText
-                    text = ""
-                    onFollowUp(value)
+                    if canSteerNow { onSubmit(.followUp) }
                 }
                 .font(FachuanType.micro)
                 .buttonStyle(.plain)
@@ -416,7 +374,7 @@ public struct ComposerView: View {
         if isStreaming {
             return canSteer ? "插话：本轮下一段生效…" : "生成中…"
         }
-        if bgMode, onSendAsTask != nil {
+        if bgMode {
             return "后台运行：提交后可离开页面，跑完会在会话里通知你…"
         }
         return "发消息给法穿 Bot…"
@@ -433,6 +391,7 @@ public struct ComposerView: View {
                     .allowsHitTesting(false)
             }
             TextEditor(text: $text)
+                .accessibilityIdentifier("bot.composer.text")
                 .font(FachuanType.body)
                 .foregroundStyle(FachuanColor.foreground)
                 .scrollContentBackground(.hidden)
@@ -480,7 +439,7 @@ public struct ComposerView: View {
 
     private var footer: some View {
         HStack(spacing: FachuanSpacing.sm) {
-            if bgMode, onSendAsTask != nil {
+            if bgMode {
                 Text("后台任务跑完会写入会话通知；高危操作会等你回来审批。")
                     .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
@@ -504,9 +463,13 @@ public struct ComposerView: View {
                     .monospacedDigit()
                     .lineLimit(1)
             }
-            if onSendAsTask != nil {
-                bgModeToggle
+            if let onPreview, !isStreaming, !trimmedText.isEmpty {
+                Button("预览发送", action: onPreview)
+                    .font(FachuanType.micro)
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
             }
+            bgModeToggle
         }
         .padding(.top, 4)
         .padding(.horizontal, 4)
@@ -549,6 +512,7 @@ public struct ComposerView: View {
         .controlSize(.mini)
         .disabled(isStreaming || !isEnabled)
         .accessibilityLabel("后台运行模式")
+        .accessibilityIdentifier("bot.composer.background")
         .help(bgMode ? "后台运行已开启：提交的任务在后台执行" : "切换为后台运行：适合要跑几分钟的长任务")
     }
 
@@ -624,6 +588,7 @@ public struct ComposerView: View {
             .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel("发送")
+            .accessibilityIdentifier("bot.composer.send")
         }
     }
 }
@@ -635,11 +600,11 @@ private struct ComposerPreview: View {
 
     var body: some View {
         VStack(spacing: FachuanSpacing.lg) {
-            ComposerView(text: $emptyText, isStreaming: false, onSend: {}, onStop: {}, onPickAttachment: {})
-            ComposerView(text: $draftText, isStreaming: true, onSend: {}, onStop: {}, onPickAttachment: {})
+            ComposerView(text: $emptyText, isStreaming: false, onSubmit: { _ in }, onStop: {}, onPickAttachment: {})
+            ComposerView(text: $draftText, isStreaming: true, onSubmit: { _ in }, onStop: {}, onPickAttachment: {})
             ComposerView(
-                text: $steerText, isStreaming: true, onSend: {}, onStop: {},
-                onSteer: { _ in }, onFollowUp: { _ in }, onPickAttachment: {}
+                text: $steerText, isStreaming: true, onSubmit: { _ in }, onStop: {},
+                onPickAttachment: {}
             )
         }
         .padding(.vertical)

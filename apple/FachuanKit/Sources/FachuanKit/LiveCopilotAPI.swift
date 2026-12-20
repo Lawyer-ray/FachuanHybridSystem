@@ -5,7 +5,7 @@ public struct LiveCopilotAPI: CopilotAPI {
     private let client: APIClient
     private let sse: SSEClient
 
-    public init(baseURL: URL, tokenStore: any TokenStore, session: URLSession = .shared) {
+    public init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared) {
         self.client = APIClient(baseURL: baseURL, tokenStore: tokenStore, session: session)
         self.sse = SSEClient(session: session)
     }
@@ -152,7 +152,7 @@ public struct LiveCopilotAPI: CopilotAPI {
             accept: "text/event-stream"
         )
         baseRequest.timeoutInterval = 3600
-        let request = await client.authorizedRequest(baseRequest)
+        let request = try await client.authorizedRequest(baseRequest)
         let tokenStore = client.tokenStore
         let retryTemplate = baseRequest
         return sse.stream(request: request) {
@@ -190,7 +190,7 @@ public struct LiveCopilotAPI: CopilotAPI {
         // SSE 流在审批等待（默认 300s / 紧急 900s）或长工具调用期间没有任何字节：
         // URLRequest 默认 60s 空闲超时会把连接掐断，后续 delta/done 全丢。
         baseRequest.timeoutInterval = 3600
-        let request = await client.authorizedRequest(baseRequest)
+        let request = try await client.authorizedRequest(baseRequest)
         let tokenStore = client.tokenStore
         let retryTemplate = baseRequest
         return sse.stream(request: request) {

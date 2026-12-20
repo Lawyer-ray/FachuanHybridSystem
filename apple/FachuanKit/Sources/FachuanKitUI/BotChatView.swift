@@ -24,8 +24,7 @@ public struct BotChatView: View {
     public let queuedSteers: [String]
     public let isSteering: Bool
     public let canSteer: Bool
-    public let onSteer: ((String) -> Void)?
-    public let onFollowUp: ((String) -> Void)?
+    public let input: BotComposerInput
     public let onRevokeQueued: (() -> Void)?
     public let onRegenerate: ((Int, RegenerateMode) -> Void)?
     public let onCancelTool: ((String) -> Void)?
@@ -33,7 +32,6 @@ public struct BotChatView: View {
     public let onNewSession: (SessionScope) -> Void
     public let onDeleteSession: (String) -> Void
     public let onRenameSession: ((String, String) -> Void)?
-    public let onSend: (String, [OutgoingAttachment]) -> Void
     public let onStop: () -> Void
     public let onApprove: (String, Bool, String) -> Void
     public let onAnswer: (String, [QuestionAnswerItem], Bool) -> Void
@@ -44,14 +42,7 @@ public struct BotChatView: View {
     public let onCompact: (() -> Void)?
     public let onSelectScope: ((SessionScope) -> Void)?
     public let onLogout: (() -> Void)?
-    // 对齐 Web Composer / ListChrome / CopilotWelcome / UiActionBanner；全部有默认值
-    public let onSendAsTask: ((String) -> Void)?
     public let onMentionQuery: ((String) async -> [MentionCandidate])?
-    public let pendingMentions: [MentionCandidate]
-    public let onPickMention: ((MentionCandidate) -> Void)?
-    public let onRemoveMention: ((Int) -> Void)?
-    public let pendingQuote: SelectionQuote?
-    public let onRemoveQuote: (() -> Void)?
     public let skills: [SkillOut]
     public let hasSession: Bool
     public let onManageSkills: (() -> Void)?
@@ -69,9 +60,9 @@ public struct BotChatView: View {
     public let onCancelTask: (() -> Void)?
     public let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
 
-    @State private var draft = ""
-    @State private var attachments: [OutgoingAttachment] = []
-    @State private var showFileImporter = false
+    @State private var review: SendSnapshot?
+    @State private var recovering = false
+    @State private var importerOwner: DraftOwner?
     @State private var showFolderSheet = false
     @State private var showSkillDrawer = false
     /// 附件被拒的原因（不支持的格式 / 超限）——静默 `continue` 会让律师以为自己选上了
@@ -81,7 +72,12 @@ public struct BotChatView: View {
     #else
     @State private var showSessions = false
     #endif
-    @State private var isAtBottom = true
+    /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
+    private struct ReadingAnchor {
+        var topID: String?
+        var atBottom = true
+    }
+    @State private var reading: [DraftKey: ReadingAnchor] = [:]
     @State private var dropTargeted = false
 
     public init(
@@ -94,8 +90,7 @@ public struct BotChatView: View {
         scopeOptions: [ScopeOption] = [], selectedScope: SessionScope = .chat,
         userName: String? = nil,
         queuedSteers: [String] = [], isSteering: Bool = false, canSteer: Bool = true,
-        onSteer: ((String) -> Void)? = nil,
-        onFollowUp: ((String) -> Void)? = nil,
+        input: BotComposerInput,
         onRevokeQueued: (() -> Void)? = nil,
         onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
         onCancelTool: ((String) -> Void)? = nil,
@@ -103,7 +98,7 @@ public struct BotChatView: View {
         onNewSession: @escaping (SessionScope) -> Void = { _ in },
         onDeleteSession: @escaping (String) -> Void,
         onRenameSession: ((String, String) -> Void)? = nil,
-        onSend: @escaping (String, [OutgoingAttachment]) -> Void, onStop: @escaping () -> Void,
+        onStop: @escaping () -> Void,
         onApprove: @escaping (String, Bool, String) -> Void,
         onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
         onRate: ((Int, String) -> Void)? = nil, onSelectBackend: ((String) -> Void)? = nil,
@@ -112,13 +107,7 @@ public struct BotChatView: View {
         onCompact: (() -> Void)? = nil,
         onSelectScope: ((SessionScope) -> Void)? = nil,
         onLogout: (() -> Void)? = nil,
-        onSendAsTask: ((String) -> Void)? = nil,
         onMentionQuery: ((String) async -> [MentionCandidate])? = nil,
-        pendingMentions: [MentionCandidate] = [],
-        onPickMention: ((MentionCandidate) -> Void)? = nil,
-        onRemoveMention: ((Int) -> Void)? = nil,
-        pendingQuote: SelectionQuote? = nil,
-        onRemoveQuote: (() -> Void)? = nil,
         skills: [SkillOut] = [],
         hasSession: Bool = false,
         onManageSkills: (() -> Void)? = nil,
@@ -151,13 +140,12 @@ public struct BotChatView: View {
         self.queuedSteers = queuedSteers
         self.isSteering = isSteering
         self.canSteer = canSteer
-        self.onSteer = onSteer
-        self.onFollowUp = onFollowUp
+        self.input = input
         self.onRevokeQueued = onRevokeQueued
         self.onRegenerate = onRegenerate
         self.onCancelTool = onCancelTool
         self.onSelectSession = onSelectSession; self.onNewSession = onNewSession
-        self.onDeleteSession = onDeleteSession; self.onRenameSession = onRenameSession; self.onSend = onSend
+        self.onDeleteSession = onDeleteSession; self.onRenameSession = onRenameSession
         self.onStop = onStop; self.onApprove = onApprove
         self.onAnswer = onAnswer; self.onRate = onRate
         self.onSelectBackend = onSelectBackend
@@ -166,13 +154,7 @@ public struct BotChatView: View {
         self.onCompact = onCompact
         self.onSelectScope = onSelectScope
         self.onLogout = onLogout
-        self.onSendAsTask = onSendAsTask
         self.onMentionQuery = onMentionQuery
-        self.pendingMentions = pendingMentions
-        self.onPickMention = onPickMention
-        self.onRemoveMention = onRemoveMention
-        self.pendingQuote = pendingQuote
-        self.onRemoveQuote = onRemoveQuote
         self.skills = skills
         self.hasSession = hasSession
         self.onManageSkills = onManageSkills
@@ -198,7 +180,23 @@ public struct BotChatView: View {
                     onAnswer(pending.questionId, answers, skipped)
                 }
             }
-            .sheet(isPresented: $showFolderSheet) { folderTreeSheet }
+            .onChange(of: input.owner) { _, _ in
+                importerOwner = nil
+                showFolderSheet = false
+                review = nil
+                attachmentNotice = nil
+                dropTargeted = false
+            }
+            .onChange(of: sessions.map(\.sessionId)) { _, current in
+                let visible = Set(current)
+                reading = reading.filter { visible.contains($0.key.sessionID ?? "") }
+            }
+            .sheet(item: $review) { snapshot in
+                SendReview(snapshot: snapshot, recovering: recovering, canRecover: input.draft.isEmpty) {
+                    if recovering { input.recover(snapshot.id) }
+                    else { input.confirm(snapshot) }
+                }
+            }
             .sheet(isPresented: $showSkillDrawer) {
                 SkillDrawerSheet(skills: skills) { key, enabled in
                     onToggleSkill?(key, enabled)
@@ -232,7 +230,7 @@ public struct BotChatView: View {
                     onDelete: onDeleteSession,
                     onRename: onRenameSession,
                     onLogout: onLogout,
-                    onSelectScope: { onSelectScope?($0) }
+                    onSelectScope: { showSessions = false; onSelectScope?($0) }
                 )
                 .navigationTitle("会话")
                 .navigationBarTitleDisplayMode(.inline)
@@ -280,23 +278,29 @@ public struct BotChatView: View {
             if let attachmentNotice {
                 attachmentNoticeRow(attachmentNotice)
             }
-            if let pendingQuote {
-                QuotedBar(quote: pendingQuote, onRemove: { onRemoveQuote?() })
+            draftStatus
+            if let quote = input.draft.quote {
+                QuotedBar(quote: quote, onRemove: input.removeQuote)
             }
-            if !pendingMentions.isEmpty {
-                MentionChips(mentions: pendingMentions, onRemove: { onRemoveMention?($0) })
+            if !input.draft.mentions.isEmpty {
+                MentionChips(mentions: input.draft.mentions, onRemove: input.removeMention)
             }
             BackgroundRunsBar(background: background)
-            if !attachments.isEmpty {
-                AttachmentChipsView(attachments: attachments, onRemove: { attachments.remove(at: $0) })
+            if !input.draft.attachments.isEmpty {
+                AttachmentChipsView(attachments: input.draft.attachments, onRemove: input.removeAttachment)
             }
             composer
+                .background {
+                    // 面板跟随单稿失效；同一会话提交后保留 TextEditor 焦点，下一句可直接输入。
+                    Color.clear
+                        .fileImporter(isPresented: presentingImporter, allowedContentTypes: [.data],
+                                      allowsMultipleSelection: true, onCompletion: handleImport)
+                        .sheet(isPresented: $showFolderSheet) { folderTreeSheet }
+                        .id(input.owner)
+                }
+                .id(input.owner?.selection)
         }
         .background(FachuanColor.background)
-        .fileImporter(
-            isPresented: $showFileImporter, allowedContentTypes: [.data],
-            allowsMultipleSelection: true, onCompletion: handleImport
-        )
         #if os(macOS)
         .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
             handleDrop(providers)
@@ -317,26 +321,58 @@ public struct BotChatView: View {
         }
     }
 
+    @ViewBuilder
+    private var draftStatus: some View {
+        if !input.scopeConfirmed || input.memoryOnly || !input.localDrafts.isEmpty || !input.recoverable.isEmpty {
+            HStack(spacing: FachuanSpacing.sm) {
+                if !input.scopeConfirmed {
+                    Label("正在确认归属，暂不能发送", systemImage: "lock")
+                } else if input.memoryOnly {
+                    Label("草稿仅本次可用", systemImage: "lock.slash")
+                }
+                Spacer(minLength: 0)
+                if !input.localDrafts.isEmpty {
+                    Menu("本地草稿 (\(input.localDrafts.count))") {
+                        ForEach(input.localDrafts, id: \.key) { item in
+                            Button(draftLabel(item)) { input.selectLocal(item.key) }
+                        }
+                    }
+                    .fixedSize()
+                }
+                if !input.recoverable.isEmpty {
+                    Menu("查看待发送内容 (\(input.recoverable.count))") {
+                        ForEach(input.recoverable) { snapshot in
+                            Button(String(snapshot.text.prefix(36))) { recovering = true; review = snapshot }
+                        }
+                    }
+                    .fixedSize()
+                }
+            }
+            .font(FachuanType.meta)
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .padding(.horizontal, FachuanSpacing.lg)
+            .padding(.top, FachuanSpacing.xs)
+        }
+    }
+
+    private func draftLabel(_ draft: ComposerDraft) -> String {
+        let scope = scopeOptions.first { $0.id == "\(draft.key.kind?.rawValue ?? ""):\(draft.key.refID ?? 0)" }
+        let text = draft.text.isEmpty ? "材料或待发消息" : String(draft.text.prefix(24))
+        return "\(scope?.name ?? "通用对话") · \(text)"
+    }
+
     private var composer: some View {
         ComposerView(
-            text: $draft, isStreaming: isStreaming, isEnabled: !isLoadingHistory,
-            isSteering: isSteering, canSteer: canSteer,
-            onSend: sendDraft, onStop: onStop,
-            onSteer: { text in onSteer?(text) },
-            onFollowUp: { text in onFollowUp?(text) },
-            onPickAttachment: { showFileImporter = true },
-            sessionId: currentSessionId,
-            onMentionQuery: onMentionQuery,
-            onPickMention: onPickMention,
-            skills: skills,
-            hasSession: hasSession,
-            onCompact: onCompact,
+            text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory && input.scopeConfirmed,
+            isSteering: isSteering || input.submitting || input.creating, canSteer: canSteer,
+            background: input.background, onSubmit: input.submit,
+            onPreview: { recovering = false; review = input.preview() }, onStop: onStop,
+            onPickAttachment: { if input.isCurrent() { importerOwner = input.owner } },
+            onMentionQuery: onMentionQuery, onPickMention: input.pickMention,
+            skills: skills, hasSession: hasSession, onCompact: onCompact,
             onManageSkills: { handleManageSkills() },
-            onSendAsTask: sendAsTask,
-            contextUsage: contextUsage,
-            isCompacting: isCompacting,
-            onPasteAttachment: { addPastedAttachment($0) },
-            onPickFolder: folderPickAction
+            contextUsage: contextUsage, isCompacting: isCompacting,
+            onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction
         )
     }
 
@@ -344,15 +380,6 @@ public struct BotChatView: View {
     private var folderPickAction: (() -> Void)? {
         guard onLoadFolder != nil, currentScope?.refId != nil else { return nil }
         return { showFolderSheet = true }
-    }
-
-    /// 后台模式提交：任务只接正文，已挂的附件不跟着走
-    private var sendAsTask: ((String) -> Void)? {
-        guard let onSendAsTask else { return nil }
-        return { text in
-            attachments = []
-            onSendAsTask(text)
-        }
     }
 
     private func handleManageSkills() {
@@ -722,7 +749,7 @@ public struct BotChatView: View {
                 loadEntries: { subpath in await onLoadFolder(scope, subpath) },
                 onPick: { pick in
                     showFolderSheet = false
-                    onPickMention?(MentionCandidate(
+                    _ = input.pickMention(MentionCandidate(
                         kind: pick.isFolder ? "folder" : "document",
                         label: pick.name,
                         sublabel: pick.subpath,
@@ -741,7 +768,10 @@ public struct BotChatView: View {
     }
 
     private var messageArea: some View {
-        ScrollViewReader { proxy in
+        let key = input.draft.key
+        let groups = Self.messageGroups(messages)
+        let anchor = reading[key] ?? ReadingAnchor()
+        return ScrollViewReader { proxy in
             ScrollView {
                 if isLoadingHistory && messages.isEmpty {
                     VStack(spacing: FachuanSpacing.sm) {
@@ -760,26 +790,22 @@ public struct BotChatView: View {
                             loadOlderRow
                         }
                         LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
-                            ForEach(Array(Self.messageGroups(messages).enumerated()), id: \.offset) { _, group in
-                                if group.count == 1, let message = group.first {
-                                    MessageRow(
-                                        message: message, userName: userName, onRate: onRate,
-                                        onRegenerate: onRegenerate, onCancelTool: onCancelTool
-                                    )
-                                    .id(message.id)
-                                } else {
-                                    MultiAnswerView(
-                                        messages: group, userName: userName, onRate: onRate,
-                                        onRegenerate: onRegenerate, onCancelTool: onCancelTool
-                                    )
-                                    .id("group-\(group.first?.id ?? "x")")
-                                }
+                            ForEach(groups) { group in
+                                messageGroup(group)
+                                    .id(group.id)
+                                    // 只在消息组跨过视口顶边时记录 ID，滚动像素与正文都不入索引。
+                                    .onGeometryChange(for: Bool.self) { geometry in
+                                        let frame = geometry.frame(in: .scrollView)
+                                        return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
+                                    } action: { atTop in
+                                        if atTop, input.isCurrent() { reading[key, default: ReadingAnchor()].topID = group.id }
+                                    }
                             }
                             Color.clear
                                 .frame(height: 1)
                                 .id("bottom-anchor")
-                                .onAppear { isAtBottom = true }
-                                .onDisappear { isAtBottom = false }
+                                .onAppear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = true } }
+                                .onDisappear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = false } }
                         }
                         .frame(maxWidth: 780, alignment: .leading)
                         .padding(.horizontal, FachuanSpacing.lg)
@@ -789,12 +815,20 @@ public struct BotChatView: View {
                 }
             }
             .onChange(of: messages.last?.content.count) { _, _ in
-                if isAtBottom { scrollToLast(proxy) }
+                if anchor.atBottom { scrollToLast(proxy) }
             }
-            .onChange(of: messages.count) { _, _ in scrollToLast(proxy) }
-            .onAppear { scrollToLast(proxy) }
+            .onChange(of: messages.last?.id) { _, _ in
+                if anchor.atBottom { scrollToLast(proxy) }
+            }
+            .onAppear {
+                if !anchor.atBottom, let id = anchor.topID, groups.contains(where: { $0.id == id }) {
+                    proxy.scrollTo(id, anchor: .top)
+                } else {
+                    scrollToLast(proxy, animated: false)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !isAtBottom && !messages.isEmpty {
+                if !anchor.atBottom && !messages.isEmpty {
                     Button {
                         scrollToLast(proxy)
                     } label: {
@@ -812,6 +846,18 @@ public struct BotChatView: View {
                     .accessibilityLabel("回到底部")
                 }
             }
+        }
+        .id(input.owner?.selection)
+    }
+
+    @ViewBuilder
+    private func messageGroup(_ group: MessageGroup) -> some View {
+        if group.rows.count == 1, let message = group.rows.first {
+            MessageRow(message: message, userName: userName, onRate: onRate,
+                       onRegenerate: onRegenerate, onCancelTool: onCancelTool)
+        } else {
+            MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
+                            onRegenerate: onRegenerate, onCancelTool: onCancelTool)
         }
     }
 
@@ -858,7 +904,7 @@ public struct BotChatView: View {
             ) {
                 ForEach(Self.quickPrompts(for: currentScope)) { item in
                     Button {
-                        onSend(item.prompt, [])
+                        input.quickPrompt(item.prompt)
                     } label: {
                         HStack(spacing: FachuanSpacing.sm) {
                             Image(systemName: item.icon)
@@ -881,12 +927,14 @@ public struct BotChatView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(!input.scopeConfirmed || input.creating || input.submitting)
                     .help(item.prompt)
                     .accessibilityLabel(item.label)
                 }
             }
             .frame(maxWidth: 420)
-            Button("新建会话") { onNewSession(selectedScope) }
+            Button(input.creating ? "正在新建…" : "新建会话") { onNewSession(selectedScope) }
+                .disabled(input.creating || input.submitting)
                 .buttonStyle(.borderedProminent)
                 .tint(FachuanColor.primary)
                 .controlSize(.small)
@@ -937,53 +985,53 @@ public struct BotChatView: View {
         #endif
     }
 
-    private func sendDraft() {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isStreaming, !isLoadingHistory else { return }
-        let payload = attachments
-        draft = ""
-        attachments = []
-        onSend(text, payload)
+    /// 旧面板的关闭事件不能关闭下一份草稿的面板，迟到的错误也不能在新上下文显示。
+    private var presentingImporter: Binding<Bool> {
+        guard let owner = input.owner else { return .constant(false) }
+        return Binding(get: { importerOwner == owner }, set: { presented in
+            if !presented, importerOwner == owner { importerOwner = nil }
+        })
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
-        guard case .success(let urls) = result else { return }
-        addAttachments(from: urls)
+        guard input.isCurrent() else { return }
+        switch result {
+        case .success(let urls): addAttachments(from: urls)
+        case .failure: attachmentNotice = "无法读取所选文件，请重新选择。"
+        }
     }
 
     #if os(macOS)
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        let group = DispatchGroup()
-        var urls: [URL] = []
-        let lock = NSLock()
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            group.enter()
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                defer { group.leave() }
-                var url: URL?
-                if let data = item as? Data {
-                    url = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let u = item as? URL {
-                    url = u
+        let files = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard input.scopeConfirmed, !files.isEmpty else { return false }
+        // 捕获当前输入的回调；顺序读取，不让多个 provider 并发修改同一个数组。
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in files {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data {
+                            continuation.resume(returning: URL(dataRepresentation: data, relativeTo: nil))
+                        } else {
+                            continuation.resume(returning: item as? URL)
+                        }
+                    }
                 }
-                if let url {
-                    lock.lock()
-                    urls.append(url)
-                    lock.unlock()
-                }
+                guard input.isCurrent(), !Task.isCancelled else { return }
+                if let url, url.isFileURL { urls.append(url) }
             }
+            addAttachments(from: urls, unreadable: files.count - urls.count)
         }
-        group.notify(queue: .main) {
-            addAttachments(from: urls)
-        }
-        return !providers.isEmpty
+        return true
     }
     #endif
 
-    private func addAttachments(from urls: [URL]) {
+    private func addAttachments(from urls: [URL], unreadable: Int = 0) {
         var loaded: [OutgoingAttachment] = []
-        var rejected: [String] = []
+        var rejected: [String] = unreadable > 0 ? ["有 \(unreadable) 个文件无法读取，请重新选择。"] : []
         for url in urls {
+            guard url.isFileURL else { rejected.append("仅支持本地文件"); continue }
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let filename = url.lastPathComponent
@@ -1008,6 +1056,7 @@ public struct BotChatView: View {
 
     /// 剪贴板图片：同样过格式/体量预检，再追加到待发附件
     private func addPastedAttachment(_ attachment: OutgoingAttachment) {
+        guard input.isCurrent() else { return }
         let ext = (attachment.filename as NSString).pathExtension.lowercased()
         guard Self.allowedExtensions.contains(ext) else {
             attachmentNotice = "\(attachment.filename)：不支持的格式"
@@ -1022,13 +1071,12 @@ public struct BotChatView: View {
 
     /// 被拒的附件必须说出原因：静默 `continue` 会让律师以为自己选上了。
     private func appendAttachments(_ loaded: [OutgoingAttachment], rejected: [String]) {
-        if !loaded.isEmpty { attachments.append(contentsOf: loaded) }
+        if !loaded.isEmpty { input.addAttachments(loaded) }
         attachmentNotice = rejected.isEmpty ? nil : rejected.joined(separator: "；")
     }
 
-    /// 与后端 `apps/agent/services/attachments.py` 的 ALLOWED_EXTENSIONS / MAX_SIZE_BYTES 对齐
-    private static let allowedExtensions: Set<String> = ["pdf", "docx", "doc", "png", "jpg", "jpeg", "tif", "tiff", "txt"]
-    private static let maxAttachmentBytes = 20 * 1024 * 1024
+    private static let allowedExtensions = DraftAttachment.allowedExtensions
+    private static let maxAttachmentBytes = DraftAttachment.maxBytes
     private static let maxAttachmentLimitText = "20MB"
     private static func mime(forExtension ext: String) -> String {
         switch ext {
@@ -1052,7 +1100,7 @@ public struct BotChatView: View {
     }
 }
 
-/// 空态快捷卡：点一下直接发送（`prompt` 是给模型的完整问法，`label` 是卡面文字）。
+/// 空态快捷卡：已有草稿时只预填（`prompt` 是给模型的完整问法，`label` 是卡面文字）。
 public struct QuickPromptCard: Identifiable, Equatable, Sendable {
     public let id: String
     public let icon: String
@@ -1099,19 +1147,19 @@ extension BotChatView {
 }
 
 extension BotChatView {
-    /// 转录分组：user 消息各自成组；连续的非 user 消息（同一轮的 assistant 栏 + 工具行）
-    /// 合为一组交给 MultiAnswerView，单栏时它按顺序堆叠、与逐条 MessageRow 渲染等价。
-    static func messageGroups(_ messages: [CopilotMessage]) -> [[CopilotMessage]] {
-        var groups: [[CopilotMessage]] = []
+    private struct MessageGroup: Identifiable {
+        let id: String
+        var rows: [CopilotMessage]
+    }
+
+    /// user 单独成组，连续的 assistant / 工具共用一组。用首条消息 ID 定位，前插历史不会改号。
+    private static func messageGroups(_ messages: [CopilotMessage]) -> [MessageGroup] {
+        var groups: [MessageGroup] = []
         for message in messages {
-            if message.role == .user {
-                groups.append([message])
-                continue
-            }
-            if let last = groups.last, last.first?.role != .user {
-                groups[groups.count - 1].append(message)
+            if message.role != .user, let previous = groups.last?.rows.first, previous.role != .user {
+                groups[groups.count - 1].rows.append(message)
             } else {
-                groups.append([message])
+                groups.append(MessageGroup(id: message.id, rows: [message]))
             }
         }
         return groups
@@ -1129,8 +1177,13 @@ private func previewBackends() -> [BackendOption] {
         sessions: [AgentSession(sessionId: "s-1", title: "采购合同违约责任审查", updatedAt: "2026-12-19T10:30:00+08:00")],
         currentSessionId: "s-1", isStreaming: false, approvals: [], questions: [],
         backends: previewBackends(), selectedBackend: "pi", userName: "律师",
+        input: BotComposerInput(owner: nil, isCurrent: { true }, draft: ComposerDraft(), text: .constant(""), background: .constant(false),
+                                scopeConfirmed: true, memoryOnly: false, submitting: false, creating: false,
+                                localDrafts: [], recoverable: [], submit: { _ in }, preview: { nil }, confirm: { _ in },
+                                recover: { _ in }, selectLocal: { _ in }, quickPrompt: { _ in }, addAttachments: { _ in },
+                                removeAttachment: { _ in }, pickMention: { _ in true }, removeMention: { _ in }, removeQuote: {}),
         onSelectSession: { _ in }, onNewSession: { _ in }, onDeleteSession: { _ in },
-        onSend: { _, _ in }, onStop: {}, onApprove: { _, _, _ in },
+        onStop: {}, onApprove: { _, _, _ in },
         onAnswer: { _, _, _ in }, onRate: { _, _ in }
     )
 }

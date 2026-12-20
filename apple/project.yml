@@ -66,7 +66,38 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         # LSUIElement=false 写在 Apps/macOS/Info.plist
 
+  # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
+  FachuanBotTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/Bot
+      - path: Apps/Shared/AppModel.swift
+      - path: Apps/Shared/BotTabView.swift
+      - path: Apps/Shared/NotificationCenterBridge.swift
+      - path: Apps/Shared/ProtectedDraftStorage.swift
+      - path: Apps/Shared/SettingsStore.swift
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+      - package: FachuanKit
+        product: FachuanKitUI
+    settings:
+      base:
+        PRODUCT_NAME: $(TARGET_NAME)
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.tests.bot
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+
 schemes:
+  FachuanBotTests:
+    build:
+      targets:
+        FachuanBotTests: [test]
+    test:
+      targets:
+        - FachuanBotTests
+
   Fachuan:
     build:
       targets:

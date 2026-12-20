@@ -34,8 +34,14 @@ public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
 
 // MARK: - Token storage contract
 
+/// 请求只需要读和单飞刷新。登录代次失效时可以在发送（包括 401 重放）前直接取消。
+public protocol RequestCredentials: Sendable {
+    func accessToken() async throws -> String?
+    func refreshTokens() async throws -> TokenPair
+}
+
 /// Token 读写与单飞刷新（由 `AuthManager` 实现；WebView 桥与 API 客户端共用同一实例）。
-public protocol TokenStore: Sendable {
+public protocol TokenStore: RequestCredentials {
     func accessToken() async -> String?
     func refreshToken() async -> String?
     func save(tokens: TokenPair) async

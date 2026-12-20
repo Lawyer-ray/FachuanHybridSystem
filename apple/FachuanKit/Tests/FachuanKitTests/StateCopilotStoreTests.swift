@@ -1,7 +1,45 @@
 import XCTest
 @testable import FachuanKit
 
+/// 测试精确控制一次 await 的返回顺序（即使调用者已经取消）。
+private actor RequestGate {
+    private var waiting: CheckedContinuation<Void, Never>?
+    var suspended: Bool { waiting != nil }
+
+    func wait() async {
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 private actor MockCopilotAPI: CopilotAPI {
+    enum Pause { case create, history, search, folder, upload, task, queue }
+    private var gates: [Pause: RequestGate] = [:]
+    func pauseNext(_ request: Pause) -> RequestGate {
+        let gate = RequestGate()
+        gates[request] = gate
+        return gate
+    }
+
+    func setHistory(_ rows: [AgentHistoryMessage], for session: String) { history[session] = rows }
+    func setSteerResult(_ result: SteerReceipt) { steerResult = result }
+    func setSessions(_ rows: [AgentSession]) { sessions = rows }
+    func setUploadReceipt(_ value: AttachmentReceipt) { uploadReceipt = value }
+    private var historyError: FachuanAPIError?
+    func setHistoryError(_ error: FachuanAPIError?) { historyError = error }
+    private var queueError: FachuanAPIError?
+    func setQueueError(_ error: FachuanAPIError?) { queueError = error }
+    var deleteError: FachuanAPIError?
+    func setDeleteError(_ error: FachuanAPIError?) { deleteError = error }
+    var uploadError: FachuanAPIError?
+    func setUploadError(_ error: FachuanAPIError?) { uploadError = error }
+    var taskError: FachuanAPIError?
+    func setTaskError(_ error: FachuanAPIError?) { taskError = error }
+
     struct SentCall: Sendable, Equatable {
         var sessionId: String
         var message: String
@@ -158,6 +196,7 @@ private actor MockCopilotAPI: CopilotAPI {
     func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
         createdAgentKinds.append(agentKind)
         createdScopes.append(scope)
+        await gates.removeValue(forKey: .create)?.wait()
         let session = AgentSession(
             sessionId: "created-\(sessions.count + 1)",
             title: title,
@@ -181,6 +220,7 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func deleteSession(sessionId: String) async throws -> Int {
         deleteCalls.append(sessionId)
+        if let deleteError { throw deleteError }
         let before = sessions.count
         sessions.removeAll { $0.sessionId == sessionId }
         return before - sessions.count
@@ -190,7 +230,10 @@ private actor MockCopilotAPI: CopilotAPI {
         if beforeId != nil, let rows = historyBefore[sessionId] {
             return rows
         }
-        return history[sessionId] ?? []
+        let rows = history[sessionId] ?? []
+        await gates.removeValue(forKey: .history)?.wait()
+        if let historyError { throw historyError }
+        return rows
     }
 
     func fetchBackends() async throws -> [BackendOption] {
@@ -232,11 +275,15 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func steer(sessionId: String, message: String) async throws -> SteerReceipt {
         steerCalls.append(SteerCall(sessionId: sessionId, message: message))
+        await gates.removeValue(forKey: .queue)?.wait()
+        if let queueError { throw queueError }
         return steerResult
     }
 
     func followUp(sessionId: String, message: String) async throws -> SteerReceipt {
         followUpCalls.append(SteerCall(sessionId: sessionId, message: message))
+        await gates.removeValue(forKey: .queue)?.wait()
+        if let queueError { throw queueError }
         return steerResult
     }
 
@@ -313,6 +360,8 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt {
         uploadCalls.append(UploadCall(sessionId: sessionId, filename: filename, mime: mime, data: data))
+        await gates.removeValue(forKey: .upload)?.wait()
+        if let uploadError { throw uploadError }
         return uploadReceipt
     }
 
@@ -357,6 +406,8 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func submitTask(message: String, title: String, scope: SessionScope) async throws -> AgentTaskReceipt {
         submitTaskCalls.append(SubmitTaskCall(message: message, title: title, scope: scope))
+        await gates.removeValue(forKey: .task)?.wait()
+        if let taskError { throw taskError }
         return submitTaskReturn
     }
 
@@ -380,11 +431,15 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries {
         folderEntriesCalls.append(FolderEntriesCall(origin: scope.origin, refId: scope.refId, subpath: subpath))
-        return folderEntriesBySubpath[subpath] ?? folderEntriesReturn
+        let result = folderEntriesBySubpath[subpath] ?? folderEntriesReturn
+        await gates.removeValue(forKey: .folder)?.wait()
+        return result
     }
 
     func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult {
-        searchReturn
+        let result = searchReturn
+        await gates.removeValue(forKey: .search)?.wait()
+        return result
     }
 }
 
@@ -405,10 +460,749 @@ final class StateCopilotStoreTests: XCTestCase {
         return await condition()
     }
 
+    private func caseAPI() -> MockCopilotAPI {
+        MockCopilotAPI(sessions: [
+            AgentSession(sessionId: "A", origin: "case", caseId: 1, contractId: 9, scopeName: "设备采购"),
+            AgentSession(sessionId: "A2", origin: "case", caseId: 1, scopeName: "设备采购"),
+            AgentSession(sessionId: "B", origin: "case", caseId: 2, scopeName: "仓库租赁"),
+            AgentSession(sessionId: "C", origin: "contract", contractId: 1, scopeName: "委托"),
+            AgentSession(sessionId: "T", origin: "task", caseId: 1, scopeName: "设备采购", taskState: "succeeded"),
+            AgentSession(sessionId: "chat", origin: "chat"),
+        ], history: [:], pendingApprovals: [], pendingQuestions: [], backends: [
+            BackendOption(kind: "pi", label: "示例", description: "", available: true, reason: "",
+                          capabilities: BackendCapabilities(steer: true))
+        ])
+    }
+
+    private var caseFile: MentionCandidate {
+        MentionCandidate(kind: "document", label: "A.pdf", subpath: "目录/A.pdf", ownerKind: "case", ownerId: 1)
+    }
+
+    private var caseQuote: SelectionQuote {
+        SelectionQuote(kind: "case", ownerId: 1, subpath: "目录/A.pdf", name: "A.pdf", text: "仅签收")
+    }
+
+    @MainActor
+    func testR01SwitchIsolatesMaterialsAndRestoresOriginalDraft() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadSessions()
+        await store.selectSession("A")
+        store.addMention(caseFile)
+        store.setPendingQuote(caseQuote)
+        store.setDraftText("甲案初稿", for: store.draftOwner)
+        store.setBackgroundMode(true, for: store.draftOwner)
+        store.addAttachments([fileA], for: store.draftOwner)
+        let original = store.draft
+        await store.selectSession("B")
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertEqual(store.draft.sendMode, .message)
+        store.setDraftText("只问乙案", for: store.draftOwner)
+        store.submit(store.intent())
+        let sent = await eventually { await mock.sentCalls.count == 1 }
+        XCTAssertTrue(sent)
+        let calls = await mock.sentCalls
+        XCTAssertEqual(calls.first?.sessionId, "B")
+        XCTAssertEqual(calls.first?.message, "[当前业务：本案“仓库租赁” case_id=2]\n只问乙案")
+        let uploads = await mock.uploadCalls
+        XCTAssertTrue(uploads.isEmpty)
+        await mock.yield(makeEvent("done") { $0.messageId = 42 })
+        await mock.finishStream()
+        let finished = await eventually { !store.isStreaming }
+        XCTAssertTrue(finished)
+        await store.selectSession("A2")
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertEqual(store.draft.sendMode, .message)
+        await store.selectSession("A")
+        XCTAssertEqual(store.draft, original)
+        XCTAssertEqual(store.pendingMentions, [caseFile])
+        XCTAssertEqual(store.pendingQuote, caseQuote)
+    }
+
+    private var fileA: OutgoingAttachment {
+        OutgoingAttachment(filename: "材料.pdf", mime: "application/pdf", data: Data("仅甲案附件正文".utf8))
+    }
+
+    @MainActor
+    func testR03StaleHistoryAndSearchCannotWinAfterRoundTrip() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadSessions()
+        await mock.setHistory([AgentHistoryMessage(messageId: 1, role: "user", content: "旧")], for: "A")
+        let history = await mock.pauseNext(.history)
+        let first = Task { await store.selectSession("A") }
+        let paused = await eventually { await history.suspended }
+        XCTAssertTrue(paused)
+        await mock.setSearch(GlobalSearchResult(cases: [SearchResultItem(id: 1, title: "旧")]))
+        let search = await mock.pauseNext(.search)
+        let query = Task { await store.globalSearchCandidates(query: "旧") }
+        let queried = await eventually { await search.suspended }
+        XCTAssertTrue(queried)
+        await store.selectSession("B")
+        await mock.setHistory([AgentHistoryMessage(messageId: 2, role: "user", content: "新")], for: "A")
+        await store.selectSession("A")
+        await mock.setSearch(GlobalSearchResult(cases: [SearchResultItem(id: 1, title: "新")]))
+        let fresh = await store.globalSearchCandidates(query: "新")
+        XCTAssertEqual(fresh.first?.label, "新")
+        await history.release()
+        await search.release()
+        await first.value
+        let stale = await query.value
+        XCTAssertTrue(stale.isEmpty)
+        XCTAssertEqual(store.messages.map(\.content), ["新"])
+    }
+
+    @MainActor
+    func testR07BackgroundRefusesMaterialsWithoutCreatingTask() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadSessions()
+        await store.selectSession("A")
+        store.addMention(caseFile)
+        store.setPendingQuote(caseQuote)
+        await store.submitTask(text: "审查")
+        let calls = await mock.submitTaskCalls
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertEqual(store.currentSessionId, "A")
+        XCTAssertEqual(store.pendingMentions, [caseFile])
+        XCTAssertEqual(store.pendingQuote, caseQuote)
+        XCTAssertTrue(store.errorMessage?.contains("普通发送") == true)
+    }
+
+    @MainActor
+    func testR01PreviewIsTheActualWireMessageAndHistoryUsesTheSameParser() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.selectedModel = "示例模型"
+        store.selectedThinkingLevel = "high"
+        let owner = store.draftOwner, file = fileA
+        store.setDraftText("  哪一页？  ", for: owner)
+        store.setPendingQuote(caseQuote, for: owner)
+        XCTAssertTrue(store.pickMention(caseFile, for: owner))
+        XCTAssertTrue(store.pickMention(MentionCandidate(kind: "folder", label: "凭证", subpath: "凭证",
+                                                         ownerKind: "case", ownerId: 1), for: owner))
+        store.addAttachments([file], for: owner)
+        let snapshot = try XCTUnwrap(store.preview(store.intent()))
+        let gate = await mock.pauseNext(.upload)
+        let streaming = try XCTUnwrap(store.confirm(snapshot))
+        XCTAssertNil(store.confirm(snapshot))
+        let uploading = await eventually { await gate.suspended }
+        XCTAssertTrue(uploading)
+        store.setDraftText("下一稿", for: store.draftOwner)
+        store.selectedModel = "下一轮模型"
+        store.addAttachments([fileA], for: owner)
+        await gate.release()
+        let submitted = await eventually { await mock.sentCalls.count == 1 }
+        XCTAssertTrue(submitted)
+        let calls = await mock.sentCalls, uploads = await mock.uploadCalls
+        let sent = try XCTUnwrap(calls.first)
+        XCTAssertEqual(uploads, [.init(sessionId: "A", filename: file.filename, mime: file.mime, data: file.data)])
+        XCTAssertEqual(sent.sessionId, "A")
+        XCTAssertEqual(sent.agents, [AgentSpec(kind: "pi", model: "示例模型", thinkingLevel: "high")])
+        XCTAssertNotNil(UUID(uuidString: sent.idempotencyKey))
+        XCTAssertEqual(sent.idempotencyKey, snapshot.idempotencyKey)
+        XCTAssertEqual(sent.message, """
+        [已引用选段："仅签收" (case_id=1, subpath="目录/A.pdf")]
+        [当前业务：本案“设备采购” case_id=1]
+        哪一页？
+
+        [已引用文件：A.pdf (case_id=1, subpath="目录/A.pdf")]
+        [已引用目录：凭证 (case_id=1, subpath="凭证")]
+        [已上传附件：材料.pdf (attachment_id=att-1)]
+        """)
+        let history = Transcript.historyToMessages([.init(messageId: 10, role: "user", content: sent.message)])
+        for bubble in [try XCTUnwrap(history.first), try XCTUnwrap(store.messages.first)] {
+            XCTAssertEqual(bubble.content, "哪一页？")
+            XCTAssertEqual(bubble.quote, caseQuote)
+            XCTAssertEqual(bubble.refs.map(\.subpath), ["目录/A.pdf", "凭证"])
+            XCTAssertEqual(bubble.refs.map(\.isFolder), [false, true])
+            XCTAssertEqual(bubble.bizHint, BizHint(kind: "case", title: "设备采购", refId: 1))
+            XCTAssertEqual(bubble.attachmentNames, [file.filename])
+        }
+        await mock.yield(makeEvent("done") { $0.sessionId = "A"; $0.messageId = 11; $0.finishReason = "ok" })
+        await mock.finishStream()
+        await streaming.value
+        XCTAssertEqual(store.draft.text, "下一稿")
+        XCTAssertFalse(store.draft.hasMaterials)
+        XCTAssertTrue(store.recoverableSends.isEmpty)
+    }
+
+    @MainActor
+    func testR01ReferenceReceiptAndClippedQuoteMatchPreviewAndHistory() async throws {
+        let store = CopilotStore(api: caseAPI())
+        await store.selectSession("A")
+        let file = fileA
+        var quote = caseQuote
+        let expected = "甲 ”乙”" + String(repeating: "文", count: 394)
+        quote.text = "甲\r\n  \"乙\"" + String(repeating: "文", count: 394) + "🙂不应出现"
+        store.setPendingQuote(quote)
+        store.setDraftText("核对", for: store.draftOwner)
+        store.addAttachments([file], for: store.draftOwner)
+        let preview = try XCTUnwrap(store.preview(store.intent()))
+        XCTAssertEqual(Transcript.outgoingQuoteText(try XCTUnwrap(preview.draft.quote)), expected + "……")
+        let receipt = AttachmentReceipt(attachmentId: "ref_X-1", filename: file.filename, size: file.data.count,
+                                        mime: file.mime, refOwnerKind: "case", refContractId: 1, refSubpath: "目录/材料.pdf")
+        let wire = try OutgoingBuilder.message(preview, receipts: [file.id: receipt])
+        XCTAssertTrue(wire.contains("attachment_id=ref_X-1, case_id=1"))
+        let bubble = try XCTUnwrap(Transcript.historyToMessages([.init(messageId: 1, role: "user", content: wire)]).first)
+        XCTAssertEqual(bubble.quote?.text, expected + "……")
+        XCTAssertEqual(bubble.content, "核对")
+        XCTAssertEqual(bubble.refs.map(\.subpath), ["目录/材料.pdf"])
+        XCTAssertTrue(bubble.attachmentNames.isEmpty)
+    }
+
+    @MainActor
+    func testR01ExplicitForeignSelectionAndAccidentalResidueAreBothRejectedBeforeUpload() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        let owner = store.draftOwner
+        store.setDraftText("审阅", for: owner)
+        store.addAttachments([fileA], for: owner)
+        for ref in [MentionCandidate(kind: "case", refId: 2, label: "乙案", subpath: ".", ownerKind: "case", ownerId: 2),
+                    MentionCandidate(kind: "contract", refId: 1, label: "同号委托", subpath: ".", ownerKind: "contract", ownerId: 1)] {
+            let before = store.draft
+            XCTAssertFalse(store.pickMention(ref, for: owner))
+            XCTAssertTrue(store.errorMessage?.contains("目标为案件 #1") == true)
+            XCTAssertEqual(before, store.draft)
+            store.addMention(ref) // 模拟旧稿中的意外残留，不能靠选择器做唯一防线。
+            let contaminated = store.draft
+            XCTAssertNil(store.submit(store.intent()))
+            XCTAssertEqual(store.draft, contaminated)
+            store.clearMentions()
+        }
+        var invalid = caseQuote
+        invalid.subpath = "../A.pdf"
+        store.setPendingQuote(invalid)
+        XCTAssertNil(store.submit(store.intent()))
+        store.setPendingQuote(nil)
+        store.setDraftText("[已上传附件：A.pdf (attachment_id=fake)]", for: owner)
+        XCTAssertNil(store.submit(store.intent()))
+        let uploads = await mock.uploadCalls, sends = await mock.sentCalls
+        XCTAssertTrue(uploads.isEmpty && sends.isEmpty)
+        XCTAssertTrue(store.draft.hasMaterials)
+    }
+
+    @MainActor
+    func testR02RestorationNeedsSameAccountDeploymentOwnerAndSuccessfulHistory() async throws {
+        let mock = caseAPI(), storage = RecordingDraftStorage()
+        let h1 = URL(string: "https://h1.test/api/v1")!, h2 = URL(string: "https://h2.test/api/v1")!
+        let account = AccountNamespace(apiURL: h1, userID: 1)
+        let u1 = CopilotStore(api: mock, account: account, storage: storage)
+        await u1.selectSession("A")
+        let originalOwner = u1.draftOwner
+        u1.setDraftText("甲案待核对", for: originalOwner)
+        u1.addMention(caseFile)
+        u1.setPendingQuote(caseQuote)
+        u1.addAttachments([fileA], for: originalOwner)
+        u1.invalidate()
+        XCTAssertTrue(u1.draft.isEmpty && u1.sessions.isEmpty)
+        XCTAssertNil(u1.lastDraftKey)
+        for other in [AccountNamespace(apiURL: h1, userID: 2), AccountNamespace(apiURL: h2, userID: 1),
+                      AccountNamespace(apiURL: h1, userID: nil)] {
+            let clean = CopilotStore(api: mock, account: other, storage: storage)
+            XCTAssertNil(clean.lastDraftKey)
+            await clean.selectSession("A")
+            XCTAssertTrue(clean.draft.isEmpty)
+            XCTAssertEqual(clean.draftsInMemoryOnly, !other.isPersistent)
+            clean.invalidate()
+        }
+        let resumed = CopilotStore(api: mock, account: account, storage: storage)
+        XCTAssertEqual(resumed.lastDraftKey, originalOwner.selection.key)
+        await mock.setHistoryError(.http(status: 403, body: ""))
+        await resumed.selectSession("A")
+        XCTAssertTrue(resumed.draft.isEmpty)
+        XCTAssertFalse(resumed.isScopeConfirmed)
+        await mock.setHistoryError(nil)
+        await mock.setSessions([AgentSession(sessionId: "A", origin: "contract", contractId: 1)])
+        await resumed.loadSessions()
+        await resumed.selectSession("A")
+        XCTAssertTrue(resumed.draft.isEmpty)
+        await mock.setSessions([AgentSession(sessionId: "A", origin: "case", caseId: 1, scopeName: "甲案改名")])
+        await resumed.loadSessions()
+        await resumed.selectSession("A")
+        XCTAssertNotEqual(resumed.draftOwner, originalOwner)
+        resumed.setDraftText("迟到", for: originalOwner)
+        XCTAssertEqual(resumed.draft.text, "甲案待核对")
+        XCTAssertEqual(resumed.pendingMentions, [caseFile])
+        XCTAssertEqual(resumed.pendingQuote, caseQuote)
+        XCTAssertTrue(try XCTUnwrap(resumed.draft.attachments.first).needsReselection)
+        XCTAssertNil(resumed.submit(resumed.intent()))
+        XCTAssertTrue(resumed.errorMessage?.contains("需重新选择") == true)
+        let uploads = await mock.uploadCalls, messages = await mock.sentCalls
+        XCTAssertTrue(uploads.isEmpty && messages.isEmpty)
+    }
+
+    @MainActor
+    func testR02EachNewDraftHasOwnIDAndRevokedScopeIsNotOfferedOnRelaunch() async {
+        let storage = RecordingDraftStorage(), mock = caseAPI()
+        let account = AccountNamespace(apiURL: URL(string: "https://h1.test/api/v1")!, userID: 1)
+        let store = CopilotStore(api: mock, account: account, storage: storage)
+        let a = SessionScope(kind: .caseGroup, refId: 1, title: "设备采购")
+        let option = ScopeOption(id: "case:1", kind: "case", name: "设备采购")
+        store.scopeOptions = [option]
+        store.startDraft(scope: a)
+        store.setDraftText("第一份", for: store.draftOwner)
+        let first = store.draft
+        store.startDraft(scope: a)
+        XCTAssertNotEqual(store.draft.key, first.key)
+        store.setDraftText("第二份", for: store.draftOwner)
+        let second = store.draft
+        store.selectLocalDraft(first.key)
+        XCTAssertEqual(store.draft, first)
+        store.invalidate()
+        let restored = CopilotStore(api: mock, account: account, storage: storage)
+        XCTAssertTrue(restored.otherLocalDrafts.isEmpty)
+        restored.selectLocalDraft(first.key)
+        XCTAssertTrue(restored.draft.isEmpty)
+        restored.scopeOptions = [option]
+        XCTAssertEqual(restored.otherLocalDrafts.count, 2)
+        restored.selectLocalDraft(second.key)
+        XCTAssertEqual(restored.draft, second)
+    }
+
+    @MainActor
+    func testR03SessionOwnerMustStillMatchWhenHistoryArrivesAndOnRefresh() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.setDraftText("仅案件 1 可见", for: store.draftOwner)
+        store.addMention(caseFile)
+        let original = store.draft
+        await store.selectSession("B")
+        await mock.setHistory([.init(messageId: 1, role: "user", content: "归属变更前")], for: "A")
+        let gate = await mock.pauseNext(.history)
+        let pending = try XCTUnwrap(store.beginSelection("A"))
+        let suspended = await eventually { await gate.suspended }
+        XCTAssertTrue(suspended)
+        await mock.setSessions([.init(sessionId: "A", origin: "contract", contractId: 1)])
+        await store.loadSessions()
+        await gate.release()
+        await pending.value
+        XCTAssertFalse(store.isScopeConfirmed)
+        XCTAssertFalse(store.isLoadingHistory)
+        XCTAssertTrue(store.draft.isEmpty && store.messages.isEmpty)
+        XCTAssertNil(store.submit(store.intent()))
+
+        await mock.setSessions([.init(sessionId: "A", origin: "case", caseId: 1, scopeName: "改名后")])
+        await store.loadSessions()
+        await store.selectSession("A")
+        XCTAssertEqual(store.draft, original)
+        let owner = store.draftOwner
+        await mock.setSessions([])
+        await store.loadSessions()
+        store.setDraftText("过时输入", for: owner)
+        XCTAssertFalse(store.isScopeConfirmed)
+        XCTAssertTrue(store.draft.isEmpty && store.messages.isEmpty)
+        XCTAssertNil(store.currentScope)
+        let sends = await mock.sentCalls
+        XCTAssertTrue(sends.isEmpty)
+    }
+
+    @MainActor
+    func testR03DelayedFolderUploadAndPickerCannotReviveRemovedFileAfterRoundTrip() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        let a = store.selectedScope, owner = store.draftOwner, file = fileA
+        let stale = FolderFileEntry(name: "同名.pdf", subpath: "旧/同名.pdf")
+        let fresh = FolderFileEntry(name: "同名.pdf", subpath: "新/同名.pdf")
+        await mock.setFolderEntries(FolderEntries(browsable: true, files: [stale]), bySubpath: [:])
+        let folderGate = await mock.pauseNext(.folder)
+        let delayed = Task { await store.loadScopeFolderRows(scope: a) }
+        let reading = await eventually { await folderGate.suspended }
+        XCTAssertTrue(reading)
+        store.setDraftText("原稿", for: owner)
+        store.addAttachments([file], for: owner)
+        let uploadGate = await mock.pauseNext(.upload)
+        let uploading = try XCTUnwrap(store.submit(store.intent()))
+        let paused = await eventually { await uploadGate.suspended }
+        XCTAssertTrue(paused)
+        let loading = store.beginSelection("B")
+        XCTAssertEqual(store.currentSessionId, "B")
+        XCTAssertFalse(store.isScopeConfirmed)
+        XCTAssertTrue(store.draft.isEmpty && store.messages.isEmpty)
+        await loading?.value
+        store.addAttachments([file], for: owner)
+        XCTAssertTrue(store.draft.isEmpty)
+        await store.selectSession("A")
+        XCTAssertEqual(store.draft.text, "原稿")
+        XCTAssertEqual(store.draft.attachments.map(\.id), [file.id])
+        store.removeAttachment(id: file.id, for: store.draftOwner)
+        store.addAttachments([file], for: owner)
+        await mock.setFolderEntries(FolderEntries(browsable: true, files: [fresh]), bySubpath: [:])
+        let current = await store.loadScopeFolderRows(scope: a)
+        XCTAssertEqual(current, [fresh])
+        await folderGate.release()
+        await uploadGate.release()
+        let oldRows = await delayed.value
+        await uploading.value
+        let cached = await store.loadScopeFolderRows(scope: a)
+        XCTAssertTrue(oldRows.isEmpty)
+        XCTAssertEqual(cached, [fresh])
+        XCTAssertFalse(store.draft.hasMaterials)
+        XCTAssertNil(store.errorMessage)
+        let calls = await mock.sentCalls, uploads = await mock.uploadCalls, aborts = await mock.abortCalls
+        XCTAssertEqual(uploads.map(\.sessionId), ["A"])
+        XCTAssertTrue(calls.isEmpty && aborts.isEmpty)
+    }
+
+    @MainActor
+    func testR03LatestIdenticalQueryWinsAndLogoutInvalidatesSuspendedRequests() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        await mock.setSearch(GlobalSearchResult(cases: [.init(id: 1, title: "第一次")]))
+        let gate = await mock.pauseNext(.search)
+        let old = Task { await store.globalSearchCandidates(query: "同名") }
+        let suspended = await eventually { await gate.suspended }
+        XCTAssertTrue(suspended)
+        await mock.setSearch(GlobalSearchResult(cases: [.init(id: 1, title: "第二次")]))
+        let fresh = await store.globalSearchCandidates(query: "同名")
+        await gate.release()
+        let stale = await old.value
+        XCTAssertEqual(fresh.map(\.label), ["第二次"])
+        XCTAssertTrue(stale.isEmpty)
+        let owner = store.draftOwner
+        let exitGate = await mock.pauseNext(.search)
+        let search = Task { await store.globalSearchCandidates(query: "退出前") }
+        let requested = await eventually { await exitGate.suspended }
+        XCTAssertTrue(requested)
+        let history = await mock.pauseNext(.history)
+        await mock.setHistory([.init(messageId: 1, role: "user", content: "历史正文")], for: "B")
+        let load = store.beginSelection("B")
+        let loading = await eventually { await history.suspended }
+        XCTAssertTrue(loading)
+        store.invalidate()
+        await exitGate.release()
+        await history.release()
+        await load?.value
+        let afterLogout = await search.value
+        store.addAttachments([fileA], for: owner)
+        XCTAssertTrue(afterLogout.isEmpty && store.draft.isEmpty && store.messages.isEmpty && store.sessions.isEmpty)
+        XCTAssertFalse(store.isScopeConfirmed)
+        XCTAssertNil(store.currentSessionId)
+        XCTAssertNil(store.beginSelection("A"))
+    }
+
+    @MainActor
+    func testR03OnlyConfirmedDeletionExpiresTheTargetAndNotOtherSessions() async {
+        let mock = caseAPI()
+        let all = await mock.sessions
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A2")
+        store.setDraftText("同案另一稿", for: store.draftOwner)
+        await store.selectSession("A")
+        let owner = store.draftOwner
+        store.setDraftText("甲案文字", for: owner)
+        store.addAttachments([fileA], for: owner)
+        let saved = store.draft
+        await mock.setDeleteError(.network("离线"))
+        await store.deleteSession("A")
+        XCTAssertEqual(store.draft, saved)
+        await mock.setDeleteError(nil)
+        await mock.setSessions(all.filter { $0.sessionId != "A" })
+        await store.deleteSession("A") // deleted == 0 仍然不确定
+        XCTAssertEqual(store.draft, saved)
+        await mock.setSessions(all)
+        await store.deleteSession("A")
+        XCTAssertNil(store.currentSessionId)
+        XCTAssertTrue(store.draft.isEmpty)
+        XCTAssertFalse(store.sessions.contains { $0.sessionId == "A" })
+        await mock.setSessions(all)
+        await store.selectSession("A") // 即便服务端复用了 ID，也不能拿回已删除的稿。
+        store.addAttachments([fileA], for: owner)
+        XCTAssertTrue(store.draft.isEmpty)
+        await store.selectSession("A2")
+        XCTAssertEqual(store.draft.text, "同案另一稿")
+    }
+
+    @MainActor
+    func testR03LateCreationDoesNotTakeOverAnotherSelectionOrItsMaterials() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadSessions()
+        store.setDraftText("新稿", for: store.draftOwner)
+        let local = store.draft
+        let gate = await mock.pauseNext(.create)
+        let pending = Task { await store.newSession() }
+        let creating = await eventually { await gate.suspended }
+        XCTAssertTrue(creating)
+        await store.selectSession("B")
+        store.addAttachments([fileA], for: store.draftOwner)
+        let current = store.draft
+        await gate.release()
+        await pending.value
+        XCTAssertEqual(store.draft, current)
+        XCTAssertEqual(store.currentSessionId, "B")
+        XCTAssertEqual(store.otherLocalDrafts, [local])
+        let sends = await mock.sentCalls, uploads = await mock.uploadCalls
+        XCTAssertTrue(sends.isEmpty && uploads.isEmpty)
+    }
+
+    @MainActor
+    func testR07RefuseEachMaterialTypeAloneOrCombinedForEveryTextOnlyRoute() async throws {
+        for mode in [SendMode.background, .steer, .followUp] {
+            let mock = caseAPI()
+            let store = CopilotStore(api: mock)
+            await store.loadBackends()
+            await store.selectSession("A")
+            if mode != .background {
+                store.send(text: "正在运行")
+                let running = await eventually { await mock.sentCalls.count == 1 }
+                XCTAssertTrue(running && store.canSteer)
+            }
+            let owner = store.draftOwner, file = fileA
+            store.setDraftText("请核对材料", for: owner)
+            store.setBackgroundMode(mode == .background, for: owner)
+            for material in ["附件", "引用", "选段", "全部"] {
+                if material == "附件" || material == "全部" { store.addAttachments([file], for: owner) }
+                if material == "引用" || material == "全部" { store.addMention(caseFile) }
+                if material == "选段" || material == "全部" { store.setPendingQuote(caseQuote) }
+                let original = store.draft
+                store.dismissError()
+                XCTAssertNil(store.submit(store.intent(mode)), "\(mode) · \(material)")
+                XCTAssertEqual(store.draft, original)
+                XCTAssertTrue(store.errorMessage?.contains("普通发送") == true)
+                store.removeAttachment(id: file.id, for: owner)
+                store.clearMentions()
+                store.setPendingQuote(nil)
+            }
+            let tasks = await mock.submitTaskCalls, steers = await mock.steerCalls, follow = await mock.followUpCalls
+            let uploads = await mock.uploadCalls, messages = await mock.sentCalls
+            XCTAssertTrue(tasks.isEmpty && steers.isEmpty && follow.isEmpty && uploads.isEmpty)
+            XCTAssertEqual(messages.count, mode == .background ? 0 : 1)
+            await mock.yield(makeEvent("done") { $0.messageId = 8 })
+            await mock.finishStream()
+        }
+    }
+
+    @MainActor
+    func testR07OnlyPlainTextCreatesTaskAndTheBusinessOwnerComesFromTheSession() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadBackends()
+        for session in ["A", "C", "T", "chat"] {
+            await store.selectSession(session)
+            store.setBackgroundMode(true, for: store.draftOwner)
+            store.setDraftText("  请归纳  ", for: store.draftOwner)
+            await store.submit(store.intent())?.value
+            XCTAssertTrue(store.draft.isEmpty && store.recoverableSends.isEmpty)
+        }
+        let tasks = await mock.submitTaskCalls
+        XCTAssertEqual(tasks.map(\.message), Array(repeating: "请归纳", count: 4))
+        XCTAssertEqual(tasks.map(\.scope.kind), [.caseGroup, .contract, .caseGroup, .chat])
+        XCTAssertEqual(tasks.map(\.scope.refId), [1, 1, 1, nil])
+        let created = await mock.createdScopes, uploads = await mock.uploadCalls, sends = await mock.sentCalls
+        XCTAssertTrue(created.isEmpty && uploads.isEmpty && sends.isEmpty)
+        store.selectedModel = "仅前台可用"
+        store.setDraftText("仅此模型", for: store.draftOwner)
+        XCTAssertNil(store.submit(store.intent(.background)))
+        XCTAssertEqual(store.draft.text, "仅此模型")
+        await store.selectSession("unverified")
+        XCTAssertFalse(store.isScopeConfirmed)
+        XCTAssertNil(store.submit(store.intent(.background)))
+        let final = await mock.submitTaskCalls
+        XCTAssertEqual(tasks, final)
+    }
+
+    @MainActor
+    func testR07AmbiguousOwnersArchivedSessionsAndUnconfirmedTaskReceiptsKeepDrafts() async {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadBackends()
+        for session in [AgentSession(sessionId: "A"), .init(sessionId: "A", origin: "unknown", caseId: 1),
+                        .init(sessionId: "A", origin: "chat", contractId: 1), .init(sessionId: "A", origin: "case")] {
+            await mock.setSessions([session])
+            await store.loadSessions()
+            await store.selectSession("A")
+            XCTAssertFalse(store.isScopeConfirmed)
+            XCTAssertNil(store.submit(store.intent(.background)))
+        }
+        await mock.setSessions([.init(sessionId: "A", status: "archived", origin: "case", caseId: 1)])
+        await store.loadSessions()
+        await store.selectSession("A")
+        store.setDraftText("先检查", for: store.draftOwner)
+        XCTAssertNil(store.preview(store.intent()))
+        XCTAssertNil(store.preview(store.intent(.background)))
+        XCTAssertEqual(store.draft.text, "先检查")
+        await mock.setSessions([.init(sessionId: "A", status: "active", origin: "case", caseId: 1)])
+        await store.loadSessions()
+        await mock.setSubmitTaskReturn(.init(sessionId: "T", taskId: "test", taskState: "unknown"))
+        await store.submit(store.intent(.background))?.value
+        XCTAssertEqual(store.draft.text, "先检查")
+        XCTAssertTrue(store.errorMessage?.contains("未确认") == true)
+        let messages = await mock.sentCalls, tasks = await mock.submitTaskCalls
+        XCTAssertTrue(messages.isEmpty)
+        XCTAssertEqual(tasks.count, 1)
+    }
+
+    @MainActor
+    func testR07LateTaskDoesNotStealFocusAndFailureCanBeRecoveredBesideNewDraft() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadBackends()
+        await store.selectSession("A")
+        await mock.setSubmitTaskReturn(.init(sessionId: "T", taskId: "test", taskState: "queued"))
+        let gate = await mock.pauseNext(.task)
+        store.setDraftText("异步任务", for: store.draftOwner)
+        store.setBackgroundMode(true, for: store.draftOwner)
+        let intent = store.intent()
+        let task = try XCTUnwrap(store.submit(intent))
+        XCTAssertNil(store.submit(intent))
+        let pending = await eventually { await gate.suspended }
+        XCTAssertTrue(pending)
+        await store.selectSession("B")
+        store.setDraftText("乙案", for: store.draftOwner)
+        let original = store.draft
+        await gate.release()
+        await task.value
+        XCTAssertEqual(store.draft, original)
+        XCTAssertEqual(store.currentSessionId, "B")
+        await store.selectSession("A")
+        await mock.setTaskError(.network("超时"))
+        store.setBackgroundMode(true, for: store.draftOwner)
+        store.setDraftText("待确认", for: store.draftOwner)
+        let failed = try XCTUnwrap(store.submit(store.intent()))
+        store.setDraftText("新内容", for: store.draftOwner)
+        await failed.value
+        XCTAssertEqual(store.draft.text, "新内容")
+        let old = try XCTUnwrap(store.recoverableSends.first)
+        XCTAssertEqual(old.text, "待确认")
+        XCTAssertEqual(old.intent.mode, .background)
+        store.restoreSend(old.id, for: store.draftOwner)
+        XCTAssertEqual(store.draft.text, "新内容")
+        store.setDraftText("", for: store.draftOwner)
+        store.restoreSend(old.id, for: store.draftOwner)
+        XCTAssertEqual(store.draft.text, "待确认")
+        XCTAssertEqual(store.draft.sendMode, .background)
+        let count = await mock.submitTaskCalls.count
+        XCTAssertEqual(count, 2)
+    }
+
+    @MainActor
+    func testR07QueueRequiresReceiptAndCannotTurnIntoANewQuestion() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.loadBackends()
+        await store.selectSession("A")
+        store.setDraftText("问题", for: store.draftOwner)
+        let stream = try XCTUnwrap(store.submit(store.intent()))
+        let running = await eventually { await mock.sentCalls.count == 1 }
+        XCTAssertTrue(running)
+        store.setDraftText("补充", for: store.draftOwner)
+        for receipt in [SteerReceipt(success: false, disposition: "queued"), .init(success: true, disposition: "unknown")] {
+            await mock.setSteerResult(receipt)
+            await store.submit(store.intent(.steer))?.value
+            XCTAssertEqual(store.draft.text, "补充")
+            XCTAssertTrue(store.queuedSteers.isEmpty)
+            XCTAssertNotNil(store.errorMessage)
+        }
+        await mock.setQueueError(.http(status: 409, body: ""))
+        await store.submit(store.intent(.followUp))?.value
+        XCTAssertTrue(store.errorMessage?.contains("未送达") == true)
+        XCTAssertEqual(store.draft.text, "补充")
+        await mock.setQueueError(nil)
+        await mock.setSteerResult(.init(success: true, disposition: "queued"))
+        let gate = await mock.pauseNext(.queue)
+        let queue = try XCTUnwrap(store.submit(store.intent(.followUp)))
+        let waiting = await eventually { await gate.suspended }
+        XCTAssertTrue(waiting)
+        XCTAssertTrue(store.isSteering && store.queuedSteers.isEmpty)
+        store.setDraftText("下一句", for: store.draftOwner)
+        await gate.release()
+        await queue.value
+        XCTAssertEqual(store.queuedSteers, ["补充"])
+        let stale = store.intent(.steer)
+        await mock.yield(makeEvent("done") { $0.messageId = 8 })
+        await mock.finishStream()
+        await stream.value
+        XCTAssertNil(store.submit(stale))
+        XCTAssertEqual(store.draft.text, "下一句")
+        XCTAssertTrue(store.queuedSteers.isEmpty)
+        let calls = await mock.sentCalls, steers = await mock.steerCalls, follow = await mock.followUpCalls
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(steers.map(\.message), ["补充", "补充"])
+        XCTAssertEqual(follow.map(\.message), ["补充", "补充"])
+    }
+
+    @MainActor
+    func testR07QuickCardAndOldPreviewCannotSubmitUnreviewedMaterials() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        store.quickPrompt("新会话问题", for: store.draftOwner)
+        XCTAssertEqual(store.draft.text, "新会话问题")
+        XCTAssertNotNil(store.errorMessage)
+        await store.selectSession("A")
+        let owner = store.draftOwner
+        store.addAttachments([fileA], for: owner)
+        store.quickPrompt("卡片问题", for: owner)
+        XCTAssertEqual(store.draft.text, "卡片问题")
+        XCTAssertTrue(store.draft.hasMaterials)
+        let beforeEdit = try XCTUnwrap(store.preview(store.intent()))
+        store.setDraftText("确认后才能发", for: owner)
+        XCTAssertNil(store.confirm(beforeEdit))
+        let beforeModelChange = try XCTUnwrap(store.preview(store.intent()))
+        store.selectedModel = "另一个模型"
+        XCTAssertNil(store.confirm(beforeModelChange))
+        await store.selectSession("B")
+        store.quickPrompt("旧卡片", for: owner)
+        XCTAssertTrue(store.draft.isEmpty)
+        let sends = await mock.sentCalls, uploads = await mock.uploadCalls, created = await mock.createdScopes
+        XCTAssertTrue(sends.isEmpty && uploads.isEmpty && created.isEmpty)
+        store.quickPrompt("只问乙案", for: store.draftOwner)
+        let sent = await eventually { await mock.sentCalls.count == 1 }
+        XCTAssertTrue(sent)
+        let calls = await mock.sentCalls
+        XCTAssertEqual(calls.first?.message, "[当前业务：本案“仓库租赁” case_id=2]\n只问乙案")
+        await mock.yield(makeEvent("done") { $0.messageId = 9 })
+        await mock.finishStream()
+    }
+
+    @MainActor
+    func testR07UploadFailureAndUnconfirmedStreamNeverDiscardTheDraft() async throws {
+        let mock = caseAPI()
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.setDraftText("甲案", for: store.draftOwner)
+        store.setPendingQuote(caseQuote)
+        store.addMention(caseFile)
+        let file = fileA
+        store.addAttachments([file], for: store.draftOwner)
+        await mock.setUploadError(.network("附件不可达"))
+        await store.submit(store.intent())?.value
+        XCTAssertEqual(store.draft.text, "甲案")
+        XCTAssertEqual(store.draft.attachments, [DraftAttachment(file)])
+        XCTAssertEqual(store.draft.quote, caseQuote)
+        XCTAssertEqual(store.draft.mentions, [caseFile])
+        XCTAssertTrue(store.messages.isEmpty)
+        await mock.setUploadError(nil)
+        await mock.setUploadReceipt(.init(attachmentId: "wrong", filename: file.filename, size: file.data.count,
+                                         mime: file.mime, refOwnerKind: "case", refContractId: 2, refSubpath: "材料.pdf"))
+        await store.submit(store.intent())?.value
+        let before = await mock.sentCalls
+        XCTAssertTrue(before.isEmpty)
+        XCTAssertEqual(store.draft.attachments.first?.id, file.id)
+        store.removeAttachment(id: file.id, for: store.draftOwner)
+        let pending = try XCTUnwrap(store.submit(store.intent()))
+        let sent = await eventually { await mock.sentCalls.count == 1 }
+        XCTAssertTrue(sent)
+        store.setDraftText("不应被覆盖", for: store.draftOwner)
+        await mock.yield(makeEvent("done") { $0.messageId = 42; $0.sessionId = "B" })
+        await mock.finishStream()
+        await pending.value
+        XCTAssertEqual(store.draft.text, "不应被覆盖")
+        XCTAssertEqual(store.recoverableSends.map(\.text), ["甲案"])
+        XCTAssertEqual(store.recoverableSends.first?.draft.quote, caseQuote)
+        XCTAssertEqual(store.recoverableSends.first?.draft.mentions, [caseFile])
+        XCTAssertNotNil(store.errorMessage)
+    }
+
     @MainActor
     func testSendAppendsMessagesAndStreamsToDone() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1", title: "示例会话")],
+            sessions: [AgentSession(sessionId: "s1", title: "示例会话", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -505,7 +1299,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testSendUploadsAttachmentsBeforeSending() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -534,7 +1328,11 @@ final class StateCopilotStoreTests: XCTestCase {
         let expected = "请分析\n\n[已上传附件：材料.pdf (attachment_id=att-1)]\n[已上传附件：材料.pdf (attachment_id=att-1)]"
         let sent = await mock.sentCalls[0]
         XCTAssertEqual(sent.message, expected)
-        XCTAssertEqual(store.messages[0].content, expected)
+        XCTAssertEqual(store.messages[0].content, "请分析")
+        XCTAssertEqual(store.messages[0].attachmentNames, ["材料.pdf", "材料.pdf"])
+        let replay = Transcript.historyToMessages([AgentHistoryMessage(messageId: 8, role: "user", content: sent.message)])
+        XCTAssertEqual(replay.first?.content, store.messages[0].content)
+        XCTAssertEqual(replay.first?.attachmentNames, store.messages[0].attachmentNames)
 
         await mock.finishStream()
         let finished = await eventually { !store.isStreaming }
@@ -546,7 +1344,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testStopCancelsStreamAndCallsAbort() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -587,7 +1385,7 @@ final class StateCopilotStoreTests: XCTestCase {
             ],
         ]
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1"), AgentSession(sessionId: "s2")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: history,
             pendingApprovals: [
                 PendingApproval(approvalId: "a2", sessionId: "s1", toolName: "tool_a"),
@@ -620,7 +1418,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testErrorFrameMarksPlaceholderFailedAndSetsErrorMessage() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -645,7 +1443,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testSendMessageThrowMarksPlaceholderFailed() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -666,13 +1464,14 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testApproveAndAnswerRemoveCardsAfterSuccess() async {
         let mock = MockCopilotAPI(
-            sessions: [],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
         )
         let store = CopilotStore(api: mock)
 
+        await store.selectSession("s1")
         let approval = PendingApproval(approvalId: "ap-1", sessionId: "s1", toolName: "delete_file")
         store.approvals = [approval]
         await store.approve(approval, approved: true, reason: "同意")
@@ -712,7 +1511,7 @@ final class StateCopilotStoreTests: XCTestCase {
             actionLabel: nil
         )
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "old", title: "旧会话")],
+            sessions: [AgentSession(sessionId: "old", title: "旧会话", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: [],
@@ -746,7 +1545,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testRefreshBackgroundWritesBackground() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -765,7 +1564,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testCompleteRunRefreshesSessions() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -786,7 +1585,7 @@ final class StateCopilotStoreTests: XCTestCase {
         let latest = (1...200).map { AgentHistoryMessage(messageId: 100 + $0, role: "user", content: "问题\($0)") }
         let older: [AgentHistoryMessage] = [AgentHistoryMessage(messageId: 100, role: "user", content: "更早的问题")]
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1"), AgentSession(sessionId: "s2")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: ["s1": latest, "s2": latest],
             pendingApprovals: [],
             pendingQuestions: []
@@ -889,6 +1688,7 @@ final class StateCopilotStoreTests: XCTestCase {
         )
         let store = CopilotStore(api: mock)
         let scope = SessionScope(kind: .contract, refId: 9, title: "示例合同")
+        store.startDraft(scope: scope)
         let entries = await store.loadFolderEntries(scope: scope, subpath: "")
         XCTAssertEqual(entries?.files.map(\.name), ["根文件.pdf"])
 
@@ -904,9 +1704,9 @@ final class StateCopilotStoreTests: XCTestCase {
         )
         await hiddenMock.setFolderEntries(FolderEntries(browsable: false, message: "示例无权限"), bySubpath: [:])
         let hiddenStore = CopilotStore(api: hiddenMock)
-        let hiddenRows = await hiddenStore.loadScopeFolderRows(
-            scope: SessionScope(kind: .contract, refId: 10, title: "示例合同")
-        )
+        let hiddenScope = SessionScope(kind: .contract, refId: 10, title: "示例合同")
+        hiddenStore.startDraft(scope: hiddenScope)
+        let hiddenRows = await hiddenStore.loadScopeFolderRows(scope: hiddenScope)
         XCTAssertTrue(hiddenRows.isEmpty)
     }
 
@@ -932,7 +1732,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testErrorFrameRecordsCodeScopeDetailAndDismissClears() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -967,7 +1767,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testSelectSessionWhileStreamingAbortsPreviousSession() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1"), AgentSession(sessionId: "s2")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -989,7 +1789,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testPollingRequestedResumesAfterSelectSessionAndStopsOnNewSession() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1"), AgentSession(sessionId: "s2")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -1012,7 +1812,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testSendMultiLaneRoutesEventsByAgent() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -1049,24 +1849,22 @@ final class StateCopilotStoreTests: XCTestCase {
         XCTAssertTrue(store.activeLaneAgents.isEmpty)
     }
 
+    private func contractAPI() -> MockCopilotAPI {
+        MockCopilotAPI(sessions: [AgentSession(sessionId: "s1", origin: "contract", contractId: 8, scopeName: "示例")],
+                       history: [:], pendingApprovals: [], pendingQuestions: [])
+    }
+
     @MainActor
     func testSendInjectsBizHintAnchorAndKeepsBubbleClean() async {
-        let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
-            history: [:],
-            pendingApprovals: [],
-            pendingQuestions: []
-        )
+        let mock = contractAPI()
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
-        store.currentScope = SessionScope(kind: .contract, refId: 8, title: "示例")
-        store.currentScopeTitle = "示例"
         store.send(text: "问")
 
         XCTAssertEqual(store.messages[0].content, "问")
         XCTAssertEqual(store.messages[0].bizHint, BizHint(kind: "contract", title: "示例", refId: 8))
 
-        var matched = await eventually { await mock.sentCalls.count == 1 }
+        let matched = await eventually { await mock.sentCalls.count == 1 }
         XCTAssertTrue(matched)
         let sent = await mock.sentCalls[0]
         XCTAssertEqual(sent.message, "[当前业务：本委托“示例” contract_id=8]\n问")
@@ -1075,12 +1873,7 @@ final class StateCopilotStoreTests: XCTestCase {
 
     @MainActor
     func testSendInjectsPendingQuoteBlockAndRestoresBubbleQuote() async {
-        let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
-            history: [:],
-            pendingApprovals: [],
-            pendingQuestions: []
-        )
+        let mock = contractAPI()
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
         store.setPendingQuote(SelectionQuote(
@@ -1104,12 +1897,7 @@ final class StateCopilotStoreTests: XCTestCase {
 
     @MainActor
     func testSendInjectsPendingMentionsDedupedAndRestoresRefs() async {
-        let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
-            history: [:],
-            pendingApprovals: [],
-            pendingQuestions: []
-        )
+        let mock = contractAPI()
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
         let mention = MentionCandidate(
@@ -1144,7 +1932,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testUiActionFrameSubmitsReceiptAndShowsBanner() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []
@@ -1170,7 +1958,7 @@ final class StateCopilotStoreTests: XCTestCase {
     @MainActor
     func testUiSnapshotRequestFrameSubmitsSnapshot() async {
         let mock = MockCopilotAPI(
-            sessions: [AgentSession(sessionId: "s1")],
+            sessions: [AgentSession(sessionId: "s1", origin: "chat")],
             history: [:],
             pendingApprovals: [],
             pendingQuestions: []

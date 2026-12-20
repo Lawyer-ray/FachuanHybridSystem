@@ -51,6 +51,24 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 ```
 
+## Bot 草稿与发送回归
+
+在仓库根目录执行，修改 `project.yml` 或增删 App 源文件后先按上文重新生成工程。`FachuanBotTests` 是无宿主的 macOS 测试：编译正式 `AppModel`、`BotTabView` 和存储实现，注入虚构登录、拦截网络、使用独立偏好和临时密钥。它不启动正式 App 或恢复真实账号，也不能替代文件选择器授权和窗口交互验收。
+
+```bash
+export DB_NAME=test_fachuan_dev
+work="$(mktemp -d "${TMPDIR:-/tmp}/bot-check.XXXXXX")"
+swift test --package-path apple/FachuanKit --scratch-path "$work/kit" -j 4 \
+  --filter 'StateCopilotStoreTests|StateDraftBookTests|StateTranscriptTests|StateControlsTests|StateRecoveryTests|NetRegressionTests|NetAPIClientTests|NetLiveCopilotAPITests|NetAuthManagerTests|NetSSEClientTests|DomainFuncTests.testBuild'
+xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
+  -destination 'platform=macOS' -derivedDataPath "$work/bot-tests" CODE_SIGNING_ALLOWED=NO test
+```
+
+- **换案**：文字、附件、`@`、选段、后台开关一起切换。同案不同会话、两份本地新稿、不同账号或部署互不继承。已有会话需核实业务归属且历史加载成功才恢复私稿；旧的全局草稿和上次会话偏好保留原处，不自动认领。
+- **保存**：文字、引用、附件元数据和未确认快照保存在本机加密档案中。附件原件只在内存，重新登录或重启后标为「需重新选择」；移除占位并重新添加才可携带该附件发送。身份或存储保护不可用时提示「草稿仅本次可用」。
+- **发送**：可先预览。校验失败不上传、不清稿；已有内容时快捷卡只预填。只有普通发送支持材料，且拒绝跨业务引用。后台限默认配置的纯文本；插话、追问限支持排队的当前轮纯文本。无会话时普通发送保留本地稿，需显式新建会话。
+- **未确认**：先核对服务器是否已接收，避免重复提交。下一稿还没编辑时原稿会自动回到输入框；否则从「查看待发送内容」查看，处理完新稿后再「恢复上一稿」。恢复不会自动重发。
+
 ## 两个 Tab
 
 | Tab | 视图 | 说明 |
@@ -95,8 +113,8 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 | 消息 | 处理 |
 |---|---|
-| `{ "type": "tokenUpdate", "access": "…", "refresh": "…" }` | `AuthManager.save`（Keychain）+ 更新内存 token |
-| `{ "type": "logout" }` | `AuthManager.logout` + 清 WebView cookie/localStorage |
+| `{ "type": "tokenUpdate", "access": "…", "refresh": "…" }` | 新凭据先隔离旧 Store，经 `AuthManager.save` 和 `/organization/me` 确认身份后再挂载 Bot；已挂载时相同凭据回声不重建 |
+| `{ "type": "logout" }` | 清除本次登录的投影、订阅和通知，`AuthManager.logout` + 清 WebView cookie/localStorage |
 | `{ "type": "refresh", "id": N }` | 调 `AuthManager.refreshTokens()`，回 `window.__fachuanResolveRefresh(N, payload)` |
 
 ### 外链、白名单与存储
@@ -112,10 +130,10 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 - **已集成**：`KeychainStore` / `AuthManager`（单飞刷新，refresh 轮换落库）/ `APIClient` + `SSEClient` + `LiveCopilotAPI` / `Transcript` + `StreamAccumulator` + `CopilotStore` / `FachuanKitUI`（Theme + MessageRow + ComposerView + ApprovalSheet + QuestionSheet + SessionListView + BotChatView）/ `AppModel` 两 Tab 共用登录态。
 - **2026-12-20 对齐 Codex / Claude 的补齐**（详见 `CONTRACT.md` 末尾「2026-12-20 补齐」）：
-  - 状态闭环：8s 轮询（待审批 / 待答 / 后台清单）、轮次结束刷新会话列表、切会话发 abort、历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / folder-scope rows / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 回执。
-  - 多 agent 并排：`selectedAgents`（最多 5 栏，`MAX_ANSWERS=5`）、`StreamAccumulator.applyLane`、`MultiAnswerView`（宽 ≥600 并排，窄堆叠）；单栏路径逐字不变。
-  - 出站引用：发送时按 `currentScope` 注入 `[当前业务：…]`、`pendingQuote` → `[已引用选段：…]`、`pendingMentions` → `[已引用文件/目录：…]`、folder-ref 附件按 `Mention.refBlock` 拼块；本地 user 气泡同步拆成 `refs/quote/bizHint`。
-  - 渲染：Markdown 流式分块 memo、`[Kn]` 角标 + `CitationPopover`（kind/location/关键词高亮）、代码块复制/高亮、表格 TSV 复制、`ToolRowView`（六态 + 展开全文 + `ToolContent.format` + rewriting `DiffView`）、思考块计数、`MultiAnswerView`。
+  - 当前会话：默认 8s 轮询待审批、待答与后台清单，轮次结束刷新列表。仍是单活流，切到其他会话会停止已提交的流；只在上传时离开不发 `abort`。支持历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 回执。
+  - 多答基础：`selectedAgents`（最多 5 栏）、`StreamAccumulator.applyLane`、`MultiAnswerView`（宽 ≥600 并排，窄堆叠）。发送入口统一校验单栏与多栏快照，不代表已接通多选界面或多栏断线恢复。
+  - 出站引用：`OutgoingBuilder` 按发送快照组装「选段 → 业务提示与正文 → @ 引用 → 附件」。实时与历史用户气泡共用 `Transcript`，分开显示正文、选段、业务归属、引用和上传文件名。
+  - 消息行：实时和历史都展示引用、选段及上传文件名。`CitationPopover`、`ToolRowView` 和 `DiffView` 等组件已有实现，正式消息行仍展示静态来源和工具摘要。
   - 输入区：`@` 引用菜单（Mention.detectToken / MentionMenuView，含案件/合同/文件夹/文书）、`/` 技能 + 内置命令菜单（SlashMenuView）、QuotedBar / MentionChips、BackgroundRunsBar、FolderTreeSheet、SkillDrawerSheet、草稿按会话持久化、粘贴图片、附件拒绝提示、后台模式、审批/提问倒计时与 waiterDead 提示。
   - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
 - **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；Bot 收件人/BotWizard 未接（`/agent/bots` 接口在但原生 UI 未做）；`/review` 评审与 `/synthesis` 综合结论未接；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
@@ -125,13 +143,15 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 ```
 apple/
-├── project.yml                     # XcodeGen 工程定义（Fachuan / FachuanMac 两个 target + 两个 scheme）
+├── project.yml                     # XcodeGen 工程定义（Fachuan / FachuanMac / FachuanBotTests）
 ├── README.md
+├── Tests/Bot/                      # macOS 无宿主装配测试
 ├── Apps/
 │   ├── Shared/
 │   │   ├── Assets.xcassets         # 共享 AppIcon（iOS / macOS）
 │   │   ├── FachuanApp.swift        # @main + 两个 Tab
 │   │   ├── AppModel.swift          # AuthManager + CopilotStore + Web token 读写
+│   │   ├── ProtectedDraftStorage.swift  # 每个账号的设备私有密钥和加密草稿
 │   │   ├── BotTabView.swift        # 登录门 + BotChatView 绑定
 │   │   ├── WebTabView.swift        # WKWebView 跨平台封装 + nativeAuth 桥
 │   │   └── SettingsStore.swift     # UserDefaults + 环境变量
@@ -144,7 +164,7 @@ apple/
 ## 会话侧边栏与会话参数（2026-12-20）
 
 - 侧边栏按**项目（合同）→ 子项目（案件）**分组（`FachuanKit/SessionTree.swift` 的 `SessionTreeBuilder`，对齐 Web `groupSessions`）：通用对话 / 项目 / 子项目 / 后台任务；组头可折叠，右键可在项目/子项目下新建会话。
-- 顶部「归属条」与「＋」打开 `ScopePickerSheet`：选通用对话 / 项目（合同）/ 子项目（案件），新建会话即带上 `origin` + `contract_id`/`case_id`。
+- 顶部归属选择器可切到通用对话 / 项目（合同）/ 子项目（案件）的独立本地稿，不改绑旧会话。显式新建会话时按范围发送 `origin` 和相应的 `contract_id` / `case_id`，核实返回归属后才转入新会话。
 - 会话顶栏控件：Agent（`/agent/backends`）· 模型（该后端的 `models`）· 思考强度（`thinking_levels`：off/low/high/xhigh/max）· 上下文水位（`done` 事件或 `/stats`；点击调用 `/compact`）。
 - 会话参数在每次 `send` 时随 `agents: [{kind, model, thinking_level}]` 下发（后端 `AgentSpecIn.thinking_level` → `RunContext.thinking_level` → pydantic-ai / pi / dsh / antigravity）。
 - 本地验收：`FACHUAN_DEV_LOGIN='user:pass'` 在 DEBUG 构建下自动登录（避免手输）；`-ApplePersistenceIgnoreState YES` 可绕过上次窗口状态恢复异常。

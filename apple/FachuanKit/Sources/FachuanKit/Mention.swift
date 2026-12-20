@@ -3,7 +3,7 @@ import Foundation
 /// `@` / `/` 引用 token 的识别、替换与出站引用块构建（纯函数）。
 ///
 /// 对齐 `frontend/src/features/copilot/domain/mention.ts`。
-public struct MentionCandidate: Equatable, Sendable {
+public struct MentionCandidate: Codable, Equatable, Sendable {
     /// `"case"` / `"contract"` / `"document"` / `"folder"`
     public var kind: String
     public var refId: Int?

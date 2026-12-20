@@ -11,6 +11,14 @@ enum NotificationCenterBridge {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 
+    /// 仅撤回当前登录期间由 Bot 投递的提醒，不干扰别的通知。
+    static func withdraw(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+    }
+
     /// 立即发一条本地通知（0.1s 触发器：`UNNotificationRequest` 不接受 0 延迟）。
     static func post(title: String, body: String, identifier: String = UUID().uuidString) {
         let content = UNMutableNotificationContent()

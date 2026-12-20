@@ -18,6 +18,8 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 30
+    env:
+      DB_NAME: test_fachuan_dev
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -34,3 +36,7 @@ jobs:
         run: |
           xcodegen generate
           xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Test Bot account and draft isolation (no app host)
+        working-directory: apple
+        run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test

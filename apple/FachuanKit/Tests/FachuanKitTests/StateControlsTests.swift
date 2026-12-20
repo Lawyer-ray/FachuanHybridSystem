@@ -17,7 +17,7 @@ final class StateControlsTests: XCTestCase {
         func setRegenerateHistory(_ rows: [AgentHistoryMessage]) { historyAfterRegenerate = rows }
 
         func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
-            [AgentSession(sessionId: "s1", title: "示例")]
+            [AgentSession(sessionId: "s1", title: "示例", origin: "chat")]
         }
         func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
             AgentSession(sessionId: "s-new")
@@ -25,7 +25,10 @@ final class StateControlsTests: XCTestCase {
         func renameSession(sessionId: String, title: String) async throws -> AgentSession { AgentSession(sessionId: sessionId, title: title) }
         func deleteSession(sessionId: String) async throws -> Int { 1 }
         func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage] { historyAfterRegenerate }
-        func fetchBackends() async throws -> [BackendOption] { [] }
+        func fetchBackends() async throws -> [BackendOption] {
+            [BackendOption(kind: "pi", label: "示例", description: "", available: true, reason: "",
+                           capabilities: BackendCapabilities(steer: true))]
+        }
         func sessionStats(sessionId: String) async throws -> SessionStats {
             SessionStats(outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
                          contextUsedTokens: nil, contextTotalTokens: nil, contextPercent: nil)
@@ -113,7 +116,7 @@ final class StateControlsTests: XCTestCase {
         let store = CopilotStore(api: mock)
         await store.loadSessions()
         await store.selectSession("s1")
-        store.selectedBackend = "pi"
+        await store.loadBackends()
         store.send(text: "问")
         _ = await eventually { await mock.hasContinuation() }
         await store.steer(text: "  插话内容  ")
@@ -131,7 +134,7 @@ final class StateControlsTests: XCTestCase {
         await mock.setSteerError(.http(status: 409, body: ""))
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
-        store.selectedBackend = "pi"
+        await store.loadBackends()
         store.send(text: "问")
         _ = await eventually { await mock.hasContinuation() }
         await store.steer(text: "插话")
@@ -144,7 +147,7 @@ final class StateControlsTests: XCTestCase {
         let mock = ControlMock()
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
-        store.selectedBackend = "pi"
+        await store.loadBackends()
         store.send(text: "问")
         _ = await eventually { await mock.hasContinuation() }
         await store.followUp(text: "追问")
@@ -227,10 +230,10 @@ final class StateControlsTests: XCTestCase {
     }
 
     @MainActor
-    func testRegenerateRequiresServerId() {
+    func testRegenerateRequiresServerId() async {
         let mock = ControlMock()
         let store = CopilotStore(api: mock)
-        store.currentSessionId = "s1"
+        await store.selectSession("s1")
         store.messages = [CopilotMessage(id: "local-1", role: .assistant, content: "未落库")]
         store.regenerate(fromMessageId: 999, mode: .regenerate)
         XCTAssertEqual(store.errorMessage, "这条回答还没落库，暂时不能重生成")
@@ -300,7 +303,9 @@ final class StateRecoveryTests: XCTestCase {
         func failNow() { continuation?.finish(throwing: FachuanAPIError.network("连接中断")); continuation = nil }
         func finish() { continuation?.finish(); continuation = nil }
 
-        func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] { [] }
+        func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
+            [AgentSession(sessionId: "s1", origin: "chat")]
+        }
         func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession { AgentSession(sessionId: "s1") }
         func renameSession(sessionId: String, title: String) async throws -> AgentSession { AgentSession(sessionId: sessionId, title: title) }
         func deleteSession(sessionId: String) async throws -> Int { 1 }

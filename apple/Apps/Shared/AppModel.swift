@@ -6,194 +6,265 @@ import FachuanKit
 import AppKit
 #endif
 
-/// 应用级模型：登录态（AuthManager）、Bot 会话状态（CopilotStore）与 Web Tab 共用的 token 读取。
-///
-/// **Token 单点**：只有 `AuthManager` 调 `/token/refresh`（后端 refresh 轮换 + 黑名单）。
-/// WebView 里的前端把刷新请求经 `nativeAuth` 桥交给原生（`refreshHandler`），
-/// 原生刷新完成后经 `AuthManager.setTokenChangeHandler` 回调这里更新 `tokens`，
-/// 再由 WebTabView 重新注入 localStorage。
+protocol AppAuthentication: TokenStore {
+    func setTokenChangeHandler(_ handler: (@Sendable (TokenPair?) -> Void)?) async
+    func login(username: String, password: String) async throws -> LawyerUser
+    func restoreSession() async -> LawyerUser?
+    func logout() async
+}
+
+extension AuthManager: AppAuthentication {}
+
+/// 旧 Store 已发起的请求（包括 SSE 的 401 重放）不能借用新登录的凭据。
+/// 不持有 token 副本，也不另开刷新通道。
+@MainActor
+final class LoginCredentials: RequestCredentials {
+    private let auth: any AppAuthentication
+    private var valid = true
+
+    init(_ auth: any AppAuthentication) { self.auth = auth }
+    func invalidate() { valid = false }
+
+    func accessToken() async throws -> String? {
+        guard valid, !Task.isCancelled else { throw CancellationError() }
+        let token = await auth.accessToken()
+        guard valid, !Task.isCancelled else { throw CancellationError() }
+        guard let token, !token.isEmpty else { throw FachuanAPIError.unauthorized }
+        return token
+    }
+
+    func refreshTokens() async throws -> TokenPair {
+        guard valid, !Task.isCancelled else { throw CancellationError() }
+        let pair = try await auth.refreshTokens()
+        guard valid, !Task.isCancelled else { throw CancellationError() }
+        return pair
+    }
+}
+
+/// 应用级模型：Bot 和 Web 共用 AuthManager。每次身份交接都先收回旧代次的读写权。
 @MainActor
 @Observable
 final class AppModel {
     let settings: SettingsStore
-    // 一次运行使用固定的服务对，避免修改设置的过程中把凭证发到另一台服务器。
+    // 一次运行使用固定的服务对，避免修改设置时把凭证发到另一台服务器。
     let apiURL: URL
     let webURL: URL
     let session: URLSession
     let webDataStore = WKWebsiteDataStore.nonPersistent()
     var needsAccessVerification = false
-    private let authManager: AuthManager
+    private let authManager: any AppAuthentication
+    private let makeDraftStorage: () -> any DraftStorage
+    private var credentials: LoginCredentials?
+    private var loginEpoch = UUID()
+    private var bootstrap: Task<Void, Never>?
+    private var webLogin: Task<Void, Never>?
+    private var signingOut: Task<Void, Never>?
+    private var notificationIDs: [String] = []
+    private var restoreStarted = false
 
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
     private(set) var isRestoring = true
-    /// WebView 注入用的最新 token（来源：Keychain / AuthManager 回调）。
     private(set) var tokens: (access: String, refresh: String)?
     var isLoggingIn = false
     var loginError: String?
 
-    init(settings: SettingsStore) {
+    init(settings: SettingsStore, session: URLSession = URLSession(configuration: .ephemeral),
+         auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil) {
         self.settings = settings
         apiURL = settings.apiBaseURLValue
         webURL = settings.webURLValue
-        session = URLSession(configuration: .ephemeral)
+        self.session = session
         // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
         let account = apiURL.absoluteString == "https://app.xlaw.top/api/v1"
             ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
-        authManager = AuthManager(store: KeychainStore(account: account), baseURL: apiURL, session: session)
+        authManager = auth ?? AuthManager(store: KeychainStore(account: account), baseURL: apiURL, session: session)
+        makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
     }
 
     // MARK: - Session lifecycle
 
-    func restore() async {
-        guard isRestoring else { return }
+    private func observeTokens(_ epoch: UUID) async {
         await authManager.setTokenChangeHandler { [weak self] pair in
             Task { @MainActor in
-                self?.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
+                guard let self, self.loginEpoch == epoch else { return }
+                self.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
+                if pair == nil, self.user != nil { self.detachAccount() }
             }
         }
-        let restored = await authManager.restoreSession()
-        user = restored
-        if restored != nil {
-            await refreshTokensFromKeychain()
-            makeStore()
-        }
-        isRestoring = false
+    }
+
+    func restore() async {
+        guard !restoreStarted, isRestoring else { return }
+        restoreStarted = true
+        let epoch = loginEpoch
+        await observeTokens(epoch)
+        guard epoch == loginEpoch else { return }
+        if let restored = await authManager.restoreSession() { await attach(restored, epoch: epoch) }
+        if epoch == loginEpoch { isRestoring = false }
     }
 
     func login(username: String, password: String) async {
         guard !isLoggingIn else { return }
+        detachAccount()
+        let epoch = loginEpoch
         isLoggingIn = true
         loginError = nil
-        defer { isLoggingIn = false }
+        defer { if epoch == loginEpoch { isLoggingIn = false } }
+        await signingOut?.value
+        guard epoch == loginEpoch else { return }
+        await observeTokens(epoch)
+        guard epoch == loginEpoch else { return }
         do {
             let loggedIn = try await authManager.login(username: username, password: password)
-            user = loggedIn
-            await refreshTokensFromKeychain()
-            makeStore()
+            await attach(loggedIn, epoch: epoch)
         } catch {
+            guard epoch == loginEpoch else { return }
             needsAccessVerification = (error as? FachuanAPIError) == .accessVerificationRequired
             loginError = Self.describe(error)
         }
     }
 
-    func logout() async {
-        await authManager.logout()
-        user = nil
+    private func detachAccount() {
+        loginEpoch = UUID()
+        credentials?.invalidate()
+        credentials = nil
+        bootstrap?.cancel()
+        bootstrap = nil
+        webLogin?.cancel()
+        webLogin = nil
+        store?.invalidate()
         store = nil
+        user = nil
         tokens = nil
+        isLoggingIn = false
+        isRestoring = false
+        NotificationCenterBridge.withdraw(notificationIDs)
+        notificationIDs = []
+    }
+
+    func logout() async {
+        webLogout()
+        await signingOut?.value
+    }
+
+    func webLogout() {
+        detachAccount()
+        signingOut = Task { [authManager, signingOut] in
+            await signingOut?.value
+            await authManager.logout()
+        }
     }
 
     // MARK: - Shell settings
 
-    /// 上次打开的会话 id（存在 `SettingsStore`，重启后恢复）。
-    var lastSessionId: String? {
-        get { settings.lastSessionId }
-        set { settings.lastSessionId = newValue }
-    }
+    var lastSessionId: String? { store?.lastDraftKey?.sessionID }
 
-    /// 主会话在 BotTabView 选会话后调用：切会话并记住它（重启后恢复这个会话）。
-    func selectSession(_ id: String) async {
-        guard let store else { return }
-        await store.selectSession(id)
-        settings.lastSessionId = id
-    }
+    func selectSession(_ id: String) async { await store?.selectSession(id) }
 
-    /// 任务完成等需要提醒时发本地通知；设置里关了「系统通知」就静默。
     func postNotification(title: String, body: String) {
-        guard settings.notificationsEnabled else { return }
-        NotificationCenterBridge.post(title: title, body: body)
+        guard user != nil, settings.notificationsEnabled else { return }
+        let id = UUID().uuidString
+        notificationIDs.append(id)
+        NotificationCenterBridge.post(title: title, body: body, identifier: id)
     }
 
-    /// 把设置里的外观选择落到 App 级（`NSApp.appearance`）。
-    /// iOS 无此概念：SwiftUI 侧靠 `.preferredColorScheme` 应用，所以这里空操作。
     func applyAppearance() {
         #if os(macOS)
         switch settings.appearance {
-        case "light":
-            NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark":
-            NSApp.appearance = NSAppearance(named: .darkAqua)
-        default:
-            NSApp.appearance = nil
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        default: NSApp.appearance = nil
         }
         #endif
     }
 
-    /// 供 WebTab 的 refreshHandler 调用：走 AuthManager 的单飞刷新（唯一刷新方）。
-    func refreshTokensForWeb() async -> (access: String, refresh: String)? {
-        guard let pair = try? await authManager.refreshTokens() else { return nil }
-        let value = (access: pair.access, refresh: pair.refresh)
-        tokens = value
-        return value
-    }
-
-    private func refreshTokensFromKeychain() async {
-        if let access = await authManager.accessToken(),
-           let refresh = await authManager.refreshToken(),
-           !access.isEmpty, !refresh.isEmpty {
-            tokens = (access: access, refresh: refresh)
-        } else {
-            tokens = nil
-        }
-    }
-
     // MARK: - Bot store
 
-    private func makeStore() {
-        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: authManager, session: session)
-        let created = CopilotStore(api: api)
+    private func attach(_ identity: LawyerUser, epoch: UUID) async {
+        guard epoch == loginEpoch else { return }
+        guard identity.isActive != false else {
+            webLogout()
+            loginError = "当前账号不可用，请重新登录。"
+            return
+        }
+        let access = await authManager.accessToken()
+        let refresh = await authManager.refreshToken()
+        guard epoch == loginEpoch else { return }
+        guard let access, let refresh, !access.isEmpty, !refresh.isEmpty else {
+            loginError = "当前登录不可用，请重新登录。"
+            return
+        }
+        needsAccessVerification = false
+        loginError = nil
+        tokens = (access, refresh)
+        user = identity
+        let source = LoginCredentials(authManager)
+        credentials = source
+        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session)
+        let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
+        let created = CopilotStore(api: api, account: account, storage: account.isPersistent ? makeDraftStorage() : nil)
         store = created
-        Task { [weak self] in
+        let initial = created.draftOwner
+        let preferred = created.lastDraftKey
+        bootstrap = Task {
             await created.loadBackends()
+            guard !Task.isCancelled else { return }
             await created.loadSessions()
+            guard !Task.isCancelled else { return }
             await created.loadScopeOptions()
-            if created.currentSessionId == nil {
-                // 先回上次的会话，不在了（或没存过）再回落第一条。
-                let preferred = self?.settings.lastSessionId
-                if let preferred, created.sessions.contains(where: { $0.sessionId == preferred }) {
-                    await created.selectSession(preferred)
-                } else if let first = created.sessions.first {
-                    await created.selectSession(first.sessionId)
-                }
-            }
-            // 只在真的选中了会话时记住它：会话列表拉取失败（空列表）不能把存过的值抹掉。
-            if let current = created.currentSessionId {
-                self?.settings.lastSessionId = current
+            guard !Task.isCancelled, created.draftOwner == initial, created.draft.revision == 0 else { return }
+            if let preferred, preferred.sessionID == nil,
+               created.otherLocalDrafts.contains(where: { $0.key == preferred }) {
+                created.selectLocalDraft(preferred)
+            } else if let id = preferred?.sessionID, created.sessions.contains(where: { $0.sessionId == id }) {
+                await created.selectSession(id)
+            } else if let first = created.sessions.first {
+                await created.selectSession(first.sessionId)
             }
         }
     }
 
     // MARK: - WebView bridge
 
-    /// Web Tab 登录成功（nativeAuth 桥 tokenUpdate）：把 token 写进 Keychain **并**
-    /// 拉 /organization/me + 建 store —— 否则 Bot Tab 仍 user == nil，再要求登录一次。
+    func refreshTokensForWeb() async -> (access: String, refresh: String)? {
+        let epoch = loginEpoch
+        guard let pair = try? await authManager.refreshTokens(), epoch == loginEpoch else { return nil }
+        tokens = (pair.access, pair.refresh)
+        return tokens
+    }
+
+    /// Web 可能已换号，不能在旧 Store 上覆盖 user。相同凭据的回声不重建会话。
     func saveWebTokens(access: String, refresh: String) {
-        tokens = (access: access, refresh: refresh)
-        Task { [weak self, authManager] in
-            await authManager.save(tokens: TokenPair(access: access, refresh: refresh))
-            if let me = await authManager.restoreSession() {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.user = me
-                    if self.store == nil { self.makeStore() }
+        guard !access.isEmpty, !refresh.isEmpty else { return }
+        if tokens?.access == access, tokens?.refresh == refresh,
+           store != nil || isRestoring || isLoggingIn { return }
+        // 上次 /me 暂时不可用时没有可复用的 Store，相同凭据也要允许重新确认身份。
+        detachAccount()
+        let epoch = loginEpoch
+        isRestoring = true
+        loginError = nil
+        tokens = (access, refresh)
+        webLogin = Task { [weak self, authManager] in
+            guard let self else { return }
+            defer {
+                if self.loginEpoch == epoch {
+                    self.isRestoring = false
+                    self.webLogin = nil
                 }
             }
+            await self.signingOut?.value
+            guard self.loginEpoch == epoch else { return }
+            await self.observeTokens(epoch)
+            guard self.loginEpoch == epoch else { return }
+            await authManager.save(tokens: TokenPair(access: access, refresh: refresh))
+            guard self.loginEpoch == epoch else { return }
+            guard let me = await authManager.restoreSession() else {
+                if self.loginEpoch == epoch { self.loginError = "未能确认 Web 登录身份，请重新登录。" }
+                return
+            }
+            await self.attach(me, epoch: epoch)
         }
-    }
-
-    func webLogout() {
-        user = nil
-        store = nil
-        tokens = nil
-        Task { [authManager] in
-            await authManager.logout()
-        }
-    }
-
-    /// 登录态变化时（Web 侧 refresh 成功）刷新 user 与 store 的引用
-    func ensureStoreIfNeeded() {
-        if user != nil && store == nil { makeStore() }
     }
 
     private static func describe(_ error: Error) -> String {

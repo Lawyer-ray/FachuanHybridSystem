@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-/// 壳层设置：API 基地址、Web 入口地址、上次会话 id、外观、通知开关、默认后端。
+/// 壳层设备设置。上次选择属于登录账号，随受保护的草稿档案保存。
 ///
 /// 持久化在 `UserDefaults`；环境变量 `FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL`
 /// 优先于 `UserDefaults`（便于本地联调与 CI 覆盖，环境变量值不写回 `UserDefaults`）。
@@ -25,7 +25,6 @@ final class SettingsStore: ObservableObject {
     private enum DefaultsKey {
         static let apiBaseURL = "fachuan.apiBaseURL"
         static let webURL = "fachuan.webURL"
-        static let lastSessionId = "fachuan.lastSessionId"
         static let appearance = "fachuan.appearance"
         static let notificationsEnabled = "fachuan.notificationsEnabled"
         static let defaultBackend = "fachuan.defaultBackend"
@@ -37,16 +36,6 @@ final class SettingsStore: ObservableObject {
 
     @Published var webURL: String {
         didSet { defaults.set(webURL, forKey: DefaultsKey.webURL) }
-    }
-
-    @Published var lastSessionId: String? {
-        didSet {
-            if let lastSessionId, !lastSessionId.isEmpty {
-                defaults.set(lastSessionId, forKey: DefaultsKey.lastSessionId)
-            } else {
-                defaults.removeObject(forKey: DefaultsKey.lastSessionId)
-            }
-        }
     }
 
     /// 外观："system" / "light" / "dark"（只读自 `UserDefaults`，不读环境变量）。
@@ -73,7 +62,6 @@ final class SettingsStore: ObservableObject {
         self.defaults = defaults
         let storedAPIBaseURL = defaults.string(forKey: DefaultsKey.apiBaseURL)
         let storedWebURL = defaults.string(forKey: DefaultsKey.webURL)
-        let storedSessionId = defaults.string(forKey: DefaultsKey.lastSessionId)
         let storedAppearance = defaults.string(forKey: DefaultsKey.appearance)
         let storedDefaultBackend = defaults.string(forKey: DefaultsKey.defaultBackend)
 
@@ -84,7 +72,6 @@ final class SettingsStore: ObservableObject {
         self.webURL = SettingsStore.nonEmpty(environment[EnvironmentKey.webURL])
             ?? SettingsStore.nonEmpty(storedWebURL)
             ?? SettingsStore.defaultWebURL
-        self.lastSessionId = SettingsStore.nonEmpty(storedSessionId)
         self.appearance = SettingsStore.nonEmpty(storedAppearance) ?? SettingsStore.defaultAppearance
         // `bool(forKey:)` 在键不存在时返回 false，所以用 object(forKey:) 区分「未设置」与「关了」。
         self.notificationsEnabled = (defaults.object(forKey: DefaultsKey.notificationsEnabled) as? Bool) ?? true

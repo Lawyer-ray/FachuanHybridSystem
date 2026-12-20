@@ -18,10 +18,10 @@ enum FachuanEndpoint {
 /// `/api/v1` JSON 客户端：自动注入 Bearer token，401 刷新后重放一次。
 public struct APIClient: Sendable {
     public let baseURL: URL
-    public let tokenStore: any TokenStore
+    public let tokenStore: any RequestCredentials
     public let session: URLSession
 
-    public init(baseURL: URL, tokenStore: any TokenStore, session: URLSession = .shared) {
+    public init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared) {
         self.baseURL = baseURL
         self.tokenStore = tokenStore
         self.session = session
@@ -112,8 +112,8 @@ public struct APIClient: Sendable {
         return request
     }
 
-    func authorizedRequest(_ baseRequest: URLRequest) async -> URLRequest {
-        let token = await tokenStore.accessToken()
+    func authorizedRequest(_ baseRequest: URLRequest) async throws -> URLRequest {
+        let token = try await tokenStore.accessToken()
         return authorizedRequest(baseRequest, accessToken: token)
     }
 
@@ -148,8 +148,7 @@ public struct APIClient: Sendable {
     }
 
     func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
-        let initialToken = await tokenStore.accessToken()
-        var attempt = authorizedRequest(request, accessToken: initialToken)
+        var attempt = try await authorizedRequest(request)
         var (data, http) = try await perform(attempt)
 
         if http.statusCode == 401 {

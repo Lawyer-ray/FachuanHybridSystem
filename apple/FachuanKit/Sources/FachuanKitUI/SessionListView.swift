@@ -270,7 +270,6 @@ public struct SessionListView: View {
         .contextMenu {
             if group.kind == .contract, let refId = group.refId {
                 Button {
-                    onSelectScope(SessionScope(kind: .contract, refId: refId, title: group.label))
                     onNewSession(SessionScope(kind: .contract, refId: refId, title: group.label))
                 } label: {
                     Label("在此项目新建会话", systemImage: "plus.bubble")
@@ -278,7 +277,6 @@ public struct SessionListView: View {
             }
             if group.kind == .caseGroup, let refId = group.refId {
                 Button {
-                    onSelectScope(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
                     onNewSession(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
                 } label: {
                     Label("在此子项目新建会话", systemImage: "plus.bubble")
@@ -356,7 +354,7 @@ public struct SessionListView: View {
                     }
                 }
         } else {
-            HStack(alignment: .center, spacing: FachuanSpacing.xs) {
+            Button { onSelect(session.sessionId) } label: {
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(displayTitle(session))
@@ -372,17 +370,18 @@ public struct SessionListView: View {
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 6)
+                .padding(.trailing, FachuanSpacing.xs)
+                .padding(.vertical, 4)
+                .background(
+                    isCurrent ? FachuanColor.muted : Color.clear,
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.leading, 6)
-            .padding(.trailing, FachuanSpacing.xs)
-            .padding(.vertical, 4)
-            .background(
-                isCurrent ? FachuanColor.muted : Color.clear,
-                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { onSelect(session.sessionId) }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
             .contextMenu {
                 if onRename != nil {
                     Button {

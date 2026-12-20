@@ -21,10 +21,15 @@ apple/
 │   │   ├── APIClient.swift        # kit-net lane
 │   │   ├── SSEClient.swift        # kit-net lane
 │   │   ├── LiveCopilotAPI.swift   # kit-net lane
-│   │   ├── Transcript.swift       # kit-state lane
-│   │   └── CopilotStore.swift     # kit-state lane
+│   │   ├── Transcript.swift       # 出站块与历史气泡
+│   │   ├── ComposerDraft.swift    # 账号、草稿键、选择代次与整稿
+│   │   ├── DraftBook.swift        # 编辑区、未确认快照与 DraftStorage 接口
+│   │   ├── OutgoingBuilder.swift  # 发送快照、校验与纯组装
+│   │   ├── CopilotStore+Drafts.swift
+│   │   └── CopilotStore.swift     # 会话选择、提交与流式状态
 │   ├── Sources/FachuanKitUI/      # ui-bot lane（SwiftUI 视图，不直接依赖 CopilotStore）
 │   └── Tests/FachuanKitTests/     # 各自写自己模块的测试（文件名前缀区分）
+├── Tests/Bot/                     # 无宿主 macOS 装配测试（FachuanBotTests）
 └── Apps/
     ├── Shared/                    # 两平台共享的 App 入口/壳（apps-shell lane）
     ├── iOS/                       # iOS 专属（Info.plist 等）
@@ -32,7 +37,7 @@ apple/
 ```
 
 **硬规则**：每个 lane 只写自己列出的文件；要改 `Models.swift` / `Contracts.swift` 先在交付说明里
-写清原因，由主会话统一改。测试命令：`cd apple/FachuanKit && swift build && swift test`（macOS 上跑）。
+写清原因，由主会话统一改。按 [README 的定向命令](README.md#bot-草稿与发送回归) 执行包和装配测试，显式使用 `DB_NAME=test_fachuan_dev`。
 
 ## 后端契约（唯一来源：`backend/openapi.json` + 前端 `src/features/copilot/*`）
 
@@ -44,8 +49,8 @@ apple/
 | 登录 | `POST /token/pair` | `{username, password}` → `{access, refresh, username}`；401=密码错 |
 | 刷新 | `POST /token/refresh` | `{refresh}` → `{access, refresh?}`；**轮换+黑名单**，新 refresh 必须落库 |
 | 当前用户 | `GET /organization/me` | → `LawyerUser` |
-| 会话列表 | `GET /agent/sessions?limit=50` | → `[AgentSession]` |
-| 新建会话 | `POST /agent/sessions` | `{title?, agent_kind?}` → `AgentSession` |
+| 会话列表 | `GET /agent/sessions?limit=200` | → `[AgentSession]`；按 `origin` 与 `case_id` / `contract_id` 核实归属 |
+| 新建会话 | `POST /agent/sessions` | `{title?, agent_kind?, origin, case_id?, contract_id?}` → `AgentSession` |
 | 重命名 | `PATCH /agent/sessions/{id}` | `{title}` |
 | 删除 | `DELETE /agent/sessions/{id}` | |
 | 历史消息 | `GET /agent/sessions/{id}/messages?limit=200[&before_id=]` | → `[AgentHistoryMessage]` |
@@ -77,7 +82,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   `compaction` / `citations` / `error` / `unknown` / `done`。
 - 原生 Bot 必须处理：`delta`、`thinking`、`done`、`error`、`citations`、`tool_call`、`tool_result`、
   `tool_cancelled`、`usage`、`approval_request`、`question_request`、`activity`、`compaction`、`meta`；
-  `ui_action` / `ui_snapshot_request` 忽略（原生 Tab 没有 Web DOM）。
+  `ui_action` / `ui_snapshot_request` 仅按原生能力回执，不执行 Web DOM 操作。
 - `done.session_id`、`done.message_id`、`done.finish_reason`（`ok|degraded|error|cancelled`）、
   `done.context_used_tokens/context_total_tokens` 是收尾字段。
 - 历史消息 `metadata` 的已知键：`model`、`truncated`、`citations`、`finish_reason`、`rating`、
@@ -93,8 +98,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 [已引用选段："<text>" (contract_id=<N>|case_id=<N>, subpath="<path>")]
 [已上传附件：<name> (attachment_id=<id>)]
 ```
-注：最后一种附件引用块由 `outgoing.ts` 拼接（模型据此调 `read_agent_attachment`），
-kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/选段）。
+Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 → @ 引用 → 附件块**。文件 ID 只取本轮上传回执，正文内的协议标记不授予材料权限。`Transcript.userBubble` 同时用于实时和历史气泡；普通上传显示 `attachmentNames`，引用型回执拆为 `refs`。预览和报文共用 `outgoingQuoteText` 折行、替换引号、按完整字符截到 400 个 UTF-16 单位后加省略标记。
 
 ## Swift 侧结构（lane 接口）
 
@@ -110,8 +114,9 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
   - `func accessToken() async -> String?`（过期则先 `refreshTokens()`）
   - `func refreshTokens() async throws -> TokenPair`（**单飞**：actor 内 if 刷新中 等同一任务；成功后写回 Keychain）
   - `func save(tokens:) / clear()`
-- `public final class APIClient: @unchecked Sendable`（或 struct）：
-  - `init(baseURL: URL, tokenStore: any TokenStore, session: URLSession = .shared)`
+- `RequestCredentials` 只允许读 access 和请求刷新；`TokenStore` 在此基础上提供保存和清除。正式 Bot 的 `LoginCredentials` 绑定本次登录，每次 `await` 前后验证是否仍有效，旧请求不能借新账号的凭据重放。刷新仍由 `AuthManager` 单飞处理。
+- `public struct APIClient: Sendable`：
+  - `init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared)`
   - `func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T`
   - `func post<T: Decodable, B: Encodable>(_ path: String, body: B) async throws -> T`
   - `func post<T: Decodable>(_ path: String) async throws -> T`
@@ -132,7 +137,16 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 - 测试（`Tests/FachuanKitTests/` 前缀 `Net*`）：用 `URLProtocol` stub 或本地 `NWListener` 不需要；
   用 `URLProtocol` mock 测 401 刷新重放、SSE 分帧解析（含跨 chunk 中文 UTF-8、EOF 残帧、`id:` 行）。
 
-### kit-state（`Sources/FachuanKit/{Transcript,CopilotStore}.swift`）
+### kit-state（`Sources/FachuanKit/`）
+
+#### 草稿与提交（A0–A2）
+
+- `AccountNamespace` 由 API 的 scheme、host、有效端口、网络层实际部署路径、稳定用户 ID 和可选租户 ID 生成。身份不可靠时分配本次登录的独立内存空间，不读取历史档案。`DraftKey` 再加会话 ID 或独立本地 UUID、业务种类和 ID；重命名不换键，`task` 按案件优先、合同次之确定业务。未知归属不等于通用对话。
+- `ComposerDraft` 统一文字、`DraftAttachment`、`MentionCandidate`、`SelectionQuote` 与模式。每次有效编辑增加 `revision`。`SelectionEpoch` 绑定登录和选择代次；`DraftOwner` 另含编辑器 ID，过期的文件面板、拖放、粘贴、搜索与目录结果不能写下一稿，往返同一会话也不例外。
+- `DraftBook` 持有活动稿、上次选择和待确认快照。打字合并写入，切换、提交、进入后台和退登时立即封存。`beginSelection` 同步清旧投影；会话元数据与历史响应前后归属匹配才恢复。只有确认删除才释放该会话的草稿和待发项。未经确认的全局旧偏好不读取、不销毁。
+- 发送按钮、⌘↩、快捷卡、后台、插话和追问都走 `SendIntent → validate → SendSnapshot`。确认预览时复核所有者、版本、业务和模型。`SendSnapshot` 冻结原稿、业务锚、模式、AgentSpec、轮次 ID 及普通消息幂等键；`SendAttempt` 另记上传、连接和帧处理进度。已有草稿时快捷卡只预填。
+- 普通消息可发同一业务的材料，不支持跨业务授权或从历史复用上传 ID。后台仅默认配置纯文本，由任务接口创建独立会话。插话/追问仅当前支持排队的运行、纯文本；`success` 且 `queued` / `follow_up` 才显示可撤回，`handled` 不加入队列。模式不支持则原稿不变，提示改用普通发送。
+- 先保存快照，再创建独立编辑区。流对象和 EOF 都不是接收证明。普通消息要求本轮无错误、匹配会话且带正数 `message_id` 的成功 `done`（多栏按栏确认）；后台需有效任务与会话 ID 和受支持的已接收状态。只清匹配版本的快照。失败时下一稿未动则恢复；有新稿则保留待发项，用户可查看并在输入框为空时显式取回，绝不自动重发。
 
 - `public enum Transcript`：
   - `static func historyToMessages(_ rows: [AgentHistoryMessage]) -> [CopilotMessage]`
@@ -149,28 +163,22 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
     `usage` 更新 `CopilotStore` 的 turn 统计（可返回给调用方）；`error` 给当前 assistant 标 `failed=true` 并把 message 作为系统提示存 `failureMessage`；
     `done` 收尾：`streaming=false`、回填 `serverId = message_id`、`finishReason`；`activity(status=thinking)` 不产生消息。
 - `public @MainActor @Observable final class CopilotStore`（Swift 6 Observation，`import Observation`）：
-  - `init(api: any CopilotAPI)`
-  - 状态：`sessions: [AgentSession]`、`currentSessionId: String?`、`messages: [CopilotMessage]`、
-    `approvals: [PendingApproval]`、`questions: [PendingQuestion]`、`isStreaming: Bool`、`isLoadingHistory: Bool`、
-    `errorMessage: String?`、`backends: [BackendOption]`、`selectedBackend: String?`、`selectedModel: String?`
-  - 动作：`loadSessions()`、`selectSession(_:)`（存 id 后拉历史）、`newSession(agentKind:)`、
-    `deleteSession(_:)`、`renameSession(id:title:)`、`send(text:attachments:)`（建 streaming assistant 占位 → 调 `api.sendMessage` → 消费 `AsyncThrowingStream` 逐帧 `StreamAccumulator.apply`）、
-    `stop()`（取消流 Task + 调 `api.abort`）、`loadBackends()`、`approve(_:approved:reason:)`（调 API 成功后从 `approvals` 移除）、
-    `answer(question:answers:skipped:)`、`loadPending()`（进会话时补拉 approval/question）
-  - `send` 的幂等键用 `UUID().uuidString`（同一重试要复用——可在 `send` 内一次生成）。
+  - `init(api: any CopilotAPI, account: AccountNamespace = .temporary, storage: (any DraftStorage)? = nil)`
+  - 会话：`loadSessions()`、`beginSelection(_:)` / `selectSession(_:)`、`startDraft(scope:)`、`selectLocalDraft(_:)`、`newSession(agentKind:scope:)`、`deleteSession(_:)`、`renameSession(id:title:)`。
+  - 输入：`draft` / `draftOwner` / `selection`、`intent(_:)`、`preview(_:)` / `confirm(_:)`、`submit(_:)`、`recoverableSends` / `restoreSend(_:for:)`。旧 `send(text:attachments:)` 等也走统一校验。
+  - 流式与待办：`stop()`、`loadBackends()`、`approve(_:approved:reason:)`、`answer(question:answers:skipped:)`、`loadPending()`。`invalidate()` 封存草稿，撤销本次登录的本地订阅和投影。
 - 测试（前缀 `State*`）：`Transcript` 的块解析互逆、`StreamAccumulator` 事件序列（delta/tool/approval/done/error/citations）、`CopilotStore` 用 `MockCopilotAPI` 测 send/stop/session 切换。
 
 ### ui-bot（`Sources/FachuanKitUI/**`）
 
-- 只依赖 `FachuanKit` 的 `Models.swift` 类型，**不依赖 `CopilotStore`**（由 App 层绑定）：
+- 依赖 `FachuanKit` 的值类型和纯函数，**不依赖 `CopilotStore`**（由 App 层绑定）：
   视图入参是数据 + 闭包，便于 Preview 与测试。建议文件：
   - `Theme.swift`：映射 `frontend/DESIGN.md` 令牌（见下）
   - `BotChatView.swift`：消息列表（user 气泡右、assistant 左、tool 行折叠）、空态、流式光标
   - `MessageRow.swift`：assistant 正文用 AttributedString markdown 渲染（`AttributedString(markdown:)` / TextKit2 方案可后续升级；
     引用角标 `[Kn]` 高亮可点击、代码块等宽、思考折叠、`failed/truncated` 标记、`serverId` 才显示赞/踩）
-  - `ComposerView.swift`：多行输入 + 发送/停止按钮 + 附件按钮（回调 `onSend(String, [Data])`）+ 中文输入法守卫
-    （`UITextView`/SwiftUI `TextEditor` 的 marked text 判定：SwiftUI 用 `TextField` 的 `.onSubmit` 在中文选词时天然不触发，但回车快捷发送用 `onKeyPress` 时需检查 `isComposing` 不可得 → 采用「多行 TextEditor + 独立发送按钮（⌘↩ 在 macOS 发送）」，并按 `frontend` PIT-006 约定：**不把裸 Enter 当发送**，仅在 macOS 用 ⌘↩、iOS 用发送按钮）
-    + `onStop` 回调 + `isStreaming` 时显示停止按钮
+  - `BotComposerInput.swift`：接收整稿、文字/模式 Binding、预览、恢复和材料动作。`SendReview` 查看当次快照，确认时不重新读取输入拼报文。
+  - `ComposerView.swift`：多行 `TextEditor`、发送/停止和附件按钮，提交统一为 `onSubmit(SendMode)`；按 PIT-006 不把裸 Enter 当发送。
   - `ApprovalSheet.swift`：工具名、riskLevel 徽标、toolArgs 预览、拒绝理由输入、同意/拒绝按钮（`needs_second_confirmation` 时同意需二次确认）
   - `QuestionSheet.swift`：按 `QuestionSpec` 渲染单选/多选/自由文本/comment，提交/跳过
   - `SessionListView.swift`：会话列表 + 新建 + 删除（swipe/contextMenu）+ 当前高亮
@@ -180,8 +188,7 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
   - 圆角 5 档：4/6/8/12/999 → `FachuanRadius.tag/ctl/card/panel/pill`
   - 语义色（亮/暗两套，用 `Color(light:dark:)` 或 asset）：background/foreground/card/muted/mutedForeground/border/primary/destructive + 状态五对（green/yellow/red/blue/purple 及 -bg，文字用 -fg 档）。
   - 间距：4 的倍数（4/8/12/16/24/32）。
-- 验证：`swift build`（macOS 上编译 FachuanKitUI 即可；SwiftUI 可在 macOS 编译）。
-  可选：写 `#Preview`，不需要测试。
+- 验证：包编译不覆盖 App 绑定。用虚构数据打开 `BotTabView → BotChatView → ComposerView`，检查 A 放材料、B 发问、回 A、带材料点后台时的实际请求与保留稿；Preview 不能代替。
 
 ### apps-shell（`project.yml`、`Apps/**`、`apple/README.md`、`apple/.gitignore`）
 
@@ -191,17 +198,19 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
   - targets:
     - `Fachuan`（iOS，`platform: iOS`，`type: application`，sources `Apps/Shared` + `Apps/iOS`，依赖 package product `FachuanKit` + `FachuanKitUI`；`INFOPLIST_FILE: Apps/iOS/Info.plist`，bundle id `top.xlaw.fachuan`，`GENERATE_INFOPLIST_FILE: NO`）
     - `FachuanMac`（macOS，`platform: macOS`，sources `Apps/Shared` + `Apps/macOS`，依赖同；`INFOPLIST_FILE: Apps/macOS/Info.plist`，bundle id `top.xlaw.fachuan.mac`，`LSUIElement: false`）
-  - `schemes` 两个。
+    - `FachuanBotTests`（macOS 无宿主单测，`Tests/Bot` + 壳层装配文件，注入认证、拦截全部网络和临时密钥；不运行 `FachuanApp`）。
+  - 两个应用和一个测试各有同名 scheme。
 - `Apps/Shared/`：
   - `FachuanApp.swift`：`@main struct FachuanApp: App`，iOS 用 `TabView`，macOS 在窗口工具栏右侧切换 Bot / Web。展开、调整或收起会话侧栏不改变切换器距窗口右边缘的距离；Web 不显示 Bot 侧栏按钮。
   - `WebTabView.swift`：`WKWebView` 封装（`UIViewRepresentable`/`NSViewRepresentable` 按 `#if os(iOS)` 分支）：
     - 加载 `https://app.xlaw.top`（macOS Debug 默认 `http://127.0.0.1:5090`；可用 `FACHUAN_WEB_URL` 覆盖）。Cloudflare Access 验证页面独立于原生消息桥。
     - `WKUserScript` 在 `documentStart` 注入 `localStorage.setItem('api_base_url', ...)`（若配了 GLB 覆盖）
-    - JS → 原生：注册 `WKScriptMessageHandler` 名为 `nativeAuth`，接收 `{type:'tokenUpdate', access, refresh}` / `{type:'logout'}`，写入共享 Keychain（`KeychainStore`）
+    - JS → 原生：`nativeAuth` 接收本站主框架的 `tokenUpdate` / `logout` / `refresh`。新凭据先隔离旧 Store，再由 `AuthManager` 保存并经 `/organization/me` 确认身份；同凭据回声不重建已挂载的 Store，身份查询失败可重试。退出立即撤销原请求的凭据视图、订阅和账号投影。
     - 原生 → JS：`evaluateJavaScript("localStorage.setItem('access_token', ...)")` 注入已登录 token（`WKUserScript` 更稳，在 documentStart 用当前 token 生成）
     - 外链 `target=_blank` / `navigationAction` 非本站 → `UIApplication.shared.open` / `NSWorkspace.shared.open`
-    - 文件上传 `input type=file` 与下载先不做（标注 TODO）
-  - `SettingsStore.swift`：`UserDefaults` 存 `apiBaseURL`、`webURL`、上次会话 id。
+    - Web 上传、下载的现状见下方 App 壳；与 Bot 原生附件选择器相互独立。
+  - `SettingsStore.swift`：`UserDefaults` 存地址、外观、通知和默认后端，不再存上次会话或草稿。
+  - `ProtectedDraftStorage.swift`：应用私有目录、排除备份、原子写（iOS 完整文件保护）。按账号用仅限本机解锁时可用的 Keychain 密钥做 AES-GCM 加密，绑定账号摘要。附件 `Data` 只由编辑稿和未确认快照持有，移除、发送确认、删除或退出后随引用释放；不保存临时原件、不删用户文件。重启后只恢复元数据，显示「需重新选择」。读取失败不覆盖旧档，保护不可用时提示仅本次可用。
 - `Apps/iOS/Info.plist`：`UILaunchScreen`、`NSAppTransportSecurity`（允许 `127.0.0.1` 本地调试的 `NSAllowsLocalNetworking`）、`NSPhotoLibraryUsageDescription`、`NSCameraUsageDescription`。
 - `Apps/macOS/Info.plist`：`NSAppTransportSecurity` 同；`LSMinimumSystemVersion 14.0`。
 - `apple/README.md`：如何 `xcodegen generate`、打开 Xcode、`xcodebuild -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`、iOS `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`、环境变量说明、两 Tab 说明。
@@ -212,7 +221,7 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 
 ## 设计原则（所有 lane 共同遵守）
 
-- **不做多 agent 并排**（`agents` 数组永远 0 或 1 项）；不做 `ui_action` 执行；不做 BotWizard 配置。
+- 正式入口仍为单后端选择；已有多栏状态、渲染和分栏收尾逻辑，不由本批新增多选 UI、执行页面动作或配置 BotWizard。
 - 思考强度：`AgentSpec.thinkingLevel` 取值 `off|low|high|xhigh|max`（来自 `/agent/backends.thinking_levels`）；空 = 平台默认。
 - 流式正文的思维是「追加」，不要每帧重建整棵树：`CopilotMessage.content` 是普通 String，SwiftUI 用 `Text` 渲染
   Markdown 时按「已完成块 + 尾块」分块 memo（对应前端 PIT-007，可先整段渲染，标注优化点）。
@@ -248,9 +257,9 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 - 历史与错误：`isLoadingOlder` / `noMoreHistory` / `loadOlderHistory()`（首条 `serverId` 作 `before_id`，`< 200` 判到底）、`lastErrorCode` / `lastErrorScope` / `lastErrorDetail` / `dismissError()`。
 - 域能力：`skills` / `loadSkills()` / `toggleSkill`、`usage` / `loadUsage(days:)`、`loadFolderEntries(scope:subpath:)` / `loadScopeFolderRows(scope:)`（根层 + 前 6 子目录，带缓存）、`globalSearch(query:)` / `globalSearchCandidates(query:)`、`submitTask(text:)`、`cancelTask()`。
 - 多栏：`selectedAgents: [AgentSpec]`（`maxAnswerAgents = 5`）、`activeLaneAgents`；`StreamAccumulator.applyLane(_:to:approvals:questions:) -> Bool`（按 `event.agent` 找 `agentKind` 匹配且 streaming 的 assistant 栏，找不到返回 false 回落旧 `apply`；旧 `apply` 签名与单栏行为逐字不变）；`done(agent)` 逐栏收尾，`activeLaneAgents` 空才 `completeRun`。
-- 出站引用：`pendingQuote` / `setPendingQuote(_:)`、`pendingMentions` / `addMention(_:)`（按 kind+refId+label+subpath 去重）/ `removeMention(at:)` / `clearMentions()`；发送时 `currentScope` → `Transcript.buildBizHintBlock`、`pendingQuote` → `buildSelectionQuoteBlock`、`pendingMentions` → `Mention.refBlock`、folder-ref 附件 → `Mention.refBlock`；本地 user 气泡经 `Transcript.split*` 拆成 `content/refs/quote/pageHint/bizHint`（实时与历史回放一致）；开流成功后清 `pendingQuote` / `pendingMentions`。
+- `pendingQuote` / `pendingMentions` 仅为当前稿的投影。`setPendingQuote(_:for:)`、`pickMention(_:for:)`、`removeMention(at:for:)` 按输入所有者操作。提交后材料随原稿保留在快照中，不因开流而清除，确认与恢复见上文「草稿与提交」。
 - UI 帧：`uiActionBanner: (action, state)?`（`ui_copilot_open` 回 `ok`，其余 `aborted/unsupported`，1.2s 自清）；`ui_snapshot_request` 回空态（`state:[:]`, `note:"原生端无页面状态"`）；`handleUIFrame` 在 `send` 与 `regenerate` 流循环里调用。
-- `selectSession` 在 `isStreaming` 时先 `stop()` 并 fire-and-forget `api.abort(old)`；加载后回填 `noMoreHistory` / `currentScope` / `currentScopeTitle` / `selectedModel` / `selectedBackend`。
+- 当前仍是单活流。切到其他会话或本地稿时 `activate` 只通过 `stop()` 收尾一次，只有消息已进入提交阶段才请求 `abort`；仅上传时不请求。失去归属或退出时只断开本地订阅。历史成功且归属仍匹配才回填消息、分页及业务信息。
 
 ### 新纯函数域（`FachuanKit/Sources/FachuanKit/`）
 
@@ -267,20 +276,20 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 ### `FachuanKitUI` 新增
 
 - `MarkdownContentView(text:citations:streaming:)`：`splitStreamingBlocks` 流式分块缓存；`[Kn]` 行内角标通过 `OpenURLAction` 触发 `CitationPopover`；代码块复制/语言/滚动；表格「复制表格」TSV。
-- `MessageRow` 接入 `ToolRowView`（六态图标 + 展开 `ToolContent.format` 全文 + `DiffView`（rewrite_folder_file）+ 停止）与 `CitationPopover`；思考块「深度思考中… / 已深度思考（N 字）」。
+- `MessageRow` 分别展示用户正文、已引用材料与 `attachmentNames`，不把已上传文件当作下轮草稿。回答的静态来源和工具摘要仍待接入 `CitationPopover`、`ToolRowView` 与 `DiffView`。
 - 新组件：`CitationPopover` / `ToolRowView` / `DiffView` / `MultiAnswerView`（按 `agentKind` 分栏，`ViewThatFits` 宽度 ≥600 并排）/ `SlashMenuView` / `MentionMenuView` / `QuotedBar`（含 `MentionChips`）/ `BackgroundRunsBar` / `FolderTreeSheet` / `SkillDrawerSheet`。
-- `ComposerView` 新参数（全带默认值）：`sessionId` / `mentionCandidates` / `onMentionQuery` / `onPickMention` / `slashItems` / `skills` / `hasSession` / `compactionEnabled` / `onCompact` / `onManageSkills` / `onSendAsTask` / `outputTokens` / `inputTokens` / `contextUsage` / `isCompacting` / `onPasteAttachment` / `onPickFolder`；`@`/`/` 菜单共用 `Mention.detectToken`，↑↓/Enter/Esc，⌘↩ 发送，草稿按会话存 `UserDefaults`。
-- `BotChatView` 新参数（全带默认值）：`onSendAsTask` / `onMentionQuery` / `pendingMentions` / `onPickMention` / `onRemoveMention` / `pendingQuote` / `onRemoveQuote` / `skills` / `hasSession` / `onManageSkills` / `onToggleSkill` / `background` / `uiActionBanner` / `errorMessage` / `lastErrorDetail` / `onDismissError` / `onRetry` / `onLoadOlder` / `hasOlder` / `isLoadingOlder` / `currentScope` / `onCancelTask` / `onLoadFolder` / `onRenameSession`；`messageGroups` 把连续非 user 消息交给 `MultiAnswerView`（单栏时等价旧逐条渲染）；`quickPrompts(for:)` 四卡空态；`ScopeContextBar`（本委托/本案/task 徽标+取消）；`uiActionBannerView`；`errorBanner`（详情+重试+关闭）；附件拒绝提示。
+- `ComposerView` 绑定文字与后台开关，`@` / `/` 菜单共用 `Mention.detectToken`；裸 Enter 选菜单项或换行，⌘↩ 与发送按钮走同一 `onSubmit`。文字、附件、引用和选段都不在视图中抢先清除。
+- `BotChatView(input: …)` 从 `BotComposerInput` 取得整稿、快捷卡、预览、确认与待发稿恢复动作。文字编辑器按选择代次保留焦点；文件面板按 `DraftOwner` 失效，同一会话的下一稿也不接收迟到回调。窗口内按 `DraftKey` 记住已加载消息组的顶部 ID 和是否在底部，不写进草稿。
 - `ApprovalSheet`：倒计时（`ApprovalWindow`）、`waiterDead` 红字提示；`QuestionSheet`：倒计时 + 「已超时，仍可补答」。
 - `SessionListView`：inline 重命名（`onRename`）、删除二次确认 alert、`TaskBadge` 任务态徽标。
 
 ### App 壳（`Apps/`）
 
-- `SettingsStore` 追加 `appearance / notificationsEnabled / defaultBackend`；`AppModel` 追加 `lastSessionId`（makeStore 优先恢复，未命中回落第一条）、`selectSession(_:)`、`postNotification`、`applyAppearance`；`NotificationCenterBridge`（授权 + 本地通知 + `.fachuanNewSession / .fachuanFocusSearch / .fachuanOpenSettings`）。
+- `AppModel.lastSessionId` 来自当前账号档案的 `lastDraftKey`。`attach` 在获取会话与范围后，仅当用户尚未编辑或切换时恢复有权访问的本地稿或会话，未命中则选列表第一条。`NotificationCenterBridge` 用不含案名的摘要，退出时按本次登录记录的通知 ID 撤回。
 - `FachuanApp`（macOS）：`Settings { SettingsView(settings:) }` 场景 + `.commands { FachuanCommands() }`（⌘N / ⌘K）+ appearance 应用（iOS `.preferredColorScheme`）；`BotTabView.CopilotScreen` 接入 store 新字段/回调、`.task` 起轮询 + `loadSkills`、`.onDisappear` 停轮询、`.onReceive(.fachuanNewSession)`、任务终态本地通知。
 - `WebTabView`：`WKDownloadDelegate` + `decidePolicyFor navigationResponse` 下载；macOS `runOpenPanelWith`（NSOpenPanel）；iOS 17 未实现（API 18.4+）。
 - Info.plist：双端 `CFBundleURLTypes` scheme `fachuan`；macOS 加 `LSApplicationCategoryType`。
-- 脚本/CI：`apple/scripts/build-macos.sh` / `build-ios.sh`；`.github/workflows/apple-ci.yml`（swift test + FachuanMac 无签名构建，paths `apple/**`）。
+- 脚本/CI：`apple/scripts/build-macos.sh` / `build-ios.sh`；`.github/workflows/apple-ci.yml` 对 `apple/**` 与该工作流本身执行 `swift test`、`FachuanMac` 无签名构建和 `FachuanBotTests` 无宿主装配测试。
 - 图标：`Apps/Shared/Assets.xcassets/AppIcon.appiconset` 由仓库根 `scripts/generate_brand_icons.py` 从 `frontend/public/fachuan.svg` 统一生成（iOS/macOS/Web/Django 同源）。
 
 ### 未做（边界）
@@ -290,4 +299,4 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 - 多栏下无 `agent` 的 tool 帧落旧 `apply`（写 nil `agentKind` 的 tool 行）。
 - `/agent/bots`（收件人 / BotWizard）、`/review` 评审、`/synthesis` 综合结论、`/memory` 记忆抽屉未接原生 UI。
 - iOS 17 的 WebView `<input type="file">` 上传未实现（需 iOS 18.4+ `runOpenPanelWith` 或完整 `UIDocumentPicker` 委托）。
-- `selectSession` 恢复轮询用默认 8s 间隔（未保存自定义 interval）。
+- 普通首发还需显式建会话；逐件复用上传回执、安全重试、离开与停止解耦、非破坏式历史合并未做。当前轮询只覆盖选中会话，切换复用原轮询任务，显式新建仍会停止轮询。全局任务监控与通知点击路由另行验收。

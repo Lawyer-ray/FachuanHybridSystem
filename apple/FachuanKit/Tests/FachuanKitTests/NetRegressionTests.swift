@@ -91,11 +91,12 @@ final class NetRegressionTests: XCTestCase {
             tokenStore: store,
             session: NetMockURLProtocol.makeSession()
         )
+        let key = UUID().uuidString
         let stream = try await api.sendMessage(
             sessionId: "s-1",
             message: "hi",
             agents: [],
-            idempotencyKey: ""
+            idempotencyKey: key
         )
         var frames: [SSEFrame] = []
         for try await frame in stream { frames.append(frame) }
@@ -107,6 +108,10 @@ final class NetRegressionTests: XCTestCase {
         XCTAssertEqual(recorder.requests.count, 2)
         XCTAssertEqual(recorder.requests.first?.headers["Authorization"], "Bearer expired")
         XCTAssertEqual(recorder.requests.last?.headers["Authorization"], "Bearer fresh")
+        let original = try XCTUnwrap(recorder.requests.first?.body)
+        XCTAssertEqual(recorder.requests.last?.body, original)
+        let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: String])
+        XCTAssertEqual(payload["idempotency_key"], key)
     }
 
     // MARK: - Store regressions
@@ -116,6 +121,7 @@ final class NetRegressionTests: XCTestCase {
         let mock = NetStateMock()
         await mock.setAnswerReceipt(QuestionAnswerReceipt(success: false, accepted: true, note: "回答已记录，但本轮对话已按超时继续", error: nil))
         let store = CopilotStore(api: mock)
+        await store.selectSession("s1")
         let question = PendingQuestion(questionId: "q-1", sessionId: "s1", questions: [])
         store.questions = [question]
         await store.answer(question: question, answers: [QuestionAnswerItem(id: "q1", selections: ["A"])], skipped: false)
@@ -137,17 +143,22 @@ final class NetRegressionTests: XCTestCase {
     @MainActor
     func testUploadFailureRollsBackLocalUserBubble() async {
         let mock = NetStateMock()
-        await mock.setUploadError(.http(status: 400, body: "bad ext"))
+        await mock.setUploadError(.http(status: 400, body: "invalid file"))
         let store = CopilotStore(api: mock)
         await store.selectSession("s1")
+        // 用通过本地预检的文件触发服务端拒绝，不能把 .exe 在入口被拦截当作上传回滚成功。
         store.send(text: "带附件", attachments: [
-            OutgoingAttachment(filename: "x.exe", mime: "application/octet-stream", data: Data([1]))
+            OutgoingAttachment(filename: "x.pdf", mime: "application/pdf", data: Data([1]))
         ])
         let deadline = Date().addingTimeInterval(3)
         while store.isStreaming && Date() < deadline {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
         XCTAssertFalse(store.isStreaming)
+        let uploads = await mock.uploadCount
+        XCTAssertEqual(uploads, 1)
+        XCTAssertEqual(store.draft.text, "带附件")
+        XCTAssertEqual(store.draft.attachments.map(\.filename), ["x.pdf"])
         XCTAssertTrue(store.messages.isEmpty)
         XCTAssertNotNil(store.errorMessage)
     }
@@ -163,7 +174,9 @@ private actor NetStateMock: CopilotAPI {
     func setUploadError(_ error: FachuanAPIError?) { uploadError = error }
     func setAnswerReceipt(_ receipt: QuestionAnswerReceipt) { answerReceipt = receipt }
 
-    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] { [AgentSession(sessionId: "s1")] }
+    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
+        [AgentSession(sessionId: "s1", origin: "chat")]
+    }
     func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession { AgentSession(sessionId: "s1") }
     func renameSession(sessionId: String, title: String) async throws -> AgentSession { AgentSession(sessionId: sessionId, title: title) }
     func deleteSession(sessionId: String) async throws -> Int { 1 }
@@ -209,7 +222,9 @@ private actor NetStateMock: CopilotAPI {
         self.rating = rating == "none" ? "" : rating
         return RatingReceipt(messageId: messageId, rating: self.rating)
     }
+    private(set) var uploadCount = 0
     func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt {
+        uploadCount += 1
         if let uploadError { throw uploadError }
         return AttachmentReceipt(attachmentId: "att-1", filename: filename, size: data.count, mime: mime)
     }

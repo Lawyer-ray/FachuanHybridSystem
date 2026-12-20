@@ -160,8 +160,8 @@ public struct BackendOption: Codable, Equatable, Identifiable, Sendable {
 }
 
 /// 新建会话的归属范围（通用 / 项目=合同 / 子项目=案件）。
-public struct SessionScope: Equatable, Sendable {
-    public enum Kind: String, Sendable {
+public struct SessionScope: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
         case chat
         case contract
         case caseGroup = "case"
@@ -414,7 +414,7 @@ public struct SentRefMeta: Equatable, Sendable {
     }
 }
 
-public struct SelectionQuote: Equatable, Sendable {
+public struct SelectionQuote: Codable, Equatable, Sendable {
     public var kind: String
     public var ownerId: Int
     public var subpath: String
@@ -472,6 +472,8 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
     public var citations: [Citation]
     public var rating: String?
     public var refs: [SentRefMeta]
+    /// 只供展示，不把历史中的 attachment_id 当成可复用的授权。
+    public var attachmentNames: [String] = []
     public var quote: SelectionQuote?
     public var pageHint: String?
     public var bizHint: BizHint?
