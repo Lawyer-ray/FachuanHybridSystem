@@ -193,10 +193,11 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
   - `MessageRow.swift`：assistant 正文用 AttributedString markdown 渲染（`AttributedString(markdown:)` / TextKit2 方案可后续升级；
     引用角标 `[Kn]` 高亮可点击、代码块等宽、思考折叠、`failed/truncated` 标记、`serverId` 才显示赞/踩）
   - `BotComposerInput.swift`：接收整稿、文字/模式 Binding、预览、恢复和材料动作。`SendReview` 查看当次快照，确认时不重新读取输入拼报文。`RunStatusView.swift` 按本轮 ID 展示逐件进度、核对、重试、等待时间或返回运行中会话的入口。
-  - `ComposerView.swift`：多行 `TextEditor`、发送/停止和附件按钮，提交统一为 `onSubmit(SendMode)`；按 PIT-006 不把裸 Enter 当发送。
+  - `ComposerView.swift`：多行 `TextField(axis: .vertical)`（1–7 行）、面板内底栏（附件/文件夹、Agent、模型、思考强度、上下文水位、后台模式、预览、发送/停止）、与消息列同宽的 780 pt 上限；提交统一为 `onSubmit(SendMode)`；按 PIT-006 不把裸 Enter 当发送。Agent/模型/思考强度/上下文只在输入区底栏，不在会话顶栏。
+  - `BotChatView.swift`：会话顶栏只显示当前标题/业务归一、生成中与导出菜单，空态不显示。
   - `ApprovalSheet.swift`：工具名、riskLevel 徽标、toolArgs 预览、拒绝理由输入、同意/拒绝按钮（`needs_second_confirmation` 时同意需二次确认）
   - `QuestionSheet.swift`：按 `QuestionSpec` 渲染单选/多选/自由文本/comment，提交/跳过
-  - `SessionListView.swift`：会话列表 + 新建 + 删除（swipe/contextMenu）+ 当前高亮
+  - `SessionListView.swift`：对齐 Codex / Claude 的紧凑侧栏——顶部「新对话」+ 归属 chip（macOS popover 选择器，iOS sheet）、⌘K 聚焦的搜索框、单行会话行（悬停露出「…」重命名/删除菜单，原标题与时间不换行）、组头 28pt 可折叠且带当前组左侧强调条与计数、每组默认 8 条 +「显示更多」、底部账号行；底色 `FachuanColor.sidebar`（比主画布深一档），悬停/选中用 `sidebarHover` / `sidebarActive`。macOS 分栏的 `.navigationSplitViewColumnWidth(min: 272, ideal: 304, max: 368)` 放在 `.toolbar(removing:)` 外，正文最小 520 pt；装配测试读取系统分栏项，避免实际退回 140 pt。
   - `AttachmentChipsView.swift`
 - 设计令牌（`frontend/DESIGN.md` + `src/index.css`，**不得自造第八档字号/第六档圆角**）：
   - 字号 8 档：10/11/12/13/14/18/21/26 → SwiftUI 用 `Font.system(size:)` 常量 `FachuanType.micro/meta/small/body/lead/title/display/hero`（10/11/12/13/14/18/21/26），并支持 Dynamic Type 用 `.dynamicTypeSize` 限幅；至少保留固定档位保证与 Web 一致。
@@ -293,7 +294,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 - `MarkdownContentView(text:citations:streaming:)`：`splitStreamingBlocks` 流式分块缓存；`[Kn]` 行内角标通过 `OpenURLAction` 触发 `CitationPopover`；代码块复制/语言/滚动；表格「复制表格」TSV。
 - `MessageRow` 分别展示用户正文、已引用材料与 `attachmentNames`，不把已上传文件当作下轮草稿。回答的静态来源和工具摘要仍待接入 `CitationPopover`、`ToolRowView` 与 `DiffView`。
 - 新组件：`CitationPopover` / `ToolRowView` / `DiffView` / `MultiAnswerView`（按 `agentKind` 分栏，`ViewThatFits` 宽度 ≥600 并排）/ `SlashMenuView` / `MentionMenuView` / `QuotedBar`（含 `MentionChips`）/ `BackgroundRunsBar` / `FolderTreeSheet` / `SkillDrawerSheet`。
-- `ComposerView` 绑定文字与后台开关，`@` / `/` 菜单共用 `Mention.detectToken`；裸 Enter 选菜单项或换行，⌘↩ 与发送按钮走同一 `onSubmit`。文字、附件、引用和选段都不在视图中抢先清除。
+- `ComposerView` 绑定文字、后台开关与运行参数（`backends`/`selectedBackend`/`selectedModel`/`selectedThinkingLevel` 及三个回调；缺省时不渲染对应菜单）；`@` / `/` 菜单共用 `Mention.detectToken`；裸 Enter 选菜单项或换行，⌘↩ 与发送按钮走同一 `onSubmit`。文字、附件、引用和选段都不在视图中抢先清除。
 - `BotChatView(input: …)` 从 `BotComposerInput` 取得整稿、快捷卡、预览、确认与待发稿恢复动作。文字编辑器按选择代次保留焦点；文件面板按 `DraftOwner` 失效，同一会话的下一稿也不接收迟到回调。窗口内按 `DraftKey` 记住已加载消息组的顶部 ID 和是否在底部，不写进草稿。
 - `ApprovalSheet`：倒计时（`ApprovalWindow`）、`waiterDead` 红字提示；`QuestionSheet`：倒计时 + 「已超时，仍可补答」。
 - `SessionListView`：inline 重命名（`onRename`）、删除二次确认 alert、`TaskBadge` 任务态徽标。

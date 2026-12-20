@@ -166,7 +166,10 @@ apple/
 ## 会话侧边栏与会话参数（2026-12-20）
 
 - 侧边栏按**项目（合同）→ 子项目（案件）**分组（`FachuanKit/SessionTree.swift` 的 `SessionTreeBuilder`，对齐 Web `groupSessions`）：通用对话 / 项目 / 子项目 / 后台任务；组头可折叠，右键可在项目/子项目下新建会话。
-- 顶部归属选择器可切到通用对话 / 项目（合同）/ 子项目（案件）的独立本地稿，不改绑旧会话。显式新建会话时按范围发送 `origin` 和相应的 `contract_id` / `case_id`，核实返回归属后才转入新会话。
-- 会话顶栏控件：Agent（`/agent/backends`）· 模型（该后端的 `models`）· 思考强度（`thinking_levels`：off/low/high/xhigh/max）· 上下文水位（`done` 事件或 `/stats`；点击调用 `/compact`）。
+- macOS 侧栏默认 304 pt，拖动范围 272–368 pt，仍可折叠。最小窗口为正文保留至少 520 pt。
+- 侧栏形态对齐 Codex / Claude：顶部「新对话」+ 归属 chip、⌘K 搜索框、分组可折叠（当前组左侧强调条 + 数量）、会话行单行省略且悬停露出「…」菜单（重命名 / 删除；右键同样可用）、每组默认 8 条 +「显示更多」、底部头像账号行与退出。
+- 顶部「＋」、归属选择器、分组新建、⌘N 和空态新建都打开独立本地稿，不改绑旧会话。普通首发按范围发送 `origin` 和相应的 `contract_id` / `case_id`，核实返回归属后才把该稿迁至新会话；等待期间切换选择不会被拉回。
+- 输入区底栏控件（对齐 Codex / Claude，顶栏不再放模型类控件）：Agent（`/agent/backends`）· 模型（该后端的 `models`）· 思考强度（`thinking_levels`：off/low/high/xhigh/max）· 上下文水位（`done` 事件或 `/stats`；点击调用 `/compact`）· 后台模式 · 附件/文件夹；发送钮在底栏最右。输入区与消息列同宽（最大 780 pt），输入框随内容增高到 7 行。
+- 会话顶栏只保留当前会话/业务归一的标题、生成中指示和导出菜单，没有会话且无消息时不显示。
 - 会话参数在每次 `send` 时随 `agents: [{kind, model, thinking_level}]` 下发（后端 `AgentSpecIn.thinking_level` → `RunContext.thinking_level` → pydantic-ai / pi / dsh / antigravity）。
 - 本地验收：`FACHUAN_DEV_LOGIN='user:pass'` 在 DEBUG 构建下自动登录（避免手输）；`-ApplePersistenceIgnoreState YES` 可绕过上次窗口状态恢复异常。

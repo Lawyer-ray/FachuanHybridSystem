@@ -252,22 +252,23 @@ public struct BotChatView: View {
                 onLogout: onLogout,
                 onSelectScope: { onSelectScope?($0) }
             )
-            .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
             // 后台的 Bot 仍保留草稿；要在侧栏这一列移除系统按钮，禁用视图只会把它变灰。
             .toolbar(removing: isEnabled ? nil : .sidebarToggle)
+            // 列宽放在 toolbar(removing:) 外层，否则系统分栏会回落到 140 pt。
+            // 900 pt 最小窗口仍为正文留出 520 pt 和系统侧栏边距。
+            .navigationSplitViewColumnWidth(min: 272, ideal: 304, max: 368)
         } detail: {
-            chatContent
+            chatContent.frame(minWidth: 520)
         }
         #endif
     }
 
     private var chatContent: some View {
         VStack(spacing: 0) {
-            backendHeader
+            if showsTopBar { topBar }
             if let uiActionBanner {
                 uiActionBannerView(uiActionBanner)
             }
-            scopeContextBar
             if let errorMessage, !errorMessage.isEmpty {
                 errorBanner(errorMessage)
             }
@@ -285,13 +286,21 @@ public struct BotChatView: View {
             draftStatus
             if let quote = input.draft.quote {
                 QuotedBar(quote: quote, onRemove: input.removeQuote)
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
             }
             if !input.draft.mentions.isEmpty {
                 MentionChips(mentions: input.draft.mentions, onRemove: input.removeMention)
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
             }
             BackgroundRunsBar(background: background)
+                .frame(maxWidth: 780)
+                .frame(maxWidth: .infinity)
             if !input.draft.attachments.isEmpty {
                 AttachmentChipsView(attachments: input.draft.attachments, onRemove: input.removeAttachment)
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
             }
             composer
                 .background {
@@ -368,7 +377,8 @@ public struct BotChatView: View {
     private var composer: some View {
         ComposerView(
             text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory && input.scopeConfirmed,
-            isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true, canSteer: canSteer,
+            isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true,
+            canSteer: canSteer,
             background: input.background, onSubmit: input.submit,
             onPreview: { recovering = false; review = input.preview() }, onStop: onStop,
             onPickAttachment: { if input.isCurrent() { importerOwner = input.owner } },
@@ -376,7 +386,11 @@ public struct BotChatView: View {
             skills: skills, hasSession: hasSession, onCompact: onCompact,
             onManageSkills: { handleManageSkills() },
             contextUsage: contextUsage, isCompacting: isCompacting,
-            onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction
+            onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction,
+            backends: backends, selectedBackend: selectedBackend,
+            selectedModel: selectedModel, selectedThinkingLevel: selectedThinkingLevel,
+            onSelectBackend: onSelectBackend, onSelectModel: onSelectModel,
+            onSelectThinkingLevel: onSelectThinkingLevel
         )
     }
 
@@ -415,92 +429,49 @@ public struct BotChatView: View {
 
     private var availableBackends: [BackendOption] { backends.filter(\.available) }
 
-    private var backendSelectionBinding: Binding<String> {
-        Binding(get: {
-            if let selectedBackend, availableBackends.contains(where: { $0.kind == selectedBackend }) {
-                return selectedBackend
-            }
-            return availableBackends.first?.kind ?? ""
-        }, set: { onSelectBackend?($0) })
+    // MARK: - 会话顶栏 / 界面动作横幅 / 错误横幅
+
+    /// 有业务归属、已有会话或正在生成时才显示；Agent / 模型 / 思考强度 / 上下文
+    /// 都在输入区底栏，顶栏只保留会话身份与导出。
+    private var showsTopBar: Bool {
+        currentScope != nil || currentSession != nil || isStreaming || !messages.isEmpty
     }
 
-    private var currentBackend: BackendOption? {
-        availableBackends.first { $0.kind == selectedBackend } ?? availableBackends.first
-    }
-
-    private var modelOptions: [String] {
-        currentBackend?.models ?? []
-    }
-
-    private var thinkingOptions: [String] {
-        let levels = currentBackend?.thinkingLevels ?? []
-        return levels.isEmpty ? ["off", "low", "high", "xhigh", "max"] : levels
-    }
-
-    private var modelSelectionBinding: Binding<String> {
-        Binding(get: { selectedModel }, set: { onSelectModel?($0) })
-    }
-
-    private var thinkingSelectionBinding: Binding<String> {
-        Binding(get: { selectedThinkingLevel }, set: { onSelectThinkingLevel?($0) })
-    }
-
-    private var backendHeader: some View {
+    private var topBar: some View {
         HStack(spacing: FachuanSpacing.xs) {
-            if availableBackends.isEmpty {
-                Text("暂无可用后端")
-                    .font(FachuanType.meta)
+            if let title = topBarTitle {
+                Image(systemName: topBarIcon)
+                    .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
-            } else {
-                Picker("Agent", selection: backendSelectionBinding) {
-                    ForEach(availableBackends) { Text($0.label).tag($0.kind) }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .font(FachuanType.meta)
-                .fixedSize()
-            }
-            if !modelOptions.isEmpty {
-                Divider().frame(height: 16).overlay(FachuanColor.border)
-                Picker("模型", selection: modelSelectionBinding) {
-                    Text("默认模型").tag("")
-                    ForEach(modelOptions, id: \.self) { Text($0).tag($0) }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .font(FachuanType.meta)
-                .frame(maxWidth: 200)
-            }
-            Divider().frame(height: 16).overlay(FachuanColor.border)
-            Menu {
-                ForEach(thinkingOptions, id: \.self) { level in
-                    Button {
-                        onSelectThinkingLevel?(level)
-                    } label: {
-                        if level == selectedThinkingLevel {
-                            Label(thinkingLabel(level), systemImage: "checkmark")
-                        } else {
-                            Text(thinkingLabel(level))
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: "brain")
+                Text(title)
+                    .font(FachuanType.small.weight(.medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                if isCurrentTask, let state = currentSession?.taskState, let badge = TaskBadge.badge(for: state) {
+                    let tone = taskBadgeColors(badge.tone)
+                    Text(badge.label)
                         .font(FachuanType.micro)
-                    Text(thinkingLabel(selectedThinkingLevel))
-                        .font(FachuanType.meta)
+                        .foregroundStyle(tone.fg)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(tone.bg, in: Capsule())
                 }
-                .foregroundStyle(FachuanColor.foreground)
+                if isCurrentTask, taskIsActive, let onCancelTask {
+                    Button("取消任务", action: onCancelTask)
+                        .font(FachuanType.micro)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(FachuanColor.destructive)
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("思考强度")
-
             Spacer(minLength: FachuanSpacing.sm)
-
-            contextPill
-
+            if isStreaming {
+                HStack(spacing: FachuanSpacing.xs) {
+                    StreamingDots(tint: FachuanColor.statusBlueFg)
+                    Text("生成中")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.statusBlueFg)
+                }
+            }
             Menu {
                 Button("导出 Markdown") { exportSession(markdown: true) }
                 Button("导出纯文本") { exportSession(markdown: false) }
@@ -516,66 +487,31 @@ public struct BotChatView: View {
             .fixedSize()
             .disabled(messages.isEmpty)
             .help("导出当前会话为 Markdown / 纯文本")
-
-            if isStreaming {
-                HStack(spacing: FachuanSpacing.xs) {
-                    StreamingDots(tint: FachuanColor.statusBlueFg)
-                    Text("生成中")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.statusBlueFg)
-                }
-            }
         }
         .padding(.horizontal, FachuanSpacing.lg)
-        .padding(.vertical, FachuanSpacing.xs)
-        .frame(height: 40)
+        .frame(height: 34)
         .background(FachuanColor.background.opacity(0.96))
         .overlay(alignment: .bottom) {
             Rectangle().fill(FachuanColor.border.opacity(0.6)).frame(height: 1)
         }
     }
 
-    private func thinkingLabel(_ level: String) -> String {
-        switch level {
-        case "off": return "不思考"
-        case "minimal": return "极简"
-        case "low": return "低"
-        case "medium": return "中"
-        case "high": return "高"
-        case "xhigh": return "极高"
-        case "max": return "最大"
-        default: return level.isEmpty ? "默认" : level
+    private var topBarTitle: String? {
+        if currentScope != nil || isCurrentTask { return scopeContextText }
+        if let session = currentSession {
+            let title = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.isEmpty ? "新会话" : title
         }
+        return nil
     }
 
-    @ViewBuilder
-    private var contextPill: some View {
-        if let percent = contextUsage.percent {
-            let high = percent >= 80
-            Button {
-                onCompact?()
-            } label: {
-                HStack(spacing: 3) {
-                    if isCompacting {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Circle()
-                            .fill(high ? FachuanColor.statusYellow : FachuanColor.statusGreen)
-                            .frame(width: 6, height: 6)
-                    }
-                    Text("上下文 \(percent)%")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(high ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
-                        .monospacedDigit()
-                }
-            }
-            .buttonStyle(.plain)
-            .disabled(isCompacting || isStreaming)
-            .help("上下文水位：\(contextUsage.used ?? 0) / \(contextUsage.total ?? 0) tokens；点击压缩")
-        }
+    private var topBarIcon: String {
+        if currentScope?.kind == .caseGroup { return "briefcase" }
+        if currentScope != nil { return "square.stack" }
+        return "bubble.left"
     }
 
-    // MARK: - 顶栏下的上下文条 / 界面动作横幅 / 错误横幅
+    private var isCurrentTask: Bool { currentSession?.origin == "task" }
 
     private var currentSession: AgentSession? {
         guard let currentSessionId else { return nil }
@@ -599,41 +535,6 @@ public struct BotChatView: View {
         }
         let title = currentSession?.title ?? ""
         return title.isEmpty ? "任务会话" : "任务 · \(title)"
-    }
-
-    @ViewBuilder
-    private var scopeContextBar: some View {
-        let isTask = currentSession?.origin == "task"
-        if currentScope != nil || isTask {
-            HStack(spacing: FachuanSpacing.xs) {
-                Image(systemName: currentScope?.kind == .caseGroup ? "briefcase" : "square.stack")
-                    .font(FachuanType.micro)
-                Text(scopeContextText)
-                    .font(FachuanType.meta)
-                    .lineLimit(1)
-                if isTask, let state = currentSession?.taskState, let badge = TaskBadge.badge(for: state) {
-                    let tone = taskBadgeColors(badge.tone)
-                    Text(badge.label)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(tone.fg)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(tone.bg, in: Capsule())
-                }
-                Spacer(minLength: 0)
-                if isTask, taskIsActive, let onCancelTask {
-                    Button("取消任务", action: onCancelTask)
-                        .font(FachuanType.micro)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(FachuanColor.destructive)
-                }
-            }
-            .foregroundStyle(FachuanColor.mutedForeground)
-            .padding(.horizontal, FachuanSpacing.lg)
-            .padding(.vertical, 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(FachuanColor.secondary.opacity(0.4))
-        }
     }
 
     private func taskBadgeColors(_ tone: String) -> (bg: Color, fg: Color) {

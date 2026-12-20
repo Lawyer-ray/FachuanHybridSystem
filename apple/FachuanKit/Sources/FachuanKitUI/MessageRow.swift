@@ -31,7 +31,15 @@ public struct MessageRow: View {
     public var body: some View {
         switch message.role {
         case .user:
-            userRow
+            if message.isLocalCopy {
+                DisclosureGroup {
+                    userRow
+                } label: {
+                    Label("本地提问副本 · 无编号可关联", systemImage: "doc.on.doc")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+            } else { userRow }
         case .assistant:
             assistantRow
         case .tool:

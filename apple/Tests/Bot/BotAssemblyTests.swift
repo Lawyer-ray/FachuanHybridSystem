@@ -1,4 +1,6 @@
+import AppKit
 import CryptoKit
+import SwiftUI
 import XCTest
 import FachuanKit
 @testable import FachuanKitUI
@@ -42,6 +44,36 @@ private actor FixtureAuth: AppAuthentication {
     }
 }
 
+private final class FixtureTransport: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, request.httpMethod == "GET", ["h1.test", "h2.test"].contains(url.host) else {
+            XCTFail("装配测试不应有写请求或真实地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let body: String
+        switch url.path {
+        case "/api/v1/agent/sessions":
+            body = #"""
+            [{"session_id":"A","title":"甲","origin":"case","case_id":1,"scope_name":"采购","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""},
+             {"session_id":"B","title":"乙","origin":"case","case_id":2,"scope_name":"租赁","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""}]
+            """#
+        case "/api/v1/contracts/contracts": body = #"{"items":[]}"#
+        case "/api/v1/cases/cases": body = #"[{"id":1,"name":"采购"},{"id":2,"name":"租赁"}]"#
+        case _ where url.path.hasSuffix("/stats"):
+            body = #"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0}"#
+        default: body = "[]"
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// 专用于首发的隔离传输：第一次消息流以空 EOF 结束，点同次重试才返回正文与终帧。
 private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
@@ -78,36 +110,6 @@ private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
             return
         }
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime])!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-}
-
-private final class FixtureTransport: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func stopLoading() {}
-    override func startLoading() {
-        guard let url = request.url, request.httpMethod == "GET", ["h1.test", "h2.test"].contains(url.host) else {
-            XCTFail("装配测试不应有写请求或真实地址")
-            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
-            return
-        }
-        let body: String
-        switch url.path {
-        case "/api/v1/agent/sessions":
-            body = #"""
-            [{"session_id":"A","title":"甲","origin":"case","case_id":1,"scope_name":"采购","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""},
-             {"session_id":"B","title":"乙","origin":"case","case_id":2,"scope_name":"租赁","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""}]
-            """#
-        case "/api/v1/contracts/contracts": body = #"{"items":[]}"#
-        case "/api/v1/cases/cases": body = #"[{"id":1,"name":"采购"},{"id":2,"name":"租赁"}]"#
-        case _ where url.path.hasSuffix("/stats"):
-            body = #"{"input_tokens":0,"output_tokens":0,"cache_read_tokens":0,"cache_write_tokens":0}"#
-        default: body = "[]"
-        }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -179,6 +181,43 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(store.messages.map(\.content), ["空态首问", "已收到"])
         XCTAssertEqual(store.draft.text, "正在打的下一问")
         XCTAssertTrue(store.recoverableSends.isEmpty)
+        await app.logout()
+    }
+
+    func testMacBotSidebarLayoutRespectsActualSplitViewLimitsAtMinimumWindow() async throws {
+        _ = NSApplication.shared
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        store.setDraftText("窗口缩放不换稿", for: store.draftOwner)
+        let initial = store.draft
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1340, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = NSHostingController(rootView: BotTabView(model: app, onWebLogin: {}))
+        func sidebar(in view: NSView) -> NSSplitViewItem? {
+            if let split = view as? NSSplitView, let controller = split.delegate as? NSSplitViewController,
+               let item = controller.splitViewItems.first, item.behavior == .sidebar { return item }
+            for subview in view.subviews { if let found = sidebar(in: subview) { return found } }
+            return nil
+        }
+        let content = try XCTUnwrap(window.contentView)
+        for size in [NSSize(width: 1340, height: 900), NSSize(width: 900, height: 600)] {
+            window.setContentSize(size)
+            try await waitFor {
+                content.layoutSubtreeIfNeeded()
+                return (sidebar(in: content)?.viewController.view.bounds.width ?? 0) > 0
+            }
+            let item = try XCTUnwrap(sidebar(in: content))
+            // 测系统的分栏项而不是 SwiftUI 声明值；工具栏修饰顺序曾让实际宽度回落到 140 pt。
+            XCTAssertEqual(item.minimumThickness, 272, accuracy: 1)
+            XCTAssertEqual(item.maximumThickness, 368, accuracy: 1)
+            let measured = item.viewController.view.bounds.width
+            XCTAssertGreaterThanOrEqual(measured, 272)
+            XCTAssertGreaterThanOrEqual(size.width - measured, 520)
+            XCTAssertEqual(store.draft, initial)
+        }
         await app.logout()
     }
 

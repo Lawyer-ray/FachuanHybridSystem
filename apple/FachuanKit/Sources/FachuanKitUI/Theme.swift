@@ -91,6 +91,10 @@ public enum FachuanColor {
     public static let mutedForeground = fachuanDynamic(0x71717A, 0x8C8C96)
     public static let border = fachuanDynamic(0xE4E4E7, 0x3A3A42)
     public static let borderLight = fachuanDynamic(0xF4F4F5, 0x26262B)
+    // 侧栏略深于主画布（亮）/ 更暗（暗），对齐 Claude / Codex；选中与悬停再深一档。
+    public static let sidebar = fachuanDynamic(0xF6F6F7, 0x141417)
+    public static let sidebarHover = fachuanDynamic(0xECECEE, 0x1F1F24)
+    public static let sidebarActive = fachuanDynamic(0xE6E6E9, 0x2C2C32)
     public static let primary = fachuanDynamic(0x18181B, 0xECECF0)
     public static let primaryForeground = fachuanDynamic(0xFFFFFF, 0x111114)
     public static let secondary = fachuanDynamic(0xF4F4F5, 0x26262B)

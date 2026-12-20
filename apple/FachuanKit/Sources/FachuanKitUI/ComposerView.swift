@@ -31,6 +31,13 @@ public struct ComposerView: View {
     private let isCompacting: Bool
     private let onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)?
     private let onPickFolder: (() -> Void)?
+    private let backends: [BackendOption]
+    private let selectedBackend: String?
+    private let selectedModel: String
+    private let selectedThinkingLevel: String
+    private let onSelectBackend: ((String) -> Void)?
+    private let onSelectModel: ((String) -> Void)?
+    private let onSelectThinkingLevel: ((String) -> Void)?
 
     /// 当前识别到的 `@` / `/` token（草稿末尾近似光标；TextEditor 拿不到光标位置）
     @State private var menuToken: MentionToken?
@@ -66,7 +73,14 @@ public struct ComposerView: View {
         contextUsage: ContextUsage? = nil,
         isCompacting: Bool = false,
         onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)? = nil,
-        onPickFolder: (() -> Void)? = nil
+        onPickFolder: (() -> Void)? = nil,
+        backends: [BackendOption] = [],
+        selectedBackend: String? = nil,
+        selectedModel: String = "",
+        selectedThinkingLevel: String = "",
+        onSelectBackend: ((String) -> Void)? = nil,
+        onSelectModel: ((String) -> Void)? = nil,
+        onSelectThinkingLevel: ((String) -> Void)? = nil
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -93,6 +107,13 @@ public struct ComposerView: View {
         self.isCompacting = isCompacting
         self.onPasteAttachment = onPasteAttachment
         self.onPickFolder = onPickFolder
+        self.backends = backends
+        self.selectedBackend = selectedBackend
+        self.selectedModel = selectedModel
+        self.selectedThinkingLevel = selectedThinkingLevel
+        self.onSelectBackend = onSelectBackend
+        self.onSelectModel = onSelectModel
+        self.onSelectThinkingLevel = onSelectThinkingLevel
     }
 
     private var trimmedText: String {
@@ -123,7 +144,10 @@ public struct ComposerView: View {
                     .padding(.bottom, FachuanSpacing.xs)
             }
             panel
+            belowPanel
         }
+        .frame(maxWidth: 780)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.md)
         .onChange(of: text) { _, _ in refreshMenus() }
@@ -136,19 +160,15 @@ public struct ComposerView: View {
     }
 
     private var panel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: FachuanSpacing.sm) {
-                attachmentButtons
-                inputField
-                actionButton
-            }
+        VStack(alignment: .leading, spacing: 6) {
+            inputField
             if isStreaming {
                 hintRow
             }
-            footer
+            controlRow
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .background(
             FachuanColor.card,
             in: RoundedRectangle(cornerRadius: FachuanRadius.panel)
@@ -381,29 +401,23 @@ public struct ComposerView: View {
     }
 
     private var inputField: some View {
-        ZStack(alignment: .topLeading) {
-            if text.isEmpty {
-                Text(placeholder)
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 8)
-                    .allowsHitTesting(false)
+        // 随内容增高（1–7 行），不用固定高度的 TextEditor：后者会撑满 maxHeight
+        // 并在右侧常驻滚动条，空框看起来像一块空白面板。
+        TextField("", text: $text, prompt: Text(placeholder), axis: .vertical)
+            .textFieldStyle(.plain)
+            .accessibilityIdentifier("bot.composer.text")
+            .font(FachuanType.body)
+            .foregroundStyle(FachuanColor.foreground)
+            .lineLimit(1...7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 2)
+            .padding(.vertical, 4)
+            .disabled(!isEnabled)
+            // onKeyPress 在 iOS 17 / macOS 14 都有：软键盘的 Enter 走同一条管线，
+            // 菜单打开时「Enter 选中」在两端行为一致（裸 Enter 从不发送）。
+            .onKeyPress { keyPress in
+                handleKeyPress(keyPress)
             }
-            TextEditor(text: $text)
-                .accessibilityIdentifier("bot.composer.text")
-                .font(FachuanType.body)
-                .foregroundStyle(FachuanColor.foreground)
-                .scrollContentBackground(.hidden)
-                .frame(minHeight: 36, maxHeight: 140)
-                .padding(.vertical, 4)
-                .disabled(!isEnabled)
-                // onKeyPress 在 iOS 17 / macOS 14 都有：软键盘的 Enter 走同一条管线，
-                // 菜单打开时「Enter 选中」在两端行为一致（裸 Enter 从不发送）。
-                .onKeyPress { keyPress in
-                    handleKeyPress(keyPress)
-                }
-        }
     }
 
     private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
@@ -435,85 +449,269 @@ public struct ComposerView: View {
         return .ignored
     }
 
-    // MARK: - 底栏
+    // MARK: - 底栏（输入面板内）与面板下状态行
 
-    private var footer: some View {
-        HStack(spacing: FachuanSpacing.sm) {
-            if bgMode {
-                Text("后台任务跑完会写入会话通知；高危操作会等你回来审批。")
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-            if isCompacting {
-                HStack(spacing: 3) {
-                    ProgressView().controlSize(.mini)
-                    Text("正在压缩上下文…")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
+    private var controlsDisabled: Bool { !isEnabled || isStreaming || isSteering }
+
+    private var availableBackends: [BackendOption] { backends.filter(\.available) }
+
+    private var currentBackend: BackendOption? {
+        availableBackends.first { $0.kind == selectedBackend } ?? availableBackends.first
+    }
+
+    private var effectiveBackend: String { currentBackend?.kind ?? selectedBackend ?? "" }
+
+    private var modelOptions: [String] { currentBackend?.models ?? [] }
+
+    private var thinkingOptions: [String] {
+        let levels = currentBackend?.thinkingLevels ?? []
+        return levels.isEmpty ? ["off", "low", "high", "xhigh", "max"] : levels
+    }
+
+    private var controlRow: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    attachmentButtons
+                    agentMenu
+                    modelMenu
+                    thinkingMenu
+                    contextControl
+                    bgModeButton
                 }
-            } else if let usage = contextUsage, let percent = usage.percent {
-                contextWatermark(percent: percent, usage: usage)
-            }
-            if let stats = turnStatsText {
-                Text(stats)
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .monospacedDigit()
-                    .lineLimit(1)
+                .padding(.trailing, 4)
             }
             if let onPreview, !isStreaming, !trimmedText.isEmpty {
-                Button("预览发送", action: onPreview)
+                Button("预览", action: onPreview)
                     .font(FachuanType.micro)
                     .buttonStyle(.plain)
+                    .foregroundStyle(FachuanColor.mutedForeground)
                     .disabled(!canSend)
+                    .help("预览本次发送的完整内容")
             }
-            bgModeToggle
+            actionButton
         }
-        .padding(.top, 4)
-        .padding(.horizontal, 4)
+    }
+
+    private func pillLabel(_ text: String, icon: String? = nil) -> some View {
+        HStack(spacing: 3) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(FachuanType.micro)
+            }
+            Text(text)
+                .font(FachuanType.meta)
+                .lineLimit(1)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(FachuanColor.mutedForeground)
+        }
+        .foregroundStyle(controlsDisabled ? FachuanColor.mutedForeground : FachuanColor.foreground)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(
+            FachuanColor.muted.opacity(controlsDisabled ? 0.5 : 1),
+            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+        )
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var agentMenu: some View {
+        if onSelectBackend != nil, !availableBackends.isEmpty {
+            Menu {
+                ForEach(availableBackends) { option in
+                    Button {
+                        onSelectBackend?(option.kind)
+                    } label: {
+                        if option.kind == effectiveBackend {
+                            Label(option.label, systemImage: "checkmark")
+                        } else {
+                            Text(option.label)
+                        }
+                    }
+                }
+            } label: {
+                pillLabel(currentBackend?.label ?? effectiveBackend)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(controlsDisabled)
+            .accessibilityIdentifier("bot.composer.agent")
+            .accessibilityLabel("Agent")
+            .help("选择 Agent")
+        }
+    }
+
+    @ViewBuilder
+    private var modelMenu: some View {
+        if onSelectModel != nil, !modelOptions.isEmpty {
+            Menu {
+                Button {
+                    onSelectModel?("")
+                } label: {
+                    if selectedModel.isEmpty {
+                        Label("默认模型", systemImage: "checkmark")
+                    } else {
+                        Text("默认模型")
+                    }
+                }
+                ForEach(modelOptions, id: \.self) { model in
+                    Button {
+                        onSelectModel?(model)
+                    } label: {
+                        if selectedModel == model {
+                            Label(model, systemImage: "checkmark")
+                        } else {
+                            Text(model)
+                        }
+                    }
+                }
+            } label: {
+                pillLabel(selectedModel.isEmpty ? "默认模型" : selectedModel)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(controlsDisabled)
+            .accessibilityIdentifier("bot.composer.model")
+            .accessibilityLabel("模型")
+            .help("选择模型")
+        }
+    }
+
+    @ViewBuilder
+    private var thinkingMenu: some View {
+        if onSelectThinkingLevel != nil {
+            Menu {
+                ForEach(thinkingOptions, id: \.self) { level in
+                    Button {
+                        onSelectThinkingLevel?(level)
+                    } label: {
+                        if level == selectedThinkingLevel {
+                            Label(thinkingLabel(level), systemImage: "checkmark")
+                        } else {
+                            Text(thinkingLabel(level))
+                        }
+                    }
+                }
+            } label: {
+                pillLabel(thinkingLabel(selectedThinkingLevel), icon: "brain")
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(controlsDisabled)
+            .accessibilityIdentifier("bot.composer.thinking")
+            .accessibilityLabel("思考强度")
+            .help("思考强度")
+        }
+    }
+
+    private func thinkingLabel(_ level: String) -> String {
+        switch level {
+        case "off": return "不思考"
+        case "minimal": return "极简"
+        case "low": return "低"
+        case "medium": return "中"
+        case "high": return "高"
+        case "xhigh": return "极高"
+        case "max": return "最大"
+        default: return level.isEmpty ? "默认" : level
+        }
+    }
+
+    @ViewBuilder
+    private var contextControl: some View {
+        if isCompacting {
+            HStack(spacing: 3) {
+                ProgressView().controlSize(.mini)
+                Text("正在压缩上下文…")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            .padding(.horizontal, 4)
+        } else if let usage = contextUsage, let percent = usage.percent {
+            let high = percent >= 80
+            Button {
+                onCompact?()
+            } label: {
+                HStack(spacing: 3) {
+                    Circle()
+                        .fill(high ? FachuanColor.statusYellow : FachuanColor.statusGreen)
+                        .frame(width: 6, height: 6)
+                    Text("上下文 \(percent)%")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(high ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+                .background(
+                    FachuanColor.muted.opacity(0.6),
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(onCompact == nil || isCompacting || isStreaming)
+            .accessibilityIdentifier("bot.composer.context")
+            .help("上下文窗口占用：\(usage.used ?? 0) / \(usage.total ?? 0) tokens；点击手动压缩上下文")
+        }
+    }
+
+    private var bgModeButton: some View {
+        Button {
+            bgMode.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "clock")
+                    .font(FachuanType.micro)
+                Text("后台")
+                    .font(FachuanType.meta)
+            }
+            .foregroundStyle(bgMode ? FachuanColor.foreground : FachuanColor.mutedForeground)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                bgMode ? FachuanColor.secondary : Color.clear,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(isStreaming || !isEnabled)
+        .accessibilityLabel("后台运行模式")
+        .accessibilityValue(bgMode ? "开" : "关")
+        .accessibilityIdentifier("bot.composer.background")
+        .help(bgMode ? "后台运行已开启：提交的任务在后台执行" : "切换为后台运行：适合要跑几分钟的长任务")
+    }
+
+    @ViewBuilder
+    private var belowPanel: some View {
+        if bgMode || turnStatsText != nil {
+            HStack(spacing: FachuanSpacing.sm) {
+                if bgMode {
+                    Text("后台任务跑完会写入会话通知；高危操作会等你回来审批。")
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if let stats = turnStatsText {
+                    Text(stats)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .font(FachuanType.micro)
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .padding(.horizontal, 4)
+            .padding(.top, 6)
+        }
     }
 
     private var turnStatsText: String? {
         guard outputTokens > 0 else { return nil }
         if inputTokens > 0 { return "输出 \(outputTokens) tokens · 输入 \(inputTokens)" }
         return "输出 \(outputTokens) tokens"
-    }
-
-    @ViewBuilder
-    private func contextWatermark(percent: Int, usage: ContextUsage) -> some View {
-        let high = percent >= 80
-        let label = Text("上下文 \(percent)%")
-            .font(FachuanType.micro)
-            .foregroundStyle(high ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
-            .monospacedDigit()
-        if let onCompact, !isStreaming {
-            Button {
-                onCompact()
-            } label: {
-                label
-            }
-            .buttonStyle(.plain)
-            .help("上下文窗口占用：\(usage.used ?? 0) / \(usage.total ?? 0) tokens；点击手动压缩上下文")
-        } else {
-            label
-                .help("上下文窗口占用：\(usage.used ?? 0) / \(usage.total ?? 0) tokens")
-        }
-    }
-
-    private var bgModeToggle: some View {
-        Toggle(isOn: $bgMode) {
-            Text("后台")
-                .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-        }
-        .toggleStyle(.switch)
-        .controlSize(.mini)
-        .disabled(isStreaming || !isEnabled)
-        .accessibilityLabel("后台运行模式")
-        .accessibilityIdentifier("bot.composer.background")
-        .help(bgMode ? "后台运行已开启：提交的任务在后台执行" : "切换为后台运行：适合要跑几分钟的长任务")
     }
 
     // MARK: - 粘贴图片
