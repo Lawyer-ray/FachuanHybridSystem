@@ -68,18 +68,20 @@ public struct LoginView: View {
 
     private func form(wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !wide {
-                LoginScene(coverEyes: focusedField == .password || showPassword, compact: true)
-                    .frame(width: 88, height: 88)
-                    .padding(.bottom, FachuanSpacing.md)
+            HStack(spacing: FachuanSpacing.md) {
+                if !wide {
+                    LoginScene(coverEyes: focusedField == .password || showPassword, compact: true)
+                        .frame(width: 80, height: 80)
+                }
+                VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+                    Text("欢迎回来")
+                        .font(FachuanType.hero)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("登录法穿 SI Copilot")
+                        .font(FachuanType.lead)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
             }
-            Text(wide ? "欢迎回来" : "法穿SI Copilot")
-                .font(FachuanType.hero)
-                .accessibilityAddTraits(.isHeader)
-            Text("使用法穿账号登录")
-                .font(FachuanType.lead)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .padding(.top, FachuanSpacing.sm)
 
             fields.padding(.top, FachuanSpacing.xxl)
             if let errorMessage, !errorMessage.isEmpty {
@@ -223,5 +225,7 @@ private struct LoginButtonStyle: ButtonStyle {
     @Previewable @State var username = ""
     @Previewable @State var password = ""
     LoginView(username: $username, password: $password, isLoggingIn: false, errorMessage: nil, onWebLogin: {}, onSubmit: {})
-        .frame(width: 1100, height: 720)
+        #if os(macOS)
+        .frame(width: 1800, height: 1080)
+        #endif
 }

@@ -49,9 +49,7 @@ struct LoginScene: View {
                     tap = nil
                 }
             }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("法穿SI Copilot")
-            .accessibilityHidden(compact)
+            .accessibilityHidden(true)
         }
     }
 
@@ -80,10 +78,6 @@ struct LoginScene: View {
                 }
                 .opacity(coverEyes ? 0.32 : 1)
                 .animation(spring, value: coverEyes)
-                Text("法穿SI Copilot")
-                    .font(FachuanType.hero)
-                    .foregroundStyle(.white)
-                    .position(x: layout.center.x, y: layout.center.y + unit * 0.56 + 24)
             }
             LoginSquirrel(time: time, jump: jump, look: look,
                           curious: cursor != nil && jump == 0 ? 1 : 0, shy: coverEyes ? 1 : 0)
@@ -124,7 +118,7 @@ struct LandscapeLayout {
 
     init(size: CGSize, compact: Bool) {
         self.size = size
-        center = CGPoint(x: size.width / 2, y: size.height * (compact ? 0.53 : 0.235))
+        center = CGPoint(x: size.width / 2, y: size.height * (compact ? 0.53 : 0.285))
         side = compact ? size.width * 0.8 : min(188, size.height * 0.18, size.width * 0.33)
         let width = max(size.width + 36, (size.height + 24) * 5 / 6)
         backdrop = CGRect(x: (size.width - width) / 2, y: -12, width: width, height: size.height + 24)

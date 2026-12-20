@@ -17,13 +17,8 @@ struct FachuanApp: App {
     @SceneBuilder
     var body: some Scene {
         #if os(macOS)
-        WindowGroup {
-            AppRootView(settings: settings, model: model)
-                .frame(minWidth: 900, minHeight: 600)
-        }
-        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
-        .defaultSize(Self.fallbackInitialSize)
-        .commands { FachuanCommands() }
+        mainWindow
+            .commands { FachuanCommands() }
 
         Settings { SettingsView(settings: settings) }
         #else
@@ -34,10 +29,24 @@ struct FachuanApp: App {
     }
 
     #if os(macOS)
-    private static var fallbackInitialSize: CGSize {
-        NSScreen.main.map { initialWindowSize(in: $0.visibleFrame.size) } ?? CGSize(width: 1440, height: 900)
+    private var mainWindow: some Scene {
+        let windows = WindowGroup {
+            AppRootView(settings: settings, model: model)
+                .frame(minWidth: 900, minHeight: 600)
+        }
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+
+        // 确定目标显示器后再算新窗口尺寸，不在启动时猜主屏，也不覆盖系统恢复的窗口。
+        if #available(macOS 15, *) {
+            return windows.defaultWindowPlacement { _, context in
+                WindowPlacement(size: Self.initialWindowSize(in: context.defaultDisplay.visibleRect.size))
+            }
+        }
+        let visible = NSScreen.main?.visibleFrame.size
+        return windows.defaultSize(visible.map(Self.initialWindowSize(in:)) ?? CGSize(width: 1440, height: 900))
     }
-    // 只影响新窗口。给菜单栏、Dock 之外的桌面留白，宽屏上能放下收件箱的五列卡片。
+
+    // 宽屏上能放下收件箱的五列卡片。
     private static func initialWindowSize(in available: CGSize) -> CGSize {
         CGSize(
             width: min(1800, (available.width * 0.9).rounded()),

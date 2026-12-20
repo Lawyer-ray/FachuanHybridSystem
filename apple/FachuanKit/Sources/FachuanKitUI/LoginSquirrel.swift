@@ -19,7 +19,7 @@ struct LoginSquirrel: View, Animatable {
     }
 
     var body: some View {
-        // 摇尾、歪头的极值会越过母版边缘。只扩画布，不挤占下方字标的空间。
+        // 摇尾、歪头的极值会越过母版边缘。只扩画布，不改变布局。
         let bleed: CGFloat = 12
         return Canvas { context, size in
             let scale = (size.width - 2 * bleed) / 256
