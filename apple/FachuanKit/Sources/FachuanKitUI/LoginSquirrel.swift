@@ -13,6 +13,12 @@ struct SquirrelPet: View {
 
     private var live: Bool { enabled && phase == .active && !reduceMotion && !coverEyes }
 
+    /// 展尾会触发整只等比缩小（见 `LoginSquirrel` 的 fit），在 18pt 角标上
+    /// 鼠标一悬停就看见松鼠变小。角标只睁眼、歪头和摆尾，不展尾不缩放。
+    static func tailSpread(size: CGFloat, curious: Bool, jump: CGFloat) -> CGFloat {
+        size < 40 ? 0 : max(curious ? 1 : 0, jump)
+    }
+
     var body: some View {
         let small = size < 40
         let active = live && !asleep
@@ -22,10 +28,12 @@ struct SquirrelPet: View {
             let hop = active && elapsed < 0.52 ? sin(.pi * elapsed / 0.52) : 0
             let look = cursor.map { CGPoint(x: $0.x / size * 2 - 1, y: $0.y / size * 2 - 1) } ?? .zero
             let peek = active && small && t.truncatingRemainder(dividingBy: 8) < 1.6
+            let curious = active && cursor != nil
             let doze = asleep && live
             let side = small ? size : size * 0.8
-            LoginSquirrel(time: t, jump: hop, peek: peek, look: look, curious: active && cursor != nil ? 1 : 0,
-                          shy: coverEyes ? 1 : 0, doze: doze ? 1 : 0)
+            let spread = Self.tailSpread(size: size, curious: curious, jump: hop)
+            LoginSquirrel(time: t, jump: hop, peek: peek, look: look, curious: curious ? 1 : 0,
+                          spread: spread, shy: coverEyes ? 1 : 0, doze: doze ? 1 : 0)
                 .frame(width: side, height: side)
                 .scaleEffect(x: 1 - 0.08 * hop, y: 1 + 0.09 * hop - (doze ? 0.11 : 0), anchor: .bottom)
                 .offset(y: -size * hop * (small ? 0.19 : 0.07))
@@ -66,16 +74,18 @@ struct LoginSquirrel: View, Animatable {
     let peek: Bool
     var look: CGPoint
     var curious: CGFloat
+    var spread: CGFloat
     var shy: CGFloat
     var doze: CGFloat
 
-    nonisolated var animatableData: AnimatablePair<CGPoint.AnimatableData, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
-        get { .init(look.animatableData, .init(curious, .init(shy, doze))) }
+    nonisolated var animatableData: AnimatablePair<CGPoint.AnimatableData, AnimatablePair<CGFloat, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>>> {
+        get { .init(look.animatableData, .init(curious, .init(spread, .init(shy, doze)))) }
         set {
             look.animatableData = newValue.first
             curious = newValue.second.first
-            shy = newValue.second.second.first
-            doze = newValue.second.second.second
+            spread = newValue.second.second.first
+            shy = newValue.second.second.second.first
+            doze = newValue.second.second.second.second
         }
     }
 
@@ -83,9 +93,9 @@ struct LoginSquirrel: View, Animatable {
         let bleed: CGFloat = 6
         return Canvas { context, size in
             let scale = (size.width - 2 * bleed) / 256
-            let spread = max(curious, jump) * (1 - shy)
-            let fit = 1 - 0.21 * spread * spread * (3 - 2 * spread)
-            context.translateBy(x: bleed - 5 * spread * scale, y: bleed + 137 * (1 - fit) * scale)
+            let open = spread * (1 - shy)
+            let fit = 1 - 0.21 * open * open * (3 - 2 * open)
+            context.translateBy(x: bleed - 5 * open * scale, y: bleed + 137 * (1 - fit) * scale)
             context.scaleBy(x: scale * fit, y: scale * fit)
             let tilt = 2 * sin(time * 1.7) + 7 * look.x + 4 * shy - 5 * jump + 8 * doze
             let nod = CGAffineTransform(translationX: 32, y: 168)
@@ -95,7 +105,7 @@ struct LoginSquirrel: View, Animatable {
             body.concatenate(ForestPose.seated.inverted())
             let wag = 6 * sin(time * 2.1) + 3 * sin(time * 3.2) + 3 * look.x + 5 * jump - 7 * doze
             let chin = CGPoint(x: 10.577, y: 159.093).applying(nod).applying(ForestPose.seated)
-            let tail = SquirrelTail(reach: 0, spread: spread, profile: 1, swing: wag, chin: chin)
+            let tail = SquirrelTail(reach: 0, spread: open, profile: 1, swing: wag, chin: chin)
             tail.drawPlume(in: body)
             var head = context
             head.concatenate(nod)

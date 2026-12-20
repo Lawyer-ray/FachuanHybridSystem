@@ -1,10 +1,3 @@
-/* 用整数帧而不是连续滚动背景：中途移开再移回，也只会显示一格尾形。 */
-@property --fc-pet-frame {
-  syntax: '<integer>';
-  inherits: false;
-  initial-value: 0;
-}
-
 /* 命中区不跟着图案位移，避免追鼠标时来回触发 leave。 */
 .fc-pet {
   display: inline-flex;
@@ -31,10 +24,14 @@
   background: url('./squirrel-layers.svg') 0 0 / 500% 900% no-repeat;
 }
 
-/* 卷尾接缝、下巴与眼睛的锚点来自母版的 256 单位坐标系。 */
+/* 卷尾接缝、下巴与眼睛的锚点来自母版的 256 单位坐标系。
+   九格精灵图必须整格跳：WebKit 会把注册为 <integer> 的自定义属性
+   transition 仍按小数插值，再用 calc 映射成 background-position 就会把尾巴
+   滚成半格、拼出两帧残片。直接过渡 background-position-y 并套 steps(8, end)，
+   WebKit 和 Blink 都只会落在整格上。 */
 .fc-pet__tail {
   transform-origin: 97% 43%;
-  background-position-y: calc(var(--fc-pet-frame, 0) * 12.5%);
+  background-position-y: 0%;
 }
 .fc-pet__head { background-position-x: 25%; transform-origin: 22% 68%; }
 .fc-pet__wrap { background-position-x: 50%; }
@@ -44,7 +41,7 @@
   /* 工作时只动一阵。28 秒后低头睡着，停掉循环，靠近再醒来。 */
   .fc-pet__tail {
     animation: fc-pet-wag 3.5s ease-in-out 8;
-    transition: --fc-pet-frame 520ms ease-in-out;
+    transition: background-position-y 520ms steps(8, end);
   }
   .fc-pet__head {
     animation: fc-pet-peek 7s ease-in-out 4, fc-pet-sleep 0.65s ease-in-out 28s forwards;
@@ -53,7 +50,7 @@
   .fc-pet__eyes { animation: fc-pet-blink 7s steps(1) 4; }
 
   :is(.fc-pet__sprite[data-curious], a:focus-visible .fc-pet__sprite) .fc-pet__tail {
-    --fc-pet-frame: 8;
+    background-position-y: 100%;
     transition-duration: 360ms;
     animation: fc-pet-wag 0.85s ease-in-out 3;
   }

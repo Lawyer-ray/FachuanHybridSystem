@@ -4,6 +4,24 @@ import { useMediaQuery } from '@/hooks/use-media'
 import { cn } from '@/lib/utils'
 import './squirrel-pet.css'
 
+/**
+ * 触屏点按时的尾巴整帧序列：九格精灵图先展开到最后一格，再逐格收卷。
+ * 逐段 steps(1, end) 而不是过渡自定义属性——WebKit 会把自定义属性按小数插值，
+ * 落到 background-position 上就是半格残片。
+ */
+const TAIL_FRAMES = [
+  ...Array.from({ length: 9 }, (_, i) => ({
+    offset: i * 0.05,
+    easing: 'steps(1, end)',
+    backgroundPositionY: `${i * 12.5}%`,
+  })),
+  ...Array.from({ length: 8 }, (_, i) => ({
+    offset: 0.4 + (i + 1) * 0.075,
+    easing: 'steps(1, end)',
+    backgroundPositionY: `${(7 - i) * 12.5}%`,
+  })),
+]
+
 /** 只响应图标内的指针；不监听整个页面，不接管外层链接的点击、焦点或键盘。 */
 export function SquirrelPet({ size, className }: { size: number; className?: string }) {
   const live = useMediaQuery('(prefers-reduced-motion: no-preference)')
@@ -30,11 +48,7 @@ export function SquirrelPet({ size, className }: { size: number; className?: str
     if (!pet || event.button !== 0) return
     // 触屏没有悬停，单次展开再收卷。动画结束不留 hover 状态，也不延迟外层导航。
     if (event.pointerType === 'touch') {
-      pet.querySelector('.fc-pet__tail')?.animate?.([
-        { '--fc-pet-frame': '0' },
-        { '--fc-pet-frame': '8', offset: 0.4 },
-        { '--fc-pet-frame': '0' },
-      ], { duration: 780, easing: 'ease-in-out' })
+      pet.querySelector('.fc-pet__tail')?.animate?.(TAIL_FRAMES, { duration: 780, easing: 'linear' })
     }
     pet.animate?.([
       { transform: 'none' },

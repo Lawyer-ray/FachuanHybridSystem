@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Link, useLocation } from 'react-router'
@@ -6,6 +8,9 @@ import { MemoryRouter, Link, useLocation } from 'react-router'
 import { BrandMark } from './BrandMark'
 import { SquirrelPet } from './SquirrelPet'
 import sheet from './squirrel-layers.svg?raw'
+
+// vitest 会把 CSS import 处理成空模块，规则检查直接读源文件。
+const css = readFileSync(resolve(__dirname, 'squirrel-pet.css'), 'utf8')
 
 function motion(allowed: boolean) {
   const query = Object.assign(new EventTarget(), { matches: allowed })
@@ -67,12 +72,20 @@ describe('左上角松鼠', () => {
     tail.animate = vi.fn()
     fireEvent.pointerMove(pet, { pointerType: 'touch', clientX: 8, clientY: 8 })
     fireEvent.pointerDown(pet, { pointerType: 'touch', button: 0 })
-    expect(tail.animate).toHaveBeenCalledWith([
-      { '--fc-pet-frame': '0' },
-      expect.objectContaining({ '--fc-pet-frame': '8' }),
-      { '--fc-pet-frame': '0' },
-    ], expect.anything())
+    const frames = vi.mocked(tail.animate).mock.calls[0]?.[0] as Array<{ backgroundPositionY: string }>
+    expect(frames).toHaveLength(17)
+    expect(frames[0]?.backgroundPositionY).toBe('0%')
+    expect(frames[8]?.backgroundPositionY).toBe('100%')
+    expect(frames.at(-1)?.backgroundPositionY).toBe('0%')
+    // 每格必须是整格百分比，避免 WebKit 把尾巴滚成半格残片。
+    expect(frames.every((frame) => parseFloat(frame.backgroundPositionY) % 12.5 === 0)).toBe(true)
     expect(pet.querySelector('[data-curious]')).toBeNull()
+  })
+
+  it('尾巴只做整格跳帧，不靠自定义属性小数过渡（WKWebView 会把半格尾巴画散）', () => {
+    expect(css).not.toContain('@property --fc-pet-frame')
+    expect(css).toContain('transition: background-position-y 520ms steps(8, end);')
+    expect(css).toContain('background-position-y: 100%;')
   })
 
   it('尾巴外形、内纹和高光各有九个不同的帧，防止生成时覆盖首帧', () => {
