@@ -67,7 +67,7 @@ public struct LoginView: View {
                     submitButton
                         .padding(.top, FachuanSpacing.xl)
 
-                    Text("其他登录方式（通行密钥 / 扫码 / 社交登录）请使用「法穿 Web」标签。")
+                    Text("其他登录方式（通行密钥 / 扫码 / 社交登录）请使用「Web」标签。")
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .padding(.top, FachuanSpacing.lg)

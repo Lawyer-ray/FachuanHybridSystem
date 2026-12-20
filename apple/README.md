@@ -47,11 +47,11 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 | Tab | 视图 | 说明 |
 |---|---|---|
-| 法穿 Bot | `Apps/Shared/BotTabView.swift` → `FachuanKitUI.BotChatView` | SwiftUI 原生会话页：登录门（`AuthManager`）→ `CopilotStore` 绑定 `BotChatView`（流式消息、Composer、审批/提问 Sheet、会话列表）。 |
-| 法穿 Web | `Apps/Shared/WebTabView.swift` | `WKWebView` 加载现有 React 前端。iOS 用 `UIViewRepresentable`，macOS 用 `NSViewRepresentable`，同一份文件内 `#if os(iOS)` / `#if os(macOS)` 分支。 |
+| Bot | `Apps/Shared/BotTabView.swift` → `FachuanKitUI.BotChatView` | SwiftUI 原生会话页：登录门（`AuthManager`）→ `CopilotStore` 绑定 `BotChatView`（流式消息、Composer、审批/提问 Sheet、会话列表）。 |
+| Web | `Apps/Shared/WebTabView.swift` | `WKWebView` 加载现有 React 前端。iOS 用 `UIViewRepresentable`，macOS 用 `NSViewRepresentable`，同一份文件内 `#if os(iOS)` / `#if os(macOS)` 分支。 |
 
 - iOS：`WindowGroup` 内 `TabView`（底部 Tab）。
-- macOS：`WindowGroup` 内 `TabView`（顶部 Tab），窗口默认 1100×760（`.defaultSize(width: 1100, height: 760)`，最小 900×600）。
+- macOS：窗口工具栏右侧的 `Bot / Web` 分段控件不随会话侧栏移动。只有 Bot 会话页显示侧栏按钮；Web 首次打开时加载，切换时保留页面。窗口默认 1100×760，最小 900×600。
 - 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（`AuthManager.setTokenChangeHandler` 回调更新 `model.tokens` → `WebTabView.update` → `applyTokens` 写 cookie + localStorage）。
 
 ## 配置与环境变量

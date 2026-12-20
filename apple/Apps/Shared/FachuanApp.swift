@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 @main
 struct FachuanApp: App {
@@ -18,6 +21,7 @@ struct FachuanApp: App {
                 .frame(minWidth: 900, minHeight: 600)
         }
         .defaultSize(width: 1100, height: 760)
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         #else
         WindowGroup {
             AppRootView(settings: settings, model: model)
@@ -26,6 +30,7 @@ struct FachuanApp: App {
     }
 }
 
+/// 顶层标签：Bot（原生会话） / Web（内嵌前端）。
 private enum AppTab: Hashable {
     case bot
     case web
@@ -36,36 +41,18 @@ private struct AppRootView: View {
     let model: AppModel
     @State private var selectedTab: AppTab = .bot
 
-    var body: some View {
-        TabView(selection: $selectedTab) {
-            BotTabView(model: model)
-                .tabItem {
-                    Label("法穿 Bot", systemImage: "bubble.left.and.bubble.right")
-                }
-                .tag(AppTab.bot)
+    #if os(macOS)
+    // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
+    @State private var hasOpenedWeb = false
+    #endif
 
-            WebTabView(
-                url: settings.webURLValue,
-                apiBaseURL: settings.apiBaseURLValue,
-                tokens: model.tokens,
-                onTokenReceived: { access, refresh in
-                    Task { @MainActor in
-                        model.saveWebTokens(access: access, refresh: refresh)
-                    }
-                },
-                onLogout: {
-                    Task { @MainActor in
-                        model.webLogout()
-                    }
-                },
-                refreshHandler: {
-                    await model.refreshTokensForWeb()
-                }
-            )
-            .tabItem {
-                Label("法穿 Web", systemImage: "globe")
-            }
-            .tag(AppTab.web)
+    var body: some View {
+        Group {
+            #if os(macOS)
+            macOSTabs
+            #else
+            iOSTabs
+            #endif
         }
         .task {
             await model.restore()
@@ -81,4 +68,80 @@ private struct AppRootView: View {
             #endif
         }
     }
+
+    private var webTab: some View {
+        WebTabView(
+            url: settings.webURLValue,
+            apiBaseURL: settings.apiBaseURLValue,
+            tokens: model.tokens,
+            onTokenReceived: { access, refresh in
+                Task { @MainActor in
+                    model.saveWebTokens(access: access, refresh: refresh)
+                }
+            },
+            onLogout: {
+                Task { @MainActor in
+                    model.webLogout()
+                }
+            },
+            refreshHandler: {
+                await model.refreshTokensForWeb()
+            }
+        )
+    }
+
+    #if os(macOS)
+    private var macOSTabs: some View {
+        ZStack {
+            tabContent(.bot) { BotTabView(model: model) }
+            if hasOpenedWeb || selectedTab == .web {
+                tabContent(.web) { webTab }
+            }
+        }
+        .toolbar {
+            // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
+            ToolbarItem(placement: .primaryAction) { Spacer() }
+            ToolbarItem(placement: .primaryAction) {
+                Picker("视图切换", selection: $selectedTab) {
+                    Text("Bot").tag(AppTab.bot)
+                    Text("Web").tag(AppTab.web)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 104)
+                .help("切换 Bot / Web")
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .web { hasOpenedWeb = true }
+            // 隐藏的一方可能还握着第一响应者（如 WebView 里的输入框），切页时主动让出焦点。
+            NSApp.keyWindow?.makeFirstResponder(nil)
+        }
+    }
+
+    private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
+        let active = selectedTab == tab
+        return content()
+            .opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .accessibilityHidden(!active)
+            .disabled(!active)
+    }
+    #else
+    private var iOSTabs: some View {
+        TabView(selection: $selectedTab) {
+            BotTabView(model: model)
+                .tabItem {
+                    Label("Bot", systemImage: "bubble.left.and.bubble.right")
+                }
+                .tag(AppTab.bot)
+
+            webTab
+                .tabItem {
+                    Label("Web", systemImage: "globe")
+                }
+                .tag(AppTab.web)
+        }
+    }
+    #endif
 }

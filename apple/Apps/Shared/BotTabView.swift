@@ -2,7 +2,7 @@ import SwiftUI
 import FachuanKit
 import FachuanKitUI
 
-/// 「法穿 Bot」Tab：登录门 → 原生 SwiftUI 会话页。
+/// 「Bot」标签页：登录门 → 原生 SwiftUI 会话页。
 struct BotTabView: View {
     @Bindable var model: AppModel
 

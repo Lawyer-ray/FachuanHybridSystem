@@ -1,7 +1,7 @@
 # apple/ —— iOS + macOS 原生壳与原生 Bot（法穿 SI Copilot）
 
 > 一句话：**一套 Swift 代码**（`FachuanKit` + `FachuanKitUI`）编译到 iOS 与 macOS；
-> 一个 App 两个标签——**法穿 Bot**（SwiftUI 原生会话页）与 **法穿 Web**（WKWebView 加载现有 React 前端）。
+> 一个 App 两个标签——**Bot**（SwiftUI 原生会话页）与 **Web**（WKWebView 加载现有 React 前端）。
 
 ## 目录与归属（并行 lane 的文件边界）
 
@@ -193,7 +193,7 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
     - `FachuanMac`（macOS，`platform: macOS`，sources `Apps/Shared` + `Apps/macOS`，依赖同；`INFOPLIST_FILE: Apps/macOS/Info.plist`，bundle id `top.xlaw.fachuan.mac`，`LSUIElement: false`）
   - `schemes` 两个。
 - `Apps/Shared/`：
-  - `FachuanApp.swift`：`@main struct FachuanApp: App`，iOS 用 `TabView`（Tab "法穿 Bot" / "法穿 Web"），macOS 用 `WindowGroup` + `NavigationSplitView` 或顶部 `TabView`；**先给壳**（Bot tab 暂时显示 `BotShellPlaceholderView()`，集成阶段主会话接上 `CopilotStore` + `FachuanKitUI`）。
+  - `FachuanApp.swift`：`@main struct FachuanApp: App`，iOS 用 `TabView`，macOS 在窗口工具栏右侧切换 Bot / Web。展开、调整或收起会话侧栏不改变切换器距窗口右边缘的距离；Web 不显示 Bot 侧栏按钮。
   - `WebTabView.swift`：`WKWebView` 封装（`UIViewRepresentable`/`NSViewRepresentable` 按 `#if os(iOS)` 分支）：
     - 加载 `https://app.xlaw.top`（可用 `FACHUAN_WEB_URL` 环境变量/Info.plist 覆盖；开发可填 `http://127.0.0.1:5090`）
     - `WKUserScript` 在 `documentStart` 注入 `localStorage.setItem('api_base_url', ...)`（若配了 GLB 覆盖）

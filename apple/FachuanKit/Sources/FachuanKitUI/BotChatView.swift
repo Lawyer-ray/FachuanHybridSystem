@@ -47,7 +47,11 @@ public struct BotChatView: View {
     @State private var draft = ""
     @State private var attachments: [OutgoingAttachment] = []
     @State private var showFileImporter = false
+    #if os(macOS)
+    @Environment(\.isEnabled) private var isEnabled
+    #else
     @State private var showSessions = false
+    #endif
     @State private var isAtBottom = true
     @State private var dropTargeted = false
 
@@ -167,6 +171,8 @@ public struct BotChatView: View {
                 onSelectScope: { onSelectScope?($0) }
             )
             .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 300)
+            // 后台的 Bot 仍保留草稿；要在侧栏这一列移除系统按钮，禁用视图只会把它变灰。
+            .toolbar(removing: isEnabled ? nil : .sidebarToggle)
         } detail: {
             chatContent
         }
