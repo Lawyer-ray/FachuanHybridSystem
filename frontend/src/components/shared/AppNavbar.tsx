@@ -197,7 +197,7 @@ export function AppNavbar({
       {/* 品牌：产品名（点击回首页）。字标统一由 BrandMark 出，客户上传页也用它，
           保证对外门面与登录后的观感一致 */}
       <Link to={ROUTES.home} className="flex flex-none items-center pr-1.5 no-underline">
-        <BrandMark subClassName="max-[420px]:hidden" />
+        <BrandMark pet subClassName="max-[420px]:hidden" />
       </Link>
 
       <nav

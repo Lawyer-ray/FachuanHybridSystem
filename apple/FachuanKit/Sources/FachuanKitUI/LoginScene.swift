@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 登录插画独占指针和动画时钟，表单只告诉松鼠是否需要捂眼。
+/// 插画不持有登录表单。日历只负责分钟级换光，逐帧活动局限在 ForestPlayground 中。
 struct LoginScene: View {
     let coverEyes: Bool
     var compact = false
@@ -8,129 +8,99 @@ struct LoginScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @Environment(\.isEnabled) private var enabled
-    @State private var cursor: CGPoint?
-    @State private var tap: Spark?
-    @State private var trail: [Spark] = []
-    @State private var start = Date.now
-
-    private struct Spark {
-        let point: CGPoint
-        let date = Date.now
-    }
-
-    private var playing: Bool { enabled && phase == .active && !reduceMotion }
 
     var body: some View {
-        GeometryReader { proxy in
-            let layout = LandscapeLayout(size: proxy.size, compact: compact)
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !playing)) { clock in
-                let time = playing ? max(0, clock.date.timeIntervalSince(start)) : 0
-                let elapsed = tap.map { clock.date.timeIntervalSince($0.date) } ?? .infinity
-                artwork(layout, time: time, date: clock.date, elapsed: max(0, elapsed))
-            }
-            .frame(width: proxy.size.width, height: proxy.size.height)
-            .clipped()
-            .contentShape(Rectangle())
-            .onContinuousHover { hover in
-                if case let .active(point) = hover, playing, !coverEyes {
-                    cursor = point
-                    if !compact { leaveSpark(at: point) }
-                } else {
-                    cursor = nil
-                }
-            }
-            .onTapGesture { point in
-                if playing && !coverEyes { tap = Spark(point: point) }
-            }
-            .onChange(of: playing && !coverEyes) { _, interactive in
-                if !interactive {
-                    cursor = nil
-                    trail.removeAll()
-                    tap = nil
+        if compact {
+            SquirrelPet(size: 80, coverEyes: coverEyes)
+        } else {
+            GeometryReader { proxy in
+                TimelineView(.everyMinute) { clock in
+                    let map = ForestMap(size: proxy.size, seed: ForestClock.seed(for: clock.date),
+                                        hour: ForestClock.hour(for: clock.date))
+                    ForestPlayground(map: map, playing: enabled && phase == .active && !reduceMotion && !coverEyes,
+                                     coverEyes: coverEyes)
                 }
             }
             .accessibilityHidden(true)
         }
     }
+}
 
-    private func leaveSpark(at point: CGPoint) {
-        if let last = trail.last, hypot(last.point.x - point.x, last.point.y - point.y) < 12 { return }
-        if trail.count == 14 { trail.removeFirst() }
-        trail.append(Spark(point: point))
+private struct ForestPlayground: View {
+    let map: ForestMap
+    let playing: Bool
+    let coverEyes: Bool
+    @State private var world: ForestWorld
+
+    init(map: ForestMap, playing: Bool, coverEyes: Bool) {
+        self.map = map
+        self.playing = playing
+        self.coverEyes = coverEyes
+        _world = State(initialValue: ForestWorld(map: map))
     }
 
-    private func artwork(_ layout: LandscapeLayout, time: Double, date: Date, elapsed: Double) -> some View {
-        let look = layout.look(towards: cursor)
-        let spring = playing ? Animation.smooth(duration: 0.28) : nil
-        let jump = elapsed < 0.58 ? sin(.pi * elapsed / 0.58) : 0
-        let unit = layout.side
-        let effects = LoginStarfall(layout: layout, time: time)
-        let bob = unit * (0.022 * sin(2.1 * time) - jump * (compact ? 0.08 : 0.16))
-        let center = CGPoint(x: layout.center.x + unit * look.x * 0.045, y: layout.center.y + bob)
+    private struct ClockKey: Equatable {
+        let playing: Bool
+        let size: CGSize
+        let seed: UInt64
+        let hour: Double
+    }
 
-        return ZStack(alignment: .topLeading) {
-            if !compact {
-                LoginLandscape(layout: layout, time: time, look: look)
-                    .animation(spring, value: look)
-                Canvas { context, _ in
-                    effects.embers(in: context)
-                    effects.orbit(in: context, around: center, foreground: false)
-                }
-                .opacity(coverEyes ? 0.32 : 1)
-                .animation(spring, value: coverEyes)
+    var body: some View {
+        ForestFrame(map: map, world: world, covered: coverEyes)
+            .contentShape(Rectangle())
+            .onContinuousHover { event in
+                guard playing else { return }
+                if case let .active(p) = event { world.point(at: p) } else { world.point(at: nil) }
             }
-            LoginSquirrel(time: time, jump: jump, look: look,
-                          curious: cursor != nil && jump == 0 ? 1 : 0, shy: coverEyes ? 1 : 0)
-                .frame(width: unit, height: unit)
-                .scaleEffect(x: 1 - 0.04 * jump, y: 1 + 0.05 * jump)
-                .position(center)
-                .animation(spring, value: cursor != nil)
-                .animation(spring, value: look)
-                .animation(spring, value: coverEyes)
-            if !compact {
-                Canvas { context, _ in
-                    effects.orbit(in: context, around: center, foreground: true)
-                    for spark in trail {
-                        let age = date.timeIntervalSince(spark.date) / 0.46
-                        guard (0..<1).contains(age) else { continue }
-                        let seed = spark.point.x + spark.point.y
-                        let p = CGPoint(x: spark.point.x + 9 * age * sin(seed), y: spark.point.y - age * 27)
-                        context.twinkle(at: p, radius: (4 + 2 * sin(seed)) * (1 - age), intensity: 1 - age)
-                    }
-                    if let tap, elapsed < 2.6 {
-                        effects.launch(in: context, from: tap.point, elapsed: elapsed)
-                    }
-                }
-                .opacity(coverEyes ? 0.32 : 1)
-                .animation(spring, value: coverEyes)
+            .onTapGesture { p in
+                if playing { world.tap(p, in: map) }
             }
-        }
-        .frame(width: layout.size.width, height: layout.size.height)
+            .onChange(of: map.size) { old, _ in world.resize(from: old, to: map) }
+            .onChange(of: map.seed) { _, _ in world = ForestWorld(map: map) }
+            .task(id: ClockKey(playing: playing, size: map.size, seed: map.seed, hour: map.hour)) {
+                guard playing else { world.settle(in: map); return }
+                // Canvas 只画不可变快照，不从 renderer 写回状态。切 Tab、退后台或视图消失会取消任务。
+                let clock = ContinuousClock()
+                var previous = clock.now
+                while !Task.isCancelled {
+                    do { try await clock.sleep(for: .milliseconds(world.isActive ? 16 : 40)) } catch { return }
+                    let now = clock.now
+                    let dt = previous.duration(to: now).components
+                    world.advance(by: Double(dt.seconds) + Double(dt.attoseconds) / 1e18, in: map)
+                    previous = now
+                }
+            }
     }
 }
 
-/// 松林和山湖来自同一幅 5:6 插画。窄屏裁左右，宽屏保留地平线和水面。
-struct LandscapeLayout {
-    let size: CGSize
-    let center: CGPoint
-    let side: CGFloat
-    let backdrop: CGRect
+struct ForestFrame: View {
+    let map: ForestMap
+    let world: ForestWorld
+    let covered: Bool
 
-    init(size: CGSize, compact: Bool) {
-        self.size = size
-        center = CGPoint(x: size.width / 2, y: size.height * (compact ? 0.53 : 0.285))
-        side = compact ? size.width * 0.8 : min(188, size.height * 0.18, size.width * 0.33)
-        let width = max(size.width + 36, (size.height + 24) * 5 / 6)
-        backdrop = CGRect(x: (size.width - width) / 2, y: -12, width: width, height: size.height + 24)
+    var body: some View {
+        let painter = ForestPainter(map: map)
+        ZStack(alignment: .topLeading) {
+            LoginLandscape(map: map).equatable()
+            Canvas { context, _ in painter.weather(in: context, world: world) }
+            ForEach(map.trees.indices, id: \.self) { i in
+                let tree = map.trees[i]
+                ForestTree(map: map, index: i)
+                    .equatable()
+                    .rotationEffect(.degrees(sway(i)), anchor: .bottom)
+                    .position(x: tree.foot.x, y: tree.foot.y - tree.height * 0.55)
+            }
+            Canvas { context, _ in painter.play(in: context, world: world, covered: covered) }
+        }
+        .frame(width: map.size.width, height: map.size.height)
+        .clipped()
     }
 
-    func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-        CGPoint(x: backdrop.minX + backdrop.width * x, y: backdrop.minY + backdrop.height * y)
-    }
-
-    func look(towards cursor: CGPoint?) -> CGPoint {
-        guard let cursor else { return .zero }
-        let reach = max(1, side * 1.15)
-        return CGPoint(x: tanh((cursor.x - center.x) / reach), y: tanh((cursor.y - center.y) / reach))
+    private func sway(_ i: Int) -> Double {
+        let breeze = 0.63 * sin(world.time * 1.09 + Double(i) * 2)
+        guard let shake = world.shake, i == shake.index else { return breeze }
+        let age = world.time - shake.born
+        return breeze + 6.6 * sin(24 * age) * exp(-4 * age)
     }
 }

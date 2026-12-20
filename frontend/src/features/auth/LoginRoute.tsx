@@ -24,6 +24,7 @@ import { hasUsableSession } from '@/lib/token'
 
 import './login.css'
 import { LoginPage } from './LoginPage'
+import { LoginMark } from './components/LoginMark'
 import { usePostLoginPath } from './post-login-path'
 import { discardUnusableSession, restoreSessionOnce, type SessionRestoreResult } from './session-restore'
 
@@ -47,10 +48,7 @@ function RestoringSession() {
   return (
     <div className="fc-auth fc-auth--ready">
       <main className="fc-card">
-        <header className="fc-mark">
-          <strong>法穿</strong>
-          <span className="fc-mark__meta">SI Copilot</span>
-        </header>
+        <LoginMark />
         <LoadingBlock text="正在恢复登录态…" />
       </main>
     </div>

@@ -34,6 +34,7 @@ import './login.css'
 import { socialAuthApi, SOCIAL_PROVIDERS_KEY } from './social-api'
 import { buildLoginMethodGroups, PASSWORD_METHOD_ID, QR_METHOD_ID, type NonEmptyArray } from './login-methods'
 import type { LoginMethod } from './types'
+import { LoginMark } from './components/LoginMark'
 import { LoginMethodSwitch } from './components/LoginMethodSwitch'
 import { PasswordLoginForm } from './components/PasswordLoginForm'
 import { PasskeyLoginButton } from './components/PasskeyLoginButton'
@@ -211,10 +212,7 @@ export function LoginPage() {
       )}
 
       <main className="fc-card">
-        <header className="fc-mark">
-          <strong>法穿</strong>
-          <span className="fc-mark__meta">SI Copilot</span>
-        </header>
+        <LoginMark />
 
         <p className="fc-eyebrow">登录 / Sign in</p>
         <h1 className="fc-title">欢迎回来</h1>

@@ -24,7 +24,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FachuanKitTests",
-            dependencies: ["FachuanKit"],
+            dependencies: ["FachuanKit", "FachuanKitUI"],
             path: "Tests/FachuanKitTests"
         ),
     ]

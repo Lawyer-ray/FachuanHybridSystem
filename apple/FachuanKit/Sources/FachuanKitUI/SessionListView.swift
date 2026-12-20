@@ -106,7 +106,7 @@ public struct SessionListView: View {
 
     private var header: some View {
         HStack(spacing: FachuanSpacing.sm) {
-            FachuanOrb(size: 20)
+            SquirrelPet(size: 20)
             Text("法穿 Bot")
                 .font(FachuanType.lead.weight(.semibold))
                 .foregroundStyle(FachuanColor.foreground)

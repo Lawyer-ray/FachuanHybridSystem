@@ -55,14 +55,6 @@
   gap: 0.5rem;
 }
 
-.fc-mark::before {
-  content: '';
-  align-self: center;
-  width: 2rem;
-  height: 2rem;
-  background: url('/fachuan.svg') center / contain no-repeat;
-}
-
 .fc-mark strong {
   font-size: 1.0625rem;
   font-weight: 700;

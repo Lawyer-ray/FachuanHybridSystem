@@ -1,0 +1,97 @@
+/* 用整数帧而不是连续滚动背景：中途移开再移回，也只会显示一格尾形。 */
+@property --fc-pet-frame {
+  syntax: '<integer>';
+  inherits: false;
+  initial-value: 0;
+}
+
+/* 命中区不跟着图案位移，避免追鼠标时来回触发 leave。 */
+.fc-pet {
+  display: inline-flex;
+  position: relative;
+  flex: none;
+  align-self: center;
+  user-select: none;
+}
+
+.fc-pet > * { pointer-events: none; }
+
+.fc-pet__sprite,
+.fc-pet__sprite span {
+  position: absolute;
+  inset: 0;
+}
+
+.fc-pet__sprite { transform-origin: 50% 93%; }
+
+.fc-pet__tail,
+.fc-pet__head,
+.fc-pet__wrap,
+.fc-pet__eyes {
+  background: url('./squirrel-layers.svg') 0 0 / 500% 900% no-repeat;
+}
+
+/* 卷尾接缝、下巴与眼睛的锚点来自母版的 256 单位坐标系。 */
+.fc-pet__tail {
+  transform-origin: 97% 43%;
+  background-position-y: calc(var(--fc-pet-frame, 0) * 12.5%);
+}
+.fc-pet__head { background-position-x: 25%; transform-origin: 22% 68%; }
+.fc-pet__wrap { background-position-x: 50%; }
+.fc-pet__eyes { background-position-x: 75%; transform-origin: 34% 46%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* 工作时只动一阵。28 秒后低头睡着，停掉循环，靠近再醒来。 */
+  .fc-pet__tail {
+    animation: fc-pet-wag 3.5s ease-in-out 8;
+    transition: --fc-pet-frame 520ms ease-in-out;
+  }
+  .fc-pet__head {
+    animation: fc-pet-peek 7s ease-in-out 4, fc-pet-sleep 0.65s ease-in-out 28s forwards;
+    transition: transform 180ms ease-out;
+  }
+  .fc-pet__eyes { animation: fc-pet-blink 7s steps(1) 4; }
+
+  :is(.fc-pet__sprite[data-curious], a:focus-visible .fc-pet__sprite) .fc-pet__tail {
+    --fc-pet-frame: 8;
+    transition-duration: 360ms;
+    animation: fc-pet-wag 0.85s ease-in-out 3;
+  }
+  :is(.fc-pet__sprite[data-curious], a:focus-visible .fc-pet__sprite) .fc-pet__head {
+    animation: none;
+    transform: rotate(var(--pet-tilt, -5deg)) translateY(-5%);
+  }
+  :is(.fc-pet__sprite[data-curious], a:focus-visible .fc-pet__sprite) .fc-pet__eyes {
+    background-position-x: 100%;
+    animation: fc-pet-squint 3.2s ease-in-out infinite;
+    translate: var(--pet-x, 0) var(--pet-y, 0);
+    transition: translate 100ms ease-out;
+  }
+}
+
+@keyframes fc-pet-wag {
+  0%, 46%, 100% { transform: none; }
+  18% { transform: rotate(8deg); }
+  34%, 83% { transform: rotate(-5deg); }
+  68% { transform: rotate(3deg); }
+}
+
+@keyframes fc-pet-peek {
+  0%, 12%, 50%, 75%, 100% { transform: none; }
+  22%, 36% { transform: translateY(-5%) rotate(-6deg); }
+  64%, 90% { transform: scaleY(0.95) rotate(3deg); }
+}
+
+@keyframes fc-pet-blink {
+  0%, 27%, 41%, 100% { background-position-x: 75%; }
+  18%, 29% { background-position-x: 100%; }
+}
+
+@keyframes fc-pet-squint {
+  0%, 87%, 94%, 100% { transform: none; }
+  90% { transform: scaleY(0.12); }
+}
+
+@keyframes fc-pet-sleep {
+  to { transform: translateY(3%) rotate(6deg) scaleY(0.86); }
+}

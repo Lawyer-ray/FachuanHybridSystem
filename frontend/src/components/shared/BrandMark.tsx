@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils'
+import { SquirrelPet } from './SquirrelPet'
 
 /**
  * 法穿 SI Copilot 品牌字标（全站唯一一处）。
@@ -14,8 +15,11 @@ export function BrandMark({
   size = 'sm',
   className,
   subClassName,
+  pet = false,
 }: {
   size?: 'sm' | 'lg'
+  /** 只在应用导航启用；对外的客户上传页保持静态。 */
+  pet?: boolean
   className?: string
   /**
    * 副标（SI Copilot）自己的类名。
@@ -33,7 +37,11 @@ export function BrandMark({
         className,
       )}
     >
-      <img src="/fachuan.svg" alt="" width={iconSize} height={iconSize} className="mr-1.5 flex-none" />
+      {pet ? (
+        <SquirrelPet size={iconSize} className="mr-1.5" />
+      ) : (
+        <img src="/fachuan.svg" alt="" width={iconSize} height={iconSize} className="mr-1.5 flex-none" />
+      )}
       <span className="font-bold text-foreground">法穿</span>
       <span
         className={cn(

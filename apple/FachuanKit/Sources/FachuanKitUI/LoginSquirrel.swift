@@ -1,92 +1,178 @@
 import SwiftUI
 
-/// 三张透明图沿用 fachuan.svg 的 256 × 256 坐标系，转动时分别固定卷尾接缝和下巴。
+/// 只给窄屏登录和侧栏的品牌位装时钟；每条聊天消息仍用静态 FachuanOrb。
+struct SquirrelPet: View {
+    let size: CGFloat
+    var coverEyes = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isEnabled) private var enabled
+    @State private var cursor: CGPoint?
+    @State private var bounce: Date?
+    @State private var asleep = false
+
+    private var live: Bool { enabled && phase == .active && !reduceMotion && !coverEyes }
+
+    var body: some View {
+        let small = size < 40
+        let active = live && !asleep
+        TimelineView(.animation(minimumInterval: small && cursor == nil ? 1 / 14 : 1 / 30, paused: !active)) { clock in
+            let t = active ? clock.date.timeIntervalSinceReferenceDate : 0
+            let elapsed = bounce.map { max(0, clock.date.timeIntervalSince($0)) } ?? 1
+            let hop = active && elapsed < 0.52 ? sin(.pi * elapsed / 0.52) : 0
+            let look = cursor.map { CGPoint(x: $0.x / size * 2 - 1, y: $0.y / size * 2 - 1) } ?? .zero
+            let peek = active && small && t.truncatingRemainder(dividingBy: 8) < 1.6
+            let doze = asleep && live
+            let side = small ? size : size * 0.8
+            LoginSquirrel(time: t, jump: hop, peek: peek, look: look, curious: active && cursor != nil ? 1 : 0,
+                          shy: coverEyes ? 1 : 0, doze: doze ? 1 : 0)
+                .frame(width: side, height: side)
+                .scaleEffect(x: 1 - 0.08 * hop, y: 1 + 0.09 * hop - (doze ? 0.11 : 0), anchor: .bottom)
+                .offset(y: -size * hop * (small ? 0.19 : 0.07))
+                .animation(live ? .smooth(duration: 0.15) : nil, value: cursor)
+                .animation(live ? .linear(duration: cursor == nil ? 0.55 : 0.38) : nil, value: cursor != nil)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: coverEyes)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.55), value: doze)
+        }
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
+        .onContinuousHover { event in
+            if live, case let .active(p) = event {
+                asleep = false
+                cursor = p
+            } else { cursor = nil }
+        }
+        .onTapGesture {
+            guard live else { return }
+            asleep = false
+            bounce = .now
+        }
+        .onChange(of: live) { _, live in
+            if !live { cursor = nil; bounce = nil; asleep = false }
+        }
+        .task(id: cursor == nil && live ? bounce ?? .distantPast : nil) {
+            guard small, cursor == nil, live else { return }
+            try? await Task.sleep(for: .seconds(28))
+            if !Task.isCancelled { asleep = true }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// 角标也沿用林中松鼠的曲线。展尾时只收小画布内的图案，不挤动右侧字标和点击区。
 struct LoginSquirrel: View, Animatable {
     let time: Double
     let jump: CGFloat
+    let peek: Bool
     var look: CGPoint
     var curious: CGFloat
     var shy: CGFloat
+    var doze: CGFloat
 
-    // 鼠标、表情和举爪分别缓动；时间与跳跃由场景时钟驱动，不参与插值。
-    nonisolated var animatableData: AnimatablePair<CGPoint.AnimatableData, AnimatablePair<CGFloat, CGFloat>> {
-        get { .init(look.animatableData, .init(curious, shy)) }
+    nonisolated var animatableData: AnimatablePair<CGPoint.AnimatableData, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+        get { .init(look.animatableData, .init(curious, .init(shy, doze))) }
         set {
             look.animatableData = newValue.first
             curious = newValue.second.first
-            shy = newValue.second.second
+            shy = newValue.second.second.first
+            doze = newValue.second.second.second
         }
     }
 
     var body: some View {
-        // 摇尾、歪头的极值会越过母版边缘。只扩画布，不改变布局。
-        let bleed: CGFloat = 12
+        let bleed: CGFloat = 6
         return Canvas { context, size in
             let scale = (size.width - 2 * bleed) / 256
-            context.translateBy(x: bleed, y: bleed)
-            context.scaleBy(x: scale, y: scale)
-            let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
-            var plume = context
-            let wag = 4 * sin(time * 2.1) + 2 * sin(time * 3.2) + 5 * look.x + 9 * jump
-            plume.translateBy(x: 249, y: 110)
-            plume.rotate(by: .degrees(wag))
-            plume.translateBy(x: -249, y: -110)
-            plume.draw(Image("SquirrelPlume", bundle: .module), in: bounds)
-
+            let spread = max(curious, jump) * (1 - shy)
+            let fit = 1 - 0.21 * spread * spread * (3 - 2 * spread)
+            context.translateBy(x: bleed - 5 * spread * scale, y: bleed + 137 * (1 - fit) * scale)
+            context.scaleBy(x: scale * fit, y: scale * fit)
+            let tilt = 2 * sin(time * 1.7) + 7 * look.x + 4 * shy - 5 * jump + 8 * doze
+            let nod = CGAffineTransform(translationX: 32, y: 168)
+                .rotated(by: tilt * .pi / 180).scaledBy(x: 1, y: 1 + 0.02 * sin(time * 2.1) - 0.055 * look.y)
+                .translatedBy(x: -32, y: -168)
+            var body = context
+            body.concatenate(ForestPose.seated.inverted())
+            let wag = 6 * sin(time * 2.1) + 3 * sin(time * 3.2) + 3 * look.x + 5 * jump - 7 * doze
+            let chin = CGPoint(x: 10.577, y: 159.093).applying(nod).applying(ForestPose.seated)
+            let tail = SquirrelTail(reach: 0, spread: spread, profile: 1, swing: wag, chin: chin)
+            tail.drawPlume(in: body)
             var head = context
-            head.translateBy(x: 32, y: 168)
-            head.rotate(by: .degrees(2 * sin(time * 1.7) + 7 * look.x + 4 * shy - 5 * jump))
-            head.scaleBy(x: 1, y: 1 + 0.02 * sin(time * 2.1) - 0.055 * look.y)
-            head.translateBy(x: -32, y: -168)
-            head.draw(Image("SquirrelHead", bundle: .module), in: bounds)
-            // 母版里脸部已经歪了 6°，让五官和捂眼时的小爪子跟着同一轴转。
-            head.translateBy(x: 87, y: 140)
-            head.rotate(by: .degrees(-6))
-            head.translateBy(x: -87, y: -140)
-            for x: CGFloat in [50, 124] { eye(in: head, x: x) }
-            context.draw(Image("SquirrelWrap", bundle: .module), in: bounds)
-            for side: CGFloat in [-1, 1] { paw(in: head, side: side) }
+            head.concatenate(nod)
+            let face = SquirrelFace(time: time, look: look, curious: peek ? 1 : curious, shy: shy, doze: doze)
+            face.draw(in: head)
+            tail.drawWrap(in: body)
+            if scale > 0.16 { face.paws(in: head, lift: jump) }
         }
         .padding(-bleed)
     }
+}
 
-    private func eye(in context: GraphicsContext, x: CGFloat) {
-        var face = context
-        let blink = max(0, 1 - abs(time.truncatingRemainder(dividingBy: 3.6) - 2.5) * 11)
-        let open = curious * (1 - shy) * (1 - blink)
-        let ink = Color(red: 0.28, green: 0.08, blue: 0.19)
-        face.translateBy(x: x, y: 119)
-        let cheek = CGRect(x: (x < 87 ? -22 : -4), y: 24, width: 26, height: 12)
-        face.fill(Path(ellipseIn: cheek), with: .color(.pink.opacity(0.26 + 0.22 * jump)))
-        face.translateBy(x: look.x * 6, y: look.y * 5)
-        // 笑眼在抬头时收成两颗带高光的圆眼睛。
-        var smile = Path()
-        let halfWidth = 9.5 * (1 - open)
-        smile.move(to: CGPoint(x: -halfWidth, y: 3))
-        smile.addQuadCurve(to: CGPoint(x: halfWidth, y: 3), control: CGPoint(x: 0, y: -9))
-        face.stroke(smile, with: .color(ink), style: StrokeStyle(lineWidth: 8.2, lineCap: .round))
-        if open > 0 {
-            face.scaleBy(x: open, y: open)
-            face.fill(Path(ellipseIn: CGRect(x: -9, y: -11, width: 18, height: 22)), with: .color(ink))
-            face.fill(Path(ellipseIn: CGRect(x: -5, y: -7, width: 6, height: 6)), with: .color(.white))
+struct SquirrelFace {
+    static let bounds = CGRect(x: 0, y: 0, width: 256, height: 256)
+    let time: Double
+    let look: CGPoint
+    let curious: CGFloat
+    let shy: CGFloat
+    let doze: CGFloat
+
+    func draw(in context: GraphicsContext) {
+        context.draw(Image("SquirrelHead", bundle: .module), in: Self.bounds)
+        let blink = max(0, 1 - abs(time.truncatingRemainder(dividingBy: 3.6) - 2.5) * 10)
+        let open = curious * (1 - shy) * (1 - blink) * (1 - doze)
+        let ink = RGB(0x471530).color
+        let mask = tilted(context)
+        mask.oval(84.5, 137.6, 2.1, 1.1, .white.opacity(0.52))
+        for x: CGFloat in [50, 124] {
+            let side: CGFloat = x < 87 ? -1 : 1
+            var ear = mask
+            ear.translateBy(x: 87 + side * 44, y: 63)
+            ear.rotate(by: .degrees(side * (19 + 8 * open)))
+            ear.oval(0, 0, 8, 14, RGB(0xFFCB55).color.opacity(0.34))
+            var face = mask
+            face.translateBy(x: x, y: 119)
+            face.oval(side * 9, 30, 12, 5.2, .pink.opacity(0.19))
+            face.translateBy(x: look.x * 5 * open, y: look.y * 4 * open)
+            var smile = Path()
+            let half = 9.5 * (1 - open)
+            smile.move(to: CGPoint(x: -half, y: 3 - 6 * doze))
+            smile.addQuadCurve(to: CGPoint(x: half, y: 3 - 6 * doze), control: CGPoint(x: 0, y: -9 + 16 * doze))
+            face.stroke(smile, with: .color(ink), style: StrokeStyle(lineWidth: 8.2, lineCap: .round))
+            if open > 0 {
+                face.scaleBy(x: open, y: open)
+                face.oval(0, 0, 10, 12, ink)
+                face.oval(-2.6, -4, 3.4, 3.4, .white)
+                face.oval(4, 4, 1.7, 1.7, .white.opacity(0.78))
+            }
         }
     }
 
-    private func paw(in context: GraphicsContext, side: CGFloat) {
-        var paw = context
-        paw.translateBy(x: 87 + side * (41 - 4 * shy), y: 187 - 65 * shy - jump * 9)
-        paw.rotate(by: .degrees(-side * (10 + 18 * shy)))
-        paw.scaleBy(x: 1 + shy * 0.46, y: 1 + shy * 0.7)
-        let pad = Path(ellipseIn: CGRect(x: -15, y: -13, width: 30, height: 26))
-        let honey = Color(red: 1, green: 0.61, blue: 0.14)
-        paw.fill(pad.offsetBy(dx: 0, dy: 2), with: .color(.brown.opacity(0.22)))
-        paw.fill(pad, with: .linearGradient(
-            Gradient(colors: [Color(red: 1, green: 0.94, blue: 0.63), honey]),
-            startPoint: CGPoint(x: 0, y: -12), endPoint: CGPoint(x: 0, y: 13)
-        ))
-        for x: CGFloat in [-5, 5] {
-            let toe = Path(roundedRect: CGRect(x: x - 1, y: -10, width: 2, height: 6), cornerRadius: 1)
-            paw.fill(toe, with: .color(.orange.opacity(0.5)))
+    func paws(in context: GraphicsContext, lift: CGFloat, tuck: Double = 0, holding: Bool = false) {
+        for side: CGFloat in [-1, 1] {
+            let size = max(0, 0.96 - tuck * (side < 0 ? 1.9 : 2.9))
+            guard size > 0 else { continue }
+            var paw = context
+            let x = 87.5 - 2.5 * shy + side * (36.5 - (holding ? 15 : 0) + 12 * tuck)
+            let y = 188 + side - shy * (68 + side * 5) - lift * 9 + 16 * tuck
+            paw.translateBy(x: x, y: y)
+            paw.rotate(by: .degrees(1 - side * (13 + 15 * shy)))
+            paw.scaleBy(x: size + shy * 0.76, y: size + shy * 1.06)
+            var pad = Path()
+            pad.move(to: CGPoint(x: -13, y: 1))
+            pad.cubic(CGPoint(x: -13, y: -6), CGPoint(x: -9, y: -10), CGPoint(x: 0, y: -10))
+            pad.cubic(CGPoint(x: 9, y: -10), CGPoint(x: 13, y: -6), CGPoint(x: 13, y: 1))
+            pad.cubic(CGPoint(x: 13, y: 14), CGPoint(x: -13, y: 14), CGPoint(x: -13, y: 1))
+            paw.fill(pad.offsetBy(dx: 0, dy: 3), with: .color(RGB(0x933219).color.opacity(0.22)))
+            paw.wash(pad, [RGB(0xFFF1A1), RGB(0xFFC540), RGB(0xFF8616)], from: -10, to: 10)
+            for x: CGFloat in [-4, 4] { paw.oval(x, -5, 1, 3, RGB(0xF88106).color.opacity(0.68)) }
         }
+    }
+
+    private func tilted(_ context: GraphicsContext) -> GraphicsContext {
+        var face = context
+        face.translateBy(x: 87, y: 140)
+        face.rotate(by: .degrees(-6))
+        face.translateBy(x: -87, y: -140)
+        return face
     }
 }
