@@ -878,6 +878,7 @@ class ContextGauge:
     compactions: int = 0
     last_actual_input_tokens: int = 0
     baseline_tokens: int = 0
+    tool_schema_tokens: int = 0
 
 
 async def summarize_messages_legal(
@@ -1048,6 +1049,13 @@ def build_compaction_capability(
 
     class _LegalCompactionCapability(AbstractCapability[Any]):
         async def before_model_request(self, ctx: Any, request_context: Any) -> Any:
+            from .pydantic_ai_discovery import request_tool_tokens
+
+            params = getattr(request_context, "model_request_parameters", None)
+            if params is not None:
+                cost = request_tool_tokens(params, getattr(ctx, "discovered_tool_names", None))
+                gauge.baseline_tokens += cost - gauge.tool_schema_tokens
+                gauge.tool_schema_tokens = cost
             messages = list(request_context.messages)
             est = estimate_messages_tokens(messages) + gauge.baseline_tokens
             pressure = max(est, gauge.last_actual_input_tokens)

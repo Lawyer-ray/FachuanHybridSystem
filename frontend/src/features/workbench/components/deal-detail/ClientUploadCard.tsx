@@ -21,6 +21,7 @@ import { useEffect, useState } from 'react'
 import { Copy, Link2, Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 
+import { ErrorBlock, LoadingBlock } from '@/components/shared/AsyncState'
 import { ConfirmDialog } from '@/components/shared/ConfirmDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -96,6 +97,11 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
   const [note, setNote] = useState('请上传本次材料（合同 / 证据 / 往来记录），律师收到后会与您联系。')
   const [days, setDays] = useState(30)
   const [links, setLinks] = useState<UploadLinkRow[]>([])
+  /** 列表三态（见 components/shared/AsyncState）：「没读到」不能长得跟「没有链接」一样 */
+  const [listLoading, setListLoading] = useState(true)
+  const [listError, setListError] = useState<string | null>(null)
+  /** 加一跳让下面的 effect 重拉列表（重试入口用） */
+  const [listNonce, setListNonce] = useState(0)
   const [created, setCreated] = useState<string>('')
   const [creating, setCreating] = useState(false)
   const [revoking, setRevoking] = useState<UploadLinkRow | null>(null)
@@ -106,13 +112,23 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
       .then((rows) => {
         if (!cancelled) setLinks(rows)
       })
-      .catch(() => {
-        /* 列表失败不阻断新建 */
+      .catch((e) => {
+        /* 列表失败不阻断新建，但必须让人看见：否则「接口挂了」被读成「还没有链接」 */
+        if (!cancelled) setListError(errMessage(e, '已生成链接读取失败'))
+      })
+      .finally(() => {
+        if (!cancelled) setListLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [deal.id])
+  }, [deal.id, listNonce])
+
+  const retryList = () => {
+    setListLoading(true)
+    setListError(null)
+    setListNonce((n) => n + 1)
+  }
 
   const create = async () => {
     if (!title.trim()) {
@@ -214,6 +230,15 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
               <Button variant="outline" className="w-full" onClick={() => setCreated('')}>
                 再生成一条
               </Button>
+            </div>
+          )}
+
+          {(listLoading || listError !== null) && (
+            <div className="mt-5 border-t border-border-light pt-3">
+              {listLoading && <LoadingBlock size="sm" text="正在读取已生成的链接…" className="py-4" />}
+              {listError && (
+                <ErrorBlock error={listError} fallback="已生成链接读取失败" retryText="重试" onRetry={retryList} />
+              )}
             </div>
           )}
 

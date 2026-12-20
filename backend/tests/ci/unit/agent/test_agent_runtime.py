@@ -300,11 +300,19 @@ class TestCleanEnv:
         assert "HTTPS_PROXY" not in env
         assert "https_proxy" not in env
 
-    def test_keeps_unrelated_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_drops_host_secrets_and_non_whitelisted_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """白名单口径：``FACHUAN_*`` 这类宿主变量一律不继承（凭据就是这个形状）。"""
         from apps.agent.pi.rpc_client import _clean_env
 
         monkeypatch.setenv("FACHUAN_TEST_KEEP", "yes")
-        assert _clean_env().get("FACHUAN_TEST_KEEP") == "yes"
+        assert "FACHUAN_TEST_KEEP" not in _clean_env()
+
+    def test_keeps_runtime_baseline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """白名单仍要保住子进程能启动的基线变量。"""
+        from apps.agent.pi.rpc_client import _clean_env
+
+        monkeypatch.setenv("PATH", "/usr/bin:/bin")
+        assert _clean_env().get("PATH") == "/usr/bin:/bin"
 
 
 class TestToolRestriction:

@@ -530,8 +530,16 @@ class PageTextExtractor:
             stats["layout_local_error"] = f"{type(exc).__name__}: {exc}"
             logger.warning("本地面板解析失败，本次将无坐标：%s", exc)
             return {}
-        layouts = layouts_from_parsed_blocks(parsed.blocks or [])
         metadata = parsed.metadata or {}
+        unavailable = str(metadata.get("layout_unavailable_reason") or "")
+        if unavailable:
+            # 后端自己声明降级（Linux 上 Docling 未启用 / 未安装等）：它的 blocks 只是
+            # LocalBackend 按行切的文本（无页号无 bbox），拿去当版面会把整篇归到第 1 页，
+            # 并让 summary 误报「本地版面已生效」。直接判无版面，原因写进 summary。
+            stats["layout_local_error"] = unavailable
+            logger.warning("本地面板后端不可用，本次将无坐标：%s", unavailable)
+            return {}
+        layouts = layouts_from_parsed_blocks(parsed.blocks or [])
         # 表格网格随解析一起带出（build_table_grids）。完整模式下几何 pass 拿它免掉逐表上云：
         # 一份 37 页卷宗实测这一步占全流程 53%。写成扁平条目（带 page_no），
         # 因为 extract_summary.json 是要落盘并按页回读的。

@@ -49,13 +49,12 @@ class FolderTemplateIdService:
         if exclude_template_id:
             other_templates = other_templates.exclude(id=exclude_template_id)
 
-        other_templates = list(other_templates)
-
+        # 只投影 structure 一列：本方法只读结构树，旧写法 `list(FolderTemplate.objects.all())`
+        # 会把名称/描述等正文列一并取回。
         existing_ids: set[str] = set()
-        for template in other_templates:
-            if template.structure:
-                template_ids = self.collect_structure_ids(template.structure)
-                existing_ids.update(template_ids)
+        for structure in other_templates.values_list("structure", flat=True):
+            if structure:
+                existing_ids.update(self.collect_structure_ids(structure))
 
         return set(ids) & existing_ids
 
@@ -85,31 +84,26 @@ class FolderTemplateIdService:
         return new_id
 
     def is_id_exists_globally(self, id_val: str) -> bool:
-        all_templates = list(FolderTemplate.objects.all())
-
-        for template in all_templates:
-            if template.structure:
-                template_ids = self.collect_structure_ids(template.structure)
-                if id_val in template_ids:
-                    return True
+        """全局是否已有这个结构 ID（只投影 ``structure`` 一列，旧写法取回整行）。"""
+        for structure in FolderTemplate.objects.values_list("structure", flat=True):
+            if structure and id_val in self.collect_structure_ids(structure):
+                return True
         return False
 
     def get_duplicate_id_report(self) -> dict[str, Any]:  # pragma: no cover
-        all_templates = FolderTemplate.objects.all()
+        # 一次取回 (名称, 结构) 两列：total_templates 直接用行数，不再为计数多跑一条 count()。
+        rows = list(FolderTemplate.objects.values_list("name", "structure"))
         global_ids: dict[str, list[Any]] = {}
 
-        for template in all_templates:
-            if template.structure:
-                template_ids = self.collect_structure_ids(template.structure)
-                for id_val in template_ids:
-                    if id_val not in global_ids:
-                        global_ids[id_val] = []
-                    global_ids[id_val].append(template.name)
+        for name, structure in rows:
+            if structure:
+                for id_val in self.collect_structure_ids(structure):
+                    global_ids.setdefault(id_val, []).append(name)
 
         duplicates = {id_val: templates for id_val, templates in global_ids.items() if len(templates) > 1}
 
         return {
-            "total_templates": all_templates.count(),
+            "total_templates": len(rows),
             "total_unique_ids": len(global_ids),
             "duplicate_count": len(duplicates),
             "duplicates": duplicates,

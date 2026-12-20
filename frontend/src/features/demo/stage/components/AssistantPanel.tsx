@@ -90,6 +90,7 @@ export function AssistantPanel({
         <div className="flex items-center gap-1.5 rounded-ctl border border-border bg-background px-2 py-1.5">
           <input
             data-demo={DEMO_TARGETS.assistantInput}
+            aria-label="给助手下指令"
             value={value}
             onChange={(event) => onChange(event.target.value)}
             onKeyDown={(event) => {

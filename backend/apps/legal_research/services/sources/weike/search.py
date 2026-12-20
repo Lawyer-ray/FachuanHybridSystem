@@ -398,7 +398,7 @@ class WeikeSearchMixin:  # pragma: no cover
                 # WK 网站使用 "simple" 作为关键词参数（非 "keyword"），
                 # 格式: simple=keyword（全文）或 simple=field:((keyword))（指定字段）
                 # 注意: courtName/causeOfAction URL 参数不被 WK 前端识别，
-                # 法院/案由过滤由评分管线在获取详情后处理。
+                # 法院/案由过滤由任务执行器在取到详情后硬过滤（task/executor.py:_detail_matches_task_filters）。
                 search_keyword = keyword
                 if advanced_query and len(advanced_query) == 1:
                     field = str(advanced_query[0].get("field", "") or "")

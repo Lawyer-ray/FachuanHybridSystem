@@ -123,11 +123,13 @@
                         </div>
                         <div>
                             {% if task.original_file %}
-                                <a href="{% url 'admin:contract_review_reviewtask_format_normalize_task' task_id=task.id %}"
-                                   class="btn btn-primary"
-                                   onclick="return confirm('确定要对此任务执行格式规范化吗？')">
-                                    格式规范化
-                                </a>
+                                <form method="post"
+                                      action="{% url 'admin:contract_review_reviewtask_format_normalize_task' task_id=task.id %}"
+                                      style="display:inline;"
+                                      onsubmit="return confirm('确定要对此任务执行格式规范化吗？')">
+                                    {% csrf_token %}
+                                    <button type="submit" class="btn btn-primary">格式规范化</button>
+                                </form>
                             {% else %}
                                 <span style="color: var(--fc-text-disabled);">无原始文件</span>
                             {% endif %}

@@ -38,6 +38,14 @@ class PaymentIntakeAdmin(BaseModelAdmin):  # pragma: no cover
         "dedupe_key",
         "match_snapshot_pretty",
         "bank_remark",
+        # 人工裁定字段一律只读：直接改这里会绕开 confirm_intake（不建 ContractPayment、
+        # 不写 ContractFinanceLog），与「财务数据要留痕」的口径相悖
+        "status",
+        "confirmed_contract",
+        "confirmed_by",
+        "confirmed_at",
+        "payment",
+        "decision_note",
         "created_at",
         "updated_at",
     ]

@@ -165,6 +165,23 @@ def test_files_referenced_by_sms_and_case_log_are_protected(
 
 
 @pytest.mark.django_db
+def test_symlink_pointing_outside_media_root_is_skipped(
+    service: CourtDocumentAdminService, court_documents_dir: Path, tmp_path: Path
+) -> None:
+    """符号链接不是孤儿：resolve() 得到 MEDIA_ROOT 外的目标，unlink 会删掉目标而非链接本身。"""
+    outside_file = _write_old_file(tmp_path / "outside" / "secret.pdf")
+    link = court_documents_dir / "escape.pdf"
+    link.symlink_to(outside_file)
+
+    result = service.cleanup_orphaned_files(dry_run=False)
+
+    assert result["orphaned_paths"] == []
+    assert result["deleted_files"] == 0
+    assert outside_file.exists()
+    assert link.is_symlink()
+
+
+@pytest.mark.django_db
 def test_new_files_are_skipped_by_min_age(service: CourtDocumentAdminService, court_documents_dir: Path) -> None:
     """刚落盘的文件（mtime 现在）可能正在下载/归档，min_age_hours 必须挡住它。"""
     fresh_file = court_documents_dir / "just-written.pdf"

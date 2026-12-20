@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any, cast
 
+from asgiref.sync import sync_to_async
 from django.core.cache import cache
 
 from apps.core.exceptions import ValidationException
@@ -294,15 +294,15 @@ class TemplateMatchingService:
     # ------------------------------------------------------------------
 
     async def find_matching_case_document_template_names_async(self, case_type: str) -> list[str]:
-        return await asyncio.to_thread(self.find_matching_case_document_template_names, case_type)
+        return await sync_to_async(self.find_matching_case_document_template_names)(case_type)
 
     async def find_matching_contract_templates_async(self, case_type: str) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.find_matching_contract_templates, case_type)
+        return await sync_to_async(self.find_matching_contract_templates)(case_type)
 
     async def find_matching_folder_templates_async(
         self, template_type: str, case_type: str | None = None
     ) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(self.find_matching_folder_templates, template_type, case_type)
+        return await sync_to_async(self.find_matching_folder_templates)(template_type, case_type)
 
     async def find_matching_case_file_templates_async(
         self,
@@ -310,6 +310,6 @@ class TemplateMatchingService:
         case_stage: str,
         applicable_institutions: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        return await asyncio.to_thread(
-            self.find_matching_case_file_templates, case_type, case_stage, applicable_institutions
+        return await sync_to_async(self.find_matching_case_file_templates)(
+            case_type, case_stage, applicable_institutions
         )

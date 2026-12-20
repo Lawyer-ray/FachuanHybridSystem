@@ -49,6 +49,17 @@ class LawyerQueryService:
         if filters and filters.law_firm_id is not None:
             queryset = queryset.filter(law_firm_id=filters.law_firm_id)
 
+        # 先按律所授权，再在可见范围内取本页指派人或向后翻页。
+        if filters:
+            if filters.ids is not None:
+                queryset = queryset.filter(pk__in=filters.ids)
+            if filters.before_id is not None:
+                queryset = queryset.filter(pk__lt=filters.before_id)
+            if filters.slim:
+                queryset = queryset.prefetch_related(None).only(
+                    "id", "real_name", "phone", "license_no", "law_firm__name"
+                )
+
         queryset = queryset.order_by("-id")
 
         start = (page - 1) * page_size

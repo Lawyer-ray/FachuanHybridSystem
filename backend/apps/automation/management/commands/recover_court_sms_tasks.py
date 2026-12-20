@@ -13,10 +13,26 @@ import logging
 from datetime import timedelta
 from typing import Any
 
+from django.core.cache import cache
 from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 logger = logging.getLogger("apps.automation")
+
+#: 恢复认领：同一条短信一个 TTL 窗口内只允许被恢复命令入队一次（重复执行不再重复入队）。
+#: 为什么用缓存认领而不是状态 CAS：本状态机没有「占位中」这个态（见 court_sms_service 的
+#: COURT_SMS_PROCESS_LOCK_KEY 注释）；key 与 worker 处理锁分开，否则刚入队的任务会被跳过。
+COURT_SMS_RECOVERY_CLAIM_KEY = "court_sms:recovery_claim:{sms_id}"
+COURT_SMS_RECOVERY_CLAIM_TTL_SECONDS = 60 * 60
+
+
+def _recovery_claim_key(sms_id: int) -> str:
+    return COURT_SMS_RECOVERY_CLAIM_KEY.format(sms_id=sms_id)
+
+
+def _try_claim_recovery(sms_id: int) -> bool:
+    """非阻塞认领；False = 该短信在 TTL 内已被恢复入队过。"""
+    return bool(cache.add(_recovery_claim_key(sms_id), "1", timeout=COURT_SMS_RECOVERY_CLAIM_TTL_SECONDS))
 
 
 class Command(BaseCommand):
@@ -176,13 +192,14 @@ class Command(BaseCommand):
         reset_count = 0
         for sms in stuck_tasks:
             try:
-                # 重置为待处理状态
+                # 重置为待处理状态（只写回重置字段，避免覆盖并发 worker 的其它字段）
+                old_status = sms.status
                 sms.status = CourtSMSStatus.PENDING
                 sms.error_message = "系统恢复：任务卡住超过30分钟，已重置"
-                sms.save()
+                sms.save(update_fields=["status", "error_message", "updated_at"])
 
                 reset_count += 1
-                logger.info("重置卡住任务: SMS ID=%s, 原状态=%s", sms.id, sms.status)
+                logger.info("重置卡住任务: SMS ID=%s, 原状态=%s", sms.id, old_status)
 
             except Exception as e:
                 logger.error("重置任务失败: SMS ID=%s, 错误: %s", sms.id, e)
@@ -266,6 +283,22 @@ class Command(BaseCommand):
             )
         return True
 
+    def _recover_one(self, sms: Any, submit_fn: Any) -> bool:
+        """认领并恢复单条任务，返回本次是否真正入队（未入队的分支不占用认领）。"""
+        submitted = False
+
+        def _submit(task_fn: str, sms_id: int, **kwargs: Any) -> Any:
+            nonlocal submitted
+            if not _try_claim_recovery(sms_id):
+                logger.info("恢复任务已在近期入队，跳过重复提交: SMS ID=%s", sms_id)
+                return None
+            out = submit_fn(task_fn, sms_id, **kwargs)
+            submitted = True
+            return out
+
+        self._recover_single_sms(sms, _submit)
+        return submitted
+
     def _recover_incomplete_tasks(self, max_age: Any, verbose: bool = True) -> int:
         """恢复未完成的任务"""
         from apps.automation.models import CourtSMS, CourtSMSStatus
@@ -281,14 +314,17 @@ class Command(BaseCommand):
             CourtSMSStatus.NOTIFYING,
         ]
 
-        incomplete_tasks = CourtSMS.objects.filter(status__in=incomplete_statuses, created_at__gte=max_age).order_by(
-            "-created_at"
+        # DOWNLOADING 记录在 _recover_single_downloading 中要读 sms.scraper_task，预取避免逐行 SELECT
+        incomplete_tasks = (
+            CourtSMS.objects.filter(status__in=incomplete_statuses, created_at__gte=max_age)
+            .select_related("scraper_task")
+            .order_by("-created_at")
         )
 
         recovered_count = 0
         for sms in incomplete_tasks:
             try:
-                if self._recover_single_sms(sms, submit_task):
+                if self._recover_one(sms, submit_task):
                     recovered_count += 1
                     logger.info("恢复任务: SMS ID=%s, 状态=%s", sms.id, sms.status)
             except Exception as e:

@@ -131,7 +131,7 @@ do_verify() {
 
 do_backup() {
   ensure_dir
-  command -v pg_dump >/dev/null 2>&1 || die "未找到 pg_dump（brew install postgresql@18 或加入 PATH）"
+  command -v pg_dump >/dev/null 2>&1 || die "未找到 pg_dump（Ubuntu/Debian: sudo apt-get install -y postgresql-client；macOS: brew install postgresql@18；或加入 PATH）"
 
   # 连通性预检：连不上要明确报错，不要产出 0 字节备份
   if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" >/dev/null 2>&1; then

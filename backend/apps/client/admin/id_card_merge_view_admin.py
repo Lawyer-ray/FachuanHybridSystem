@@ -23,6 +23,19 @@ def _get_id_card_merge_service() -> Any:
     return IdCardMergeService()
 
 
+def _is_temp_media_path(path: str) -> bool:
+    """只接受身份证合并临时目录（temp/）下的图片路径，拒绝读写/清理其他 media 文件。
+
+    规范化方式同 API 入口：去首部 `/` 与 `media/` 前缀后，首段必须是 temp 且不含 `..`，
+    否则 `temp/../a.jpg` 收敛到 MEDIA_ROOT/a.jpg 后会被读走并在合并后被清理删除。
+    """
+    normalized = (path or "").strip().lstrip("/")
+    if normalized.startswith("media/"):
+        normalized = normalized[len("media/") :]
+    parts = [part for part in normalized.split("/") if part]
+    return len(parts) >= 2 and parts[0] == "temp" and ".." not in parts
+
+
 @staff_member_required
 def id_card_merge_view(request: HttpRequest) -> HttpResponse:  # pragma: no cover
     """
@@ -95,6 +108,12 @@ def id_card_merge_manual_view(request: HttpRequest) -> HttpResponse:  # pragma: 
     back_image_path = request.POST.get("back_image_path", "")
     front_corners_str = request.POST.get("front_corners", "")
     back_corners_str = request.POST.get("back_corners", "")
+
+    for label, image_path in [("正面", front_image_path), ("反面", back_image_path)]:
+        if not _is_temp_media_path(image_path):
+            logger.warning("手动合并图片路径不合法", extra={"label": label, "image_path": image_path})
+            messages.error(request, "%(label)s图片路径不合法,请重新上传图片" % {"label": label})
+            return redirect("admin:id_card_merge")
 
     try:
         front_corners = json.loads(front_corners_str)

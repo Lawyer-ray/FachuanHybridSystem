@@ -14,6 +14,8 @@ from django.urls import URLPattern, path, reverse
 from apps.cases.models import Case
 from apps.core.models.enums import CaseStage, ContactRole
 
+from .views_coercion import _coerce_optional_int
+
 if TYPE_CHECKING:
     from apps.cases.services.case.case_admin_service import CaseAdminService
 
@@ -269,12 +271,9 @@ class CaseAdminDetailViewsMixin:  # pragma: no cover
             perm_open_access=getattr(request, "perm_open_access", False),
         )
 
-        # 检查案件文件夹路径可达性，先修复合同路径再检查案件路径
-        folder_path_auto_repaired = False
-        case_folder_binding = getattr(case, "folder_binding", None)
-        if case_folder_binding:
-            case_folder_service = self._get_case_folder_binding_service()  # type: ignore[attr-defined]
-            folder_path_auto_repaired = case_folder_service.check_and_repair_contract_path(case_folder_binding)
+        # 详情页是纯 GET 页面渲染，不做文件夹路径自动修复：修复（inode BFS + 写库）
+        # 只发生在显式动作里 —— 打开文件夹（folder_scan_service）与
+        # 文件夹绑定 API 的可达性检查，页面渲染不承担磁盘遍历与写副作用。
 
         template_binding_service = self._get_case_template_binding_service()  # type: ignore[attr-defined]
         bound_templates = template_binding_service.get_bindings_for_case(case.id)
@@ -318,7 +317,6 @@ class CaseAdminDetailViewsMixin:  # pragma: no cover
                 "has_delay_delivery_template": has_delay_delivery_template,
                 "is_our_party_all_defendant": is_our_party_all_defendant,
                 "has_court_filing_plugin": _has_court_filing_plugin(),
-                "folder_path_auto_repaired": folder_path_auto_repaired,
                 "contacts": list(case.contacts.all()),
                 "contact_role_choices": list(_get_contact_role_choices()),
                 "case_stage_choices": list(_get_case_stage_choices()),
@@ -404,12 +402,15 @@ class CaseAdminDetailViewsMixin:  # pragma: no cover
         if request.method == "POST":
             logger.info("[CaseAdmin.changeform_view] POST request, object_id=%s", object_id)
 
-        if object_id:
-            has_binding = self._check_folder_binding(int(object_id))
+        # change 路由是 <path:object_id>/change/，object_id 可能是非数字字符串：
+        # 转不成 int 时跳过上下文注入，交给 super() 走 Django 原生的 302/403 兜底。
+        case_id = _coerce_optional_int(object_id)
+        if case_id is not None:
+            has_binding = self._check_folder_binding(case_id)
             if extra_context is None:
                 extra_context = {}
             extra_context["has_folder_binding"] = has_binding
-            extra_context.update(self._build_case_sync_context(int(object_id)))
+            extra_context.update(self._build_case_sync_context(case_id))
 
         response = super().changeform_view(request, object_id, form_url, extra_context)  # type: ignore[misc]
 

@@ -96,7 +96,7 @@ class ClientOut(ModelSchema, SchemaMixin):
     此前安全审计加的「前 3 后 4」打码已撤除）。
 
     2026-12 当事人 360 上线时扩了 case_count / contract_count /
-    identity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，
+    identity_doc_status / created_at / updated_at：新增字段只加不删，
     旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，
     未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
     """

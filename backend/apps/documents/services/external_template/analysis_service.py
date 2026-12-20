@@ -9,7 +9,6 @@ Requirements: 1.1, 1.2, 1.3, 1.6, 1.7, 1.8, 9.1, 9.2, 9.3, 9.4
 
 from __future__ import annotations
 
-import asyncio
 import difflib
 import json
 import logging
@@ -29,6 +28,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.core.exceptions import ValidationException
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.services.storage_service import validate_upload
 
 from .fingerprint_service import FingerprintService
@@ -79,7 +79,7 @@ class AnalysisService:
         uploaded_by: Any,
     ) -> ExternalTemplate:  # pragma: no cover
         """异步版本：文件 I/O + ORM 写入在线程池中执行。"""
-        return await asyncio.to_thread(self.upload_template, file, name, source_name, uploaded_by)
+        return await parallel_db(self.upload_template)(file, name, source_name, uploaded_by)
 
     def upload_template(
         self,
@@ -500,9 +500,9 @@ class AnalysisService:
         """异步版本：整个 analyze_template 在线程池中执行，避免阻塞事件循环。
 
         LLM HTTP 调用最长可达 30 秒，同步 ORM + 文件 I/O 也会阻塞，
-        因此将整个方法放入 asyncio.to_thread()。
+        因此将整个方法交给 parallel_db 执行。
         """
-        return await asyncio.to_thread(self.analyze_template, template_id)
+        return await parallel_db(self.analyze_template)(template_id)
 
     def analyze_template(self, template_id: int) -> list[Any]:  # pragma: no cover
         """

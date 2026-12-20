@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -265,3 +267,77 @@ class TestAsyncRunOcr:
         with patch("apps.image_rotation.services.auto_rename_service.AutoRenameService"):
             pages = await arun_ocr(job.id, ocr_service=ocr)
         assert len(pages) == 1
+
+    @pytest.mark.asyncio
+    async def test_arun_ocr_runs_pages_concurrently_across_threads(self) -> None:
+        """多页 OCR 必须真正并发（改用 thread_sensitive=True 串行会卡死在 barrier 上）。"""
+        from asgiref.sync import sync_to_async
+
+        if min(4, os.cpu_count() or 1) < 2:
+            pytest.skip("单核环境无并发度")
+        job = await sync_to_async(create_job)(
+            name="async-concurrent",
+            pages_meta=[_meta("a.png"), _meta("b.png", page_number=1)],
+            source_files=[_png("a.png"), _png("b.png")],
+        )
+        barrier = threading.Barrier(2, timeout=10)
+        worker_threads: list[int] = []
+
+        def fake_extract(_image_bytes: bytes) -> Any:
+            worker_threads.append(threading.get_ident())
+            barrier.wait()  # 只有两页同时在跑才能通过
+            return SimpleNamespace(text="并发文本")
+
+        ocr = MagicMock()
+        ocr.extract_text.side_effect = fake_extract
+        with patch("apps.image_rotation.services.auto_rename_service.AutoRenameService") as rename_cls:
+            rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
+            pages = await arun_ocr(job.id, ocr_service=ocr)
+
+        assert len(worker_threads) == 2
+        assert len(set(worker_threads)) == 2  # 两页各自一个工作线程，而非单线程串行
+        for page in pages:
+            refreshed = await ImageRotationPage.objects.aget(pk=page.pk)
+            assert refreshed.ocr_text == "并发文本"
+
+    @pytest.mark.asyncio
+    async def test_arun_ocr_error_isolation_between_pages(self) -> None:
+        from asgiref.sync import sync_to_async
+
+        bad = SimpleUploadedFile("bad.png", b"\x89PNG\r\n\x1a\nbad", content_type="image/png")
+        good = SimpleUploadedFile("good.png", b"\x89PNG\r\n\x1a\ngood", content_type="image/png")
+        job = await sync_to_async(create_job)(
+            name="async-partial",
+            pages_meta=[_meta("bad.png"), _meta("good.png", page_number=1)],
+            source_files=[bad, good],
+        )
+
+        def fake_extract(image_bytes: bytes) -> Any:
+            if b"bad" in image_bytes:
+                raise RuntimeError("引擎崩溃")
+            return SimpleNamespace(text="有效文本")
+
+        ocr = MagicMock()
+        ocr.extract_text.side_effect = fake_extract
+        with patch("apps.image_rotation.services.auto_rename_service.AutoRenameService") as rename_cls:
+            rename_cls.return_value.suggest_rename.return_value = SimpleNamespace(success=False, suggested_filename="")
+            pages = await arun_ocr(job.id, ocr_service=ocr)
+
+        assert len(pages) == 2  # 单页失败不阻断其他页
+        by_name: dict[str, str] = {}
+        for page in pages:
+            refreshed = await ImageRotationPage.objects.aget(pk=page.pk)
+            by_name[refreshed.original_filename] = refreshed.ocr_text
+        assert by_name == {"bad.png": "", "good.png": "有效文本"}
+
+    @pytest.mark.asyncio
+    async def test_arun_ocr_no_pages_returns_empty(self) -> None:
+        from asgiref.sync import sync_to_async
+
+        job = await sync_to_async(create_job)(name="async-empty", pages_meta=[], source_files=[])
+        ocr = MagicMock()
+        with patch("apps.image_rotation.services.auto_rename_service.AutoRenameService"):
+            pages = await arun_ocr(job.id, ocr_service=ocr)
+
+        assert pages == []
+        ocr.extract_text.assert_not_called()

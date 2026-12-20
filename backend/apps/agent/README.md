@@ -1,7 +1,27 @@
 # Agent 运行时（`apps/agent`）
 
-把 agent 循环建在 **pi**（`@earendil-works/pi-coding-agent`）上，独立于
-`apps.workbench`，为高并发与多入口（对话 / 案件内 / 任务式）打底。
+统一编排对话、案件内和任务式会话。内置默认后端为 **Pydantic AI**，部署可用
+`FACHUAN_DEFAULT_AGENT_KIND` 覆盖。下文保留 pi 等后端的接入历史。
+
+## 使用 Pydantic AI 专业 Bot
+
+- 通用新对话在输入区选「选择专业 Bot」，案件/委托页在收件人菜单选择。新建时选择 Pydantic AI，
+  可叠加专业要求和优先技能。技能只在本人当前可用版本中优先展示，并非强制执行。
+- 指定范围在建会话时按当前律师的权限核对；不同案件或项目不会静默切换。
+  切换收件人开新会话。后台任务也带 Bot 配置。用户明确选栏优先于 Bot 默认模型。
+- 「准备开庭」「合同审查」「续封核对」「法律研究」按实际工具回执显示工作单。
+  在同一会话单栏发送「继续办理」可读取最近一次工作进度；这不是自动重放，
+  不复用旧轮次的 K 号。工具已取回不等于事实已经核实。
+- 例如上传一份合成合同后输入「审查合同，核对引文并导出 Word 复核稿」。
+  `check_evidence` 只核对原文包含关系；`create_review_draft` 需审批，并逐项校验引文。
+  文件作为当前会话的附件保存，卡片按次换下载票据。只读、隔离和并答不提供该出稿工具。
+- 可选环境变量 `FACHUAN_PYDANTIC_AI_FAST_MODEL`（简单列表）和
+  `FACHUAN_PYDANTIC_AI_DEEP_MODEL`（专业场景）填平台已有的模型标识。
+  留空走平台默认；显式模型、隔离任务、多栏、限定工具的运行不自动分流。
+- 在 backend 目录执行
+  `DB_NAME=test_fachuan_dev .venv/bin/python apiSystem/manage.py eval_legal_tools`。
+  使用当前注册表对 100 条合成问法做离线排序评测，不执行工具、不连接上游模型。
+  这是针对检索规则的回归集，不能用作真实办案成功率。
 
 ---
 

@@ -480,7 +480,13 @@ class OpenAICompatibleBackend:
         if cached is not None:
             return cached
         transport = httpx.HTTPTransport(verify=self._ssl_verify())
-        http_client = httpx.Client(transport=transport, timeout=timeout_val)
+        # 显式连接池：与 Broker 入口 512/256 对齐，避免直连路径在第 101 条连接起排队
+        # （httpx 默认 max_connections=100 / keepalive=20）
+        http_client = httpx.Client(
+            transport=transport,
+            timeout=timeout_val,
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
+        )
         # 免鉴权平台：SDK 构造期必须看到非空 Key（否则抛 Missing credentials），
         # 请求期用 ``openai.omit`` 把 Authorization 头整个去掉（见 _keyless_request_kwargs）。
         # 不能写进 default_headers：SDK 的 _validate_headers 只认每次请求的
@@ -517,7 +523,11 @@ class OpenAICompatibleBackend:
         if cached is not None:
             return cached
         transport = httpx.AsyncHTTPTransport(verify=self._ssl_verify())
-        http_async_client = httpx.AsyncClient(transport=transport, timeout=timeout_val)
+        http_async_client = httpx.AsyncClient(
+            transport=transport,
+            timeout=timeout_val,
+            limits=httpx.Limits(max_connections=512, max_keepalive_connections=256),
+        )
         effective_key = KEYLESS_API_KEY if api_key_is_placeholder(api_key) else api_key
         client = openai.AsyncOpenAI(
             api_key=effective_key,

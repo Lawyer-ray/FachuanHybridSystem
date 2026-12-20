@@ -157,7 +157,9 @@ describe('AppNavbar 渲染与全局检索', () => {
     openNewMenu()
     fireEvent.click(await screen.findByRole('menuitem', { name: '新建项目' }))
     // 此前这个按钮只弹一句「可先把材料上传到材料预处理归案」——等于告诉用户这里做不了。
-    expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
+    // 对话框现在是按需 lazy 的（未点开不挂载、点开才拉 chunk）：`findByText` 默认 1s
+    // 在冷缓存 / CI coverage 插桩下不够（实测 CI 1703ms），给5s 余量。
+    expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' }, { timeout: 5000 })).toBeTruthy()
     // 导入入口只剩一个图标（合同文件）；OA 案号不再单独占一行，而是与项目名称**共用一个
     // 输入框**——填案号就自动去 OA 查、把内容换成案名。
     expect(screen.getByLabelText('从合同文件识别')).toBeTruthy()
@@ -237,7 +239,7 @@ describe('AppNavbar 手机端溢出菜单', () => {
     setupUi()
     openMoreMenu()
     fireEvent.click(await screen.findByRole('menuitem', { name: '新建项目（菜单）' }))
-    expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' })).toBeTruthy()
+    expect(await screen.findByText('新建项目', { selector: '[role="dialog"] *' }, { timeout: 5000 })).toBeTruthy()
   })
 
   it('「新建当事人」打开同一个建档弹窗', async () => {

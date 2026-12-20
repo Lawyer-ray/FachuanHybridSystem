@@ -14,6 +14,7 @@ import {
   type ReturnedFiling,
 } from '../types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
+import { useInboxItemViewport, type InboxItemViewport } from '../hooks/use-inbox-viewport'
 import { AttachmentCountButton, AttachmentStrip } from './AttachmentPeek'
 import { AttachmentPreview } from './AttachmentPreview'
 import { ReturnedFilingBadge } from './ReturnedFilingBadge'
@@ -60,14 +61,37 @@ export const InboxRowItem = memo(function InboxRowItem({
   active,
   onSelect,
   returnedFiling,
+  viewport,
 }: {
   row: InboxRow
+  viewport?: InboxItemViewport
   /** 当前在右侧详情抽屉里打开的那条 */
   active: boolean
   onSelect: (row: InboxRow) => void
   /** 这条消息的回传件归位台账（由 InboxList 按页批量取好后逐行下发，行内不发请求） */
   returnedFiling?: ReturnedFiling
 }) {
+  const [expanded, setExpanded] = useState(false)
+  const preview = useAttachmentPreview()
+  const { itemProps, hidden, height } = useInboxItemViewport(viewport, active || expanded || !!preview.target)
+  const subject = row.subject || '(无主题)'
+  const openButton = (
+    <button
+      type="button"
+      onClick={() => onSelect(row)}
+      aria-label={`打开：${subject}`}
+      className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
+    />
+  )
+  if (hidden) {
+    return (
+      <li {...itemProps} className="relative h-16 max-[520px]:h-20" style={{ height }}>
+        {openButton}
+        <span className="sr-only">{subject} {rowSubtitle(row)}</span>
+      </li>
+    )
+  }
+
   const packSource = isPackSource(row)
   const converted = Boolean(row.converted_message_id)
   const convertible = canConvert(row)
@@ -80,14 +104,11 @@ export const InboxRowItem = memo(function InboxRowItem({
   const skippedTitle = skipped
     .map((att) => `${att.filename}：取回失败（${att.convert_skipped?.code ?? 'unknown'}）`)
     .join('\n')
-  const [expanded, setExpanded] = useState(false)
-  const preview = useAttachmentPreview()
-
-  const subject = row.subject || '(无主题)'
   const openPreview = (index: number) => preview.open({ messageId: row.id, subject, attachments, index })
 
   return (
     <li
+      {...itemProps}
       className={cn(
         'group relative text-left transition-colors',
         INBOX_ROW_SHELL,
@@ -96,12 +117,7 @@ export const InboxRowItem = memo(function InboxRowItem({
       )}
     >
       {/* 整行主操作：打开右侧详情抽屉（不是预览——预览由份数胶囊承担） */}
-      <button
-        type="button"
-        onClick={() => onSelect(row)}
-        aria-label={`打开：${subject}`}
-        className="absolute inset-0 z-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-status-blue"
-      />
+      {openButton}
 
       {/* 未读色条 */}
       {!row.is_read && (

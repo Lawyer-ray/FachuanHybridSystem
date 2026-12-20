@@ -378,6 +378,30 @@ class TestSaveManualContractOAFields:
             assert result["updated_count"] == 1
             assert result["error_count"] == 0
 
+    @pytest.mark.django_db
+    def test_partial_row_keeps_unsubmitted_oa_field(self):
+        """行内没提交的 OA 字段≠清空：只带一个字段的行不得把另一列覆盖成 NULL / 空串。"""
+        from apps.contracts.models import Contract
+
+        contract = Contract.objects.create(
+            name="Partial OA row",
+            case_type="civil",
+            law_firm_oa_case_number="CN-KEEP-001",
+            law_firm_oa_url="https://oa.example.com/case/keep",
+        )
+        svc = self._make_service()
+        with patch.object(svc, "list_missing_oa_contracts", return_value=[]):
+            url_only = svc.save_manual_contract_oa_fields(
+                updates=[{"id": contract.id, "law_firm_oa_url": "https://oa.example.com/case/new"}]
+            )
+            case_only = svc.save_manual_contract_oa_fields(
+                updates=[{"id": contract.id, "law_firm_oa_case_number": "CN-KEEP-002"}]
+            )
+        contract.refresh_from_db()
+        assert url_only["updated_count"] == case_only["updated_count"] == 1
+        assert contract.law_firm_oa_case_number == "CN-KEEP-002"
+        assert contract.law_firm_oa_url == "https://oa.example.com/case/new"
+
 
 # ── _filter_candidates_by_contract_name ───────────────────────────
 

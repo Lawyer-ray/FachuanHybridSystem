@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from apps.cases.services.material.scan_archive_naming import SAME_PAGE_MAX_DISTANCE as ARCHIVE_SAME_PAGE_MAX_DISTANCE
@@ -44,11 +46,32 @@ CONTRACT_TEXT = "\n".join(
 )
 
 
+#: 高风险文书的文末签署区（3 行）：出站与回传的签名/日期/附件行允许不同。
+SIGNATURE_ZONE_TAIL = ["具状人: 原告甲 签名", "落款日期: 2026年11月25日", "附件: 证据清单一式两份"]
+SIGNATURE_ZONE_TAIL_INBOUND = ["具状人: 原告甲 盖章", "落款日期: 2026年12月01日", "附件: 证据清单一式三份"]
+SIGNATURE_ZONE_TEXT = "\n".join([*CONTRACT_TEXT.split("\n"), *SIGNATURE_ZONE_TAIL])
+SIGNATURE_ZONE_INBOUND_TEXT = "\n".join([*CONTRACT_TEXT.split("\n"), *SIGNATURE_ZONE_TAIL_INBOUND])
+
+#: 与 `services.anchor.area_mask` 同形的掩膜；`doc_type` 与基线对得上才生效。
+SIGNATURE_ZONE_MASKS: tuple[dict[str, Any], ...] = ({"kind": "signature_zone", "doc_type": "起诉状", "tail_lines": 3},)
+
+
 def _baseline(
-    *, text: str = "", page_count: int = 1, signatures: tuple[tuple[float, ...], ...] = (), sha: str = "sha-baseline"
+    *,
+    text: str = "",
+    page_count: int = 1,
+    signatures: tuple[tuple[float, ...], ...] = (),
+    sha: str = "sha-baseline",
+    masks: tuple[dict[str, Any], ...] = (),
 ) -> Baseline:
     return Baseline(
-        doc_type="起诉状", version="V1", sha256=sha, page_count=page_count, page_signatures=signatures, text=text
+        doc_type="起诉状",
+        version="V1",
+        sha256=sha,
+        page_count=page_count,
+        page_signatures=signatures,
+        text=text,
+        masks=masks,
     )
 
 
@@ -247,6 +270,38 @@ class TestCoverage:
         assert report.coverage["text_compared"] is True
         assert report.coverage["pages_no_text"] == 0
         assert derive_state(report) == STATE_VERIFIED_CLEAN
+
+
+class TestSignatureZoneMask:
+    def test_mask_suppresses_tail_signature_and_date_differences(self) -> None:
+        report = compare_documents(
+            _baseline(text=SIGNATURE_ZONE_TEXT, masks=SIGNATURE_ZONE_MASKS),
+            _inbound(text=SIGNATURE_ZONE_INBOUND_TEXT),
+        )
+        assert report.findings == []
+        assert derive_state(report) == STATE_VERIFIED_CLEAN
+
+    def test_same_tail_differences_without_mask_are_reported(self) -> None:
+        # 对照组：无掩膜时这三行必须报出来，否则上一条证明的不是「掩膜生效」而是「什么都没比」
+        report = compare_documents(_baseline(text=SIGNATURE_ZONE_TEXT), _inbound(text=SIGNATURE_ZONE_INBOUND_TEXT))
+        assert "PARAGRAPH_CHANGED" in _codes(report)
+        assert "DATE_MISMATCH" in _codes(report)
+        assert derive_state(report) == STATE_CHANGED
+
+    def test_mask_does_not_hide_body_differences(self) -> None:
+        inbound_text = SIGNATURE_ZONE_INBOUND_TEXT.replace("998702.06", "998670.21")
+        report = compare_documents(
+            _baseline(text=SIGNATURE_ZONE_TEXT, masks=SIGNATURE_ZONE_MASKS), _inbound(text=inbound_text)
+        )
+        assert "AMOUNT_MISMATCH" in _codes(report)
+
+    def test_mask_for_other_doc_type_is_ignored(self) -> None:
+        other_doc_type_mask = ({"kind": "signature_zone", "doc_type": "答辩状", "tail_lines": 3},)
+        report = compare_documents(
+            _baseline(text=SIGNATURE_ZONE_TEXT, masks=other_doc_type_mask),
+            _inbound(text=SIGNATURE_ZONE_INBOUND_TEXT),
+        )
+        assert "PARAGRAPH_CHANGED" in _codes(report)
 
 
 class TestPageDistanceMatchesArchiveNaming:

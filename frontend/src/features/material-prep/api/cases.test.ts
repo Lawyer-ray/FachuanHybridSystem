@@ -15,6 +15,7 @@ const { clients, toastMock } = vi.hoisted(() => ({
     prefix: string
     get: ReturnType<typeof vi.fn>
     post: ReturnType<typeof vi.fn>
+    delete: ReturnType<typeof vi.fn>
   }>,
   /** 切分降级提示走 toast.warning：归案本身照常成功，只是要说清有几份没切开 */
   toastMock: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
@@ -35,7 +36,7 @@ vi.mock('@/lib/api', () => ({
     const prefix = opts?.prefix ?? '/api/v1'
     const existing = clients.find((x) => x.prefix === prefix)
     if (existing) return existing
-    const client = { prefix, get: vi.fn(), post: vi.fn() }
+    const client = { prefix, get: vi.fn(), post: vi.fn(), delete: vi.fn() }
     clients.push(client)
     return client
   },
@@ -85,12 +86,12 @@ async function uploadedFileText(call: unknown[]): Promise<string> {
  */
 function ensurePrefix(prefix: string) {
   if (!clients.some((c) => c.prefix === prefix)) {
-    clients.push({ prefix, get: vi.fn(), post: vi.fn() })
+    clients.push({ prefix, get: vi.fn(), post: vi.fn(), delete: vi.fn() })
   }
 }
 
 /** 某一前缀所有实例收到的请求（跨「函数体内现建」的多个实例汇总） */
-function callsOf(prefix: string, method: 'get' | 'post'): unknown[][] {
+function callsOf(prefix: string, method: 'get' | 'post' | 'delete'): unknown[][] {
   return clients
     .filter((c) => c.prefix === prefix)
     .flatMap((c) => c[method].mock.calls as unknown[][])
@@ -104,20 +105,24 @@ function callsOf(prefix: string, method: 'get' | 'post'): unknown[][] {
  * 所以统一用 mockImplementation 批量挂，并在 beforeEach 里批量挂一次；
  * 断言一律走 callsOf（台账），不绑定具体实例。
  */
-function stubAll(prefix: string, handlers: { get?: (path: string) => unknown; post?: (path: string) => unknown }) {
+function stubAll(prefix: string, handlers: { get?: (path: string, opts?: RequestOptions) => unknown; post?: (path: string, opts?: RequestOptions) => unknown; delete?: (path: string, opts?: RequestOptions) => unknown }) {
   ensurePrefix(prefix)
   for (const c of clients.filter((x) => x.prefix === prefix)) {
-    if (handlers.get) c.get.mockImplementation((path: string) => handlers.get!(path))
-    if (handlers.post) c.post.mockImplementation((path: string) => handlers.post!(path))
+    if (handlers.get) c.get.mockImplementation((path: string, opts?: RequestOptions) => handlers.get!(path, opts))
+    if (handlers.post) c.post.mockImplementation((path: string, opts?: RequestOptions) => handlers.post!(path, opts))
+    if (handlers.delete) c.delete.mockImplementation((path: string, opts?: RequestOptions) => handlers.delete!(path, opts))
   }
 }
+
+type RequestOptions = { searchParams?: Record<string, string>; json?: unknown }
 
 const SEGMENT = { name: '起诉状', partIndex: 0, pageStart: 1, pageEnd: 3, segmentRef: 'seg-a' }
 
 /** 归案默认桩：律师 42 / 客户 5 / 合同 88 / 案件 3001 / 附件 101 / 绑定成功 */
 function stubHappyPath() {
   stubAll('/api/v1/organization', { get: () => respond({ id: 42 }) })
-  stubAll('/api/v1/client', { post: () => respond({ id: 5 }) })
+  // 客户库默认查空：ensureClient 先检索客户库，查空才建（见「归案不重复建客户」）
+  stubAll('/api/v1/client', { get: () => respond([]), post: () => respond({ id: 5 }) })
   stubAll('/api/v1/contracts', { post: () => respond({ id: 88 }) })
   stubAll('/api/v1/inbox', { get: () => blobBody(ORIGINAL_PDF) })
   stubAll('/api/v1/pdf-splitting', { post: () => respond({ blob: () => Promise.resolve(new Blob(['[2,3]'])) }) })
@@ -167,22 +172,23 @@ describe('currentLawyerId', () => {
     expect(callsOf('/api/v1/organization', 'get')).toEqual([['me']])
   })
 
-  it('me 取不到 id 时回落到律师列表（数组形状）', async () => {
+  it('me 返回 200 却没有 id 时抛错，绝不回落律师列表第一条', async () => {
     stubAll('/api/v1/organization', {
       get: (path) => (path === 'me' ? respond({}) : respond([{ id: 9 }])),
     })
-    await expect(currentLawyerId()).resolves.toBe(9)
-    expect(callsOf('/api/v1/organization', 'get').map((c) => c[0])).toEqual(['me', 'lawyers'])
+    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师，请重新登录')
+    // 回落律师列表第一条会把无关律师写成主办/签约律师：连列表都不许查
+    expect(callsOf('/api/v1/organization', 'get').map((c) => c[0])).toEqual(['me'])
   })
 
-  it('律师列表是分页信封时取 items[0]', async () => {
+  it('me 响应体为 null 时同样抛错，不猜律师 id', async () => {
     stubAll('/api/v1/organization', {
       get: (path) => (path === 'me' ? respond(null) : respond({ items: [{ id: 11 }] })),
     })
-    await expect(currentLawyerId()).resolves.toBe(11)
+    await expect(currentLawyerId()).rejects.toThrow('无法确定当前律师，请重新登录')
   })
 
-  it('两条路都拿不到 id 时抛错提示重新登录', async () => {
+  it('me 请求失败时抛错提示重新登录', async () => {
     stubAll('/api/v1/organization', {
       get: (path) => (path === 'me' ? fail(new Error('401')) : respond([])),
     })
@@ -191,6 +197,26 @@ describe('currentLawyerId', () => {
 })
 
 describe('assignPack：target=new', () => {
+  it('建案失败时删掉刚建的委托合同：孤儿合同不留库，重试不会再堆一份', async () => {
+    stubAll('/api/v1/contracts', {
+      post: () => respond({ id: 9001 }),
+      delete: () => respond({ success: true }),
+    })
+    stubAll('/api/v1/cases', { post: () => fail(new Error('500')) })
+    const opts = {
+      messageId: 9,
+      target: 'new' as const,
+      caseName: '重试归案借款纠纷',
+      parties: { our: '某某银行', their: '谭某某' },
+      segments: [],
+    }
+
+    await expect(assignPack(opts)).rejects.toThrow('500')
+    await expect(assignPack(opts)).rejects.toThrow('500')
+    // 建案没成：刚建的合同挂不上案件就是孤儿，不删掉重试一次就又多一份同名合同
+    expect(callsOf('/api/v1/contracts', 'delete').map((c) => c[0])).toEqual(['contracts/9001', 'contracts/9001'])
+  })
+
   it('建客户 → 建合同 → 建案 → 逐段绑定，返回归案摘要', async () => {
     const res = await assignPack({
       messageId: 9,
@@ -211,13 +237,14 @@ describe('assignPack：target=new', () => {
       unsplitCount: 0,
     })
 
-    // 我方 + 两个对方各建一次客户；含「银行」字样的按法人主体建
+    // 我方 + 两个对方各建一次客户；含「银行」字样的按机构主体建档
+    // （不是 legal：这条链路拿不到法定代表人，见 party-org.ts 的口径说明）
     const clientBodies = callsOf('/api/v1/client', 'post').map(
       (c) => (c[1] as { json: { name: string; is_our_client: boolean; client_type: string } }).json,
     )
     expect(clientBodies.map((j) => j.name)).toEqual(['某某银行', '谭某某', '梁某某'])
     expect(clientBodies.map((j) => j.is_our_client)).toEqual([true, false, false])
-    expect(clientBodies.map((j) => j.client_type)).toEqual(['legal', 'natural', 'natural'])
+    expect(clientBodies.map((j) => j.client_type)).toEqual(['non_legal_org', 'natural', 'natural'])
 
     // 合同必须带代理阶段（不给的话详情页与左栏程序节点条画不出来）
     const [contractPath, contractReq] = callsOf('/api/v1/contracts', 'post')[0]!
@@ -252,6 +279,24 @@ describe('assignPack：target=new', () => {
     ])
   })
 
+  it('机构当事人按机构建档且不写占位法定代表人：非白名单机构名不判成自然人，也不塞「某某」', async () => {
+    await assignPack({
+      messageId: 9,
+      target: 'new',
+      parties: { our: '某某商行', their: '甲某' },
+      segments: [],
+    })
+
+    const bodies = callsOf('/api/v1/client', 'post').map(
+      (c) => (c[1] as { json: { name: string; client_type: string; legal_representative?: string } }).json,
+    )
+    expect(bodies.map((j) => j.name)).toEqual(['某某商行', '甲某'])
+    expect(bodies.map((j) => j.client_type)).toEqual(['non_legal_org', 'natural'])
+    // 这条链路拿不到法定代表人：留空让律师补录，绝不写占位串——「某某」会随
+    // 授权委托书、法定代表人身份证明书、立案报文进对外文书。
+    expect(bodies.map((j) => j.legal_representative ?? '')).toEqual(['', ''])
+  })
+
   it('合同建不出来不阻断归案，contractId 回落为 null', async () => {
     stubAll('/api/v1/contracts', { post: () => fail(new Error('500')) })
     const res = await assignPack({
@@ -263,6 +308,21 @@ describe('assignPack：target=new', () => {
     expect(res.contractId).toBeNull()
     expect(res.caseId).toBe(3001)
     expect(res.boundCount).toBe(0)
+  })
+
+  it('合同建不出来时要警告律师：案件已建但无委托合同，OA 立案需补建', async () => {
+    stubAll('/api/v1/contracts', { post: () => fail(new Error('500')) })
+    const res = await assignPack({
+      messageId: 9,
+      target: 'new',
+      caseName: '谭某某借款纠纷',
+      parties: { our: '', their: '' },
+      segments: [],
+    })
+    expect(res.contractId).toBeNull()
+    expect(toastMock.warning).toHaveBeenCalledWith(expect.stringContaining('委托合同'), {
+      id: 'assign-contract',
+    })
   })
 
   it('当事人为空时既不建客户，也不在案件里塞当事人与管辖法院', async () => {
@@ -344,6 +404,39 @@ describe('assignPack：target=new', () => {
     ).rejects.toThrow('建案失败：后端未返回案件 id')
   })
 
+  /** cases/full 请求里的当事人列表 */
+  function caseParties(): unknown[] {
+    const call = callsOf('/api/v1/cases', 'post').find((c) => c[0] === 'cases/full')!
+    return (call[1] as { json: { parties: unknown[] } }).json.parties
+  }
+
+  it('建客户全部失败时案件照常建成，但收尾点名缺失当事人（parties 为空）', async () => {
+    stubAll('/api/v1/client', { post: () => fail(new Error('500')) })
+    const res = await assignPack({ messageId: 9, target: 'new', parties: { our: '甲公司', their: '乙某、丙某' }, segments: [] })
+    expect(res.caseId).toBe(3001)
+    expect(caseParties()).toEqual([])
+    expect(toastMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining('3 位当事人未能建进客户库（甲公司、乙某、丙某）'),
+      { id: 'assign-party' },
+    )
+  })
+
+  it('仅一位对方建客户失败时其余当事人照建，提示只点名失败的那位', async () => {
+    let nth = 0
+    stubAll('/api/v1/client', { post: () => (++nth === 2 ? fail(new Error('400')) : respond({ id: 5 })) })
+    await assignPack({
+      messageId: 9,
+      target: 'new',
+      parties: { our: '甲公司', their: '乙某、丙某' },
+      segments: [],
+    })
+    expect(caseParties()).toHaveLength(2)
+    expect(toastMock.warning).toHaveBeenCalledWith(
+      expect.stringContaining('1 位当事人未能建进客户库（乙某）'),
+      { id: 'assign-party' },
+    )
+  })
+
   it('未指定 caseName 时用「新材料」兜底命名合同与案件', async () => {
     await assignPack({ messageId: 9, target: 'new', parties: { our: '', their: '' }, segments: [] })
     expect((callsOf('/api/v1/contracts', 'post')[0]![1] as { json: { name: string } }).json.name).toBe(
@@ -354,6 +447,35 @@ describe('assignPack：target=new', () => {
         json: { case: { name: string } }
       }).json.case.name,
     ).toBe('新材料归案案件')
+  })
+})
+
+/** 客户库去重：同一当事人再次归案不能再建一条同名客户（主体被拆成多条 client id 后，关联历史再合不回来） */
+describe('assignPack：归案不重复建客户', () => {
+  /** 状态化客户库桩：POST clients 落库并发 id，parties/search 按关键字回库里真实命中 */
+  function stubClientLibrary() {
+    const rows: { id: number; name: string }[] = []
+    stubAll('/api/v1/client', {
+      get: (_p, o) => respond(rows.filter((r) => r.name.includes(o?.searchParams?.keyword ?? ''))),
+      post: (_p, o) => {
+        const row = { id: 7001 + rows.length, name: (o?.json as { name: string }).name }
+        rows.push(row)
+        return respond({ id: row.id })
+      },
+    })
+    return rows
+  }
+  it('相同当事人第二次归案复用既有客户 id，客户库不再多出同名记录', async () => {
+    const rows = stubClientLibrary()
+    const parties = { our: '某某银行', their: '谭某某、梁某某' }
+    await assignPack({ messageId: 9, target: 'new', caseName: '首案', parties, segments: [] })
+    await assignPack({ messageId: 10, target: 'new', caseName: '再案', parties, segments: [] })
+    // 三个人各建一次客户；第二次归案三条都命中客户库，POST 次数不再增长
+    expect(rows.map((r) => r.name)).toEqual(['某某银行', '谭某某', '梁某某'])
+    expect(callsOf('/api/v1/client', 'post')).toHaveLength(3)
+    const partyIds = callsOf('/api/v1/cases', 'post').filter((c) => c[0] === 'cases/full')
+      .map((c) => (c[1] as { json: { parties: { client_id: number }[] } }).json.parties.map((p) => p.client_id))
+    expect(partyIds).toEqual([[7001, 7002, 7003], [7001, 7002, 7003]])
   })
 })
 
@@ -460,6 +582,30 @@ describe('assignPack：按分段切页', () => {
 
     expect(callsOf('/api/v1/pdf-splitting', 'post')).toEqual([])
     expect(res).toMatchObject({ boundCount: 1, unsplitCount: 0 })
+  })
+
+  it('页数未知（pagesUnknown）的源带旋转时仍整包上传，不拿猜的页号切页', async () => {
+    const res = await assignPack({
+      messageId: 9,
+      target: 'existing',
+      caseId: 55,
+      parties: { our: '', their: '' },
+      segments: [
+        { name: '整卷', partIndex: 0, pageStart: 1, pageEnd: 1, segmentRef: 'seg-a', rotations: '1:90' },
+      ],
+      // pages=1 是页数读不出来时的兜底值，段的 1..1 是猜的页范围
+      sources: [{ partIndex: 0, n: '卷宗.pdf', k: 'pdf', pages: 1, pagesUnknown: true }],
+    })
+
+    // 拿猜的 1..1 去切页会把整卷静默截成第 1 页，所以一次切页请求都不该发
+    expect(callsOf('/api/v1/pdf-splitting', 'post')).toEqual([])
+    const upload = callsOf('/api/v1/cases', 'post').find((c) => String(c[0]).endsWith('/materials/upload'))!
+    await expect(uploadedFileText(upload)).resolves.toBe(ORIGINAL_PDF)
+    expect(res.unsplitCount).toBe(0)
+    // 角度没落地必须让律师知道：整包上传等于原始方向
+    expect(toastMock.warning).toHaveBeenCalledWith(expect.stringContaining('旋转未能生效'), {
+      id: 'assign-rotation',
+    })
   })
 
   it('全部切分成功时不提示降级', async () => {

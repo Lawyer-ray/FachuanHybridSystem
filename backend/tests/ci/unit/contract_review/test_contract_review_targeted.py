@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -210,6 +210,30 @@ class TestContractReviewTasks:
         assert result["upload_files"] == 0
         assert result["output_files"] == 0
         assert result["tasks"] == 1
+
+    @patch("apps.contract_review.tasks.delete_media_file", return_value=True)
+    @patch("apps.contract_review.tasks.ReviewTask")
+    @patch("apps.contract_review.repositories.review_task_repository.ReviewTaskRepository")
+    def test_cleanup_old_files_delete_record_failure_keeps_files(self, mock_repo_cls, mock_model, mock_delete_file):
+        """删记录失败时不得删磁盘文件，且不中断后续任务清理。"""
+        from django.db import OperationalError
+
+        from apps.contract_review.tasks import cleanup_old_files
+
+        first = SimpleNamespace(id="task-1", original_file="uploads/a.pdf", output_file="outputs/a.pdf")
+        second = SimpleNamespace(id="task-2", original_file="uploads/b.pdf", output_file="outputs/b.pdf")
+        mock_qs = MagicMock()
+        mock_qs.__iter__ = MagicMock(return_value=iter([first, second]))
+        mock_model.objects.filter.return_value.exclude.return_value = mock_qs
+        mock_repo = MagicMock()
+        mock_repo.delete_by_id.side_effect = [OperationalError("db down"), (1, {})]
+        mock_repo_cls.return_value = mock_repo
+
+        result = cleanup_old_files(days=30)
+
+        assert result == {"upload_files": 1, "output_files": 1, "tasks": 1}
+        # DB 是权威：先删记录；第一条记录删失败，其磁盘文件必须保留
+        assert mock_delete_file.call_args_list == [call("uploads/b.pdf"), call("outputs/b.pdf")]
 
 
 # ---------------------------------------------------------------------------

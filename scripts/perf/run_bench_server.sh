@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS 性能基准隔离 API 实例控制脚本（:18082 → perf_fachuan @ 127.0.0.1:18084）。
+# 性能基准隔离 API 实例控制脚本（macOS / Linux；:18082 → perf_fachuan @ 127.0.0.1:18084）。
 #
 # 用法:
 #   bash scripts/perf/run_bench_server.sh          # 启动（端口须空；不传 --reload）

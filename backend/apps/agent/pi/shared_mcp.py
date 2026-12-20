@@ -31,6 +31,13 @@
 ``FACHUAN_MCP_SHARED=0`` 时退回 stdio 模式：每个 pi 各起一份，
 牺牲内存换部署简单。默认**启用共享**。
 
+## 配置目录里的凭证
+
+默认**不**把宿主机用户级凭证（``~/.pi/agent/models.json`` / ``auth.json``）复制进
+配置目录：``models.json`` 由 ``model_config.write_models_json`` 从数据库渲染、
+本轮 key 由编排层传入。只能靠本地凭证才能跑起来的自建部署，才设
+``FACHUAN_PI_COPY_USER_CREDENTIALS=1``（见 :func:`_copy_user_credentials`）。
+
 ## 与 ``backends/toolface`` 的分工（2026-11 抽取）
 
 与后端无关的部分（``McpEndpoint`` / ``shared_enabled`` / ``resolve_endpoint`` /
@@ -93,6 +100,7 @@ from .session_store import agent_home
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "COPY_USER_CREDENTIALS_ENV",
     "DEFAULT_HOST",
     "DEFAULT_PORT",
     "ENDPOINT_PATH",
@@ -112,6 +120,7 @@ __all__ = [
     "shared_enabled",
     "spawn_shared_server",
     "tool_prefix",
+    "user_credentials_copy_enabled",
     "wait_until_ready",
     "YUANDIAN_API_KEY_ENV",
     "STREAMABLE_HTTP_TYPE",
@@ -592,13 +601,36 @@ def _build_yuandian_server_entries() -> dict[str, Any]:
     }
 
 
+#: 是否把用户级凭证（``~/.pi/agent/models.json`` / ``auth.json``）复制进本轮配置目录。
+#:
+#: 默认**关闭**：默认路径的 ``models.json`` 由 ``model_config.write_models_json``
+#: 从数据库（LLMProvider）渲染，本轮的 key 由编排层逐轮传入。把宿主机用户目录里那份
+#: 不受 Admin 管控的长期凭证复制进去，等于给失败路径开一个后门：数据库渲不成时
+#: 静默用上一把谁也不知道的 key，而且凭证多了一份落盘副本（进备份/工单附件）。
+#: 真的只能靠本地凭证才能跑起来的自建部署，显式设 ``FACHUAN_PI_COPY_USER_CREDENTIALS=1``
+#: 恢复旧行为。
+COPY_USER_CREDENTIALS_ENV = "FACHUAN_PI_COPY_USER_CREDENTIALS"
+
+
+def user_credentials_copy_enabled() -> bool:
+    """凭证复制总开关：仅显式设 ``1`` 时开启（其它取值一律视为关，宁可不复制）。"""
+    return (os.environ.get(COPY_USER_CREDENTIALS_ENV, "") or "").strip() == "1"
+
+
 def _copy_user_credentials(target: Path) -> None:
-    """把用户级凭证复制到独立配置目录（**仅在无法从 LLMProvider 生成时媛底**）。
+    """把用户级凭证复制到独立配置目录（**默认不复制**，需显式开启）。
 
     优先级：``model_config.write_models_json`` 从数据库渲染 > 复制用户级 ``models.json``。
-    设了 ``PI_CODING_AGENT_DIR`` 后 pi 不再读 ``~/.pi/agent``，若不处理会报
-    ``No API key found``。
+    设了 ``PI_CODING_AGENT_DIR`` 后 pi 不再读 ``~/.pi/agent``，所以缺 ``models.json``
+    时 pi 会报 ``No API key found``——但正常路径已经由数据库渲染好了，
+    复制宿主目录凭证只是历史媛底手段（开关见 :data:`COPY_USER_CREDENTIALS_ENV`）。
+
+    日志红线：只打「跳过了」，**不打**凭证内容也不打它的路径。
     """
+    if not user_credentials_copy_enabled():
+        logger.debug("跳过用户级凭证复制（%s 未设为 1）", COPY_USER_CREDENTIALS_ENV)
+        return
+
     import shutil
 
     # 已经由数据库配置生成了 models.json，就不再覆盖

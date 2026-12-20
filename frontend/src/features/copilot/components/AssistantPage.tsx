@@ -36,6 +36,7 @@ import { useSessionRail } from '../hooks/use-session-rail'
 import { useCopilot } from '../store'
 
 import { BotWizardDialog } from './BotWizardDialog'
+import { ProfessionalBots } from './ProfessionalBots'
 import { Composer } from './Composer'
 import { ROUTES } from '@/app/paths'
 import { useLocation, useNavigate } from 'react-router'
@@ -138,6 +139,7 @@ export function AssistantPage() {
           <UiToolHost />
           <UiActionBanner />
           <MessageList wide compactionEnabled={currentCapabilities.compaction !== false} />
+          {!context && <ProfessionalBots recipient={recipient} />}
           <Composer
             steerEnabled={currentCapabilities.steer !== false}
             compactionEnabled={currentCapabilities.compaction !== false}

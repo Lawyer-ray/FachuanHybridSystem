@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import MagicMock, PropertyMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
+from django.core.exceptions import PermissionDenied
+from django.http import HttpRequest
+from django.test import RequestFactory
 
 from apps.contracts.admin.mixins.archive_mixin import ContractArchiveMixin
+from apps.contracts.models import Contract, ContractAssignment
+from apps.organization.models import Lawyer
 
 
 class TestContractArchiveMixinSuccessPaths:
@@ -346,3 +351,57 @@ class TestContractArchiveMixinSuccessPaths:
                 result = mixin.download_archive_item_view(request, 1, "code")
                 assert result.status_code == 404
                 assert json.loads(result.content)["error"] == "文件不存在"
+
+
+@pytest.mark.django_db
+class TestContractArchiveMixinRowLevelAccess:
+    """admin 归档视图行级闸门回归锁定（b-0454-f3）：成功路径用例的裸 MagicMock
+    request 会让 perm_open_access 恒为真，这里改用真实 RequestFactory 请求 +
+    真实律师用户，删掉视图里的 ensure_admin_contract_access 即变红。
+    """
+
+    def _make_mixin(self) -> ContractArchiveMixin:
+        mixin = ContractArchiveMixin()
+        mixin.has_view_permission = MagicMock(return_value=True)
+        mixin.has_change_permission = MagicMock(return_value=True)
+        return mixin
+
+    def _setup_contract_and_staff_lawyer(self) -> tuple[Contract, Lawyer]:
+        contract = Contract.objects.create(name="他人合同", case_type="civil")
+        lawyer = Lawyer.objects.create_user(
+            username="archive_row_level_staff", real_name="归档行级受限律师", is_staff=True
+        )
+        return contract, lawyer
+
+    def _make_request(self, user: Lawyer, *, post: bool = False) -> HttpRequest:
+        factory = RequestFactory()
+        path = "/admin/contracts/contract/archive-view/"
+        if post:
+            body = json.dumps({"material_id": 1, "target_code": "code2"})
+            request = factory.post(path, data=body, content_type="application/json")
+        else:
+            request = factory.get(path)
+        request.user = user
+        return request
+
+    def test_preview_archive_material_view_denies_staff_without_contract_access(self) -> None:
+        contract, staff = self._setup_contract_and_staff_lawyer()
+        with pytest.raises(PermissionDenied):
+            self._make_mixin().preview_archive_material_view(self._make_request(staff), contract.pk, 1)
+
+    def test_delete_archive_material_view_denies_staff_without_contract_access(self) -> None:
+        contract, staff = self._setup_contract_and_staff_lawyer()
+        with pytest.raises(PermissionDenied):
+            self._make_mixin().delete_archive_material_view(self._make_request(staff, post=True), contract.pk, 1)
+
+    def test_move_archive_material_view_denies_staff_without_contract_access(self) -> None:
+        contract, staff = self._setup_contract_and_staff_lawyer()
+        with pytest.raises(PermissionDenied):
+            self._make_mixin().move_archive_material_view(self._make_request(staff, post=True), contract.pk)
+
+    def test_preview_archive_material_view_allows_assigned_lawyer(self) -> None:
+        contract, lawyer = self._setup_contract_and_staff_lawyer()
+        ContractAssignment.objects.create(contract=contract, lawyer=lawyer)
+        response = self._make_mixin().preview_archive_material_view(self._make_request(lawyer), contract.pk, 1)
+        assert response.status_code == 404
+        assert json.loads(response.content) == {"success": False, "error": "材料不存在"}

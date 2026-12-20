@@ -118,6 +118,27 @@ class TestCheckScraperDependencies:
             ids = [m.id for m in result]
             assert "automation.E002" in ids
 
+    @pytest.mark.parametrize("media_root", ["", "   ", None])
+    def test_error_when_media_root_empty(self, media_root: str | None) -> None:
+        """MEDIA_ROOT 为空/空白 => E002。
+
+        Django ``global_settings`` 默认 ``MEDIA_ROOT = ""``，该属性在真实 settings 上恒存在，
+        所以「未配置」只能按空值判定，口径与 storage_service 的 ``MEDIA_ROOT_NOT_CONFIGURED`` 一致。
+        """
+        with (
+            patch("apps.automation.checks.browser_binary_available", return_value=True),
+            patch(
+                "apps.automation.checks.settings",
+                SimpleNamespace(
+                    SCRAPER_ENCRYPTION_KEY="key",
+                    MEDIA_ROOT=media_root,
+                ),
+            ),
+        ):
+            result = self._call()
+            ids = [m.id for m in result]
+            assert "automation.E002" in ids
+
     def test_returns_list(self) -> None:
         """返回类型始终是 list。"""
         with (

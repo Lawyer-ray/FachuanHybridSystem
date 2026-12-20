@@ -653,6 +653,55 @@ class TestCallbackLoginFlow:
             # DB 行随事务回滚，但类级缓存不会——必须显式清，否则污染后续用例
             ProviderRegistry.clear_configs()
 
+    @pytest.mark.django_db
+    def test_callback_survives_cold_session_cache(self) -> None:
+        """缓存未命中时 async 回调不得走同步 session 加载（会抛 SynchronousOnlyOperation）。"""
+        from django.contrib.sessions.backends.cached_db import SessionStore
+
+        from apps.organization.models import LawFirm, Lawyer
+        from apps.social_auth.models import SocialAccount, TempAuth
+        from apps.social_auth.providers.base import SocialProfile, TokenResponse
+        from apps.social_auth.views import SocialCallbackView
+
+        firm = LawFirm.objects.create(name="冷缓存回调测试律所")
+        lawyer = Lawyer.objects.create_user(username="cb_cold_cache", password="x", law_firm=firm)
+        SocialAccount.objects.create(user=lawyer, provider="feishu", provider_uid="ou_cold")
+        provider_cls = MagicMock()
+        provider_cls.return_value.aexchange_code = AsyncMock(return_value=TokenResponse(access_token="t"))
+        provider_cls.return_value.aget_profile = AsyncMock(
+            return_value=SocialProfile(
+                provider="feishu", provider_user_id="ou_cold", email=None, display_name="张三", avatar_url=None
+            )
+        )
+        state = "ST-cold-cache"
+        store = SessionStore()
+        auth = AuthorizationRequest(
+            provider="feishu", state=state, redirect_uri="https://example.invalid/cb", created_at=time.time()
+        )
+        store["oauth"] = auth.to_session()
+        store.save()
+        # 只带 cookie 里的 session_key、不预填数据，并抹掉缓存条目模拟缓存未命中
+        request = RequestFactory().get(
+            "/social/feishu/callback/", {"code": "c", "state": state}, HTTP_HOST="127.0.0.1:8002"
+        )
+        request.session = SessionStore(session_key=store.session_key)
+        request.session._cache.delete(request.session.cache_key)
+        with patch("apps.social_auth.views.ProviderRegistry") as registry:
+            registry.get.return_value = provider_cls
+            registry.get_config.return_value = ProviderConfig(
+                name="feishu",
+                display_name="飞书",
+                client_id="cli",
+                client_secret="s",
+                extra={"redirect_uri": "https://example.invalid/cb"},
+            )
+            response = async_to_sync(SocialCallbackView().get)(request, provider="feishu")
+
+        assert response.status_code == 302
+        assert "/social-callback?" in response["Location"]
+        assert TempAuth.objects.get(user=lawyer).token is not None
+        assert "oauth" not in request.session
+
 
 class TestTokenExchangeApi:
     @pytest.mark.django_db

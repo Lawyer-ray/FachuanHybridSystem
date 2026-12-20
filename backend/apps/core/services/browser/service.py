@@ -17,6 +17,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("apps.core")
 
+# 保护 _browsers 的读写与 close：同步 Playwright 对象跨线程使用会崩，
+# 而 Django 并发请求/后台线程会同时进本单例。
+_browsers_lock = threading.Lock()
+
 
 class BrowserService:  # pragma: no cover
     """浏览器服务单例。
@@ -25,7 +29,7 @@ class BrowserService:  # pragma: no cover
     """
 
     _instance: BrowserService | None = None
-    _browsers: dict[str, tuple[Any, Any]]
+    _browsers: dict[tuple[str, int], tuple[Any, Any]]
 
     def __new__(cls) -> BrowserService:  # pragma: no cover
         if cls._instance is None:
@@ -98,41 +102,51 @@ class BrowserService:  # pragma: no cover
         return self.get_context("default", use_anti_detection=use_anti_detection, **kwargs)
 
     def _get_or_create_browser(self, profile: BrowserProfile) -> tuple[Any, Any]:  # pragma: no cover
-        """获取或创建浏览器实例。"""
-        if profile.name in self._browsers:
-            return self._browsers[profile.name]
+        """获取或创建浏览器实例。
 
-        from .launcher import ensure_browser_binary, launch_browser_instance
+        缓存键为 ``(profile.name, threading.get_ident())``：同步 Playwright 的
+        Browser 绑定创建它的线程，跨线程复用会直接抛错，所以不同线程各自持有
+        自己的实例。命中缓存时校验 ``is_connected()``，已被关闭/断开的实例丢弃重建。
+        """
+        key = (profile.name, threading.get_ident())
+        with _browsers_lock:
+            cached = self._browsers.get(key)
+            if cached is not None:
+                browser = cached[1]
+                if not hasattr(browser, "is_connected") or browser.is_connected():
+                    return cached
+                logger.info("浏览器实例已断开，重建 (profile=%s)", profile.name)
 
-        logger.info("创建浏览器实例 (profile=%s)", profile.name)
-        ensure_browser_binary()
-        browser = launch_browser_instance(profile)
+            from .launcher import ensure_browser_binary, launch_browser_instance
 
-        self._browsers[profile.name] = (None, browser)
-        return None, browser
+            logger.info("创建浏览器实例 (profile=%s)", profile.name)
+            ensure_browser_binary()
+            browser = launch_browser_instance(profile)
+            self._browsers[key] = (None, browser)
+            return None, browser
 
     def close(self, profile: str | None = None) -> None:  # pragma: no cover
         """关闭浏览器实例。
 
         Args:
-            profile: 指定关闭某个 profile 的浏览器，None 则关闭所有
+            profile: 指定关闭某个 profile 的浏览器（含各线程的实例），None 则关闭所有
         """
-        if profile:
-            if profile in self._browsers:
-                pw, browser = self._browsers.pop(profile)
+        with _browsers_lock:
+            keys = [k for k in self._browsers if profile is None or k[0] == profile]
+            closing = [self._browsers.pop(k) for k in keys]
+
+        for key, (pw, browser) in zip(keys, closing, strict=True):
+            try:
                 browser.close()
                 if pw is not None:
                     pw.stop()
+            except Exception as e:
+                logger.warning("关闭浏览器失败 (profile=%s): %s", key[0], e)
+
+        if profile:
+            if keys:
                 logger.info("浏览器已关闭 (profile=%s)", profile)
         else:
-            for name, (pw, browser) in list(self._browsers.items()):
-                try:
-                    browser.close()
-                    if pw is not None:
-                        pw.stop()
-                except Exception as e:
-                    logger.warning("关闭浏览器失败 (profile=%s): %s", name, e)
-            self._browsers.clear()
             logger.info("所有浏览器已关闭")
 
     @classmethod

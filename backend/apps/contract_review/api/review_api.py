@@ -18,6 +18,7 @@ from apps.contract_review.schemas.review_schemas import (
     TaskStatusOut,
     VersionChainOut,
 )
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 logger = logging.getLogger(__name__)
@@ -250,7 +251,7 @@ def get_versions(request: HttpRequest, task_id: UUID) -> Any:  # pragma: no cove
 @router.get("/models")
 async def get_models(request: HttpRequest) -> dict[str, Any]:  # pragma: no cover
     svc = _get_model_list_service()
-    result = await sync_to_async(svc.get_result, thread_sensitive=False)()
+    result = await parallel_db(svc.get_result)()
     return {
         "models": result.models,
         "is_fallback": result.is_fallback,

@@ -37,6 +37,9 @@
 那种情况下换一条取数路径（浏览器）还有机会，所以两个位都是 True；
 文件被服务端明确拒绝的那类（403 签名/权限）不该借它去降级，见 ``ZXFW_FILE_ACCESS_DENIED``。
 
+``COURT_DOCUMENT_DB_SAVE_FAILED``：文件都拿到了却整批一条文书都没落库（缺必填字段、DB 写失败等）。
+它是「下载成功 ≠ 取到文书」的任务级信号，不能让任务空 ``error_message`` 停在 SUCCESS。
+
 ## 错误码 → 布尔位（固定，禁止改名/改布尔位）
 
 =============================  =========  ===========
@@ -54,6 +57,7 @@ ZXFW_IDENTITY_VERIFY_FAILED    False      False
 ZXFW_BROWSER_UNAVAILABLE       False      False
 ZXFW_ALL_METHODS_FAILED        True       False
 COURT_PLATFORM_UNSUPPORTED     False      False
+COURT_DOCUMENT_DB_SAVE_FAILED  True       False
 =============================  =========  ===========
 
 ## 谁认这些属性
@@ -80,6 +84,7 @@ ZXFW_IDENTITY_VERIFY_FAILED: Final[str] = "ZXFW_IDENTITY_VERIFY_FAILED"
 ZXFW_BROWSER_UNAVAILABLE: Final[str] = "ZXFW_BROWSER_UNAVAILABLE"
 ZXFW_ALL_METHODS_FAILED: Final[str] = "ZXFW_ALL_METHODS_FAILED"
 COURT_PLATFORM_UNSUPPORTED: Final[str] = "COURT_PLATFORM_UNSUPPORTED"
+COURT_DOCUMENT_DB_SAVE_FAILED: Final[str] = "COURT_DOCUMENT_DB_SAVE_FAILED"
 
 __all__ = [
     "CourtDocumentDownloadError",
@@ -95,6 +100,7 @@ __all__ = [
     "ZXFW_BROWSER_UNAVAILABLE",
     "ZXFW_ALL_METHODS_FAILED",
     "COURT_PLATFORM_UNSUPPORTED",
+    "COURT_DOCUMENT_DB_SAVE_FAILED",
 ]
 
 

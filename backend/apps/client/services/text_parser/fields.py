@@ -28,17 +28,20 @@ def _extract_credit_code(text: str) -> str | None:
         return match.group(1).strip().upper()
 
     # 无标签兜底：仅接受含字母的18位编码，避免误判身份证号
-    # 但需要排除明显是身份证号的情况（文本中有"身份证"关键词）
+    # 但需要排除明显是身份证号的情况（末位 X 身份证 / 附近有身份证类标签）
     for fallback_match in _CREDIT_CODE_FALLBACK_PATTERN.finditer(text):
         code = fallback_match.group(1).strip().upper()
         if not any(ch.isalpha() for ch in code):
             continue
-        # 排除身份证号：如果编码附近有"身份证"关键词，跳过
+        # 排除身份证号：末位校验位为 X 的 18 位身份证形如 17 位数字 + X
+        if re.fullmatch(r"\d{17}[Xx]", code):
+            continue
+        # 排除身份证号：如果编码附近有身份证类标签关键词，跳过
         # 只需编码的起点：下面只取它前面 20 个字符做上下文
         start_pos = fallback_match.start()
-        # 检查前面 20 个字符内是否有"身份证"
+        # 检查前面 20 个字符内是否有身份证类标签
         context_before = text[max(0, start_pos - 20) : start_pos].lower()
-        if "身份证" in context_before:
+        if any(keyword in context_before for keyword in ("身份证", "证件号码", "证件号")):
             continue
         return code
 

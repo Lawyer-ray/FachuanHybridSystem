@@ -124,11 +124,15 @@ class PaymentIntake(models.Model):
         ]
         constraints: ClassVar = [
             models.CheckConstraint(condition=models.Q(amount__gt=0), name="chk_paymentintake_amount_pos"),
-            # 已确认必须有归属项目和确认人；其余状态不得有 payment
+            # 已确认必须有归属项目和生成的收款记录；其余状态不得有 payment。
+            #
+            # 确认人（confirmed_by）不进这条约束：它是 SET_NULL 外键，删律师时会被
+            # 置空，要求非空就把「删离职律师」变成 IntegrityError；确认人只由
+            # intake_service 保证。
             models.CheckConstraint(
                 condition=(
                     models.Q(status="confirmed", payment__isnull=False, confirmed_contract__isnull=False)
-                    | ~models.Q(status="confirmed")
+                    | (models.Q(payment__isnull=True) & ~models.Q(status="confirmed"))
                 ),
                 name="chk_paymentintake_confirmed_has_payment",
             ),

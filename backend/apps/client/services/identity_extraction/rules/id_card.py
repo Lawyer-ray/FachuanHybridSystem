@@ -34,9 +34,19 @@ def _extract_id_number(text: str) -> str | None:
     return match.group(1).upper()
 
 
+# 正反面同拍 / OCR 去行内空格会同把多个字段标签粘成一行，捕获必须截断，
+# 否则「姓名张三性别男民族汉」的姓名会吞掉后续标签汉字。
+_FIELD_LABEL_STOP = r"姓名|性别|民族|出生|住址|地址|公民身份号码|有效期限|签发机关"
+
+
+def _value_boundary(allowed_class: str) -> str:
+    """字段值边界：下一个字段标签、行尾，或不属于该字段字符集的下一个字符。"""
+    return rf"(?={_FIELD_LABEL_STOP}|(?![{allowed_class}]))"
+
+
 def _extract_name(lines: list[str]) -> str | None:
     for line in lines:
-        match = re.search(r"姓名[:：]?([一-龥·]{2,20})", line)
+        match = re.search(r"姓名[:：]?([一-龥·]{2,20}?)" + _value_boundary("一-龥·"), line)
         if match:
             return match.group(1)
     return None
@@ -52,7 +62,7 @@ def _extract_gender(lines: list[str]) -> str | None:
 
 def _extract_ethnicity(lines: list[str]) -> str | None:
     for line in lines:
-        match = re.search(r"民族[:：]?([一-龥]{1,8})", line)
+        match = re.search(r"民族[:：]?([一-龥]{1,8}?)" + _value_boundary("一-龥"), line)
         if match:
             return match.group(1)
     return None

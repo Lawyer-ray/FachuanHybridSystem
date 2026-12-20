@@ -75,12 +75,21 @@ class LawyerAssignmentService:
 
         Raises:
             NotFoundError: 合同不存在
-            ValidationException: lawyer_ids 为空或律师不存在/已停用
+            ValidationException: lawyer_ids 为空/含重复项，或律师不存在/已停用
         """
         # 验证 lawyer_ids 非空
         if not lawyer_ids:
             raise ValidationException(
                 "至少需要指派一个律师", code="EMPTY_LAWYER_IDS", errors={"lawyer_ids": "至少需要指派一个律师"}
+            )
+
+        # 验证 lawyer_ids 无重复（模型上有 (contract, lawyer) 唯一约束，
+        # 重复项会让 bulk_create 撞约束抛 IntegrityError，兜底成 500）
+        if len(set(lawyer_ids)) != len(lawyer_ids):
+            raise ValidationException(
+                "律师不能重复指派",
+                code="DUPLICATE_LAWYER_IDS",
+                errors={"lawyer_ids": "律师不能重复指派"},
             )
 
         # 验证合同存在

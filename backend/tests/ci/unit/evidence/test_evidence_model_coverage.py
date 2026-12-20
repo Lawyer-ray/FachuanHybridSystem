@@ -107,8 +107,13 @@ class TestEvidenceListOrderRangeDisplay:
             del el.item_count
         mock_items = MagicMock()
         mock_items.count.return_value = 3
-        type(el).items = mock_items  # type: ignore[assignment]
-        with patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=2):
+        # 不能用 `type(el).items = mock_items`：那是在模型类上直接改描述符且不还原，
+        # 同进程后续的 EvidenceList 用例会全部拿到这个 mock 的 count()（xdist 下同一
+        # worker 串跑时表现为 evidence 模块成片失败）——patch.object 退出时会还原。
+        with (
+            patch.object(type(el), "items", mock_items),
+            patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=2),
+        ):
             assert el.order_range_display == "2-4"
 
     def test_single_item(self):
@@ -128,8 +133,10 @@ class TestEvidenceListOrderRangeDisplay:
         el.item_count = None
         mock_items = MagicMock()
         mock_items.count.return_value = 2
-        type(el).items = mock_items  # type: ignore[assignment]
-        with patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=1):
+        with (
+            patch.object(type(el), "items", mock_items),
+            patch.object(type(el), "start_order", new_callable=PropertyMock, return_value=1),
+        ):
             assert el.order_range_display == "1-2"
 
 

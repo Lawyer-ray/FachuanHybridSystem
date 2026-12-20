@@ -152,6 +152,27 @@ class TestMissing:
         assert report.conflicts[0].kind == "missing"
         assert "未找到" in report.conflicts[0].summary
 
+    def test_missing_summary_admits_unlocated_patch(self) -> None:
+        report = _classify([_patch("p1", "合同里没有这句话。", "随便改。")], checklist=["第五条"])
+
+        assert [outcome.status for outcome in report.outcomes] == ["unlocated", "missing"]
+        conflict = report.conflicts[0]
+        assert conflict.kind == "missing"
+        assert "三栏都没有产出 patch" not in conflict.summary
+        assert "1 条 patch 未归属到任何条款" in conflict.summary
+
+    def test_missing_summary_admits_cross_clause_patch(self) -> None:
+        report = _classify(
+            [_patch("p1", "甲方向乙方采购设备十台。\n第二条 付款方式", "甲方向乙方采购设备十二台。")],
+            checklist=["第五条"],
+        )
+
+        assert [outcome.status for outcome in report.outcomes] == ["missing", "manual"]
+        conflict = report.conflicts[0]
+        assert conflict.kind == "missing"
+        assert "三栏都没有产出 patch" not in conflict.summary
+        assert "1 条 patch 未归属到任何条款" in conflict.summary
+
 
 class TestManual:
     def test_same_clause_disjoint_different_replacement_is_manual_not_complementary(self) -> None:
@@ -186,6 +207,24 @@ class TestManual:
         assert report.conflicts == ()
         assert [outcome.status for outcome in report.outcomes] == ["manual"]
         assert report.outcomes[0].clause_key is None
+
+    def test_two_cross_clause_patches_on_same_original_is_one_manual_conflict(self) -> None:
+        crossed = "甲方向乙方采购设备十台。\n第二条 付款方式"
+        report = _classify(
+            [
+                _patch("p1", crossed, "甲方向乙方采购设备十二台。"),
+                _patch("p2", crossed, "甲方向乙方采购设备十五台。"),
+            ]
+        )
+
+        assert len(report.conflicts) == 1
+        conflict = report.conflicts[0]
+        assert conflict.kind == "overlap_diff"
+        assert conflict.clause_key is None
+        assert conflict.patch_ids == ("p1", "p2")
+        assert "待人工" in conflict.summary
+        assert [outcome.status for outcome in report.outcomes] == ["manual"]
+        assert report.outcomes[0].needs_manual is True
 
 
 class TestLineFallback:

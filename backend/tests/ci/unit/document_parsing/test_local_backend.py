@@ -1,5 +1,6 @@
 """LocalBackend 测试（mock fitz）"""
 
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -129,6 +130,66 @@ class TestParsePdf:
             builtins.__import__ = original_import
             if saved is not None:
                 sys.modules["pymupdf"] = saved
+
+
+def _patch_fitz(monkeypatch: pytest.MonkeyPatch, page_texts: list[str]) -> None:
+    """把 PyMuPDF 换成按页返回指定文本的假模块（真 fitz 可能没装）。"""
+    pages = []
+    for text in page_texts:
+        page = MagicMock()
+        page.get_text.return_value = text
+        pages.append(page)
+    mock_doc = MagicMock()
+    mock_doc.__len__ = MagicMock(return_value=len(pages))
+    mock_doc.__getitem__ = MagicMock(side_effect=lambda index: pages[index])
+    fake_fitz = MagicMock()
+    fake_fitz.open.return_value = mock_doc
+    monkeypatch.setitem(sys.modules, "pymupdf", fake_fitz)
+
+
+class TestParsePdfTextLayer:
+    """空文本层标记：``text_layer_empty_pages`` / ``text_layer_empty``（不 import 真 PyMuPDF）。"""
+
+    def test_all_pages_empty_marks_text_layer_empty(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pdf = tmp_path / "scan.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        _patch_fitz(monkeypatch, ["", "   \n"])
+
+        result = LocalBackend()._parse_pdf(str(pdf))
+
+        assert result.text == ""
+        assert result.parse_method == "pymupdf"
+        assert result.metadata["page_count"] == 2
+        assert result.metadata["text_layer_empty_pages"] == 2
+        assert result.metadata["text_layer_empty"] is True
+
+    def test_pages_with_text_not_marked_empty(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pdf = tmp_path / "text.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+        _patch_fitz(monkeypatch, ["正文第一页", "正文第二页"])
+
+        result = LocalBackend()._parse_pdf(str(pdf))
+
+        assert result.metadata["page_count"] == 2
+        assert result.metadata["text_layer_empty_pages"] == 0
+        assert result.metadata["text_layer_empty"] is False
+        assert "正文第一页" in result.text
+
+    def test_mixed_pages_use_ratio_threshold(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        pdf = tmp_path / "mixed.pdf"
+        pdf.write_bytes(b"%PDF-1.4 fake")
+
+        # 1/3 空 → 不足 0.8，当「有文本层」用
+        _patch_fitz(monkeypatch, ["正文", "", ""])
+        sparse = LocalBackend()._parse_pdf(str(pdf))
+        assert sparse.metadata["text_layer_empty_pages"] == 2
+        assert sparse.metadata["text_layer_empty"] is False
+
+        # 4/5 空 → 达到 0.8，归为扫描件
+        _patch_fitz(monkeypatch, ["正文", "", "", "", ""])
+        scanned = LocalBackend()._parse_pdf(str(pdf))
+        assert scanned.metadata["text_layer_empty_pages"] == 4
+        assert scanned.metadata["text_layer_empty"] is True
 
 
 class TestParseImage:

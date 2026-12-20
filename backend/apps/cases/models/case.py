@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import date
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.db import models
+from django.db.models.functions import Upper
 from django.utils.translation import gettext_lazy as _
 from simple_history.models import HistoricalRecords
 
@@ -137,8 +138,13 @@ class Case(models.Model):
             models.Index(fields=["start_date"]),
             models.Index(fields=["current_stage"]),
             models.Index(fields=["status"]),
-            # 全局搜索 name__icontains 走 trigram（随数据增长上保险）
             GinIndex(fields=["name"], name="cases_case_name_trgm", opclasses=["gin_trgm_ops"]),
+            # icontains 在 PostgreSQL 上比较 UPPER(列::text)，列表的 OR 两侧都要能走索引。
+            GinIndex(
+                OpClass(Upper("name"), name="gin_trgm_ops"),
+                OpClass(Upper("cause_of_action"), name="gin_trgm_ops"),
+                name="cases_case_upper_trgm",
+            ),
         ]
         constraints: ClassVar = [
             # NULL 不参与校验（PG check 约束对 NULL 放行）
@@ -278,6 +284,7 @@ class CaseNumber(models.Model):
         ordering: ClassVar = ["created_at"]
         indexes: ClassVar = [
             models.Index(fields=["number"]),
+            GinIndex(OpClass(Upper("number"), name="gin_trgm_ops"), name="cases_casenumber_upper_trgm"),
         ]
 
     def __str__(self) -> str:

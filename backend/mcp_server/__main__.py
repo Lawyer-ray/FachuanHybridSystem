@@ -25,18 +25,26 @@ HTTP 模式（streamable-http）额外支持**蓝绿切换**，全由环境变�
 - 未配置 side 端口时，启动前先用一个**不带 SO_REUSEPORT** 的探针试绑 primary：
   已有实例在监听就拒绝启动。没有这道探针，SO_REUSEPORT 会让「第二个实例」不再
   EADDRINUSE 秒退，而是绑成功并悄悄分走一半流量。
+- ``FACHUAN_MCP_THREAD_LIMIT`` 调整 anyio 默认线程池上限（同步工具的实际并发度）：
+  MCP SDK 把同步工具函数交给 ``anyio.to_thread.run_sync`` 跑，上限默认 40；共享进程
+  要同时服务多个 pi 会话，40 核机器上调到 80-128 才用得满（注意 DB 连接预算）。
 
 工具面指纹与重启判据见 ``mcp_server/tool_face.py``。
 """
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import logging
 import os
 import socket
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import uvicorn
 
 #: 日志器名必须写死成 ``mcp_server.__main__``，不能用 ``__name__``。
 #:
@@ -62,6 +70,9 @@ DEFAULT_GRACEFUL_TIMEOUT_SECONDS = 240
 
 #: 候选实例额外的监听端口（只给它的就绪校验用，见 :func:`_bind_listen_socket`）。
 SIDE_PORT_ENV = "FACHUAN_MCP_SIDE_PORT"
+
+#: anyio 默认线程池上限（同步工具的实际并发度）。未设 = 沿用 anyio 默认 40。
+THREAD_LIMIT_ENV = "FACHUAN_MCP_THREAD_LIMIT"
 
 
 def _bootstrap_django() -> None:
@@ -109,6 +120,27 @@ def _side_port() -> int | None:
     except ValueError:
         logger.warning("%s=%r 不是端口号，本次不监听 side 端口", SIDE_PORT_ENV, raw)
         return None
+
+
+def _resolve_thread_limit() -> int | None:
+    """``FACHUAN_MCP_THREAD_LIMIT`` → anyio 默认线程池的 ``total_tokens``。
+
+    未设（或空）= ``None`` = 沿用 anyio 默认（40 个线程）。正整数 N = 同步工具最多 N 个
+    并发线程。非整数 / ``<=0`` 一律回 ``None`` 并 warning：上限写成 ``0`` 或负数会让所有
+    同步工具永久排队（服务看起来「活着但不响应」），比「忽略错配置」危险得多。
+    """
+    raw = os.environ.get(THREAD_LIMIT_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        limit = int(raw)
+    except ValueError:
+        logger.warning("%s=%r 不是整数，沿用 anyio 默认线程上限", THREAD_LIMIT_ENV, raw)
+        return None
+    if limit <= 0:
+        logger.warning("%s=%r 不是正整数，沿用 anyio 默认线程上限", THREAD_LIMIT_ENV, raw)
+        return None
+    return limit
 
 
 def _probe_conflict(host: str, port: int) -> bool:
@@ -162,6 +194,33 @@ def _bind_listen_socket(host: str, port: int) -> socket.socket:
     return sock
 
 
+async def _serve_http(
+    config: uvicorn.Config,
+    sockets: list[socket.socket] | None,
+    thread_limit: int | None,
+) -> None:
+    """把 anyio 线程上限设进**当前事件循环**，再交给 uvicorn 服务。
+
+    为什么不能像普通配置那样在 ``uvicorn.run()`` 之前赋值：
+    ``anyio.to_thread.current_default_thread_limiter()`` 是 anyio 的 **RunVar**，值挂在
+    当前事件循环 / task 上下文的副本里——在启动前用同步代码设，服务起来后读到的还是
+    默认值。所以这里自己 ``asyncio.run`` 一个协程：先设 ``total_tokens``，再
+    ``await server.serve(...)``，uvicorn 随后派生的请求 task 继承的就是这份上下文。
+    （``uvicorn.Server.run()`` 内部也只是 ``asyncio.run(self.serve(sockets=...))``，
+    换成等价写法不会改变其它行为。）
+
+    ``thread_limit`` 为 ``None`` 表示不碰 limiter，沿用 anyio 默认（40）。
+    """
+    import uvicorn
+
+    if thread_limit is not None:
+        from anyio.to_thread import current_default_thread_limiter
+
+        current_default_thread_limiter().total_tokens = thread_limit
+        logger.info("anyio 线程上限=%s（来自 %s）", thread_limit, THREAD_LIMIT_ENV)
+    await uvicorn.Server(config).serve(sockets=sockets)
+
+
 def main() -> None:
     _bootstrap_django()
 
@@ -200,12 +259,14 @@ def main() -> None:
         app = RequestAuthMiddleware(mcp.streamable_http_app())
         graceful_timeout = _graceful_timeout()
         side_port = _side_port()
+        thread_limit = _resolve_thread_limit()
+        config = uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=graceful_timeout)
 
         if not hasattr(socket, "SO_REUSEPORT"):
             # 平台没有 SO_REUSEPORT（极老内核 / 非 POSIX）：退回单实例绑端口。
             # 蓝绿切换在本机因此不可用，但启动行为与改造前完全一致。
             logger.warning("本平台 socket 无 SO_REUSEPORT：单实例启动，共享 MCP 蓝绿切换不可用")
-            uvicorn.run(app, host=host, port=port, timeout_graceful_shutdown=graceful_timeout)
+            asyncio.run(_serve_http(config, None, thread_limit))
             return
 
         # 恢复「第二个实例立刻失败」：SO_REUSEPORT 让重复启动不再报错而是分摊流量，
@@ -244,9 +305,7 @@ def main() -> None:
         # primary 与 side 两个监听一起交给 uvicorn：side 端口只有一个监听者，
         # 是「候选实例真的起来了」的确定性判据（SO_REUSEPORT 下 primary 的连接会
         # 在新旧实例间分摊，拿它判就绪可能打到旧进程，给出假通过）。
-        uvicorn.Server(uvicorn.Config(app, host=host, port=port, timeout_graceful_shutdown=graceful_timeout)).run(
-            sockets=sockets
-        )
+        asyncio.run(_serve_http(config, sockets, thread_limit))
         return
 
     # 必须在 django.setup() 之后导入：工具模块在导入期就会访问 Django 模型。

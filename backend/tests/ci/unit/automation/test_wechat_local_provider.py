@@ -18,6 +18,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
+from django.db import IntegrityError, transaction
 
 import apps.automation.services.chat.wechat_local_provider as wechat_provider_module
 from apps.automation.models import WeChatDeliveryJob
@@ -199,6 +200,58 @@ class TestWeChatLocalProviderEnqueue:
         assert second.raw_response["reused"] is True
         assert first.raw_response is not None
         assert first.raw_response["job_id"] == second.raw_response["job_id"]
+
+    def test_active_idempotency_key_rejects_second_queued_row(
+        self, monkeypatch: pytest.MonkeyPatch, enqueued: list[tuple[Any, ...]]
+    ) -> None:
+        """判据在数据库上：绕过 provider 直插同键 PENDING 行必须被唯一约束拒掉
+
+        终态行（SENT）离开条件索引，同一份内容仍允许人工重投。
+        """
+        first = WeChatDeliveryJob.objects.create(chat_name="会话甲", idempotency_key="key-dup")
+
+        with pytest.raises(IntegrityError):
+            with transaction.atomic():
+                WeChatDeliveryJob.objects.create(chat_name="会话甲", idempotency_key="key-dup")
+
+        first.status = WeChatDeliveryJob.Status.SENT
+        first.save(update_fields=["status"])
+        assert WeChatDeliveryJob.objects.create(chat_name="会话甲", idempotency_key="key-dup").status == (
+            WeChatDeliveryJob.Status.PENDING
+        )
+
+    def test_concurrent_same_key_reuses_job_instead_of_duplicating(
+        self, monkeypatch: pytest.MonkeyPatch, enqueued: list[tuple[Any, ...]]
+    ) -> None:
+        """并发窗口：本请求「查空」之后、插入之前，另一个请求已落同键 PENDING 行
+
+        只靠应用层「先查后建」时两个请求都会查空并各插一行 → 同一份文书发给客户两次
+        （不可撤销）。唯一约束拦下第二行，provider 回查复用对方的 job。
+        """
+        provider = _make_provider(monkeypatch, _enabled_config())
+        first = provider.send_file("会话甲", "/tmp/demo.pdf")
+
+        real_filter = WeChatDeliveryJob.objects.filter
+        lookups: list[int] = []
+
+        def _stale_dedup_lookup(*args: Any, **kwargs: Any) -> Any:
+            """第一次去重查询读不到并发请求刚提交的行（等价于两个请求同时查空）"""
+            lookups.append(1)
+            if len(lookups) == 1:
+                return WeChatDeliveryJob.objects.none()
+            return real_filter(*args, **kwargs)
+
+        monkeypatch.setattr(WeChatDeliveryJob.objects, "filter", _stale_dedup_lookup)
+
+        second = provider.send_file("会话甲", "/tmp/demo.pdf")
+
+        assert WeChatDeliveryJob.objects.count() == 1
+        assert len(enqueued) == 1
+        assert second.success is True
+        assert second.raw_response is not None
+        assert second.raw_response["reused"] is True
+        assert first.raw_response is not None
+        assert second.raw_response["job_id"] == first.raw_response["job_id"]
 
     def test_provider_never_runs_gui_helper(
         self, monkeypatch: pytest.MonkeyPatch, enqueued: list[tuple[Any, ...]]

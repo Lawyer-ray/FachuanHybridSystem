@@ -261,12 +261,21 @@ def verify_citations(text: str, credential_id: int | None = None) -> dict[str, A
                     }
                 )
                 continue
-            # 后端 status 语义：valid/invalid/unknown（插件侧约定）
+            # 后端 status 语义：verified/mismatch/not_found/deprecated
+            # （plugins/weike_api_private/law_verification.py 产出，服务层原样透传）。
+            # 旧别名 valid/ok 仍兜底：历史打桩与外部调用方可能还在用。
             backend_status = str(hit.get("status") or "").lower()
             validity = str(hit.get("validity") or "").lower()
-            if backend_status in ("valid", "ok") and validity not in ("invalid", "repealed", "abolished"):
+            if backend_status in ("verified", "valid", "ok") and validity not in ("invalid", "repealed", "abolished"):
                 status = "verified"
                 issue = ""
+            elif backend_status == "mismatch":
+                # 条文存在但内容与所引命题对不上（相似度低于阈值），语义不同于「存疑」
+                status = "not_verified"
+                issue = "条文存在但内容与所引命题不一致（相似度低于核验阈值）"
+            elif backend_status == "deprecated":
+                status = "not_verified"
+                issue = f"该法规已废止（{hit.get('validity') or '废止'}）"
             elif backend_status in ("invalid", "not_found", "missing"):
                 status = "not_found"
                 issue = "检索未命中该条文"
@@ -280,6 +289,7 @@ def verify_citations(text: str, credential_id: int | None = None) -> dict[str, A
                     "issue": issue,
                     "article_text": hit.get("article_text"),
                     "validity": hit.get("validity"),
+                    "similarity": hit.get("similarity"),
                 }
             )
     else:

@@ -55,6 +55,7 @@ from typing import Any
 
 import httpx
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.document_parsing.exceptions.parsing_exceptions import DocumentParsingError
 from apps.document_parsing.protocols.document_parser_protocol import (
     BLOCK_TYPE_IMAGE,
@@ -339,7 +340,7 @@ class DeepSeekOCRBackend:
         repaired: dict[int, str] = {}
         with ThreadPoolExecutor(max_workers=_REPAIR_WORKERS) as pool:
             futures = {
-                page_no: pool.submit(self._retry_single_page, path, page_no, self._retry_purposes(reason))
+                page_no: pool.submit(db_worker(self._retry_single_page), path, page_no, self._retry_purposes(reason))
                 for page_no, reason in targets.items()
             }
             for page_no, future in futures.items():

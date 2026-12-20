@@ -124,18 +124,57 @@ class TestAsyncCheckRate:
             mock_cache.aset.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_incr_value_error_falls_back_to_aset(self):
+    async def test_incr_value_error_retries_aadd_not_aset(self):
+        """aincr 抛 ValueError（key 恰好过期）：重新 aadd 争建，不用 aset 覆盖已有计数。"""
         with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
-            mock_cache.aadd = AsyncMock(return_value=False)
+            mock_cache.aadd = AsyncMock(side_effect=[False, True])
             mock_cache.aincr = AsyncMock(side_effect=ValueError("key not found"))
             mock_cache.aset = AsyncMock()
             count = await TokenRateLimitMiddleware._async_check_rate("bucket")
             assert count == 1
-            mock_cache.aset.assert_called_once()
+            assert mock_cache.aadd.await_count == 2
+            mock_cache.aset.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_cache_exception_fails_open(self):
+    async def test_cache_exception_fails_open(self, monkeypatch):
+        monkeypatch.delenv("FACHUAN_RL_FAIL_OPEN", raising=False)
         with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
             mock_cache.aadd = AsyncMock(side_effect=Exception("cache down"))
             count = await TokenRateLimitMiddleware._async_check_rate("bucket")
-            assert count == 0  # 缓存故障时放行
+            assert count == 0  # 缓存故障时默认放行（FACHUAN_RL_FAIL_OPEN 默认 1）
+
+    @pytest.mark.asyncio
+    async def test_cache_exception_fail_closed_when_env_zero(self, monkeypatch):
+        """FACHUAN_RL_FAIL_OPEN=0：缓存故障时拒绝（返回超过阈值的计数 → 429）。"""
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.aadd = AsyncMock(side_effect=Exception("cache down"))
+            count = await TokenRateLimitMiddleware._async_check_rate("bucket")
+            assert count > 10  # _TOKEN_RATE_LIMIT
+
+
+class TestSyncCountRecoveryAndFailMode:
+    """同步计数路径：incr 过期恢复 + FACHUAN_RL_FAIL_OPEN 开关。"""
+
+    def test_incr_value_error_retries_add_not_set(self):
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.add.side_effect = [False, True]
+            mock_cache.incr.side_effect = ValueError("key expired")
+            count = TokenRateLimitMiddleware._sync_check_rate("bucket")
+            assert count == 1
+            assert mock_cache.add.call_count == 2
+            mock_cache.set.assert_not_called()
+
+    def test_fail_closed_blocks_request_when_env_zero(self, monkeypatch):
+        monkeypatch.setenv("FACHUAN_RL_FAIL_OPEN", "0")
+        get_response = MagicMock(return_value="ok")
+        middleware = TokenRateLimitMiddleware(get_response)
+        request = MagicMock()
+        request.path = "/api/v1/token/"
+        request.method = "POST"
+        request.META = {"REMOTE_ADDR": "127.0.0.1", "HTTP_X_FORWARDED_FOR": ""}
+        with patch("apps.core.middleware.token_rate_limit.cache") as mock_cache:
+            mock_cache.add.side_effect = RuntimeError("cache down")
+            result = middleware(request)
+        assert result.status_code == 429
+        get_response.assert_not_called()

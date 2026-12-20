@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 from django.apps import apps as django_apps
 
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 from apps.oa_filing.services.session_heartbeat import heartbeat, reap_if_stale
 from apps.oa_filing.services.stamp_lookup_service import lookup_by_file_path
@@ -55,7 +56,7 @@ def _submit_session_job(
 
     def _run(*a: Any) -> None:
         _queued_slots.release()  # 已开始执行，腾出排队名额（运行时长不受此限制）
-        fn(*a)
+        db_worker(fn)(*a)
 
     try:
         future = _executor.submit(_run, *args)

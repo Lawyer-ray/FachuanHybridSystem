@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from typing import Any
+from uuid import UUID
 
 from asgiref.sync import sync_to_async
 from ninja import Router
@@ -17,6 +18,7 @@ from apps.core.security import get_request_access_context
 from apps.core.security.auth import JWTOrSessionAuth
 
 from ..schemas import AttachmentOut, AttachmentPagesOut, FolderRefIn
+from ..services.artifacts import download_attachment
 from ..services.attachments import (
     create_attachment,
     get_attachment_for_user,
@@ -57,6 +59,16 @@ async def upload_attachment(request: Any, session_id: str) -> Any:
         size=attachment.size,
         mime=attachment.mime,
     )
+
+
+@router.get("/sessions/{session_id}/attachments/{attachment_id}/download", summary="下载本会话的原件或生成文件")
+async def download_session_attachment(request: Any, session_id: UUID, attachment_id: UUID) -> Any:
+    response = await sync_to_async(download_attachment)(
+        session_id=session_id, attachment_id=attachment_id, user_id=_user_id(request)
+    )
+    if response is None:
+        raise HttpError(404, "文件不存在或已失效")
+    return response
 
 
 @router.get("/attachments/{attachment_id}/content")

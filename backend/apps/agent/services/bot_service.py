@@ -34,6 +34,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -463,20 +464,78 @@ async def delete_bot(bot_id: str, *, user: Any) -> None:
     await bot.adelete()
 
 
-async def resolve_for_session(bot_id: str, *, user: Any) -> tuple[str, str]:
-    """建会话时解析 Bot 定下的 ``(agent_kind, model)``。
+@dataclass(frozen=True)
+class BotBinding:
+    kind: str
+    model: str
+    origin: str
+    case_id: int | None
+    contract_id: int | None
 
-    ``agent_kind`` 为空时原样返回空串，由调用方（``create_session``）按既有的
-    「空 = 部署默认后端」口径兜底——这里不替它决定默认值，否则同一套默认规则
-    就有了两个出处。
 
-    Raises:
-        ValidationException: 需要登录。
-        NotFoundError: Bot 不存在、格式非法或对该用户不可见。
-    """
+async def resolve_for_session(
+    bot_id: str, *, user: Any, origin: str = "chat", case_id: int | None = None, contract_id: int | None = None
+) -> BotBinding:
+    """Bot 绑定是默认上下文而不是授权。跨项目不默默切案；项目下的案件可用项目 Bot。"""
+    from .session_service import resolve_contract_id
+
     user_id = _user_id(user)
     if user_id is None:
         raise ValidationException(message="需要登录", errors={})
-
     bot = await _visible_bot(bot_id, user_id=user_id)
-    return bot.agent_kind, bot.model
+    scope, ref = _validated_scope(bot.scope_origin, bot.scope_ref_id)
+    conflict = ValidationException(message="Bot 和当前案件或项目不匹配，请切换收件人", errors={})
+    if scope == AgentBot.ScopeOrigin.CASE:
+        if case_id is not None and case_id != ref:
+            raise conflict
+        case_id = ref
+    if case_id is not None:
+        await _ensure_scope_accessible("case", case_id, user=user)
+        parent = await resolve_contract_id(case_id=case_id, contract_id=None)
+        if contract_id is not None and parent != contract_id:
+            raise conflict
+        if scope == AgentBot.ScopeOrigin.CONTRACT and ref != parent:
+            raise conflict
+        contract_id = parent
+        origin = "case"
+    elif scope == AgentBot.ScopeOrigin.CONTRACT:
+        if contract_id is not None and contract_id != ref:
+            raise conflict
+        contract_id = ref
+        origin = "contract"
+    if contract_id is not None:
+        await _ensure_scope_accessible("contract", contract_id, user=user)
+    return BotBinding(bot.agent_kind.strip(), bot.model.strip(), origin, case_id, contract_id)
+
+
+@dataclass(frozen=True)
+class BotProfile:
+    tier: str
+    model: str = ""
+    instructions: str = ""
+    skills: tuple[str, ...] = ()
+
+
+def profile_for_turn(session: Any, user_id: int | None) -> BotProfile:
+    """一轮一次，重新检查身份和范围。删除/停用后不扩大原有工具权限。"""
+    from django.contrib.auth import get_user_model
+
+    limited = BotProfile(AgentBot.ApprovalTier.OBSERVE_ONLY)
+    if user_id is None or session.user_id != user_id:
+        return limited
+    bot = _visible_query(user_id).filter(pk=session.bot_id).first()
+    if bot is None or bot.approval_tier not in AgentBot.ApprovalTier.values:
+        return limited
+    if bot.scope_origin != AgentBot.ScopeOrigin.GLOBAL:
+        bound = session.case_id if bot.scope_origin == "case" else session.contract_id
+        if not bound or bound != bot.scope_ref_id:
+            return limited
+        user = get_user_model().objects.filter(pk=user_id, is_active=True).first()
+        if user is None or not _scope_visible_to_user(bot.scope_origin, bound, user):
+            return limited
+    return BotProfile(
+        tier=bot.approval_tier,
+        model=bot.model.strip() if bot.agent_kind in ("", session.agent_kind) else "",
+        instructions=bot.instructions.strip()[:4000],
+        skills=tuple(dict.fromkeys(_validated_skills(bot.skills or [])))[:12],
+    )

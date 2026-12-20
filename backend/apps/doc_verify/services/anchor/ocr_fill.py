@@ -48,6 +48,7 @@ import httpx
 import pymupdf
 
 from apps.doc_verify.services.anchor.extract import PAGE_TEXT_SEPARATOR
+from apps.pdf_splitting.services.split.pixmap_limits import safe_get_pixmap
 
 logger = logging.getLogger(__name__)
 
@@ -415,5 +416,5 @@ def _render_page_png(data: bytes, page_index: int) -> bytes:
         if not 1 <= page_index <= page_total:
             raise ValueError(f"页码越界：第 {page_index} 页不在 1..{page_total}")
         matrix = pymupdf.Matrix(OCR_RENDER_DPI / 72, OCR_RENDER_DPI / 72)
-        pixmap = document.load_page(page_index - 1).get_pixmap(matrix=matrix)
+        pixmap = safe_get_pixmap(document.load_page(page_index - 1), matrix=matrix)
         return bytes(pixmap.tobytes("png"))  # pymupdf 无类型标注，转一层收窄回 bytes

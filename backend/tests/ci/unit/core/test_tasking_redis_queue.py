@@ -355,3 +355,92 @@ class TestNoRealRedisConnection:
         ):
             getattr(redis_queue, func_name)()
             mock_redis_cls.from_url.assert_not_called()
+
+
+class TestLongTaskPoolQueues:
+    """长任务分池（ALT_CLUSTERS["long"]）的队列统计/列表/清空跨池覆盖。"""
+
+    def _fake(self) -> _FakeRedis:
+        fake = _FakeRedis([_signed_task("t-primary")])
+        fake.store["django_q:long:q"] = [
+            _signed_task("t-long-1").encode("utf-8"),
+            _signed_task("t-long-2").encode("utf-8"),
+        ]
+        return fake
+
+    def test_queue_length_sums_all_pools(self, settings: Any) -> None:
+        """积压数是本池 + long 池的合计：只看本池会让 long 池积压隐形。"""
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            assert redis_queue.get_queue_length() == 3
+
+    def test_list_tasks_aggregates_and_tags_cluster(self, settings: Any) -> None:
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            tasks = redis_queue.list_tasks(limit=10)
+
+        assert [t.task_id for t in tasks] == ["t-primary", "t-long-1", "t-long-2"]
+        assert [t.cluster for t in tasks] == ["test_cluster", "long", "long"]
+        # index 是池内位置（long 池从 0 重新计数）
+        assert [t.index for t in tasks] == [0, 0, 1]
+
+    def test_list_tasks_limit_spans_pools(self, settings: Any) -> None:
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            tasks = redis_queue.list_tasks(limit=2)
+
+        assert [t.task_id for t in tasks] == ["t-primary", "t-long-1"]
+
+    def test_delete_task_by_index_with_cluster(self, settings: Any) -> None:
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            assert redis_queue.delete_task_by_index(0, cluster="long") is True
+
+        assert len(fake.store["django_q:long:q"]) == 1
+        assert len(fake.store["django_q:test_cluster:q"]) == 1
+
+    def test_delete_tasks_by_ids_covers_long_pool(self, settings: Any) -> None:
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            assert redis_queue.delete_tasks_by_ids({"t-long-1"}) == 1
+
+        assert len(fake.store["django_q:long:q"]) == 1
+        assert len(fake.store["django_q:test_cluster:q"]) == 1
+
+    def test_purge_queue_clears_all_pools(self, settings: Any) -> None:
+        settings.Q_CLUSTER = {"ALT_CLUSTERS": {"long": {"workers": 2}}}
+        fake = self._fake()
+        with (
+            patch("django_q.conf.Conf", _fake_conf("redis://x")),
+            patch("redis.Redis") as mock_redis_cls,
+        ):
+            mock_redis_cls.from_url.return_value = fake
+            assert redis_queue.purge_queue() == 3
+
+        assert fake.store.get("django_q:long:q", []) == []
+        assert fake.store.get("django_q:test_cluster:q", []) == []

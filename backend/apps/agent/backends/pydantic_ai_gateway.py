@@ -436,7 +436,9 @@ async def resolve_gateway_plan_for_model(model_hint: str | None, *, api_key: str
 
 async def resolve_gateway_plan(ctx: RunContext) -> GatewayPlan:
     """异步解析本轮完整网关计划（读缓存/ORM 经 ``sync_to_async``）。"""
-    return await resolve_gateway_plan_for_model(ctx.model, api_key=ctx.api_key)
+    from .pydantic_ai_work import route_model
+
+    return await resolve_gateway_plan_for_model(route_model(ctx), api_key=ctx.api_key)
 
 
 def should_fallback_error(exc: Exception, *, provider_name: str = "", api_key: str = "") -> bool:

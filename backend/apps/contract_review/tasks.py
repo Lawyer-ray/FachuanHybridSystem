@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from datetime import timedelta
 
+from django.db import DatabaseError
+from django.db.models import ProtectedError
 from django.utils import timezone
 
 from apps.contract_review.models.review_task import ReviewTask, TaskStatus
@@ -51,6 +53,14 @@ def cleanup_old_files(days: int = 30) -> dict[str, int]:  # pragma: no cover
     deleted_count = 0
 
     for task in old_tasks:
+        # DB 是权威：先删记录再删磁盘文件；删库失败时不丢文件、继续后续任务
+        try:
+            repository.delete_by_id(task.id)
+        except (DatabaseError, ProtectedError) as e:
+            logger.warning("删除任务记录失败: %s - %s", task.id, e)
+            continue
+        deleted_count += 1
+
         # 删除上传文件（落库为 media 相对路径，存量绝对路径同样兼容）
         if task.original_file and delete_media_file(task.original_file):
             upload_count += 1
@@ -58,13 +68,6 @@ def cleanup_old_files(days: int = 30) -> dict[str, int]:  # pragma: no cover
         # 删除输出文件
         if task.output_file and delete_media_file(task.output_file):
             output_count += 1
-
-        # 删除数据库记录
-        try:
-            repository.delete_by_id(task.id)
-            deleted_count += 1
-        except (OSError, ValueError) as e:
-            logger.warning("删除任务记录失败: %s - %s", task.id, e)
 
     logger.info("文件清理完成: 上传文件 %d, 输出文件 %d, 任务记录 %d", upload_count, output_count, deleted_count)
     return {"upload_files": upload_count, "output_files": output_count, "tasks": deleted_count}

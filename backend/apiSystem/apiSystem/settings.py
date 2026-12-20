@@ -162,11 +162,17 @@ INSTALLED_APPS = [
 _gzip_middleware_env = (os.environ.get("DJANGO_GZIP_MIDDLEWARE", "true") or "true").lower().strip()
 _enable_gzip_middleware = _gzip_middleware_env not in ("0", "false", "no")
 
+# 请求指标中间件开关（默认：非 DEBUG 开启）。env 在 MIDDLEWARE 之前解析，因为下面
+# 的列表要按它条件插入；对外暴露成 REQUEST_METRICS_ENABLED 供中间件本身与测试读。
+_request_metrics_env = (os.environ.get("DJANGO_REQUEST_METRICS", "") or "").lower().strip()
+_enable_request_metrics = _request_metrics_env in ("true", "1", "yes") or (_request_metrics_env == "" and not DEBUG)
+REQUEST_METRICS_ENABLED = _enable_request_metrics
+
 MIDDLEWARE = [
     # 响应压缩放最外层：列表 JSON（中文文本）压缩率通常 5-8 倍。
-    # SSE/流式响应兼容——Django 的 compress_sequence 每个事件块后立即
-    # flush() 并 yield，不会缓冲整流（agent 的 stream_chat 可安全过压缩）。
-    *(["django.middleware.gzip.GZipMiddleware"] if _enable_gzip_middleware else []),
+    # 用 SSESafeGZipMiddleware：text/event-stream 不压缩（gzip 后的 SSE 代理层
+    # 无法按事件转发），其余响应仍走 Django 原生 GZipMiddleware 逻辑。
+    *(["apps.core.middleware.gzip_sse_safe.SSESafeGZipMiddleware"] if _enable_gzip_middleware else []),
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
     # 请求级 statement_timeout（仅生产 + PostgreSQL 生效，DEBUG/非 PG 自动跳过）：
@@ -177,9 +183,12 @@ MIDDLEWARE = [
     # RequestId 在限流之外：429 短路响应也要带 X-Request-ID，
     # 且限流命中时的告警日志能关联到 request context。
     "apps.core.middleware.request_id.RequestIdMiddleware",
+    # 请求指标紧贴 RequestId 内侧：只统计业务链路耗时（gzip / statement_timeout
+    # 在外侧不计入），且 RequestId 已就位，后续日志能带上 request_id。关掉时整项移出。
+    *(["apps.core.middleware.request_metrics.RequestMetricsMiddleware"] if _enable_request_metrics else []),
     "apps.core.middleware.token_rate_limit.TokenRateLimitMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
-    "django.middleware.locale.LocaleMiddleware",
+    "apps.core.middleware.single_locale.single_locale_middleware",
     "apps.organization.middleware.ApiTrailingSlashMiddleware",
     "django.middleware.common.CommonMiddleware",
     "ninja.compatibility.files.fix_request_files_middleware",
@@ -196,9 +205,6 @@ MIDDLEWARE = [
 
 _request_timing_env = (os.environ.get("DJANGO_REQUEST_TIMING", "") or "").lower().strip()
 _enable_request_timing = _request_timing_env in ("true", "1", "yes") or (_request_timing_env == "" and not DEBUG)
-
-_request_metrics_env = (os.environ.get("DJANGO_REQUEST_METRICS", "") or "").lower().strip()
-_enable_request_metrics = _request_metrics_env in ("true", "1", "yes") or (_request_metrics_env == "" and not DEBUG)
 
 _service_locator_scope_env = (os.environ.get("DJANGO_SERVICE_LOCATOR_SCOPE", "") or "").lower().strip()
 _enable_service_locator_scope = _service_locator_scope_env not in ("false", "0", "no")
@@ -299,7 +305,7 @@ if DB_ENGINE in ("sqlite", "sqlite3", "django.db.backends.sqlite3"):
         }
     }
 elif DB_ENGINE in ("", "postgres", "postgresql", "django.db.backends.postgresql"):
-    # 连接复用：开发默认 60s、生产默认 600s（每请求省一次 TCP+PG 认证握手）。
+    # 持久连接仅能在同一工作线程内复用。ASGI 每请求独占线程，跨请求复用需启用池。
     # 历史上开发环境用 0（每请求建连即释放）是为了规避多进程下 "too many clients"；
     # 现改为温和复用 + 环境变量 DB_CONN_MAX_AGE 可随时覆盖（设 0 恢复旧行为）。
     # CONN_HEALTH_CHECKS=True 保证复用前先探活，剔除被 PG 重启/超时杀掉的连接。
@@ -311,20 +317,10 @@ elif DB_ENGINE in ("", "postgres", "postgresql", "django.db.backends.postgresql"
 
     # psycopg3 进程级连接池（Django 5.1+ OPTIONS["pool"]）。
     # - 与 CONN_MAX_AGE 持久连接互斥：启用 pool 时强制 CONN_MAX_AGE=0（连接由池管理）。
-    # - 池是进程内共享的，但 **Django 的连接是线程局部的**（connections 是
-    #   thread_critical=True 的对象）：池能省连接的只有「同一条线程内的复用」。
-    #   注意：此前注释写的「线程型 ASGI worker 的所有请求线程复用同一组连接」是错的，
-    #   各线程各持一份 wrapper，跨线程不会共享。
-    #
-    # 开关 DB_POOL：**默认关**（含 dev）。
-    # 历史上默认 dev 开、生产关，2026-11-03 因此炸过一次 PoolTimeout：
-    #   sync_to_async(..., thread_sensitive=False) 会让 ORM 落到 anyio 默认线程池，
-    #   连接借出在 worker 线程、归还却在请求收尾线程（request_finished 在另一条线程
-    #   调 close → pool.putconn），worker 线程那份 wrapper 永不归还 → 池被逐步借空。
-    #   复现脚本：backend/devtools/repro_pool_leak.py（同 8 并发 SELECT 1，
-    #   thread_sensitive=False + 池 = 立刻 PoolTimeout；thread_sensitive=True 正常）。
-    # 因此在「全站 thread_sensitive=False 调用点收敛完毕」之前，这里必须保持关闭。
-    # 显式 DB_POOL=true 仍可开启（自己承担上述风险），pytest 下一律强制关。
+    # - wrapper 是线程局部的；物理连接归还后可供同进程同 alias 的其他线程使用。
+    # - 默认关闭。仅在 web 服务单独启用，不把 DB_POOL 注入共用的 qcluster / MCP 环境。
+    #   2026-11-03 事故：非请求线程借出的连接无法由 request_finished 跨线程归还。
+    #   独立任务用 db_worker / parallel_db，流式与异常清理由 pooled_http 兜底。
     _pool_env = (os.environ.get("DB_POOL", "") or "").strip().lower()
     _use_pool = _pool_env in ("true", "1", "yes")
     if "pytest" in sys.modules:
@@ -364,10 +360,15 @@ elif DB_ENGINE in ("", "postgres", "postgresql", "django.db.backends.postgresql"
             _pool_max = max(_pool_min, int(os.environ.get("DB_POOL_MAX", "16")))
         except ValueError:
             _pool_min, _pool_max = 2, 16
-        # timeout：池满时 get() 的最长等待（psycopg_pool 默认 30s，实测会让第 9 个
-        # 并发借入者挂半分钟；收到 10s 快速暴露容量问题，由调用方重试/降级）。
-        # max_size 默认 16 覆盖 uvicorn threadpool 常见并发，生产开启时按部署调大。
-        _pg_options["pool"] = {"min_size": _pool_min, "max_size": _pool_max, "timeout": 10}
+        from apps.core.infrastructure.pooled_http import reset_pool_connection
+
+        # 每进程一个池。归还时还原 session 参数，包含请求异常、流式和并行任务路径。
+        _pg_options["pool"] = {
+            "min_size": _pool_min,
+            "max_size": _pool_max,
+            "timeout": 10,
+            "reset": reset_pool_connection,
+        }
         _conn_max_age = 0  # pool 接管连接生命周期，持久连接必须关闭
 
     # 会话时区：**必须**用 DATABASES[*]["TIME_ZONE"]，不能用 OPTIONS 的 -c timezone。

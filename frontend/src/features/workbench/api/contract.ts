@@ -84,11 +84,31 @@ export async function listRemindersByCase(caseId: number): Promise<ReminderOut[]
   return remindersApi.get('list', { searchParams: { case_id: String(caseId) } }).json<ReminderOut[]>()
 }
 
-/**
- * 律师列表：slim=true 只取 id/real_name/phone/license_no/law_firm_name——
- * 本域只做「lawyer_id → 人名/电话/执业证/律所名」映射，不需要文件签 URL
- * 和律所嵌套对象（全量 500 人时那是 1000 次多余签名 + 嵌套 DTO 构建）。
- */
-export async function listLawyers(): Promise<LawyerListItem[]> {
-  return organizationApi.get('lawyers', { searchParams: { slim: 'true' } }).json<LawyerListItem[]>()
+export interface LawyerQuery {
+  ids?: readonly number[]
+  search?: string
+  beforeId?: number
+  limit?: number
+  signal?: AbortSignal
+}
+
+/** 重复 ids 参数按人补资料；目录用游标翻页。无参仅兼容旧调用，不作全所名单。 */
+export async function listLawyers(opts: LawyerQuery = {}): Promise<LawyerListItem[]> {
+  const { ids, search, beforeId, limit, signal } = opts
+  if (ids?.length === 0) return []
+  if (!ids && !search && !beforeId && !limit && !signal) {
+    return organizationApi.get('lawyers', { searchParams: { slim: 'true' } }).json<LawyerListItem[]>()
+  }
+  const rows: LawyerListItem[] = []
+  // 一页指派人数也可能超过 100。串行分批，避免单个大项目瞬间占满浏览器和服务端。
+  for (let i = 0; i < (ids?.length ?? 1); i += 100) {
+    const params = new URLSearchParams({ slim: 'true' })
+    if (search) params.set('search', search)
+    if (beforeId != null) params.set('before_id', String(beforeId))
+    if (limit != null) params.set('limit', String(limit))
+    for (const id of ids?.slice(i, i + 100) ?? []) params.append('ids', String(id))
+    const page = await organizationApi.get('lawyers', { searchParams: params, signal }).json<LawyerListItem[]>()
+    rows.push(...page)
+  }
+  return rows
 }

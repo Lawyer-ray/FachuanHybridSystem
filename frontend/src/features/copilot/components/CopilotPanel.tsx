@@ -30,6 +30,7 @@ import { useSessionRail } from '../hooks/use-session-rail'
 import { useCopilot } from '../store'
 
 import { BotWizardDialog } from './BotWizardDialog'
+import { ProfessionalBots } from './ProfessionalBots'
 import { Composer } from './Composer'
 import { CopilotHeader } from './CopilotHeader'
 import { FileDropHint } from './FileDropHint'
@@ -178,6 +179,7 @@ export function CopilotPanel({
             <FolderTreeDrawer contractId={context.refId} onClose={() => setTreeDrawerOpen(false)} />
           )}
         </div>
+        {!context && <ProfessionalBots recipient={recipient} />}
         <Composer
           steerEnabled={currentCapabilities.steer !== false}
           compactionEnabled={currentCapabilities.compaction !== false}

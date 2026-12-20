@@ -40,11 +40,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from django.core.cache import cache
 from django.db.models import Count, DecimalField, Exists, F, Max, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
+
+from apps.core.infrastructure.cache import CACHE_ERRORS
+
+logger = logging.getLogger("apps.contracts")
+
+# 指绞缓存（短 TTL）：4 条全表聚合（合同/当事人/收款/案件/客户）每次读首页都要跑一遍，
+# 而读接口是“每次加载都算”的高频路径。TTL 只取 20s：指绞是变更检测信号，
+# 宁可滞后 20s 也不能永久冻住（真事故是结论被冻在旧数据上）。
+_FINGERPRINT_CACHE_TTL = 20
+_FINGERPRINT_CACHE_KEY_TEMPLATE = "contracts:intake:evidence_fingerprint:v1:{db_name}"
 
 if TYPE_CHECKING:
     from apps.contracts.models import Contract
@@ -170,6 +182,15 @@ def _client_fingerprint_parts() -> list[Any]:
     return sorted(Client.objects.aggregate(n=Count("id"), mx=Max("updated_at")).items())
 
 
+def _fingerprint_cache_key() -> str:
+    """指绞缓存键。带库名段：同一个 Redis 被测试库与开发库共用（与
+    cache 配置的 KEY_PREFIX 同口径，这里显式再带一份，避免单拿键就能串库）。"""
+    from django.db import connection
+
+    db_name = str(connection.settings_dict.get("NAME") or "")
+    return _FINGERPRINT_CACHE_KEY_TEMPLATE.format(db_name=db_name)
+
+
 def evidence_fingerprint() -> str:
     """匹配输入的数据指纹（十六进制串）。
 
@@ -181,7 +202,19 @@ def evidence_fingerprint() -> str:
 
     用 ``sha256`` 而不是直接存字典：快照是 JSON 字段，短串更好比对、也不会因为
     字典序列化顺序（``datetime`` 格式差异）误报。
+
+    结果短 TTL（20s）缓存：首页每次加载都调一次，而 4 条全表聚合（合同/当事人/
+    收款/案件/客户）与调用方无关。缓存任何异常都降级为 DB 现算（指绞宁慢不可缺）。
     """
+    cache_key = _fingerprint_cache_key()
+    try:
+        cached = cache.get(cache_key)
+    except CACHE_ERRORS:
+        logger.debug("读取 intake 指绞缓存失败，回退 DB 现算", exc_info=True)
+        cached = None
+    if isinstance(cached, str) and cached:
+        return cached
+
     payload = [
         _contract_fingerprint_parts(),
         _payment_fingerprint_parts(),
@@ -189,7 +222,13 @@ def evidence_fingerprint() -> str:
         _client_fingerprint_parts(),
     ]
     raw = json.dumps(payload, default=str, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    fingerprint = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    try:
+        cache.set(cache_key, fingerprint, timeout=_FINGERPRINT_CACHE_TTL)
+    except CACHE_ERRORS:
+        logger.debug("写入 intake 指绞缓存失败", exc_info=True)
+    return fingerprint
 
 
 def eligible_contract_qs(*, include_expired: bool = True, exclude_fully_paid: bool = True) -> QuerySet[Contract]:

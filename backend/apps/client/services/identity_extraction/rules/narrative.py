@@ -17,11 +17,16 @@ _NARRATIVE_PHONE_RE = re.compile(r"(?:联系电话|电话|手机|联系方式)\s
 
 # 叙述式地址边界截取：起点标签 → 下一个字段标签或句读为止
 _NARRATIVE_ADDRESS_START_RE = re.compile(r"(?:住|居住于|住所地|住址|约定送达地址|送达地址)[:：]?")
-_ADDRESS_BOUNDARY_RE = re.compile(r"公民身份|身份证号|联系电话|电话|手机|联系方式|出生|民族|有效期|邮编")
+_ADDRESS_BOUNDARY_RE = re.compile(
+    r"[。；;\n]|公民身份|身份证号|联系电话|电话|手机|联系方式|出生|民族|有效期|邮编"
+    r"|原告|被告|上诉人|被上诉人|申请人|被申请人|异议人|第三人"
+)
+# 叙述文本缺边界词时防止整段正文被当成住址：超过该长度视为不可信，交回结构式正则兜底
+_MAX_NARRATIVE_ADDRESS_CHARS = 120
 
 
 def _extract_narrative_address_by_boundary(flat: str) -> str | None:
-    """叙述式地址边界截取：从「住/送达地址」起截取到下一个字段标签，不限地址形态。"""
+    """叙述式地址边界截取：从「住/送达地址」起截取到下一个字段标签或句读，不限地址形态。"""
     start = _NARRATIVE_ADDRESS_START_RE.search(flat)
     if not start:
         return None
@@ -29,6 +34,8 @@ def _extract_narrative_address_by_boundary(flat: str) -> str | None:
     boundary = _ADDRESS_BOUNDARY_RE.search(tail)
     addr = tail[: boundary.start()] if boundary else tail
     addr = addr.strip("。，,;；、")
+    if len(addr) > _MAX_NARRATIVE_ADDRESS_CHARS:
+        return None
     return addr or None
 
 

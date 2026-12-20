@@ -44,6 +44,7 @@ from .base import (
     SkillDelivery,
     StreamFrame,
 )
+from .pydantic_ai_brief import TOOL_NAME as BRIEF_TOOL
 from .pydantic_ai_control import (
     DEFAULT_MAX_RUNS,
     MAX_RUNS_ENV,
@@ -81,7 +82,6 @@ from .pydantic_ai_mcp import (
     TOOL_TIER_ENV,
     PreparedMcpSurface,
     acquire_mcp_surface,
-    estimate_tool_schema_tokens,
     full_name,
     guard_tool_result,
     guard_tool_text,
@@ -96,6 +96,7 @@ from .pydantic_ai_mcp import (
 )
 from .pydantic_ai_multimodal import build_user_prompt
 from .pydantic_ai_prompt import build_system_prompt, render_system_prompt
+from .pydantic_ai_workspace import TurnWorkspace
 from .result_store import BoundedResultStore
 
 logger = logging.getLogger(__name__)
@@ -347,7 +348,9 @@ def _translate_event(event: Any) -> list[dict[str, Any]]:
             is_error = True
         else:
             outcome = getattr(part, "outcome", "success")
-            is_error = outcome != "success"
+            is_error = outcome != "success" or (
+                isinstance(content, dict) and content.get("status") in ("delivery_failed", "blocked")
+            )
         return [
             {
                 "type": "tool_result",
@@ -572,6 +575,8 @@ class PydanticAiBackend:
                     user_id=ctx.user_id,
                     session_id=str(ctx.session.session_id),
                     run_id=ctx.run_id,
+                    tool_call_id=call.tool_call_id,
+                    force_ask=ctx.ask_all or short == BRIEF_TOOL,
                 )
                 if approved:
                     approvals[call.tool_call_id] = True
@@ -642,22 +647,37 @@ class PydanticAiBackend:
             summary_model, summary_client = self._build_summary_model(plan, http_client=llm_http)
             clients_to_close.append(summary_client)
 
-            approval_on = self.capabilities.approval
+            approval_on = self.capabilities.approval or ctx.ask_all
             mcp_surface = await acquire_mcp_surface(ctx, approval_on=approval_on)
             toolsets = [mcp_surface.toolset] if mcp_surface is not None else []
             instructions_text = await build_system_prompt(ctx)
-            # 首轮请求前给水位估算补上固定底噪：系统提示 **+ 工具 schema**。
-            # 工具 schema 每轮都发，eager 档约 1.9 万 token；漏掉它等于把 1/4~1/2 的
-            # 真实占用当空气（拿到真实 input_tokens 后自动以网关上报为准）。
-            tool_schema_tokens = estimate_tool_schema_tokens(mcp_surface)
-            gauge.baseline_tokens = estimate_text_tokens(instructions_text) + tool_schema_tokens
-            logger.info(
-                "pydantic-ai 水位底噪 instructions=%d tool_schema=%d total=%d run=%s",
-                estimate_text_tokens(instructions_text),
-                tool_schema_tokens,
-                gauge.baseline_tokens,
-                ctx.run_id,
-            )
+            # 工具成本在 before_model_request 按 SDK 准备后的实际定义逐步更新。
+            workspace = TurnWorkspace(ctx, sink.push)
+            instructions_text += await workspace.prepare()
+            local_tools: list[Any] = []
+            if mcp_surface and not ctx.isolated and not ctx.tool_selection and ctx.system_prompt is None:
+                from pydantic_ai import Tool
+
+                if not ctx.tool_exclude or "check_evidence" not in ctx.tool_exclude:
+                    local_tools.append(Tool(workspace.check_evidence, requires_approval=ctx.ask_all))
+                    instructions_text += (
+                        "\n引用关键原文时先用 check_evidence(cite_no, quote) 逐字核对；该工具不判断法律适用。"
+                    )
+                if (
+                    approval_on
+                    and ctx.user_id
+                    and not ctx.observe_only
+                    and not ctx.multi_lane
+                    and (not ctx.background or getattr(ctx.session, "origin", "") == "task")
+                    and not ctx.tool_exclude
+                ):
+                    local_tools.append(Tool(workspace.create_review_draft, name=BRIEF_TOOL, requires_approval=True))
+                    instructions_text += (
+                        "\n律师明确要求导出庭审提纲、合同审查意见、法律研究备忘或证据梳理时，"
+                        "使用 create_review_draft 生成待复核 Word。每项引文必须来自本轮资料；"
+                        "未核实的只放 pending。禁止无依据编造、未经要求生成或自动外发。"
+                    )
+            gauge.baseline_tokens = estimate_text_tokens(instructions_text)
 
             from pydantic_ai.capabilities import AbstractCapability, RetryOnModelErrors
             from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
@@ -709,8 +729,10 @@ class PydanticAiBackend:
             if mcp_surface is not None and approval_on:
                 capabilities.append(self._build_approval_capability(ctx))
 
-            agent: Agent[None, str] = Agent(
+            agent: Agent[TurnWorkspace, str] = Agent(
                 primary_model,
+                deps_type=TurnWorkspace,
+                tools=local_tools,
                 instructions=instructions_text,
                 toolsets=toolsets,
                 capabilities=capabilities,
@@ -764,6 +786,7 @@ class PydanticAiBackend:
                         sink,
                         usage_limits,
                         live_state.cancel_token,
+                        workspace,
                     ),
                     name=f"pydantic-ai:{ctx.run_id}",
                 )
@@ -864,6 +887,7 @@ class PydanticAiBackend:
         sink: _EventSink,
         usage_limits: Any,
         cancel_token: Any,
+        workspace: TurnWorkspace,
     ) -> tuple[Any, list[Any]]:
         """消费 ``run_stream_events``，推帧入队并返回 ``(RunUsage, all_messages)``。"""
         async with agent.run_stream_events(
@@ -871,6 +895,7 @@ class PydanticAiBackend:
             message_history=message_history or None,
             usage_limits=usage_limits,
             cancellation_token=cancel_token,
+            deps=workspace,
         ) as events:
             async for event in events:
                 for frame in _translate_event(event):
@@ -878,6 +903,8 @@ class PydanticAiBackend:
             result = events.result
             if result is None:
                 return None, []
+            if isinstance(result.output, str):
+                workspace.review_answer(result.output)
             return result.usage, list(result.all_messages())
 
     async def _merge(

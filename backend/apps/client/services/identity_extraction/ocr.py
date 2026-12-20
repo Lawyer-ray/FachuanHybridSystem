@@ -76,8 +76,17 @@ def _extract_from_image(image_bytes: bytes, ocr_service: IOcrService) -> str:  #
 
     try:
         img: Any = Image.open(BytesIO(image_bytes))
+        # 与 PDF 渲染路径共用的像素上限：PIL 只在 >2×MAX_IMAGE_PIXELS（≈179M）才抛
+        # DecompressionBombError，40M–179M 区间仅发告警照常解码，整幅 convert('RGB')
+        # 会把数百 MB 位图铺开再重编码，所以必须自己先拦（open 只读头，此时尚未解码）。
+        pixels = img.width * img.height
+        if pixels > MAX_RENDER_PIXELS:
+            logger.warning("图片像素数超过上限，拒绝处理: pixels=%s > %s", pixels, MAX_RENDER_PIXELS)
+            raise OCRExtractionError(_("图片尺寸过大，无法处理"))
         if img.mode not in ("RGB", "L"):
             img = img.convert("RGB")
+    except OCRExtractionError:
+        raise
     except Image.DecompressionBombError as e:
         # PIL 解压炸弹护栏生效（默认 ~89M 像素）。这里必须单独接住并给出真话：
         # 报「图片格式无效」会让人去查格式，而真因是像素数超限。
@@ -128,7 +137,7 @@ def _extract_from_pdf(pdf_bytes: bytes, ocr_service: IOcrService) -> str:  # pra
         raise
     except (OSError, ValueError) as e:
         logger.exception("PDF 处理失败: %s", e)
-        raise OCRExtractionError(_("PDF 处理失败: %(e)s") % {"e": e}) from e
+        raise OCRExtractionError(_("PDF 处理失败，请稍后重试")) from e
 
 
 def _ocr_single_page(page: Any, ocr_service: IOcrService) -> str:

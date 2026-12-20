@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -188,6 +189,13 @@ def get_profile(name: str = "default") -> BrowserProfile:  # pragma: no cover
     return profile
 
 
+def _headless_linux_host() -> bool:
+    """Linux 且没有任何显示服务（DISPLAY/WAYLAND_DISPLAY 均空）→ 有头浏览器必失败。"""
+    if not sys.platform.startswith("linux"):
+        return False
+    return not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
 def _apply_headless_override(profile: BrowserProfile) -> BrowserProfile:  # pragma: no cover
     """检查 SystemConfig PLAYWRIGHT_HEADED，覆盖 headless 设置。"""
     import dataclasses
@@ -198,13 +206,16 @@ def _apply_headless_override(profile: BrowserProfile) -> BrowserProfile:  # prag
         svc = SystemConfigService()
         headed = svc.get_value("PLAYWRIGHT_HEADED", "").lower()
         if headed in ("true", "1", "yes"):
-            return dataclasses.replace(profile, headless=False)
-        if headed in ("false", "0", "no"):
-            return dataclasses.replace(profile, headless=True)
+            profile = dataclasses.replace(profile, headless=False)
+        elif headed in ("false", "0", "no"):
+            profile = dataclasses.replace(profile, headless=True)
     except Exception:
         # Django 未初始化、DB 不可用、或 async 上下文中同步 ORM 被禁止时，使用 profile 原始值
         logger.debug("读取 PLAYWRIGHT_HEADED 配置失败（已忽略，使用 profile 原始值）", exc_info=True)
 
+    if not profile.headless and _headless_linux_host():
+        logger.warning("PLAYWRIGHT_HEADED 要求有头浏览器，但当前 Linux 无 DISPLAY/WAYLAND_DISPLAY，已降级为 headless")
+        return dataclasses.replace(profile, headless=True)
     return profile
 
 

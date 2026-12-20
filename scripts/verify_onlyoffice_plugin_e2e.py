@@ -30,6 +30,7 @@ DB_NAME=fachuan_dev .venv/bin/python ../deploy/onlyoffice/harness/plugin_e2e.py 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -44,6 +45,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+#: 脚本位于 `<repo>/scripts/` 下，仓库 venv 在 `<repo>/backend/.venv`
+#: （worktree 里 backend/.venv 通常不存在，所以 playwright 定位不能只靠它）。
+REPO_ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = Path(__file__).resolve().parents[3] / "backend"
 sys.path.insert(0, str(BACKEND_DIR))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apiSettings.settings")
@@ -313,8 +317,39 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, b'{"error":0}', "application/json")
 
 
+def _playwright_driver_packages() -> list[Path]:
+    """可能自带 playwright-core 的 `playwright/driver/package` 目录（仓库 venv + 当前解释器）。"""
+    packages: list[Path] = []
+    for site_packages in (REPO_ROOT / "backend" / ".venv").glob("lib/python3.*/site-packages"):
+        packages.append(site_packages / "playwright" / "driver" / "package")
+    spec = importlib.util.find_spec("playwright")
+    if spec is not None and spec.origin:
+        packages.append(Path(spec.origin).resolve().parent / "driver" / "package")
+    return packages
+
+
 def _playwright_root() -> str | None:
-    """全局 node_modules 里能找到 playwright-core 的那个目录。"""
+    """能找到 playwright-core 的那个目录（PW_ROOT）。
+
+    ## 顺序（先本地 Python 自带的，再全局 npm）
+
+    1. `driver/package/node_modules`（playwright 老一些的版本把 playwright-core 放在内层 node_modules）；
+    2. `driver/package` 自身，当其 `package.json` 的 `name` 就是 `playwright-core`
+       （playwright 1.66 实测：driver 包里没有 node_modules，package 本体就是 playwright-core；
+       driver 里的 `createRequire(PW_ROOT + '/')('playwright-core')` 靠 Node 的 package
+       自引用（`exports` + 同名 `name`）解析到它）；
+    3. `npm root -g` 的三条路径（全局装 `@playwright/cli` 的情形）。
+
+    `driver/package` 的两处来源：仓库 `backend/.venv`（含任意 python3.*），以及当前
+    解释器导入得到的 playwright 包——worktree 里通常没有 backend/.venv，靠后者也能命中。
+    """
+    for package in _playwright_driver_packages():
+        node_modules = package / "node_modules"
+        if (node_modules / "playwright-core" / "package.json").exists():
+            return str(node_modules)
+        manifest = package / "package.json"
+        if manifest.exists() and json.loads(manifest.read_text("utf-8")).get("name") == "playwright-core":
+            return str(package)
     try:
         npm_root = subprocess.run(["npm", "root", "-g"], capture_output=True, text=True, timeout=30).stdout.strip()
     except Exception:
@@ -329,24 +364,45 @@ def _playwright_root() -> str | None:
     return None
 
 
+def _playwright_cache_roots() -> list[Path]:
+    """playwright 浏览器缓存根目录：PLAYWRIGHT_BROWSERS_PATH 优先，否则按当前平台排。"""
+    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if override:
+        return [Path(override).expanduser()]
+    mac = Path.home() / "Library" / "Caches" / "ms-playwright"
+    linux = Path.home() / ".cache" / "ms-playwright"
+    if sys.platform == "darwin":
+        return [mac, linux]
+    if sys.platform.startswith("linux"):
+        return [linux, mac]
+    return [mac, linux]
+
+
 def _chromium_executable() -> str | None:
-    """选一个缓存里可用的 chromium 可执行文件（取版本号最大的那个）。"""
-    cache = Path.home() / "Library" / "Caches" / "ms-playwright"
-    if not cache.exists():
-        return None
+    """选一个缓存里可用的 chromium 可执行文件（跨平台，取版本号最大的那个）。"""
     candidates: list[tuple[int, Path]] = []
-    for entry in cache.glob("chromium-*"):
-        try:
-            rev = int(entry.name.split("-")[-1])
-        except ValueError:
+    for cache in _playwright_cache_roots():
+        if not cache.exists():
             continue
-        for app in (
-            entry / "chrome-mac-arm64" / "Google Chrome for Testing.app" / "Contents" / "MacOS" / "Google Chrome for Testing",
-            entry / "chrome-mac" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
-        ):
-            if app.exists():
-                candidates.append((rev, app))
-                break
+        for entry in cache.glob("chromium-*"):
+            try:
+                rev = int(entry.name.split("-")[-1])
+            except ValueError:
+                continue
+            for app in (
+                entry
+                / "chrome-mac-arm64"
+                / "Google Chrome for Testing.app"
+                / "Contents"
+                / "MacOS"
+                / "Google Chrome for Testing",
+                entry / "chrome-mac" / "Chromium.app" / "Contents" / "MacOS" / "Chromium",
+                entry / "chrome-linux64" / "chrome",
+                entry / "chrome-linux" / "chrome",
+            ):
+                if app.exists():
+                    candidates.append((rev, app))
+                    break
     if not candidates:
         return None
     candidates.sort()
@@ -357,9 +413,7 @@ def _run_browser(port: int, *, timeout_s: int) -> dict[str, Any]:
     """用 playwright-core 打开 harness、发命令、触发保存。"""
     pw_root = _playwright_root()
     if pw_root is None:
-        raise RuntimeError(
-            "找不到 playwright-core。装一个即可：npm i -g @playwright/cli（或 npx playwright 装一份）"
-        )
+        raise RuntimeError("找不到 playwright-core。装一个即可：npm i -g @playwright/cli（或 npx playwright 装一份）")
     driver = Path(__file__).with_name("_driver.mjs")
     driver.write_text(
         """

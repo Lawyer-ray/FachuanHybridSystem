@@ -157,3 +157,59 @@ class TestSlimListQueryBudget:
             f"slim 列表写了 traceback（133ms 开销的来源）: {[r.getMessage() for r in records]}"
         )
         assert not records, f"slim 列表期间 resolver 不应进降级分支: {[(r.levelname, r.getMessage()) for r in records]}"
+
+
+@pytest.mark.django_db
+class TestListContractsPageCount:
+    """列表 total 的计数口径：剥掉 3 个相关子查询注解，但 distinct 语义不变。
+
+    原来的 ``qs.count()`` 带 distinct + 3 个 Subquery 注解，Django 会生成
+    ``SELECT COUNT(*) FROM (SELECT DISTINCT ..., (3 个相关子查询) ...) subquery``，
+    等于每一行都跑 3 个子查询；total 只数行数，一个都不需要。
+    """
+
+    def test_total_count_sql_has_no_subquery_annotations(self) -> None:
+        names = _seed()
+        with CaptureQueriesContext(connection) as ctx:
+            data = ContractQueryService().list_contracts_page(
+                page=1, page_size=PAGE_SIZE, slim=True, search=_NAME_PREFIX, perm_open_access=True, include_facets=False
+            )
+
+        assert data["total"] == len(names)
+        count_sql = [q["sql"] for q in ctx.captured_queries if q["sql"].upper().startswith("SELECT COUNT(")]
+        assert len(count_sql) == 1, f"一次分页应只有一条计数 SQL: {count_sql}"
+        upper = count_sql[0].upper()
+        assert "COALESCE" not in upper, f"计数仍带 _case_count 注解子查询: {count_sql[0]}"
+        assert "SUM(" not in upper, f"计数仍带 _total_received/_total_invoiced 注解子查询: {count_sql[0]}"
+
+    def test_distinct_still_applies_when_party_filter_joins(self) -> None:
+        """party 过滤会 JOIN 当事人表：一份合同命中两个当事人时 total 必须仍是 1。"""
+        contract = ContractFactory(name=f"{_NAME_PREFIX}多当事人")
+        for suffix in ("甲", "乙"):
+            client = ClientFactory(name=f"{_NAME_PREFIX}共同当事人{suffix}")
+            ContractParty.objects.create(contract=contract, client=client)
+
+        data = ContractQueryService().list_contracts_page(
+            page=1, page_size=PAGE_SIZE, slim=True, party=f"{_NAME_PREFIX}共同当事人", perm_open_access=True
+        )
+
+        assert data["total"] == 1
+        assert [c.pk for c in data["items"]] == [contract.pk]
+
+    def test_pagination_stable_and_disjoint(self) -> None:
+        names = _seed()
+        service = ContractQueryService()
+        first = service.list_contracts_page(
+            page=1, page_size=5, slim=True, search=_NAME_PREFIX, perm_open_access=True, include_facets=False
+        )
+        second = service.list_contracts_page(
+            page=2, page_size=5, slim=True, search=_NAME_PREFIX, perm_open_access=True, include_facets=False
+        )
+        third = service.list_contracts_page(
+            page=3, page_size=5, slim=True, search=_NAME_PREFIX, perm_open_access=True, include_facets=False
+        )
+
+        assert first["total"] == second["total"] == third["total"] == len(names)
+        ids = [item.pk for page in (first, second, third) for item in page["items"]]
+        assert len(ids) == len(set(ids)) == len(names)
+        assert ids == sorted(ids, reverse=True), "分页仍按 -id 稳定排序"

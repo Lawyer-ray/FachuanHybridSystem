@@ -68,6 +68,22 @@ class TestUpdateExpiryDate:
         doc.refresh_from_db()
         assert doc.expiry_date == date(2027, 1, 31)
 
+    def test_user_without_perm_denied(self) -> None:
+        """b-0082-f13：无 client.change_client 权限的用户不得改证件到期日。"""
+        doc = ClientIdentityDocFactory(expiry_date=date(2020, 1, 1))
+        user = _lawyer()  # 普通用户无权限
+        with pytest.raises(ForbiddenError, match="无权限修改客户证件"):
+            ClientIdentityDocService().update_expiry_date(doc.pk, date(2000, 1, 1), user=user)
+        doc.refresh_from_db()
+        assert doc.expiry_date == date(2020, 1, 1)
+
+    def test_superuser_allowed(self) -> None:
+        doc = ClientIdentityDocFactory(expiry_date=None)
+        admin = _lawyer(is_superuser=True)
+        ClientIdentityDocService().update_expiry_date(doc.pk, date(2027, 1, 31), user=admin)
+        doc.refresh_from_db()
+        assert doc.expiry_date == date(2027, 1, 31)
+
 
 @pytest.mark.django_db
 class TestUpsertIdentityDocFile:
@@ -190,6 +206,40 @@ class TestAddIdentityDocFromUpload:
     def test_port_lazy_used_when_not_injected(self) -> None:
         service = ClientIdentityDocService()
         assert service.file_upload_port is not None
+
+    def test_denied_before_saving_file(self) -> None:
+        """审计 b-0082-f4：权限与当事人校验先于落盘，被拒时不得写出任何文件。"""
+        client = ClientFactory(client_type="natural")
+        upload = SimpleUploadedFile("uploaded.jpg", b"data")
+        port = MagicMock()
+        port.save_file.return_value = Path("client_docs/1/uploaded.jpg")
+        service = ClientIdentityDocService(file_upload_port=port)
+
+        with pytest.raises(ForbiddenError, match="无权限添加客户证件"):
+            service.add_identity_doc_from_upload(
+                client_id=client.pk, doc_type="id_card", uploaded_file=upload, user=_lawyer()
+            )
+        with pytest.raises(NotFoundError, match="当事人不存在"):
+            service.add_identity_doc_from_upload(
+                client_id=99999, doc_type="id_card", uploaded_file=upload, user=_lawyer(is_superuser=True)
+            )
+        port.save_file.assert_not_called()
+
+    def test_saved_file_deleted_when_add_fails(self, tmp_path: Path) -> None:
+        """审计 b-0082-f4：落盘之后的登记失败必须删掉已写文件，不留孤儿。"""
+        client = ClientFactory(client_type="natural")
+        upload = SimpleUploadedFile("uploaded.jpg", b"data")
+        saved = tmp_path / "saved.jpg"
+        saved.write_bytes(b"data")
+        port = MagicMock()
+        port.save_file.return_value = tmp_path / "client_docs" / ".." / "saved.jpg"
+        service = ClientIdentityDocService(file_upload_port=port)
+
+        with override_settings(MEDIA_ROOT=str(tmp_path)), pytest.raises(ValidationException, match="文件路径不允许"):
+            service.add_identity_doc_from_upload(
+                client_id=client.pk, doc_type="id_card", uploaded_file=upload, user=_lawyer(is_superuser=True)
+            )
+        assert not saved.exists()
 
 
 @pytest.mark.django_db

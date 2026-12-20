@@ -5,7 +5,8 @@ import { isLitigationType } from '@/lib/case-type'
 import { Input } from '@/components/ui/input'
 
 import { stageOptionsFor } from '../../contract-enums'
-import type { LawyerListItem } from '../../types'
+import { LawyerSelect } from './LawyerSelect'
+import { useLawyerChoices, type LawyerSource } from './use-lawyer-choices'
 
 /**
  * 子项目 = 后端的案件（`POST /cases/cases/full`）。
@@ -59,13 +60,14 @@ function SubProjectCard({
   index: number
   draft: SubProjectDraft
   stageOptions: { code: string; label: string }[]
-  lawyers: LawyerListItem[]
+  lawyers: LawyerSource
   onChange: (next: SubProjectDraft) => void
   onRemove: () => void
   canRemove: boolean
 }) {
   const patch = (key: keyof SubProjectDraft, value: string) => onChange({ ...draft, [key]: value })
-  const nameOf = (id: number) => lawyers.find((l) => l.id === id)?.real_name || `律师 #${id}`
+  const choices = useLawyerChoices(lawyers, draft.lawyerIds)
+  const { nameOf } = choices
 
   return (
     <div className="flex flex-col gap-2 rounded-ctl border border-border-subtle bg-surface px-2.5 py-2">
@@ -135,7 +137,7 @@ function SubProjectCard({
         />
       </div>
 
-      {lawyers.length > 0 ? (
+      {choices.remote || choices.options.length > 0 ? (
         <div className="flex flex-wrap items-center gap-1.5">
           {draft.lawyerIds.map((id) => (
             <span
@@ -153,24 +155,15 @@ function SubProjectCard({
               </button>
             </span>
           ))}
-          <select
-            aria-label={`子项目 ${index + 1} 指派律师`}
-            className="h-7 rounded-ctl border border-border-default bg-surface px-1 text-meta"
-            value=""
-            onChange={(e) => {
-              const id = Number(e.target.value)
-              if (id && !draft.lawyerIds.includes(id)) onChange({ ...draft, lawyerIds: [...draft.lawyerIds, id] })
+          <LawyerSelect
+            label={`子项目 ${index + 1} 指派律师`}
+            choices={choices}
+            value={null}
+            exclude={draft.lawyerIds}
+            onChange={(id) => {
+              if (!draft.lawyerIds.includes(id)) onChange({ ...draft, lawyerIds: [...draft.lawyerIds, id] })
             }}
-          >
-            <option value="">＋ 指派律师</option>
-            {lawyers
-              .filter((l) => !draft.lawyerIds.includes(l.id))
-              .map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.real_name || `律师 #${l.id}`}
-                </option>
-              ))}
-          </select>
+          />
         </div>
       ) : null}
     </div>
@@ -186,7 +179,7 @@ export function SubProjectList({
   onChange,
 }: {
   caseType: string
-  lawyers: LawyerListItem[]
+  lawyers: LawyerSource
   onChange: (payload: SubProjectPayload) => void
 }) {
   const [enabled, setEnabled] = useState(false)

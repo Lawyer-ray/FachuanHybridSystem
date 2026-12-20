@@ -16,8 +16,20 @@ from django.core.cache import cache
 from django.http import HttpRequest
 
 from apps.core.exceptions import RateLimitError
+from apps.core.infrastructure.cache import CACHE_ERRORS
 
 logger = logging.getLogger(__name__)
+
+
+def rate_limit_fail_open() -> bool:
+    """限流计数层故障时默认放行（fail-open），``FACHUAN_RL_FAIL_OPEN=0`` 改为 fail-closed。
+
+    为什么默认放行：缓存（Redis）抖动不等于攻击，把整站带限流的端点一起 500/403
+    的代价远大于「这一小段时间没限流」。要求严格拒绝的部署显式配 0。
+    同一开关同时约束 ``throttling.RateLimiter`` 与 ``middleware.token_rate_limit``。
+    """
+    raw = (os.environ.get("FACHUAN_RL_FAIL_OPEN", "1") or "1").strip().lower()
+    return raw not in ("0", "false", "no", "off")
 
 
 def _resolve_client_ip_header() -> str | None:
@@ -37,6 +49,38 @@ def _header_to_meta_key(header: str) -> str:
     if key == "REMOTE_ADDR" or key.startswith("HTTP_"):
         return key
     return f"HTTP_{key}"
+
+
+def _count_in_window(cache_key: str, *, timeout: int) -> int:
+    """窗口内计数 +1 并返回当前值（同步）。
+
+    口径：首次请求 ``add`` 建键记 1，后续每次 ``incr`` 原子自增。
+    ``add`` 与 ``incr`` 之间 key 恰好过期会让 ``incr`` 抛 ``ValueError``——此时重新
+    ``add`` 争建（仍是原子操作），失败（别的请求刚建好）就再 ``incr`` 一次；
+    不直接用 ``set`` 覆盖，否则会把并发请求已经计上的数抹掉（等于白送额度）。
+    生产是多 worker uvicorn，计数靠 ``REDIS_URL`` 指向的 Redis 共享（``add``/``incr``
+    在 Redis 上都是原子的），限流对所有 worker 一致生效。
+    """
+    if cache.add(cache_key, 1, timeout=timeout):
+        return 1
+    try:
+        return int(cache.incr(cache_key))
+    except ValueError:
+        if cache.add(cache_key, 1, timeout=timeout):
+            return 1
+        return int(cache.incr(cache_key))
+
+
+async def _acount_in_window(cache_key: str, *, timeout: int) -> int:
+    """``_count_in_window`` 的异步版（``aadd``/``aincr``，不阻塞事件循环）。"""
+    if await cache.aadd(cache_key, 1, timeout=timeout):
+        return 1
+    try:
+        return int(await cache.aincr(cache_key))
+    except ValueError:
+        if await cache.aadd(cache_key, 1, timeout=timeout):
+            return 1
+        return int(await cache.aincr(cache_key))
 
 
 class RateLimiter:
@@ -155,14 +199,17 @@ class RateLimiter:
         cache_key = f"{self.get_cache_key(request, key_func)}:{bucket}"
 
         count: int
-        if cache.add(cache_key, 1, timeout=self.window + 5):
-            count = 1
-        else:
-            try:
-                count = int(cache.incr(cache_key))
-            except ValueError:
-                cache.set(cache_key, 1, timeout=self.window + 5)
-                count = 1
+        try:
+            count = _count_in_window(cache_key, timeout=self.window + 5)
+        except CACHE_ERRORS:
+            # 计数层故障（Redis 抖动 / cache 未配置）：按开关决定放行还是拒绝。
+            # 放行时按 count=0 记（额度信息照旧下发，不假装已经用了多少）。
+            if rate_limit_fail_open():
+                logger.warning("限流计数失败（已忽略，本次放行）", exc_info=True)
+                count = 0
+            else:
+                logger.warning("限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
+                count = self.requests + 1
 
         remaining = max(0, self.requests - count)
         info = {
@@ -190,14 +237,16 @@ class RateLimiter:
         cache_key = f"{self.get_cache_key(request, key_func)}:{bucket}"
 
         count: int
-        if await cache.aadd(cache_key, 1, timeout=self.window + 5):
-            count = 1
-        else:
-            try:
-                count = int(await cache.aincr(cache_key))
-            except ValueError:
-                await cache.aset(cache_key, 1, timeout=self.window + 5)
-                count = 1
+        try:
+            count = await _acount_in_window(cache_key, timeout=self.window + 5)
+        except CACHE_ERRORS:
+            # 与同步版同口径：默认放行，FACHUAN_RL_FAIL_OPEN=0 时拒绝
+            if rate_limit_fail_open():
+                logger.warning("限流计数失败（已忽略，本次放行）", exc_info=True)
+                count = 0
+            else:
+                logger.warning("限流计数失败（FACHUAN_RL_FAIL_OPEN=0，本次拒绝）", exc_info=True)
+                count = self.requests + 1
 
         remaining = max(0, self.requests - count)
         info = {

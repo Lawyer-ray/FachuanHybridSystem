@@ -141,6 +141,21 @@ for name in sorted(fs & cs):
         if fresh_props[field] != committed_props[field]:
             FIELDS_CHANGED.append(f"{name}.{field}")
 
+# 顶层 tags 漂移：`_OPENAPI_TAGS` 是文档分组与中文描述的唯一来源（由 `NinjaAPI(openapi_extra=...)`
+# 注入）。2026-12-19 实测：api.py 新增 11 个 tag，paths/schemas/字段全一致 → 本脚本报「一致」，
+# 但 openapi.json 的 tags 少了那 11 条（前端文档按 tag 分组，缺了就是「文档里没这个分组」）。
+# 与 paths 一样受插件排除影响：插件会注册自己的 tag，缺席时只比「双方都有的 tag 的描述」。
+fresh_tags = {t.get("name"): t.get("description") for t in (fresh.get("tags") or []) if isinstance(t, dict)}
+committed_tags = {t.get("name"): t.get("description") for t in (committed.get("tags") or []) if isinstance(t, dict)}
+tags_added = sorted(set(fresh_tags) - set(committed_tags))
+tags_removed = sorted(set(committed_tags) - set(fresh_tags))
+tags_changed = sorted(n for n in (set(fresh_tags) & set(committed_tags)) if fresh_tags[n] != committed_tags[n])
+if exclude:
+    # 插件缺席时无法判定 tag 归属：只比共同 tag 的描述变化，不报增删
+    tags_added, tags_removed = [], []
+
+TAGS_ADDED, TAGS_REMOVED, TAGS_CHANGED = tags_added, tags_removed, tags_changed
+
 drift = bool(
     added_paths
     or removed_paths
@@ -149,12 +164,16 @@ drift = bool(
     or FIELDS_ADDED
     or FIELDS_REMOVED
     or FIELDS_CHANGED
+    or TAGS_ADDED
+    or TAGS_REMOVED
+    or TAGS_CHANGED
 )
 
 print(
     f"{'DRIFT' if drift else 'OK'}\t{len(added_paths)}\t{len(removed_paths)}\t"
     f"{len(added_schemas)}\t{len(removed_schemas)}\t{len(fp)}\t"
-    f"{len(FIELDS_ADDED)}\t{len(FIELDS_REMOVED)}\t{len(FIELDS_CHANGED)}"
+    f"{len(FIELDS_ADDED)}\t{len(FIELDS_REMOVED)}\t{len(FIELDS_CHANGED)}\t"
+    f"{len(TAGS_ADDED)}\t{len(TAGS_REMOVED)}\t{len(TAGS_CHANGED)}\t{len(fresh_tags)}"
 )
 for item in FIELDS_ADDED[:20]:
     print(f"ADD_FIELD\t{item}")
@@ -170,6 +189,12 @@ for name in added_schemas[:20]:
     print(f"ADD_SCHEMA\t{name}")
 for name in removed_schemas[:20]:
     print(f"DEL_SCHEMA\t{name}")
+for name in TAGS_ADDED[:20]:
+    print(f"ADD_TAG\t{name}")
+for name in TAGS_REMOVED[:20]:
+    print(f"DEL_TAG\t{name}")
+for name in TAGS_CHANGED[:20]:
+    print(f"CHG_TAG\t{name}")
 PY
 )"
 
@@ -182,11 +207,50 @@ TOTAL_PATHS="$(printf '%s' "$SUMMARY" | head -1 | cut -f6)"
 ADD_FIELDS="$(printf '%s' "$SUMMARY" | head -1 | cut -f7)"
 DEL_FIELDS="$(printf '%s' "$SUMMARY" | head -1 | cut -f8)"
 CHG_FIELDS="$(printf '%s' "$SUMMARY" | head -1 | cut -f9)"
+ADD_TAGS="$(printf '%s' "$SUMMARY" | head -1 | cut -f10)"
+DEL_TAGS="$(printf '%s' "$SUMMARY" | head -1 | cut -f11)"
+CHG_TAGS="$(printf '%s' "$SUMMARY" | head -1 | cut -f12)"
+TAGS="$(printf '%s' "$SUMMARY" | head -1 | cut -f13)"
 
 if [ "$MODE" = "json" ]; then
-  printf '{"status":"%s","added_paths":%s,"removed_paths":%s,"added_schemas":%s,"removed_schemas":%s,"total_paths":%s,"added_fields":%s,"removed_fields":%s,"changed_fields":%s}\n' \
-    "$STATUS" "$ADD_PATHS" "$DEL_PATHS" "$ADD_SCHEMAS" "$DEL_SCHEMAS" "$TOTAL_PATHS" "$ADD_FIELDS" "$DEL_FIELDS" "$CHG_FIELDS"
+  printf '{"status":"%s","added_paths":%s,"removed_paths":%s,"added_schemas":%s,"removed_schemas":%s,"total_paths":%s,"added_fields":%s,"removed_fields":%s,"changed_fields":%s,"added_tags":%s,"removed_tags":%s,"changed_tags":%s}\n' \
+    "$STATUS" "$ADD_PATHS" "$DEL_PATHS" "$ADD_SCHEMAS" "$DEL_SCHEMAS" "$TOTAL_PATHS" "$ADD_FIELDS" "$DEL_FIELDS" "$CHG_FIELDS" "$ADD_TAGS" "$DEL_TAGS" "$CHG_TAGS"
   [ "$STATUS" = "OK" ] && exit 0 || exit 1
+fi
+
+# 前端类型是否从**当前** openapi.json 生成（指纹缺失 / 不一致都算不同源）。
+TS_SAME=false
+if [ -f "$TS_TYPES" ]; then
+  RECORDED_HASH="$(grep -oE "${TS_SOURCE_MARKER}[[:space:]]+[0-9a-f]{64}" "$TS_TYPES" | tail -1 | awk '{print $2}' || true)"
+  if [ -n "$RECORDED_HASH" ] && [ "$RECORDED_HASH" = "$(sha256_of "$ARTIFACT")" ]; then
+    TS_SAME=true
+  fi
+fi
+
+# --write 的判定：产物漂移 **或** 前端类型不同源。
+# 为什么不能只在 STATUS=DRIFT 时写：2026-12-19 实测 `--write` 在 STATUS=OK 但 TS 指纹
+# 过期时走的是「OK 分支 → 报指纹错 → 提示跑 --write」→ 再跑 --write 仍走 OK 分支，
+# 死循环。把「需要刷新」抽成一个判据，OK 分支也能进去重建 TS。
+if [ "$MODE" = "write" ] && { [ "$STATUS" != "OK" ] || [ "$TS_SAME" != "true" ]; }; then
+  echo "→ 刷新产物…"
+  cp "$TMP_JSON" "$ARTIFACT" 2>/dev/null || cp "$TMP_JSON" "$ARTIFACT"
+  echo "   backend/openapi.json 已更新"
+  if [ -d "$REPO_ROOT/frontend/node_modules" ]; then
+    ( cd "$REPO_ROOT/frontend" && npx --no-install openapi-typescript ../backend/openapi.json -o src/types/api-schema.d.ts >/dev/null )
+    # 生成之后才能追加指纹：openapi-typescript 会整文件重写，写在前面的会被抹掉。
+    printf '\n// %s %s\n' "$TS_SOURCE_MARKER" "$(sha256_of "$ARTIFACT")" >>"$TS_TYPES"
+    echo "   frontend/src/types/api-schema.d.ts 已更新（含来源指纹）"
+  else
+    # 不能 exit 0：那只刷了一半产物，而「一半」正是历史上漏掉 TS 的成因。
+    echo "❌ frontend/node_modules 不存在，无法生成 TS 类型。" >&2
+    echo "   backend/openapi.json 已更新，但 api-schema.d.ts **仍是旧的**。" >&2
+    echo "   先修：cd frontend && pnpm install" >&2
+    echo "   再跑：bash scripts/check-openapi-fresh.sh --write" >&2
+    exit 2
+  fi
+  echo
+  echo "✅ 已刷新。请把两个产物文件与本次代码改动放在同一个提交里。"
+  exit 0
 fi
 
 if [ "$STATUS" = "OK" ]; then
@@ -211,7 +275,7 @@ if [ "$STATUS" = "OK" ]; then
     echo "   修复：bash scripts/check-openapi-fresh.sh --write 并提交两个产物" >&2
     exit 1
   fi
-  echo "✅ openapi 产物与代码一致（$TOTAL_PATHS 条路径），前端类型同源（${JSON_HASH:0:12}…）"
+  echo "✅ openapi 产物与代码一致（$TOTAL_PATHS 条路径 / $TAGS 个标签），前端类型同源（${JSON_HASH:0:12}…）"
   exit 0
 fi
 
@@ -223,30 +287,8 @@ fi
 echo "❌ openapi 产物与代码不一致（代码有、产物没有 / 或反过来的）"
 echo "   新增路径 $ADD_PATHS 条 / 删除路径 $DEL_PATHS 条 / 新增 schema $ADD_SCHEMAS 个 / 删除 schema $DEL_SCHEMAS 个"
 echo "   新增字段 $ADD_FIELDS 个 / 删除字段 $DEL_FIELDS 个 / 字段定义变更 $CHG_FIELDS 个"
-printf '%s' "$SUMMARY" | tail -n +2 | sed 's/^ADD_PATH/   + 路径/; s/^DEL_PATH/   - 路径/; s/^ADD_SCHEMA/   + 类型/; s/^DEL_SCHEMA/   - 类型/; s/^ADD_FIELD/   + 字段/; s/^DEL_FIELD/   - 字段/; s/^CHG_FIELD/   ~ 字段/'
-
-if [ "$MODE" = "write" ]; then
-  echo
-  echo "→ 刷新产物…"
-  cp "$TMP_JSON" "$ARTIFACT" 2>/dev/null || cp "$TMP_JSON" "$ARTIFACT"
-  echo "   backend/openapi.json 已更新"
-  if [ -d "$REPO_ROOT/frontend/node_modules" ]; then
-    ( cd "$REPO_ROOT/frontend" && npx --no-install openapi-typescript ../backend/openapi.json -o src/types/api-schema.d.ts >/dev/null )
-    # 生成之后才能追加指纹：openapi-typescript 会整文件重写，写在前面的会被抹掉。
-    printf '\n// %s %s\n' "$TS_SOURCE_MARKER" "$(sha256_of "$ARTIFACT")" >>"$TS_TYPES"
-    echo "   frontend/src/types/api-schema.d.ts 已更新（含来源指纹）"
-  else
-    # 不能 exit 0：那只刷了一半产物，而「一半」正是历史上漏掉 TS 的成因。
-    echo "❌ frontend/node_modules 不存在，无法生成 TS 类型。" >&2
-    echo "   backend/openapi.json 已更新，但 api-schema.d.ts **仍是旧的**。" >&2
-    echo "   先修：cd frontend && pnpm install" >&2
-    echo "   再跑：bash scripts/check-openapi-fresh.sh --write" >&2
-    exit 2
-  fi
-  echo
-  echo "✅ 已刷新。请把两个产物文件与本次代码改动放在同一个提交里。"
-  exit 0
-fi
+echo "   新增标签 $ADD_TAGS 个 / 删除标签 $DEL_TAGS 个 / 标签描述变更 $CHG_TAGS 个"
+printf '%s' "$SUMMARY" | tail -n +2 | sed 's/^ADD_PATH/   + 路径/; s/^DEL_PATH/   - 路径/; s/^ADD_SCHEMA/   + 类型/; s/^DEL_SCHEMA/   - 类型/; s/^ADD_FIELD/   + 字段/; s/^DEL_FIELD/   - 字段/; s/^CHG_FIELD/   ~ 字段/; s/^ADD_TAG/   + 标签/; s/^DEL_TAG/   - 标签/; s/^CHG_TAG/   ~ 标签/'
 
 cat >&2 <<'EOF'
 

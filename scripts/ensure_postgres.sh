@@ -13,6 +13,9 @@
 #      → 删除过期锁文件
 #   2. brew 服务处于 error / stopped → restart
 #
+# Linux / Ubuntu：没有 brew，不做自动修复；探测到本机 cluster 时打印
+# `pg_ctlcluster <ver> <cluster> start` 指引并等待就绪（不再以「未安装 Homebrew」直接判死）。
+#
 # 背景（2026-10-15 事故）：异常关机后自愈 restart 触发崩溃恢复，PG 15+ 在回放
 # WAL 前会先对整个数据目录 fsync（本机实测 10s+），固定 30s 等待耗尽即误报
 # 失败退出，而数据库 2 秒后就绪。故等待循环按 pg_isready 三态决策：
@@ -101,6 +104,29 @@ if [[ "${PG_HOST}" != "127.0.0.1" && "${PG_HOST}" != "localhost" && "${PG_HOST}"
   warn "目标 ${PG_HOST} 非本机，跳过自愈，仅等待 ${TIMEOUT}s…"
   for _ in $(seq 1 "${TIMEOUT}"); do is_ready && { ok "已就绪"; exit 0; }; sleep 1; done
   fail "远程 PostgreSQL ${PG_HOST}:${PG_PORT} 一直未就绪，请检查远端服务"
+  exit 1
+fi
+
+# ---------- 非 macOS（Linux / Ubuntu）：没有 brew，给出可执行的启动指引并等待 ----------
+if [[ "$(uname -s)" != "Darwin" ]]; then
+  warn "非 macOS 环境：跳过 brew 自愈（自动修复只覆盖 macOS + Homebrew）"
+  hint="请手动启动 PostgreSQL 后重试：sudo systemctl start postgresql"
+  if command -v pg_lsclusters >/dev/null 2>&1; then
+    cluster_line=$(pg_lsclusters -h 2>/dev/null | awk -v p="${PG_PORT}" '$3==p {print; exit}' || true)
+    if [[ -n "${cluster_line}" ]]; then
+      ver=$(printf '%s\n' "${cluster_line}" | awk '{print $1}')
+      name=$(printf '%s\n' "${cluster_line}" | awk '{print $2}')
+      status=$(printf '%s\n' "${cluster_line}" | awk '{print $4}')
+      if [[ "${status}" == "online" ]]; then
+        hint="本机集群 ${ver}/${name} 状态 online 但连接失败，请检查监听地址/pg_hba.conf（pg_lsclusters；日志 /var/log/postgresql/postgresql-${ver}-${name}.log）"
+      else
+        hint="检测到本机 PostgreSQL 集群 ${ver}/${name}（状态 ${status:-未知}），请运行：sudo pg_ctlcluster ${ver} ${name} start（或 sudo systemctl start postgresql）"
+      fi
+    fi
+  fi
+  log "${hint}"
+  wait_for_ready "${TIMEOUT}" "等待 PostgreSQL 就绪" && { ok "PostgreSQL 已就绪: ${PG_HOST}:${PG_PORT}"; exit 0; }
+  fail "PostgreSQL 仍不可用（${PG_HOST}:${PG_PORT}）。${hint}"
   exit 1
 fi
 

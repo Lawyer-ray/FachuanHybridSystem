@@ -23,7 +23,7 @@ class ZxfwFallbackMixin:  # pragma: no cover
 
     page: Page
 
-    task_id: int
+    task: Any
 
     def _save_page_state(self, name: str) -> dict[str, Any]:  # pragma: no cover
         if hasattr(super(), "_save_page_state"):
@@ -89,7 +89,7 @@ class ZxfwFallbackMixin:  # pragma: no cover
                 logger.info("[DEBUG] 已点击第 %s 个文书的下载按钮", doc_index)
             download = dl_info.value
             safe_name = sanitize_upload_filename(download.suggested_filename or filename_default)
-            abs_path, rel_path = media_download_target(self.task_id, safe_name)
+            abs_path, rel_path = media_download_target(int(self.task.id), safe_name)
             download.save_as(str(abs_path))
             logger.info("[DEBUG] 文件已保存: %s", rel_path)
             return rel_path
@@ -104,7 +104,7 @@ class ZxfwFallbackMixin:  # pragma: no cover
                 logger.info("[DEBUG] 通过备用 XPath 点击下载按钮")
             download = dl_info.value
             safe_name = sanitize_upload_filename(download.suggested_filename or filename_default)
-            abs_path, rel_path = media_download_target(self.task_id, safe_name)
+            abs_path, rel_path = media_download_target(int(self.task.id), safe_name)
             download.save_as(str(abs_path))
             return rel_path
         except Exception as e2:

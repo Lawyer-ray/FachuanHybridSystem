@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any
 from django.contrib import admin, messages
 
 from apps.contracts.models import Contract, ContractStatus
-from apps.core.exceptions import BusinessException
 
 logger = logging.getLogger("apps.contracts")
 
@@ -110,14 +109,10 @@ class ContractSaveMixin(_ContractSaveMixinBase):  # pragma: no cover
         if not getattr(contract, "id", None):
             return
 
-        try:
-            action_service = _get_contract_admin_action_service()
-            action_service.sync_case_assignments_from_contract(contract.id, user=getattr(request, "user", None))
-        except (BusinessException, RuntimeError, Exception) as e:
-            logger.exception(
-                "同步合同 %s 关联案件的律师指派失败: %s", contract.id, e, extra={"contract_id": contract.id}
-            )
-            messages.error(request, "同步关联案件律师指派失败: %(err)s" % {"err": e})
+        # 同步关联案件律师指派（异常向上抛：由 admin 外层事务整体回滚合同与关联案件指派，
+        # 与 save_model 一致，避免合同律师已改、案件指派仍是旧值的半更新被提交）
+        action_service = _get_contract_admin_action_service()
+        action_service.sync_case_assignments_from_contract(contract.id, user=getattr(request, "user", None))
 
     def delete_model(self, request: Any, obj: Any) -> None:  # pragma: no cover
         super().delete_model(request, obj)

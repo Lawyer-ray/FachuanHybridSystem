@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -78,6 +79,36 @@ def _isolated_registry() -> Any:
     registry_module.clear()
     yield
     registry_module.clear()
+
+
+@pytest.fixture(autouse=True)
+def _in_process_concurrency_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """容量闸门一律走进程内那层：本文件不碰真 Redis（开发机 .env 里有 REDIS_URL）。
+
+    闸门的 Redis 语义在 ``test_concurrency_gate.py`` 里对着 fake 逐条验；这里只需要
+    「木有 Redis」这个默认形态，否则同一用例在 CI 与开发机会跑出两种结论。
+    """
+    from apps.agent.services import event_bus
+
+    monkeypatch.setattr(event_bus, "raw_redis_client", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_central_broker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件不碰中央 Key Broker（开发机 .env 里有 FACHUAN_KEY_BROKER_URL，CI 没有）。
+
+    ``dsh_config.build_config`` 走 ``broker_health.effective_broker_url()``：配了 Broker 时
+    会把 base_url 改成 ``http://127.0.0.1:8012/v1``、api_key 固定成 ``broker-local``，
+    于是 ``test_maps_base_url_key_and_model`` 这类断言 provider 直连的用例在开发机上
+    失败、CI 上却绿。清掉 env 再复位状态机（否则前一个用例探活成功会留在 TTL 窗口里）。
+    """
+    from apps.core.llm import broker_health
+
+    for name in ("FACHUAN_KEY_BROKER_URL", "FACHUAN_KEY_BROKER_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    broker_health.reset_health_state()
+    yield
+    broker_health.reset_health_state()
 
 
 class TestIdentity:
@@ -807,6 +838,133 @@ class TestHarnessPool:
         assert pool.size == 0
 
 
+class TestHarnessPoolConcurrencyGate:
+    """dsh 后端接入容量闸门：多 worker 不能各开 8 个子进程（全机共用同一上限）。
+
+    ``DeepSeekHarness`` 在本类里换成不启子进程的桩：闸门逻辑与 SDK 无关，
+    真起 node runtime 会把单测拖成分钟级。
+    """
+
+    @staticmethod
+    def _stub_harness(monkeypatch: pytest.MonkeyPatch, *, start_error: BaseException | None = None) -> None:
+        from apps.agent.backends import dsh_backend as dsh_module
+
+        class _StubHarness:
+            def __init__(self, config: Any) -> None:
+                self.config = config
+                self.closed = False
+
+            def start(self) -> None:
+                if start_error is not None:
+                    raise start_error
+
+            def close(self) -> None:
+                self.closed = True
+
+        monkeypatch.setattr(dsh_module, "DeepSeekHarness", _StubHarness)
+
+    def test_gate_slot_is_held_while_open_and_returned_on_release(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._stub_harness(monkeypatch)
+        pool = _HarnessPool(max_size=1)
+        pool.acquire(_ctx(user_id=1), SimpleNamespace())
+        assert pool._gate.held == 1
+
+        pool.release(_ctx(user_id=1))
+        assert pool._gate.held == 0
+        assert pool.size == 0
+        pool.reset()  # join 后台关闭线程，别让它跨用例活着
+
+    def test_full_gate_rejects_with_busy_without_leaking_quota(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """全机闸门满 → ``BUSY``（可重试），且失败的那次不能留下配额。"""
+        from apps.agent.backends import BackendError, BackendErrorKind
+
+        self._stub_harness(monkeypatch)
+        pool = _HarnessPool(max_size=1)
+        # 另一个 worker（或本 worker 另一轮）已占满全机容量
+        assert pool._gate.try_acquire() is True
+
+        with pytest.raises(BackendError) as info:
+            pool.acquire(_ctx(user_id=2), SimpleNamespace())
+
+        assert info.value.kind == BackendErrorKind.BUSY
+        assert info.value.retryable is True
+        assert pool._gate.held == 1  # 只剩手动占的那一格，acquire 没泄漏
+        assert pool.size == 0
+        pool._gate.release()
+        assert pool._gate.held == 0
+
+    def test_same_session_and_pool_full_return_gate_slot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.agent.backends import BackendError
+
+        self._stub_harness(monkeypatch)
+        # 同会话上一轮仍在跑 → BUSY，刚占到的闸门配额必须还回去
+        pool = _HarnessPool(max_size=2)
+        pool._harnesses[(1, "sess-1")] = object()  # type: ignore[assignment]
+        with pytest.raises(BackendError):
+            pool.acquire(_ctx(user_id=1), SimpleNamespace())
+        assert pool._gate.held == 0
+
+        # 本进程池位已满（含后台关闭中的）→ BUSY，同样不能带走配额
+        pool2 = _HarnessPool(max_size=1)
+        pool2._harnesses[(9, "other")] = object()  # type: ignore[assignment]
+        with pytest.raises(BackendError):
+            pool2.acquire(_ctx(user_id=2), SimpleNamespace())
+        assert pool2._gate.held == 0
+
+    def test_start_failure_returns_gate_slot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from apps.agent.backends import BackendError, BackendErrorKind
+
+        self._stub_harness(monkeypatch, start_error=RuntimeError("runtime 起不来"))
+        pool = _HarnessPool(max_size=1)
+
+        with pytest.raises(BackendError) as info:
+            pool.acquire(_ctx(user_id=3), SimpleNamespace())
+
+        assert info.value.kind == BackendErrorKind.UNAVAILABLE
+        assert pool._gate.held == 0
+        assert pool.size == 0
+
+    def test_env_overrides_pool_gate_and_executor_capacity(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FACHUAN_DSH_MAX_RUNNING", "3")
+        pool = _HarnessPool()
+        assert pool._max_size == 3
+        assert pool._gate.size == 3
+        assert DshBackend()._executor._max_workers == 3
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [("", 8), ("0", 1), ("-4", 1), ("abc", 8), (" 12 ", 12)],
+    )
+    def test_env_invalid_values_fall_back(self, monkeypatch: pytest.MonkeyPatch, raw: str, expected: int) -> None:
+        from apps.agent.backends.dsh_backend import _max_running_from_env
+
+        monkeypatch.setenv("FACHUAN_DSH_MAX_RUNNING", raw)
+        assert _max_running_from_env() == expected
+
+    def test_pool_acquire_degrades_to_in_process_when_redis_fails(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Redis 报错时降级进程内信号量：仍能跑一轮，且不静默变成无上限。"""
+        from apps.agent.services import event_bus
+
+        class _BrokenRedis:
+            def eval(self, *_args: Any, **_kwargs: Any) -> Any:
+                raise RuntimeError("redis 不可用")
+
+        monkeypatch.setattr(event_bus, "raw_redis_client", lambda: _BrokenRedis())
+        self._stub_harness(monkeypatch)
+        pool = _HarnessPool(max_size=1)
+
+        with caplog.at_level(logging.WARNING):
+            pool.acquire(_ctx(user_id=4), SimpleNamespace())
+
+        assert pool._gate.held == 1
+        assert any("并发闸门 Redis 租约不可用" in r.message for r in caplog.records)
+        pool.release(_ctx(user_id=4))
+        assert pool._gate.held == 0
+        pool.reset()
+
+
 @pytest.fixture(autouse=True)
 def _no_dsh_profile_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
     """默认关闭 dsh profile 自动引导。
@@ -1184,7 +1342,7 @@ class TestThinkingConfiguration:
                 provider=_provider(default_model=model, enable_thinking=True),
             )
             assert isinstance(config, DshProviderConfig)
-            provider_patch = [path for path in config.patches if "provider" in path][0]
+            provider_patch = next(path for path in config.patches if "provider" in path)
             with open(provider_patch, encoding="utf-8") as handle:
                 text = handle.read()
             assert ("reasoningEfforts:" in text) is expected, model
@@ -1224,7 +1382,7 @@ class TestThinkingConfiguration:
                     and provider.supports_thinking("kimi-2.6")  # type: ignore[attr-defined]
                 ),
             )
-            provider_patch = [p for p in paths if "provider" in p][0]
+            provider_patch = next(p for p in paths if "provider" in p)
             with open(provider_patch, encoding="utf-8") as handle:
                 return "thinkingFormat" in handle.read()
 

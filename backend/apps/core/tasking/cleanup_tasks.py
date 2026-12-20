@@ -1,7 +1,7 @@
 """File cleanup tasks for temporary and export files.
 
 Scheduled via DjangoQTaskScheduler to periodically remove stale
-files from MEDIA_ROOT/tmp/ and MEDIA_ROOT/exports/.
+files from MEDIA_ROOT/tmp/, MEDIA_ROOT/temp/ and MEDIA_ROOT/exports/.
 """
 
 from __future__ import annotations
@@ -16,36 +16,52 @@ from django.db import DatabaseError
 
 logger = logging.getLogger("apps.core.tasking.cleanup")
 
+# 临时目录白名单：tmp/ 是通用临时目录，temp/ 是身份证合并检测失败时落盘的
+# 用户上传原图（apps/client/services/id_card_merge/image_io.py）。两者都是
+# 可丢弃的中间产物，必须一并清理，否则这批 PII 原图没有到期时间。
+TEMP_CLEANUP_DIR_NAMES = ("tmp", "temp")
+
 
 def cleanup_temp_files(max_age_hours: int = 24) -> dict[str, Any]:
-    """Remove files older than *max_age_hours* from ``MEDIA_ROOT/tmp/``.
+    """Remove files older than *max_age_hours* from the temp dirs (see ``TEMP_CLEANUP_DIR_NAMES``).
 
     Returns a summary dict with counts of removed/failed files.
     """
     media_root = Path(settings.MEDIA_ROOT)
-    tmp_dir = media_root / "tmp"
-
-    if not tmp_dir.is_dir():
-        logger.debug("tmp directory does not exist, skipping: %s", tmp_dir)
-        return {"removed": 0, "failed": 0, "skipped": True}
 
     import time
 
     cutoff = time.time() - max_age_hours * 3600
     removed = 0
     failed = 0
+    scanned_dirs: list[str] = []
 
-    for entry in tmp_dir.rglob("*"):
-        if not entry.is_file():
+    for dir_name in TEMP_CLEANUP_DIR_NAMES:
+        target_dir = media_root / dir_name
+        if not target_dir.is_dir():
+            logger.debug("%s directory does not exist, skipping: %s", dir_name, target_dir)
             continue
-        try:
-            if entry.stat().st_mtime < cutoff:
-                entry.unlink()
-                removed += 1
-        except OSError:
-            failed += 1
+        scanned_dirs.append(dir_name)
+        for entry in target_dir.rglob("*"):
+            if not entry.is_file():
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+                    removed += 1
+            except OSError:
+                failed += 1
 
-    logger.info("Cleaned tmp/: removed=%d failed=%d max_age_hours=%d", removed, failed, max_age_hours)
+    if not scanned_dirs:
+        return {"removed": 0, "failed": 0, "skipped": True}
+
+    logger.info(
+        "Cleaned %s: removed=%d failed=%d max_age_hours=%d",
+        "/".join(scanned_dirs),
+        removed,
+        failed,
+        max_age_hours,
+    )
     return {"removed": removed, "failed": failed, "skipped": False}
 
 

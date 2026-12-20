@@ -10,7 +10,6 @@ Requirements: 6.1-6.10, 10.1-10.6, 11.3, 15.3, 15.4, 15.6,
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import uuid
@@ -26,6 +25,7 @@ from django.db.models import QuerySet
 from django.utils import timezone
 from docx.document import Document as DocumentType
 
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.documents.services.generation.path_utils import safe_arcname
 from apps.documents.services.placeholders.fallback import (
     PLACEHOLDER_FALLBACK_VALUE,
@@ -269,7 +269,7 @@ class FillingService:
         filled_by: Any = None,
     ) -> Any:  # pragma: no cover
         """异步版本：文件 I/O + docx 操作在线程池中执行。"""
-        return await asyncio.to_thread(self.fill_template, template_id, case_id, party_id, custom_values, filled_by)
+        return await parallel_db(self.fill_template)(template_id, case_id, party_id, custom_values, filled_by)
 
     def fill_template(
         self,
@@ -817,7 +817,7 @@ class FillingService:
         filled_by: Any = None,
     ) -> Any:  # pragma: no cover
         """异步版本：批量文件 I/O 在线程池中执行。"""
-        return await asyncio.to_thread(self.batch_fill, case_id, template_ids, party_ids, custom_values, filled_by)
+        return await parallel_db(self.batch_fill)(case_id, template_ids, party_ids, custom_values, filled_by)
 
     def batch_fill(
         self,

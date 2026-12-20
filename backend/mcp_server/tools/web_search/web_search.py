@@ -825,14 +825,17 @@ def _yb_escalate_browser() -> bool:
     为什么真能救：腾讯的封禁是 **IP 级**（``/captcha/tcaptcha/unban``），人在浏览器里
     过完验证，本机 IP 立即解封，服务端下一个请求就恢复正常——不需要共享 cookie。
 
-    ``FACHUAN_SEARCH_ESCALATE_BROWSER``：``auto``（默认，仅 macOS 桌面）/ ``1`` 总是 /
-    ``0`` 从不。**共享 MCP 跑在无图形界面的服务器上时设 0**：那里弹窗没意义。
+    ``FACHUAN_SEARCH_ESCALATE_BROWSER``：``auto``（默认，macOS 或存在图形显示
+    ``DISPLAY`` / ``WAYLAND_DISPLAY`` 的 Linux 桌面）/ ``1`` 总是 / ``0`` 从不。
+    **共享 MCP 跑在无图形界面的服务器上时设 0**：那里弹窗没意义。
     """
     mode = os.getenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto").strip().lower()
     if mode in {"0", "false", "off", "no"}:
         return False
-    if mode in {"auto", ""} and sys.platform != "darwin":
-        return False
+    if mode in {"auto", ""}:
+        has_display = bool(os.environ.get("DISPLAY", "").strip() or os.environ.get("WAYLAND_DISPLAY", "").strip())
+        if sys.platform != "darwin" and not has_display:
+            return False
     try:
         return bool(webbrowser.open(_YB_SEARCH_URL, new=2))
     except (OSError, webbrowser.Error, RuntimeError) as exc:  # 弹窗失败绝不能影响检索主流程

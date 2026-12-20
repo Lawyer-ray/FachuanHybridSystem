@@ -14,6 +14,7 @@
  * 丢弃（2026-10 审查 F2）。
  */
 
+import { errMessage } from '@/lib/errors'
 import * as copilotApi from '../api'
 import {
   buildBizHintBlock,
@@ -87,8 +88,9 @@ export async function ensureSession(
     // （覆盖 `ownerKind`）；没选就是裸会话，与引入 Bot 之前逐字一致。
     const botId = get().selectedBotId ?? ''
     sessionId = (await copilotApi.createSession('', context ?? undefined, ownerKind, botId)).session_id
-  } catch {
-    set({ lastError: '创建会话失败，请稍后重试', sending: false })
+  } catch (error) {
+    const reason = get().selectedBotId ? errMessage(error, '请检查 Bot 及业务范围') : '请稍后重试'
+    set({ lastError: '创建会话失败，' + reason, sending: false })
     onQueued?.(false)
     return null
   }

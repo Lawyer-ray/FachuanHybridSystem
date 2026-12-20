@@ -8,10 +8,15 @@ from ninja.files import UploadedFile
 from apps.client.schemas import BindMergedDocIn, IdentityDocDetailOut, IdentityRecognizeOut, MergeIdCardManualIn
 from apps.core.exceptions import ValidationException
 from apps.core.infrastructure.throttling import rate_limit_from_settings
+from apps.core.services.storage_service import validate_upload
 
 logger = logging.getLogger(__name__)
 
 router = Router()
+
+# 安全审计 b-0081-f1：识别入口上传闸门，扩展名同 admin accept，上限同 save_uploaded_file（20MB）。
+RECOGNIZE_ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".jpg", ".jpeg", ".png", ".pdf"})
+RECOGNIZE_MAX_SIZE_BYTES: int = 20 * 1024 * 1024
 
 
 def _get_identity_doc_service() -> Any:
@@ -47,13 +52,19 @@ def _identity_request_user(request: Any) -> Any:
     return getattr(request, "auth", None) or getattr(request, "user", None)
 
 
-def _is_temp_media_path(path: str) -> bool:
-    """只接受身份证合并临时目录（temp/）下的图片路径，拒绝读取其他当事人 media 文件。"""
+def _is_temp_media_path(path: str, owner_id: Any) -> bool:
+    """只接受当前用户自己的身份证合并临时目录（temp/{user_id}/）下的图片路径。
+
+    临时图按上传者分目录存放（见 IdCardMergeService._save_temp_image），
+    必须比对归属段，否则任一认证用户可凭他人 temp 路径读走并删除对方证件图。
+    """
     normalized = (path or "").strip().lstrip("/")
     if normalized.startswith("media/"):
         normalized = normalized[len("media/") :]
     parts = [part for part in normalized.split("/") if part]
-    return len(parts) >= 2 and parts[0] == "temp" and ".." not in parts
+    if len(parts) < 3 or parts[0] != "temp" or ".." in parts:
+        return False
+    return owner_id is not None and parts[1] == str(owner_id)
 
 
 @router.post("/identity-doc/recognize", response=IdentityRecognizeOut)
@@ -65,7 +76,9 @@ async def recognize_identity_doc(  # pragma: no cover
     model: str | None = None,
 ) -> IdentityRecognizeOut:
     """识别证件信息"""
-    image_bytes = file.read()
+    # 安全审计 b-0081-f1：校验必须先于 read() 进内存（validate_upload 只读 name/size）。
+    validate_upload(file, allowed_extensions=RECOGNIZE_ALLOWED_EXTENSIONS, max_size_bytes=RECOGNIZE_MAX_SIZE_BYTES)
+    image_bytes = await sync_to_async(file.read)()  # 同步磁盘读移出事件循环线程
     service = _get_identity_extraction_service()
     normalized_doc_type = (doc_type or "").strip() or "auto"
     normalized_model = (model or "").strip() or None
@@ -119,7 +132,9 @@ def merge_id_card(  # pragma: no cover
 ) -> dict[str, Any]:
     """自动检测并合并身份证正反面为 PDF"""
     service = _get_id_card_merge_service()
-    result: dict[str, Any] = service.merge_id_card_with_detection(front_image, back_image)
+    result: dict[str, Any] = service.merge_id_card_with_detection(
+        front_image, back_image, user=_identity_request_user(request)
+    )
     return result
 
 
@@ -137,13 +152,15 @@ def merge_id_card_direct(  # pragma: no cover
 
 
 @router.post("/identity-docs/merge-id-card-manual")
+@rate_limit_from_settings("TASK", by_user=True)
 def merge_id_card_manual(  # pragma: no cover
     request: Any,
     data: MergeIdCardManualIn,
 ) -> dict[str, Any]:
     """手动指定四角坐标合并身份证"""
+    owner_id = getattr(_identity_request_user(request), "id", None)
     for label, path in (("正面", data.front_image_path), ("反面", data.back_image_path)):
-        if not _is_temp_media_path(path):
+        if not _is_temp_media_path(path, owner_id):
             raise ValidationException(
                 f"{label}图片路径不合法，请重新上传图片",
                 code="INVALID_IMAGE_PATH",

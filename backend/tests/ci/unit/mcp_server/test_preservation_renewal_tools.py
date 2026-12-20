@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -26,7 +27,11 @@ class _FakeClient:
 
     def download(self, path: str, *, method: str = "GET", **kwargs: Any) -> tuple[bytes, str, str]:
         self.downloaded.append((path, method, kwargs.get("json") or {}))
-        return b"DOCXBYTES", "续封申请书.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        return (
+            b"DOCXBYTES",
+            "续封申请书.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
 
     def get(self, path: str, **kwargs: Any) -> Any:
         self.requested.append((path, kwargs.get("params") or {}))
@@ -38,6 +43,17 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _FakeClient:
     client = _FakeClient()
     monkeypatch.setattr(tools, "client", client)
     return client
+
+
+@pytest.fixture
+def file_root(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """把允许读取的根收敛到 tmp_path。
+
+    默认白名单只放收件箱/上传目录（``FACHUAN_MCP_FILE_ROOTS`` 不配时），测试文件的 tmp 路径
+    不在里面，所以需要测试用到的用例都显式配上。
+    """
+    monkeypatch.setenv("FACHUAN_MCP_FILE_ROOTS", str(tmp_path))
+    return tmp_path
 
 
 def _draft() -> dict[str, Any]:
@@ -76,9 +92,9 @@ def _draft() -> dict[str, Any]:
     }
 
 
-def test_extract_uploads_every_file_under_files_field(fake: _FakeClient, tmp_path: Any) -> None:
-    first = tmp_path / "裁定书.pdf"
-    second = tmp_path / "告知书.pdf"
+def test_extract_uploads_every_file_under_files_field(fake: _FakeClient, file_root: Path) -> None:
+    first = file_root / "裁定书.pdf"
+    second = file_root / "告知书.pdf"
     first.write_bytes(b"%PDF-1")
     second.write_bytes(b"%PDF-2")
 
@@ -92,10 +108,63 @@ def test_extract_uploads_every_file_under_files_field(fake: _FakeClient, tmp_pat
     assert {entry[1][0] for entry in files} == {"裁定书.pdf", "告知书.pdf"}
 
 
+def test_extract_rejects_path_outside_allowed_roots(
+    fake: _FakeClient, file_root: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    outside = tmp_path_factory.mktemp("outside") / "案件卷宗.pdf"
+    outside.write_bytes(b"%PDF-1")
+
+    with pytest.raises(ValueError, match="不在允许读取的目录内"):
+        tools.extract_renewal_draft([str(outside)])
+
+    assert fake.uploaded == []
+
+
+def test_extract_rejects_symlink_escaping_allowed_root(fake: _FakeClient, file_root: Path) -> None:
+    outside = file_root.parent / "根外文件.pdf"
+    outside.write_bytes(b"%PDF-1")
+    link = file_root / "便捷方式.pdf"
+    link.symlink_to(outside)
+
+    # 根内的链接指向根外：解析后校验会拦，链接本身也直接拒
+    with pytest.raises(ValueError, match="符号链接"):
+        tools.extract_renewal_draft([str(link)])
+
+    assert fake.uploaded == []
+
+
+def test_extract_rejects_when_total_bytes_exceeded(
+    fake: _FakeClient, file_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert tools._MAX_FILE_BYTES == 20 * 1024 * 1024
+    assert tools._MAX_TOTAL_BYTES == 40 * 1024 * 1024
+    monkeypatch.setattr(tools, "_MAX_TOTAL_BYTES", 10)
+    first = file_root / "裁定书.pdf"
+    second = file_root / "告知书.pdf"
+    first.write_bytes(b"12345678")
+    second.write_bytes(b"12345678")
+
+    with pytest.raises(ValueError, match="合计不能超过"):
+        tools.extract_renewal_draft([str(first), str(second)])
+
+    assert fake.uploaded == []
+
+
+def test_extract_rejects_single_file_over_limit(
+    fake: _FakeClient, file_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tools, "_MAX_FILE_BYTES", 4)
+    too_big = file_root / "扫描件.pdf"
+    too_big.write_bytes(b"%PDF-1")
+
+    with pytest.raises(ValueError, match="单个文书不能超过"):
+        tools.extract_renewal_draft([str(too_big)])
+
+    assert fake.uploaded == []
+
+
 def test_update_recomputes_end_date_when_start_moves(fake: _FakeClient) -> None:
-    result = tools.update_renewal_draft(
-        _draft(), [{"path": "measures[0].freeze_start", "value": "2026-01-16"}]
-    )
+    result = tools.update_renewal_draft(_draft(), [{"path": "measures[0].freeze_start", "value": "2026-01-16"}])
 
     assert result["measures"][0]["freeze_start"] == "2026-01-16"
     # 旧止点必须被丢掉重算，否则律师改了起始日、纸上还印着去年的到期日

@@ -22,18 +22,26 @@ from .views_coercion import (
 logger = logging.getLogger("apps.cases")
 
 
-def _resolve_confined_temp_path(temp_file_path: str) -> Path | None:
-    """把请求传入的临时文件路径约束在 MEDIA_ROOT/case_documents/temp 之下。
+def _request_user_pk(request: HttpRequest) -> int | None:
+    """取当前请求用户的 id；匿名/无身份时返回 None（临时文件归属判定的输入）。"""
+    return getattr(getattr(request, "user", None), "pk", None)
+
+
+def _resolve_confined_temp_path(temp_file_path: str, owner_pk: int | None) -> Path | None:
+    """把请求传入的临时文件路径约束在 MEDIA_ROOT/case_documents/temp/<上传人>/ 之下。
 
     上传接口现在返回相对 MEDIA_ROOT 的路径（安全审计：不暴露服务器绝对路径），
     相对路径先拼到 MEDIA_ROOT 下再 resolve()；历史调用方传绝对路径的仍兼容。
     必须用 resolve() 后 is_relative_to 判断，不能用字符串前缀。
-    路径越界时返回 None，由调用方拒绝。
+    临时文件按上传人主子目录存放，这里按当前请求用户收敛，因此「拿到别人的临时
+    文件名」不足以解析别人的文书；没有用户身份或路径越界时返回 None，由调用方拒绝。
     """
     from django.conf import settings
 
+    if owner_pk is None:
+        return None
     media_root = Path(settings.MEDIA_ROOT).resolve()
-    allowed_dir = media_root / "case_documents" / "temp"
+    allowed_dir = media_root / "case_documents" / "temp" / str(owner_pk)
     raw = Path(temp_file_path)
     file_path = (media_root / raw).resolve() if not raw.is_absolute() else raw.resolve()
     if not file_path.is_relative_to(allowed_dir):
@@ -90,7 +98,7 @@ class CaseAdminDocumentParseMixin:  # pragma: no cover
             if temp_file_path:
                 # 临时文件模式（未保存到数据库）；路径必须约束在
                 # MEDIA_ROOT/case_documents/temp 下，防止任意文件读取
-                file_path_obj = _resolve_confined_temp_path(str(temp_file_path))
+                file_path_obj = _resolve_confined_temp_path(str(temp_file_path), _request_user_pk(request))
                 if file_path_obj is None:
                     return JsonResponse({"success": False, "error": "非法文件路径"}, status=400)
                 if not file_path_obj.exists():
@@ -249,6 +257,12 @@ class CaseAdminDocumentParseMixin:  # pragma: no cover
 
         from apps.core.exceptions import BusinessException
 
+        if request.method != "POST":
+            return JsonResponse({"success": False, "error": "仅支持 POST 请求"}, status=405)
+
+        if not self.has_change_permission(request):  # type: ignore[attr-defined]
+            return JsonResponse({"success": False, "error": "无权限"}, status=403)
+
         try:
             import json
 
@@ -259,7 +273,7 @@ class CaseAdminDocumentParseMixin:  # pragma: no cover
                 return JsonResponse({"success": False, "error": "缺少临时文件路径"}, status=400)
 
             # 防止 path traversal：解析路径必须在 MEDIA_ROOT/case_documents/temp 下
-            file_path = _resolve_confined_temp_path(str(temp_file_path))
+            file_path = _resolve_confined_temp_path(str(temp_file_path), _request_user_pk(request))
             if file_path is None:
                 return JsonResponse({"success": False, "error": "非法文件路径"}, status=400)
 
@@ -316,7 +330,11 @@ class CaseAdminDocumentParseMixin:  # pragma: no cover
             # 防止 path traversal：只保留文件名部分
             safe_name = Path(str(file.name or "")).name
             temp_filename = f"{uuid.uuid4().hex}_{safe_name}"
-            rel_path = f"case_documents/temp/{temp_filename}"
+            # 按上传人分目录：解析端点据此收敛，临时文件不再是全局共享命名空间
+            owner_pk = _request_user_pk(request)
+            if owner_pk is None:
+                return JsonResponse({"success": False, "error": "无权限"}, status=403)
+            rel_path = f"case_documents/temp/{owner_pk}/{temp_filename}"
 
             # 保存文件；返回相对 MEDIA_ROOT 的路径（安全审计：不暴露服务器绝对路径）
             saved_name = default_storage.save(rel_path, file)

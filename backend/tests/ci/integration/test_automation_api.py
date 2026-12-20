@@ -377,22 +377,23 @@ def test_batch_delete_sms(mock_build, authenticated_client):
 
 
 @pytest.mark.django_db
-@patch("apps.core.dependencies.build_performance_monitor_service")
-def test_performance_health(mock_build, authenticated_client):
-    mock_service = MagicMock()
-    mock_service.get_system_metrics.return_value = {
-        "status": "healthy",
-        "version": "1.0",
-    }
-    mock_build.return_value = mock_service
-
+def test_performance_health(authenticated_client):
     resp = authenticated_client.get("/api/v1/automation/performance/health")
     assert resp.status_code == 200
-    # 健康检查必须透传服务返回的系统指标
+    # 健康检查必须给出真实健康报告（status/alerts/thresholds），不是系统指标快照
     data = resp.json()
-    assert data["status"] == "healthy"
-    assert data["version"] == "1.0"
-    mock_service.get_system_metrics.assert_called_once()
+    assert data["status"] in {"healthy", "warning", "degraded", "unhealthy"}
+    assert "alerts" in data and "thresholds" in data
+
+
+@pytest.mark.django_db
+def test_performance_cache_and_resource_endpoints_match_their_declared_semantics(authenticated_client):
+    """cache-stats 必须含缓存维度，resource-usage 必须含并发锁与队列（而非 CPU/内存快照）"""
+    cache_stats = authenticated_client.get("/api/v1/automation/performance/cache-stats").json()["data"]
+    assert "hit_rate" in cache_stats
+
+    usage = authenticated_client.get("/api/v1/automation/performance/resource-usage").json()
+    assert {"active_locks", "queue_size", "config"} <= set(usage)
 
 
 # ===================================================================

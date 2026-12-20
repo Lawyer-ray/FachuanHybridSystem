@@ -11,7 +11,7 @@
 import logging
 from typing import Any
 
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 logger = logging.getLogger(__name__)
 
@@ -37,3 +37,5 @@ class Command(BaseCommand):
             logger.exception("download_ocr_models.handle: OCR 模型初始化失败")
             self.stdout.write(self.style.ERROR(f"模型初始化失败: {e}"))
             self.stdout.write("请检查网络连接后重试.")
+            # 以非 0 退出码结束,避免调用方把下载失败当成成功
+            raise CommandError(f"模型初始化失败: {e}") from e

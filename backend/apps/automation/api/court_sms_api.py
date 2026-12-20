@@ -4,9 +4,9 @@
 
 import asyncio
 import hmac
-import io
 import logging
 import os
+import tempfile
 import time
 import zipfile
 from datetime import datetime
@@ -165,8 +165,14 @@ def _device_rate_limit_ok(request: Any) -> bool:
 
     设备入口在公网且无用户身份，不限流就等于给了一个匿名写库接口；
     失败时 **fail-open**（缓存不可用时不拦短信，宁可漏限流也别丢法院通知）。
+
+    来源 IP 复用 ``RateLimiter.get_client_ip`` 的口径：只有 ``settings.DJANGO_CLIENT_IP_HEADER``
+    已配置、且直连对端属于 ``DJANGO_TRUSTED_PROXY_IPS`` 时才采信 ``CF-Connecting-IP`` 这种
+    客户端可写的头。原先无条件优先它，直连 origin 伪造不同的头值就能每次落进新桶。
     """
     from django.core.cache import cache
+
+    from apps.core.infrastructure.throttling import RateLimiter
 
     try:
         limit = int(os.environ.get(DEVICE_RATE_LIMIT_ENV, "") or DEVICE_RATE_LIMIT_DEFAULT)
@@ -175,8 +181,8 @@ def _device_rate_limit_ok(request: Any) -> bool:
     if limit <= 0:
         return True
 
-    meta = getattr(request, "META", None) or {}
-    ip = str(meta.get("HTTP_CF_CONNECTING_IP") or meta.get("REMOTE_ADDR") or "unknown")
+    meta = getattr(request, "META", None)
+    ip = RateLimiter().get_client_ip(request) if isinstance(meta, dict) else "unknown"
     minute = int(time.time() // 60)
     key = f"courtsms_device_rl:{ip}:{minute}"
     try:
@@ -611,6 +617,22 @@ async def copy_documents_to_clipboard(  # pragma: no cover
     return CourtSMSCopyDocsOut(success=True, copied=copied, reason=None)
 
 
+# 批量下载 ZIP 的闸门（b-0039-f8）：references 含案件日志长期累积的全部附件，不设上限时一次请求把整个候选集读进进程内存
+COURT_SMS_DOCUMENTS_ZIP_MAX_FILES = 200
+COURT_SMS_DOCUMENTS_ZIP_MAX_TOTAL_BYTES = 200 * 1024 * 1024
+
+
+def new_court_sms_zip_buffer(file_paths: list[Path]) -> tempfile.SpooledTemporaryFile[bytes]:
+    """批量下载 ZIP 的缓冲：超件数/总字节抛 ValidationException，超 32MB 自动落临时文件。"""
+    from apps.core.exceptions import ValidationException
+
+    if len(file_paths) > COURT_SMS_DOCUMENTS_ZIP_MAX_FILES:
+        raise ValidationException(f"一次最多下载 {COURT_SMS_DOCUMENTS_ZIP_MAX_FILES} 份文书", "COURT_SMS_ZIP_TOO_MANY_FILES")
+    if sum(fp.stat().st_size for fp in file_paths) > COURT_SMS_DOCUMENTS_ZIP_MAX_TOTAL_BYTES:
+        raise ValidationException("一次最多下载 200MB 文书", "COURT_SMS_ZIP_TOO_LARGE")
+    return tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+
+
 @router.get("/court-sms/{sms_id}/documents/download-all")
 async def download_all_documents(request: Any, sms_id: int) -> FileResponse:  # pragma: no cover
     """批量下载关联文书（ZIP）"""
@@ -634,8 +656,8 @@ async def download_all_documents(request: Any, sms_id: int) -> FileResponse:  # 
     if not existing_files:
         raise Http404("没有可下载的文书文件")
 
-    def _build_zip() -> io.BytesIO:
-        zip_buffer = io.BytesIO()
+    def _build_zip() -> tempfile.SpooledTemporaryFile[bytes]:
+        zip_buffer = new_court_sms_zip_buffer(existing_files)
         name_count: dict[str, int] = {}
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             for fp in existing_files:

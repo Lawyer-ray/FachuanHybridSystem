@@ -882,6 +882,57 @@
               "type": "boolean"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "ids",
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "maxItems": 100,
+                  "minItems": 1,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ids"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "before_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 500,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -910,7 +961,7 @@
             }
           }
         },
-        "description": "律师列表。\n\n- slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做\n  「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。\n  全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。",
+        "description": "按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。\n\nslim=true 仅返回 id、real_name、phone、license_no、law_firm_name。\n项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和\nbefore_id 翻页，传上一页最后一个 ID，不查总数。",
         "tags": [
           "律师管理"
         ],
@@ -3837,7 +3888,7 @@
             }
           }
         },
-        "description": "获取案件列表（contract_id 可按合同过滤，供前端详情按需加载）\n\n限额策略（返回信封保持裸数组，供前端 workbench/material-prep 现状消费）：\n- 显式传 limit 时按它截断，上限 2000（向后兼容，上限内任意 limit 均生效）；\n- 未传 limit 时应用默认上限 200——含带过滤参数的宽过滤（如 status=active），\n  防止单请求全表序列化。窄过滤消费方（contract_id 明细）结果集远小于 200，不受影响。\n- offset（默认 0）供 MCP 信封 truncated=true 时续取；不传行为不变。\n\n瘦身与总数（两个都是**可选增量**，不传时与历史响应逐字节一致）：\n- slim=true：列表项换成 CaseSlimOut（标量列与 CaseOut 同口径，剔除 7 个嵌套\n  集合：parties / assignments / logs / case_numbers / supervising_authorities /\n  chats / contacts）。预取同步裁剪，否则 SQL 一条也不省。\n- with_total=true：总量走**响应头 X-Total-Count**（真实总数，不受 limit/offset\n  影响），响应体不变。\n\n服务端分页的两个下推参数（同样不传时行为不变）：\n- search=<kw>：name 或 cause_of_action 含关键词（icontains，大小写不敏感）。\n- sort=filable_first：待立案优先（无案号且 status=active 的排在前，同组内\n  id DESC）；其他值一律当作没传，保持默认 -id。\n**为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在\n前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。\n两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则\nX-Total-Count 与翻页对不上。case_number 分支保持历史行为（不切片、不排序），\n这两个参数只作用于列表分支。\n\n╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗\n║ 本端点已有 3 个消费方直接按裸数组消费：                      ║\n║   frontend/src/features/workbench（按 contract_id 拉案件明细）      ║\n║   frontend/src/features/material-prep                          ║\n║   MCP 信封（旧 offset 续取路径）                                ║\n║ 明文改信封 = 三个消费方同时红，且前端类型是生成物。总数是新增的     ║\n║ 可选信息，放在响应头就能拿到，没必要为它换整个信封。              ║\n╚════════════════════════════════════════════╝",
+        "description": "获取案件列表（contract_id 可按合同过滤，供前端详情按需加载）\n\n限额策略（返回信封保持裸数组，供前端 workbench/material-prep 现状消费）：\n- 显式传 limit 时按它截断，上限 2000（向后兼容，上限内任意 limit 均生效）；\n- 未传 limit 时应用默认上限 200——含带过滤参数的宽过滤（如 status=active），\n  防止单请求全表序列化。窄过滤消费方（contract_id 明细）结果集远小于 200，不受影响。\n- offset（默认 0）供 MCP 信封 truncated=true 时续取；不传行为不变。\n\n瘦身与总数（两个都是**可选增量**，不传时与历史响应逐字节一致）：\n- slim=true：列表项换成 CaseSlimOut（标量列与 CaseOut 同口径，剔除 7 个嵌套\n  集合：parties / assignments / logs / case_numbers / supervising_authorities /\n  chats / contacts）。预取同步裁剪，否则 SQL 一条也不省。\n- with_total=true：总量走**响应头 X-Total-Count**（真实总数，不受 limit/offset\n  影响），响应体不变。\n\n服务端分页的两个下推参数（同样不传时行为不变）：\n- search=<kw>：name 或 cause_of_action 含关键词（icontains，大小写不敏感）。\n- sort=filable_first：待立案优先（无案号且 status=active 的排在前，同组内\n  id DESC）；其他值一律当作没传，保持默认 -id。\n**为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在\n前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。\n两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则\nX-Total-Count 与翻页对不上。case_number 分支同样受 limit/offset 约束\n（不排序），search/sort 这两个参数只作用于列表分支。\n\n╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗\n║ 本端点已有 3 个消费方直接按裸数组消费：                      ║\n║   frontend/src/features/workbench（按 contract_id 拉案件明细）      ║\n║   frontend/src/features/material-prep                          ║\n║   MCP 信封（旧 offset 续取路径）                                ║\n║ 明文改信封 = 三个消费方同时红，且前端类型是生成物。总数是新增的     ║\n║ 可选信息，放在响应头就能拿到，没必要为它换整个信封。              ║\n╚════════════════════════════════════════════╝",
         "tags": [
           "案件管理"
         ],
@@ -8715,6 +8766,16 @@
               "type": "integer"
             },
             "required": true
+          },
+          {
+            "in": "query",
+            "name": "confirm",
+            "schema": {
+              "default": false,
+              "title": "Confirm",
+              "type": "boolean"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -8722,7 +8783,7 @@
             "description": "OK"
           }
         },
-        "description": "删除收款记录",
+        "description": "删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）",
         "tags": [
           "合同收款"
         ],
@@ -13117,7 +13178,7 @@
             }
           }
         },
-        "description": "排队代收一条送达（短信 + 手机号后四位）。\n\n返回的 `mode` 是**预计**取数方式；真正的结果从\n`GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。",
+        "description": "排队代收一条送达（短信 + 手机号后四位）。\n\n返回的 `mode` 是**预计**取数方式；真正的结果从\n`GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。\n\n每次调用都入队一个 Django-Q 任务，浏览器模式要起 Chromium（见 `services/sms/collect/jobs.py`），\n所以挂 TASK 桶限流——与 `cases`/`contracts`/`contract_review` 的入队类端点同一个口径。",
         "tags": [
           "法院短信处理"
         ],
@@ -19183,6 +19244,45 @@
             "JWTOrSessionAuth": []
           }
         ]
+      },
+      "patch": {
+        "operationId": "apps_message_hub_api_inbox_api_update_draft_status",
+        "summary": "Update Draft Status",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "message_id",
+            "schema": {
+              "title": "Message Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "只打标材料包状态（status / assign），draft_state 的其余字段服务端合并。\n\n前端曾走「GET 详情取整份 draft_state → 拼接 → 整份 PUT /draft」的读-改-写：\nGET 与 PUT 之间落地的草稿（阅读器防抖保存、另一 tab）会被旧快照整份覆盖，\n打标报成功但拆分结果静默丢失。",
+        "tags": [
+          "收件箱"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftStatusIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
       }
     },
     "/api/v1/inbox/messages/{message_id}": {
@@ -22951,7 +23051,7 @@
             }
           }
         },
-        "description": "创建文件模板",
+        "description": "创建文件模板（全局配置，仅管理员，安全审计 b-0171-f1）",
         "tags": [
           "文件模板"
         ],
@@ -23070,7 +23170,7 @@
             }
           }
         },
-        "description": "更新文件模板",
+        "description": "更新文件模板（全局配置，仅管理员，安全审计 b-0171-f1）",
         "tags": [
           "文件模板"
         ],
@@ -23118,7 +23218,7 @@
             }
           }
         },
-        "description": "删除文件模板(软删除)",
+        "description": "删除文件模板(软删除，全局配置，仅管理员，安全审计 b-0171-f1)",
         "tags": [
           "文件模板"
         ],
@@ -32011,6 +32111,47 @@
         ]
       }
     },
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+      "get": {
+        "operationId": "apps_agent_api_attachment_api_download_session_attachment",
+        "summary": "下载本会话的原件或生成文件",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "attachment_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Attachment Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "Agent 附件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent/attachments/{attachment_id}/content": {
       "get": {
         "operationId": "apps_agent_api_attachment_api_get_attachment_content",
@@ -36949,7 +37090,7 @@
         "type": "object"
       },
       "LawyerSlimOut": {
-        "description": "列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。\n\n办案主页等列表页要按 500 人全量映射团队信息，但只需要这四个字段；\n完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL\n（每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条\n累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。",
+        "description": "列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。\n\n办案主页等列表页按指派人 ID 补齐团队信息，只需要这四个字段；\n完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL\n（每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条\n累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。",
         "properties": {
           "id": {
             "anyOf": [
@@ -37668,7 +37809,7 @@
         "type": "object"
       },
       "ClientOut": {
-        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。\n\n2026-12 当事人 360 上线时扩了 case_count / contract_count /\nidentity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，\n旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，\n未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。",
+        "description": "客户输出 Schema\n\n证件号原样出参（2026-10 产品决策：本机部署、律师办案需要完整证件号填文书，\n此前安全审计加的「前 3 后 4」打码已撤除）。\n\n2026-12 当事人 360 上线时扩了 case_count / contract_count /\nidentity_doc_status / created_at / updated_at：新增字段只加不删，\n旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，\n未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。",
         "properties": {
           "id": {
             "anyOf": [
@@ -56089,6 +56230,31 @@
         "title": "DraftIn",
         "type": "object"
       },
+      "DraftStatusIn": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "assign": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assign"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "DraftStatusIn",
+        "type": "object"
+      },
       "MessageRenameOut": {
         "description": "消息重命名确认（返回更新后的标题）。",
         "properties": {
@@ -63836,6 +64002,7 @@
         "description": "在审查任务的产物上落一处修订痕迹。",
         "properties": {
           "task_id": {
+            "format": "uuid",
             "title": "Task Id",
             "type": "string"
           },
@@ -69714,6 +69881,17 @@
               }
             ],
             "title": "Contract Id"
+          },
+          "bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bot Id"
           }
         },
         "required": [
@@ -74345,6 +74523,14 @@
       "description": "服务器资源使用与监控"
     },
     {
+      "name": "仪表盘",
+      "description": "工作台仪表盘统计"
+    },
+    {
+      "name": "全局搜索",
+      "description": "跨业务全局搜索"
+    },
+    {
       "name": "JWT认证",
       "description": "JWT 令牌获取与验证"
     },
@@ -74383,6 +74569,10 @@
     {
       "name": "客户导入",
       "description": "批量导入客户数据"
+    },
+    {
+      "name": "客户上传链接",
+      "description": "客户自助上传材料链接"
     },
     {
       "name": "案件管理",
@@ -74465,6 +74655,10 @@
       "description": "AI 合同审查"
     },
     {
+      "name": "回传件核对",
+      "description": "回传件与原件差异核对"
+    },
+    {
       "name": "文件模板",
       "description": "文档模板管理"
     },
@@ -74493,6 +74687,10 @@
       "description": "财产保全材料生成"
     },
     {
+      "name": "续封申请书",
+      "description": "财产保全续封申请书生成"
+    },
+    {
       "name": "案件模板下载",
       "description": "案件模板文件下载"
     },
@@ -74515,6 +74713,10 @@
     {
       "name": "案例检索",
       "description": "法律案例检索"
+    },
+    {
+      "name": "域外法查明",
+      "description": "东盟域外法条查明与核验"
     },
     {
       "name": "梳理聊天记录",
@@ -74561,6 +74763,10 @@
       "description": "OA 系统文书盖章申请"
     },
     {
+      "name": "OA归档",
+      "description": "OA 系统文书归档"
+    },
+    {
       "name": "要素式转换",
       "description": "传统文书转要素式文书"
     },
@@ -74575,6 +74781,14 @@
     {
       "name": "文档处理",
       "description": "文档内容提取与处理"
+    },
+    {
+      "name": "文档解析",
+      "description": "文档版面解析（MinerU / Textin）"
+    },
+    {
+      "name": "DOC 转 DOCX",
+      "description": "DOC 文档转 DOCX"
     },
     {
       "name": "自动命名",
@@ -74623,6 +74837,14 @@
     {
       "name": "收件箱",
       "description": "消息收件箱"
+    },
+    {
+      "name": "快递查询",
+      "description": "快递物流轨迹查询"
+    },
+    {
+      "name": "任务队列",
+      "description": "后台任务队列查询"
     },
     {
       "name": "案件工作人员",

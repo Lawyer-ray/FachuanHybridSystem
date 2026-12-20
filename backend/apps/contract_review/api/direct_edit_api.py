@@ -71,8 +71,9 @@ def _resolve_target(contract_id: int | None, case_id: int | None) -> tuple[str, 
 def _load_paragraph_context(kind: str, owner_id: int, subpath: str, selection: str, user: Any) -> tuple[str, str]:
     """取选区所在段落，切出前后文给模型。
 
-    失败一律返回空上下文：上下文是「让改写更贴合语境」的加分项，
-    取不到（文件被移走、权限刚好变了、docx 解析失败）不该让整次改写失败。
+    解析失败返回空上下文：上下文是「让改写更贴合语境」的加分项，
+    取不到（文件被移走、docx 解析失败）不该让整次改写失败；权限拒绝（ACL）例外，
+    必须上抛——那是 /suggest 唯一的对象级鉴权点（与 /apply、/patch/propose 同口径）。
     """
     from io import BytesIO
 
@@ -80,6 +81,7 @@ def _load_paragraph_context(kind: str, owner_id: int, subpath: str, selection: s
 
     from apps.contract_review.services.review.direct_edit_service import _browse, locate_paragraph
     from apps.contract_review.services.review.direct_editor import compute_context
+    from apps.core.exceptions import NotFoundError, PermissionDenied
 
     try:
         browse = _browse(kind)
@@ -98,6 +100,9 @@ def _load_paragraph_context(kind: str, owner_id: int, subpath: str, selection: s
         from apps.contract_review.services.formatting.docx_revision_tool import visible_text
 
         return compute_context(visible_text(para), selection)
+    except (NotFoundError, PermissionDenied):
+        # ACL 拒绝/文件不存在不允许降级成「空上下文」：这里是 /suggest 唯一的对象级鉴权点
+        raise
     except Exception:
         logger.warning(
             "划词直改：取上下文失败（不影响改写）kind=%s owner=%s subpath=%s", kind, owner_id, subpath, exc_info=True

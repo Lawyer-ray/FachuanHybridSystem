@@ -16,10 +16,13 @@ from decimal import Decimal
 import pytest
 from django.db import IntegrityError, transaction
 from django.db.models import ProtectedError
+from django.utils import timezone
 
 from apps.cases.models import CaseAccessGrant, CaseAssignment
 from apps.client.models import ClientIdentityDoc
 from apps.contracts.models import ContractAssignment, ContractPayment, Invoice, SupplementaryAgreement
+from apps.contracts.models import PaymentIntake
+from apps.message_hub.models import InboxMessage, MessageSource
 from apps.testing.factories import CaseFactory, ClientFactory, ContractFactory, LawyerFactory
 
 
@@ -99,3 +102,31 @@ class TestLawyerDeleteProtection:
             assignment.delete()
         lawyer.delete()
         assert not CaseAssignment.objects.filter(case=case).exists()
+
+
+@pytest.mark.django_db
+class TestPaymentIntakeStatusPaymentInvariant:
+    """chk_paymentintake_confirmed_has_payment：非 confirmed 行的 payment 必须为空。
+
+    已确认行的「有 payment + 有归属项目」由 intake_service 的确认/撤销流程覆盖；
+    这里只锁定注释声明、旧谓词漏掉的那半边——非 confirmed 恒真的分支。
+    """
+
+    @pytest.fixture
+    def message(self, db) -> InboxMessage:
+        source = MessageSource.objects.create(display_name="测试邮箱", sync_since=timezone.now())
+        return InboxMessage.objects.create(source=source, message_id="constraint-1", received_at=timezone.now())
+
+    def test_pending_intake_with_payment_rejected(self, message: InboxMessage):
+        """绕开 intake_service 的后台/脚本写入落「pending + payment」必须被 DB 拒。"""
+        payment = ContractPayment.objects.create(
+            contract=ContractFactory(), amount=Decimal("2400"), received_at=date(2026, 4, 1)
+        )
+        with pytest.raises(IntegrityError), transaction.atomic():
+            PaymentIntake.objects.create(
+                inbox_message=message,
+                dedupe_key="constraint-k1",
+                amount=Decimal("2400"),
+                received_at=date(2026, 4, 1),
+                payment=payment,
+            )

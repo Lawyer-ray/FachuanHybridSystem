@@ -105,7 +105,13 @@ class FachuanClient:
         self._expires_at: float = 0.0
         self._lock = threading.Lock()
         # trust_env=False: 绕过系统代理，直连后端（避免 macOS 代理工具对 localhost 返回 502）
-        self._http = httpx.Client(base_url=config.BASE_URL, timeout=60, trust_env=False)
+        # 显式连接池：httpx 默认 max_connections=100 / keepalive=20，并发 MCP 工具下易频繁建连
+        self._http = httpx.Client(
+            base_url=config.BASE_URL,
+            timeout=60,
+            trust_env=False,
+            limits=httpx.Limits(max_connections=256, max_keepalive_connections=128),
+        )
 
     def _obtain_token(self) -> None:
         last_exc: Exception | None = None

@@ -551,11 +551,11 @@ export interface paths {
         };
         /**
          * List Lawyers
-         * @description 律师列表。
+         * @description 按 ID 倒序列出可见律师，不传分页参数时兼容原有的前 500 条。
          *
-         *     - slim=true 只回 id/real_name/phone/license_no/law_firm_name——列表页做
-         *       「lawyer_id → 人名电话执业证」映射就够，不需要文件签 URL 与律所嵌套对象。
-         *       全量 500 人时省掉 1000 次存储签名 + 嵌套 DTO 构建。
+         *     slim=true 仅返回 id、real_name、phone、license_no、law_firm_name。
+         *     项目页用重复的 ids 参数按需补资料（至多 100 个），选人时用 search 和
+         *     before_id 翻页，传上一页最后一个 ID，不查总数。
          */
         get: operations["apps_organization_api_lawyer_api_list_lawyers"];
         put?: never;
@@ -1499,8 +1499,8 @@ export interface paths {
          *     **为什么下推**：列表页要做服务端分页，如果关键词过滤与「待立案优先」还留在
          *     前端，它们只会作用于当前页——分页一上，前端过滤就是在错误的子集上过滤。
          *     两个参数都必须同时进 list_cases 与 count_cases（同一套过滤口径），否则
-         *     X-Total-Count 与翻页对不上。case_number 分支保持历史行为（不切片、不排序），
-         *     这两个参数只作用于列表分支。
+         *     X-Total-Count 与翻页对不上。case_number 分支同样受 limit/offset 约束
+         *     （不排序），search/sort 这两个参数只作用于列表分支。
          *
          *     ╔═ 为什么不把裸数组改成 {items, total} 信封 ═╗
          *     ║ 本端点已有 3 个消费方直接按裸数组消费：                      ║
@@ -3148,7 +3148,7 @@ export interface paths {
         post?: never;
         /**
          * Delete Payment
-         * @description 删除收款记录
+         * @description 删除收款记录（confirm=true 为二次确认，须显式声明为 query 参数以保证 OpenAPI 可见）
          */
         delete: operations["apps_contracts_api_contractpayment_api_delete_payment"];
         options?: never;
@@ -5355,6 +5355,9 @@ export interface paths {
          *
          *     返回的 `mode` 是**预计**取数方式；真正的结果从
          *     `GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。
+         *
+         *     每次调用都入队一个 Django-Q 任务，浏览器模式要起 Chromium（见 `services/sms/collect/jobs.py`），
+         *     所以挂 TASK 桶限流——与 `cases`/`contracts`/`contract_review` 的入队类端点同一个口径。
          */
         post: operations["apps_automation_api_court_sms_collect_api_start_collect"];
         delete?: never;
@@ -7994,7 +7997,15 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Update Draft Status
+         * @description 只打标材料包状态（status / assign），draft_state 的其余字段服务端合并。
+         *
+         *     前端曾走「GET 详情取整份 draft_state → 拼接 → 整份 PUT /draft」的读-改-写：
+         *     GET 与 PUT 之间落地的草稿（阅读器防抖保存、另一 tab）会被旧快照整份覆盖，
+         *     打标报成功但拆分结果静默丢失。
+         */
+        patch: operations["apps_message_hub_api_inbox_api_update_draft_status"];
         trace?: never;
     };
     "/api/v1/inbox/messages/{message_id}": {
@@ -9718,7 +9729,7 @@ export interface paths {
         put?: never;
         /**
          * Create Document Template
-         * @description 创建文件模板
+         * @description 创建文件模板（全局配置，仅管理员，安全审计 b-0171-f1）
          */
         post: operations["apps_documents_api_document_api_create_document_template"];
         delete?: never;
@@ -9761,13 +9772,13 @@ export interface paths {
         get: operations["apps_documents_api_document_api_get_document_template"];
         /**
          * Update Document Template
-         * @description 更新文件模板
+         * @description 更新文件模板（全局配置，仅管理员，安全审计 b-0171-f1）
          */
         put: operations["apps_documents_api_document_api_update_document_template"];
         post?: never;
         /**
          * Delete Document Template
-         * @description 删除文件模板(软删除)
+         * @description 删除文件模板(软删除，全局配置，仅管理员，安全审计 b-0171-f1)
          */
         delete: operations["apps_documents_api_document_api_delete_document_template"];
         options?: never;
@@ -14055,6 +14066,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agent/sessions/{session_id}/attachments/{attachment_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 下载本会话的原件或生成文件 */
+        get: operations["apps_agent_api_attachment_api_download_session_attachment"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent/attachments/{attachment_id}/content": {
         parameters: {
             query?: never;
@@ -16281,7 +16309,7 @@ export interface components {
          * LawyerSlimOut
          * @description 列表瘦身版：只供「lawyer_id → 人名/电话/执业证/律所名」的映射消费。
          *
-         *     办案主页等列表页要按 500 人全量映射团队信息，但只需要这四个字段；
+         *     办案主页等列表页按指派人 ID 补齐团队信息，只需要这四个字段；
          *     完整 LawyerOut 还带 license_pdf_url / avatar_url 两个文件签 URL
          *     （每个都要走存储后端取签名）加 law_firm_detail 整个嵌套对象，几百条
          *     累起来是纯浪费。law_firm_name 平铺成字符串替代嵌套对象。
@@ -16502,7 +16530,7 @@ export interface components {
          *     此前安全审计加的「前 3 后 4」打码已撤除）。
          *
          *     2026-12 当事人 360 上线时扩了 case_count / contract_count /
-         *     identity_doc_status / archived_at / created_at / updated_at：新增字段只加不删，
+         *     identity_doc_status / created_at / updated_at：新增字段只加不删，
          *     旧消费方（MCP）按既有键读不受影响。计数与证件状态由查询侧 annotate 提供，
          *     未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
          */
@@ -25340,6 +25368,15 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** DraftStatusIn */
+        DraftStatusIn: {
+            /** Status */
+            status: string;
+            /** Assign */
+            assign?: {
+                [key: string]: unknown;
+            } | null;
+        };
         /**
          * MessageRenameOut
          * @description 消息重命名确认（返回更新后的标题）。
@@ -29175,7 +29212,10 @@ export interface components {
          * @description 在审查任务的产物上落一处修订痕迹。
          */
         TaskEditApplyIn: {
-            /** Task Id */
+            /**
+             * Task Id
+             * Format: uuid
+             */
             task_id: string;
             /** Selection */
             selection: string;
@@ -32319,6 +32359,8 @@ export interface components {
             case_id?: number | null;
             /** Contract Id */
             contract_id?: number | null;
+            /** Bot Id */
+            bot_id?: string | null;
         };
         /**
          * PiApprovalOut
@@ -35333,6 +35375,9 @@ export interface operations {
                 search?: string | null;
                 law_firm_id?: number | null;
                 slim?: boolean;
+                ids?: number[] | null;
+                before_id?: number | null;
+                limit?: number;
             };
             header?: never;
             path?: never;
@@ -39323,7 +39368,9 @@ export interface operations {
     };
     apps_contracts_api_contractpayment_api_delete_payment: {
         parameters: {
-            query?: never;
+            query?: {
+                confirm?: boolean;
+            };
             header?: never;
             path: {
                 payment_id: number;
@@ -44959,6 +45006,30 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["DraftIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_update_draft_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                message_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftStatusIn"];
             };
         };
         responses: {
@@ -52353,6 +52424,27 @@ export interface operations {
             };
         };
     };
+    apps_agent_api_attachment_api_download_session_attachment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_agent_api_attachment_api_get_attachment_content: {
         parameters: {
             query?: never;
@@ -54654,4 +54746,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 441230c26371ad81a34d6c7097aab78bcbaec129fbbcde47f9c49334ffacf78e
+// openapi-json-sha256: 0dde72636214cf6ae9b1cfd17e269179fe3eed57330b9fa6ec962c6188de78be

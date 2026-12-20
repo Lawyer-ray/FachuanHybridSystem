@@ -3,7 +3,8 @@ import { useQuery } from '@tanstack/react-query'
 
 import { useToday } from '@/hooks/use-today'
 import { errMessage } from '@/lib/errors'
-import { getContract, listLawyers, listRemindersByCase } from '../../api'
+import { getContract, listRemindersByCase } from '../../api'
+import { useAssignedLawyers } from '../../hooks/use-assigned-lawyers'
 import { buildDeals } from '../../domain'
 import type { ContractReminder, ReminderOut, WorkbenchDeal } from '../../types'
 import { useContractCases } from '../../hooks/use-contract-cases'
@@ -11,7 +12,7 @@ import { workbenchKeys } from '../../hooks/use-workbench-data'
 
 /**
  * 详情页数据：单合同 + 律师（补证号/律所）+ 该合同案件（与抽屉共用缓存）+ 逐案直挂提醒。
- * 四路并行、各自 60s 缓存；案件提醒要等案件 id 到齐才发。
+ * 合同和案件并行；只对已取到的指派人和案件 ID 补资料、提醒。
  */
 export function useDealDetail(contractId: number | null): {
   deal: WorkbenchDeal | null
@@ -33,11 +34,7 @@ export function useDealDetail(contractId: number | null): {
     enabled: contractId != null,
     staleTime: 60_000,
   })
-  const lawyersQ = useQuery({
-    queryKey: workbenchKeys.lawyers,
-    queryFn: listLawyers,
-    staleTime: 60_000,
-  })
+  const lawyersQ = useAssignedLawyers(contractQ.data ? [contractQ.data] : [])
   const casesQ = useContractCases(contractId)
 
   const caseIds = useMemo(() => casesQ.cases.map((c) => c.id).sort((a, b) => a - b), [casesQ.cases])

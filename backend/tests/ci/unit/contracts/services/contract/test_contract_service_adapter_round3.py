@@ -133,12 +133,11 @@ class TestGetSupplementaryAgreementsInternal:
 class TestGetContractLawyersEmpty:
     def test_empty_assignments(self):
         adapter = _make_adapter()
-        mock_contract = MagicMock()
-        mock_contract.all_lawyers = []
-        adapter.contract_service.query_service.get_contract_internal.return_value = mock_contract
-        with patch("apps.contracts.services.contract.contract_service_adapter.LawyerDTO") as MockDTO:
-            result = adapter.get_contract_lawyers(1)
-            assert result == []
+        with patch("apps.contracts.services.contract.contract_service_adapter.ContractAssignment") as MockAssign:
+            MockAssign.objects.filter.return_value.select_related.return_value.order_by.return_value = []
+            with patch("apps.contracts.services.contract.contract_service_adapter.LawyerDTO") as MockDTO:
+                result = adapter.get_contract_lawyers(1)
+                assert result == []
 
 
 # ── get_fee_mode_display_internal — exception path ───────────────────────────

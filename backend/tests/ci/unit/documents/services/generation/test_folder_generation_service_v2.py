@@ -436,3 +436,45 @@ class TestDocumentPlacementDataclass:
         assert dp.document_template is tpl
         assert dp.folder_path == "a/b"
         assert dp.file_name == "c.docx"
+
+
+class TestGenerateFolderWithDocumentsContextReuse:
+    """多个 placement 复用同一份合同上下文（原先每个模板都重算一遍全量占位符）。"""
+
+    def test_contract_context_built_once_for_multiple_placements(self, tmp_path: Path) -> None:
+        template_file = tmp_path / "合同.docx"
+        template_file.write_bytes(b"x")
+        svc = _make_service()
+        svc._contract_service.get_contract_with_details_internal.return_value = MagicMock(
+            case_type="civil", name="测试合同", law_firm_oa_case_number=""
+        )
+        svc._contract_service.get_contract_model_internal.return_value = MagicMock()
+
+        placements = []
+        for i in range(2):
+            tpl = MagicMock()
+            tpl.name = f"tpl{i}.docx"
+            tpl.get_file_location.return_value = str(template_file)
+            placements.append(DocumentPlacement(document_template=tpl, folder_path=f"p{i}", file_name=f"doc{i}.docx"))
+
+        with (
+            patch.object(svc, "find_matching_folder_template", return_value=_make_folder_template()),
+            patch.object(svc, "get_document_placements", return_value=placements),
+            patch.object(svc, "create_zip_package", return_value=b"zip") as mock_zip,
+            patch.object(svc, "_extract_to_bound_folder_if_exists", return_value=None),
+            patch("apps.documents.services.generation.pipeline.DocxRenderer") as mock_renderer_cls,
+            patch("apps.documents.services.generation.pipeline.PipelineContextBuilder") as mock_builder_cls,
+        ):
+            mock_builder_cls.return_value.build_contract_context.return_value = {"合同名称": "测试合同"}
+            mock_renderer_cls.return_value.render.return_value = b"DOCX"
+            content, _filename, error = svc.generate_folder_with_documents(1)
+
+        assert content == b"zip"
+        assert error is None
+        builder = mock_builder_cls.return_value
+        assert builder.build_contract_context.call_count == 1
+        # 输出不变：两份文书都用同一份上下文渲染，并按原顺序进 ZIP
+        rendered_contexts = [call.args[1] for call in mock_renderer_cls.return_value.render.call_args_list]
+        assert rendered_contexts == [{"合同名称": "测试合同"}] * 2
+        documents = mock_zip.call_args.args[1]
+        assert [(d[0], d[1], d[2]) for d in documents] == [("p0", b"DOCX", "doc0.docx"), ("p1", b"DOCX", "doc1.docx")]

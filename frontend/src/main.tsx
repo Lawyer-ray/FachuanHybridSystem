@@ -7,11 +7,13 @@ import { Toaster } from '@/components/ui/sonner'
 import App from './App'
 import { useAuth } from '@/features/auth'
 import { setupGlobalErrorLogging } from '@/lib/error-logging'
-import { errMessage, SessionExpiredError } from '@/lib/errors'
+import { setupWebVitals } from '@/lib/web-vitals'
+import { errMessage, isCapacityRejection, SessionExpiredError } from '@/lib/errors'
 import { setQueryCacheCleaner } from '@/lib/api'
 import './index.css'
 
 setupGlobalErrorLogging()
+void setupWebVitals()
 useAuth.getState().init()
 
 const queryClient = new QueryClient({
@@ -32,9 +34,9 @@ const queryClient = new QueryClient({
       // 个别确需焦点刷新的 query 在 useQuery 处单独开。
       refetchOnWindowFocus: false,
       // 会话过期类错误（api.ts 401 刷新失败路径）不重试：重试只会再吃一次 401；
-      // 其余错误重试一次（与原 retry: 1 口径一致）
+      // 容量拒绝也不自动重放，避免和 HTTP 客户端叠加重试。
       retry: (failureCount, error) =>
-        failureCount < 1 && !(error instanceof SessionExpiredError),
+        failureCount < 1 && !(error instanceof SessionExpiredError) && !isCapacityRejection(error),
     },
   },
 })

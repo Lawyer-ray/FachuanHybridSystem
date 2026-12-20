@@ -5,11 +5,11 @@ import logging
 import shutil
 from pathlib import Path
 
-from asgiref.sync import sync_to_async
 from django.core.files.uploadedfile import UploadedFile
 
 from apps.automation.services.ocr.pdf_text_extractor import PDFTextExtractor
 from apps.core.exceptions import ValidationException
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.protocols import IOcrService
 from apps.core.services.storage_service import validate_upload
 
@@ -115,7 +115,7 @@ class QuickRecognitionService:
 
     async def _aprocess_single_file(self, file: UploadedFile) -> RecognitionResult:
         """异步版本的单文件处理，在线程池中运行同步逻辑。"""
-        return await sync_to_async(self._process_single_file, thread_sensitive=False)(file)
+        return await parallel_db(self._process_single_file)(file)
 
     def _process_pdf(self, file: UploadedFile) -> str:  # pragma: no cover
         import tempfile

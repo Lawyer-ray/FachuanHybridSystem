@@ -1,14 +1,18 @@
 import { useEffect, useRef } from 'react'
 
 /**
- * 抽屉的模态行为：Esc 关闭 + Tab 焦点圈定 + 关闭后把焦点还给原处。
+ * 抽屉的模态行为：Esc 关闭 + Tab 焦点圈定 + 关闭后把焦点还给原处 + 模态期间锁住 body 滚动。
  *
  * **为什么不改用 components/ui/sheet.tsx（Radix Dialog）**：Sheet 会把节点
  * portal 到 body 并接管挂载/卸载，本抽屉的调用方（材料预处理 Reader 的全屏层、
  * 合同文件夹的详情页）都依赖"抽屉是当前树的一部分"来拿 store 与 ref；且
- * Radix 的模态会自己锁 body 滚动、改 aria-hidden，牵连 Reader 与 workbench 的
- * 既有 DOM 断言。收益（focus trap / Esc / aria）用 30 行 Effect 就能拿全，
+ * Radix 的模态会改 aria-hidden，牵连 Reader 与 workbench 的既有 DOM 断言。
+ * 收益（focus trap / Esc / aria / 滚动锁）用 30 行 Effect 就能拿全，
  * 所以按最小改动补齐无障碍，保留自绘壳层。真要统一视觉再换 Sheet 是有意的后续决定。
+ *
+ * **滚动锁**（审计 f-0005-f5 补）：声明了 aria-modal 就得挡住背景页滚动，否则滚轮落在
+ * 遮罩上会链走背后页面、关了抽屉用户停在新的滚动位置。写 document.body（html 为 visible
+ * 时它的 overflow 传播到视口），并还原保存的旧值而非硬写 ''：叠着开时逐个关闭才不提前解锁。
  *
  * 关闭时还原焦点：抽屉常由工具栏按钮打开，焦点丢回 body 会让键盘用户从头 Tab。
  *
@@ -42,6 +46,10 @@ export function useFocusTrap(active: boolean, onClose: () => void) {
     if (panel && !panel.contains(document.activeElement)) {
       panel.focus({ preventScroll: true })
     }
+
+    // 锁 body 滚动：模态开着时滚轮不能滚走背后页面（还原见 cleanup）
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
 
     const onTabKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !panel) return
@@ -77,6 +85,7 @@ export function useFocusTrap(active: boolean, onClose: () => void) {
     return () => {
       window.removeEventListener('keydown', onTabKey, true)
       window.removeEventListener('keydown', onEscapeKey)
+      document.body.style.overflow = previousOverflow
       restoreTo?.focus()
     }
   }, [active])

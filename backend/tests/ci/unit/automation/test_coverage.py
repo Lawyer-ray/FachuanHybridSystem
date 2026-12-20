@@ -15,12 +15,15 @@ try:
 except ImportError:
     _HAS_LOGIN = False
 
-pytestmark = pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
+# skip 门控只贴在真正依赖 court_login 插件的用例类上：CI 不拉 backend/plugins 子模块
+# （.github/workflows/backend-ci.yml:44），模块级门控会把主仓用例（TestOwnerConfigManager /
+# TestApiLoggingMixin / TestBaseScraper）一起静默跳过。
 
 
 # ── token_service (TokenService) ────────────────────────────────
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestTokenService:
     @patch("plugins.court_automation.login.token_service.cache")
     def test_get_cache_key(self, mock_cache: MagicMock) -> None:
@@ -70,6 +73,7 @@ class TestTokenService:
                 mock_cache.delete.assert_called_once()
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestTokenServiceAdapter:
     def test_init(self) -> None:
         from apps.automation.services.scraper.core.token_service import TokenService, TokenServiceAdapter
@@ -88,6 +92,7 @@ class TestTokenServiceAdapter:
 # ── history_recorder ────────────────────────────────────────────
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestTokenHistoryRecorder:
     def test_init(self) -> None:
         from plugins.court_automation.token.history_recorder import TokenHistoryRecorder
@@ -116,6 +121,7 @@ class TestTokenHistoryRecorder:
 # ── auto_login_service ──────────────────────────────────────────
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestRetryConfig:
     def test_defaults(self) -> None:
         from plugins.court_automation.token.auto_login_service import RetryConfig
@@ -126,6 +132,7 @@ class TestRetryConfig:
         assert cfg.login_timeout == 60.0
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestAutoLoginService:
     def test_init(self) -> None:
         from plugins.court_automation.token.auto_login_service import AutoLoginService
@@ -370,6 +377,7 @@ class TestApiLoggingMixin:
 # ── captcha recognition ─────────────────────────────────────────
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestCaptchaResult:
     def test_creation(self) -> None:
         from apps.automation.services.captcha.captcha_recognition_service import CaptchaResult
@@ -379,6 +387,7 @@ class TestCaptchaResult:
         assert r.text == "abc"
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestCaptchaRecognitionService:
     def test_init_defaults(self) -> None:
         from apps.automation.services.captcha.captcha_recognition_service import CaptchaRecognitionService
@@ -445,6 +454,7 @@ class TestCaptchaRecognitionService:
         assert result.error == "图片数据不能为空"
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestCaptchaServiceAdapter:
     def test_init(self) -> None:
         from apps.automation.services.captcha.captcha_recognition_service import CaptchaServiceAdapter
@@ -483,6 +493,7 @@ class TestBaseScraper:
 # ── auto_token_acquisition_service ──────────────────────────────
 
 
+@pytest.mark.skipif(not _HAS_LOGIN, reason="court_login plugin not installed")
 class TestAutoTokenAcquisitionService:
     def test_get_statistics(self) -> None:
         from plugins.court_automation.token.auto_token_acquisition_service import AutoTokenAcquisitionService

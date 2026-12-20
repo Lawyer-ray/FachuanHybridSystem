@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from django.db import transaction
-from django.db.models.signals import post_delete
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
+from apps.client.workflows.client_deletion_workflow import is_media_file_referenced
 from apps.core.services.storage_service import _get_media_root, delete_media_file
 
 logger = logging.getLogger(__name__)
@@ -17,14 +18,24 @@ logger = logging.getLogger(__name__)
 
 def _delete_media_file_if_unreferenced(file_path: str) -> None:
     """仅在没有其它记录引用同一物理文件时删除，避免误删共享文件。"""
-    from .models import ClientIdentityDoc, PropertyClueAttachment
-
-    if (
-        ClientIdentityDoc.objects.filter(file_path=file_path).exists()
-        or PropertyClueAttachment.objects.filter(file_path=file_path).exists()
-    ):
+    if is_media_file_referenced(file_path):
         return
     delete_media_file(file_path)
+
+
+def _invalidate_client_list_cache(**kwargs: Any) -> None:
+    """Client 建/改/硬删后失效整库列表缓存（b-0082-f7）；挂信号才盖得住 importer/admin 直写。"""
+    from .services.client_internal_query_service import invalidate_client_list_cache
+
+    transaction.on_commit(invalidate_client_list_cache)
+
+
+post_save.connect(
+    _invalidate_client_list_cache, sender="client.Client", dispatch_uid="invalidate_client_list_cache_on_save"
+)
+post_delete.connect(
+    _invalidate_client_list_cache, sender="client.Client", dispatch_uid="invalidate_client_list_cache_on_delete"
+)
 
 
 @receiver(post_delete, dispatch_uid="cleanup_client_identity_doc_files")

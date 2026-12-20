@@ -27,7 +27,7 @@ from pathlib import Path
 from platform import system as platform_system
 from typing import Any
 
-from django.db import DatabaseError
+from django.db import DatabaseError, IntegrityError, transaction
 from django.utils import timezone
 
 from apps.automation.models import WeChatDeliveryJob
@@ -50,6 +50,10 @@ DEFAULT_HELPER_PATH = "/usr/local/bin/wechatsend"
 DEFAULT_CHAT_NAME = "文件传输助手"
 #: worker 入口的 dotted path（django-q 按字符串反射导入）
 DELIVER_TASK_PATH = "apps.automation.workers.wechat_tasks.deliver_wechat_job"
+
+#: `WeChatDeliveryJob.Meta.constraints` 里条件唯一约束的名字：判重冲突只认它，
+#: 其它完整性错误必须继续上抛（当成去重会把真故障报成「已在队列中」）
+IDEMPOTENCY_CONSTRAINT_NAME = "wechat_job_active_idem_uniq"
 
 #: 解析不出真实微信会话时的错误码：上游据此把这次通知记成「未发出」，且不产生任何 job
 NO_TARGET_ERROR_CODE = "WECHAT_LOCAL_NO_TARGET"
@@ -329,25 +333,39 @@ class WeChatLocalProvider(ChatProvider):
             )
 
         idempotency_key = build_idempotency_key(chat_name, target_file, content_text)
-        existing = WeChatDeliveryJob.objects.filter(
-            idempotency_key=idempotency_key, status__in=_ACTIVE_STATUSES
-        ).first()
-        if existing is not None:
-            logger.info("微信（本机）同一投递已在队列中，复用 job=%s 会话=%s", existing.id, chat_name)
+        created = False
+        job = WeChatDeliveryJob.objects.filter(idempotency_key=idempotency_key, status__in=_ACTIVE_STATUSES).first()
+        if job is None:
+            try:
+                with transaction.atomic():
+                    job = WeChatDeliveryJob.objects.create(
+                        chat_name=chat_name,
+                        text=content_text,
+                        file_path=target_file,
+                        idempotency_key=idempotency_key,
+                    )
+                    created = True
+            except IntegrityError as exc:
+                # 并发窗口：另一个请求在本请求查空之后、插入之前先落了同键 PENDING 行，
+                # 部分唯一约束（IDEMPOTENCY_CONSTRAINT_NAME）拦下本行 → 回查复用它的
+                # job。不兜底就是两条 PENDING 各投递一次，客户收到两份、不可撤销。
+                if IDEMPOTENCY_CONSTRAINT_NAME not in str(exc):
+                    raise
+                job = WeChatDeliveryJob.objects.filter(
+                    idempotency_key=idempotency_key, status__in=_ACTIVE_STATUSES
+                ).first()
+                if job is None:
+                    raise
+        if not created:
+            logger.info("微信（本机）同一投递已在队列中，复用 job=%s 会话=%s", job.id, chat_name)
             return ChatResult(
                 success=True,
                 chat_id=chat_name,
                 chat_name=chat_name,
                 message="已入队",
-                raw_response={"job_id": existing.id, "reused": True},
+                raw_response={"job_id": job.id, "reused": True},
             )
 
-        job = WeChatDeliveryJob.objects.create(
-            chat_name=chat_name,
-            text=content_text,
-            file_path=target_file,
-            idempotency_key=idempotency_key,
-        )
         try:
             task_id = submit_task(DELIVER_TASK_PATH, job.id, task_name=f"wechat_delivery_{job.id}")
         except (DatabaseError, OSError, RuntimeError, ValueError, ImportError) as exc:

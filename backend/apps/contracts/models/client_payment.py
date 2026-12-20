@@ -69,6 +69,10 @@ class ClientPaymentRecord(models.Model):
             # contract 列由 FK 自动索引覆盖
             models.Index(fields=["-created_at"]),
         ]
+        constraints: ClassVar = [
+            # admin 内联与 JSON 导入都绕过 service 的正数校验，金额正数由 DB 兜底（财务数据完整性）
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="chk_clientpaymentrecord_amount_pos"),
+        ]
 
     def __str__(self) -> str:
         return f"合同#{self.contract_id} 回款 ¥{self.amount}"

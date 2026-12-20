@@ -289,7 +289,14 @@ class ContractQueryService:
             org_access=org_access,
             perm_open_access=perm_open_access,
         )
-        total = qs.count()
+        # total 用「剥掉注解」的计数：qs 带 distinct + 3 个相关子查询注解
+        # （_total_received / _total_invoiced / _case_count），直接 qs.count() 会让
+        # Django 把注解放进 `SELECT DISTINCT ...` 子查询再外层 COUNT(*)，等于
+        # 每一行都跑 3 个相关子查询（分页 total 只数行数，一个都不需要）。
+        # - values("pk") 把选择列收成主键（注解除 `pk` 以外不进 SQL）；
+        # - order_by() 清排序（计数与顺序无关，且 DISTINCT 的排序键必须进选择列表）；
+        # - distinct 保留：ACL 的 OR JOIN 与 party 过滤会复制行，count 必须去重。
+        total = qs.order_by().values("pk").distinct().count()
         offset = max(0, (page - 1)) * page_size
         items = list(qs[offset : offset + page_size])
         if not slim:

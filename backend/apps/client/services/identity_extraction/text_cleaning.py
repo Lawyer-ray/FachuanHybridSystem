@@ -8,9 +8,21 @@ import re
 _MAX_LLM_OCR_CHARS = 1800
 _MAX_LLM_OCR_LINES = 80
 
-# PII 日志脱敏：18 位身份证号（前 3 后 2 保留，中间掩码）与截断长度
+# PII 日志脱敏：18 位身份证号（前 3 后 2 保留）、手机号（前 3 后 4 保留）与截断长度
 _ID_NUMBER_LOG_RE = re.compile(r"\d{17}[\dXx]")
+_MOBILE_LOG_RE = re.compile(r"(?<!\d)(1[3-9]\d)\d{4}(\d{4})(?!\d)")
 _PII_LOG_MAX_CHARS = 200
+
+# 姓名/住址没有固定形态（`张三`、`住广东省某市某路1号` 都可能是它），因此除字段标签外
+# 的连续中文一律掩码：标签留原样供排查，紧跟的值掩掉。
+_CJK_TEXT_LOG_RE = re.compile(r"[一-龥·]{2,}")
+_LOG_FIELD_LABELS = tuple(
+    sorted(
+        ("姓名", "住址", "地址", "电话", "性别", "出生", "名称", "住所", "签发机关", "有效期限", "公民身份号码"),
+        key=len,
+        reverse=True,
+    )
+)
 
 # 全角 → 半角映射（数字/字母/常见标点）
 _FULLWIDTH_TRANSLATION = str.maketrans(
@@ -74,9 +86,22 @@ def _strip_layout_markup(text: str) -> str:
     return cleaned
 
 
+def _mask_cjk_log_text(match: re.Match[str]) -> str:
+    """中文片段掩码：整段就是字段标签才原样保留，标签前缀保留、紧跟的值掩掉。"""
+    text = match.group()
+    if text in _LOG_FIELD_LABELS:
+        return text
+    for label in _LOG_FIELD_LABELS:
+        if text.startswith(label):
+            return f"{label}***"
+    return "***"
+
+
 def _sanitize_pii_for_log(text: str) -> str:
-    """日志脱敏：掩码 18 位身份证号并截断（安全审计：OCR/LLM 内容含 PII 禁止明文 INFO）。"""
+    """日志脱敏：掩码身份证号/手机号/姓名/住址并截断（安全审计：OCR/LLM 内容含 PII 禁止明文日志）。"""
     masked = _ID_NUMBER_LOG_RE.sub(lambda m: f"{m.group()[:3]}{'*' * 13}{m.group()[-2:]}", text)
+    masked = _MOBILE_LOG_RE.sub(r"\1****\2", masked)
+    masked = _CJK_TEXT_LOG_RE.sub(_mask_cjk_log_text, masked)
     return masked[:_PII_LOG_MAX_CHARS]
 
 

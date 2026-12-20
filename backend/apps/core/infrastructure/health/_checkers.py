@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, Final, cast
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.cache import cache
@@ -19,6 +20,24 @@ from ._models import ComponentHealth, HealthStatus
 logger = logging.getLogger(__name__)
 
 __all__ = ["check_database", "check_cache", "check_disk_space", "check_dependencies"]
+
+#: 缓存探针 key 前缀；后缀是每次调用的 uuid4，见 ``check_cache`` 的并发互删说明。
+_CACHE_PROBE_KEY_PREFIX: Final[str] = "_health_check_"
+
+
+def _derived_dirs() -> dict[str, str]:
+    """从 settings 推导日志 / 数据 / 媒体 / 静态目录（不再硬编码容器 ``/app/*``）。
+
+    logs 目录与 ``logging.get_logging_config(settings.BASE_DIR.parent)`` 同源，
+    容器与 Ubuntu 原生部署都指向真实落盘位置。
+    """
+    backend_root = Path(str(cast(Any, settings).BASE_DIR)).parent
+    return {
+        "logs_dir": str(backend_root / "logs"),
+        "data_dir": str(backend_root / "data"),
+        "media_dir": str(getattr(settings, "MEDIA_ROOT", backend_root / "media")),
+        "static_dir": str(getattr(settings, "STATIC_ROOT", backend_root / "staticfiles")),
+    }
 
 
 def _collect_db_error_diagnostics(
@@ -122,9 +141,15 @@ def check_database() -> ComponentHealth:
 
 
 def check_cache() -> ComponentHealth:
-    """检查缓存连接"""
+    """检查缓存连接
+
+    每次探针用**唯一** key（而非固定 ``_health_check_``）：探针会被并发触发
+    （多副本同时探活、K8s readiness 与外部监控叠加），共用固定 key 时
+    「A 写 → B 写 → A 读 → B 删 → A 再删」里 A 还没读就被 B 删了键，
+    健康的缓存被误判成 DEGRADED。唯一 key 让每个探针只读写、只删自己的键。
+    """
     start = time.time()
-    test_key = "_health_check_"
+    test_key = f"{_CACHE_PROBE_KEY_PREFIX}{uuid4().hex}"
     test_value = "ok"
     diagnostic_info: dict[str, Any] = {}
 
@@ -141,8 +166,11 @@ def check_cache() -> ComponentHealth:
         )
 
         cache.set(test_key, test_value, CacheTimeout.get_short())
-        result = cache.get(test_key)
-        cache.delete(test_key)
+        try:
+            result = cache.get(test_key)
+        finally:
+            # 读失败也要删自己的键，避免在 CacheTimeout.get_short() 内留下垃圾键。
+            cache.delete(test_key)
 
         latency = (time.time() - start) * 1000
 
@@ -203,9 +231,10 @@ def check_disk_space() -> ComponentHealth:
             }
         )
 
+        derived_dirs = _derived_dirs()
         important_paths: list[tuple[str, str]] = [
-            ("logs_dir", "/app/logs"),
-            ("static_dir", str(getattr(settings, "STATIC_ROOT", "/tmp"))),  # nosec B108
+            ("logs_dir", derived_dirs["logs_dir"]),
+            ("static_dir", derived_dirs["static_dir"]),
         ]
 
         default_db = getattr(settings, "DATABASES", {}).get("default", {})
@@ -277,7 +306,14 @@ def check_dependencies() -> ComponentHealth:
 
         diagnostic_info["environment_variables"] = env_status
 
-        important_paths = ["/app/data", "/app/media", "/app/logs", "/app/staticfiles"]
+        # 路径一律从 settings 推导（见 _derived_dirs）。logs 目录由 logging 配置在启动时
+        # 创建，缺失即算问题；data / media / static 在 Ubuntu 原生部署下可能本就不存在，
+        # 仅在真实存在时纳入检查，避免把不存在的容器路径判成 DEGRADED。
+        derived_dirs = _derived_dirs()
+        important_paths = [derived_dirs["logs_dir"]]
+        for extra_dir in (derived_dirs["data_dir"], derived_dirs["media_dir"], derived_dirs["static_dir"]):
+            if Path(extra_dir).exists() and extra_dir not in important_paths:
+                important_paths.append(extra_dir)
 
         path_status: dict[str, Any] = {}
         for path in important_paths:

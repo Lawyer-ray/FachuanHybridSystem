@@ -15,6 +15,9 @@ from __future__ import annotations
 
 from typing import Literal
 
+from asgiref.sync import sync_to_async
+from django.db import transaction
+
 from ..models import AgentMessage
 
 #: 反馈取值：``up`` / ``down`` 落地，``none`` 表示撤销（删键）
@@ -22,6 +25,24 @@ Rating = Literal["up", "down", "none"]
 
 #: ``AgentMessage.metadata`` 里的键名（历史回放读同一个键，只有一处拼写）
 RATING_METADATA_KEY = "rating"
+
+
+def _set_message_rating_sync(message_id: int, user_id: int, rating: Rating) -> AgentMessage | None:
+    """同步事务内「锁行 → 合并 metadata → 写回」：``metadata`` 是全系统共享的 JSONField
+    （重生成写 ``superseded*``），不持行锁时后写者会用旧快照整袋覆盖别人的键；
+    ``select_for_update`` 要求同步事务，与 ``regenerate._mark_superseded_sync`` 同形。"""
+    with transaction.atomic():
+        message = AgentMessage.objects.select_for_update().filter(pk=message_id, session__user_id=user_id).first()
+        if message is None:
+            return None
+        metadata = dict(message.metadata or {})
+        if rating == "none":
+            metadata.pop(RATING_METADATA_KEY, None)
+        else:
+            metadata[RATING_METADATA_KEY] = rating
+        message.metadata = metadata
+        message.save(update_fields=["metadata"])
+    return message
 
 
 async def set_message_rating(*, message_id: int, user_id: int | None, rating: Rating) -> AgentMessage | None:
@@ -35,15 +56,4 @@ async def set_message_rating(*, message_id: int, user_id: int | None, rating: Ra
     """
     if user_id is None:
         return None
-    message = await AgentMessage.objects.filter(pk=message_id, session__user_id=user_id).afirst()
-    if message is None:
-        return None
-
-    metadata = dict(message.metadata or {})
-    if rating == "none":
-        metadata.pop(RATING_METADATA_KEY, None)
-    else:
-        metadata[RATING_METADATA_KEY] = rating
-    message.metadata = metadata
-    await message.asave(update_fields=["metadata"])
-    return message
+    return await sync_to_async(_set_message_rating_sync, thread_sensitive=True)(message_id, user_id, rating)

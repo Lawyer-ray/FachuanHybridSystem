@@ -162,7 +162,10 @@ class SocialCallbackView(View):
     """GET /social/{provider}/callback/ — 接收 Provider 回调（302 落点）。"""
 
     async def get(self, request: HttpRequest, provider: str) -> HttpResponse:  # pragma: no cover
-        saved = AuthorizationRequest.from_session(request.session.get("oauth", {}))
+        # session 是懒加载同步 API：cached_db 缓存未命中时 load() 回落同步 ORM，
+        # 直接读写 request.session 会在事件循环里抛 SynchronousOnlyOperation
+        # （与下面 get_config 同源）。统一走 Django 的 async session API。
+        saved = AuthorizationRequest.from_session(await request.session.aget("oauth", {}))
         if saved is None or saved.provider != provider:
             return HttpResponseRedirect(_frontend_callback_url("invalid_session"))
 
@@ -202,9 +205,8 @@ class SocialCallbackView(View):
 
         bind_user_id_raw = saved.extra.get(_BIND_USER_ID_KEY, "")
 
-        if "oauth" in request.session:
-            del request.session["oauth"]
-            request.session.modified = True
+        # apop 会把 modified 置 True，等价于旧写法「存在则删 + 标记」
+        await request.session.apop("oauth", None)
 
         # 绑定流程：只关联到已登录用户，绝不新建 Lawyer
         if bind_user_id_raw:

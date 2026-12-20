@@ -131,6 +131,14 @@ def _sse(payload: dict[str, Any]) -> bytes:
     return f"{id_line}data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
 
 
+def _sse_response(content: Any) -> StreamingHttpResponse:
+    """构造 SSE 响应并统一补反代头：nginx 默认 proxy_buffering 会把流攒批（TTFB 变秒级）。"""
+    response = StreamingHttpResponse(content, content_type="text/event-stream")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"
+    return response
+
+
 #: 需要 ``id:`` 行（并因此入 Stream 供断线回放）的控制帧。
 #:
 #: delta / thinking / tool_call / tool_result / usage / unknown 是 token 级或过程
@@ -281,14 +289,12 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
     user_id = _user_id(request)
     lanes = [lane.strip() for lane in (payload.agents or []) if lane.strip()]
     if len(lanes) > 1:
-        return StreamingHttpResponse(
-            iter([_sse(project_message("regenerate_multi_lane", message="重生成一次只能跑一栏，请点具体那一栏"))]),
-            content_type="text/event-stream",
+        return _sse_response(
+            iter([_sse(project_message("regenerate_multi_lane", message="重生成一次只能跑一栏，请点具体那一栏"))])
         )
     if payload.mode not in REPLAY_MODES:
-        return StreamingHttpResponse(
-            iter([_sse(project_message("regenerate_bad_mode", message=f"未知的重放模式：{payload.mode}"))]),
-            content_type="text/event-stream",
+        return _sse_response(
+            iter([_sse(project_message("regenerate_bad_mode", message=f"未知的重放模式：{payload.mode}"))])
         )
 
     async def generator() -> AsyncIterator[bytes]:
@@ -375,7 +381,7 @@ async def regenerate_message(request: Any, session_id: str, payload: RegenerateI
                 len(marked),
             )
 
-    return StreamingHttpResponse(generator(), content_type="text/event-stream")
+    return _sse_response(generator())
 
 
 @router.post("/sessions/{session_id}/messages")
@@ -393,11 +399,10 @@ async def send_message(  # pragma: no cover
     user_id = _user_id(request)
     session = await get_session_record(session_id=session_id, user_id=_user_id(request))
     if session is None:
-        return StreamingHttpResponse(
+        return _sse_response(
             # 必须传可迭代对象：直接传 bytes 会被逐字节迭代成 int，
             # 前端收到的是一串十进制数字
-            iter([_sse(frame_for(SessionNotFoundError, detail={"session_id": session_id}))]),
-            content_type="text/event-stream",
+            iter([_sse(frame_for(SessionNotFoundError, detail={"session_id": session_id}))])
         )
 
     async def generator() -> AsyncIterator[bytes]:
@@ -474,10 +479,7 @@ async def send_message(  # pragma: no cover
             # 这一轮没跑成，稍后重试。分类与堆栈由上面的 logger.exception 完整留档。
             yield _sse(project_message("stream_failed", message="流处理异常，请稍后重试"))
 
-    response = StreamingHttpResponse(generator(), content_type="text/event-stream")
-    response["Cache-Control"] = "no-cache"
-    response["X-Accel-Buffering"] = "no"
-    return response
+    return _sse_response(generator())
 
 
 @router.post("/sessions/{session_id}/steer", auth=None, response=SteerOut)

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from importlib import import_module
@@ -56,6 +58,41 @@ _KEYWORDS: dict[str, list[str]] = {
 }
 
 
+#: 方向检测回退开关：设 ``1`` 时用 4xOCR 投票（旧行为），默认走 ONNX 分类器
+_ORIENTATION_VOTING_ENV = "FACHUAN_ORIENTATION_OCR_VOTING"
+
+
+def _orientation_voting_enabled() -> bool:
+    """方向检测是否回退到 4xOCR 投票（``FACHUAN_ORIENTATION_OCR_VOTING=1``）。
+
+    默认关：ONNX 分类器判方向 + 正向图单次 OCR 取文，每张图只需 1 次 OCR（投票法要 4 次）。
+    投票法留作 ONNX 模型不可用 / 没校准时的退路。
+    """
+    return (os.environ.get(_ORIENTATION_VOTING_ENV, "") or "").strip() == "1"
+
+
+def _rotate_clockwise(image_bytes: bytes, rotation: int) -> bytes:
+    """把图片按顺时针角度转正（``rotation=0`` 原样返回），供单次 OCR 使用。
+
+    角度语义走 ``to_pil_angle``：ONNX 与界面侧都是顺时针为正，而 PIL 是逆时针为正，
+    直接递给 ``img.rotate`` 会把 90/270 转反。
+    """
+    if rotation == 0:
+        return image_bytes
+
+    from PIL import Image
+
+    from apps.image_rotation.services.transform.angles import to_pil_angle
+
+    with Image.open(io.BytesIO(image_bytes)) as img:
+        rotated = img.rotate(to_pil_angle(rotation), expand=True)
+        if rotated.mode != "RGB":
+            rotated = rotated.convert("RGB")
+        buffer = io.BytesIO()
+        rotated.save(buffer, format="JPEG", quality=85)
+        return buffer.getvalue()
+
+
 def _decode_image_bytes(data: str) -> bytes:
     """解码前端提交的 base64 图片数据（兼容 `data:image/xxx;base64,` 前缀）。
 
@@ -93,13 +130,55 @@ class ClassifierService:
 
     def __init__(self) -> None:
         self._ocr_service: Any | None = None
+        self._orientation_service: Any | None = None
 
     def _get_ocr_service(self) -> Any:
+        """本地 OCR 引擎（给转正后的图取文）"""
         if self._ocr_service is None:
-            module = import_module("apps.image_rotation.services.orientation.service")
-            orientation_service_cls = module.OrientationDetectionService
-            self._ocr_service = orientation_service_cls()
+            from apps.core.interfaces import ServiceLocator
+
+            self._ocr_service = ServiceLocator.get_ocr_service()
         return self._ocr_service
+
+    def _get_orientation_service(self) -> Any:
+        """4xOCR 投票方向检测服务（仅 ``FACHUAN_ORIENTATION_OCR_VOTING=1`` 时用）"""
+        if self._orientation_service is None:
+            module = import_module("apps.image_rotation.services.orientation.service")
+            self._orientation_service = module.OrientationDetectionService()
+        return self._orientation_service
+
+    def _get_onnx_orientation_service(self) -> Any:
+        """ONNX 方向分类器（默认路径）"""
+        module = import_module("apps.image_rotation.services.orientation.onnx_service")
+        return module.get_onnx_orientation_service()
+
+    def _detect_orientation_and_text(self, image_bytes: bytes) -> dict[str, Any]:
+        """方向 + 取文（返回形状与 ``OrientationDetectionService.detect_orientation_with_text`` 一致）。
+
+        默认（ONNX 优先）：分类器先判正向角度，把图转正后只跑 **1 次** OCR 取文（旧投票法
+        每张图跑 4 次 0/90/180/270 OCR，是图片分类最贵的一步）。
+        ``FACHUAN_ORIENTATION_OCR_VOTING=1`` 时回到旧投票法。
+        """
+        if _orientation_voting_enabled():
+            voting: dict[str, Any] = self._get_orientation_service().detect_orientation_with_text(image_bytes)
+            return voting
+
+        from apps.image_rotation.services.transform.angles import normalize_rotation
+
+        orientation = self._get_onnx_orientation_service().detect_orientation(image_bytes)
+        rotation = normalize_rotation(orientation.get("rotation"))
+        return {
+            "ocr_text": self._recognize_text(_rotate_clockwise(image_bytes, rotation)),
+            "rotation": rotation,
+            "confidence": float(orientation.get("confidence") or 0.0),
+            "method": str(orientation.get("method") or "onnx_classifier"),
+        }
+
+    def _recognize_text(self, image_bytes: bytes) -> str:
+        """一次本地 OCR，把识别出的文本行拼成一段文字。"""
+        result = self._get_ocr_service().recognize_raw(image_bytes)
+        txts = getattr(result, "txts", None) or []
+        return "\n".join(str(text) for text in txts)
 
     def classify_images(self, images: list[dict[str, Any]]) -> ClassifyResult:
         """
@@ -112,14 +191,13 @@ class ClassifierService:
             ClassifyResult
         """
         result = ClassifyResult()
-        ocr_svc = self._get_ocr_service()
 
         for idx, img in enumerate(images):
             filename: str = img.get("filename", f"image_{idx}")
             data: str = img.get("data", "")
             try:
                 # OCR + 方向检测
-                ocr_result = ocr_svc.detect_orientation_with_text(_decode_image_bytes(data))
+                ocr_result = self._detect_orientation_and_text(_decode_image_bytes(data))
                 classified = self._build_classified_image(filename, data, ocr_result)
             except Exception as e:
                 classified = self._fallback_image(filename, data, e, result.errors)
@@ -143,8 +221,7 @@ class ClassifierService:
             ClassifyResult
         """
         result = ClassifyResult()
-        ocr_svc = self._get_ocr_service()
-        detect_fn = sync_to_async(ocr_svc.detect_orientation_with_text, thread_sensitive=False)
+        detect_fn = sync_to_async(self._detect_orientation_and_text, thread_sensitive=False)
 
         async def _classify_one(idx: int, img: dict[str, Any]) -> ClassifiedImage:
             filename: str = img.get("filename", f"image_{idx}")
@@ -172,7 +249,7 @@ class ClassifierService:
         `classify_images_async` 各抄一份这段约 25 行的「OCR 结果 → ClassifiedImage」
         映射与失败兜底，只有 OCR 调用方式不同，改一侧必漏另一侧 → 现在两条路径
         共用 `_build_classified_image` / `_fallback_image` / `_decode_image_bytes`，
-        差异只剩 OCR 那一次调用（`detect_orientation_with_text` vs `await detect_fn`）。
+        差异只剩取文那一次调用（`_detect_orientation_and_text` vs `await detect_fn`）。
         """
         ocr_text: str = ocr_result.get("ocr_text", "")
         rotation: int = ocr_result.get("rotation", 0)

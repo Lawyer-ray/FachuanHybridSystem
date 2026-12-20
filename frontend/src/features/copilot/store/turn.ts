@@ -264,7 +264,10 @@ export const createTurnSlice: Slice<TurnSlice> = (set, get) => ({
     if (!trimmed || get().streaming) return
     set({ lastError: null })
     try {
-      const receipt = await copilotApi.submitAgentTask(trimmed, '', get().context ?? undefined)
+      const { selectedBotId, context } = get()
+      const receipt = selectedBotId
+        ? await copilotApi.submitAgentTask(trimmed, '', context ?? undefined, selectedBotId)
+        : await copilotApi.submitAgentTask(trimmed, '', context ?? undefined)
       // 受理即切任务会话：徽标 + 轮询由此展开；完成通知进会话历史
       await get().switchSession(receipt.session_id)
     } catch {

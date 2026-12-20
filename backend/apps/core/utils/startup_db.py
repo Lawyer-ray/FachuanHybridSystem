@@ -99,11 +99,16 @@ def run_startup_db_sync[T](func: Callable[[], T]) -> T:
     box: dict[str, object] = {}
 
     def _target() -> None:
+        from django.db import connections
+
         try:
             box["value"] = func()
         # BaseException：ready() 里漏出的 KeyboardInterrupt 也要带回主线程
         except BaseException as exc:
             box["error"] = exc
+        finally:
+            # 一次性线程没有 request_finished，退出前归还 AppConfig.ready 借出的连接。
+            connections.close_all()
 
     thread = threading.Thread(target=_target, name="startup-db-sync", daemon=True)
     thread.start()

@@ -18,7 +18,9 @@
 对应地，``diff3`` 只处理文本区间；凡是它合并得了但可能法律互斥的，都停在
 ``manual`` 这一档。``manual`` 仍会包成 ``PatchConflict(kind="overlap_diff")``
 送进冲突列表——契约只有三种 kind，不能因此让律师在 UI 上看不到这条待办；
-摘要必须写明"待人工"，不允许写成"互斥"（代码并没有判定互斥）。
+摘要必须写明"待人工"，不允许写成"互斥"（代码并没有判定互斥）。单份 patch 跨
+条款边界时仍记 ``manual``，但不进冲突列表（``conflicts`` 里的 ``manual`` 要求
+同一段原文上至少两份改法）。
 
 ## 条款切不出来时
 
@@ -142,7 +144,9 @@ def classify_patches(
                 )
             )
         outcomes.extend(_classify_located(subpath, split, located))
-        outcomes.extend(_missing_outcomes(subpath, split, checklists.get(subpath, ()), located, notes))
+        outcomes.extend(
+            _missing_outcomes(subpath, split, checklists.get(subpath, ()), located, len(unlocated), notes)
+        )
 
     outcomes.sort(key=_outcome_sort_key)
     conflicts = tuple(
@@ -190,15 +194,28 @@ def _classify_located(subpath: str, split: ClauseSplit, located: Sequence[Locate
     for key, items in groups.items():
         clause_key = key if split.aligned else None
         outcomes.extend(_classify_group(subpath, clause_key, items, split.granularity))
-    for patch, span in crossed:
+    boundary = _UNIT_NAMES[split.granularity]
+    for component in _overlap_components(crossed):
+        ordered = sorted(component, key=lambda item: (item[1], item[0].patch_id))
+        patch_ids = tuple(patch.patch_id for patch, _span in ordered)
+        spans = tuple(span for _patch, span in ordered)
+        if len(ordered) == 1:
+            status: OutcomeStatus = "manual"
+            summary = f"patch 原文跨{boundary}边界，无法归属单一坐标，待人工"
+        elif len({patch.replacement for patch, _span in ordered}) == 1:
+            status = "duplicate"
+            summary = f"patch 原文跨{boundary}边界，{len(ordered)} 份改写完全相同，可直接去重"
+        else:
+            status = "manual"
+            summary = f"patch 原文跨{boundary}边界，{len(ordered)} 份改写落在同一段原文上，待人工"
         outcomes.append(
             ClauseOutcome(
                 subpath=subpath,
                 clause_key=None,
-                status="manual",
-                patch_ids=(patch.patch_id,),
-                spans=(span,),
-                summary=f"patch 原文跨{_UNIT_NAMES[split.granularity]}边界，无法归属单一坐标，待人工",
+                status=status,
+                patch_ids=patch_ids,
+                spans=spans,
+                summary=summary,
             )
         )
     return outcomes
@@ -316,6 +333,7 @@ def _missing_outcomes(
     split: ClauseSplit,
     checklist: Sequence[str],
     located: Sequence[LocatedPatch],
+    unlocated_count: int,
     notes: list[str],
 ) -> list[ClauseOutcome]:
     if not checklist:
@@ -325,13 +343,22 @@ def _missing_outcomes(
         return []
 
     patched_keys = {clause_span.key for _patch, _span, clause_span in located if clause_span is not None}
+    # 原文定位不到或跨切分段的 patch 归不到条款坐标；它们不是「三栏没产出」，
+    # 摘要必须交代出来，否则同一份报告既记 unlocated 又断言三栏都没改。
+    unattributed = unlocated_count + sum(1 for _patch, _span, clause_span in located if clause_span is None)
     split_keys = {span.key for span in split.spans}
     outcomes: list[ClauseOutcome] = []
     for key in checklist:
         if key in patched_keys:
             continue
         if key in split_keys:
-            summary = f"「{key}」在清单中命中，但三栏都没有产出 patch（漏项）"
+            if unattributed:
+                summary = (
+                    f"「{key}」在清单中命中，但没有可定位到本条的三栏 patch"
+                    f"（另有 {unattributed} 条 patch 未归属到任何条款，漏项）"
+                )
+            else:
+                summary = f"「{key}」在清单中命中，但三栏都没有产出 patch（漏项）"
         else:
             summary = f"清单条款「{key}」在文本中未找到，且没有 patch（漏项）"
         outcomes.append(

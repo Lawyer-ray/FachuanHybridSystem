@@ -4,17 +4,23 @@ from __future__ import annotations
 
 import logging
 import urllib.parse
+from collections.abc import Callable
 from datetime import datetime
+from functools import wraps
+from hashlib import sha256
 from typing import Any
 
-from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import DatabaseError
 from django.http import FileResponse, HttpRequest, HttpResponse
+from django.utils.cache import get_conditional_response, patch_cache_control, patch_vary_headers
+from django.utils.http import split_directive_names
 from ninja import File, Form, Router, Schema
+from ninja.decorators import decorate_view
 from ninja.files import UploadedFile
 
 from apps.core.exceptions import NotFoundError
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.doc_convert.constants import MbidDefinition
 from apps.doc_convert.exceptions import FileTooLargeError, ZnszjDisabledError, ZnszjNotConfiguredError
 from apps.doc_convert.models import DocConvertRecord
@@ -116,14 +122,31 @@ def _get_doc_convert_service() -> DocConvertService:
 
 def _build_mbid_list_response(grouped: dict[str, list[MbidDefinition]]) -> MbidListResponse:
     """将分组数据转换为响应 Schema。"""
-    categories = [
-        MbidCategoryOut(
-            category=cat,
-            items=[MbidItem(mbid=item["mbid"], name=item["name"]) for item in items],
-        )
-        for cat, items in grouped.items()
-    ]
-    return MbidListResponse(categories=categories)
+    return MbidListResponse.model_validate(
+        {"categories": [{"category": cat, "items": items} for cat, items in grouped.items()]}
+    )
+
+
+def _conditional_mbid_list(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """只对鉴权通过、经 Ninja 渲染的静态文书目录做条件 GET。"""
+
+    @wraps(view)
+    def wrapped(request: HttpRequest, **kwargs: Any) -> HttpResponse:
+        response = view(request, **kwargs)
+        if response.status_code != 200 or "no-store" in split_directive_names(response.get("Cache-Control", "")):
+            return response
+        if "ticket" in request.GET or "no-store" in split_directive_names(request.headers.get("Cache-Control", "")):
+            patch_cache_control(response, private=True, no_store=True)
+            return response
+
+        # 外层 gzip 会改变传输字节；弱校验符和 Vary 在 200、304 上保持一致。
+        etag = f'W/"{sha256(response.content).hexdigest()}"'
+        response["ETag"] = etag
+        patch_cache_control(response, private=True, no_cache=True)
+        patch_vary_headers(response, ("Authorization", "Cookie", "Accept-Encoding"))
+        return get_conditional_response(request, etag=etag, response=response) or response
+
+    return wrapped
 
 
 # ──────────────────────────────────────────────
@@ -132,7 +155,8 @@ def _build_mbid_list_response(grouped: dict[str, list[MbidDefinition]]) -> MbidL
 
 
 @router.get("/mbid-list", response=MbidListResponse, summary="获取支持的文书类型列表")
-def get_mbid_list(request: HttpRequest) -> Any:  # pragma: no cover
+@decorate_view(_conditional_mbid_list)
+def get_mbid_list(request: HttpRequest) -> MbidListResponse:
     """
     返回所有支持的文书类型（mbid），按类别分组。
 
@@ -204,7 +228,7 @@ async def convert_document(  # pragma: no cover
         response["Content-Disposition"] = f"attachment; filename*=UTF-8''{encoded_name}"
         return response
 
-    return await sync_to_async(_do_convert, thread_sensitive=False)()
+    return await parallel_db(_do_convert)()
 
 
 # ──────────────────────────────────────────────

@@ -129,6 +129,23 @@ WAITER_TICKET_TTL_SECONDS = 300
 #: 回 ``(False, None)``，调用方降级到进程内记账，代价只是跨进程计数暂时不准。
 REDIS_SOCKET_TIMEOUT_SECONDS = 2.0
 
+
+#: 租约 Redis 客户端连接池上限。
+#:
+#: redis-py 默认 max_connections=100，而 Broker 单 worker 允许 MAX_INFLIGHT=512 在飞；
+#: ``await_for_wake`` 用 ``brpop`` 阻塞等待时独占一条连接，100+ waiter 并发会报
+#: MaxConnectionsError（被 CACHE_ERRORS 吞掉后退化为轮询）。取值按 2×入口并发留余量，
+#: 可用 ``FACHUAN_LLM_REDIS_MAX_CONNECTIONS`` 覆盖。
+def _redis_pool_max_connections() -> int:
+    raw = (os.environ.get("FACHUAN_LLM_REDIS_MAX_CONNECTIONS", "") or "").strip()
+    if raw:
+        try:
+            return max(16, int(raw))
+        except ValueError:
+            logger.warning("FACHUAN_LLM_REDIS_MAX_CONNECTIONS=%r 非整数，按默认值处理", raw)
+    return 1024
+
+
 #: Key 摘要缓存上限（防异常动态输入导致内存无界增长）。
 _KEY_ID_CACHE_MAX = 4096
 _key_id_cache: dict[tuple[str, str], str] = {}
@@ -640,6 +657,7 @@ def _cached_redis_client(url: str, db: Any = None) -> Any | None:
             socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
             socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
             health_check_interval=30,
+            max_connections=_redis_pool_max_connections(),
         )
     except CACHE_ERRORS:
         logger.debug("初始化 Redis 租约客户端失败", exc_info=True)
@@ -670,6 +688,7 @@ def _cached_async_redis_client(url: str, db: Any = None) -> Any | None:
             socket_connect_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
             socket_timeout=REDIS_SOCKET_TIMEOUT_SECONDS,
             health_check_interval=30,
+            max_connections=_redis_pool_max_connections(),
         )
     except CACHE_ERRORS:
         logger.debug("初始化异步 Redis 租约客户端失败", exc_info=True)

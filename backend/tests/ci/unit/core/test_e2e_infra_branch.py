@@ -48,7 +48,8 @@ class TestRequestIdMiddlewareRealRequestChain:
         with patch("apps.core.middleware.request_id.clear_request_context", side_effect=_spy_cleanup):
             response = client.get("/health/", HTTP_X_REQUEST_ID="trace-chain-abc")
 
-        assert response.status_code in (200, 503)
+        # /health/ 已是纯 liveness（不查 DB），恒 200；旧契约（DB 不可用回 503）已废弃
+        assert response.status_code == 200
         assert response.headers["X-Request-ID"] == "trace-chain-abc"
         # 请求期间 set_request_context 被调用，request_id 为 header 值
         assert captured["request_id"] == "trace-chain-abc"

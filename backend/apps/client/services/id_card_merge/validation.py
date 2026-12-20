@@ -8,6 +8,15 @@ from django.core.files.uploadedfile import UploadedFile
 from numpy.typing import NDArray
 
 
+def is_temp_media_path(path: str) -> bool:
+    """只接受身份证合并临时目录（temp/）下的图片相对路径，拒绝读取其他 media 文件。"""
+    normalized = (path or "").strip().lstrip("/")
+    if normalized.startswith("media/"):
+        normalized = normalized[len("media/") :]
+    parts = [part for part in normalized.split("/") if part]
+    return len(parts) >= 2 and parts[0] == "temp" and ".." not in parts
+
+
 def validate_image_format(
     image: UploadedFile,
     *,
@@ -34,7 +43,19 @@ def validate_image_format(
     return None
 
 
-def validate_image_size(image: NDArray[np.uint8], name: str, *, min_image_size: int) -> dict[str, Any] | None:
+def validate_image_upload_size(image: Any, name: str, *, max_size_bytes: int) -> dict[str, Any] | None:
+    size = int(getattr(image, "size", 0) or 0)
+    if size > max_size_bytes:
+        return {
+            "success": False, "error": "FILE_TOO_LARGE",
+            "message": f"{name}图片过大（{size / (1024 * 1024):.1f}MB），请上传不超过 {max_size_bytes // (1024 * 1024)}MB 的图片",
+        }
+    return None
+
+
+def validate_image_size(
+    image: NDArray[np.uint8], name: str, *, min_image_size: int, max_image_pixels: int | None = None
+) -> dict[str, Any] | None:
     height, width = image.shape[:2]
     if width < min_image_size or height < min_image_size:
         return {
@@ -42,6 +63,11 @@ def validate_image_size(image: NDArray[np.uint8], name: str, *, min_image_size: 
             "error": "IMAGE_TOO_SMALL",
             "message": "%(name)s图片分辨率太低 (%(w)sx%(h)s)，请上传更高分辨率的图片"
             % {"name": name, "w": width, "h": height},
+        }
+    if max_image_pixels is not None and width * height > max_image_pixels:
+        return {
+            "success": False, "error": "IMAGE_TOO_LARGE",
+            "message": "%(name)s图片分辨率过高 (%(w)sx%(h)s)，请上传像素更少的图片" % {"name": name, "w": width, "h": height},
         }
     return None
 
@@ -59,6 +85,10 @@ def order_corners(corners: NDArray[np.float32]) -> NDArray[np.float32]:
     return ordered
 
 
+# 角点坐标上界：坐标跨度直接决定透视变换输出尺寸，不设界会让单次请求申请无界图像缓冲（OOM）
+MAX_CORNER_COORDINATE = 10000
+
+
 def validate_corners(corners: list[list[int]]) -> str | None:
     if not corners or len(corners) != 4:
         return "必须提供 4 个角点坐标"
@@ -71,6 +101,8 @@ def validate_corners(corners: list[list[int]]) -> str | None:
             x, y = int(point[0]), int(point[1])
             if x < 0 or y < 0:
                 return "第 %(n)s 个点坐标不能为负数" % {"n": i + 1}
+            if x > MAX_CORNER_COORDINATE or y > MAX_CORNER_COORDINATE:
+                return "第 %(n)s 个点坐标超出上限 %(max)s" % {"n": i + 1, "max": MAX_CORNER_COORDINATE}
         except (TypeError, ValueError):
             return "第 %(n)s 个点坐标必须为数字" % {"n": i + 1}
 

@@ -26,6 +26,17 @@ _SUPERVISION_CARD_KEYWORDS: tuple[str, ...] = (
 )
 
 
+def _detection_failed_result() -> dict[str, Any]:
+    """检测失败（PDF 解析/OCR 异常）的结果：detection_failed 供调用方与「没有监督卡」区分。"""
+    return {
+        "found": False,
+        "page_number": None,
+        "material_id": None,
+        "error": "监督卡检测失败（PDF 解析或 OCR 异常），请手工上传监督卡或稍后重试",
+        "detection_failed": True,
+    }
+
+
 class SupervisionCardExtractor:
     """办案服务质量监督卡自动检测与剥离服务"""
 
@@ -42,6 +53,7 @@ class SupervisionCardExtractor:
                 "page_number": int | None,
                 "material_id": int | None,
                 "error": str | None,
+                "detection_failed": bool,  # 仅检测失败时出现；True 时 found=False 不代表「没有监督卡」
             }
         """
         # 1. 查找合同关联的 PDF 文件
@@ -63,8 +75,8 @@ class SupervisionCardExtractor:
 
         return {"found": False, "page_number": None, "material_id": None, "error": "未在合同PDF末尾检测到监督卡"}
 
-    def _try_extract_from_material(self, material: Any, contract: Any) -> dict[str, Any] | None:  # pragma: no cover
-        """尝试从单个材料中检测并提取监督卡，成功返回结果 dict，失败返回 None。"""
+    def _try_extract_from_material(self, material: Any, contract: Any) -> dict[str, Any] | None:
+        """尝试从单个材料中检测并提取监督卡：不可检测的材料返回 None，检测本身失败返回 detection_failed=True。"""
         file_path = material.file_path
         if not file_path:
             return None
@@ -99,8 +111,9 @@ class SupervisionCardExtractor:
                 "error": None,
             }
         except Exception as e:
-            logger.warning("检测监督卡失败: %s", e, extra={"file_path": str(full_path)})
-            return None
+            # 解析/OCR/落盘异常都是「检测失败」，不能降级成「没有监督卡」
+            logger.exception("检测监督卡失败: %s", e, extra={"file_path": str(full_path)})
+            return _detection_failed_result()
 
     def _check_pdf_for_supervision_card(self, pdf_path: Path) -> dict[str, Any]:  # pragma: no cover
         """
@@ -145,7 +158,7 @@ class SupervisionCardExtractor:
             page: fitz.Page 对象
 
         Returns:
-            OCR 识别的文本内容，失败返回空字符串
+            OCR 识别的文本内容；OCR 失败直接上抛，由调用方归为「检测失败」
         """
         try:
             from apps.core.interfaces import ServiceLocator
@@ -158,7 +171,7 @@ class SupervisionCardExtractor:
             return ocr_service.recognize_bytes(img_bytes)
         except Exception as e:
             logger.warning("OCR 检测失败: %s", e)
-            return ""
+            raise
 
     def _extract_page(self, pdf_path: Path, page_number: int) -> bytes | None:  # pragma: no cover
         """

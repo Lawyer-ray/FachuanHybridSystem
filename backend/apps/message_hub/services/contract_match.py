@@ -37,9 +37,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+from django.db.models import QuerySet
 
 logger = logging.getLogger("apps.message_hub")
 
@@ -61,6 +64,10 @@ WEAK_CANDIDATE_THRESHOLD = Decimal("0.15")
 
 # 金额接近的相对容差（如 2400 vs 2400.00 视为相同；2397 也接受）
 AMOUNT_NEAR_RATIO = Decimal("0.01")
+
+# 候选预筛后的重载上限。粗筛只该把候选范围收窄，不该在极端数据（正文里出现大量通用
+# 合同名）下把整表重新整棵加载一遍；截断按「实名线索强→弱」排序，案号命中永不被砍。
+PREFILTER_CANDIDATE_LIMIT = 200
 
 # 案号：全角/半角括号、「号」字可有可无
 CASE_NUMBER_RE = re.compile(
@@ -294,6 +301,123 @@ def build_mail_text(*, subject: str, body_text: str, body_html: str) -> str:
     return "\n".join(part for part in (subject or "", body_text or "", html_text) if part).strip()
 
 
+def _fixed_outstanding(row: tuple[int, str, str, Any, Any, Any]) -> Decimal | None:
+    """固定收费合同的应收余额（就地可算）；算不出来的返回 None。
+
+    ``(id, name, fee_mode, fixed_amount, risk_rate, paid_total)`` 元组入参。
+    只有 ``FIXED`` 且填了固定费才可判：风险类的应收余额依赖案件标的额（另一张表），
+    粗筛这里没有它，必须当「算不出来」处理 —— 否则会漏掉真实的金额命中。
+    """
+    _cid, _name, fee_mode, fixed_amount, _risk_rate, paid_total = row
+    if str(fee_mode or "") != "FIXED":
+        return None
+    fixed = _to_decimal(fixed_amount)
+    if fixed is None:
+        return None
+    return fixed - (_to_decimal(paid_total) or Decimal("0"))
+
+
+def _amount_matches(outstanding: Decimal, mail_amounts: list[Decimal]) -> bool:
+    """与 ``score_contract`` 的金额判据同口径（精确 + ±AMOUNT_NEAR_RATIO 近似）。"""
+    for amt in mail_amounts:
+        if amt == outstanding:
+            return True
+        if outstanding > 0 and abs(amt - outstanding) <= outstanding * AMOUNT_NEAR_RATIO:
+            return True
+    return False
+
+
+def prefilter_candidate_ids(
+    base_qs: QuerySet[Any, Any],
+    *,
+    mail_text: str,
+    mail_amounts: list[Decimal],
+    mail_case_numbers: list[str],
+    party_hit: Callable[[str], bool],
+) -> list[int]:
+    """候选合同预筛：只把**可能得分 > 0** 的合同留给逐条打分（打分前整棵加载很贵）。
+
+    为什么不用纯 SQL 的 ``Q(...)`` 一刀切：本模块的两个主力信号方向都是「**合同字段
+    的值出现在邮件正文里**」（合同全名 ``name in mail_text``、委托人姓名出现在正文 /
+    银行备注里），SQL 只能写 ``字段__icontains=邮件内容``（反向），表达不了「正文包含
+    字段值」；强写 ``Q(name__icontains=...)`` 只会把真正的命中筛掉。所以这里分两步：
+
+    1. **DB 层窄投影**（1 条 SQL，无 prefetch、无正文列）：取 ``id / name / fee_mode /
+       fixed_amount / risk_rate / paid_total``，再按需各取一条 ``contract_parties``
+       当事人名与 ``cases__case_numbers`` 案号（案号用 ``number__in`` 精确比对，与打分
+       里的 ``n in contract_case_numbers`` 同口径，不做大小写/模糊放宽以免误放）。
+    2. **Python 字面筛**：用与 ``score_contract`` **逐条相同**的判据复算，任一命中即保留
+       （案号 > 合同全名 > 当事人名 > 金额；金额算不出来的收费模式一律保留 = 空值兜底）。
+
+    预筛是超集：被丢掉的行在 ``score_contract`` 里必然得 0 分，因此不会漏匹配。
+    """
+    from apps.cases.models import CaseNumber
+    from apps.contracts.models import ContractParty
+    from apps.contracts.services.payment.intake_eligibility import with_paid_total
+
+    rows = list(
+        # paid_total 是 with_paid_total 挂的注解、不是模型字段：mypy 只按字段名校验，
+        # 因此这一处需要忽略 misc（运行时由 Django 正常解析注解）。
+        with_paid_total(base_qs).values_list(
+            "id",
+            "name",
+            "fee_mode",
+            "fixed_amount",
+            "risk_rate",
+            "paid_total",  # type: ignore[misc]
+        )
+    )
+    if not rows:
+        return []
+    ids = [int(row[0]) for row in rows]
+
+    party_names: dict[int, list[str]] = {}
+    for contract_id, client_name in ContractParty.objects.filter(contract_id__in=ids).values_list(
+        "contract_id", "client__name"
+    ):
+        name = str(client_name or "")
+        if name:
+            party_names.setdefault(int(contract_id), []).append(name)
+
+    numbered: set[int] = set()
+    if mail_case_numbers:
+        numbered = {
+            int(contract_id)
+            for contract_id, _number in CaseNumber.objects.filter(
+                case__contract_id__in=ids, number__in=mail_case_numbers
+            ).values_list("case__contract_id", "number")
+        }
+
+    screened: list[tuple[int, int]] = []
+    for row in rows:
+        contract_id, name = int(row[0]), str(row[1] or "")
+        priority = 0
+        if contract_id in numbered:
+            priority = 3
+        elif len(name) >= 6 and name in mail_text:
+            priority = 2
+        elif any(party_hit(p) for p in party_names.get(contract_id, ())):
+            priority = 1
+        outstanding = _fixed_outstanding(row)
+        if priority == 0:
+            # outstanding 为 None = 余额算不出来（风险类/自定义/缺固定费）→ 保留，交给打分
+            if outstanding is not None and (not mail_amounts or not _amount_matches(outstanding, mail_amounts)):
+                continue
+        screened.append((priority, contract_id))
+
+    # 实名线索强的排前面，同档按 id 定序（同样的输入永远给同样的候选池）
+    screened.sort(key=lambda item: (-item[0], item[1]))
+    if len(screened) > PREFILTER_CANDIDATE_LIMIT:
+        logger.warning(
+            "邮件匹配候选预筛截断: %d → %d",
+            len(screened),
+            PREFILTER_CANDIDATE_LIMIT,
+            extra={"prefiltered": len(screened), "kept": PREFILTER_CANDIDATE_LIMIT},
+        )
+        screened = screened[:PREFILTER_CANDIDATE_LIMIT]
+    return [contract_id for _priority, contract_id in screened]
+
+
 def suggest_contracts_for_message(
     *,
     subject: str,
@@ -324,8 +448,16 @@ def suggest_contracts_for_message(
         from apps.contracts.services.contract.domain.access_policy import ContractAccessPolicy
 
         contracts = ContractAccessPolicy().filter_queryset(contracts, user, org_access)
+    # 先窄投影预筛（见 prefilter_candidate_ids），只对可能得分的合同整棵加载打分
+    candidate_ids = prefilter_candidate_ids(
+        contracts,
+        mail_text=mail_text,
+        mail_amounts=mail_amounts,
+        mail_case_numbers=mail_case_numbers,
+        party_hit=lambda party: party in mail_text,
+    )
     contracts = (
-        with_paid_total(contracts)
+        with_paid_total(contracts.filter(id__in=candidate_ids))
         # `cases__case_numbers`：案号在 `CaseNumber.number`（反向关系 `case_numbers`），
         # 不在 `Case` 上——见下方 S42-04 注释，不预取就是每个案件一次额外查询。
         .prefetch_related("cases__case_numbers", "contract_parties__client")

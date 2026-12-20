@@ -6,8 +6,13 @@ from django.core.cache import cache
 
 from apps.client.models import Client, ClientIdentityDoc, PropertyClue
 
-_CLIENT_CACHE_KEY = "internal:clients:all"
+CLIENT_LIST_CACHE_KEY = "internal:clients:all"
 _CLIENT_CACHE_TTL = 300  # 缓存有效期 5 分钟（可调）
+
+
+def invalidate_client_list_cache() -> None:
+    """当事人表发生变化后清掉整库列表缓存（b-0082-f7）。"""
+    cache.delete(CLIENT_LIST_CACHE_KEY)
 
 
 class ClientInternalQueryService:
@@ -25,11 +30,11 @@ class ClientInternalQueryService:
         return Client.objects.prefetch_related("identity_docs").filter(name=name).first()
 
     def list_all_clients(self) -> list[Client]:  # pragma: no cover
-        cached = cache.get(_CLIENT_CACHE_KEY)
+        cached = cache.get(CLIENT_LIST_CACHE_KEY)
         if cached is not None:
             return cached  # type: ignore[no-any-return]
         result = list(Client.objects.prefetch_related("identity_docs").order_by("id"))
-        cache.set(_CLIENT_CACHE_KEY, result, _CLIENT_CACHE_TTL)
+        cache.set(CLIENT_LIST_CACHE_KEY, result, _CLIENT_CACHE_TTL)
         return result
 
     def search_clients_by_name(self, *, name: str, exact_match: bool = False) -> list[Client]:

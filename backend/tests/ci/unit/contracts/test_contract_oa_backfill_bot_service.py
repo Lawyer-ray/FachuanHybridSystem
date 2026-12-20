@@ -14,6 +14,7 @@
   - `_run_sync_inner`：机器人路径唯一命中 → `filled`（只填空）；已有案号 → `matched` 跳过；
     多命中 / 零命中一律不写库；人工路径（`bot=None`）计数与消息与改造前一致
   - `run_sync_task`：机器人路径把 `created_after=bot.watch_since` 传给合同查询，人工路径不传
+  - 活动会话归属守卫：跨律师不复用（`create_or_get_active_session` 回绝，定时任务跳过本轮）
 
 所有 `ScheduleQueryService` / 任务提交 / `run_sync_isolated` 全部打桩：不连 broker、不跑 Playwright。
 """
@@ -46,6 +47,7 @@ from apps.contracts.services.contract.integrations.contract_oa_backfill_bot_serv
 )
 from apps.contracts.services.contract.integrations.contract_oa_sync_service import ContractOASyncService
 from apps.core.infrastructure.async_context import allow_async_unsafe
+from apps.organization.models import Lawyer
 from apps.testing.factories import ContractFactory
 
 _MODULE = "apps.contracts.services.contract.integrations.contract_oa_backfill_bot_service"
@@ -867,3 +869,35 @@ class TestRunSyncTaskContractWindow:
             service.run_sync_task(session_id=session.id)
 
         build_queryset.assert_called_once_with()
+
+
+# ===========================================================================
+# 活动会话归属守卫：全局单活动会话只复用本发起人的，他人会话不被认领
+# ===========================================================================
+
+
+@pytest.mark.django_db
+class TestActiveSessionOwnerGuard:
+    def test_create_or_get_active_session_refuses_other_lawyers_session(self, lawyer: Any) -> None:
+        other = Lawyer.objects.create_user(username="oa_guard_other", password="x", law_firm=lawyer.law_firm)
+        session = ContractOASyncSession.objects.create(status=ContractOASyncStatus.PENDING, started_by=other)
+
+        with pytest.raises(ValueError, match="其他同步任务进行中"):
+            ContractOASyncService().create_or_get_active_session(started_by=lawyer)
+
+        session.refresh_from_db()
+        assert session.status == ContractOASyncStatus.PENDING
+        assert ContractOASyncSession.objects.count() == 1
+
+    def test_scheduled_run_skips_other_lawyers_pending_session(self, lawyer: Any) -> None:
+        other = Lawyer.objects.create_user(username="oa_guard_sched_other", password="x", law_firm=lawyer.law_firm)
+        bot = _make_bot(lawyer, is_enabled=True)
+        session = ContractOASyncSession.objects.create(status=ContractOASyncStatus.PENDING, started_by=other)
+
+        with patch(f"{_MODULE}.run_sync_isolated") as run_isolated:
+            run_contract_oa_backfill_bot_task(bot_id=str(bot.id))
+
+        run_isolated.assert_not_called()
+        session.refresh_from_db()
+        assert session.status == ContractOASyncStatus.PENDING
+        assert session.started_by_id == other.pk

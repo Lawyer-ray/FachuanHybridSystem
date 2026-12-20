@@ -15,9 +15,18 @@ except ImportError:
 
 
 def _make_request(user_id: int = 1):
-    req = MagicMock()
-    req.user = SimpleNamespace(id=user_id)
-    return req
+    """构造端点用例请求。
+
+    权限位必须显式给出：裸 ``MagicMock`` 的未设属性恒为真值，会让 ``perm_open_access`` 与
+    ``is_admin_user(get_request_user(...))`` 同时恒真，三条安全护栏（B-21 / S11-21 / E-12）被静默放行。
+    默认为已登录的平台级管理员（无 law_firm_id ⇒ 案件访问权全量），其它场景由用例覆盖 ``request.user``。
+    """
+    return SimpleNamespace(
+        user=SimpleNamespace(id=user_id, is_authenticated=True, is_admin=True),
+        perm_open_access=False,
+        org_access=None,
+        auth=None,
+    )
 
 
 # ======================================================================
@@ -855,3 +864,46 @@ class TestGuaranteeQuoteOperations:
             MockBinding.objects.filter.return_value = mock_binding_qs
             result = await delete_case_quote(_make_request(), quote_id=1, payload=SimpleNamespace(case_id=1))
             assert result["success"] is False
+
+
+# ======================================================================
+# 安全护栏拒绝分支（B-21 / S11-21 / E-12）
+# ======================================================================
+
+
+class TestCourtAccessGuards:
+    """B-21 / S11-21 / E-12 护栏的拒绝分支：此前 ``_make_request`` 的裸 ``MagicMock`` 使鉴权恒真。"""
+
+    def test_fixture_request_pins_access_flags(self):
+        from apps.core.security.access_context import get_request_access_context
+
+        request = _make_request()
+        assert get_request_access_context(request).perm_open_access is False
+
+    @pytest.mark.asyncio
+    async def test_case_access_denies_unauthenticated_request(self):
+        from apps.core.exceptions import ForbiddenError
+        from plugins.court_automation.filing.api_endpoint import _aensure_case_access
+
+        request = _make_request()
+        request.user = SimpleNamespace(id=1, is_authenticated=False, is_admin=False)
+        with pytest.raises(ForbiddenError):
+            await _aensure_case_access(request, case_id=1)
+
+    @pytest.mark.asyncio
+    async def test_session_access_denies_non_admin_without_case(self):
+        from apps.core.exceptions import PermissionDenied
+        from plugins.court_automation.filing.api_endpoint import _aensure_session_access
+
+        request = _make_request()
+        request.user = SimpleNamespace(id=1, is_authenticated=True, is_admin=False)
+        with pytest.raises(PermissionDenied):
+            await _aensure_session_access(request, SimpleNamespace(case_id=None))
+
+    @pytest.mark.asyncio
+    async def test_operate_quote_denies_unauthenticated_request(self):
+        from plugins.court_automation.guarantee.api_endpoint import _auser_can_operate_quote
+
+        request = _make_request()
+        request.user = SimpleNamespace(id=1, is_authenticated=False, is_admin=False)
+        assert await _auser_can_operate_quote(request, SimpleNamespace(id=1, credential_id=1)) is False

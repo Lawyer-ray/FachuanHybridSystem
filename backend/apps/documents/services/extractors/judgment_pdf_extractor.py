@@ -7,13 +7,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
 from dataclasses import dataclass
 
 from apps.core.exceptions import BusinessException
+from apps.core.infrastructure.db_workers import parallel_db
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ class JudgmentPdfExtractor:
 
     async def extract_async(self, file_path: str) -> ExtractionResult:
         """异步版本：PDF I/O + LLM HTTP 在线程池中执行。"""
-        return await asyncio.to_thread(self.extract, file_path)
+        return await parallel_db(self.extract)(file_path)
 
     def extract(self, file_path: str) -> ExtractionResult:
         """

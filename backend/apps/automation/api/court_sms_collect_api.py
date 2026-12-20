@@ -29,6 +29,7 @@ from apps.automation.schemas import (
     CourtSmsCollectStatusOut,
 )
 from apps.core.exceptions import NotFoundError
+from apps.core.infrastructure.throttling import rate_limit_from_settings
 
 logger = logging.getLogger("apps.automation")
 
@@ -60,11 +61,15 @@ async def get_collect_capability(request: Any) -> CourtSmsCollectCapabilityOut:
 
 
 @router.post("/court-sms/collect", response=CourtSmsCollectStartOut)
+@rate_limit_from_settings("TASK", by_user=True)
 async def start_collect(request: Any, payload: CourtSmsCollectIn) -> CourtSmsCollectStartOut:
     """排队代收一条送达（短信 + 手机号后四位）。
 
     返回的 `mode` 是**预计**取数方式；真正的结果从
     `GET /court-sms/collect/{job_id}` 轮询（`verifying` = 正在核验后四位）。
+
+    每次调用都入队一个 Django-Q 任务，浏览器模式要起 Chromium（见 `services/sms/collect/jobs.py`），
+    所以挂 TASK 桶限流——与 `cases`/`contracts`/`contract_review` 的入队类端点同一个口径。
     """
     from apps.automation.services.sms.collect.jobs import start_collect_job
     from apps.core.security.admin_access import get_request_user

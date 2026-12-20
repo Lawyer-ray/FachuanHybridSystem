@@ -1,129 +1,229 @@
-"""复现：DB_POOL + sync_to_async(thread_sensitive=False) 导致的连接池泄漏。
+"""隔离 ASGI 压测：不加载业务 apps、启动钩子或缓存，不建表、不写库。
 
-背景（2026-11-03 事故）：
-    /api/v1/oa-filing/session/105 每 2s 轮询一次，单请求只做一条 SELECT，
-    却报 `PoolTimeout: couldn't get a connection after 10.00 sec`。
-    现场 pg_stat_activity 有 44 条 idle 连接（非 idle in transaction），
-    且按 08:27→09:56→11:26→12:56→13:56 的节奏在数小时内单调增长。
+在 backend/ 下分别运行（基线用默认 Django ASGI、持久连接 600 秒）：
+    DB_NAME=test_fachuan_dev .venv/bin/python devtools/repro_pool_leak.py --baseline
+    DB_NAME=test_fachuan_dev .venv/bin/python devtools/repro_pool_leak.py
 
-机理：
-    1. Django 的 `connections` 是 thread_critical=True 的线程局部对象，
-       每条线程各持一份 BaseDatabaseWrapper。
-    2. 开启 OPTIONS["pool"] 后，CONN_MAX_AGE 被强制成 0，连接生命周期交给
-       psycopg_pool；但「归还」只发生在该线程的 `close()` 里
-       （postgresql/base.py::_close → pool.putconn），而 close 由
-       request_finished 信号在**请求线程**触发。
-    3. sync_to_async(thread_sensitive=False) 让 ORM 落到 anyio 默认线程池
-       （每次调度可能是任意 worker 线程），连接借出发生在 worker 线程 W，
-       而请求收尾的 close 发生在事件循环线程 / 另一个 worker —— W 上那份
-       wrapper 的 connection 永远不会被归还，池里被永久借走一条。
-    4. 线程池 worker 会随负载扩展并长期存活（空闲回收阈值以上才退出），
-       于是「每条新 worker 线程 ≈ 永久泄漏 1 条连接」，增长速率与轮询频率
-       / 并发量正相关，与单请求的 SQL 数量无关，所以看着像随机超时。
-
-运行（不要连 fachuan_dev，连测试库名的库即可，本脚本只跑 SELECT 1）：
-    DB_NAME=<任意可连接的库> .venv/bin/python devtools/repro_pool_leak.py
+2026-11-03 的泄漏来自在工作线程借、请求线程还。仅验证串行 SELECT 不能
+发现这个问题；还要同时跑满池大小的请求，每个请求在鉴权后再扇出六个查询。
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
+import math
 import os
 import sys
-
-# Django 的 LOGGING 配置会接管 root logger，basicConfig 会被覆盖，
-# 所以自己的 logger 显式挂 handler 并关掉 propagate。
-logger = logging.getLogger("repro_pool_leak")
-logger.setLevel(logging.INFO)
-logger.propagate = False
-_handler = logging.StreamHandler(sys.stdout)
-_handler.setFormatter(logging.Formatter("%(message)s"))
-logger.addHandler(_handler)
-
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "apiSystem.apiSystem.settings")
-os.environ.setdefault("DB_POOL", "true")
-os.environ.setdefault("DB_POOL_MAX", "4")  # 池故意调小，快速触发池满
-os.environ.setdefault("DEBUG", "true")
-
-import django
-
-django.setup()
+import time
+from pathlib import Path
+from typing import Any
 
 from asgiref.sync import sync_to_async
-from django.db import connections
+from django.conf import settings
+from django.core.asgi import get_asgi_application
+from django.db import connection
+from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
+from django.urls import path
+from dotenv import dotenv_values
+
+BASE = Path(__file__).resolve().parents[1]
+logger = logging.getLogger("asgi-probe")
 
 
-def _one_query() -> int:
-    """模拟 get_session：单条轻量 SELECT。"""
-    from django.db import connection
-
-    with connection.cursor() as cur:
-        cur.execute("SELECT 1")
-        return int(cur.fetchone()[0])
-
-
-def _pool_stats() -> str:
-    """读取 psycopg_pool 的内部计数（Django 6.1 把池挂在 wrapper.pool 上）。"""
-    conn = connections["default"]
-    pool = getattr(conn, "pool", None)
-    if pool is None:
-        return "pool=<未启用>"
-    st = pool.get_stats()
-    return (
-        f"pool_size={st.get('pool_size')} pool_available={st.get('pool_available')} "
-        f"requests_waiting={st.get('requests_waiting')}"
+def configure(baseline: bool, size: int) -> None:
+    if os.environ.get("DB_NAME") != "test_fachuan_dev":
+        raise SystemExit("请显式指定 DB_NAME=test_fachuan_dev")
+    env = {**dotenv_values(BASE / ".env"), **os.environ}
+    host = env.get("DB_HOST") or "127.0.0.1"
+    if host not in {"localhost", "127.0.0.1", "::1"} and not host.startswith("/"):
+        raise SystemExit("只支持本机 PostgreSQL 或本地 Unix socket")
+    options: dict[str, Any] = {"options": "-c default_transaction_read_only=on", "connect_timeout": 3}
+    settings.configure(
+        DEBUG=False,
+        ALLOWED_HOSTS=["testserver"],
+        ROOT_URLCONF=__name__,
+        SECRET_KEY=os.urandom(32).hex(),
+        LOGGING_CONFIG=None,
+        DATABASES={
+            "default": {
+                "ENGINE": "django.db.backends.postgresql",
+                "NAME": os.environ["DB_NAME"],
+                "HOST": host,
+                "PORT": env.get("DB_PORT") or "5432",
+                "USER": env.get("DB_USER") or "postgres",
+                "PASSWORD": env.get("DB_PASSWORD") or "",
+                "OPTIONS": options,
+                "CONN_MAX_AGE": 600 if baseline else 0,
+                "CONN_HEALTH_CHECKS": baseline,
+            }
+        },
+        MIDDLEWARE=["apps.core.middleware.db_statement_timeout.DbStatementTimeoutMiddleware"],
     )
+    sys.path.insert(0, str(BASE))
+    if not baseline:
+        from apps.core.infrastructure.pooled_http import reset_pool_connection
+
+        options["pool"] = {"min_size": 1, "max_size": size, "timeout": 1, "reset": reset_pool_connection}
 
 
-async def _hammer(n_concurrent: int, use_thread_sensitive: bool) -> None:
-    logger.info("\n=== thread_sensitive=%s, 并发=%s ===", use_thread_sensitive, n_concurrent)
-
-    async def task(i: int) -> None:
-        try:
-            await sync_to_async(_one_query, thread_sensitive=use_thread_sensitive)()
-        finally:
-            # 模拟真实请求收尾：request_finished 信号在**事件循环线程**上关闭连接。
-            # 这正是 thread_sensitive=False 下「借出线程 ≠ 归还线程」的现场。
-            from asgiref.sync import sync_to_async as _s2a
-
-            await _s2a(connections.close_all, thread_sensitive=True)()
-
-    # 分两批：第一批逼线程池扩容，第二批看连接是否已被借光
-    for wave in range(2):
-        try:
-            await asyncio.gather(*(task(i) for i in range(n_concurrent)))
-        except Exception as exc:
-            logger.info("  第 %s 批失败：%s: %s", wave + 1, type(exc).__name__, exc)
-            logger.info("  %s", _pool_stats())
-            return
-        logger.info("  第 %s 批成功  %s", wave + 1, _pool_stats())
+def query() -> int:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_backend_pid(), current_database(), current_setting('statement_timeout')")
+        pid, name, timeout = cursor.fetchone()
+        if name != "test_fachuan_dev" or timeout != "1min":
+            raise RuntimeError(f"非预期的目标或超时：{name=} {timeout=}")
+        return int(pid)
 
 
-def main() -> int:
+async def probe(request: HttpRequest) -> HttpResponse | StreamingHttpResponse:
+    from apps.core.infrastructure.db_workers import parallel_db
+
+    pid = await sync_to_async(query)()
+    if request.path == "/fan":
+        await asyncio.gather(*(parallel_db(query)() for _ in range(6)))
+    if request.path == "/stream":
+
+        async def events() -> Any:
+            yield b"data: start\n\n"
+            # 在流中重新借一次连接，下一帧后必须归还。
+            await sync_to_async(connection_probe)()
+            yield b"data: ready\n\n"
+            await asyncio.Event().wait()
+
+        return StreamingHttpResponse(events(), content_type="text/event-stream")
+    return HttpResponse(str(pid))
+
+
+def connection_probe() -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT 1")
+
+
+urlpatterns = [path(route, probe) for route in ("db", "fan", "stream")]
+
+
+async def request(
+    app: Any,
+    route: str,
+    *,
+    ready: asyncio.Event | None = None,
+    disconnect: asyncio.Event | None = None,
+    abort: bool = False,
+) -> tuple[float, int, bytes]:
+    received = False
+    status = 0
+    payload = b""
+
+    async def receive() -> dict[str, Any]:
+        nonlocal received
+        if not received:
+            received = True
+            return {"type": "http.request", "body": b""}
+        await (disconnect or asyncio.Event()).wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status, payload
+        if message["type"] == "http.response.start":
+            status = message["status"]
+        elif message["type"] == "http.response.body":
+            if abort:
+                raise BrokenPipeError("simulated disconnect")
+            payload = message.get("body", b"")
+            if ready is not None and payload == b"data: ready\n\n":
+                ready.set()
+
+    start = time.perf_counter()
+    scope = {"type": "http", "method": "GET", "path": f"/{route}", "headers": [], "server": ("testserver", 80)}
+    await app(scope, receive, send)
+    return (time.perf_counter() - start) * 1000, status, payload
+
+
+async def wait_returned(pool: Any) -> dict[str, int]:
+    # reset 在 psycopg 后台线程执行；等它实际回到空闲队列，而非假定 putconn 立即可借。
+    async with asyncio.timeout(4):
+        while True:
+            stats = pool.get_stats()
+            if stats["pool_size"] == stats["pool_available"] and not stats["requests_waiting"]:
+                return stats
+            await asyncio.sleep(0.01)
+
+
+async def batch(app: Any, pool: Any, route: str, width: int, n: int) -> None:
+    before = pool.get_stats() if pool else {}
+    rows = []
+    for offset in range(0, n, width):
+        rows.extend(await asyncio.gather(*(request(app, route) for _ in range(min(n - offset, width)))))
+    times = sorted(t for t, _, _ in rows)
+    errors = sum(status != 200 for _, status, _ in rows)
+    pids = {body for _, status, body in rows if status == 200}
+    after = await wait_returned(pool) if pool else {}
     logger.info(
-        "DEBUG=%s DB_POOL=%s DB_POOL_MAX=%s",
-        os.environ.get("DEBUG"),
-        os.environ.get("DB_POOL"),
-        os.environ.get("DB_POOL_MAX"),
+        "%s c=%d n=%d p50/95/99=%.2f/%.2f/%.2fms errors=%d pids=%d borrows/queued/wait_ms=%d/%d/%d idle=%d/%d",
+        route,
+        width,
+        n,
+        *(times[math.ceil(p * n) - 1] for p in (0.5, 0.95, 0.99)),
+        errors,
+        len(pids),
+        *(after.get(k, 0) - before.get(k, 0) for k in ("requests_num", "requests_queued", "requests_wait_ms")),
+        after.get("pool_available", 0),
+        after.get("pool_size", 0),
     )
-    conn = connections["default"]
-    logger.info(
-        "CONN_MAX_AGE=%s  OPTIONS.pool=%s",
-        conn.settings_dict["CONN_MAX_AGE"],
-        conn.settings_dict["OPTIONS"].get("pool"),
-    )
+    if errors:
+        raise RuntimeError("请求失败")
 
-    # 对照组：thread_sensitive=True —— 所有 ORM 复用同一个单线程执行器，
-    # 每条线程最多一条连接，且该线程的 close 能归还到池，不应耗尽。
-    asyncio.run(_hammer(n_concurrent=8, use_thread_sensitive=True))
 
-    # 实验组：thread_sensitive=False —— ORM 落到 anyio 默认线程池，
-    # 连接借出在 worker 线程、归还却发生在别处，池被逐步借空。
-    asyncio.run(_hammer(n_concurrent=8, use_thread_sensitive=False))
+async def check_streams(app: Any, pool: Any, size: int) -> None:
+    ready = [asyncio.Event() for _ in range(size)]
+    disconnect = asyncio.Event()
+    tasks = [asyncio.create_task(request(app, "stream", ready=e, disconnect=disconnect)) for e in ready]
+    try:
+        await asyncio.wait_for(asyncio.gather(*(e.wait() for e in ready)), timeout=8)
+        await batch(app, pool, "db", size, size * 2)
+    finally:
+        tasks[0].cancel()
+        disconnect.set()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    if not isinstance(results[0], asyncio.CancelledError) or any(isinstance(r, BaseException) for r in results[1:]):
+        raise RuntimeError("取消或断线处理不符合预期")
+    try:
+        await request(app, "db", abort=True)
+    except BrokenPipeError:
+        pass
+    else:
+        raise RuntimeError("发送失败没有传递给调用方")
+    logger.info("SSE + disconnect + cancel + send error: %s", await wait_returned(pool))
 
-    return 0
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", action="store_true")
+    parser.add_argument("--size", type=int, choices=range(2, 17), default=8)
+    parser.add_argument("--concurrency", type=int, nargs="+", choices=(1, 8, 32, 64), default=[1, 8])
+    args = parser.parse_args()
+    configure(args.baseline, args.size)
+    from apps.core.infrastructure.pooled_http import pooled_http
+
+    app = get_asgi_application()
+    pool = connection.pool
+    if pool:
+        pool.open()
+        app = pooled_http(app)
+    try:
+        await request(app, "db")
+        for width in args.concurrency:
+            await batch(app, pool, "db", width, 80 if width == 1 else 128)
+        if pool:
+            await batch(app, pool, "fan", args.size, args.size * 6)
+            await check_streams(app, pool, args.size)
+    finally:
+        if pool:
+            pool.close()
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    asyncio.run(main())

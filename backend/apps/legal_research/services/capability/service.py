@@ -41,6 +41,7 @@ from apps.core.exceptions import (
     ServiceUnavailableError,
     ValidationException,
 )
+from apps.core.infrastructure.db_workers import db_worker
 from apps.core.llm.config import LLMConfig
 from apps.legal_research.models import LegalResearchSearchMode, LegalResearchTask, LegalResearchTaskStatus
 from apps.legal_research.schemas.legal_research_schemas import AgentSearchRequestV1, AgentSearchResponseV1
@@ -351,7 +352,7 @@ class LegalResearchCapabilityService:  # pragma: no cover
         # 无需 allow_async_unsafe 放行。
         executor = LegalResearchExecutor()
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self.THREAD_NAME_PREFIX)
-        future = pool.submit(executor.run, task_id=task_id)
+        future = pool.submit(db_worker(executor.run), task_id=task_id)
         try:
             timeout_seconds = max(1.0, float(timeout_ms) / 1000.0)
             payload = future.result(timeout=timeout_seconds)

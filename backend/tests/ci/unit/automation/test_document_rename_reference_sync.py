@@ -128,8 +128,13 @@ class TestRenameDocumentsSyncsReferences:
         assert doc.local_file_path == old_abs
 
 
+@pytest.mark.django_db
 class TestSyncDocumentReferencesService:
-    """CourtSMSDocumentReferenceService.sync_document_references 单元行为。"""
+    """CourtSMSDocumentReferenceService.sync_document_references 单元行为。
+
+    ``sync_document_references`` 带 ``@transaction.atomic``（四处引用同事务提交），
+    即使用例里全是 MagicMock 也会触碰连接，因此需要 django_db 标记放行。
+    """
 
     def test_updates_sms_document_file_paths(self) -> None:
         from pathlib import Path

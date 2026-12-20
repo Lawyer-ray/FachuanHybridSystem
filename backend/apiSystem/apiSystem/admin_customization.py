@@ -13,6 +13,7 @@ from typing import Any, cast
 
 from django.conf import settings
 from django.contrib import admin
+from django.db import IntegrityError, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, URLResolver, path, reverse
@@ -195,6 +196,32 @@ _DEFAULT_FAV_URLS = [
     "/admin/document_parsing/documentparsingtool/",
 ]
 
+# 「收藏已初始化」哨兵行的 tool_url：用于区分「从未初始化」与「用户主动清空收藏」。
+# 用户取消掉全部默认收藏后哨兵行仍在，侧边栏与 Hub 页都不再回落/回填默认收藏。
+_FAVORITES_INITIALIZED_URL = "__favorites_initialized__"
+
+
+def _load_favorite_urls(user: Any) -> tuple[set[str], bool]:
+    """读取用户收藏的 URL 集合，以及该用户是否已初始化过收藏（哨兵行不计入收藏）。"""
+    from apps.core.models import ToolFavorite
+
+    tool_urls = set(ToolFavorite.objects.filter(user=user).values_list("tool_url", flat=True))
+    initialized = _FAVORITES_INITIALIZED_URL in tool_urls
+    tool_urls.discard(_FAVORITES_INITIALIZED_URL)
+    return tool_urls, initialized
+
+
+def _mark_favorites_initialized(user: Any) -> None:
+    """写入「已初始化」哨兵行（幂等）。"""
+    from apps.core.models import ToolFavorite
+
+    ToolFavorite.objects.get_or_create(
+        user=user,
+        tool_url=_FAVORITES_INITIALIZED_URL,
+        defaults={"tool_name": "favorites initialized"},
+    )
+
+
 # "办案"聚合页应用列表
 _CASE_HANDLING_APPS = [
     {"app_label": "client", "name": _("当事人管理"), "url": "/admin/client/"},
@@ -271,11 +298,12 @@ def _sorted_get_app_list(self: admin.AdminSite, request: HttpRequest, app_label:
     if app_label is None and not any(a.get("app_label") == "other_tools" for a in app_list):
         # 获取用户收藏的 URL 集合（直接走数据库，收藏/取消后即时反应，无需缓存过期等待）
         fav_urls: set[str] = set()
+        favorites_initialized = False
         if request is not None and hasattr(request, "user") and request.user.is_authenticated:
-            from apps.core.models import ToolFavorite
-
-            fav_urls = set(ToolFavorite.objects.filter(user=request.user).values_list("tool_url", flat=True))
-        if not fav_urls:
+            fav_urls, favorites_initialized = _load_favorite_urls(request.user)
+            # 有收藏行但缺哨兵行（历史数据）同样视为已初始化，避免回落默认收藏
+            favorites_initialized = favorites_initialized or bool(fav_urls)
+        if not favorites_initialized:
             fav_urls = set(_DEFAULT_FAV_URLS)
 
         virtual_models: list[dict[str, Any]] = []
@@ -435,16 +463,18 @@ def other_tools_hub_view(request: HttpRequest) -> TemplateResponse:
         )
 
     # 获取当前用户的收藏 URL 集合；直接查询数据库（5 条以内没必要缓存）
-    existing_favs = ToolFavorite.objects.filter(user=request.user)
-    if not existing_favs.exists():
-        for url in _DEFAULT_FAV_URLS:
-            ToolFavorite.objects.get_or_create(
-                user=request.user,
-                tool_url=url,
-                defaults={"tool_name": url.strip("/").split("/")[-1].replace("_", " ").title()},
-            )
-        existing_favs = ToolFavorite.objects.filter(user=request.user)
-    fav_urls = set(existing_favs.values_list("tool_url", flat=True))
+    fav_urls, favorites_initialized = _load_favorite_urls(request.user)
+    if not favorites_initialized:
+        # 仅在从未初始化时播种默认收藏；用户主动清空后哨兵行仍在，不再回填
+        if not fav_urls:
+            for url in _DEFAULT_FAV_URLS:
+                ToolFavorite.objects.get_or_create(
+                    user=request.user,
+                    tool_url=url,
+                    defaults={"tool_name": url.strip("/").split("/")[-1].replace("_", " ").title()},
+                )
+            fav_urls = set(_DEFAULT_FAV_URLS)
+        _mark_favorites_initialized(request.user)
 
     context: dict[str, Any] = {
         **admin.site.each_context(request),
@@ -460,6 +490,12 @@ def reminders_calendar_redirect(_: HttpRequest) -> HttpResponseRedirect:
     return HttpResponseRedirect(reverse("admin:reminders_reminder_calendar"))
 
 
+#: 与 ``ToolFavorite.tool_url`` / ``ToolFavorite.tool_name`` 的列宽一致：超长值在
+#: PostgreSQL 上会于 INSERT 抛 ``DataError``（500），所以入参先按 400 拒绝。
+_TOOL_FAVORITE_URL_MAX_LENGTH = 255
+_TOOL_FAVORITE_NAME_MAX_LENGTH = 100
+
+
 def tool_favorite_toggle_view(request: HttpRequest) -> HttpResponse:
     """切换工具收藏状态（POST only）。"""
     from apps.core.models import ToolFavorite
@@ -472,17 +508,33 @@ def tool_favorite_toggle_view(request: HttpRequest) -> HttpResponse:
     except (json.JSONDecodeError, ValueError):
         return HttpResponse(json.dumps({"error": "Invalid JSON"}), status=400, content_type="application/json")
 
+    # 合法 JSON 但顶层不是对象（[]/"x"/123/null）时，下面的 .get 会抛 AttributeError → 500。
+    if not isinstance(data, dict):
+        return HttpResponse(json.dumps({"error": "Invalid JSON body"}), status=400, content_type="application/json")
+
     tool_url = str(data.get("url", "")).strip()
     tool_name = str(data.get("name", "")).strip()
     if not tool_url:
         return HttpResponse(json.dumps({"error": "Missing url"}), status=400, content_type="application/json")
+    if len(tool_url) > _TOOL_FAVORITE_URL_MAX_LENGTH or len(tool_name) > _TOOL_FAVORITE_NAME_MAX_LENGTH:
+        return HttpResponse(json.dumps({"error": "Field too long"}), status=400, content_type="application/json")
 
-    fav = ToolFavorite.objects.filter(user=request.user, tool_url=tool_url).first()
-    if fav:
-        fav.delete()
-        is_fav = False
-    else:
-        ToolFavorite.objects.create(user=request.user, tool_url=tool_url, tool_name=tool_name)
+    # 并发 POST（按钮双击 / 双标签页）会两边都读到「未收藏」、各自 create，后写的撞
+    # uniq_tool_favorite_user_url；读写收进同一事务，冲突时按约束名认「对端刚建好收藏」。
+    try:
+        with transaction.atomic():
+            fav = ToolFavorite.objects.filter(user=request.user, tool_url=tool_url).first()
+            if fav:
+                fav.delete()
+                is_fav = False
+            else:
+                ToolFavorite.objects.create(user=request.user, tool_url=tool_url, tool_name=tool_name)
+                is_fav = True
+    except IntegrityError as exc:
+        # 只认这一条唯一约束（PG 报约束名，SQLite 只报 UNIQUE constraint failed）：外键、
+        # 非空等其它完整性错误必须继续上抛，口径同 apps/agent/services/chat/stream.py。
+        if "uniq_tool_favorite_user_url" not in str(exc) and "UNIQUE constraint failed" not in str(exc):
+            raise
         is_fav = True
 
     return HttpResponse(

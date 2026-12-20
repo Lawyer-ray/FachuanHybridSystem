@@ -414,6 +414,40 @@ describe('NewPartyDialog 贴证件识别', () => {
     expect(api.recognizeIdentityDoc).not.toHaveBeenCalled()
   })
 
+  it('剪贴板同时带文字和图片、粘在「当事人名称」输入框里：让文本粘贴生效，不吞字也不触发识别', async () => {
+    // 网页选区 / Word 里的图文混排复制会同时给出 text/* 与 image/*，这时人要的是粘文字
+    renderDialog()
+    const nameInput = screen.getByLabelText('当事人名称')
+    const file = new File(['x'], 'id.png', { type: 'image/png' })
+
+    // fireEvent 返回 true = 事件没被 preventDefault，浏览器默认的文本粘贴照常执行
+    expect(
+      fireEvent.paste(nameInput, {
+        clipboardData: {
+          items: [
+            { type: 'text/plain', getAsFile: () => null },
+            { type: 'image/png', getAsFile: () => file },
+          ],
+        },
+      }),
+    ).toBe(true)
+
+    expect(screen.getByText(/按 Ctrl\/⌘\+V 粘贴身份证照片/)).toBeTruthy()
+    expect(screen.queryByText(/识别中/)).toBeNull()
+    expect(api.recognizeIdentityDoc).not.toHaveBeenCalled()
+  })
+
+  it('焦点在「当事人名称」输入框里、剪贴板只有图片：仍然接管并识别（截图 Ctrl+V 的主用法）', async () => {
+    renderDialog()
+
+    const prevented = fireEvent.paste(screen.getByLabelText('当事人名称'), {
+      clipboardData: { items: [{ type: 'image/png', getAsFile: () => new File(['x'], 'id.png', { type: 'image/png' }) }] },
+    })
+
+    expect(prevented).toBe(false)
+    await waitFor(() => expect(api.recognizeIdentityDoc).toHaveBeenCalledTimes(1))
+  })
+
   it('换一张图：释放上一张的预览地址，按钮文案变「换一张」', async () => {
     const createObjectURL = vi.fn(() => 'blob:preview-1')
     const revokeObjectURL = vi.fn()

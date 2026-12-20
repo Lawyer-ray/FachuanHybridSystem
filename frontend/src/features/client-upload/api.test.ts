@@ -19,7 +19,7 @@ vi.mock('@/lib/api', () => ({
   createApiClient: () => client,
 }))
 
-import { getLinkInfo, listUploadedFiles, uploadFiles } from './api'
+import { downloadResultFile, getLinkInfo, listUploadedFiles, uploadFiles } from './api'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -27,7 +27,7 @@ beforeEach(() => {
 
 const json = <T,>(value: T) => ({ json: () => Promise.resolve(value) })
 
-describe('getLinkInfo / listUploadedFiles', () => {
+describe('getLinkInfo / listUploadedFiles / downloadResultFile', () => {
   it('token 放 X-Upload-Token 头，不进 query', async () => {
     get.mockReturnValue(json({ title: '材料收取', state: 'open' }))
     const info = await getLinkInfo('tok-1')
@@ -39,6 +39,19 @@ describe('getLinkInfo / listUploadedFiles', () => {
     get.mockReturnValue(json([{ filename: 'a.pdf', size: 10 }]))
     await expect(listUploadedFiles('tok-2')).resolves.toEqual([{ filename: 'a.pdf', size: 10 }])
     expect(get).toHaveBeenCalledWith('material-link/files', { headers: { 'X-Upload-Token': 'tok-2' } })
+  })
+
+  it('下载结果文件：token 走头、文件名走 name query、取回 Blob', async () => {
+    const blob = new Blob(['x'])
+    // 只提供 blob()：若实现误用 .json() 取结果，这里会直接抛错而不是静默全绿
+    get.mockReturnValue({ blob: () => Promise.resolve(blob) })
+    const filename = '回复 材料（定稿）.pdf'
+
+    await expect(downloadResultFile('tok-4', filename)).resolves.toBe(blob)
+    expect(get).toHaveBeenCalledWith('material-link/result-file', {
+      headers: { 'X-Upload-Token': 'tok-4' },
+      searchParams: { name: filename },
+    })
   })
 })
 

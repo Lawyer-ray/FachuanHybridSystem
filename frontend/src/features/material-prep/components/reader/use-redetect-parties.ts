@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { toast } from 'sonner'
 import { applyDetectedParties, resolveParties } from '../../draft'
 import { useReader } from '../../store'
+import { errMessage } from '@/lib/errors'
 
 /**
  * 「重新识别当事人」：对已经分好段（正文已在草稿里）的材料包重跑一次识别。
@@ -42,7 +43,7 @@ export function useRedetectParties(): { busy: boolean; redetect: () => void } {
         if (changed) toast.success('已重新识别当事人')
         else toast.info('识别结果与当前填写一致')
       } catch (error) {
-        toast.error(error instanceof Error ? error.message : '当事人识别失败')
+        toast.error(errMessage(error, '当事人识别失败'))
       } finally {
         setBusy(false)
       }

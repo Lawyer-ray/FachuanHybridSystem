@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, ClassVar
 
-from django.db import models
+from django.db import models, transaction
 from django_lifecycle import AFTER_UPDATE, LifecycleModel, hook
 
 if TYPE_CHECKING:
@@ -121,27 +121,33 @@ class ScraperTask(LifecycleModel):
 
         使用 submit_task 将实际的 ORM 查询和后续处理提交到 Django-Q worker，
         避免在 model save 事务内执行大量 ORM I/O 阻塞保存操作。
+
+        入队必须等事务提交后（transaction.on_commit）：hook 跑在 save() 生命周期内，
+        若 save() 被包在事务里，同步入队会让 worker 读到旧 status 而跳过 SMS 后续流程。
         """
         if self.status not in [ScraperTaskStatus.SUCCESS, ScraperTaskStatus.FAILED]:
             return
 
-        try:
-            from apps.core.tasking import submit_task
+        scraper_task_id = self.id
 
-            task_id = submit_task(
-                "apps.automation.workers.court_sms_tasks.handle_scraper_task_status_change",
-                self.id,
-                task_name=f"scraper_sms_flow_{self.id}",
-            )
-            logger.info(
-                "提交 ScraperTask 状态变更后续处理: Task ID=%s, Queue Task ID=%s",
-                self.id,
-                task_id,
-            )
-        except Exception as e:
-            logger.exception(
-                "❌ 提交下载完成信号处理任务失败: Task ID=%s, 错误: %s",
-                self.id,
-                e,
-                extra={"action": "download_signal_submit_failed", "task_id": self.id, "error": str(e)},
-            )
+        def _enqueue_status_change_handling() -> None:
+            try:
+                from apps.core.tasking import submit_task
+
+                queue_task_id = submit_task(
+                    "apps.automation.workers.court_sms_tasks.handle_scraper_task_status_change",
+                    scraper_task_id,
+                    task_name=f"scraper_sms_flow_{scraper_task_id}",
+                )
+                logger.info(
+                    "提交 ScraperTask 状态变更后续处理: Task ID=%s, Queue Task ID=%s", scraper_task_id, queue_task_id
+                )
+            except Exception as e:
+                logger.exception(
+                    "❌ 提交下载完成信号处理任务失败: Task ID=%s, 错误: %s",
+                    scraper_task_id,
+                    e,
+                    extra={"action": "download_signal_submit_failed", "task_id": scraper_task_id, "error": str(e)},
+                )
+
+        transaction.on_commit(_enqueue_status_change_handling)

@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from django.db.models.query import QuerySet
 
 from apps.client.models import ClientIdentityDocParseTask
 from apps.client.services.identity_doc_task_service import IdentityDocTaskService
@@ -105,6 +106,32 @@ class TestSubmitRecognizeTask:
         record = ClientIdentityDocParseTask.objects.get(pk=int(result["task_id"]))
         assert record.doc_type == "id_card"
         assert task_port.submit_task.call_args.args[2] == "id_card"
+
+    def test_writeback_failure_after_enqueue_keeps_uploaded_file(self):
+        """入队成功后回写 q_task_id 失败不得删上传文件（否则队列任务必 FileNotFoundError）。"""
+        user = LawyerFactory()
+        task_port = MagicMock()
+        task_port.submit_task.return_value = "q-uuid-9"
+
+        with (
+            patch(
+                "apps.client.services.identity_doc_task_service.save_uploaded_file",
+                return_value=("client_docs/recognize/bench.jpg", "bench.jpg"),
+            ),
+            patch(
+                "apps.client.services.identity_doc_task_service.get_task_service_port",
+                return_value=task_port,
+            ),
+            patch("apps.client.services.identity_doc_task_service.delete_media_file") as mock_delete,
+            patch.object(QuerySet, "update", side_effect=RuntimeError("db down")),
+        ):
+            with pytest.raises(RuntimeError):
+                IdentityDocTaskService().submit_recognize_task(uploaded_file=MagicMock(), doc_type="id_card", user=user)
+
+        task_port.submit_task.assert_called_once()
+        mock_delete.assert_not_called()
+        # 记录先提交后入队：回写失败不连累已入队任务的记录
+        assert ClientIdentityDocParseTask.objects.filter(created_by=user).count() == 1
 
 
 @pytest.mark.django_db

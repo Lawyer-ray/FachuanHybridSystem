@@ -337,18 +337,26 @@
     </li>
     {% if original and original.client_type == "legal" %}
     <li>
-        <a href="{% url 'admin:client_client_fetch_gsxt_report' original.pk %}"
-           class="historylink"
-           onclick="return confirm('将打开浏览器登录国家企业信用信息公示系统，请准备好手动完成验证码。继续？')">
-            🏢 {% trans "获取企业信用报告" %}
-        </a>
+        <form method="post" action="{% url 'admin:client_client_fetch_gsxt_report' original.pk %}" style="display:inline">
+            {% csrf_token %}
+            <button type="submit"
+                    class="historylink"
+                    style="background:none;border:0;padding:0;cursor:pointer;font:inherit;color:inherit"
+                    onclick="return confirm('将打开浏览器登录国家企业信用信息公示系统，请准备好手动完成验证码。继续？')">
+                🏢 {% trans "获取企业信用报告" %}
+            </button>
+        </form>
     </li>
     {% endif %}
     {% if original %}
     <li>
-        <a href="{% url 'admin:client_client_conflict_check' original.pk %}"
-           class="historylink"
-           onclick="return confirm('将打开金诚同达OA利益冲突信息预检页，并自动填入当事人名称搜索。继续？')">
+        <form id="conflict-check-form" method="post"
+              action="{% url 'admin:client_client_conflict_check' original.pk %}"
+              style="display:none">
+            {% csrf_token %}
+        </form>
+        <a href="#" class="historylink"
+           onclick="if(confirm('将打开金诚同达OA利益冲突信息预检页，并自动填入当事人名称搜索。继续？')){document.getElementById('conflict-check-form').submit();}return false;">
             🚨 {% trans "利冲检查" %}
         </a>
     </li>

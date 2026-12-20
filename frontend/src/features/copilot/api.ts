@@ -188,8 +188,9 @@ export function clearSessionQueue(sessionId: string): Promise<{ success: boolean
 }
 
 /** 提交后台任务：立即返回，agent 在后台跑，跑完写入会话的通知消息 */
-export function submitAgentTask(message: string, title = '', scope?: CopilotScope): Promise<AgentTaskReceipt> {
-  return api.post('agent/tasks', { json: { message, title, ...scopePayload(scope) } }).json<AgentTaskReceipt>()
+export function submitAgentTask(message: string, title = '', scope?: CopilotScope, botId?: string): Promise<AgentTaskReceipt> {
+  const json = { message, title, ...scopePayload(scope), ...(botId ? { bot_id: botId } : {}) }
+  return api.post('agent/tasks', { json }).json<AgentTaskReceipt>()
 }
 
 /** 当前用户近 N 天的用量汇总（次数/token/失败率）；超管可 all=true 看全所 */

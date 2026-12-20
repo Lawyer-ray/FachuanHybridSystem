@@ -183,9 +183,10 @@ def test_delete_litigation_session(mock_get_svc, authenticated_client):
 
     resp = authenticated_client.delete("/api/v1/litigation/sessions/test-uuid")
     assert resp.status_code == 204
-    # 服务层按 URL 中的 session_id 与当前用户执行删除
+    # 服务层按 URL 中的 session_id 与当前用户执行删除；user 漏传会让属主校验短路放行
     args = mock_svc.delete_session.call_args.args
     assert args[0] == "test-uuid"
+    assert args[1] is not None and args[1].username == "testuser"
 
 
 # ===================================================================
@@ -328,8 +329,10 @@ def test_delete_mock_trial_session(mock_get_svc, authenticated_client):
 
     resp = authenticated_client.delete("/api/v1/mock-trial/sessions/mock-uuid")
     assert resp.status_code == 204
+    # 同 litigation 删除端点：当前用户必须随 session_id 一起传给服务层
     args = mock_svc.delete_session.call_args.args
     assert args[0] == "mock-uuid"
+    assert args[1] is not None and args[1].username == "testuser"
 
 
 # ===================================================================

@@ -5,6 +5,9 @@ import logging
 import time
 from typing import Any
 
+from asgiref.sync import sync_to_async
+
+from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.sync_async_bridge import run_coro_sync
 
 logger = logging.getLogger(__name__)
@@ -26,7 +29,7 @@ def run_solution_task(task_id: int) -> dict[str, Any]:  # pragma: no cover
 
 
 async def _run_solution_task_async(task_id: int) -> dict[str, Any]:  # pragma: no cover
-    """任务 async 体：ORM 走 aget/asave/acount，重 sync 服务经 asyncio.to_thread 隔离。"""
+    """任务 async 体：ORM 走 aget/asave/acount，涉及 ORM 的长任务经 parallel_db 隔离。"""
     from django.utils import timezone
 
     from apps.legal_research.models.task import LegalResearchTask, LegalResearchTaskStatus
@@ -46,9 +49,7 @@ async def _run_solution_task_async(task_id: int) -> dict[str, Any]:  # pragma: n
             from apps.legal_research.services.keywords import normalize_keyword_query
             from apps.legal_research.services.task.executor import LegalResearchExecutor
 
-            elements = await asyncio.to_thread(
-                LegalResearchExecutor._extract_legal_elements, case_summary=task.case_summary
-            )
+            elements = await parallel_db(LegalResearchExecutor._extract_legal_elements)(case_summary=task.case_summary)
             if elements:
                 queries = await asyncio.to_thread(LegalResearchExecutor._build_element_based_queries, elements)
                 task.keyword = normalize_keyword_query(queries[0] if queries else task.case_summary[:50])
@@ -79,7 +80,7 @@ async def _run_solution_task_async(task_id: int) -> dict[str, Any]:  # pragma: n
             admin_user = await Lawyer.objects.filter(is_superuser=True).afirst()
             if admin_user is None:
                 raise RuntimeError("系统中没有超级用户，无法创建检索任务")
-            research_task = await asyncio.to_thread(research_service.create_task, payload=payload, user=admin_user)
+            research_task = await sync_to_async(research_service.create_task)(payload=payload, user=admin_user)
             task.research_task = research_task
             await task.asave(update_fields=["research_task", "updated_at"])
             research_task_id = research_task.pk
@@ -105,10 +106,10 @@ async def _run_solution_task_async(task_id: int) -> dict[str, Any]:  # pragma: n
         task.message = "正在生成法律服务方案..."
         await task.asave(update_fields=["status", "message", "updated_at"])
 
-        await asyncio.to_thread(SolutionGenerator().generate, task)
+        await parallel_db(SolutionGenerator().generate)(task)
 
         # ── 阶段5: 组装 HTML ──
-        task.html_content = await asyncio.to_thread(HtmlRenderer().render, task)
+        task.html_content = await sync_to_async(HtmlRenderer().render)(task)
 
         # 判断是否有段落失败
         from apps.legal_solution.models import SectionStatus

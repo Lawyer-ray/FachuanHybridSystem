@@ -603,7 +603,16 @@ class ContractOaBackfillBotService:
                 "contract_oa_backfill_bot_session_not_found",
                 extra={"bot_id": bot.id, "session_id": parsed_session_id},
             )
-        return sync_service.create_or_get_active_session(started_by=bot.owner)
+        try:
+            return sync_service.create_or_get_active_session(started_by=bot.owner)
+        except ValueError:
+            # 全局单活动会话被其他律师占用（如他人刚发起的同步尚在队列里）：本轮跳过，
+            # 不认领他人会话，也不把它计成本机器人的失败。
+            logger.warning(
+                "contract_oa_backfill_bot_session_busy",
+                extra={"bot_id": bot.id, "owner_id": bot.owner_id},
+            )
+            return None
 
     def _find_active_session(self, *, owner_id: int | None = None) -> ContractOASyncSession | None:
         """当前活动会话（PENDING / RUNNING 且不陈旧）。

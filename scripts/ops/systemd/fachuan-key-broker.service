@@ -1,0 +1,36 @@
+# Fachuan 中央 LLM Key Broker —— systemd 模板
+#
+# 本文件是**模板**，不要直接复制到 /etc/systemd/system（占位符不会被替换）。
+# 用 scripts/ops/install_systemd.sh 渲染安装（--print / --dry-run / sudo 安装）。
+#
+# 占位符：@REPO@ 仓库根绝对路径；@PYTHON@ backend/.venv 解释器；@USER@ 运行用户。
+# 端口/worker 见 .env：FACHUAN_KEY_BROKER_PORT（默认 8012）、FACHUAN_KEY_BROKER_WORKERS。
+
+[Unit]
+Description=Fachuan LLM Key Broker
+After=network.target redis.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@REPO@/backend
+# 相对路径靠 WorkingDirectory 解析：apiSystem 是 Django settings 包，. 是 apps/mcp_server 所在层
+Environment=PYTHONPATH=apiSystem:.
+Environment=PGAPPNAME=fachuan-key-broker
+EnvironmentFile=@REPO@/backend/.env
+ExecStart=@PYTHON@ -m apps.core.llm.broker
+Restart=always
+RestartSec=3
+KillMode=control-group
+LimitNOFILE=65536
+TasksMax=4096
+StandardOutput=journal
+StandardError=journal
+# 加固：新建文件默认 0640/0750（Key Broker 落盘的文件不该对 world 可读）；
+# 进程不可通过 setuid/setgid 提权。
+UMask=0027
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

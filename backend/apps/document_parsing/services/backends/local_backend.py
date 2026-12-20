@@ -9,6 +9,12 @@ from apps.document_parsing.services.block_builder import attach_blocks
 
 logger = logging.getLogger(__name__)
 
+#: 「没有可用文本层」判据：空文本页占全部页的比例达到这个值即认为整份是扫描件。
+#: 为什么不是「全部页都空」：卷宗里的扫描件常夹一两页带页眉/水印的真文本页，只按全空
+#: 判会把它们归成「有文本层」，下游于是不再走 OCR，那些页的正文就永久拿不到。
+#: 占比取 0.8：只要有一成页能取字，当有文本层用（不白白付 OCR 的钱）。
+_EMPTY_TEXT_PAGE_RATIO = 0.8
+
 
 def _ocr_parse_method(ocr_service: Any) -> str:
     """按 OCRService 实际 provider 标注图片解析方法：``mac_vision`` 或 ``rapidocr``。
@@ -149,6 +155,10 @@ class LocalBackend:
     ) -> ParsedDocument:
         """解析 PDF 文件
 
+        metadata 里的 ``text_layer_empty_pages`` / ``text_layer_empty`` 描述「有没有
+        可用文本层」：前者是取不到字的页数，后者是「空页占比 ≥ ``_EMPTY_TEXT_PAGE_RATIO``」
+        的布尔结论（零页的 PDF 视为非空），供下游判断是否要整篇走 OCR。
+
         Args:
             file_path: PDF 文件路径
             extract_images: 是否提取图片
@@ -162,6 +172,7 @@ class LocalBackend:
             doc = fitz.open(file_path)
             texts = []
             images = []
+            empty_text_pages = 0
 
             for page_num in range(len(doc)):
                 page = doc[page_num]
@@ -170,6 +181,8 @@ class LocalBackend:
                 text = page.get_text()
                 if text.strip():
                     texts.append(text)
+                else:
+                    empty_text_pages += 1
 
                 # 提取图片（可选）
                 if extract_images:
@@ -205,7 +218,12 @@ class LocalBackend:
                 ParsedDocument(
                     text=full_text,
                     images=images if images else None,
-                    metadata={"page_count": page_count},
+                    metadata={
+                        "page_count": page_count,
+                        "text_layer_empty_pages": empty_text_pages,
+                        "text_layer_empty": bool(page_count)
+                        and empty_text_pages / page_count >= _EMPTY_TEXT_PAGE_RATIO,
+                    },
                     parse_method="pymupdf",
                 ),
                 allow_line_fallback=True,

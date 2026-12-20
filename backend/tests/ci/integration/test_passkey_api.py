@@ -25,7 +25,9 @@ _ORIGIN = "http://localhost:5199"
 
 @pytest.fixture(autouse=True)
 def _passkey_env(settings: Any) -> Any:
-    settings.DEBUG = True
+    # DEBUG=False：DEBUG 下回环地址任意端口直通会短路 resolve_rp_context 的白名单
+    # 闸门，让下面三项白名单形同虚设；关掉 DEBUG 才能让本文件的 Origin 真正过闸门。
+    settings.DEBUG = False
     settings.CORS_ALLOWED_ORIGINS = [_ORIGIN]
     settings.CSRF_TRUSTED_ORIGINS = [_ORIGIN]
     settings.FRONTEND_BASE_URL = _ORIGIN
@@ -144,6 +146,17 @@ class TestLoginCeremony:
         body = resp.json()
         assert body["success"] is False
         assert body["message"]
+
+    def test_login_options_non_allowlisted_origin_fails(self, api_client: Any) -> None:
+        """白名单外的回环端口必须被拒绝（DEBUG 短路不能吞掉 allowlist 闸门）。"""
+        resp = api_client.post(
+            "/api/v1/social/passkey/login/options",
+            HTTP_ORIGIN="http://localhost:5198",
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success"] is False
+        assert "白名单" in body["message"]
 
     def test_login_verify_full_flow_and_one_shot(self, api_client: Any) -> None:
         from apps.organization.models import Lawyer

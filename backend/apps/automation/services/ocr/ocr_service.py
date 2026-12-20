@@ -16,6 +16,7 @@ OCR 服务 - 统一路由层
 
 import io
 import logging
+import os
 import re
 import threading
 from pathlib import Path
@@ -32,6 +33,31 @@ logger = logging.getLogger(__name__)
 
 # 全局 OCR 引擎实例缓存(按模型档位区分,避免 fast/accurate 串用同一引擎)
 _ocr_engine_cache: dict[bool, Any] = {}
+
+#: 低置信度过滤阈值默认值（``FACHUAN_OCR_MIN_SCORE`` 可覆盖，见 ``_resolve_min_score``）。
+DEFAULT_MIN_SCORE = 0.50
+
+#: Det 阈值/参数的 env 覆盖表：env 名 → RapidOCR params 键。
+#: 未设的键一律不传（RapidOCR 用自带默认值），保证默认行为逐字节不变。
+_DET_PARAM_ENV: tuple[tuple[str, str], ...] = (
+    ("FACHUAN_OCR_BOX_THRESH", "Det.box_thresh"),
+    ("FACHUAN_OCR_UNCLIP_RATIO", "Det.unclip_ratio"),
+    ("FACHUAN_OCR_THRESH", "Det.thresh"),
+)
+
+#: 预热标志：进程内只真正预热一次（见 ``warmup_ocr_engine``）。
+_warmup_done = False
+_warmup_lock = threading.Lock()
+
+#: provider 解析锁：见 ``OCRService.provider``（并发首访时只读一次 SystemConfig）。
+_provider_resolve_lock = threading.Lock()
+
+#: 本地引擎推理串行锁。全进程共用一个 RapidOCR 实例（``get_ocr_engine`` 单例），
+#: 而 pdf_splitting / image_rotation / 图片分类都用线程池并发喂页。onnxruntime 的会话
+#: 不保证多线程同时 ``__call__`` 安全（偶发输出错乱 / 崩），代价只是把推理串起来——
+#: 本机本来就是 CPU 密集型，串行的墙钟损失远小于一个偶发错字的代价。
+#: 确认过自家模型并发安全时可用 ``FACHUAN_OCR_SERIALIZE=0`` 关掉。
+_local_infer_lock = threading.Lock()
 
 #: 引擎构建锁。**不是可选的性能优化，是正确性问题**：
 #: `pdf_splitting.parallel_ocr` 用线程池逐页识别，多个线程同时首次调用
@@ -76,15 +102,117 @@ def get_ocr_engine(use_v5: bool = True) -> Any:  # 内部实现，外部请通�
         return _ocr_engine_cache[use_v5]
 
 
+def _ocr_serialize_enabled() -> bool:
+    """本地引擎推理是否串行化（``FACHUAN_OCR_SERIALIZE``，默认 1 开，``0`` 关）。"""
+    raw = (os.environ.get("FACHUAN_OCR_SERIALIZE", "1") or "").strip()
+    return raw != "0"
+
+
+def _resolve_ocr_threads() -> int:
+    """单个 RapidOCR 会话的 intra-op 线程数（默认 min(4, cpu)，可用 FACHUAN_OCR_THREADS 覆盖）。
+
+    不设时 onnxruntime 默认按全机核数开线程（本机 40 核 = 每个会话 40 线程）；
+    pdf_splitting 的线程池再乘以 worker 数会严重过订阅（40×N 线程抢 40 核）。
+    """
+    raw = (os.environ.get("FACHUAN_OCR_THREADS", "") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            logger.warning("FACHUAN_OCR_THREADS=%r 非整数，按默认值处理", raw)
+    return max(1, min(4, os.cpu_count() or 1))
+
+
+def _resolve_min_score() -> float:
+    """低置信度过滤阈值（``FACHUAN_OCR_MIN_SCORE``，默认 0.50）。
+
+    置信度分布随模型阵营/扫描质量漂移，写死在代码里就变成「换模型先改源码」。
+    解析失败回退默认值并 warning：一个手滑的 env 不该把自己整页文字滤没。
+    """
+    raw = (os.environ.get("FACHUAN_OCR_MIN_SCORE", "") or "").strip()
+    if not raw:
+        return DEFAULT_MIN_SCORE
+    try:
+        return float(raw)
+    except ValueError:
+        logger.warning("FACHUAN_OCR_MIN_SCORE=%r 非数值，回退默认值 %.2f", raw, DEFAULT_MIN_SCORE)
+        return DEFAULT_MIN_SCORE
+
+
+def _ocr_det_param_overrides() -> dict[str, float]:
+    """Det 阈值/参数的 env 覆盖；未设（或非数值）的键不返回 → 不传给 RapidOCR。"""
+    overrides: dict[str, float] = {}
+    for env_name, param_key in _DET_PARAM_ENV:
+        raw = (os.environ.get(env_name, "") or "").strip()
+        if not raw:
+            continue
+        try:
+            overrides[param_key] = float(raw)
+        except ValueError:
+            logger.warning("%s=%r 非数值，忽略该项（沿用 RapidOCR 默认值）", env_name, raw)
+    return overrides
+
+
+def _warmup_image() -> Any:
+    """预热用极小图（32x32 白图）：只为把 ONNX 会话与首次推理路径走通，不关心识别内容。"""
+    return Image.new("RGB", (32, 32), "white")
+
+
+def warmup_ocr_engine(use_v5: bool = True) -> bool:
+    """预热本地 OCR 引擎，把模型加载/首次推理的代价从第一个真实请求里挪到启动期。
+
+    进程内只真正预热一次（双检 + 模块标志 ``_warmup_done``）：预热本身在主线程
+    里跑一次推理，重复预热只是白付一次启动延迟。
+
+    失败按具体异常吞掉并记日志：预热只是加速，引擎缺失/加载报错要由后续真实
+    识别路径去暴露，不能让预热把服务启动打挂。
+
+    Args:
+        use_v5: 预热哪一档模型（与 ``get_ocr_engine`` 同口径，默认 PP-OCRv5）
+
+    Returns:
+        True = 本次真的跑了一次预热；False = 已预热过（或预热失败）。
+    """
+    global _warmup_done
+    if _warmup_done:
+        return False
+    with _warmup_lock:
+        if _warmup_done:
+            return False
+        # 先置位再预热：失败也不重试。把「模型加载失败」的代价摊到每次调用上，
+        # 比根本不预热还慢。
+        _warmup_done = True
+        try:
+            engine = get_ocr_engine(use_v5)
+            image = _warmup_image()
+            if _ocr_serialize_enabled():
+                with _local_infer_lock:
+                    engine(image)
+            else:
+                engine(image)
+        except (ImportError, OSError, RuntimeError, ValueError, TypeError, AttributeError) as e:
+            logger.warning("本地 OCR 引擎预热失败（不影响后续识别）: %s", e)
+            return False
+    return True
+
+
 def _build_ocr_engine(use_v5: bool) -> Any:
     """真正构造引擎（调用方必须持有 `_ocr_engine_lock`）。"""
     from rapidocr import ModelType, OCRVersion, RapidOCR
 
+    threads = _resolve_ocr_threads()
+    engine_params: dict[str, Any] = {
+        "EngineConfig.onnxruntime.intra_op_num_threads": threads,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        # env 没设时返回空字典 → params 逐字节不变
+        **_ocr_det_param_overrides(),
+    }
     if use_v5:
         # 使用 PP-OCRv5 server 模型(精度更高)
-        logger.info("初始化 RapidOCR 引擎 (PP-OCRv5 server)")
+        logger.info("初始化 RapidOCR 引擎 (PP-OCRv5 server, intra_op=%d)", threads)
         return RapidOCR(
             params={
+                **engine_params,
                 "Det.ocr_version": OCRVersion.PPOCRV5,
                 "Det.model_type": ModelType.SERVER,
                 "Rec.ocr_version": OCRVersion.PPOCRV5,
@@ -92,8 +220,8 @@ def _build_ocr_engine(use_v5: bool) -> Any:
             }
         )
     # 使用默认 PP-OCRv4 模型
-    logger.info("初始化 RapidOCR 引擎 (PP-OCRv4)")
-    return RapidOCR()
+    logger.info("初始化 RapidOCR 引擎 (PP-OCRv4, intra_op=%d)", threads)
+    return RapidOCR(params=engine_params)
 
 
 def _get_ocr_provider() -> str:  # pragma: no cover
@@ -152,9 +280,18 @@ class OCRService:
 
     @property
     def provider(self) -> str:
-        """获取当前 OCR 提供者（归一并将 auto/空值解析为 mac_vision 或 local）"""
-        raw = self._provider if self._provider is not None else _get_ocr_provider()
-        normalized = str(raw or "").strip().lower()
+        """获取当前 OCR 提供者（归一并将 auto/空值解析为 mac_vision 或 local；首次解析后缓存在实例上，显式传入优先）。
+
+        缓存不只是省一次 SystemConfig 查询：``image_rotation.job_service.arun_ocr``
+        用线程池并发识别多页，多线程会同时读本属性；双检锁保证配置只解析一次，
+        各线程看到同一个结果（口径同 ``get_ocr_engine`` 的引擎缓存锁）。
+        """
+        provider = self._provider
+        if not provider:
+            with _provider_resolve_lock:
+                provider = self._provider or _get_ocr_provider()
+                self._provider = provider
+        normalized = str(provider or "").strip().lower()
         if normalized in ("", "auto"):
             from apps.automation.services.ocr.mac_vision import is_mac_vision_available
 
@@ -167,6 +304,19 @@ class OCRService:
         if self._ocr is None:
             self._ocr = get_ocr_engine(self.use_v5)
         return self._ocr
+
+    def _run_local_engine(self, image: Any) -> Any:
+        """调本地 RapidOCR 引擎（必要时串行，见 ``_ocr_serialize_enabled``）。
+
+        只包本地引擎的实际推理（``engine(image)``）：云端 provider（paddleocr_api）与
+        mac_vision 走各自的分支，不等这把锁——它们的并发是网络 / 系统框等待，
+        串行化只会白白变慢。
+        """
+        engine = self.ocr
+        if not _ocr_serialize_enabled():
+            return engine(image)
+        with _local_infer_lock:
+            return engine(image)
 
     @property
     def paddleocr_engine(self) -> Any:
@@ -195,7 +345,7 @@ class OCRService:
             if mac_text is not None:
                 return mac_text
 
-        result = self.ocr(image_path)
+        result = self._run_local_engine(image_path)
         if result and result.txts:
             return "\n".join(result.txts)
         return ""
@@ -217,12 +367,14 @@ class OCRService:
         if provider == "paddleocr_api":
             logger.warning("PaddleOCR API 模式不支持带位置信息的识别，降级到本地 RapidOCR")
             # 降级到本地引擎
-            result = self.ocr(image_path)
+            result = self._run_local_engine(image_path)
         elif provider == "mac_vision":
+            # mac_vision 返回 RapidOCR 形状的四点像素框（见 _vision_blocks_to_raw_result），
+            # 与本方法契约一致；不可用/失败时回落本地 RapidOCR。
             vision_result = self._recognize_raw_via_mac_vision_path(image_path)
-            result = vision_result if vision_result is not None else self.ocr(image_path)
+            result = vision_result if vision_result is not None else self._run_local_engine(image_path)
         else:
-            result = self.ocr(image_path)
+            result = self._run_local_engine(image_path)
 
         if result and result.boxes is not None:
             boxes_with_text: list[Any] = []
@@ -247,7 +399,7 @@ class OCRService:
             vision_result = self._recognize_raw_via_mac_vision(image_bytes)
             if vision_result is not None:
                 return vision_result
-        return self.ocr(image_bytes)
+        return self._run_local_engine(image_bytes)
 
     def recognize_bytes(self, image_bytes: bytes) -> str:  # pragma: no cover
         """
@@ -282,7 +434,7 @@ class OCRService:
         Returns:
             识别出的文字内容（本地无结果时为空串）
         """
-        result = self.ocr(image_bytes)
+        result = self._run_local_engine(image_bytes)
         if result and result.txts:
             return "\n".join(result.txts)
         return ""
@@ -403,7 +555,7 @@ class OCRService:
         except (OSError, ValueError, RuntimeError) as e:
             logger.warning("PaddleOCR API 调用失败，降级到本地 RapidOCR: %s", e)
             # 降级到本地
-            result = self.ocr(image_path)
+            result = self._run_local_engine(image_path)
             if result and result.txts:
                 return "\n".join(result.txts)
             return ""
@@ -417,7 +569,7 @@ class OCRService:
         except (OSError, ValueError, RuntimeError) as e:
             logger.warning("PaddleOCR API 调用失败，降级到本地 RapidOCR: %s", e)
             # 降级到本地
-            result = self.ocr(image_bytes)
+            result = self._run_local_engine(image_bytes)
             if result and result.txts:
                 return "\n".join(result.txts)
             return ""
@@ -520,7 +672,7 @@ class OCRService:
 
         从 chat_records 版本移植,包含:
         - 按位置排序(先按 y 坐标分行,再按 x 坐标排序)
-        - 过滤低置信度结果(< 0.50)
+        - 过滤低置信度结果(< ``FACHUAN_OCR_MIN_SCORE``，默认 0.50)
         - 过滤时间戳文本(如 HH:MM、日期格式)
 
         Args:
@@ -547,7 +699,7 @@ class OCRService:
         """本地 RapidOCR 提取文字（带清洗和排序）"""
         try:
             img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
-            result = self.ocr(img)
+            result = self._run_local_engine(img)
 
             txts = self._to_list(getattr(result, "txts", None))
             boxes = self._to_list(getattr(result, "boxes", None))
@@ -559,6 +711,7 @@ class OCRService:
                 indices.sort(key=lambda i: self._get_position_key(boxes[i]))
 
             # 清洗文本
+            min_score = _resolve_min_score()
             cleaned: list[str] = []
             for i in indices:
                 t = (txts[i] or "").strip()
@@ -568,7 +721,7 @@ class OCRService:
                 # 过滤低置信度
                 if scores and i < len(scores):
                     try:
-                        if float(scores[i]) < 0.50:
+                        if float(scores[i]) < min_score:
                             continue
                     except (TypeError, ValueError):
                         logger.exception("ocr_service._extract_text_local: 置信度数值转换失败")

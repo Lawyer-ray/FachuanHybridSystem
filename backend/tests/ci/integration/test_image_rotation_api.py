@@ -20,10 +20,29 @@ def test_extract_pdf_fast_no_data(authenticated_client):
         data=json.dumps({"filename": "test.pdf", "data": ""}),
         content_type="application/json",
     )
-    assert resp.status_code == 200
+    # 缺参与同 router 的 detect-page-orientation 一致：走 ValidationException 400，
+    # 不再把参数化失败伪装成 200 + success:false
+    assert resp.status_code == 400
     data = resp.json()
     assert data["success"] is False
     assert "缺少" in data["message"]
+
+
+@pytest.mark.django_db
+@patch("apps.image_rotation.api.image_rotation_api._get_pdf_service")
+def test_extract_pdf_fast_internal_error_not_echoed(mock_get_svc, authenticated_client):
+    mock_svc = MagicMock()
+    mock_svc.extract_pages.side_effect = RuntimeError("INTERNAL_SECRET_DETAIL")
+    mock_get_svc.return_value = mock_svc
+
+    resp = authenticated_client.post(
+        "/api/v1/image-rotation/extract-pdf-fast",
+        data=json.dumps({"filename": "test.pdf", "data": base64.b64encode(b"fake pdf").decode()}),
+        content_type="application/json",
+    )
+    # 内部异常不得被当成功、更不得把 str(exc) 回显给客户端
+    assert resp.status_code >= 400
+    assert "INTERNAL_SECRET_DETAIL" not in resp.content.decode("utf-8", errors="ignore")
 
 
 @pytest.mark.django_db

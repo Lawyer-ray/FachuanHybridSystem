@@ -221,7 +221,7 @@ export interface CopilotState extends AgentBackendSelection {
   /** 退出业务内会话模式，回到普通对话 */
   exitContext: () => Promise<void>
   /** 切换会话（null = 新对话）；会先停掉在途流再回放历史 */
-  switchSession: (id: string | null) => Promise<void>
+  switchSession: (id: string | null, recipient?: string | null) => Promise<void>
   /**
    * 发消息并消费 SSE 流；无会话时先创建。
    * onQueued 在「消息已入列开流（true）」或「早失败未发出（false，如建会话/

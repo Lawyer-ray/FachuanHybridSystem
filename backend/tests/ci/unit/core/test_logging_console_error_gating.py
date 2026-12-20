@@ -33,6 +33,13 @@ _CONSOLE_ERROR_LOGGERS = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _default_log_file_handlers_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """本文件断言的是「文件日志还在」的生产形态：外部 shell 留着
+    DJANGO_LOG_FILE_HANDLERS=0 的话，file_error 会被整批摘掉。"""
+    monkeypatch.delenv("DJANGO_LOG_FILE_HANDLERS", raising=False)
+
+
 def _config(tmp_path: Path, *, is_docker: bool, test_run: bool = False) -> dict[str, Any]:
     """按指定环境生成 LOGGING 配置（配置项取默认值，日志目录落到 tmp_path）。
 

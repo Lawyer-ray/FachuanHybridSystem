@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from apps.core.services.libreoffice import find_libreoffice
+from apps.core.services.libreoffice import find_libreoffice, run_soffice_convert
 
 logger = logging.getLogger("apps.doc_converter")
 
@@ -34,8 +34,13 @@ def convert_single(doc_path: str, output_dir: str, timeout: int = 30) -> str:  #
         raise RuntimeError("未找到 LibreOffice，无法转换 .doc 文件。请安装 LibreOffice: https://www.libreoffice.org/")
 
     Path(output_dir).mkdir(parents=True, exist_ok=True)
-    cmd = [soffice, "--headless", "--convert-to", "docx", "--outdir", output_dir, doc_path]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    proc = run_soffice_convert(
+        soffice,
+        convert_to="docx",
+        output_dir=output_dir,
+        inputs=[doc_path],
+        timeout=timeout,
+    )
 
     if proc.returncode != 0:
         raise RuntimeError(f"LibreOffice 转换失败: {proc.stderr}")
@@ -86,9 +91,14 @@ def batch_convert(
             len(doc_paths),
         )
 
-        cmd = [soffice, "--headless", "--convert-to", "docx", "--outdir", output_dir] + batch
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            proc = run_soffice_convert(
+                soffice,
+                convert_to="docx",
+                output_dir=output_dir,
+                inputs=list(batch),
+                timeout=timeout,
+            )
             if proc.returncode != 0:
                 logger.error("LibreOffice 转换失败: %s", proc.stderr)
                 for doc_path in batch:

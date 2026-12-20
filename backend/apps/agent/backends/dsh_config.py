@@ -49,6 +49,7 @@ from apps.core.llm.gateway_profile import resolve_thinking, selectable_efforts
 
 from ..pi.model_config import _next_key
 from .gateway_cache import get_gateway_settings, settings_from_provider
+from .subprocess_env import child_env
 
 logger = logging.getLogger(__name__)
 
@@ -345,7 +346,13 @@ def _install_shared_profile(shared: Path) -> None:
         # 两者含义不同：前者是给 dsh 二进制的运行时约定，后者是我们自己的部署配置项
         # （dsh_home_for 读它来算根目录）。实测：只设 FACHUAN_DSH_HOME 时 dsh 报
         # 「requires an explicit DSH_HOME」并退出 2。
-        env = {**os.environ, "DSH_HOME": str(staging)}
+        # 白名单继承宿主（不把 DB 密码 / 内部 token 透给 dsh）；代理由启动方显式透传：
+        # 装 ``dsh-mcp-client`` 要联网拉 npm 包，而 dsh 只拒绝「从 cwd 的 .env 读到的」代理，
+        # 启动方环境里的代理是允许的。
+        env = child_env(
+            {"DSH_HOME": str(staging)},
+            allow=tuple(_PROXY_ENV_KEYS | {"NO_PROXY", "no_proxy"}),
+        )
         # 让 dsh 把 shipped profile 铺到这个 home。
         # 用 `--help` 而不是 `--dump-config`：实测前者会初始化 profile 目录，
         # 后者只读组合树、缺 profile 时直接报错（不会替我们铺）。
@@ -447,7 +454,7 @@ def _runtime_version() -> str:
                 text=True,
                 timeout=60,
                 check=True,
-                env={**os.environ, "DSH_HOME": tmp},
+                env=child_env({"DSH_HOME": tmp}),
                 cwd=tmp,
             )
         return out.stdout.strip().lstrip("v")

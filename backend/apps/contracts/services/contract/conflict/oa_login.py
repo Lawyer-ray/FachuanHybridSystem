@@ -6,11 +6,13 @@
 也不知道登录完要回来重查。于是把「拉起扫码登录窗口」做成一个可被界面调用的动作：
 点一下 → 后端开一个有头浏览器 → 扫企业微信 → cookie 落盘 → 界面自动重查。
 
-═══ 为什么是进程内单例 ═══
+═══ 为什么是进程内、按律师分键 ═══
 浏览器窗口必须由**真正在跑登录的那个 worker** 持有，跨 worker 共享状态没有意义
-（另一个 worker 弹不出窗口）。同进程并发点两次不该开出两个浏览器，所以用互斥锁 +
-单线程收口；dev（uvicorn 单进程）与 gunicorn 单 worker 都成立，多 worker 时最多
-是「每个 worker 各有一个窗口」——比把这个状态塞进 Redis 再互相抢要简单得多。
+（另一个 worker 弹不出窗口）。按律师分键是硬要求：一份会话若进程级共享，任一已登录
+律师轮询就能读到别人的二维码、还能 restart 中止别人的登录会话。同一个律师并发点两次
+不该开出两个浏览器，所以每个会话用互斥锁 + 单线程收口；dev（uvicorn 单进程）与
+gunicorn 单 worker 都成立，多 worker 时最多是「每个 worker 每个律师各有一个窗口」——
+比把这个状态塞进 Redis 再互相抢要简单得多。
 
 ═══ 不吞错 ═══
 登录失败（超时没人扫、账密错、网关拦）要能被界面读到：`failed` + 具体原因，
@@ -82,16 +84,19 @@ def start_oa_login_for_lawyer(lawyer_id: int, refresh: bool = False, restart: bo
             message="该律师尚未在「账号密码」里登记律所 OA 账号，无法扫码登录",
             code="OA_CREDENTIAL_MISSING",
         )
-    return OaLoginManager.instance().start(
+    return OaLoginManager.for_lawyer(lawyer_id).start(
         account=credential.account, password=credential.password, refresh=refresh, restart=restart
     )
 
 
 class OaLoginManager:
-    """进程内的 OA 登录会话管理器。"""
+    """一个律师的 OA 扫码登录会话（状态 + 登录线程）。
 
-    _instance: OaLoginManager | None = None
-    _instance_lock = threading.Lock()
+    每个律师一份，经 `for_lawyer(lawyer_id)` 取：别人的会话既读不到也中止不了。
+    """
+
+    _sessions: dict[int, OaLoginManager] = {}
+    _sessions_lock = threading.Lock()
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -103,12 +108,12 @@ class OaLoginManager:
         self._abort = threading.Event()
 
     @classmethod
-    def instance(cls) -> OaLoginManager:
-        if cls._instance is None:
-            with cls._instance_lock:
-                if cls._instance is None:
-                    cls._instance = cls()
-        return cls._instance
+    def for_lawyer(cls, lawyer_id: int) -> OaLoginManager:
+        """取该律师自己的会话（首次调用时创建）。"""
+        with cls._sessions_lock:
+            if lawyer_id not in cls._sessions:
+                cls._sessions[lawyer_id] = cls()
+            return cls._sessions[lawyer_id]
 
     def status(self) -> dict[str, Any]:
         with self._lock:

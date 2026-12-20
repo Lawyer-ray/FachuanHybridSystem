@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import io
 import logging
 import re
 import zipfile
@@ -143,7 +142,15 @@ class CourtSMSAdmin(CourtSMSAdminActions, CourtSMSAdminBase):  # pragma: no cove
             messages.error(request, "关联文书文件不存在，无法批量下载")
             return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
 
-        zip_buffer = io.BytesIO()
+        # 与 API 端点共用同一套闸门/缓冲（件数+总字节上限、大包落临时文件），见 b-0039-f8
+        from apps.automation.api.court_sms_api import new_court_sms_zip_buffer
+
+        try:
+            zip_buffer = new_court_sms_zip_buffer(existing_files)
+        except ValidationException as exc:
+            messages.error(request, str(exc.message))
+            return HttpResponseRedirect(reverse("admin:automation_courtsms_change", args=[sms_id]))
+
         name_count: dict[str, int] = {}
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zip_file:
             for file_path in existing_files:
