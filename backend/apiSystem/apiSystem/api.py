@@ -215,6 +215,7 @@ def _register_app_routers() -> None:
     from apps.pdf_splitting.api import router as pdf_splitting_router
     from apps.reminders.api import router as reminders_router
     from apps.story_viz.api import router as story_viz_router
+    from apps.wechat_intake.api import router as wechat_intake_router
 
     api_v1.add_router("/config", config_router)
     api_v1.add_router("/llm", llm_router)
@@ -286,6 +287,7 @@ def _register_app_routers() -> None:
     api_v1.add_router("/litigation", litigation_router, auth=JWTOrSessionAuth(), tags=["诉讼文书生成"])
     api_v1.add_router("/mock-trial", mock_trial_router, auth=JWTOrSessionAuth(), tags=["模拟庭审"])
     api_v1.add_router("/contract-review", contract_review_router, auth=JWTOrSessionAuth(), tags=["合同审查"])
+    api_v1.add_router("/wechat-intake", wechat_intake_router, auth=JWTOrSessionAuth(), tags=["微信来件"])
 
     from apps.contract_review.api.format_api import router as format_normalize_router
 

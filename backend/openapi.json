@@ -27412,6 +27412,131 @@
         ]
       }
     },
+    "/api/v1/wechat-intake/config": {
+      "get": {
+        "operationId": "apps_wechat_intake_api_intake_api_get_wechat_intake_config",
+        "summary": "Get Wechat Intake Config",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeConfigOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wechat-intake/scan": {
+      "post": {
+        "operationId": "apps_wechat_intake_api_intake_api_scan_wechat_intake",
+        "summary": "Scan Wechat Intake",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeScanOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/WeChatIntakeScanIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wechat-intake/records": {
+      "get": {
+        "operationId": "apps_wechat_intake_api_intake_api_list_wechat_intake_records",
+        "summary": "List Wechat Intake Records",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WeChatIntakeRecordsOut"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "微信来件"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/contract-review/format/normalize": {
       "post": {
         "operationId": "apps_contract_review_api_format_api_normalize_format",
@@ -37579,6 +37704,11 @@
             "default": "",
             "title": "联系电话"
           },
+          "wechat_alias": {
+            "default": "",
+            "title": "Wechat Alias",
+            "type": "string"
+          },
           "address": {
             "anyOf": [
               {
@@ -37718,6 +37848,18 @@
             ],
             "default": "",
             "title": "Phone"
+          },
+          "wechat_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "",
+            "title": "Wechat Alias"
           },
           "address": {
             "anyOf": [
@@ -38066,6 +38208,17 @@
               }
             ],
             "title": "Phone"
+          },
+          "wechat_alias": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wechat Alias"
           },
           "address": {
             "anyOf": [
@@ -63157,6 +63310,262 @@
           "items"
         ],
         "title": "VersionChainOut",
+        "type": "object"
+      },
+      "WeChatIntakeConfigOut": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "messages_path": {
+            "title": "Messages Path",
+            "type": "string"
+          },
+          "messages_path_exists": {
+            "title": "Messages Path Exists",
+            "type": "boolean"
+          },
+          "auto_review": {
+            "title": "Auto Review",
+            "type": "boolean"
+          },
+          "review_user": {
+            "title": "Review User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "messages_path",
+          "messages_path_exists",
+          "auto_review",
+          "review_user"
+        ],
+        "title": "WeChatIntakeConfigOut",
+        "type": "object"
+      },
+      "WeChatIntakeRecordOut": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "message_key": {
+            "title": "Message Key",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          },
+          "local_id": {
+            "title": "Local Id",
+            "type": "integer"
+          },
+          "file_title": {
+            "title": "File Title",
+            "type": "string"
+          },
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "file_ext": {
+            "title": "File Ext",
+            "type": "string"
+          },
+          "message_timestamp": {
+            "title": "Message Timestamp",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
+          "client_name": {
+            "default": "",
+            "title": "Client Name",
+            "type": "string"
+          },
+          "contract_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Id"
+          },
+          "contract_name": {
+            "default": "",
+            "title": "Contract Name",
+            "type": "string"
+          },
+          "contract_log_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contract Log Id"
+          },
+          "review_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Task Id"
+          },
+          "folder_subpath": {
+            "default": "",
+            "title": "Folder Subpath",
+            "type": "string"
+          },
+          "error_message": {
+            "default": "",
+            "title": "Error Message",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "message_key",
+          "username",
+          "local_id",
+          "file_title",
+          "file_path",
+          "file_ext",
+          "message_timestamp",
+          "status",
+          "created_at"
+        ],
+        "title": "WeChatIntakeRecordOut",
+        "type": "object"
+      },
+      "WeChatIntakeScanOut": {
+        "properties": {
+          "total_file_messages": {
+            "default": 0,
+            "title": "Total File Messages",
+            "type": "integer"
+          },
+          "processed": {
+            "default": 0,
+            "title": "Processed",
+            "type": "integer"
+          },
+          "filed": {
+            "default": 0,
+            "title": "Filed",
+            "type": "integer"
+          },
+          "review_created": {
+            "default": 0,
+            "title": "Review Created",
+            "type": "integer"
+          },
+          "review_skipped": {
+            "default": 0,
+            "title": "Review Skipped",
+            "type": "integer"
+          },
+          "unmatched_client": {
+            "default": 0,
+            "title": "Unmatched Client",
+            "type": "integer"
+          },
+          "no_contract": {
+            "default": 0,
+            "title": "No Contract",
+            "type": "integer"
+          },
+          "no_binding": {
+            "default": 0,
+            "title": "No Binding",
+            "type": "integer"
+          },
+          "skipped": {
+            "default": 0,
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WeChatIntakeRecordOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "WeChatIntakeScanOut",
+        "type": "object"
+      },
+      "WeChatIntakeScanIn": {
+        "properties": {
+          "limit": {
+            "default": 500,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          }
+        },
+        "title": "WeChatIntakeScanIn",
+        "type": "object"
+      },
+      "WeChatIntakeRecordsOut": {
+        "properties": {
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WeChatIntakeRecordOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "items"
+        ],
+        "title": "WeChatIntakeRecordsOut",
         "type": "object"
       },
       "FormatNormalizeOut": {

@@ -44,7 +44,10 @@ class ClientQueryBuilder:
 
         if search:
             queryset = queryset.filter(
-                Q(name__icontains=search) | Q(phone__icontains=search) | Q(id_number__icontains=search)
+                Q(name__icontains=search)
+                | Q(phone__icontains=search)
+                | Q(wechat_alias__icontains=search)
+                | Q(id_number__icontains=search)
             )
 
         return queryset
@@ -131,7 +134,10 @@ class ClientQueryBuilder:
         keyword = (keyword or "").strip()
         if keyword:
             queryset = queryset.filter(
-                Q(name__icontains=keyword) | Q(phone__icontains=keyword) | Q(id_number__icontains=keyword)
+                Q(name__icontains=keyword)
+                | Q(phone__icontains=keyword)
+                | Q(wechat_alias__icontains=keyword)
+                | Q(id_number__icontains=keyword)
             )
         if side == "ours":
             queryset = queryset.filter(is_our_client=True)
@@ -166,7 +172,10 @@ class ClientQueryBuilder:
         keyword = (keyword or "").strip()
         if keyword:
             queryset = queryset.filter(
-                Q(name__icontains=keyword) | Q(phone__icontains=keyword) | Q(id_number__icontains=keyword)
+                Q(name__icontains=keyword)
+                | Q(phone__icontains=keyword)
+                | Q(wechat_alias__icontains=keyword)
+                | Q(id_number__icontains=keyword)
             )
         if side == "ours":
             queryset = queryset.filter(is_our_client=True)

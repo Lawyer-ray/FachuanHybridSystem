@@ -101,6 +101,8 @@ class ClientOut(ModelSchema, SchemaMixin):
     未走标注路径（如创建/更新返回）时用默认值兜底，避免为单条响应多打聚合查询。
     """
 
+    # 客户微信会话名（本机投递定位会话）：列 Not Null 空串语义，dict 回填缺失时兜底空串
+    wechat_alias: str = ""
     client_type_label: str
     identity_docs: list[ClientIdentityDocOut]
     identity_doc_status: Literal["complete", "expiring", "none"] = "none"
@@ -114,6 +116,7 @@ class ClientOut(ModelSchema, SchemaMixin):
             "name",
             "is_our_client",
             "phone",
+            "wechat_alias",
             "address",
             "client_type",
             "id_number",
@@ -170,6 +173,7 @@ class ClientIn(Schema):
     is_our_client: bool | None = True
     # 这些列已归一为 NOT NULL（空字符串语义），默认 '' 而非 None
     phone: str | None = ""
+    wechat_alias: str | None = ""
     address: str | None = ""
     client_type: str
     # id_number 是 unique 列：未填写保持 None（PG 多 NULL 共存）
@@ -184,6 +188,7 @@ class ClientUpdateIn(Schema):
     name: str | None = None
     is_our_client: bool | None = None
     phone: str | None = None
+    wechat_alias: str | None = None
     address: str | None = None
     client_type: str | None = None
     id_number: str | None = None

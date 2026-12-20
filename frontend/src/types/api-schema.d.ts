@@ -11614,6 +11614,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wechat-intake/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Wechat Intake Config */
+        get: operations["apps_wechat_intake_api_intake_api_get_wechat_intake_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wechat-intake/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Scan Wechat Intake */
+        post: operations["apps_wechat_intake_api_intake_api_scan_wechat_intake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wechat-intake/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Wechat Intake Records */
+        get: operations["apps_wechat_intake_api_intake_api_list_wechat_intake_records"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/contract-review/format/normalize": {
         parameters: {
             query?: never;
@@ -16471,6 +16522,11 @@ export interface components {
              */
             phone: string | null;
             /**
+             * Wechat Alias
+             * @default
+             */
+            wechat_alias: string;
+            /**
              * 住所地
              * @default
              */
@@ -16540,6 +16596,11 @@ export interface components {
              * @default
              */
             phone: string | null;
+            /**
+             * Wechat Alias
+             * @default
+             */
+            wechat_alias: string | null;
             /**
              * Address
              * @default
@@ -16695,6 +16756,8 @@ export interface components {
             is_our_client?: boolean | null;
             /** Phone */
             phone?: string | null;
+            /** Wechat Alias */
+            wechat_alias?: string | null;
             /** Address */
             address?: string | null;
             /** Client Type */
@@ -28827,6 +28890,148 @@ export interface components {
             total: number;
             /** Items */
             items: components["schemas"]["DocumentVersionOut"][];
+        };
+        /** WeChatIntakeConfigOut */
+        WeChatIntakeConfigOut: {
+            /** Enabled */
+            enabled: boolean;
+            /** Messages Path */
+            messages_path: string;
+            /** Messages Path Exists */
+            messages_path_exists: boolean;
+            /** Auto Review */
+            auto_review: boolean;
+            /** Review User */
+            review_user: string;
+        };
+        /** WeChatIntakeRecordOut */
+        WeChatIntakeRecordOut: {
+            /** Id */
+            id: number;
+            /** Message Key */
+            message_key: string;
+            /** Username */
+            username: string;
+            /** Local Id */
+            local_id: number;
+            /** File Title */
+            file_title: string;
+            /** File Path */
+            file_path: string;
+            /** File Ext */
+            file_ext: string;
+            /** Message Timestamp */
+            message_timestamp: number;
+            /** Status */
+            status: string;
+            /** Client Id */
+            client_id?: number | null;
+            /**
+             * Client Name
+             * @default
+             */
+            client_name: string;
+            /** Contract Id */
+            contract_id?: number | null;
+            /**
+             * Contract Name
+             * @default
+             */
+            contract_name: string;
+            /** Contract Log Id */
+            contract_log_id?: number | null;
+            /** Review Task Id */
+            review_task_id?: string | null;
+            /**
+             * Folder Subpath
+             * @default
+             */
+            folder_subpath: string;
+            /**
+             * Error Message
+             * @default
+             */
+            error_message: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** WeChatIntakeScanOut */
+        WeChatIntakeScanOut: {
+            /**
+             * Total File Messages
+             * @default 0
+             */
+            total_file_messages: number;
+            /**
+             * Processed
+             * @default 0
+             */
+            processed: number;
+            /**
+             * Filed
+             * @default 0
+             */
+            filed: number;
+            /**
+             * Review Created
+             * @default 0
+             */
+            review_created: number;
+            /**
+             * Review Skipped
+             * @default 0
+             */
+            review_skipped: number;
+            /**
+             * Unmatched Client
+             * @default 0
+             */
+            unmatched_client: number;
+            /**
+             * No Contract
+             * @default 0
+             */
+            no_contract: number;
+            /**
+             * No Binding
+             * @default 0
+             */
+            no_binding: number;
+            /**
+             * Skipped
+             * @default 0
+             */
+            skipped: number;
+            /**
+             * Failed
+             * @default 0
+             */
+            failed: number;
+            /**
+             * Items
+             * @default []
+             */
+            items: components["schemas"]["WeChatIntakeRecordOut"][];
+        };
+        /** WeChatIntakeScanIn */
+        WeChatIntakeScanIn: {
+            /**
+             * Limit
+             * @default 500
+             */
+            limit: number;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /** WeChatIntakeRecordsOut */
+        WeChatIntakeRecordsOut: {
+            /** Total */
+            total: number;
+            /** Items */
+            items: components["schemas"]["WeChatIntakeRecordOut"][];
         };
         /**
          * FormatNormalizeOut
@@ -49539,6 +49744,73 @@ export interface operations {
             };
         };
     };
+    apps_wechat_intake_api_intake_api_get_wechat_intake_config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeConfigOut"];
+                };
+            };
+        };
+    };
+    apps_wechat_intake_api_intake_api_scan_wechat_intake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WeChatIntakeScanIn"] | null;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeScanOut"];
+                };
+            };
+        };
+    };
+    apps_wechat_intake_api_intake_api_list_wechat_intake_records: {
+        parameters: {
+            query?: {
+                limit?: number;
+                status?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WeChatIntakeRecordsOut"];
+                };
+            };
+        };
+    };
     apps_contract_review_api_format_api_normalize_format: {
         parameters: {
             query?: never;
@@ -54382,4 +54654,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: ca63fa245e6ab6877f8bdad56ae5206fbc40ecefc344f9312faeace8d69c5eb2
+// openapi-json-sha256: 441230c26371ad81a34d6c7097aab78bcbaec129fbbcde47f9c49334ffacf78e
