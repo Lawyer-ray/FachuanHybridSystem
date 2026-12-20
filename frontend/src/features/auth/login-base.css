@@ -48,13 +48,19 @@
   padding: 48px 24px;
 }
 
-/* 品牌字标：一个节点两种形态（媒体查询换位，读屏不重复）
-   - 大屏：视口左上角「页面铭牌」——品牌属边框层，卡片专注任务层
-   - 小屏：回到卡片流内当页头（手机无边角空间，品牌直接压在表单上方） */
+/* 登录与会话恢复共用的左上角铭牌；小屏收起，不挤占表单。 */
 .fc-mark {
   display: flex;
   align-items: baseline;
   gap: 0.5rem;
+}
+
+.fc-mark::before {
+  content: '';
+  align-self: center;
+  width: 2rem;
+  height: 2rem;
+  background: url('/fachuan.svg') center / contain no-repeat;
 }
 
 .fc-mark strong {

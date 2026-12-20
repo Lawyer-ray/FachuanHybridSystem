@@ -7,6 +7,10 @@ options:
     macOS: "14.0"
   createIntermediateGroups: true
 
+settings:
+  base:
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
 packages:
   FachuanKit:
     path: FachuanKit

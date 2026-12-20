@@ -18,6 +18,13 @@ open Fachuan.xcodeproj
 
 `Fachuan.xcodeproj/` 是生成物，已在 `apple/.gitignore` 忽略，**不要提交**；修改 `project.yml` 或增删源文件后重新执行 `xcodegen generate`。
 
+## 应用图标
+
+iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode 构建不依赖图标生成工具。
+升级「弯弯笑眼」时，在仓库根目录替换 [SVG 母版](../frontend/public/fachuan.svg)，运行
+`uv run scripts/generate_brand_icons.py` 同步两端应用图标及 Web、Django 静态资源，再重新生成工程。
+保留 iOS 的不透明满版图和 macOS 的透明外边距，不要把预览截图放进资产目录。
+
 ## 命令行构建（无签名）
 
 macOS：
@@ -120,6 +127,7 @@ apple/
 ├── README.md
 ├── Apps/
 │   ├── Shared/
+│   │   ├── Assets.xcassets         # 共享 AppIcon（iOS / macOS）
 │   │   ├── FachuanApp.swift        # @main + 两个 Tab
 │   │   ├── AppModel.swift          # AuthManager + CopilotStore + Web token 读写
 │   │   ├── BotTabView.swift        # 登录门 + BotChatView 绑定

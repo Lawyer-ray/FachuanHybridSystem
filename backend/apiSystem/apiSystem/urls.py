@@ -14,6 +14,7 @@ from django.contrib import admin
 from django.contrib.staticfiles.urls import staticfiles_urlpatterns
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
+from django.templatetags.static import static as static_url
 from django.urls import URLPattern, include, path, re_path
 
 from apps.core.api.media_protected import serve_protected_media
@@ -34,9 +35,9 @@ def api_redirect(request: HttpRequest) -> HttpResponseRedirect:
     return HttpResponseRedirect(new_path)
 
 
-def favicon_view(request: HttpRequest) -> HttpResponse:
-    """返回空的favicon响应，避免404错误"""
-    return HttpResponse(status=204)  # No Content
+def favicon_view(request: HttpRequest) -> HttpResponseRedirect:
+    """兼容直接请求站点根目录图标的浏览器，交给静态文件服务缓存。"""
+    return HttpResponseRedirect(static_url("core/images/favicon.ico"))
 
 
 def chrome_devtools_probe_view(request: HttpRequest) -> HttpResponse:

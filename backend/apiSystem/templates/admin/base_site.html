@@ -5,6 +5,7 @@
 
 {% block extrahead %}
 {{ block.super }}
+{% include "brand_icons.html" %}
 <!-- 侧边栏布局同步：确保首帧即正确布局，消除 content-width 跳变闪烁 -->
 <style>
   .js-sidebar-init #main {
@@ -315,7 +316,10 @@ document.addEventListener('DOMContentLoaded', function() {
         </svg>
     </button>
     <h1 id="site-name" style="margin:0;">
-        <a href="{% url 'admin:index' %}">{{ site_header|default:"法穿SI Copilot" }}</a>
+        <a href="{% url 'admin:index' %}" style="display:inline-flex;align-items:center;gap:8px;">
+            <img src="{% static 'core/images/fachuan.svg' %}" alt="" width="28" height="28">
+            {{ site_header|default:"法穿SI Copilot" }}
+        </a>
     </h1>
 </div>
 {% endblock %}

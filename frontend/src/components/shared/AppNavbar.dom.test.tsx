@@ -115,6 +115,8 @@ describe('AppNavbar 渲染与全局检索', () => {
     setupUi()
     expect(screen.getByText('法穿')).toBeTruthy()
     expect(screen.getByText('SI Copilot')).toBeTruthy()
+    const brand = screen.getByRole('link', { name: '法穿SI Copilot' })
+    expect(brand.querySelector('img[src="/fachuan.svg"][alt=""]')).not.toBeNull()
     expect(screen.getByRole('link', { name: '首页' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '预处理' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '项目' })).toBeTruthy()
