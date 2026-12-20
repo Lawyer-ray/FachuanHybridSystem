@@ -1,87 +1,84 @@
 import SwiftUI
 
 extension ForestPainter {
-    /// 树后的风云和湖面。水纹被湖岸裁掉，镜面高光与天体共用一条轴线。
+    /// 山间的雾缓慢横移，湖光就地明灭，只有松鼠和用户唤起的涟漪会有大幅运动。
     func weather(in context: GraphicsContext, world: ForestWorld) {
         let time = world.time
-        let light = map.light
-        if ink.stars > 0.01 {
-            var sky = context
-            var silhouette = Path()
-            silhouette.addLines(map.ridges[0])
-            silhouette.addLine(to: CGPoint(x: w, y: 0))
-            silhouette.addLine(to: .zero)
-            sky.clip(to: silhouette)
-            for star in map.stars {
-                if hypot(star.point.x - light.point.x, star.point.y - light.point.y) < 0.074 * min(w, h) { continue }
-                let a = (0.61 + 0.33 * sin(time * 1.6 + star.phase)) * ink.stars
-                if star.radius < 2 {
-                    sky.oval(star.point.x, star.point.y, star.radius, star.radius, .white.opacity(a))
-                } else {
-                    sky.twinkle(at: star.point, radius: star.radius, intensity: a)
-                }
-            }
-            let streak = (time + 9).truncatingRemainder(dividingBy: 14)
-            if streak < 1 {
-                let tip = CGPoint(x: w * (0.86 - 0.4 * streak), y: h * (0.012 + 0.18 * streak))
-                let tail = CGPoint(x: tip.x + 0.16 * w, y: tip.y - 0.072 * h)
-                let a = ink.stars * sin(.pi * streak)
-                var ray = Path()
-                ray.addLines([tail, tip])
-                sky.stroke(ray, with: .linearGradient(Gradient(colors: [.clear, .white.opacity(a)]),
-                                                      startPoint: tail, endPoint: tip), lineWidth: 1.4)
-                sky.twinkle(at: tip, radius: u * 0.04, intensity: a)
-            }
-        }
-        for i in 0..<5 {
-            let t = Double(i)
-            let x = (t * 0.37 + time * (0.004 + 0.0007 * t)).truncatingRemainder(dividingBy: 1) * 1.7 - 0.35
-            let y = 0.105 + 0.036 * t
-            var cloud = context
-            cloud.translateBy(x: x * w, y: y * h)
-            cloud.scaleBy(x: w * (0.14 + 0.04 * sin(t)), y: u * 0.32)
-            var shape = Path()
-            shape.move(to: CGPoint(x: -1, y: 0))
-            shape.addCurve(to: CGPoint(x: -0.3, y: -0.31), control1: CGPoint(x: -0.8, y: -0.05), control2: CGPoint(x: -0.5, y: -0.45))
-            shape.addCurve(to: CGPoint(x: 0.4, y: -0.33), control1: CGPoint(x: -0.07, y: -1.2), control2: CGPoint(x: 0.26, y: -0.9))
-            shape.addQuadCurve(to: CGPoint(x: 1, y: 0), control: CGPoint(x: 0.71, y: -0.39))
-            cloud.fill(shape, with: .linearGradient(Gradient(colors: [ink.cloud.color.opacity(0.55), ink.cloud.color.opacity(0.09)]),
-                                                   startPoint: CGPoint(x: 0, y: -0.8), endPoint: .zero))
-        }
-        let fly = (time / 49 + 0.33).truncatingRemainder(dividingBy: 1)
-        for i in -2...2 {
+        if ink.stars > 0.01 { starlight(in: context, time: time) }
+        if !map.light.moon { birds(in: context, time: time) }
+        for i in 0..<4 {
             let n = Double(i)
-            let x = w * (1.4 * fly - 0.2 - abs(n) * 0.041)
-            let y = h * (0.27 + n * 0.014) + u * 0.04 * sin(time * 0.65 + n)
-            let wing = u * (0.072 - abs(n) * 0.012)
-            let lift = (0.18 + 0.47 * sin(time * 4.8 + n * 1.4)) * wing
-            var bird = Path()
-            bird.move(to: CGPoint(x: x - wing, y: y - lift))
-            bird.addQuadCurve(to: CGPoint(x: x, y: y), control: CGPoint(x: x - wing / 3, y: y - 2))
-            bird.addQuadCurve(to: CGPoint(x: x + wing, y: y - lift), control: CGPoint(x: x + wing / 3, y: y - 2))
-            context.stroke(bird, with: .color(ink.treeLines[1].color.opacity(0.7)), lineWidth: max(1, u * 0.011))
+            let x = w * (0.18 + n * 0.23 + 0.16 * sin(time * (0.047 + n * 0.007) + n * 2))
+            let y = h * (0.39 + 0.032 * n + 0.004 * cos(time * 0.19 + n))
+            context.mist(x, y, width: w * (0.71 + 0.12 * cos(n)), height: h * (0.062 - 0.008 * n),
+                         angle: 0.025 * sin(n), color: ink.haze.color.opacity(0.36 - 0.17 * ink.night))
         }
         var water = context
-        water.clip(to: Path(map.lake))
-        for i in 0..<46 {
+        water.clip(to: map.coast.water)
+        let light = map.light
+        for i in 0..<54 {
             let n = Double(i)
-            let t = (time * 0.07 + n * 0.381).truncatingRemainder(dividingBy: 1)
-            let shimmer = sin(time * 2.7 + n * 2)
-            let x = light.point.x + u * (0.16 + t * 0.7) * sin(n * 7) + shimmer * 3
-            let y = map.lake.minY + t * map.lake.height
-            let a = (0.49 + 0.42 * shimmer) * light.alpha * sin(t * .pi)
-            water.oval(x, y, u * (0.09 + 0.07 * shimmer), 0.96, ink.light.color.opacity(a))
+            let t = (n * 0.618).truncatingRemainder(dividingBy: 1)
+            let shimmer = sin(time * (1.65 + 0.58 * sin(n)) + n * 2)
+            let x = light.point.x + u * (0.12 + t * 0.53) * sin(n * 7) + shimmer * 2.1
+            let y = map.lake.minY + t * map.lake.height + 1.1 * sin(time + n)
+            let a = (0.41 + 0.38 * shimmer) * light.alpha * (1 - t * 0.71)
+            water.oval(x, y, u * (0.085 + 0.063 * shimmer), 0.46 + t * 0.41, ink.light.color.opacity(a))
         }
+        if !world.ripples.isEmpty { ripples(in: water, world: world) }
+    }
+
+    private func starlight(in context: GraphicsContext, time: Double) {
+        let light = map.light
+        for star in map.stars {
+            if hypot(star.point.x - light.point.x, star.point.y - light.point.y) < 0.045 * min(w, h) { continue }
+            let a = (0.49 + 0.28 * sin(time * 1.27 + star.phase)) * ink.stars
+            context.oval(star.point.x, star.point.y, star.radius, star.radius, .white.opacity(a))
+            if star.radius > 1 { context.glow(at: star.point, radius: 6, color: .white.opacity(0.31 * a)) }
+        }
+        let streak = (time + 14).truncatingRemainder(dividingBy: 23)
+        if streak < 1 {
+            let tip = CGPoint(x: w * (0.84 - 0.38 * streak), y: h * (0.012 + 0.16 * streak))
+            let tail = CGPoint(x: tip.x + 0.16 * w, y: tip.y - 0.067 * h)
+            let a = ink.stars * sin(.pi * streak)
+            var ray = Path()
+            ray.addLines([tail, tip])
+            context.stroke(ray, with: .linearGradient(Gradient(colors: [.clear, .white.opacity(a)]),
+                                                      startPoint: tail, endPoint: tip), lineWidth: 0.95)
+            context.glow(at: tip, radius: 4.5, color: .white.opacity(a))
+        }
+    }
+
+    private func birds(in context: GraphicsContext, time: Double) {
+        let fly = (time / 54 + 0.4).truncatingRemainder(dividingBy: 1)
+        for i in 0..<3 {
+            let n = Double(i)
+            let x = w * (1.32 * fly - 0.1 + n * 0.038)
+            let y = h * (0.218 - 0.027 * sin(n * 1.42)) + u * 0.034 * sin(time * 0.68 + n)
+            let wing = u * (0.043 + n * 0.009)
+            let lift = (0.12 + 0.52 * sin(time * 4.8 + n * 1.4)) * wing
+            var bird = Path()
+            let point = CGPoint(x: x, y: y)
+            for dx in [-wing, wing] {
+                let tip = CGPoint(x: x + dx, y: y - lift)
+                bird.move(to: point)
+                bird.addQuadCurve(to: tip, control: CGPoint(x: x + dx * 0.37, y: y - 0.32 * wing))
+                bird.addQuadCurve(to: point, control: CGPoint(x: x + dx * 0.31, y: y - 0.05 * wing))
+            }
+            context.fill(bird, with: .color(ink.trunk.color.opacity(0.76)))
+        }
+    }
+
+    private func ripples(in water: GraphicsContext, world: ForestWorld) {
         for ripple in world.ripples {
-            let age = time - ripple.born
+            let age = world.time - ripple.born
             for i in 0...2 {
                 let t = age - Double(i) * 0.19
                 guard (0...1).contains(t) else { continue }
                 let r = (1 - pow(1 - t, 2)) * u * 0.81
                 let rect = CGRect(x: ripple.point.x - r, y: ripple.point.y - r * 0.18, width: 2 * r, height: r * 0.36)
-                water.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(1 - t)), lineWidth: 1.6)
+                water.stroke(Path(ellipseIn: rect), with: .color(ink.light.color.opacity(1 - t)), lineWidth: 1.2)
             }
-            if age < 0.74 { burst(in: context, from: ripple.point, age: age / 0.74) }
         }
     }
 
@@ -111,29 +108,29 @@ extension ForestPainter {
             context.twinkle(at: CGPoint(x: p.x + u * 0.09, y: p.y - u * 0.13), radius: 0.045 * u, intensity: 0.77)
         }
         if let shake = world.shake {
-            let crown = map.trees[shake.index].crown
+            let crown = shake.source
             let t = (time - shake.born) / 1.2
             for i in 0..<9 {
                 let n = Double(i)
                 var leaf = context
-                leaf.translateBy(x: crown.x + u * (1.25 * sin(n * 2.4) + t * cos(n + time * 4)),
-                                 y: crown.y + u * (0.4 + sin(n) + t * 2.3))
+                leaf.translateBy(x: crown.x + u * (0.52 * sin(n * 2.4) + t * cos(n + time * 4)),
+                                 y: crown.y + u * (0.2 + 0.3 * sin(n) + t * 2.3))
                 leaf.rotate(by: .radians(n + 5 * t))
-                leaf.oval(0, 0, u * 0.059, u * 0.025, ink.light.color.opacity(1 - t))
+                leaf.oval(0, 0, u * 0.041, u * 0.009, ink.foliageLight.color.opacity(1 - t))
             }
         }
-        ForestSquirrel(world: world, map: map, covered: covered).draw(in: context)
-        for i in 1...27 {
+        for i in 1...15 {
             let n = Double(i)
-            let age = (n * 0.72 + time * (0.051 + 0.016 * sin(n))).truncatingRemainder(dividingBy: 1)
+            let age = (n * 0.72 + time * (0.035 + 0.016 * sin(n))).truncatingRemainder(dividingBy: 1)
             let x = (n * 0.618).truncatingRemainder(dividingBy: 1) * w + sin(time + n) * 14
-            let y = (1 - age * 0.41) * h
-            let radius = (i.isMultiple(of: 4) ? 2.1 : 1.3) * min(u / 80, 1)
-            let a = sin(age * .pi) * (0.7 + 0.3 * cos(n + time * 2))
-            let color = RGB(0xFFEC98).color
-            context.glow(at: CGPoint(x: x, y: y), radius: radius * 5, color: color.opacity(0.56 * a))
+            let y = (1 - age * 0.35) * h
+            let radius = (0.74 + 0.81 * ink.night) * min(u / 88, 1)
+            let a = sin(age * .pi) * (0.62 + 0.38 * cos(n + time * 2))
+            let color = RGB(0xFFE6A7).color
+            context.glow(at: CGPoint(x: x, y: y), radius: radius * 5, color: color.opacity(0.48 * a * ink.night))
             context.oval(x, y, radius, radius, color.opacity(a))
         }
+        ForestSquirrel(world: world, map: map, covered: covered).draw(in: context)
         if let cursor = world.cursor, !covered, world.mood != .cuddling {
             context.twinkle(at: cursor, radius: 4 + sin(time * 3), intensity: 0.88)
         }

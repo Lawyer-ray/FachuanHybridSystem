@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 天空、远山和地表只随窗口、日期和本地钟点更新，不在松鼠的逐帧循环里重新生成。
+/// 底画只随窗口、日期和本地钟点更新；逐帧变化的水光、薄雾和松鼠在另一个 Canvas。
 struct LoginLandscape: View, Equatable {
     let map: ForestMap
 
@@ -9,12 +9,13 @@ struct LoginLandscape: View, Equatable {
     }
 
     var body: some View {
-        Canvas(opaque: true) { context, _ in
+        Canvas(opaque: true) { context, size in
             let painter = ForestPainter(map: map)
             painter.sky(in: context)
             painter.ranges(in: context)
             painter.water(in: context)
             painter.meadow(in: context)
+            context.grain(in: CGRect(origin: .zero, size: size))
         }
     }
 }
@@ -26,121 +27,141 @@ struct ForestPainter {
     var u: CGFloat { map.unit }
     var ink: ForestPalette { map.palette }
 
-    fileprivate func sky(in context: GraphicsContext) {
+    fileprivate func sky(in c: GraphicsContext) {
         let rect = CGRect(x: 0, y: 0, width: w, height: map.lake.minY + 1)
-        context.wash(Path(rect), [ink.skyTop, ink.skyMid, ink.skyLow], from: 0, to: rect.maxY)
         let light = map.light
-        let r = min(w, h) * (light.moon ? 0.055 : 0.062)
-        context.glow(at: CGPoint(x: light.point.x, y: h * 0.42), radius: w * 0.68, color: ink.haze.color.opacity(0.43))
-        var sun = context
-        sun.opacity = light.alpha
-        sun.glow(at: light.point, radius: r * 4.9, color: ink.light.color.opacity(0.33))
-        sun.glow(at: light.point, radius: r * 1.9, color: ink.light.color.opacity(0.48))
-        sun.translateBy(x: light.point.x, y: light.point.y)
-        var disc = Path(ellipseIn: CGRect(x: -r, y: -r, width: 2 * r, height: 2 * r))
+        let p = light.point
+        c.wash(Path(rect), [ink.skyTop, ink.skyMid, ink.skyLow], from: 0, to: h * 0.34)
+        c.glow(at: CGPoint(x: p.x, y: h * 0.32), radius: w * 0.55, color: ink.haze.color.opacity(0.19))
+        let r = min(w, h) * (light.moon ? 0.025 : 0.03)
+        var disc = c
+        disc.opacity = light.alpha
+        let glow = ink.light.color
+        disc.glow(at: p, radius: r * 11.5, color: glow.opacity(light.moon ? 0.07 : 0.32))
+        disc.glow(at: p, radius: r * 4.5, color: glow.opacity(0.32))
+        disc.glow(at: p, radius: r * 1.55, color: glow.opacity(0.72))
+        disc.oval(p.x, p.y, r, r, glow.opacity(0.96))
         if light.moon {
-            let mask = Path(ellipseIn: CGRect(x: -r * 0.42, y: -r * 1.36, width: 1.78 * r, height: 1.78 * r))
-            disc = disc.subtracting(mask)
+            disc.mist(p.x, p.y, width: r * 1.99, height: r * 1.85, angle: -0.45, color: ink.skyMid.color.opacity(0.19))
+            if ink.stars > 0.1 { galaxy(in: c) }
         }
-        sun.fill(disc, with: .color(ink.light.color))
-        // 一缕低云接住日光。各层在山脊后截断，不会穿过山尖。
         var random = ForestRandom(seed: map.seed &+ 4)
-        for _ in 0..<14 {
-            let x = random.next(0, w), y = random.next(h * 0.24, h * 0.43)
-            let width = random.next(0.08, 0.33) * w
-            let line = CGRect(x: x - width / 2, y: y, width: width, height: random.next(0.002, 0.009) * h)
-            context.fill(Path(ellipseIn: line), with: .color(ink.cloud.color.opacity(random.next(0.09, 0.26))))
+        for i in 0..<19 {
+            let high = i < 8
+            let x = random.next(-0.1, 1.1) * w
+            let y = h * (high ? random.next(0, 0.22) : random.next(0.22, 0.32))
+            let height = h * (high ? random.next(0.045, 0.135) : random.next(0.008, 0.031))
+            let tint = i.isMultiple(of: 5) ? ink.skyTop : ink.cloud
+            c.mist(x, y, width: w * random.next(0.37, 1.22), height: height, angle: high ? -0.09 : 0.014,
+                   color: tint.color.opacity(random.next(0.09, 0.36) * (1 - 0.6 * ink.night)))
         }
     }
 
-    fileprivate func ranges(in context: GraphicsContext) {
+    /// 细碎、静止的星尘和飘带留在底画；只有稀疏的亮星在天气层闪烁。
+    private func galaxy(in c: GraphicsContext) {
+        var sky = c
+        sky.opacity = pow(ink.stars, 1.7)
+        sky.translateBy(x: 0.5 * w, y: 0.076 * h)
+        sky.rotate(by: .radians(atan(-0.205 * h / w)))
+        var random = ForestRandom(seed: map.seed &+ 23)
+        let extent = hypot(w, 0.205 * h)
+        for i in 0..<16 {
+            let x = extent * random.next(-0.52, 0.52)
+            let y = h * random.next(-0.022, 0.022)
+            let tone = [ink.cloud, RGB(0xB092DF), ink.skyTop, RGB(0x65B8F2)][i % 4]
+            sky.mist(x, y, width: extent * random.next(0.23, 0.78), height: h * random.next(0.02, 0.11),
+                     angle: random.next(-0.08, 0.08), color: tone.color.opacity(0.21))
+        }
+        var dust = Path()
+        for _ in 0..<850 {
+            let x = random.next(-0.5, 0.5) * extent
+            let y = (random.next(-1, 1) + random.next(-1, 1)) * 0.027 * h
+            let r = random.next(0.16, 0.64)
+            dust.addEllipse(in: CGRect(x: x, y: y, width: r * 2, height: r * 2))
+        }
+        sky.fill(dust, with: .color(ink.light.color.opacity(0.33)))
+    }
+
+    fileprivate func ranges(in c: GraphicsContext) {
         let horizon = map.lake.minY
+        let tones = ink.ridges + ink.treeLines
         var random = ForestRandom(seed: map.seed &+ 7)
-        for (i, points) in map.ridges.enumerated() {
-            var silhouette = Path()
-            silhouette.addLines(points)
-            silhouette.addLine(to: CGPoint(x: w, y: horizon + 1))
-            silhouette.addLine(to: CGPoint(x: 0, y: horizon + 1))
-            silhouette.closeSubpath()
-            let tone = ink.ridges[i]
-            context.wash(silhouette, [tone, tone.mix(ink.haze, 0.5)], from: h * (0.31 + Double(i) * 0.057), to: horizon)
-            // 山峰背光面。稀疏折线随山势延伸，不复制一排同形三角形。
-            if i == 0 {
-                var slopes = context
-                slopes.clip(to: silhouette)
-                for j in stride(from: 3, to: points.count, by: 7) {
-                    let a = points[j]
-                    let sign: CGFloat = a.x < map.light.point.x ? -1 : 1
-                    var facet = Path()
-                    facet.addLines([a, CGPoint(x: a.x + sign * 0.052 * w, y: a.y + 0.053 * h),
-                                    CGPoint(x: a.x + sign * 0.034 * w, y: a.y + 0.05 * h),
-                                    CGPoint(x: a.x + sign * 0.148 * w, y: horizon),
-                                    CGPoint(x: a.x + sign * 0.19 * w, y: a.y)])
-                    slopes.fill(facet, with: .color(ink.ridges[1].color.opacity(0.16)))
+        c.wash(Path(map.lake), [ink.lakeTop, ink.lakeBottom], from: horizon, to: map.lake.maxY)
+        for (i, crest) in map.ridges.enumerated() {
+            var mountain = Path()
+            mountain.addLines(crest)
+            mountain.addLine(to: CGPoint(x: w, y: horizon + 0.5))
+            mountain.addLine(to: CGPoint(x: 0, y: horizon + 0.5))
+            mountain.closeSubpath()
+            let tone = tones[i]
+            let base = tone.mix(ink.haze, i == 4 ? 0.092 : 0.73 - Double(i) * 0.07)
+            let start = h * (0.205 + 0.043 * Double(i))
+            let end = min(horizon, start + 0.156 * h)
+            if i >= 2 {
+                var wood = Path()
+                for pt in crest {
+                    let height = u * random.next(0.009, 0.022) * Double(i - 1)
+                    wood.fir(at: CGPoint(x: pt.x, y: pt.y + 1), height: height + 1, random: &random)
+                }
+                c.wash(wood, [tone, base], from: start, to: end)
+            }
+            c.wash(mountain, [tone, base], from: start, to: end)
+            if i < 3 { slopes(in: c, ridge: crest, mask: mountain, tone: tone, random: &random) }
+            // 山脚的雾在下一层山后面，而不是一层盖住整个景深的白纱。
+            if i < 4 {
+                let altitude = 0.338 + 0.039 * Double(i)
+                for _ in 0..<5 {
+                    c.mist(random.next(0, w), h * (altitude + random.next(-0.03, 0.016)),
+                           width: w * random.next(0.48, 0.99), height: h * random.next(0.023, 0.09),
+                           angle: random.next(-0.064, 0.034), color: ink.haze.color.opacity(random.next(0.23, 0.69)))
                 }
             }
-        }
-        // 两岸逐层朝湖心收窄，远松合成一条路径后一次填充。
-        for i in 0..<2 {
-            var trees = Path()
-            for j in 0...176 {
-                let t = Double(j) / 176
-                let edge = pow(abs(t * 2 - 1), 1.65)
-                let depth = h * (i == 0 ? 0.075 : 0.04) * edge
-                let y = horizon - depth - h * (i == 0 ? 0.013 : 0.003) * (1 + sin(19 * t))
-                let height = random.next(0.004, 0.018) * h * (0.58 + edge)
-                let x = w * t
-                trees.move(to: CGPoint(x: x - w * 0.008, y: horizon + 1))
-                trees.addLine(to: CGPoint(x: x - w * 0.004, y: y))
-                trees.addLine(to: CGPoint(x: x, y: y - height))
-                trees.addLine(to: CGPoint(x: x + w * 0.004, y: y))
-                trees.addLine(to: CGPoint(x: x + w * 0.008, y: horizon + 1))
-            }
-            context.fill(trees, with: .color(ink.treeLines[i].color))
+            var reflection = c
+            reflection.clip(to: Path(map.lake))
+            reflection.translateBy(x: 0, y: 1.76 * horizon)
+            reflection.scaleBy(x: 1, y: -0.76)
+            reflection.opacity = 0.42
+            reflection.wash(mountain, [tone, base], from: start, to: end)
         }
     }
 
-    fileprivate func water(in context: GraphicsContext) {
-        let lake = map.lake
-        context.wash(Path(lake), [ink.lakeTop, ink.lakeBottom], from: lake.minY, to: lake.maxY)
-        var water = context
-        water.clip(to: Path(lake))
-        let center = CGPoint(x: map.light.point.x, y: lake.minY)
-        water.glow(at: center, radius: w * 0.27, color: ink.light.color.opacity(0.57 * map.light.alpha))
-        var random = ForestRandom(seed: map.seed &+ 9)
-        for _ in 0..<124 {
-            let x = random.next(0, w), t = random.next(0, 1)
-            let length = w * random.next(0.008, 0.088) * (0.3 + t)
-            let color = (random.bits().isMultiple(of: 2) ? ink.light : ink.treeLines[0]).color
-            water.oval(x, lake.minY + t * lake.height, length, 0.4 + t * 0.6, color.opacity(random.next(0.05, 0.26)))
-        }
-        for side in [0.0, 1.0] {
-            var shore = context
-            shore.translateBy(x: side * w, y: 0)
-            if side == 1 { shore.scaleBy(x: -1, y: 1) }
-            for tier in 0..<2 {
-                let length = (tier == 0 ? 0.33 : 0.244) * w * random.next(0.92, 1.08)
-                let base = lake.minY + lake.height * ((tier == 0 ? 0.19 : 0.64) + side * 0.085)
-                let color = ink.treeLines[tier]
-                var bank = Path()
-                bank.move(to: CGPoint(x: 0, y: base))
-                for j in 0...66 {
-                    let t = Double(j) / 66, x = t * length
-                    let top = base - h * (1 - t) * random.next(0.08, 0.16)
-                    bank.addLine(to: CGPoint(x: x, y: top))
-                    bank.addLine(to: CGPoint(x: x + length * 0.012, y: top + (base - top) * 0.36))
-                }
-                shore.fill(bank, with: .color(color.color))
-                shore.oval(length * 0.45, base, length * 0.59, 1.8, color.color)
-                shore.oval(length * 0.32, base + 5, length * 0.6, 1.5, color.color.opacity(0.28))
+    /// 顺脊线明暗变化刻出碎岩，坡纹在雾里消失。把同一侧的笔触合并，避免逐笔创建渐变。
+    private func slopes(in c: GraphicsContext, ridge: [CGPoint], mask: Path, tone: RGB, random: inout ForestRandom) {
+        var shade = Path(), sun = Path()
+        let source = map.light.point.x
+        for i in stride(from: 2, to: ridge.count - 3, by: 2) {
+            let p = ridge[i], q = ridge[i + 2]
+            let slope = q.y - ridge[i - 2].y
+            let lit = (source - p.x) * slope > 0
+            let sign: CGFloat = slope > 0 ? 1 : -1
+            let drop = h * random.next(0.027, 0.116)
+            let drift = min(h, w) * random.next(0.023, 0.084) * sign
+            var points = [p, q]
+            for j in 1...5 {
+                let v = Double(j) / 5
+                let dx = drift * v + drop * random.next(-0.082, 0.082)
+                points.append(CGPoint(x: q.x + dx, y: q.y + drop * v))
             }
+            for j in (2...5).reversed() {
+                points.append(CGPoint(x: points[j].x - w * random.next(0.002, 0.013), y: points[j].y))
+            }
+            if lit { sun.addLines(points); sun.closeSubpath() }
+            else { shade.addLines(points); shade.closeSubpath() }
+        }
+        var layer = c
+        layer.clip(to: mask)
+        let start = CGPoint(x: 0, y: mask.boundingRect.minY)
+        let end = CGPoint(x: 0, y: map.lake.minY)
+        let face = ink.light.color.opacity(0.23 - 0.09 * ink.night)
+        for (path, color) in [(sun, face), (shade, tone.mix(ink.trunk, 0.75).color.opacity(0.16))] {
+            layer.fill(path, with: .linearGradient(Gradient(colors: [color, .clear]), startPoint: start, endPoint: end))
         }
     }
 }
 
 extension GraphicsContext {
-    func wash(_ path: Path, _ colors: [RGB], from y1: CGFloat, to y2: CGFloat) {
-        fill(path, with: .linearGradient(Gradient(colors: colors.map(\.color)),
+    func wash(_ path: Path, _ colors: [RGB], from y1: CGFloat, to y2: CGFloat, opacity: Double = 1) {
+        fill(path, with: .linearGradient(Gradient(colors: colors.map { $0.color.opacity(opacity) }),
                                         startPoint: CGPoint(x: 0, y: y1), endPoint: CGPoint(x: 0, y: y2)))
     }
 

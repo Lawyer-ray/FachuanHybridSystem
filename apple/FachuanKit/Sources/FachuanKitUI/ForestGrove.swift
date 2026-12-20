@@ -11,174 +11,170 @@ struct ForestTree: View, Equatable {
 
     var body: some View {
         let tree = map.trees[index]
-        let height = tree.height * 1.1
-        Canvas { context, size in
-            context.translateBy(x: size.width / 2, y: size.height)
-            if tree.foot.x > map.size.width / 2 { context.scaleBy(x: -1, y: 1) }
-            if tree.oak { oak(in: context, tree) } else { pine(in: context, tree) }
+        Canvas { c, size in
+            c.translateBy(x: size.width / 2, y: size.height)
+            c.scaleBy(x: tree.inward, y: 1)
+            var paint = Branches(tree: tree, ink: map.palette, distant: index < 2)
+            paint.draw(in: c)
         }
-        .frame(width: tree.radius * 2.7, height: height)
+        .frame(width: tree.radius * 2.7, height: tree.height * 1.1)
+    }
+}
+
+/// 将针叶按背光、暗面和迎光面分成三笔，避免把每一簇枝梢都变成独立的图层。
+private struct Branches {
+    let tree: ForestMap.Tree
+    let ink: ForestPalette
+    let distant: Bool
+    var random: ForestRandom
+    var bark = Path(), needles = Path(), middle = Path(), rim = Path()
+    var r: CGFloat { tree.radius }
+    var h: CGFloat { tree.height }
+    var pine: Bool { !tree.boughs.isEmpty }
+
+    init(tree: ForestMap.Tree, ink: ForestPalette, distant: Bool) {
+        self.tree = tree
+        self.ink = ink
+        self.distant = distant
+        random = ForestRandom(seed: tree.seed &+ 13)
     }
 
-    private func pine(in context: GraphicsContext, _ tree: ForestMap.Tree) {
-        let ink = map.palette
-        let r = tree.radius, h = tree.height
-        context.fill(Path(CGRect(x: -r * 0.07, y: -h, width: 0.14 * r, height: h)), with: .color(ink.trunk.color))
-        var random = ForestRandom(seed: tree.seed)
-        for tier in 0..<7 {
-            let t = Double(tier) / 7
-            let y = -(0.105 + 0.79 * t) * h, width = r * (1 - t * 0.93)
-            var bough = Path()
-            bough.move(to: CGPoint(x: 0, y: max(-h, y - h * (0.38 - t * 0.18))))
-            bough.addQuadCurve(to: CGPoint(x: width, y: y), control: CGPoint(x: width * 0.37, y: y - h * 0.074))
-            for j in 0..<11 {
-                let x = width * (1 - Double(j) / 5)
-                bough.addLine(to: CGPoint(x: x, y: y - random.next(0, 0.067) * h))
-                bough.addLine(to: CGPoint(x: x - width * 0.05, y: y + random.next(0, 0.024) * h))
-            }
-            let light = ink.foliageLight.mix(ink.foliageDark, 0.44 - 0.29 * t)
-            context.wash(bough, [light, ink.foliageDark], from: y - h * 0.26, to: y)
-        }
+    mutating func draw(in c: GraphicsContext) {
+        trunk()
+        if pine { pineBoughs() } else { firBoughs() }
+        let fog = distant ? 0.107 : 0.0
+        let shadow = ink.trunk.mix(ink.haze, fog)
+        let green = ink.foliageDark.mix(ink.haze, fog)
+        c.wash(bark, [green, shadow], from: -h, to: -0.32 * h)
+        c.wash(needles, [green, shadow], from: -h, to: -h * 0.21)
+        c.wash(middle, [green.mix(ink.foliageLight, 0.19), green], from: -h, to: -h * 0.17)
+        c.wash(rim, [green.mix(ink.foliageLight, 0.5), shadow.mix(ink.foliageLight, 0.07)], from: -h, to: 0)
     }
 
-    private func oak(in context: GraphicsContext, _ tree: ForestMap.Tree) {
-        let ink = map.palette
-        let r = tree.radius, h = tree.height
-        let y = -h + r
-        var random = ForestRandom(seed: tree.seed)
-        func leaves(x: CGFloat, y: CGFloat, radius: CGFloat, light: Double) {
-            var bunch = Path()
-            for i in 0..<12 {
-                let a = Double(i) * .pi / 6
-                let b = radius * random.next(0.32, 0.49)
-                let cx = x + radius * 0.59 * cos(a), cy = y + radius * 0.5 * sin(a)
-                bunch.addEllipse(in: CGRect(x: cx - b, y: cy - b, width: b * 2, height: b * 2))
-            }
-            bunch.addEllipse(in: CGRect(x: x - radius * 0.59, y: y - radius * 0.5, width: radius * 1.18, height: radius))
-            let tone = ink.foliageDark.mix(ink.foliageLight, light)
-            context.wash(bunch, [tone, ink.foliageDark], from: y - radius, to: y + radius)
-            for _ in 0..<39 {
-                let dx = random.next(-0.78, 0.78)
-                let dy = random.next(-0.7, 0.38) * sqrt(1 - dx * dx)
-                var leaf = context
-                leaf.translateBy(x: x + dx * radius, y: y + dy * radius)
-                leaf.rotate(by: .radians(random.next(-1, 1)))
-                leaf.oval(0, 0, radius * random.next(0.028, 0.061), radius * 0.017, ink.light.color.opacity(random.next(0.04, 0.2)))
-            }
-        }
-        leaves(x: 0, y: y, radius: r, light: 0.5)
+    private func axis(_ t: CGFloat) -> CGPoint {
+        let x = pine ? ForestMap.Tree.bend(t) * r : sin(5 * t) * r * 0.035
+        return CGPoint(x: x, y: -h * t)
+    }
+
+    private mutating func trunk() {
         var trunk = Path()
-        trunk.move(to: CGPoint(x: -r * 0.38, y: 0))
-        trunk.addQuadCurve(to: CGPoint(x: -r * 0.01, y: y), control: CGPoint(x: -r * 0.03, y: -h * 0.17))
-        trunk.addQuadCurve(to: CGPoint(x: r * 0.39, y: 0), control: CGPoint(x: r * 0.04, y: -h * 0.12))
-        trunk.closeSubpath()
-        for side in [-1.0, 1.0] {
-            trunk.move(to: CGPoint(x: 0, y: -h * 0.22))
-            trunk.addQuadCurve(to: CGPoint(x: side * r * 0.71, y: y),
-                               control: CGPoint(x: side * r * 0.12, y: -h * 0.45))
-            trunk.addQuadCurve(to: CGPoint(x: 0, y: -h * 0.44),
-                               control: CGPoint(x: side * r * 0.2, y: -h * 0.55))
+        for side in [1.0, -1.0] {
+            for i in 0...64 {
+                let t = Double(side > 0 ? i : 64 - i) / 64
+                let p = axis(t)
+                let width = r * (pine ? 0.119 : 0.057) * (pow(1 - t, 0.78) + 0.9 * pow(1 - t, 22))
+                let edge = CGPoint(x: p.x + width * side * random.next(0.94, 1.09), y: p.y)
+                if trunk.isEmpty { trunk.move(to: edge) } else { trunk.addLine(to: edge) }
+                if i > 0, side > 0, random.next(0, 1) < 0.8 {
+                    let next = axis(t - 1.0 / 64)
+                    middle.twig(from: edge, to: CGPoint(x: next.x + width * 0.92, y: next.y), width: width * 0.18)
+                }
+            }
         }
-        context.fill(trunk, with: .linearGradient(Gradient(colors: [ink.trunk.color, ink.trunk.mix(ink.skyLow, 0.26).color]),
-                                                 startPoint: .zero, endPoint: CGPoint(x: 0.22 * r, y: 0)))
-        context.oval(0.02 * r, -h * 0.26, 0.07 * r, 0.1 * r, ink.ground[2].color.opacity(0.68))
-        leaves(x: r * 0.59, y: y + r * 0.29, radius: r * 0.56, light: 0.86)
-        leaves(x: r * 0.21, y: y - r * 0.34, radius: r * 0.75, light: 0.92)
-        leaves(x: -r * 0.24, y: y + r * 0.28, radius: r * 0.59, light: 0.42)
-        for (dx, dy) in [(0.36, 0.46), (0.74, 0.63), (0.89, 0.18)] {
-            context.acorn(at: CGPoint(x: r * dx, y: y + r * dy), size: map.unit * 0.11, tilt: dx - 0.5)
+        trunk.closeSubpath()
+        bark.addPath(trunk)
+    }
+
+    private mutating func firBoughs() {
+        let count = distant ? 24 : 38
+        for j in 0..<count {
+            for side in [-1.0, 1.0] {
+                let t = 0.15 + (Double(j) + random.next(0, 0.95)) * 0.84 / Double(count)
+                let p = axis(t)
+                let length = r * pow(1 - t, 0.73) * random.next(0.53, 1.16)
+                let fall = min(length * random.next(0.17, 0.61) + h * 0.023, h * t * 0.61)
+                let end = CGPoint(x: p.x + side * length, y: p.y + fall)
+                bark.twig(from: p, to: end, width: 0.04 * length)
+                var last = p
+                let tips = distant ? 7 : 11
+                for k in 1...tips {
+                    let s = Double(k) / Double(tips)
+                    let x = p.x + length * s * side
+                    let y = p.y + fall * (1 - pow(1 - s, 2))
+                    let spot = CGPoint(x: x, y: y)
+                    let dx = length * random.next(0.045, 0.19) * side
+                    let drop = (length + h * 0.018) * random.next(0.16, 0.51) * (1 - 0.72 * s)
+                    let dy = min(drop, -y * 0.94)
+                    let tip = CGPoint(x: x + dx, y: y + dy)
+                    let width = length * (distant ? 0.14 : 0.087) + 0.36
+                    needles.twig(from: last, to: tip, width: width)
+                    let upper = CGPoint(x: x + dx * 0.93, y: y - 0.35 * dy)
+                    needles.twig(from: last, to: upper, width: width * 1.12)
+                    if (j + k) % 3 == 0 {
+                        middle.twig(from: spot, to: CGPoint(x: tip.x, y: y + dy * 0.9), width: width * 0.66)
+                    }
+                    if side > 0 && k % 2 == 0 {
+                        rim.twig(from: spot, to: upper, width: width * 0.24)
+                    }
+                    last = spot
+                }
+            }
+        }
+    }
+
+    private mutating func pineBoughs() {
+        for b in tree.boughs {
+            var last = b.root
+            for j in 1...7 {
+                let t = Double(j) / 7
+                var p = b.point(t)
+                if j < 7 { p.y += r * random.next(-0.021, 0.021) }
+                let width = r * (0.047 - 0.043 * t)
+                bark.twig(from: last, to: p, width: width, taper: 0.87)
+                if j >= 2 {
+                    let side = j.isMultiple(of: 2) ? -1.0 : 1.0
+                    let offshoot = CGPoint(x: p.x + b.span * random.next(0.01, 0.68) * side,
+                                           y: p.y - b.span * random.next(0.26, 0.94))
+                    bark.twig(from: last, to: offshoot, width: width * 0.58)
+                    spray(at: offshoot, size: b.span * random.next(0.42, 0.82))
+                }
+                last = p
+            }
+            spray(at: b.tip, size: b.span)
+        }
+        // 伸出画框的枝条只留内侧几簇，枝间保留天空的负形。
+        for j in 0..<8 {
+            let p = axis(0.35 + Double(j) * 0.088)
+            let top = CGPoint(x: -0.14 * r, y: p.y - r * random.next(0.08, 0.46))
+            bark.twig(from: p, to: top, width: r * 0.039)
+            spray(at: top, size: r * random.next(0.18, 0.33))
+        }
+    }
+
+    private mutating func spray(at p: CGPoint, size: CGFloat) {
+        for j in 0..<11 {
+            let t = Double(j) / 5 - 1
+            let x = p.x + size * t * 0.81
+            let y = p.y + size * (0.25 * t * t - 0.17 * t + random.next(-0.4, -0.11))
+            let shoot = CGPoint(x: x, y: y)
+            bark.twig(from: p, to: shoot, width: size * 0.048)
+            let spread = size * random.next(0.19, 0.39)
+            for i in 0..<13 {
+                let a = Double(i) * 0.31 - 1.79 + t * 0.33
+                let length = spread * random.next(0.57, 1.2)
+                let tip = CGPoint(x: x + sin(a) * length, y: y - cos(a) * length * 0.8)
+                needles.twig(from: CGPoint(x: x, y: y + spread * 0.21), to: tip, width: spread * 0.54)
+                if j.isMultiple(of: 3) || i.isMultiple(of: 4) {
+                    middle.twig(from: shoot, to: tip, width: spread * 0.24)
+                }
+                if i > 4, i < 9, j.isMultiple(of: 2) {
+                    rim.twig(from: CGPoint(x: x + 0.68 * (tip.x - x), y: y + 0.68 * (tip.y - y)), to: tip, width: spread * 0.09)
+                }
+            }
         }
     }
 }
 
-extension ForestPainter {
-    func meadow(in context: GraphicsContext) {
-        var hill = Path()
-        hill.move(to: CGPoint(x: 0, y: h * 0.631))
-        hill.addCurve(to: CGPoint(x: w, y: h * 0.638), control1: CGPoint(x: w * 0.32, y: h * 0.698),
-                      control2: CGPoint(x: w * 0.68, y: h * 0.688))
-        hill.addLine(to: CGPoint(x: w, y: h))
-        hill.addLine(to: CGPoint(x: 0, y: h))
-        context.wash(hill, ink.ground, from: h * 0.66, to: h)
-        context.glow(at: CGPoint(x: 0.5 * w, y: map.ground - u * 0.5), radius: 2.15 * u, color: ink.haze.color.opacity(0.15))
-        let y = map.ground
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: y - u * 0.29))
-        path.addCurve(to: CGPoint(x: w, y: y - u * 0.25), control1: CGPoint(x: w * 0.29, y: y - u * 0.074),
-                      control2: CGPoint(x: w * 0.66, y: y - u * 0.46))
-        path.addLine(to: CGPoint(x: w, y: y + u * 0.32))
-        path.addCurve(to: CGPoint(x: 0, y: y + u * 0.25), control1: CGPoint(x: w * 0.7, y: y + u * 0.02),
-                      control2: CGPoint(x: w * 0.26, y: y + u * 0.44))
-        let sand = ink.ground[1].mix(ink.skyLow, 0.26)
-        context.wash(path, [sand, sand.mix(ink.ground[1], 0.6)], from: y - u * 0.25, to: y + u * 0.25)
-        var random = ForestRandom(seed: map.seed &+ 3)
-        for _ in 0..<92 {
-            let x = random.next(0, w), py = random.next(y - u * 0.17, y + u * 0.21)
-            let color = random.bits().isMultiple(of: 2) ? ink.light : ink.ground[2]
-            context.oval(x, py, u * random.next(0.009, 0.054), u * 0.007, color.color.opacity(random.next(0.04, 0.19)))
-        }
-        // 小径两侧的草簇和野花。留出脚下跑道，避免脚、果实与花朵挤在一起。
-        for i in 0..<117 {
-            let x = random.next(0, w)
-            let py = i < 66 ? random.next(h * 0.699, y - u * 0.32) : random.next(y + u * 0.36, h * 1.015)
-            let length = u * random.next(0.05, 0.19) * (i < 66 ? 1 : 1.58)
-            let color = (i < 66 ? ink.foliageLight : ink.ground[2]).color.opacity(random.next(0.4, 0.85))
-            var blades = Path()
-            for k in -2...2 {
-                let dx = 0.25 * length * Double(k)
-                let tip = CGPoint(x: x + dx, y: py - length * random.next(0.51, 1))
-                blades.move(to: CGPoint(x: x, y: py))
-                blades.addQuadCurve(to: tip, control: CGPoint(x: x + dx * 0.21, y: py - length * 0.5))
-                blades.addQuadCurve(to: CGPoint(x: x, y: py), control: CGPoint(x: x + dx * 0.82, y: py - length * 0.16))
-            }
-            context.fill(blades, with: .color(color))
-            if i.isMultiple(of: 4) {
-                let petal = (i % 3 == 0 ? RGB(0xFFA895) : ink.light).color.opacity(0.82)
-                for j in 0..<5 {
-                    let a = Double(j) * 1.257
-                    context.oval(x + u * 0.022 * cos(a), py - length + u * 0.022 * sin(a), u * 0.016, u * 0.016, petal)
-                }
-            }
-        }
-        for perch in map.perches { draw(perch, in: context) }
-    }
-
-    private func draw(_ perch: ForestMap.Perch, in context: GraphicsContext) {
-        let r = perch.width / 2, height = perch.height
-        var c = context
-        c.translateBy(x: perch.x, y: map.ground - height)
-        c.oval(0, height, r * 1.15, u * 0.065, ink.ground[2].color.opacity(0.42))
-        let cream = ink.light.mix(ink.haze, 0.28)
-        switch perch.kind {
-        case .stump:
-            let bark = ink.trunk.mix(RGB(0x9F5247), 0.46)
-            let shape = CGRect(x: -r, y: 0, width: 2 * r, height: height)
-            c.wash(Path(roundedRect: shape, cornerRadius: r * 0.15), [bark, ink.trunk], from: 0, to: height)
-            for i in -3...3 {
-                c.oval(Double(i) * 0.245 * r, height * 0.56, r * 0.035, height * 0.34, ink.trunk.color.opacity(0.52))
-            }
-            let wood = cream.mix(bark, 0.45)
-            c.oval(0, 0, r, r * 0.22, bark.color)
-            c.oval(0, 0, r * 0.89, r * 0.17, wood.color)
-            c.oval(0, 0, r * 0.61, r * 0.11, bark.color.opacity(0.52))
-            c.oval(0, 0, r * 0.51, r * 0.083, wood.color)
-        case .mushroom:
-            c.oval(0, height * 0.62, r * 0.32, height * 0.42, cream.mix(ink.trunk, 0.16).color)
-            c.oval(0, height * 0.52, r * 0.95, height * 0.1, cream.color)
-            var cap = Path()
-            cap.move(to: CGPoint(x: -r, y: height * 0.52))
-            cap.addCurve(to: CGPoint(x: r, y: height * 0.52), control1: CGPoint(x: -r * 0.87, y: -height * 0.19),
-                         control2: CGPoint(x: r * 0.87, y: -height * 0.19))
-            c.wash(cap, [RGB(0xF98875), RGB(0xB73460).mix(ink.trunk, 0.39)], from: 0, to: height * 0.5)
-            for (dx, dy, s) in [(-0.58, 0.35, 0.08), (-0.21, 0.18, 0.135), (0.25, 0.31, 0.09), (0.61, 0.32, 0.06)] {
-                c.oval(dx * r, dy * height, s * r, s * r * 0.63, cream.color)
-            }
-        case .rock:
-            var stone = Path()
-            stone.addLines([CGPoint(x: -r, y: height), CGPoint(x: -0.87 * r, y: height * 0.4), CGPoint(x: -r * 0.41, y: 0),
-                            CGPoint(x: r * 0.48, y: 0), CGPoint(x: r, y: height * 0.76), CGPoint(x: r * 0.9, y: height)])
-            c.wash(stone, [ink.ridges[0], ink.treeLines[1]], from: 0, to: height)
-            c.oval(0, 0, r * 0.5, r * 0.06, ink.foliageLight.color)
-        }
+extension Path {
+    /// 端点收尖的一笔，树枝、针叶、芦苇共用。
+    mutating func twig(from a: CGPoint, to b: CGPoint, width: CGFloat, taper: CGFloat = 0) {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let scale = width * 0.5 / max(0.001, hypot(dx, dy))
+        let x = -dy * scale, y = dx * scale
+        move(to: CGPoint(x: a.x + x, y: a.y + y))
+        addLine(to: CGPoint(x: b.x + x * taper, y: b.y + y * taper))
+        if taper > 0 { addLine(to: CGPoint(x: b.x - x * taper, y: b.y - y * taper)) }
+        addLine(to: CGPoint(x: a.x - x, y: a.y - y))
+        closeSubpath()
     }
 }

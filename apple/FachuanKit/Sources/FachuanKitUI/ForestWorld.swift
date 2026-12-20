@@ -40,7 +40,7 @@ struct ForestWorld {
     private(set) var heart = -2.0
     private(set) var cursor: CGPoint?
     private(set) var acorn: Acorn?
-    private(set) var shake: (index: Int, born: Double)?
+    private(set) var shake: (index: Int, source: CGPoint, born: Double)?
     private(set) var ripples: [Ripple] = []
     private(set) var sprouts: [Ripple] = []
     private var lastMove = -10.0
@@ -109,13 +109,14 @@ struct ForestWorld {
             if vertical == 0 { vertical = -5.45 * u }
             return
         }
-        if let i = map.trees.lastIndex(where: { $0.contains(p) }) {
-            shake = (i, time)
+        for i in map.trees.indices.reversed() {
             let tree = map.trees[i]
-            let sign: CGFloat = tree.foot.x < map.size.width / 2 ? 1 : -1
-            let origin = CGPoint(x: tree.crown.x + sign * tree.radius * 0.54, y: tree.crown.y + tree.radius * 0.55)
-            toss(from: origin, to: origin.x + sign * u * 0.7, in: map)
-        } else if map.lake.contains(p) {
+            guard let source = tree.fruitSource(at: p) else { continue }
+            shake = (i, source, time)
+            toss(from: source, to: source.x + tree.inward * u * 0.7, in: map)
+            return
+        }
+        if map.coast.water.contains(p) {
             if ripples.count >= 4 { ripples.removeFirst() }
             ripples.append(Ripple(point: p, born: time))
         } else {

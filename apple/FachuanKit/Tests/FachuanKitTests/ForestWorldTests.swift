@@ -150,10 +150,56 @@ final class ForestWorldTests: XCTestCase {
         XCTAssertGreaterThan(world.tailSpread, 0)
     }
 
+    func testPineDropsFruitFromTappedBranchOnEitherShore() throws {
+        for seed in [map.seed, map.seed + 1] {
+            let m = ForestMap(size: map.size, seed: seed, hour: 18)
+            let pine = try XCTUnwrap(m.trees.first { !$0.boughs.isEmpty })
+            var world = ForestWorld(map: m)
+            let bough = try XCTUnwrap(pine.boughs.first { $0.tip.y > -pine.height * 0.5 })
+            let tip = CGPoint(x: pine.foot.x + pine.inward * bough.tip.x, y: pine.foot.y + bough.tip.y)
+            XCTAssertNotEqual(tip, pine.crown)
+            world.tap(tip, in: m)
+            XCTAssertEqual(world.shake?.source, tip)
+            XCTAssertEqual(world.acorn?.source, tip)
+            let end = try XCTUnwrap(world.acorn?.destination)
+            XCTAssertGreaterThan((end.x - tip.x) * pine.inward, 0)
+            for _ in 0..<75 { world.advance(by: 1.0 / 60, in: m) }
+            XCTAssertEqual(world.mood, .eating)
+            XCTAssertEqual(world.feet.x, end.x, accuracy: 0.001)
+            XCTAssertEqual(world.feet.y, m.surface(at: end.x))
+        }
+    }
+
+    func testOnlyExposedWaterRespondsToTaps() {
+        for seed in [map.seed, map.seed + 1] {
+            let m = ForestMap(size: map.size, seed: seed, hour: 9)
+            let bank = m.coast.banks[0]
+            let x = bank.foot.x + bank.span * 0.54
+            let cape = CGPoint(x: x, y: bank.foot.y - 1)
+            let lake = CGPoint(x: x, y: bank.foot.y + 1)
+            let beach = CGPoint(x: x, y: m.shore(x) + 3)
+            XCTAssertTrue(bank.outline.contains(cape))
+            XCTAssertTrue(m.coast.land.contains(beach))
+            for point in [cape, beach] {
+                XCTAssertTrue(m.lake.contains(point))
+                var world = ForestWorld(map: m)
+                world.tap(point, in: m)
+                XCTAssertTrue(world.ripples.isEmpty)
+                XCTAssertNotNil(world.acorn)
+            }
+            var world = ForestWorld(map: m)
+            world.tap(lake, in: m)
+            XCTAssertEqual(world.ripples.first?.point, lake)
+            XCTAssertNil(world.acorn)
+        }
+    }
+
     func testDayAndNightChangeLightNotTerrain() {
         let night = ForestMap(size: map.size, seed: map.seed, hour: 23)
         XCTAssertEqual(map.ridges, night.ridges)
+        XCTAssertEqual(map.coast.water, night.coast.water)
         XCTAssertEqual(map.trees.map(\.foot), night.trees.map(\.foot))
+        XCTAssertEqual(map.trees.map(\.crown), night.trees.map(\.crown))
         XCTAssertFalse(map.light.moon)
         XCTAssertTrue(night.light.moon)
         XCTAssertNotEqual(map.palette.skyTop, night.palette.skyTop)

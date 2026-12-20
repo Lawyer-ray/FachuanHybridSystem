@@ -98,9 +98,11 @@ struct ForestFrame: View {
     }
 
     private func sway(_ i: Int) -> Double {
-        let breeze = 0.63 * sin(world.time * 1.09 + Double(i) * 2)
+        // 近松只轻颤，远处的细杉随风多倾斜一些。按树高限制树梢实际位移。
+        let t = world.time, scale = map.unit / map.trees[i].height
+        let breeze = scale * (0.71 * sin(0.93 * t + Double(i)) + 0.29 * sin(1.57 * t))
         guard let shake = world.shake, i == shake.index else { return breeze }
-        let age = world.time - shake.born
-        return breeze + 6.6 * sin(24 * age) * exp(-4 * age)
+        let age = t - shake.born
+        return breeze + 9 * scale * sin(24 * age) * exp(-4 * age)
     }
 }

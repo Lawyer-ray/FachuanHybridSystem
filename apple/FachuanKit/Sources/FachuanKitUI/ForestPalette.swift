@@ -25,8 +25,7 @@ struct RGB: Equatable, Sendable {
     var color: Color { Color(red: r, green: g, blue: b) }
 }
 
-/// 森林的整套配色。全部关键帧都留在品牌的紫 / 橙家族里，昼夜只改明暗与冷暖，
-/// 松鼠的橙色在任何时刻都是画面里最跳的颜色。
+/// 远山随雾变浅，近岸保留墨色。暖色只留给低空的日光，避免和松鼠的橙色争抢视线。
 struct ForestPalette: Sendable {
     var skyTop: RGB
     var skyMid: RGB
@@ -88,28 +87,28 @@ struct ForestPalette: Sendable {
     }
 
     private static let night = make(
-        sky: (0x070A26, 0x1B1A57, 0x43307F), haze: 0x5B46A0, ridges: (0x3C2F80, 0x2B2168, 0x1E1650),
-        lines: (0x1B1346, 0x130D36), lake: (0x2C2474, 0x110C38), ground: (0x1D1445, 0x150E33, 0x0D0822),
-        foliage: (0x1C1347, 0x33277A), trunk: 0x1A0F30, light: 0xF2EFFF, cloud: 0x2A2468,
+        sky: (0x050A24, 0x1A2B5A, 0x6678A9), haze: 0x8FA6C9, ridges: (0x414F7B, 0x283F68, 0x1A3055),
+        lines: (0x102642, 0x0B1B35), lake: (0x7895C1, 0x112950), ground: (0x1F3848, 0x152739, 0x080F1D),
+        foliage: (0x0D1A2D, 0x5B778B), trunk: 0x080F20, light: 0xF3F6FF, cloud: 0xA8BAEB,
         stars: 1, night: 1
     )
     private static let dawn = make(
-        sky: (0x2B2F80, 0x9A74BE, 0xFFB88C), haze: 0xFFC7A6, ridges: (0xB190CC, 0x8668B4, 0x5E4894),
-        lines: (0x4B3879, 0x37285C), lake: (0xD6A7C8, 0x6A58A6), ground: (0x3B2B66, 0x2B1E50, 0x1D1338),
-        foliage: (0x37285C, 0x7257A6), trunk: 0x2B1C47, light: 0xFFE6B8, cloud: 0xF6C6C0,
-        stars: 0.12, night: 0.25
+        sky: (0x445575, 0xA4A7B1, 0xFBD5AE), haze: 0xF0D8C9, ridges: (0xAD999D, 0x778295, 0x446577),
+        lines: (0x2D4A5C, 0x203948), lake: (0xDBBDAF, 0x3C5C6B), ground: (0x465B5D, 0x253E45, 0x0F1D29),
+        foliage: (0x122F38, 0x8D9384), trunk: 0x11232D, light: 0xFFF2D2, cloud: 0xFFE2C8,
+        stars: 0.07, night: 0.23
     )
     private static let day = make(
-        sky: (0x425FB6, 0x94CDE8, 0xFFE2BE), haze: 0xF9E2DA, ridges: (0xBAACD3, 0x857DB5, 0x535E9C),
-        lines: (0x415088, 0x254466), lake: (0xAED8E6, 0x4486A1), ground: (0x3B7176, 0x345765, 0x192745),
-        foliage: (0x16425A, 0x62AAA0), trunk: 0x37294D, light: 0xFFF7D4, cloud: 0xFFFFFF,
+        sky: (0x3C7295, 0x9BCCD5, 0xFFEFCD), haze: 0xE2F1E9, ridges: (0x82A1AE, 0x487990, 0x215A68),
+        lines: (0x174A51, 0x0E363E), lake: (0xC9E8DB, 0x246771), ground: (0x708456, 0x3D5843, 0x0B2225),
+        foliage: (0x0F3534, 0xB5C17A), trunk: 0x10242A, light: 0xFFF4CA, cloud: 0xFFFDF1,
         stars: 0, night: 0
     )
     private static let dusk = make(
-        sky: (0x1A1046, 0x7B3F96, 0xFF8F6B), haze: 0xFFA27E, ridges: (0xB56B9F, 0x7E4B8E, 0x4D2D70),
-        lines: (0x2F1B54, 0x20113A), lake: (0xD98A8F, 0x3B2468), ground: (0x261542, 0x1B0E32, 0x110923),
-        foliage: (0x231240, 0x5D2F7C), trunk: 0x1D0E30, light: 0xFFD98C, cloud: 0xC9709A,
-        stars: 0.4, night: 0.6
+        sky: (0x273961, 0xC07C7C, 0xFFB863), haze: 0xFFD3AA, ridges: (0xB5685F, 0x7C536B, 0x484565),
+        lines: (0x2A3451, 0x1B263B), lake: (0xFFBD8C, 0x38436A), ground: (0x664D46, 0x36333F, 0x131B2D),
+        foliage: (0x152133, 0xD79D5D), trunk: 0x111A2B, light: 0xFFE6AA, cloud: 0xFFAF80,
+        stars: 0.09, night: 0.41
     )
 
     /// 一天里的关键时刻：(钟点, 配色)。相邻两帧之间线性过渡，24 点与 0 点首尾相接。
