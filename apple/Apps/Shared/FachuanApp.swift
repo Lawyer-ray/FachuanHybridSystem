@@ -16,18 +16,35 @@ struct FachuanApp: App {
 
     var body: some Scene {
         #if os(macOS)
-        WindowGroup {
+        let windows = WindowGroup {
             AppRootView(settings: settings, model: model)
                 .frame(minWidth: 900, minHeight: 600)
         }
-        .defaultSize(width: 1100, height: 760)
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+
+        if #available(macOS 15, *) {
+            return windows.defaultWindowPlacement { _, context in
+                WindowPlacement(size: Self.initialWindowSize(in: context.defaultDisplay.visibleRect.size))
+            }
+        }
+        let size = NSScreen.main.map { Self.initialWindowSize(in: $0.visibleFrame.size) }
+        return windows.defaultSize(size ?? CGSize(width: 1440, height: 900))
         #else
         WindowGroup {
             AppRootView(settings: settings, model: model)
         }
         #endif
     }
+
+    #if os(macOS)
+    // 只影响新窗口。给菜单栏、Dock 之外的桌面留白，宽屏上能放下收件箱的五列卡片。
+    private static func initialWindowSize(in available: CGSize) -> CGSize {
+        CGSize(
+            width: min(1800, (available.width * 0.9).rounded()),
+            height: min(1120, (available.height * 0.9).rounded())
+        )
+    }
+    #endif
 }
 
 /// 顶层标签：Bot（原生会话） / Web（内嵌前端）。
