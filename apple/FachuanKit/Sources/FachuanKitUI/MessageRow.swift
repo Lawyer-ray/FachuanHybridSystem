@@ -14,6 +14,12 @@ public struct MessageRow: View {
     public let onRate: ((Int, String) -> Void)?
     public let onRegenerate: ((Int, RegenerateMode) -> Void)?
     public let onCancelTool: ((String) -> Void)?
+    /// 取回回答到草稿：MessageRow 只回调文本，壳层须用 `MessageActions.planInsertToDraft` 守住「已有草稿不覆盖」。
+    public let onInsertToDraft: ((String) -> Void)?
+    /// 编辑后另发：只回调原助手消息，壳层负责生成可编辑草稿与材料校验（`planEditAndResend`）。
+    public let onEditAndResend: ((CopilotMessage) -> Void)?
+    /// 复制到新会话：只传本条文本，不继承当前会话完整上下文（`MessageActions.copyToNewSession`）。
+    public let onCopyToNewSession: ((String) -> Void)?
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
@@ -24,13 +30,19 @@ public struct MessageRow: View {
         userName: String? = nil,
         onRate: ((Int, String) -> Void)? = nil,
         onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
-        onCancelTool: ((String) -> Void)? = nil
+        onCancelTool: ((String) -> Void)? = nil,
+        onInsertToDraft: ((String) -> Void)? = nil,
+        onEditAndResend: ((CopilotMessage) -> Void)? = nil,
+        onCopyToNewSession: ((String) -> Void)? = nil
     ) {
         self.message = message
         self.userName = userName
         self.onRate = onRate
         self.onRegenerate = onRegenerate
         self.onCancelTool = onCancelTool
+        self.onInsertToDraft = onInsertToDraft
+        self.onEditAndResend = onEditAndResend
+        self.onCopyToNewSession = onCopyToNewSession
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
 
@@ -175,9 +187,11 @@ public struct MessageRow: View {
                 }
 
                 if !message.content.isEmpty {
-                    MarkdownContentView(text: message.content, citations: message.citations, streaming: message.streaming) { citeNo in
+                    MarkdownContentView(text: message.content, citations: message.citations, streaming: message.streaming, stableID: message.id) { citeNo in
                         openCitation(citeNo)
                     }
+                    // 流式期间不逐字抢读：标记频繁更新，完成时由 onChange 统一播报一次。
+                    .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
                 } else if message.streaming && message.thinking.isEmpty {
                     StreamingDots()
                         .padding(.vertical, FachuanSpacing.sm)
@@ -206,6 +220,15 @@ public struct MessageRow: View {
                     #endif
             }
             Spacer(minLength: 0)
+        }
+        .onChange(of: message.streaming) { wasStreaming, streaming in
+            guard let announcement = MessageActions.streamingCompletionAnnouncement(
+                wasStreaming: wasStreaming,
+                isStreaming: streaming,
+                failed: message.failed,
+                truncated: message.truncated
+            ) else { return }
+            AccessibilityNotification.Announcement(announcement).post()
         }
     }
 
@@ -258,9 +281,12 @@ public struct MessageRow: View {
                         .padding(.horizontal, FachuanSpacing.sm)
                         .padding(.vertical, 3)
                         .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
+                        .frame(minWidth: actionHitTarget, minHeight: actionHitTarget)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("查看来源 \(citation.citeNo)：\(citation.name)")
+                    .accessibilityLabel(MessageActions.citationAccessibilityLabel(citeNo: citation.citeNo, name: citation.name))
+                    .accessibilityHint("查看来源节选")
                     .accessibilityIdentifier("bot.message.citation.\(citation.citeNo)")
                 }
             }
@@ -287,35 +313,62 @@ public struct MessageRow: View {
     private var actionRow: some View {
         HStack(spacing: FachuanSpacing.xs) {
             if canRegenerate, let serverId = message.serverId, let onRegenerate {
-                buttonLabel(systemName: "arrow.clockwise", label: "重生成") {
+                buttonLabel(
+                    systemName: "arrow.clockwise",
+                    label: "重生成",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .regenerate)
+                ) {
                     onRegenerate(serverId, .regenerate)
                 }
             }
             if canContinue, let serverId = message.serverId, let onRegenerate {
-                buttonLabel(systemName: "arrow.uturn.forward", label: "继续写") {
+                buttonLabel(
+                    systemName: "arrow.uturn.forward",
+                    label: "继续写",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .continueWriting)
+                ) {
                     onRegenerate(serverId, .continue)
                 }
             }
             if !message.content.isEmpty {
-                iconButton(systemName: copied ? "checkmark" : "doc.on.doc", label: "复制") {
+                iconButton(
+                    systemName: copied ? "checkmark" : "doc.on.doc",
+                    label: "复制",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
+                    identifier: "bot.message.copy"
+                ) {
                     fachuanCopy(message.content)
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
-                iconButton(systemName: "textformat", label: "复制纯文本") {
+                iconButton(
+                    systemName: "textformat",
+                    label: "复制纯文本",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyPlainText),
+                    identifier: "bot.message.copy.plain"
+                ) {
                     fachuanCopy(MarkdownPlainText.render(message.content))
                 }
+            }
+            if !newActionMenuItems.isEmpty {
+                newActionMenu
             }
             if let serverId = message.serverId {
                 iconButton(
                     systemName: message.rating == "up" ? "hand.thumbsup.fill" : "hand.thumbsup",
                     label: "赞",
-                    active: message.rating == "up"
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .rateUp),
+                    identifier: "bot.message.rate.up",
+                    active: message.rating == "up",
+                    accessibilityValue: message.rating == "up" ? "已选" : "未选"
                 ) { onRate?(serverId, message.rating == "up" ? "none" : "up") }
                 iconButton(
                     systemName: message.rating == "down" ? "hand.thumbsdown.fill" : "hand.thumbsdown",
                     label: "踩",
-                    active: message.rating == "down"
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .rateDown),
+                    identifier: "bot.message.rate.down",
+                    active: message.rating == "down",
+                    accessibilityValue: message.rating == "down" ? "已选" : "未选"
                 ) { onRate?(serverId, message.rating == "down" ? "none" : "down") }
             }
             if let createdAt = message.createdAt {
@@ -328,7 +381,75 @@ public struct MessageRow: View {
         }
     }
 
-    private func buttonLabel(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+    /// 关键交互命中区：iOS 44×44；macOS 用 28×28 作为等价命中密度。
+    private var actionHitTarget: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        28
+        #endif
+    }
+
+    private var newActionMenuItems: [MessageActions.MessageActionItem] {
+        MessageActions.actionMenu(
+            for: message,
+            hasInsertToDraft: onInsertToDraft != nil,
+            hasEditAndResend: onEditAndResend != nil,
+            hasCopyToNewSession: onCopyToNewSession != nil
+        ).filter(\.isVisible)
+    }
+
+    /// 新动作菜单：可用性由 `MessageActions.actionMenu` 决定；`newActionMenuItems` 为空时整个菜单不渲染。
+    private var newActionMenu: some View {
+        Menu {
+            ForEach(newActionMenuItems) { item in
+                Button {
+                    performMenuItem(item.action)
+                } label: {
+                    Label(item.menuTitle, systemImage: item.systemImage)
+                }
+                .disabled(!item.isEnabled)
+                .help(item.isEnabled ? (item.detail ?? item.title) : (item.reason ?? ""))
+                .accessibilityLabel(item.accessibilityLabel)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(width: actionHitTarget, height: actionHitTarget)
+                .contentShape(Rectangle())
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        #endif
+        .fixedSize()
+        .accessibilityLabel("更多操作")
+        .accessibilityHint("取回草稿、编辑后另发或复制到新会话")
+        .accessibilityIdentifier("bot.message.more")
+    }
+
+    private func performMenuItem(_ action: MessageActions.MessageRowAction) {
+        switch action {
+        case .retrieveToDraft:
+            guard let draft = MessageActions.retrieveDraft(from: message) else { return }
+            onInsertToDraft?(draft.insertionText)
+        case .editAndResend:
+            onEditAndResend?(message)
+        case .copyToNewSession:
+            guard let copy = MessageActions.copyToNewSession(from: message) else { return }
+            onCopyToNewSession?(copy.seedText)
+        default:
+            break
+        }
+    }
+
+    private func buttonLabel(
+        systemName: String,
+        label: String,
+        accessibilityLabel: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: systemName).font(FachuanType.micro)
@@ -338,15 +459,20 @@ public struct MessageRow: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(FachuanColor.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+            .frame(minHeight: actionHitTarget)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel(accessibilityLabel ?? label)
     }
 
     private func iconButton(
         systemName: String,
         label: String,
+        accessibilityLabel: String? = nil,
+        identifier: String,
         active: Bool = false,
+        accessibilityValue: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -356,9 +482,13 @@ public struct MessageRow: View {
                 .frame(width: 24, height: 24)
                 .background(active ? FachuanColor.statusBlueBg : Color.clear)
                 .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                .frame(width: actionHitTarget, height: actionHitTarget)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(label)
+        .accessibilityLabel(accessibilityLabel ?? label)
+        .accessibilityValue(accessibilityValue ?? "")
+        .accessibilityIdentifier(identifier)
     }
 
     private func statusBadge(_ text: String, bg: Color, fg: Color) -> some View {

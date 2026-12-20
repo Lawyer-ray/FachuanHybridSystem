@@ -48,6 +48,71 @@ public struct MentionToken: Equatable, Sendable {
     }
 }
 
+/// `@` 查询的异步结果标识：query、caret 与草稿代次任一变化都必须丢弃旧响应。
+public struct MentionQueryTicket: Equatable, Sendable {
+    public let generation: UInt64
+    public let query: String
+    public let caretUTF16: Int
+    public let draftGeneration: String?
+
+    public init(generation: UInt64, query: String, caretUTF16: Int, draftGeneration: String?) {
+        self.generation = generation
+        self.query = query
+        self.caretUTF16 = caretUTF16
+        self.draftGeneration = draftGeneration
+    }
+}
+
+/// 去抖/竞态闸门（纯值类型）：每次重新查询换代，迟到的旧结果不能覆盖当前菜单。
+public struct MentionQueryGate: Equatable, Sendable {
+    public private(set) var generation: UInt64 = 0
+
+    public init() {}
+
+    @discardableResult
+    public mutating func begin(query: String, caretUTF16: Int, draftGeneration: String?) -> MentionQueryTicket {
+        generation &+= 1
+        return MentionQueryTicket(generation: generation, query: query, caretUTF16: caretUTF16, draftGeneration: draftGeneration)
+    }
+
+    public func accepts(_ ticket: MentionQueryTicket, query: String, caretUTF16: Int, draftGeneration: String?) -> Bool {
+        ticket.generation == generation
+            && ticket.query == query
+            && ticket.caretUTF16 == caretUTF16
+            && ticket.draftGeneration == draftGeneration
+    }
+
+    /// 关闭/切稿时作废在途结果，不依赖 Task 取消的调度时机。
+    public mutating func invalidate() {
+        generation &+= 1
+    }
+}
+
+/// `@` 菜单的展示态；空结果、无权限、离线分别给不同提示。
+public enum MentionMenuStatus: Equatable, Sendable {
+    case idle
+    case loading(query: String)
+    case results([MentionCandidate])
+    case empty(query: String)
+    case forbidden(query: String)
+    case offline(query: String)
+
+    public var notice: String? {
+        switch self {
+        case .idle, .results:
+            return nil
+        case .loading:
+            return "正在搜索案件、合同与本案材料…"
+        case .empty:
+            return "没有匹配的引用对象 · 试试案件名或文件名"
+        case .forbidden:
+            return "没有权限查看这些材料，请确认登录状态与业务范围"
+        case .offline:
+            return "当前离线，无法搜索案件/合同；已选材料仍可发送"
+        }
+    }
+}
+
 public enum Mention {
     /// `@`/`/` 只在词首开火：草稿开头、空白后、标点后。
     private static let boundaryBefore: Set<unichar> = [
@@ -68,6 +133,26 @@ public enum Mention {
     private static let atSign: unichar = 0x40
     private static let slashSign: unichar = 0x2F
     private static let colonSign: unichar = 0x3A
+
+    /// 输入去抖窗口（毫秒）。替换候选、移动光标或切换草稿都会取消旧请求。
+    public static let queryDebounceMilliseconds = 150
+    public static let queryDebounceNanoseconds: UInt64 = 150_000_000
+
+    /// 把查询结果归类为菜单状态；离线/无权限优先于「空结果」。
+    public static func menuStatus(
+        candidates: [MentionCandidate],
+        isOffline: Bool,
+        errorText: String?,
+        query: String
+    ) -> MentionMenuStatus {
+        if !candidates.isEmpty { return .results(candidates) }
+        let error = (errorText ?? "").lowercased()
+        let forbiddenHints = ["401", "403", "unauthorized", "forbidden", "登录已过期", "无权", "权限"]
+        if forbiddenHints.contains(where: { error.contains($0) }) { return .forbidden(query: query) }
+        let offlineHints = ["离线", "网络错误", "network", "offline", "timed out", "超时"]
+        if isOffline || offlineHints.contains(where: { error.contains($0) }) { return .offline(query: query) }
+        return .empty(query: query)
+    }
 
     /// 识别光标前的触发 token；遇空白放弃，`//` 与 `:/` 不算触发。
     public static func detectToken(text: String, caretUTF16: Int) -> MentionToken? {
@@ -109,6 +194,49 @@ public enum Mention {
             + insertText
             + ns.substring(from: token.end)
         return (next, token.start + (insertText as NSString).length)
+    }
+
+    /// 出站引用块里的归属检查（仅供界面提前标出失效引用，最终仍以 `OutgoingBuilder.validate` 为准）。
+    public static func validationIssue(_ candidate: MentionCandidate, scope: SessionScope?) -> String? {
+        guard let scope else { return nil }
+        if scope.kind == .chat { return "通用对话不能引用业务材料，请移除" }
+        let ownerKind = scope.kind == .caseGroup ? "case" : "contract"
+        guard candidate.ownerKind == ownerKind, candidate.ownerId == scope.refId else {
+            return "来自其他案件或合同的引用，请移除后重新选择"
+        }
+        let root = candidate.kind == "case" || candidate.kind == "contract"
+        if root {
+            guard candidate.kind == candidate.ownerKind, candidate.refId == candidate.ownerId else {
+                return "引用缺少有效来源，请重新选择"
+            }
+            return nil
+        }
+        guard candidate.kind == "document" || candidate.kind == "folder",
+              let path = candidate.subpath, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !path.hasPrefix("/"), !path.split(separator: "/").contains("..") else {
+            return "引用缺少有效路径，请重新选择"
+        }
+        return nil
+    }
+
+    /// 当前案件/合同的材料排在候选最前；其余保持输入顺序。
+    public static func prioritize(_ candidates: [MentionCandidate], scope: SessionScope?) -> [MentionCandidate] {
+        guard let scope, scope.kind != .chat, let refId = scope.refId else { return candidates }
+        let ownerKind = scope.kind == .caseGroup ? "case" : "contract"
+        var materials: [MentionCandidate] = []
+        var roots: [MentionCandidate] = []
+        var others: [MentionCandidate] = []
+        for candidate in candidates where candidate.ownerKind == ownerKind && candidate.ownerId == refId {
+            if candidate.kind == "document" || candidate.kind == "folder" {
+                materials.append(candidate)
+            } else {
+                roots.append(candidate)
+            }
+        }
+        for candidate in candidates where !(candidate.ownerKind == ownerKind && candidate.ownerId == refId) {
+            others.append(candidate)
+        }
+        return materials + roots + others
     }
 
     /// 出站引用块的唯一构造点：与 `Transcript.splitRefBlocks` 严格互逆。

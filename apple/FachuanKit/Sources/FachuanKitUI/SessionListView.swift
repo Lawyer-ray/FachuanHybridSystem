@@ -8,6 +8,68 @@ private extension Notification.Name {
     static let fachuanSidebarFocusSearch = Notification.Name("fachuanFocusSearch")
 }
 
+/// 当前窗口的 Bot 命令处理器：由 `BotTabView` 用 `focusedSceneValue` 注入，
+/// macOS 菜单命令（`FachuanCommands`）经 `@FocusedValue` 只调用前台窗口的处理器。
+public struct FachuanWindowCommandHandler {
+    public var windowToken: UUID
+    public var newSession: () -> Void
+    public var openCommandPalette: () -> Void
+    public var focusSearch: (() -> Void)?
+
+    public init(windowToken: UUID, newSession: @escaping () -> Void,
+                openCommandPalette: @escaping () -> Void, focusSearch: (() -> Void)? = nil) {
+        self.windowToken = windowToken
+        self.newSession = newSession
+        self.openCommandPalette = openCommandPalette
+        self.focusSearch = focusSearch
+    }
+}
+
+public struct FachuanWindowCommandHandlerKey: FocusedValueKey {
+    public typealias Value = FachuanWindowCommandHandler
+}
+
+public extension FocusedValues {
+    var fachuanWindowCommands: FachuanWindowCommandHandler? {
+        get { self[FachuanWindowCommandHandlerKey.self] }
+        set { self[FachuanWindowCommandHandlerKey.self] = newValue }
+    }
+}
+
+/// Bot 窗口经环境透传给 `SessionListView` 的窗口级上下文（令牌 / 账号 / 待办 / 回调）。
+/// 值随窗口与登录态创建，标记 `@unchecked Sendable` 仅供 SwiftUI 环境传递。
+public struct SessionCommandContext: @unchecked Sendable {
+    public var windowToken: UUID?
+    public var accountKey: String?
+    public var pendingSessionIds: Set<String>
+    public var runningSessionIds: Set<String>
+    public var onOpenTaskCenter: (() -> Void)?
+    public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+
+    public init(windowToken: UUID? = nil, accountKey: String? = nil,
+                pendingSessionIds: Set<String> = [], runningSessionIds: Set<String> = [],
+                onOpenTaskCenter: (() -> Void)? = nil,
+                onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil) {
+        self.windowToken = windowToken
+        self.accountKey = accountKey
+        self.pendingSessionIds = pendingSessionIds
+        self.runningSessionIds = runningSessionIds
+        self.onOpenTaskCenter = onOpenTaskCenter
+        self.onLoadFolder = onLoadFolder
+    }
+}
+
+private struct SessionCommandContextKey: EnvironmentKey {
+    static let defaultValue = SessionCommandContext()
+}
+
+public extension EnvironmentValues {
+    var sessionCommandContext: SessionCommandContext {
+        get { self[SessionCommandContextKey.self] }
+        set { self[SessionCommandContextKey.self] = newValue }
+    }
+}
+
 public struct SessionListView: View {
     public let sessions: [AgentSession]
     public let scopeOptions: [ScopeOption]
@@ -21,6 +83,17 @@ public struct SessionListView: View {
     public let onRename: ((String, String) -> Void)?
     public let onLogout: (() -> Void)?
     public let onSelectScope: (SessionScope) -> Void
+    /// 待处理 / 运行中会话 ID（可选参数；默认空，旧调用保持兼容）。
+    public let pendingSessionIds: Set<String>
+    public let runningSessionIds: Set<String>
+    public let onOpenTaskCenter: (() -> Void)?
+    public let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+    /// 本机偏好（置顶/归档/已读）的账号命名空间；缺省回退环境或 `userName`。
+    public let accountKey: String?
+    /// 窗口令牌：命令面板与兜底通知按窗口过滤。
+    public let windowToken: UUID?
+
+    @Environment(\.sessionCommandContext) private var commandContext
 
     @State private var collapsed: Set<String> = []
     @State private var expandedGroups: Set<String> = []
@@ -31,6 +104,14 @@ public struct SessionListView: View {
     @State private var deletingSession: AgentSession?
     @State private var hoveredGroupId: String?
     @State private var hoveredSessionId: String?
+    @State private var quickFilter: SessionQuickFilter = .recent
+    @State private var archivedExpanded = false
+    @State private var localState = SessionLocalState()
+    @State private var loadedAccountKey: String?
+    @State private var showCommandPalette = false
+    @State private var paletteReturnSearchFocus = false
+    @State private var openMaterialsAfterPalette = false
+    @State private var showMaterialsSheet = false
     @FocusState private var searchFocused: Bool
     @FocusState private var renameFocused: String?
 
@@ -48,7 +129,13 @@ public struct SessionListView: View {
         onDelete: @escaping (String) -> Void,
         onRename: ((String, String) -> Void)? = nil,
         onLogout: (() -> Void)? = nil,
-        onSelectScope: @escaping (SessionScope) -> Void = { _ in }
+        onSelectScope: @escaping (SessionScope) -> Void = { _ in },
+        pendingSessionIds: Set<String> = [],
+        runningSessionIds: Set<String> = [],
+        onOpenTaskCenter: (() -> Void)? = nil,
+        onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
+        accountKey: String? = nil,
+        windowToken: UUID? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -61,11 +148,89 @@ public struct SessionListView: View {
         self.onRename = onRename
         self.onLogout = onLogout
         self.onSelectScope = onSelectScope
+        self.pendingSessionIds = pendingSessionIds
+        self.runningSessionIds = runningSessionIds
+        self.onOpenTaskCenter = onOpenTaskCenter
+        self.onLoadFolder = onLoadFolder
+        self.accountKey = accountKey
+        self.windowToken = windowToken
+    }
+
+    // MARK: 窗口上下文 / 本机偏好
+
+    private var effectivePendingSessionIds: Set<String> {
+        pendingSessionIds.isEmpty ? commandContext.pendingSessionIds : pendingSessionIds
+    }
+
+    private var effectiveRunningSessionIds: Set<String> {
+        runningSessionIds.isEmpty ? commandContext.runningSessionIds : runningSessionIds
+    }
+
+    private var effectiveOnOpenTaskCenter: (() -> Void)? {
+        onOpenTaskCenter ?? commandContext.onOpenTaskCenter
+    }
+
+    private var effectiveOnLoadFolder: ((SessionScope, String) async -> FolderEntries)? {
+        onLoadFolder ?? commandContext.onLoadFolder
+    }
+
+    private var effectiveWindowToken: UUID? {
+        windowToken ?? commandContext.windowToken
+    }
+
+    private var effectiveAccountKey: String {
+        let raw = accountKey ?? commandContext.accountKey ?? userName ?? ""
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "anonymous" : trimmed
+    }
+
+    private func loadLocalStateForAccount() {
+        let key = effectiveAccountKey
+        guard loadedAccountKey != key else { return }
+        loadedAccountKey = key
+        localState = SessionLocalStore(accountKey: key).load()
+    }
+
+    private func updateLocalState(_ transform: (inout SessionLocalState) -> Void) {
+        var next = localState
+        transform(&next)
+        guard next != localState else { return }
+        localState = next
+        SessionLocalStore(accountKey: effectiveAccountKey).save(next)
+    }
+
+    private func markRead(_ session: AgentSession) {
+        let next = SessionFilter.markingRead(session, in: localState)
+        guard next != localState else { return }
+        localState = next
+        SessionLocalStore(accountKey: effectiveAccountKey).save(next)
+    }
+
+    private func markCurrentSessionRead() {
+        loadLocalStateForAccount()
+        guard let currentSessionId,
+              let session = sessions.first(where: { $0.sessionId == currentSessionId }) else { return }
+        markRead(session)
+    }
+
+    private func filteredSessions(for filter: SessionQuickFilter) -> [AgentSession] {
+        SessionFilter.filter(
+            sessions,
+            quickFilter: filter,
+            pinnedIDs: localState.pinnedIDs,
+            archivedIDs: localState.archivedIDs,
+            pendingSessionIds: effectivePendingSessionIds,
+            runningSessionIds: effectiveRunningSessionIds
+        )
     }
 
     private var tree: [SessionGroupNode] {
-        let base = SessionTreeBuilder.build(sessions: sessions, scopeOptions: scopeOptions)
+        let base = SessionTreeBuilder.build(sessions: filteredSessions(for: quickFilter), scopeOptions: scopeOptions)
         return SessionTreeBuilder.filter(base, query: query)
+    }
+
+    private var archivedSessions: [AgentSession] {
+        SessionFilter.archived(sessions, archivedIDs: localState.archivedIDs, query: query)
     }
 
     private var projectOptions: [ScopeOption] {
@@ -85,8 +250,9 @@ public struct SessionListView: View {
             header
             newChatRow
             searchField
+            quickFilterBar
             Divider().overlay(FachuanColor.border.opacity(0.7))
-            if sessions.isEmpty || tree.isEmpty {
+            if sessions.isEmpty || (tree.isEmpty && archivedSessions.isEmpty) {
                 emptyState
             } else {
                 sessionList
@@ -94,8 +260,51 @@ public struct SessionListView: View {
             footer
         }
         .background(FachuanColor.sidebar)
-        .onReceive(NotificationCenter.default.publisher(for: .fachuanSidebarFocusSearch)) { _ in
+        .onAppear {
+            loadLocalStateForAccount()
+            markCurrentSessionRead()
+        }
+        .onChange(of: effectiveAccountKey) { _, _ in
+            loadLocalStateForAccount()
+            markCurrentSessionRead()
+        }
+        .onChange(of: currentSessionId) { _, _ in
+            markCurrentSessionRead()
+        }
+        .onChange(of: sessions) { _, _ in
+            markCurrentSessionRead()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanSidebarFocusSearch)) { note in
+            guard SessionWindowNotification.matches(notificationObject: note.object,
+                                                    userInfo: note.userInfo,
+                                                    windowToken: effectiveWindowToken) else { return }
             searchFocused = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenCommandPalette)) { note in
+            guard SessionWindowNotification.matches(notificationObject: note.object,
+                                                    userInfo: note.userInfo,
+                                                    windowToken: effectiveWindowToken) else { return }
+            openCommandPalette()
+        }
+        .sheet(isPresented: $showCommandPalette, onDismiss: paletteDismissed) {
+            SessionCommandPaletteView(
+                sessions: sessions,
+                scopeOptions: scopeOptions,
+                selectedScope: selectedScope,
+                pendingSessionIds: effectivePendingSessionIds,
+                runningSessionIds: effectiveRunningSessionIds,
+                archivedIDs: localState.archivedIDs,
+                includeOpenMaterials: effectiveOnLoadFolder != nil && selectedScope.refId != nil,
+                onPickSession: { sessionId in
+                    markReadSessionIfPresent(sessionId)
+                    onSelect(sessionId)
+                },
+                onPickScope: { option in
+                    guard let scope = SessionFilter.scope(from: option) else { return }
+                    onSelectScope(scope)
+                },
+                onAction: performPaletteAction
+            )
         }
         .alert("删除会话？", isPresented: Binding(
             get: { deletingSession != nil },
@@ -109,9 +318,6 @@ public struct SessionListView: View {
         } message: { session in
             Text("将删除「\(displayTitle(session))」及其全部消息与审批记录，不可恢复。")
         }
-        #if os(iOS)
-        .sheet(isPresented: $showScopePicker) { scopePickerSheet }
-        #endif
     }
 
     // MARK: Header
@@ -127,6 +333,7 @@ public struct SessionListView: View {
         .padding(.horizontal, FachuanSpacing.md)
         .padding(.top, 10)
         .padding(.bottom, FachuanSpacing.xs)
+        .sheet(isPresented: $showMaterialsSheet) { materialsSheet }
     }
 
     /// 「新对话」主入口 + 归属切换 chip（同 Web `SessionSidebar` 的新对话按钮）。
@@ -202,6 +409,8 @@ public struct SessionListView: View {
         .help("新会话归属：\(scopeChipTitle)。点击切换 通用 / 项目 / 子项目")
         #if os(macOS)
         .popover(isPresented: $showScopePicker, arrowEdge: .top) { scopePickerSheet }
+        #else
+        .sheet(isPresented: $showScopePicker) { scopePickerSheet }
         #endif
     }
 
@@ -253,6 +462,108 @@ public struct SessionListView: View {
         .padding(.bottom, FachuanSpacing.sm)
     }
 
+    /// 顶部快捷筛选：最近 / 置顶 / 待处理 / 运行中。只按会话 ID 过滤，不改归属。
+    private var quickFilterBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(SessionQuickFilter.allCases) { filter in
+                    let selected = quickFilter == filter
+                    let count = filteredSessions(for: filter).count
+                    Button {
+                        quickFilter = filter
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: filter.systemImage)
+                                .font(.system(size: 9, weight: .medium))
+                            Text(filter.title)
+                                .font(FachuanType.meta.weight(selected ? .semibold : .regular))
+                            if filter != .recent, count > 0 {
+                                Text("\(count)")
+                                    .font(FachuanType.micro)
+                                    .monospacedDigit()
+                                    .opacity(0.8)
+                            }
+                        }
+                        .foregroundStyle(selected ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(
+                            selected ? FachuanColor.sidebarActive : FachuanColor.card.opacity(0.55),
+                            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                                .stroke(FachuanColor.border.opacity(selected ? 0.9 : 0.55), lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(filter.title)筛选")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, FachuanSpacing.sm)
+        }
+        .padding(.bottom, FachuanSpacing.sm)
+    }
+
+    // MARK: 命令面板 / 材料
+
+    private func openCommandPalette() {
+        paletteReturnSearchFocus = searchFocused
+        openMaterialsAfterPalette = false
+        showCommandPalette = true
+    }
+
+    private func paletteDismissed() {
+        if paletteReturnSearchFocus {
+            paletteReturnSearchFocus = false
+            Task { @MainActor in searchFocused = true }
+        }
+        if openMaterialsAfterPalette {
+            openMaterialsAfterPalette = false
+            showMaterialsSheet = true
+        }
+    }
+
+    private func markReadSessionIfPresent(_ sessionId: String) {
+        guard let session = sessions.first(where: { $0.sessionId == sessionId }) else { return }
+        markRead(session)
+    }
+
+    private func performPaletteAction(_ action: SessionCommandAction) {
+        switch action {
+        case .newSessionInScope:
+            onNewSession(selectedScope)
+        case .openTaskCenter:
+            if let token = effectiveWindowToken {
+                SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: token)
+            }
+            effectiveOnOpenTaskCenter?()
+        case .openMaterials:
+            guard effectiveOnLoadFolder != nil, selectedScope.refId != nil else { return }
+            openMaterialsAfterPalette = true
+        }
+    }
+
+    @ViewBuilder
+    private var materialsSheet: some View {
+        if let loader = effectiveOnLoadFolder, let refId = selectedScope.refId {
+            FolderTreeSheet(
+                title: selectedScope.kind == .caseGroup ? "案件材料" : "合同材料",
+                ownerKind: selectedScope.kind == .caseGroup ? "case" : "contract",
+                ownerId: refId,
+                loadEntries: { subpath in await loader(selectedScope, subpath) },
+                onPick: { _ in showMaterialsSheet = false }
+            )
+        } else {
+            Text("当前没有可打开的材料目录")
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .padding(FachuanSpacing.lg)
+        }
+    }
+
     private func scopeIcon(_ kind: SessionScope.Kind) -> String {
         switch kind {
         case .chat: return "bubble.left"
@@ -269,7 +580,7 @@ public struct SessionListView: View {
             Image(systemName: "bubble.left.and.bubble.right")
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
-            Text(query.isEmpty ? "暂无会话" : "无匹配会话")
+            Text(emptyStateTitle)
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Spacer()
@@ -277,17 +588,85 @@ public struct SessionListView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private var emptyStateTitle: String {
+        if isSearching { return "无匹配会话" }
+        switch quickFilter {
+        case .recent: return "暂无会话"
+        case .pinned: return "暂无置顶会话"
+        case .pending: return "暂无待处理会话"
+        case .running: return "暂无运行中会话"
+        }
+    }
+
     private var sessionList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 1) {
+                if tree.isEmpty && !archivedSessions.isEmpty {
+                    Text("当前筛选下没有会话")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .padding(.horizontal, FachuanSpacing.sm)
+                        .padding(.vertical, FachuanSpacing.xs)
+                }
                 ForEach(tree) { group in
                     groupView(group, depth: 0)
                 }
+                archivedSection
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+    }
+
+    /// 已归档分区：可折叠、仅本机、不删除会话。
+    @ViewBuilder
+    private var archivedSection: some View {
+        if !archivedSessions.isEmpty {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.75))
+                        .rotationEffect(.degrees(archivedExpanded ? 90 : 0))
+                        .animation(.easeInOut(duration: 0.15), value: archivedExpanded)
+                        .frame(width: 10)
+                    Image(systemName: "archivebox")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .frame(width: 14)
+                    Text("已归档")
+                        .font(FachuanType.small.weight(.medium))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    Text("\(archivedSessions.count)")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
+                        .monospacedDigit()
+                    Spacer(minLength: 0)
+                    Text("仅本机")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
+                }
+                .padding(.leading, 6)
+                .padding(.trailing, 6)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.15)) { archivedExpanded.toggle() }
+                }
+                .help("已归档会话只保存在本机，不删除原会话")
+
+                if archivedExpanded {
+                    ForEach(archivedSessions) { session in
+                        sessionRow(session)
+                    }
+                }
+            }
+            .padding(.top, FachuanSpacing.xs)
+            .overlay(alignment: .top) {
+                Divider().overlay(FachuanColor.border.opacity(0.5))
+            }
+        }
     }
 
     private func groupView(_ group: SessionGroupNode, depth: Int) -> AnyView {
@@ -429,16 +808,39 @@ public struct SessionListView: View {
     private func sessionRow(_ session: AgentSession) -> some View {
         let isCurrent = session.sessionId == currentSessionId
         let isHovered = hoveredSessionId == session.sessionId
+        let isPinned = localState.pinnedIDs.contains(session.sessionId)
+        let isArchived = localState.archivedIDs.contains(session.sessionId)
+        let isUnread = !isCurrent && SessionFilter.isUnread(session, lastReadUpdatedAt: localState.lastReadUpdatedAt)
         if renamingSessionId == session.sessionId {
             renameRow(session)
         } else {
-            Button { onSelect(session.sessionId) } label: {
+            Button {
+                markRead(session)
+                onSelect(session.sessionId)
+            } label: {
                 HStack(spacing: 6) {
+                    if isUnread {
+                        Circle()
+                            .fill(FachuanColor.statusBlueFg)
+                            .frame(width: 6, height: 6)
+                            .accessibilityLabel("未读")
+                    }
                     Text(displayTitle(session))
                         .font(FachuanType.small.weight(isCurrent ? .medium : .regular))
-                        .foregroundStyle(isCurrent ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.82))
+                        .foregroundStyle(
+                            isCurrent
+                                ? FachuanColor.foreground
+                                : FachuanColor.foreground.opacity(isArchived ? 0.6 : 0.82)
+                        )
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if isPinned {
+                        Image(systemName: "pin.fill")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .fixedSize()
+                            .accessibilityLabel("已置顶")
+                    }
                     Spacer(minLength: 4)
                     if let badge = TaskBadge.badge(for: session.taskState) {
                         taskBadge(badge).fixedSize()
@@ -468,6 +870,17 @@ public struct SessionListView: View {
             .overlay(alignment: .trailing) {
                 if isHovered {
                     Menu {
+                        Button {
+                            updateLocalState { $0 = SessionFilter.togglingPinned(session.sessionId, in: $0) }
+                        } label: {
+                            Label(isPinned ? "取消置顶" : "置顶（仅本机）", systemImage: isPinned ? "pin.slash" : "pin")
+                        }
+                        Button {
+                            updateLocalState { $0 = SessionFilter.togglingArchived(session.sessionId, in: $0) }
+                        } label: {
+                            Label(isArchived ? "取消归档" : "归档（仅本机）",
+                                  systemImage: isArchived ? "tray.and.arrow.up" : "archivebox")
+                        }
                         if onRename != nil {
                             Button {
                                 startRename(session)
@@ -500,6 +913,18 @@ public struct SessionListView: View {
             .help(displayTitle(session))
             .accessibilityAddTraits(isCurrent ? .isSelected : [])
             .contextMenu {
+                Button {
+                    updateLocalState { $0 = SessionFilter.togglingPinned(session.sessionId, in: $0) }
+                } label: {
+                    Label(isPinned ? "取消置顶" : "置顶（仅本机）", systemImage: isPinned ? "pin.slash" : "pin")
+                }
+                Button {
+                    updateLocalState { $0 = SessionFilter.togglingArchived(session.sessionId, in: $0) }
+                } label: {
+                    Label(isArchived ? "取消归档" : "归档（仅本机）",
+                          systemImage: isArchived ? "tray.and.arrow.up" : "archivebox")
+                }
+                Divider()
                 if onRename != nil {
                     Button {
                         startRename(session)
@@ -747,5 +1172,233 @@ struct ScopePickerSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 当前窗口的命令面板（⌘K）：中文分词过滤、上下键移动、回车选中、Esc 返回原焦点。
+/// 结果分组：最近会话 / 案件与合同 / 待处理 / 动作；动作只做新建/导航，不直接审批、删除或写回。
+struct SessionCommandPaletteView: View {
+    let sessions: [AgentSession]
+    let scopeOptions: [ScopeOption]
+    let selectedScope: SessionScope
+    let pendingSessionIds: Set<String>
+    let runningSessionIds: Set<String>
+    let archivedIDs: Set<String>
+    let includeOpenMaterials: Bool
+    let onPickSession: (String) -> Void
+    let onPickScope: (ScopeOption) -> Void
+    let onAction: (SessionCommandAction) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var selectedIndex = 0
+    @FocusState private var searchFocused: Bool
+
+    private var sections: [SessionCommandSection] {
+        SessionFilter.commandSections(
+            sessions: sessions,
+            scopeOptions: scopeOptions,
+            selectedScope: selectedScope,
+            pendingSessionIds: pendingSessionIds,
+            runningSessionIds: runningSessionIds,
+            archivedIDs: archivedIDs,
+            query: query,
+            includeOpenMaterials: includeOpenMaterials
+        )
+    }
+
+    private var items: [SessionCommandItem] { sections.flatMap(\.items) }
+
+    private var highlightedIndex: Int {
+        guard !items.isEmpty else { return -1 }
+        return min(max(selectedIndex, 0), items.count - 1)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            paletteSearchField
+            Divider().overlay(FachuanColor.border)
+            if items.isEmpty {
+                VStack(spacing: 6) {
+                    Spacer()
+                    Text("没有匹配的会话、案件或动作")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(sections) { section in
+                                sectionHeader(section.group.title)
+                                ForEach(Array(section.items.enumerated()), id: \.element.id) { offset, item in
+                                    let index = indexOffset(of: section) + offset
+                                    paletteRow(item, index: index)
+                                        .id(item.id)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, FachuanSpacing.sm)
+                        .padding(.vertical, FachuanSpacing.xs)
+                    }
+                    .onChange(of: highlightedIndex) { _, index in
+                        guard index >= 0, index < items.count else { return }
+                        withAnimation(.easeInOut(duration: 0.1)) {
+                            proxy.scrollTo(items[index].id, anchor: .center)
+                        }
+                    }
+                }
+            }
+            Divider().overlay(FachuanColor.border)
+            paletteFooter
+        }
+        .frame(minWidth: 320, idealWidth: 540, maxWidth: 580,
+               minHeight: 340, idealHeight: 420, maxHeight: 480)
+        .background(FachuanColor.background)
+        .onAppear { searchFocused = true }
+        .onChange(of: query) { _, _ in selectedIndex = 0 }
+    }
+
+    private var paletteSearchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(FachuanColor.mutedForeground)
+            TextField("搜索会话、案件、合同或动作", text: $query)
+                .textFieldStyle(.plain)
+                .font(FachuanType.body)
+                .foregroundStyle(FachuanColor.foreground)
+                .focused($searchFocused)
+                .onKeyPress { keyPress in
+                    handleKeyPress(keyPress)
+                }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空命令搜索")
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.md)
+        .frame(height: 44)
+    }
+
+    private var paletteFooter: some View {
+        HStack(spacing: FachuanSpacing.sm) {
+            Text("↑↓ 选择")
+            Text("↵ 打开")
+            Text("Esc 返回")
+            Spacer(minLength: 0)
+            Text("不直接执行审批 / 删除 / 写回")
+                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
+        }
+        .font(FachuanType.micro)
+        .foregroundStyle(FachuanColor.mutedForeground)
+        .padding(.horizontal, FachuanSpacing.md)
+        .frame(height: 30)
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(FachuanType.micro.weight(.medium))
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.top, FachuanSpacing.sm)
+            .padding(.bottom, 3)
+    }
+
+    private func paletteRow(_ item: SessionCommandItem, index: Int) -> some View {
+        let selected = index == highlightedIndex
+        return Button {
+            activate(item)
+        } label: {
+            HStack(spacing: FachuanSpacing.sm) {
+                Image(systemName: item.systemImage)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title)
+                        .font(FachuanType.small.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                    if !item.subtitle.isEmpty {
+                        Text(item.subtitle)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "return")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+            }
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.vertical, 6)
+            .background(
+                selected ? FachuanColor.muted : Color.clear,
+                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            if hovering { selectedIndex = index }
+        }
+        .accessibilityLabel("\(item.title)，\(item.subtitle)")
+    }
+
+    private func indexOffset(of section: SessionCommandSection) -> Int {
+        sections.prefix { $0.id != section.id }.reduce(0) { $0 + $1.items.count }
+    }
+
+    private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
+        switch keyPress.key {
+        case .upArrow:
+            moveSelection(-1)
+            return .handled
+        case .downArrow:
+            moveSelection(1)
+            return .handled
+        case .return:
+            guard keyPress.modifiers.isEmpty, highlightedIndex >= 0, highlightedIndex < items.count else {
+                return .ignored
+            }
+            activate(items[highlightedIndex])
+            return .handled
+        case .escape:
+            dismiss()
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func moveSelection(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        let current = highlightedIndex
+        selectedIndex = min(max(current + delta, 0), items.count - 1)
+    }
+
+    private func activate(_ item: SessionCommandItem) {
+        dismiss()
+        switch item.target {
+        case .session(let sessionId):
+            onPickSession(sessionId)
+        case .scope(let option):
+            onPickScope(option)
+        case .action(let action):
+            onAction(action)
+        }
     }
 }

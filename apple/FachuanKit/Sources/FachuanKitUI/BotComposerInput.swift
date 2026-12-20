@@ -73,6 +73,31 @@ public struct BotComposerInput {
     }
 }
 
+/// 空态快捷卡的动作：空白稿走统一提交；已有内容/后台模式只插入预填，不清空草稿。
+public enum QuickPromptAction: Equatable, Sendable {
+    case submit
+    case prefill
+}
+
+extension BotComposerInput {
+    public static func quickPromptAction(hasExistingContent: Bool, background: Bool) -> QuickPromptAction {
+        hasExistingContent || background ? .prefill : .submit
+    }
+
+    /// 以当前绑定与快照判断，避免界面承诺与 `CopilotStore.quickPrompt` 的实际行为不一致。
+    public var quickPromptAction: QuickPromptAction {
+        let currentText = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.quickPromptAction(
+            hasExistingContent: !draft.isEmpty || !currentText.isEmpty,
+            background: background.wrappedValue
+        )
+    }
+
+    public var quickPromptHint: String? {
+        quickPromptAction == .prefill ? "已有草稿：点击只插入建议，不会清空或自动发送" : nil
+    }
+}
+
 /// 两种查看方式共用同一快照。待核实的旧消息只能取回编辑，不在这里再次发送。
 struct SendReview: View {
     let snapshot: SendSnapshot

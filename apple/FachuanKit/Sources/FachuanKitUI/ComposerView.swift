@@ -2,8 +2,15 @@
 // 中文输入法 PIT-006：不把裸 Enter 当发送（iOS 只点按钮；macOS 用 ⌘↩）。
 // 菜单打开时 Enter 归菜单（选中高亮项）、上下键移动、Esc 关闭——裸 Enter 仍不会发送。
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
+import Network
 import FachuanKit
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
 public struct ComposerView: View {
     @Binding private var text: String
@@ -38,15 +45,24 @@ public struct ComposerView: View {
     private let onSelectBackend: ((String) -> Void)?
     private let onSelectModel: ((String) -> Void)?
     private let onSelectThinkingLevel: ((String) -> Void)?
+    private let mentionScope: SessionScope?
+    private let mentionDraftGeneration: String?
+    private let mentionErrorText: String?
 
-    /// 当前识别到的 `@` / `/` token（草稿末尾近似光标；TextEditor 拿不到光标位置）
+    /// 当前识别到的 `@` / `/` token（来自原生编辑器的实际选区/光标）
     @State private var menuToken: MentionToken?
-    /// Esc 关掉的 token 起点：同一个 token 不再弹（继续打字也不弹，改字才弹）
-    @State private var dismissedTokenStart: Int?
+    /// Esc 关掉的 token 签名（起点 + 查询词）
+    @State private var dismissedTokenSignature: String?
     @State private var mentionItems: [MentionCandidate] = []
+    @State private var mentionStatus: MentionMenuStatus = .idle
     @State private var mentionIndex = 0
     @State private var slashIndex = 0
     @State private var mentionQueryTask: Task<Void, Never>?
+    @State private var queryGate = MentionQueryGate()
+    @State private var editorSelection = ComposerSelection.zero
+    @State private var editorHeight: CGFloat = 22
+    @State private var editorBridge = ComposerEditorBridge()
+    @StateObject private var reachability = ComposerReachability()
 
     public init(
         text: Binding<String>,
@@ -80,7 +96,10 @@ public struct ComposerView: View {
         selectedThinkingLevel: String = "",
         onSelectBackend: ((String) -> Void)? = nil,
         onSelectModel: ((String) -> Void)? = nil,
-        onSelectThinkingLevel: ((String) -> Void)? = nil
+        onSelectThinkingLevel: ((String) -> Void)? = nil,
+        mentionScope: SessionScope? = nil,
+        mentionDraftGeneration: String? = nil,
+        mentionErrorText: String? = nil
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -114,6 +133,9 @@ public struct ComposerView: View {
         self.onSelectBackend = onSelectBackend
         self.onSelectModel = onSelectModel
         self.onSelectThinkingLevel = onSelectThinkingLevel
+        self.mentionScope = mentionScope
+        self.mentionDraftGeneration = mentionDraftGeneration
+        self.mentionErrorText = mentionErrorText
     }
 
     private var trimmedText: String {
@@ -151,7 +173,13 @@ public struct ComposerView: View {
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.md)
         .onChange(of: text) { _, _ in refreshMenus() }
-        .onDisappear { mentionQueryTask?.cancel() }
+        .onChange(of: editorSelection) { _, _ in refreshMenus() }
+        .onChange(of: reachability.isOffline) { _, _ in refreshMenus() }
+        .onChange(of: mentionDraftGeneration) { _, _ in queryGate.invalidate(); refreshMenus() }
+        .onDisappear {
+            mentionQueryTask?.cancel()
+            queryGate.invalidate()
+        }
         #if os(macOS)
         .onPasteCommand(of: [.png, .tiff, .image]) { providers in
             handlePaste(providers)
@@ -182,10 +210,10 @@ public struct ComposerView: View {
 
     // MARK: - 菜单
 
-    /// 正在显示的菜单对应的 token；Esc 关掉的同一个 token 不再弹。
+    /// 正在显示的菜单对应的 token；Esc 关掉的同一个 token 签名不再弹。
     private var activeMenuToken: MentionToken? {
         guard let menuToken else { return nil }
-        if let dismissed = dismissedTokenStart, dismissed == menuToken.start { return nil }
+        if let dismissed = dismissedTokenSignature, dismissed == ComposerCursor.tokenSignature(menuToken) { return nil }
         if menuToken.trigger == "@", mentionCandidates.isEmpty, onMentionQuery == nil { return nil }
         return menuToken
     }
@@ -207,15 +235,19 @@ public struct ComposerView: View {
     @ViewBuilder
     private func menu(_ token: MentionToken) -> some View {
         if token.trigger == "@" {
-            MentionMenuView(
-                items: mentionItems,
-                selectedIndex: mentionIndex,
-                onHover: { mentionIndex = $0 },
-                onPick: { index in
-                    guard mentionItems.indices.contains(index) else { return }
-                    pickMention(mentionItems[index], token: token)
-                }
-            )
+            if mentionItems.isEmpty {
+                mentionNotice
+            } else {
+                MentionMenuView(
+                    items: mentionItems,
+                    selectedIndex: mentionIndex,
+                    onHover: { mentionIndex = $0 },
+                    onPick: { index in
+                        guard mentionItems.indices.contains(index) else { return }
+                        pickMention(mentionItems[index], token: token)
+                    }
+                )
+            }
         } else {
             SlashMenuView(
                 items: visibleSlashItems,
@@ -230,82 +262,172 @@ public struct ComposerView: View {
         }
     }
 
-    /// 草稿变化后重新识别 token，并刷新候选（`@` 走异步查询或本地过滤；`/` 走命令过滤）。
+    private var mentionNotice: some View {
+        let notice = mentionStatus.notice ?? "没有匹配的引用对象 · 试试案件名或文件名"
+        let icon: String = {
+            switch mentionStatus {
+            case .loading: return "magnifyingglass"
+            case .offline: return "wifi.slash"
+            case .forbidden: return "lock"
+            default: return "at"
+            }
+        }()
+        return HStack(spacing: FachuanSpacing.xs) {
+            if case .loading = mentionStatus {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: icon).font(FachuanType.meta)
+            }
+            Text(notice)
+                .font(FachuanType.meta)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, FachuanSpacing.md)
+        .padding(.vertical, FachuanSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(FachuanColor.border, lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
+        .accessibilityLabel(notice)
+    }
+
+    /// 草稿/选区变化后重新识别 token；`@` 查询 150ms 去抖，并用 query+caret+草稿代次丢弃旧响应。
     private func refreshMenus() {
         mentionQueryTask?.cancel()
-        let caret = (text as NSString).length
-        guard let token = Mention.detectToken(text: text, caretUTF16: caret) else {
+        queryGate.invalidate()
+        let token = ComposerCursor.token(text: text, selection: editorSelection)
+        guard let token else {
             menuToken = nil
-            dismissedTokenStart = nil
+            dismissedTokenSignature = nil
             mentionItems = []
+            mentionStatus = .idle
             mentionIndex = 0
             slashIndex = 0
             return
         }
-        if let dismissed = dismissedTokenStart, dismissed != token.start {
-            dismissedTokenStart = nil
+        let signature = ComposerCursor.tokenSignature(token)
+        if let dismissed = dismissedTokenSignature, dismissed != signature {
+            dismissedTokenSignature = nil
         }
         menuToken = token
-        guard token.start != dismissedTokenStart else { return }
+        guard signature != dismissedTokenSignature else {
+            mentionStatus = .idle
+            return
+        }
         if token.trigger == "@" {
             slashIndex = 0
-            if let onMentionQuery {
-                let query = token.query
+            if let queryProvider = onMentionQuery {
                 mentionItems = []
                 mentionIndex = 0
+                mentionStatus = .loading(query: token.query)
+                let query = token.query
+                let caret = token.end
+                let start = token.start
+                let generation = mentionDraftGeneration
+                let scope = mentionScope
+                let errorText = mentionErrorText
+                let ticket = queryGate.begin(query: query, caretUTF16: caret, draftGeneration: generation)
                 mentionQueryTask = Task { @MainActor in
-                    let result = await onMentionQuery(query)
+                    try? await Task.sleep(nanoseconds: Mention.queryDebounceNanoseconds)
+                    guard !Task.isCancelled else { return }
+                    let result = await queryProvider(query)
                     guard !Task.isCancelled,
-                          menuToken?.trigger == "@",
-                          menuToken?.query == query else { return }
-                    mentionItems = MentionMenuModel.ordered(result)
+                          queryGate.accepts(ticket, query: query, caretUTF16: caret, draftGeneration: generation),
+                          let live = menuToken,
+                          live.trigger == "@", live.start == start, live.query == query, live.end == caret,
+                          editorSelection.isCollapsed, editorSelection.location == caret,
+                          !editorSelection.isMarked
+                    else { return }
+                    let ordered = Mention.prioritize(MentionMenuModel.ordered(result), scope: scope)
+                    mentionItems = ordered
                     mentionIndex = 0
+                    mentionStatus = Mention.menuStatus(
+                        candidates: ordered, isOffline: reachability.isOffline, errorText: errorText, query: query
+                    )
                 }
             } else {
-                mentionItems = MentionMenuModel.filter(mentionCandidates, query: token.query)
+                let filtered = MentionMenuModel.filter(mentionCandidates, query: token.query)
+                let ordered = Mention.prioritize(filtered, scope: mentionScope)
+                mentionItems = ordered
                 mentionIndex = 0
+                mentionStatus = Mention.menuStatus(
+                    candidates: ordered, isOffline: reachability.isOffline, errorText: mentionErrorText, query: token.query
+                )
             }
         } else {
             mentionItems = []
+            mentionStatus = .idle
             mentionIndex = 0
             slashIndex = 0
         }
     }
 
+    private func applyInsertion(_ insertion: String, token: MentionToken) {
+        if let edit = ComposerCursor.replaceToken(text: text, selection: editorSelection, token: token, with: insertion) {
+            text = edit.text
+            editorSelection = edit.selection
+            editorBridge.requestSelection(edit.selection)
+        } else {
+            let result = Mention.insert(text: text, token: token, insertText: insertion)
+            text = result.text
+            let selection = ComposerSelection(location: result.caretUTF16, length: 0)
+            editorSelection = selection
+            editorBridge.requestSelection(selection)
+        }
+    }
+
     private func pickMention(_ candidate: MentionCandidate, token: MentionToken) {
         guard onPickMention?(candidate) != false else { dismissMenu(); return }
-        text = Mention.insert(text: text, token: token, insertText: "@\(candidate.label) ").text
+        applyInsertion("@\(candidate.label) ", token: token)
         closeMenu()
     }
 
     private func pickSlash(_ item: SlashItem, token: MentionToken) {
         guard !item.disabled else { return }
         if item.kind == "skill" {
-            text = Mention.insert(text: text, token: token, insertText: "/skill:\(item.id) ").text
+            applyInsertion("/skill:\(item.id) ", token: token)
         } else if item.id == "compact" {
-            text = Mention.insert(text: text, token: token, insertText: "").text
+            applyInsertion("", token: token)
             onCompact?()
         } else if item.id == "manage-skills" {
-            text = Mention.insert(text: text, token: token, insertText: "").text
+            applyInsertion("", token: token)
             onManageSkills?()
         } else {
-            text = Mention.insert(text: text, token: token, insertText: "/\(item.id) ").text
+            applyInsertion("/\(item.id) ", token: token)
         }
         closeMenu()
     }
 
     private func closeMenu() {
+        mentionQueryTask?.cancel()
+        queryGate.invalidate()
         menuToken = nil
         mentionItems = []
+        mentionStatus = .idle
         mentionIndex = 0
         slashIndex = 0
-        dismissedTokenStart = nil
+        dismissedTokenSignature = nil
     }
 
     private func dismissMenu() {
-        dismissedTokenStart = menuToken?.start
+        dismissedTokenSignature = ComposerCursor.tokenSignature(menuToken)
+        closeMenu(keepDismissed: true)
+    }
+
+    private func closeMenu(keepDismissed: Bool) {
+        mentionQueryTask?.cancel()
+        queryGate.invalidate()
         menuToken = nil
         mentionItems = []
+        mentionStatus = .idle
+        mentionIndex = 0
+        slashIndex = 0
+        if !keepDismissed { dismissedTokenSignature = nil }
     }
 
     private func moveSelection(in token: MentionToken, step: Int) {
@@ -340,19 +462,12 @@ public struct ComposerView: View {
 
     private var hintRow: some View {
         HStack(spacing: FachuanSpacing.xs) {
-            Text(canSteer ? "生成中 · 输入可插话，下一段生效" : "生成中 · 当前后端不支持插话")
+            Text(canSteer
+                ? "生成中 · 插话在本轮下一段生效；追问等本轮结束后再发"
+                : "生成中 · 当前后端不支持插话，可等本轮结束后再发")
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Spacer()
-            if canSteer, !trimmedText.isEmpty {
-                Button("本轮结束后追问") {
-                    if canSteerNow { onSubmit(.followUp) }
-                }
-                .font(FachuanType.micro)
-                .buttonStyle(.plain)
-                .foregroundStyle(FachuanColor.statusBlueFg)
-                .disabled(isSteering)
-            }
         }
         .padding(.top, 4)
         .padding(.horizontal, 4)
@@ -397,56 +512,78 @@ public struct ComposerView: View {
         if bgMode {
             return "后台运行：提交后可离开页面，跑完会在会话里通知你…"
         }
+        if mentionScope?.kind == .caseGroup {
+            return "在本案中提问…"
+        }
+        if mentionScope?.kind == .contract {
+            return "在本委托中提问…"
+        }
         return "发消息给法穿 Bot…"
     }
 
     private var inputField: some View {
-        // 随内容增高（1–7 行），不用固定高度的 TextEditor：后者会撑满 maxHeight
-        // 并在右侧常驻滚动条，空框看起来像一块空白面板。
-        TextField("", text: $text, prompt: Text(placeholder), axis: .vertical)
-            .textFieldStyle(.plain)
-            .accessibilityIdentifier("bot.composer.text")
-            .font(FachuanType.body)
-            .foregroundStyle(FachuanColor.foreground)
-            .lineLimit(1...7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 2)
-            .padding(.vertical, 4)
-            .disabled(!isEnabled)
-            // onKeyPress 在 iOS 17 / macOS 14 都有：软键盘的 Enter 走同一条管线，
-            // 菜单打开时「Enter 选中」在两端行为一致（裸 Enter 从不发送）。
-            .onKeyPress { keyPress in
-                handleKeyPress(keyPress)
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 2)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
+            // 原生 NSTextView / UITextView：拿得到真实 UTF-16 选区与 markedText，
+            // 才能在中文组词、emoji、多行选区下正确识别 token 与替换区间（PIT-006）。
+            ComposerNativeEditor(
+                text: $text,
+                isEnabled: isEnabled,
+                bridge: editorBridge,
+                onSelectionChange: { selection in
+                    let normalized = ComposerSelection(
+                        range: ComposerCursor.normalizedSelection(selection.range, in: text),
+                        isMarked: selection.isMarked
+                    )
+                    if editorSelection != normalized { editorSelection = normalized }
+                },
+                onKey: { key, isMarked in handleNativeKey(key, isMarkedText: isMarked) },
+                onHeightChange: { height in
+                    let clamped = min(max(height, 22), 134)
+                    if abs(clamped - editorHeight) > 0.5 { editorHeight = clamped }
+                }
+            )
+            .frame(height: editorHeight)
+            .accessibilityIdentifier("bot.composer.text")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 2)
+        .padding(.vertical, 4)
+        .disabled(!isEnabled)
     }
 
-    private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
-        if keyPress.key == .return, keyPress.modifiers.contains(.command) {
-            let ready = isStreaming ? canSteerNow : canSend
-            guard ready else { return .handled }
+    /// 原生按键先过 `ComposerCursor.routeKey`：合成态全部交还输入法，⌘↩ 一次提交，
+    /// 菜单键只作用于菜单，Esc 不触发停止。
+    private func handleNativeKey(_ key: ComposerKey, isMarkedText: Bool) -> Bool {
+        let token = activeMenuToken
+        let route = ComposerCursor.routeKey(key, isMarkedText: isMarkedText, menuOpen: token != nil)
+        switch route {
+        case .submit:
             submit()
-            return .handled
+            return true
+        case .menuUp:
+            if let token { moveSelection(in: token, step: -1) }
+            return true
+        case .menuDown:
+            if let token { moveSelection(in: token, step: 1) }
+            return true
+        case .menuPick:
+            if let token { pickSelection(in: token) }
+            return true
+        case .menuDismiss:
+            dismissMenu()
+            return true
+        case .insertNewline, .pass:
+            return false
         }
-        if let token = activeMenuToken {
-            switch keyPress.key {
-            case .upArrow:
-                moveSelection(in: token, step: -1)
-                return .handled
-            case .downArrow:
-                moveSelection(in: token, step: 1)
-                return .handled
-            case .return:
-                guard keyPress.modifiers.isEmpty else { return .ignored }
-                pickSelection(in: token)
-                return .handled
-            case .escape:
-                dismissMenu()
-                return .handled
-            default:
-                return .ignored
-            }
-        }
-        return .ignored
     }
 
     // MARK: - 底栏（输入面板内）与面板下状态行
@@ -745,51 +882,446 @@ public struct ComposerView: View {
     private var actionButton: some View {
         if isStreaming {
             HStack(spacing: 6) {
-                Button(action: onStop) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 28, height: 28)
-                        .background(FachuanColor.destructive, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("停止")
-
-                if canSteer {
-                    Button(action: submit) {
-                        Group {
+                if canSteer, !trimmedText.isEmpty {
+                    Button {
+                        if canSteerNow { onSubmit(.steer) }
+                    } label: {
+                        HStack(spacing: 3) {
                             if isSteering {
                                 ProgressView().controlSize(.mini)
                             } else {
                                 Image(systemName: "bolt.fill")
-                                    .font(.system(size: 11, weight: .bold))
+                                    .font(.system(size: 9, weight: .semibold))
                             }
+                            Text("插话")
+                                .font(FachuanType.meta)
                         }
                         .foregroundStyle(canSteerNow ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
-                        .frame(width: 28, height: 28)
-                        .background(canSteerNow ? FachuanColor.primary : FachuanColor.muted, in: Circle())
+                        .padding(.horizontal, 8)
+                        .frame(height: 28)
+                        .background(canSteerNow ? FachuanColor.primary : FachuanColor.muted, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSteerNow)
                     .accessibilityLabel("插话")
-                    .help("插话：本轮工具调用后、下次模型调用前生效")
+                    .help("插话：当前工具调用结束后、下次模型调用前生效，不改已经生成的输出")
+
+                    Button {
+                        if canSteerNow { onSubmit(.followUp) }
+                    } label: {
+                        Text("追问")
+                            .font(FachuanType.meta)
+                            .foregroundStyle(canSteerNow ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                            .padding(.horizontal, 8)
+                            .frame(height: 28)
+                            .background(FachuanColor.secondary, in: Capsule())
+                            .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSteerNow)
+                    .accessibilityLabel("追问")
+                    .help("追问：本轮结束后作为下一轮发送，不改当前这轮")
                 }
+
+                Button(action: onStop) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("停止")
+                            .font(FachuanType.meta.weight(.medium))
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(FachuanColor.destructive, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("停止生成")
+                .help("停止生成（已生成部分会保留）")
             }
         } else {
             Button(action: submit) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
-                    .frame(width: 28, height: 28)
-                    .background(canSend ? FachuanColor.primary : FachuanColor.muted, in: Circle())
+                HStack(spacing: 4) {
+                    Image(systemName: bgMode ? "tray.and.arrow.up" : "arrow.up")
+                        .font(.system(size: 11, weight: .bold))
+                    Text(bgMode ? "提交后台任务" : "发送")
+                        .font(FachuanType.meta.weight(.medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(canSend ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(canSend ? FachuanColor.primary : FachuanColor.muted, in: Capsule())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
-            .accessibilityLabel("发送")
+            .accessibilityLabel(bgMode ? "提交后台任务" : "发送")
             .accessibilityIdentifier("bot.composer.send")
+            .help(bgMode ? "提交后台任务（⌘↩）" : "发送（⌘↩）")
         }
     }
 }
+
+// MARK: - 原生输入适配（PIT-006）
+
+/// 菜单态/离线态的轻量观察；只影响 `@` 查询提示，不参与发送校验。
+final class ComposerReachability: ObservableObject, @unchecked Sendable {
+    @Published private(set) var isOffline = false
+    private let monitor = NWPathMonitor()
+
+    init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let offline = path.status != .satisfied
+            DispatchQueue.main.async {
+                guard let self, self.isOffline != offline else { return }
+                self.isOffline = offline
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "top.xlaw.composer.reachability"))
+    }
+
+    deinit {
+        monitor.cancel()
+    }
+}
+
+/// 父视图向原生编辑器下达「替换后把光标放到这里」的最小桥。
+@MainActor
+final class ComposerEditorBridge {
+    #if os(macOS)
+    weak var textView: NSTextView?
+    #elseif os(iOS)
+    weak var textView: UITextView?
+    #endif
+    private var pendingSelection: ComposerSelection?
+
+    /// 只登记待应用选区；由 `updateNSView`/`updateUIView` 在同步完新正文后消费，
+    /// 避免在 `tv.string` 尚未更新时直接设选区、随后又被外部同步覆盖回文末。
+    func requestSelection(_ selection: ComposerSelection) {
+        pendingSelection = selection
+    }
+
+    func consumePendingSelection() -> ComposerSelection? {
+        defer { pendingSelection = nil }
+        return pendingSelection
+    }
+}
+
+#if os(macOS)
+private extension ComposerKey {
+    static func from(event: NSEvent) -> ComposerKey {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+        if isReturn {
+            return flags.contains(.command) ? .commandReturn : .returnKey
+        }
+        if flags.contains(.command) { return .other }
+        switch Int(event.keyCode) {
+        case 126: return .upArrow
+        case 125: return .downArrow
+        case 53: return .escape
+        default: return .other
+        }
+    }
+}
+
+private final class ComposerNSTextView: NSTextView {
+    var onKey: ((ComposerKey) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if let onKey, onKey(.from(event: event)) { return }
+        super.keyDown(with: event)
+    }
+}
+
+private final class ComposerNSScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let documentView else { return }
+        var frame = documentView.frame
+        let width = contentSize.width
+        if abs(frame.size.width - width) > 0.5 {
+            frame.size.width = width
+            documentView.frame = frame
+        }
+    }
+}
+
+private struct ComposerNativeEditor: NSViewRepresentable {
+    @Binding var text: String
+    let isEnabled: Bool
+    let bridge: ComposerEditorBridge
+    let onSelectionChange: (ComposerSelection) -> Void
+    let onKey: (ComposerKey, Bool) -> Bool
+    let onHeightChange: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> ComposerNSScrollView {
+        let scroll = ComposerNSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.hasHorizontalScroller = false
+
+        let tv = ComposerNSTextView(frame: .zero)
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.isEditable = isEnabled
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: 13)
+        tv.textColor = NSColor(FachuanColor.foreground)
+        tv.textContainerInset = NSSize(width: 0, height: 2)
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.allowsUndo = true
+        scroll.documentView = tv
+
+        context.coordinator.textView = tv
+        bridge.textView = tv
+        tv.onKey = { [weak coordinator = context.coordinator] key in
+            coordinator?.handleKey(key) ?? false
+        }
+        context.coordinator.reportSelectionSoon()
+        context.coordinator.reportHeightSoon()
+        return scroll
+    }
+
+    func updateNSView(_ scroll: ComposerNSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? ComposerNSTextView else { return }
+        tv.isEditable = isEnabled
+        tv.isSelectable = isEnabled
+        let length = (text as NSString).length
+        if tv.string != text {
+            context.coordinator.isApplyingExternal = true
+            tv.string = text
+            context.coordinator.isApplyingExternal = false
+            if let pending = bridge.consumePendingSelection() {
+                tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
+            } else {
+                tv.setSelectedRange(NSRange(location: length, length: 0))
+            }
+            context.coordinator.reportSelectionSoon()
+        } else if let pending = bridge.consumePendingSelection() {
+            tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
+            context.coordinator.reportSelectionSoon()
+        }
+        context.coordinator.reportHeightSoon()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ComposerNativeEditor
+        weak var textView: ComposerNSTextView?
+        var isApplyingExternal = false
+        private var lastHeight: CGFloat = 0
+
+        init(_ parent: ComposerNativeEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard !isApplyingExternal, let textView else { return }
+            if parent.text != textView.string { parent.text = textView.string }
+            reportSelection()
+            reportHeightSoon()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            reportSelection()
+        }
+
+        func reportSelection() {
+            guard let textView else { return }
+            let selection = ComposerSelection(
+                range: textView.selectedRange(),
+                isMarked: textView.hasMarkedText()
+            )
+            parent.onSelectionChange(selection)
+        }
+
+        func reportSelectionSoon() {
+            Task { @MainActor [weak self] in self?.reportSelection() }
+        }
+
+        func reportHeightSoon() {
+            Task { @MainActor [weak self] in self?.reportHeight() }
+        }
+
+        private func reportHeight() {
+            guard let textView else { return }
+            let height: CGFloat
+            if let layoutManager = textView.layoutManager, let container = textView.textContainer {
+                layoutManager.ensureLayout(for: container)
+                height = layoutManager.usedRect(for: container).height + textView.textContainerInset.height * 2
+            } else {
+                let lines = min(7, max(1, textView.string.components(separatedBy: "\n").count))
+                height = CGFloat(lines) * 17 + textView.textContainerInset.height * 2
+            }
+            let clamped = min(max(ceil(height), 22), 134)
+            guard abs(clamped - lastHeight) > 0.5 else { return }
+            lastHeight = clamped
+            parent.onHeightChange(clamped)
+        }
+
+        func handleKey(_ key: ComposerKey) -> Bool {
+            guard let textView else { return false }
+            let handled = parent.onKey(key, textView.hasMarkedText())
+            if handled { reportSelectionSoon(); reportHeightSoon() }
+            return handled
+        }
+    }
+}
+#elseif os(iOS)
+private final class ComposerUITextView: UITextView {
+    var onKey: ((ComposerKey, Bool) -> Bool)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        var commands = super.keyCommands ?? []
+        let up = UIKeyCommand(input: UIKeyCommand.inputUpArrow, modifierFlags: [], action: #selector(handleUp))
+        let down = UIKeyCommand(input: UIKeyCommand.inputDownArrow, modifierFlags: [], action: #selector(handleDown))
+        let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))
+        let submit = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
+        commands.append(contentsOf: [up, down, escape, submit])
+        return commands
+    }
+
+    private var isMarked: Bool { markedTextRange != nil }
+
+    @objc private func handleUp() { _ = onKey?(.upArrow, isMarked) }
+    @objc private func handleDown() { _ = onKey?(.downArrow, isMarked) }
+    @objc private func handleEscape() { _ = onKey?(.escape, isMarked) }
+    @objc private func handleCommandReturn() { _ = onKey?(.commandReturn, isMarked) }
+}
+
+private struct ComposerNativeEditor: UIViewRepresentable {
+    @Binding var text: String
+    let isEnabled: Bool
+    let bridge: ComposerEditorBridge
+    let onSelectionChange: (ComposerSelection) -> Void
+    let onKey: (ComposerKey, Bool) -> Bool
+    let onHeightChange: (CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ComposerUITextView {
+        let tv = ComposerUITextView()
+        tv.delegate = context.coordinator
+        tv.backgroundColor = .clear
+        tv.isEditable = isEnabled
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.font = .systemFont(ofSize: 13)
+        tv.textColor = UIColor(FachuanColor.foreground)
+        tv.textContainerInset = UIEdgeInsets(top: 2, left: 0, bottom: 2, right: 0)
+        tv.textContainer.lineFragmentPadding = 0
+        tv.autocorrectionType = .no
+        tv.smartQuotesType = .no
+        tv.smartDashesType = .no
+        context.coordinator.textView = tv
+        bridge.textView = tv
+        tv.onKey = { [weak coordinator = context.coordinator] key, marked in
+            coordinator?.handleKey(key, isMarked: marked) ?? false
+        }
+        context.coordinator.reportSelectionSoon()
+        context.coordinator.reportHeightSoon()
+        return tv
+    }
+
+    func updateUIView(_ tv: ComposerUITextView, context: Context) {
+        context.coordinator.parent = self
+        tv.isEditable = isEnabled
+        tv.isSelectable = isEnabled
+        let length = (text as NSString).length
+        let marked = tv.markedTextRange != nil
+        if tv.text != text {
+            guard !marked else { return }
+            context.coordinator.isApplyingExternal = true
+            tv.text = text
+            context.coordinator.isApplyingExternal = false
+            if let pending = bridge.consumePendingSelection() {
+                tv.selectedRange = ComposerCursor.clampedRange(pending.range, utf16Length: length)
+            } else {
+                tv.selectedRange = NSRange(location: length, length: 0)
+            }
+            context.coordinator.reportSelectionSoon()
+        } else if let pending = bridge.consumePendingSelection() {
+            tv.selectedRange = ComposerCursor.clampedRange(pending.range, utf16Length: length)
+            context.coordinator.reportSelectionSoon()
+        }
+        context.coordinator.reportHeightSoon()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ComposerNativeEditor
+        weak var textView: ComposerUITextView?
+        var isApplyingExternal = false
+        private var lastHeight: CGFloat = 0
+
+        init(_ parent: ComposerNativeEditor) { self.parent = parent }
+
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            if text == "\n", textView.markedTextRange == nil {
+                if parent.onKey(.returnKey, false) { return false }
+            }
+            return true
+        }
+
+        func textViewDidChange(_ textView: UITextView) {
+            guard !isApplyingExternal, let textView = textView as? ComposerUITextView else { return }
+            if parent.text != textView.text { parent.text = textView.text }
+            reportSelection()
+            reportHeightSoon()
+        }
+
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            reportSelection()
+        }
+
+        func reportSelection() {
+            guard let textView else { return }
+            let selection = ComposerSelection(
+                range: textView.selectedRange,
+                isMarked: textView.markedTextRange != nil
+            )
+            parent.onSelectionChange(selection)
+        }
+
+        func reportSelectionSoon() {
+            Task { @MainActor [weak self] in self?.reportSelection() }
+        }
+
+        func reportHeightSoon() {
+            Task { @MainActor [weak self] in self?.reportHeight() }
+        }
+
+        private func reportHeight() {
+            guard let textView else { return }
+            let width = max(1, textView.bounds.width)
+            let fitted = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+            let clamped = min(max(ceil(fitted), 22), 134)
+            guard abs(clamped - lastHeight) > 0.5 else { return }
+            lastHeight = clamped
+            parent.onHeightChange(clamped)
+        }
+
+        func handleKey(_ key: ComposerKey, isMarked: Bool) -> Bool {
+            guard let textView else { return false }
+            let handled = parent.onKey(key, isMarked || textView.markedTextRange != nil)
+            if handled { reportSelectionSoon(); reportHeightSoon() }
+            return handled
+        }
+    }
+}
+#endif
 
 private struct ComposerPreview: View {
     @State private var emptyText = ""

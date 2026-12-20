@@ -28,6 +28,18 @@ public struct BackgroundRunsBar: View {
         }
     }
 
+    /// 工作类型：只按 `BackgroundOut.items[].kind` 既有取值区分，未知值原样显示。
+    public static func kindText(_ kind: String) -> String {
+        switch TaskCenterEntryKind.backgroundKind(kind) {
+        case .chatRun: return "在线聊天"
+        case .sessionSubtask: return "会话内子任务"
+        case .standaloneTask: return "独立任务"
+        case .followUpJob: return "后续综合"
+        case .other: return kind.isEmpty ? "后台工作" : kind
+        case .approval, .question: return kind
+        }
+    }
+
     public var body: some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -68,6 +80,13 @@ public struct BackgroundRunsBar: View {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(spacing: FachuanSpacing.sm) {
+                        Text(Self.kindText(item.kind))
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(FachuanColor.muted, in: Capsule())
+                            .fixedSize()
                         Text(item.label.isEmpty ? item.id : item.label)
                             .font(FachuanType.meta)
                             .foregroundStyle(FachuanColor.mutedForeground)

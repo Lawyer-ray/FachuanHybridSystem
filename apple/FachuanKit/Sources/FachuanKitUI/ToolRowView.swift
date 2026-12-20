@@ -216,6 +216,162 @@ public struct ToolRowView: View {
     }
 }
 
+/// 同轮连续工具的折叠视图：折叠时只显示按真实动作归类的摘要，展开后可看对象、步骤、耗时、失败原因与取消动作。
+public struct ToolActivityGroupView: View {
+    public let summary: ToolActivitySummary
+    public let onCancelTool: ((String) -> Void)?
+
+    @State private var expanded: Bool
+
+    public init(
+        summary: ToolActivitySummary,
+        initiallyExpanded: Bool = false,
+        onCancelTool: ((String) -> Void)? = nil
+    ) {
+        self.summary = summary
+        self.onCancelTool = onCancelTool
+        _expanded = State(initialValue: initiallyExpanded)
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            Button {
+                expanded.toggle()
+            } label: {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    if summary.isActive {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else if summary.hasFailure {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.statusRedFg)
+                    } else {
+                        Image(systemName: "checkmark")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.statusGreenFg)
+                    }
+                    Text(summary.headline)
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(summary.headline)
+            .accessibilityHint(expanded ? "收起工具步骤" : "展开查看工具步骤")
+
+            if expanded {
+                VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                    ForEach(summary.steps) { step in
+                        ToolActivityStepRow(step: step, onCancelTool: onCancelTool)
+                    }
+                }
+                .padding(.top, FachuanSpacing.xs)
+            }
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.sm)
+        .background(
+            FachuanColor.muted.opacity(0.55),
+            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(
+                    summary.hasFailure ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6),
+                    lineWidth: 1
+                )
+        )
+    }
+}
+
+private struct ToolActivityStepRow: View {
+    let step: ToolActivityStep
+    let onCancelTool: ((String) -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: FachuanSpacing.xs) {
+                Image(systemName: iconName)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(iconColor)
+                    .frame(width: 12)
+                Text(step.toolName)
+                    .font(FachuanType.meta.weight(.medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                Text(step.stateText)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(iconColor)
+                if let duration = step.durationText {
+                    Text(duration)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+                Spacer(minLength: 0)
+                if let callId = step.cancelCallId, let onCancelTool {
+                    Button("停止") { onCancelTool(callId) }
+                        .font(FachuanType.micro)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .help("只取消这一个工具调用，不影响本轮")
+                }
+            }
+            if let object = step.objectText, !object.isEmpty {
+                Text("对象：\(object)")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .textSelection(.enabled)
+            }
+            if let caption = step.rewriteCaption, !caption.isEmpty {
+                Text(caption)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(rewriteCaptionColor(caption))
+            }
+            if let reason = step.failureReason, !reason.isEmpty {
+                Text("失败原因：\(reason)")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.statusRedFg)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private var iconName: String {
+        switch step.state {
+        case .preparing: return "circle"
+        case .running: return "arrow.triangle.2.circlepath"
+        case .paused: return "pause.fill"
+        case .ok: return "checkmark"
+        case .error: return "xmark"
+        case .stopped: return "minus"
+        }
+    }
+
+    private var iconColor: Color {
+        switch step.state {
+        case .ok: return FachuanColor.statusGreenFg
+        case .error: return FachuanColor.statusRedFg
+        case .running, .paused, .preparing: return FachuanColor.statusYellowFg
+        case .stopped: return FachuanColor.mutedForeground
+        }
+    }
+
+    private func rewriteCaptionColor(_ caption: String) -> Color {
+        if caption.hasPrefix("已写回") { return FachuanColor.statusGreenFg }
+        if caption.contains("工具失败") { return FachuanColor.statusRedFg }
+        return FachuanColor.statusYellowFg
+    }
+}
+
 #Preview("Tool rows") {
     ScrollView {
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {

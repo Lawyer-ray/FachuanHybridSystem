@@ -12,19 +12,28 @@ public struct MultiAnswerView: View {
     public let onRate: ((Int, String) -> Void)?
     public let onRegenerate: ((Int, RegenerateMode) -> Void)?
     public let onCancelTool: ((String) -> Void)?
+    public let onInsertToDraft: ((String) -> Void)?
+    public let onEditAndResend: ((CopilotMessage) -> Void)?
+    public let onCopyToNewSession: ((String) -> Void)?
 
     public init(
         messages: [CopilotMessage],
         userName: String? = nil,
         onRate: ((Int, String) -> Void)? = nil,
         onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
-        onCancelTool: ((String) -> Void)? = nil
+        onCancelTool: ((String) -> Void)? = nil,
+        onInsertToDraft: ((String) -> Void)? = nil,
+        onEditAndResend: ((CopilotMessage) -> Void)? = nil,
+        onCopyToNewSession: ((String) -> Void)? = nil
     ) {
         self.messages = messages
         self.userName = userName
         self.onRate = onRate
         self.onRegenerate = onRegenerate
         self.onCancelTool = onCancelTool
+        self.onInsertToDraft = onInsertToDraft
+        self.onEditAndResend = onEditAndResend
+        self.onCopyToNewSession = onCopyToNewSession
     }
 
     private struct AnswerColumn: Identifiable {
@@ -134,7 +143,10 @@ public struct MultiAnswerView: View {
             userName: userName,
             onRate: onRate,
             onRegenerate: onRegenerate,
-            onCancelTool: onCancelTool
+            onCancelTool: onCancelTool,
+            onInsertToDraft: onInsertToDraft,
+            onEditAndResend: onEditAndResend,
+            onCopyToNewSession: onCopyToNewSession
         )
     }
 

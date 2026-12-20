@@ -1,0 +1,342 @@
+// 全局任务中心：按「待处理 / 运行中 / 已结束」查看 TaskMonitor 聚合出的任务与待办，
+// 支持按案件筛选；点入回原会话，失败项可重新同步/查看，取消排队只展示服务端回执结果。
+import Foundation
+import SwiftUI
+import FachuanKit
+
+public struct TaskCenterView: View {
+    public let tasks: [TaskItem]
+    public let pendingEntries: [PendingEntry]
+    public let backgroundById: [String: BackgroundOut]
+    public let onOpenSession: (String) -> Void
+    public let onResync: () -> Void
+    public let onCancelTask: ((String) async -> TaskCancelOutcome)?
+
+    @State private var category: TaskCenterCategory = .pending
+    @State private var selectedCaseId: Int?
+    @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
+    @State private var cancelling: Set<String> = []
+
+    public init(
+        tasks: [TaskItem],
+        pendingEntries: [PendingEntry],
+        backgroundById: [String: BackgroundOut],
+        onOpenSession: @escaping (String) -> Void,
+        onResync: @escaping () -> Void = {},
+        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil
+    ) {
+        self.tasks = tasks
+        self.pendingEntries = pendingEntries
+        self.backgroundById = backgroundById
+        self.onOpenSession = onOpenSession
+        self.onResync = onResync
+        self.onCancelTask = onCancelTask
+    }
+
+    private var model: TaskCenterModel {
+        TaskCenterModel(tasks: tasks, pendingEntries: pendingEntries, backgroundById: backgroundById)
+    }
+
+    public var body: some View {
+        let model = self.model
+        let entries = model.entries(in: category, caseId: selectedCaseId)
+        VStack(alignment: .leading, spacing: 0) {
+            header(model)
+            Divider().overlay(FachuanColor.border)
+            ScrollView {
+                if entries.isEmpty {
+                    emptyState(model.emptyStateText(for: category, caseId: selectedCaseId))
+                } else {
+                    LazyVStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+                        ForEach(entries) { entry in
+                            row(entry)
+                        }
+                    }
+                    .padding(FachuanSpacing.lg)
+                }
+            }
+        }
+        .background(FachuanColor.background)
+        .onChange(of: model.caseOptions.map(\.id)) { _, ids in
+            if let selectedCaseId, !ids.contains(selectedCaseId) {
+                self.selectedCaseId = nil
+            }
+        }
+    }
+
+    private func header(_ model: TaskCenterModel) -> some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            HStack(alignment: .center, spacing: FachuanSpacing.sm) {
+                Text("任务中心")
+                    .font(FachuanType.title)
+                    .foregroundStyle(FachuanColor.foreground)
+                Spacer(minLength: 0)
+                Button {
+                    onResync()
+                } label: {
+                    Label("重新同步", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("taskCenter.resync")
+            }
+
+            HStack(spacing: FachuanSpacing.sm) {
+                Picker("分类", selection: $category) {
+                    ForEach(TaskCenterCategory.allCases) { item in
+                        Text("\(item.title) \(model.count(in: item, caseId: selectedCaseId))")
+                            .tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityIdentifier("taskCenter.category")
+
+                caseMenu(model)
+            }
+        }
+        .padding(FachuanSpacing.lg)
+    }
+
+    private func caseMenu(_ model: TaskCenterModel) -> some View {
+        let selectedTitle: String
+        if let selectedCaseId, let option = model.caseOptions.first(where: { $0.id == selectedCaseId }) {
+            selectedTitle = option.title
+        } else if let selectedCaseId {
+            selectedTitle = "案件 #\(selectedCaseId)"
+        } else {
+            selectedTitle = "全部案件"
+        }
+        return Menu {
+            Button("全部案件") { selectedCaseId = nil }
+            ForEach(model.caseOptions) { option in
+                Button(option.title) { selectedCaseId = option.id }
+            }
+        } label: {
+            HStack(spacing: FachuanSpacing.xs) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                Text(selectedTitle)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(FachuanType.meta)
+            .foregroundStyle(FachuanColor.foreground)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .accessibilityLabel("按案件筛选：\(selectedTitle)")
+    }
+
+    private func emptyState(_ text: String) -> some View {
+        VStack(spacing: FachuanSpacing.sm) {
+            Image(systemName: "tray")
+                .font(FachuanType.title)
+                .foregroundStyle(FachuanColor.mutedForeground)
+            Text(text)
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.mutedForeground)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 64)
+    }
+
+    private func row(_ entry: TaskCenterEntry) -> some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+            Button {
+                if let sessionId = entry.sessionId, !sessionId.isEmpty {
+                    onOpenSession(sessionId)
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                    HStack(spacing: FachuanSpacing.xs) {
+                        tag(entry.scopeText)
+                        tag(entry.typeText)
+                        Spacer(minLength: 0)
+                        statusBadge(entry)
+                    }
+                    Text(entry.title)
+                        .font(FachuanType.body.weight(.medium))
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    HStack(spacing: FachuanSpacing.xs) {
+                        Text("更新：\(timeText(entry))")
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        if entry.canOpenSession {
+                            Text("打开原会话")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                    }
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    Text("下一步：\(entry.nextStepText)")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .multilineTextAlignment(.leading)
+                    if let reason = entry.failureReason, !reason.isEmpty {
+                        Text("失败原因：\(reason)")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.statusRedFg)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(entry.title)，\(entry.statusText)")
+            .accessibilityHint(entry.canOpenSession ? "打开原会话" : "没有可打开的原会话")
+
+            actionRow(entry)
+        }
+        .padding(FachuanSpacing.md)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: FachuanRadius.card)
+                .stroke(
+                    entry.isFailed ? FachuanColor.statusRed.opacity(0.4) : FachuanColor.border,
+                    lineWidth: 1
+                )
+        )
+    }
+
+    @ViewBuilder
+    private func actionRow(_ entry: TaskCenterEntry) -> some View {
+        let feedback = cancelFeedback[entry.id]
+        if entry.showsResyncAction || entry.supportsCancel || feedback != nil || showsRunningLockHint(entry) {
+            VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                HStack(spacing: FachuanSpacing.sm) {
+                    if entry.showsResyncAction {
+                        Button("重新同步") { onResync() }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    if entry.isFailed, let sessionId = entry.sessionId, !sessionId.isEmpty {
+                        Button("查看") { onOpenSession(sessionId) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    if entry.supportsCancel, let onCancelTask,
+                       let sessionId = entry.sessionId, !sessionId.isEmpty {
+                        Button(cancelling.contains(entry.id) ? "取消中…" : "取消排队") {
+                            cancel(entry, sessionId: sessionId, onCancelTask: onCancelTask)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(cancelling.contains(entry.id))
+                        .accessibilityIdentifier("taskCenter.cancel.\(entry.id)")
+                    } else if showsRunningLockHint(entry) {
+                        Label("运行中不支持强停", systemImage: "lock")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let feedback {
+                    Text(feedback.text)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(feedback.tone == .failure ? FachuanColor.statusRedFg : FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("taskCenter.cancelFeedback.\(entry.id)")
+                }
+            }
+        }
+    }
+
+    private func showsRunningLockHint(_ entry: TaskCenterEntry) -> Bool {
+        entry.kind == .standaloneTask && entry.category == .running && entry.statusText == "运行中"
+    }
+
+    private func cancel(_ entry: TaskCenterEntry, sessionId: String,
+                        onCancelTask: @escaping (String) async -> TaskCancelOutcome) {
+        guard !cancelling.contains(entry.id) else { return }
+        cancelling.insert(entry.id)
+        Task { @MainActor in
+            let outcome = await onCancelTask(sessionId)
+            cancelFeedback[entry.id] = TaskCenterModel.cancelFeedback(for: outcome)
+            cancelling.remove(entry.id)
+        }
+    }
+
+    private func tag(_ text: String) -> some View {
+        Text(text)
+            .font(FachuanType.micro)
+            .foregroundStyle(FachuanColor.mutedForeground)
+            .lineLimit(1)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
+    }
+
+    private func statusBadge(_ entry: TaskCenterEntry) -> some View {
+        let colors = toneColors(entry.statusTone)
+        return Text(entry.statusText)
+            .font(FachuanType.micro)
+            .foregroundStyle(colors.fg)
+            .padding(.horizontal, FachuanSpacing.sm)
+            .padding(.vertical, 2)
+            .background(colors.bg, in: Capsule())
+            .fixedSize()
+    }
+
+    private func toneColors(_ tone: TaskCenterStatusTone) -> (bg: Color, fg: Color) {
+        switch tone {
+        case .pending: return (FachuanColor.statusYellowBg, FachuanColor.statusYellowFg)
+        case .running: return (FachuanColor.statusBlueBg, FachuanColor.statusBlueFg)
+        case .success: return (FachuanColor.statusGreenBg, FachuanColor.statusGreenFg)
+        case .failure: return (FachuanColor.statusRedBg, FachuanColor.statusRedFg)
+        case .muted: return (FachuanColor.muted, FachuanColor.mutedForeground)
+        }
+    }
+
+    private func timeText(_ entry: TaskCenterEntry) -> String {
+        guard let raw = entry.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "时间未知"
+        }
+        guard let date = FachuanTime.parse(raw) else { return raw }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter.string(from: date)
+    }
+}
+
+#Preview("Task center") {
+    TaskCenterView(
+        tasks: [
+            TaskItem(
+                sessionId: "task-1",
+                taskId: "job-1",
+                title: "整理一审证据目录",
+                state: .running,
+                updatedAt: "2026-12-20T09:30:00+08:00",
+                scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例买卖合同纠纷")
+            ),
+            TaskItem(
+                sessionId: "task-2",
+                taskId: "job-2",
+                title: "批量生成回款提醒",
+                state: .failed,
+                taskError: "源材料不可读",
+                taskFinishedAt: "2026-12-20T09:10:00+08:00",
+                updatedAt: "2026-12-20T09:10:00+08:00",
+                scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例买卖合同纠纷")
+            ),
+        ],
+        pendingEntries: [],
+        backgroundById: [
+            "chat-1": BackgroundOut(
+                sessionId: "chat-1",
+                items: [
+                    BackgroundItem(kind: "turn", id: "run-1", label: "pi 第 2 轮（断线续跑）", status: "running", agent: "pi", startedAt: "2026-12-20T09:20:00+08:00"),
+                    BackgroundItem(kind: "subtask", id: "sub-1", label: "检索类案", status: "queued", agent: "", startedAt: "2026-12-20T09:25:00+08:00"),
+                ],
+                running: 2
+            ),
+        ],
+        onOpenSession: { _ in }
+    )
+    .frame(width: 560, height: 480)
+}

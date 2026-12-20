@@ -32,7 +32,9 @@ public struct QuotedBar: View {
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
-                Text("已引用 · \(quote.name)")
+                Text(quote.subpath.isEmpty || quote.subpath == quote.name
+                    ? "已引用 · \(quote.name)"
+                    : "已引用 · \(quote.name) · \(quote.subpath)")
                     .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineLimit(1)
@@ -72,41 +74,84 @@ public struct QuotedBar: View {
 public struct MentionChips: View {
     public let mentions: [MentionCandidate]
     public let onRemove: (Int) -> Void
+    public let scope: SessionScope?
+    public let foldLimit: Int
+    @State private var expanded = false
 
-    public init(mentions: [MentionCandidate], onRemove: @escaping (Int) -> Void) {
+    public init(
+        mentions: [MentionCandidate],
+        onRemove: @escaping (Int) -> Void,
+        scope: SessionScope? = nil,
+        foldLimit: Int = MaterialFoldModel.mentionLimit
+    ) {
         self.mentions = mentions
         self.onRemove = onRemove
+        self.scope = scope
+        self.foldLimit = foldLimit
     }
 
     public var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: FachuanSpacing.xs) {
-                ForEach(Array(mentions.enumerated()), id: \.offset) { index, mention in
-                    chip(mention, index: index)
+        if !mentions.isEmpty {
+            let fold = MaterialFoldModel.fold(total: mentions.count, expanded: expanded, limit: foldLimit)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: FachuanSpacing.xs) {
+                    ForEach(Array(mentions.prefix(fold.visibleCount).enumerated()), id: \.offset) { index, mention in
+                        chip(mention, index: index)
+                    }
+                    if fold.hiddenCount > 0 {
+                        Button {
+                            expanded = true
+                        } label: {
+                            Text("另有 \(fold.hiddenCount) 份")
+                                .font(FachuanType.meta)
+                                .foregroundStyle(FachuanColor.foreground)
+                                .padding(.horizontal, FachuanSpacing.sm)
+                                .padding(.vertical, 4)
+                                .background(FachuanColor.secondary, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("展开另外 \(fold.hiddenCount) 份引用")
+                    } else if expanded && mentions.count > foldLimit {
+                        Button("收起") { expanded = false }
+                            .font(FachuanType.meta)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
                 }
+                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.vertical, FachuanSpacing.xs)
             }
-            .padding(.horizontal, FachuanSpacing.md)
-            .padding(.vertical, FachuanSpacing.xs)
         }
     }
 
     private func chip(_ mention: MentionCandidate, index: Int) -> some View {
-        HStack(spacing: FachuanSpacing.xs) {
-            Image(systemName: MentionMenuModel.kindIcon(mention.kind))
+        let issue = Mention.validationIssue(mention, scope: scope)
+        return HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: issue == nil ? MentionMenuModel.kindIcon(mention.kind) : "exclamationmark.triangle.fill")
                 .font(.system(size: 9, weight: .medium))
-                .foregroundStyle(FachuanColor.primary)
+                .foregroundStyle(issue == nil ? FachuanColor.primary : FachuanColor.statusYellowFg)
                 .frame(width: 18, height: 18)
                 .background(
-                    FachuanColor.primary.opacity(0.1),
+                    (issue == nil ? FachuanColor.primary : FachuanColor.statusYellow).opacity(0.1),
                     in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
                 )
-            Text(mention.kind == "folder" ? "\(mention.label)/" : mention.label)
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.foreground)
-                .lineLimit(1)
-            Text(MentionMenuModel.kindTitle(mention.kind))
-                .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Text(mention.kind == "folder" ? "\(mention.label)/" : mention.label)
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.foreground)
+                        .lineLimit(1)
+                    Text(MentionMenuModel.kindTitle(mention.kind))
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                if let issue {
+                    Text("失效：\(issue)")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.statusYellowFg)
+                        .lineLimit(1)
+                }
+            }
             Button {
                 onRemove(index)
             } label: {
@@ -121,12 +166,12 @@ public struct MentionChips: View {
         .padding(.vertical, 4)
         .padding(.leading, FachuanSpacing.sm)
         .padding(.trailing, 2)
-        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .background(issue == nil ? FachuanColor.card : FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         .overlay(
             RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(FachuanColor.border, lineWidth: 1)
+                .stroke(issue == nil ? FachuanColor.border : FachuanColor.statusYellowFg.opacity(0.5), lineWidth: 1)
         )
-        .help("\(MentionMenuModel.kindTitle(mention.kind))：\(mention.label)")
+        .help(issue.map { "\(MentionMenuModel.kindTitle(mention.kind))：\(mention.label) · \($0)" } ?? "\(MentionMenuModel.kindTitle(mention.kind))：\(mention.label)")
     }
 }
 

@@ -1,4 +1,4 @@
-// 工具审批弹窗：工具名 / 风险徽标 / 参数预览 / 拒绝理由 / 二次确认。
+// 工具审批弹窗：工具名 / 风险徽标 / 范围·对象·动作·影响·撤回 / 参数预览 / 拒绝理由 / 二次确认。
 import Foundation
 import SwiftUI
 import FachuanKit
@@ -67,6 +67,10 @@ public enum FachuanTime {
 
 public struct ApprovalSheet: View {
     public let approval: PendingApproval
+    public let isActionable: Bool?
+    public let ownershipNote: String?
+    public let peerHandled: Bool
+    public let submitState: ApprovalSubmitState
     public let onDecide: (Bool, String) -> Void
 
     @State private var reason: String = ""
@@ -74,24 +78,29 @@ public struct ApprovalSheet: View {
     /// 收到时刻：`createdAt` 解析不出来时当窗口起点
     @State private var receivedAt = Date()
 
-    public init(approval: PendingApproval, onDecide: @escaping (Bool, String) -> Void) {
+    public init(
+        approval: PendingApproval,
+        isActionable: Bool? = nil,
+        ownershipNote: String? = nil,
+        peerHandled: Bool = false,
+        submitState: ApprovalSubmitState = .idle,
+        onDecide: @escaping (Bool, String) -> Void
+    ) {
         self.approval = approval
+        self.isActionable = isActionable
+        self.ownershipNote = ownershipNote
+        self.peerHandled = peerHandled
+        self.submitState = submitState
         self.onDecide = onDecide
     }
 
-    /// 有可解析的 `createdAt` 就是离线补拉回来的卡（窗口 7200s，从服务端创建时间起算）
-    private var offline: Bool { FachuanTime.parse(approval.createdAt) != nil }
-
-    private var windowSeconds: Int {
-        ApprovalWindow.seconds(riskLevel: approval.riskLevel, offline: offline)
-    }
-
-    private var windowStart: Date { FachuanTime.parse(approval.createdAt) ?? receivedAt }
-
-    /// critical 与后端标了 `needsSecondConfirmation` 的都要二次确认
-    private var needsSecondConfirmation: Bool {
-        approval.needsSecondConfirmation
-            || (approval.riskLevel ?? "").trimmingCharacters(in: .whitespaces).lowercased() == "critical"
+    private var model: ApprovalCardModel {
+        ApprovalCardModel(
+            approval: approval,
+            isActionable: isActionable,
+            ownershipNote: ownershipNote,
+            peerHandled: peerHandled
+        )
     }
 
     private var trimmedReason: String {
@@ -118,10 +127,29 @@ public struct ApprovalSheet: View {
         }
     }
 
+    private func impactColor(_ impact: ApprovalImpact) -> Color {
+        switch impact {
+        case .readOnly: return FachuanColor.statusBlueFg
+        case .write: return FachuanColor.statusYellowFg
+        case .delete, .external: return FachuanColor.statusRedFg
+        case .unknown: return FachuanColor.statusYellowFg
+        }
+    }
+
+    private func submitToneColor(_ tone: TaskCenterStatusTone) -> (bg: Color, fg: Color) {
+        switch tone {
+        case .pending: return (FachuanColor.statusYellowBg, FachuanColor.statusYellowFg)
+        case .running: return (FachuanColor.statusBlueBg, FachuanColor.statusBlueFg)
+        case .success: return (FachuanColor.statusGreenBg, FachuanColor.statusGreenFg)
+        case .failure: return (FachuanColor.statusRedBg, FachuanColor.statusRedFg)
+        case .muted: return (FachuanColor.muted, FachuanColor.mutedForeground)
+        }
+    }
+
     /// 剩余窗口每秒刷新；不决定就按拒绝处理（fail-closed），所以数字必须看得见。
-    private var countdownBadge: some View {
+    private func countdownBadge(_ model: ApprovalCardModel) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = max(0, windowSeconds - Int(context.date.timeIntervalSince(windowStart)))
+            let remaining = model.remainingSeconds(at: context.date, receivedAt: receivedAt)
             HStack(spacing: 3) {
                 Image(systemName: "clock")
                     .font(FachuanType.micro)
@@ -138,14 +166,29 @@ public struct ApprovalSheet: View {
         }
     }
 
+    private func infoRow(_ label: String, _ value: String, tone: Color? = nil) -> some View {
+        HStack(alignment: .top, spacing: FachuanSpacing.sm) {
+            Text(label)
+                .font(FachuanType.meta)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(minWidth: 64, alignment: .leading)
+            Text(value)
+                .font(FachuanType.small)
+                .foregroundStyle(tone ?? FachuanColor.foreground)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     public var body: some View {
+        let model = self.model
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             HStack(alignment: .center) {
                 Text("工具审批")
                     .font(FachuanType.title)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer()
-                countdownBadge
+                countdownBadge(model)
                 Text(riskBadge.label)
                     .font(FachuanType.micro)
                     .foregroundStyle(riskBadge.fg)
@@ -154,10 +197,36 @@ public struct ApprovalSheet: View {
                     .background(riskBadge.bg, in: Capsule())
             }
 
-            if approval.waiterDead {
+            if model.waiterDead {
                 Text("等待进程已失效，该审批可能已超时")
                     .font(FachuanType.meta)
                     .foregroundStyle(FachuanColor.statusRedFg)
+            } else if let note = model.actionabilityNote {
+                Text(note)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.statusYellowFg)
+            }
+
+            VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                infoRow("范围", model.scopeText)
+                infoRow(
+                    "对象",
+                    model.objectText ?? "对象未确认（参数中未识别出操作对象）",
+                    tone: model.objectText == nil ? FachuanColor.statusYellowFg : nil
+                )
+                infoRow("动作", model.actionText)
+                infoRow("影响", "\(model.impact.label) · \(model.impact.detail)", tone: impactColor(model.impact))
+                infoRow("可否撤回", model.reversibilityText)
+                infoRow("倒计时依据", model.windowBasisText)
+            }
+            .padding(FachuanSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+
+            if let blocked = model.approveBlockedReason {
+                Text("\(blocked)（仍可拒绝）")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.statusYellowFg)
             }
 
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -180,6 +249,17 @@ public struct ApprovalSheet: View {
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.foreground)
                     .textSelection(.enabled)
+            }
+
+            if let message = submitState.message {
+                let colors = submitToneColor(submitState.tone)
+                Text(message)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(colors.fg)
+                    .padding(FachuanSpacing.sm)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(colors.bg, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                    .accessibilityIdentifier("approval.submitState")
             }
 
             if !sortedArgKeys.isEmpty {
@@ -229,25 +309,36 @@ public struct ApprovalSheet: View {
                         RoundedRectangle(cornerRadius: FachuanRadius.ctl)
                             .stroke(FachuanColor.border, lineWidth: 1)
                     )
+                    .disabled(!model.canReject || submitState.blocksActions)
             }
 
-            HStack(spacing: FachuanSpacing.sm) {
-                Spacer()
-                Button("拒绝") {
-                    onDecide(false, trimmedReason)
-                }
-                .buttonStyle(.bordered)
-                .tint(FachuanColor.destructive)
+            Text("同意只表示提交决定，不代表工具已执行成功；工具结果以原会话的执行记录为准。")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
 
-                Button("同意") {
-                    if needsSecondConfirmation {
-                        showSecondConfirmation = true
-                    } else {
-                        onDecide(true, trimmedReason)
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let timedOut = model.isTimedOut(at: context.date, receivedAt: receivedAt)
+                let locked = submitState.blocksActions || timedOut
+                HStack(spacing: FachuanSpacing.sm) {
+                    Spacer()
+                    Button("拒绝") {
+                        onDecide(false, trimmedReason)
                     }
+                    .buttonStyle(.bordered)
+                    .tint(FachuanColor.destructive)
+                    .disabled(!model.canReject || locked)
+
+                    Button("同意") {
+                        if model.needsSecondConfirmation {
+                            showSecondConfirmation = true
+                        } else {
+                            onDecide(true, trimmedReason)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(FachuanColor.primary)
+                    .disabled(!model.canApprove || locked)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(FachuanColor.primary)
             }
         }
         .padding(FachuanSpacing.lg)
@@ -258,7 +349,7 @@ public struct ApprovalSheet: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("该操作风险较高，请确认是否允许执行 \(approval.toolName)。")
+            Text("该操作风险较高，请确认是否允许执行 \(approval.toolName)（对象：\(model.objectText ?? "未确认")）。")
         }
     }
 }

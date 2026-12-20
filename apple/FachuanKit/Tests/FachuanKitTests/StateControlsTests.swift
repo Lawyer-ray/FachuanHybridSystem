@@ -371,7 +371,7 @@ final class StateRecoveryTests: XCTestCase {
         await mock.setReplay([ev("done") { $0.messageId = 2; $0.finishReason = "ok"; $0.contextUsedTokens = 9; $0.contextTotalTokens = 100 }])
         await mock.failNow()
         let recovered = await eventually {
-            store.messages.contains(where: { $0.content == "服务端落库的完整回答" })
+            store.messages.contains(where: { $0.content == "服务端落库的完整回答" }) && store.contextUsage.used == 5
         }
         XCTAssertTrue(recovered)
         XCTAssertFalse(store.isStreaming)

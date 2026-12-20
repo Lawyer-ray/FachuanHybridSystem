@@ -11,13 +11,18 @@ public struct MarkdownContentView: View {
     public let text: String
     public let citations: [Citation]
     public let streaming: Bool
+    /// 消息稳定 ID：接入 `MarkdownRenderCache`，流式追加时复用已闭合块。
+    public let stableID: String?
     public let onCitationTap: ((Int) -> Void)?
 
+    @Environment(\.markdownRenderCache) private var renderCache
+
     public init(text: String, citations: [Citation] = [], streaming: Bool = false,
-                onCitationTap: ((Int) -> Void)? = nil) {
+                stableID: String? = nil, onCitationTap: ((Int) -> Void)? = nil) {
         self.text = text
         self.citations = citations
         self.streaming = streaming
+        self.stableID = stableID
         self.onCitationTap = onCitationTap
     }
 
@@ -26,10 +31,11 @@ public struct MarkdownContentView: View {
     }
 
     public var body: some View {
-        let blocks = MarkdownParser.parse(text)
+        let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
+        let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                blockView(block)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                blockView(block, blockIndex: index)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -46,7 +52,7 @@ public struct MarkdownContentView: View {
     }
 
     @ViewBuilder
-    private func blockView(_ block: MarkdownBlock) -> some View {
+    private func blockView(_ block: MarkdownBlock, blockIndex: Int) -> some View {
         switch block {
         case .heading(let level, let content):
             Text(inline(content))
@@ -54,6 +60,7 @@ public struct MarkdownContentView: View {
                 .foregroundStyle(FachuanColor.foreground)
                 .textSelection(.enabled)
                 .padding(.top, level <= 2 ? FachuanSpacing.xs : 0)
+                .id(MarkdownOutline.anchorID(blockIndex: blockIndex))
 
         case .paragraph(let content):
             Text(inline(content))
@@ -65,10 +72,20 @@ public struct MarkdownContentView: View {
 
         case .code(let language, let content):
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-                if !language.isEmpty {
-                    Text(language)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                HStack(spacing: FachuanSpacing.sm) {
+                    if !language.isEmpty {
+                        Text(language)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    Spacer(minLength: 0)
+                    Button("复制") {
+                        fachuanCopy(MarkdownExport.codeCopyText(from: block) ?? content)
+                    }
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("复制代码")
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(content)
@@ -142,23 +159,35 @@ public struct MarkdownContentView: View {
     @ViewBuilder
     private func tableBlock(header: [String], rows: [[String]]) -> some View {
         let columnCount = max(header.count, rows.map(\.count).max() ?? 0)
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                tableRow(header, columnCount: columnCount, isHeader: true)
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    Rectangle()
-                        .fill(FachuanColor.border)
-                        .frame(height: 1)
-                    tableRow(row, columnCount: columnCount, isHeader: false)
-                        .background(index % 2 == 1 ? FachuanColor.muted.opacity(0.4) : Color.clear)
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            HStack {
+                Spacer(minLength: 0)
+                Button("复制表格") {
+                    fachuanCopy(MarkdownExport.tableTSV(header: header, rows: rows))
                 }
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .buttonStyle(.plain)
+                .accessibilityLabel("复制表格 TSV")
             }
-            .background(FachuanColor.card)
-            .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
-            .overlay(
-                RoundedRectangle(cornerRadius: FachuanRadius.card)
-                    .stroke(FachuanColor.border, lineWidth: 1)
-            )
+            ScrollView(.horizontal, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    tableRow(header, columnCount: columnCount, isHeader: true)
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        Rectangle()
+                            .fill(FachuanColor.border)
+                            .frame(height: 1)
+                        tableRow(row, columnCount: columnCount, isHeader: false)
+                            .background(index % 2 == 1 ? FachuanColor.muted.opacity(0.4) : Color.clear)
+                    }
+                }
+                .background(FachuanColor.card)
+                .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
+                .overlay(
+                    RoundedRectangle(cornerRadius: FachuanRadius.card)
+                        .stroke(FachuanColor.border, lineWidth: 1)
+                )
+            }
         }
     }
 
@@ -193,8 +222,7 @@ public struct MarkdownContentView: View {
     }
 
     private func inline(_ source: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        let parsed = MarkdownInline.parse(source)
         return MarkdownCitationLinker.linkCitations(in: parsed, known: knownCitations)
     }
 }
@@ -244,10 +272,37 @@ enum MarkdownBlock: Equatable {
     case divider
 }
 
+/// 块 + 源行范围（半开 `[startLine, endLine)`），供流式缓存只重算尾部窗口。
+struct MarkdownParsedBlock: Equatable {
+    let block: MarkdownBlock
+    let startLine: Int
+    let endLine: Int
+    /// 仅代码块有意义：输入内是否读到了闭合围栏。
+    let closedFence: Bool
+
+    init(block: MarkdownBlock, startLine: Int, endLine: Int, closedFence: Bool = true) {
+        self.block = block
+        self.startLine = startLine
+        self.endLine = endLine
+        self.closedFence = closedFence
+    }
+}
+
 enum MarkdownParser {
-    static func parse(_ text: String) -> [MarkdownBlock] {
-        let lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        var blocks: [MarkdownBlock] = []
+    static func parse(_ text: String, streaming: Bool = false) -> [MarkdownBlock] {
+        parseWithRanges(text, streaming: streaming).map(\.block)
+    }
+
+    static func parseWithRanges(_ text: String, streaming: Bool = false) -> [MarkdownParsedBlock] {
+        parseLines(normalizedLines(text), streaming: streaming, lineOffset: 0)
+    }
+
+    static func normalizedLines(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+    }
+
+    static func parseLines(_ lines: [String], streaming: Bool, lineOffset: Int) -> [MarkdownParsedBlock] {
+        var blocks: [MarkdownParsedBlock] = []
         var index = 0
 
         func isFence(_ line: String) -> (marker: String, language: String)? {
@@ -273,6 +328,25 @@ enum MarkdownParser {
             return value.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
         }
 
+        // 流式未闭合表格（PIT-009）：尾部的管道行还等不到分隔行时也先按表格排版，
+        // 收尾 streaming=false 时再按一次性语义全量校正。
+        func isStreamingTableTail(at start: Int) -> Bool {
+            guard streaming, start < lines.count else { return false }
+            let first = lines[start].trimmingCharacters(in: .whitespaces)
+            guard first.hasPrefix("|"), first.count >= 2 else { return false }
+            var cursor = start
+            while cursor < lines.count {
+                let candidate = lines[cursor].trimmingCharacters(in: .whitespaces)
+                if candidate.isEmpty {
+                    // 末尾换行产生的空行可以留在尾部；中间空行说明这一块已经结束。
+                    return lines[(cursor + 1)...].allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+                }
+                if !candidate.contains("|") { return false }
+                cursor += 1
+            }
+            return true
+        }
+
         while index < lines.count {
             let line = lines[index]
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -284,24 +358,32 @@ enum MarkdownParser {
 
             // 围栏代码块
             if let fence = isFence(line) {
+                let start = index
                 var code: [String] = []
+                var closed = false
                 index += 1
                 while index < lines.count {
                     let candidate = lines[index]
                     let candidateTrimmed = candidate.trimmingCharacters(in: .whitespaces)
                     if candidateTrimmed.hasPrefix(fence.marker) {
                         let rest = candidateTrimmed.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                        if rest.isEmpty { index += 1; break }
+                        if rest.isEmpty { index += 1; closed = true; break }
                     }
                     code.append(candidate)
                     index += 1
                 }
-                blocks.append(.code(language: fence.language, text: code.joined(separator: "\n")))
+                blocks.append(MarkdownParsedBlock(
+                    block: .code(language: fence.language, text: code.joined(separator: "\n")),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index,
+                    closedFence: closed
+                ))
                 continue
             }
 
             // 表格：当前行含 |，下一行是分隔行
             if trimmed.contains("|"), index + 1 < lines.count, isTableSeparator(lines[index + 1]) {
+                let start = index
                 let header = splitRow(line)
                 var rows: [[String]] = []
                 index += 2
@@ -312,7 +394,31 @@ enum MarkdownParser {
                     rows.append(splitRow(rowLine))
                     index += 1
                 }
-                blocks.append(.table(header: header, rows: rows))
+                blocks.append(MarkdownParsedBlock(
+                    block: .table(header: header, rows: rows),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
+                continue
+            }
+
+            // 流式表格：缺分隔行时尾部管道行先按表格排（PIT-009）
+            if isStreamingTableTail(at: index) {
+                let start = index
+                let header = splitRow(line)
+                var rows: [[String]] = []
+                index += 1
+                while index < lines.count {
+                    let rowTrimmed = lines[index].trimmingCharacters(in: .whitespaces)
+                    if rowTrimmed.isEmpty { break }
+                    rows.append(splitRow(lines[index]))
+                    index += 1
+                }
+                blocks.append(MarkdownParsedBlock(
+                    block: .table(header: header, rows: rows),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
                 continue
             }
 
@@ -322,7 +428,11 @@ enum MarkdownParser {
                 if hashes >= 1, hashes <= 6 {
                     let rest = trimmed.dropFirst(hashes)
                     if rest.first == " " || rest.isEmpty {
-                        blocks.append(.heading(level: hashes, text: rest.trimmingCharacters(in: .whitespaces)))
+                        blocks.append(MarkdownParsedBlock(
+                            block: .heading(level: hashes, text: rest.trimmingCharacters(in: .whitespaces)),
+                            startLine: lineOffset + index,
+                            endLine: lineOffset + index + 1
+                        ))
                         index += 1
                         continue
                     }
@@ -331,13 +441,18 @@ enum MarkdownParser {
 
             // 分割线
             if trimmed == "---" || trimmed == "***" || trimmed == "___" {
-                blocks.append(.divider)
+                blocks.append(MarkdownParsedBlock(
+                    block: .divider,
+                    startLine: lineOffset + index,
+                    endLine: lineOffset + index + 1
+                ))
                 index += 1
                 continue
             }
 
             // 引用
             if trimmed.hasPrefix(">") {
+                let start = index
                 var quote: [String] = []
                 while index < lines.count {
                     let candidate = lines[index].trimmingCharacters(in: .whitespaces)
@@ -345,12 +460,17 @@ enum MarkdownParser {
                     quote.append(String(candidate.dropFirst()).trimmingCharacters(in: .whitespaces))
                     index += 1
                 }
-                blocks.append(.quote(quote.joined(separator: "\n")))
+                blocks.append(MarkdownParsedBlock(
+                    block: .quote(quote.joined(separator: "\n")),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
                 continue
             }
 
             // 无序列表
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
+                let start = index
                 var items: [String] = []
                 while index < lines.count {
                     let candidate = lines[index].trimmingCharacters(in: .whitespaces)
@@ -358,7 +478,11 @@ enum MarkdownParser {
                     items.append(String(candidate.dropFirst(2)))
                     index += 1
                 }
-                blocks.append(.bullet(items))
+                blocks.append(MarkdownParsedBlock(
+                    block: .bullet(items),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
                 continue
             }
 
@@ -368,6 +492,7 @@ enum MarkdownParser {
                !trimmed[..<match].isEmpty,
                trimmed.index(after: match) < trimmed.endIndex,
                trimmed[trimmed.index(after: match)] == " " {
+                let start = index
                 var items: [String] = []
                 while index < lines.count {
                     let candidate = lines[index].trimmingCharacters(in: .whitespaces)
@@ -379,11 +504,16 @@ enum MarkdownParser {
                     items.append(String(candidate[candidate.index(dot, offsetBy: 2)...]))
                     index += 1
                 }
-                blocks.append(.numbered(items))
+                blocks.append(MarkdownParsedBlock(
+                    block: .numbered(items),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
                 continue
             }
 
             // 普通段落：一直收集到空行或下一个块级开头
+            let start = index
             var paragraph: [String] = []
             while index < lines.count {
                 let candidate = lines[index]
@@ -394,11 +524,16 @@ enum MarkdownParser {
                 if candidateTrimmed.hasPrefix(">") { break }
                 if candidateTrimmed.hasPrefix("- ") || candidateTrimmed.hasPrefix("* ") || candidateTrimmed.hasPrefix("+ ") { break }
                 if candidateTrimmed.contains("|"), index + 1 < lines.count, isTableSeparator(lines[index + 1]) { break }
+                if isStreamingTableTail(at: index) { break }
                 paragraph.append(candidate)
                 index += 1
             }
             if !paragraph.isEmpty {
-                blocks.append(.paragraph(paragraph.joined(separator: "\n")))
+                blocks.append(MarkdownParsedBlock(
+                    block: .paragraph(paragraph.joined(separator: "\n")),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index
+                ))
             } else {
                 index += 1
             }

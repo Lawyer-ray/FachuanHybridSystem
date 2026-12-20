@@ -115,7 +115,7 @@ private struct AppRootView: View {
         BotTabView(model: model, onWebLogin: {
             returnToLogin = model.needsAccessVerification
             selectedTab = .web
-        })
+        }, isActive: selectedTab == .bot)
     }
 
     @ViewBuilder

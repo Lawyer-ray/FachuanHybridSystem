@@ -5,6 +5,11 @@ import FachuanKit
 
 public struct QuestionSheet: View {
     public let question: PendingQuestion
+    public let scopeText: String?
+    public let isActionable: Bool?
+    public let ownershipNote: String?
+    public let peerHandled: Bool
+    public let submitState: QuestionSubmitState
     public let onAnswer: ([QuestionAnswerItem], Bool) -> Void
 
     @State private var selections: [String: Set<String>] = [:]
@@ -13,27 +18,74 @@ public struct QuestionSheet: View {
     /// 收到时刻：`createdAt` 解析不出来时当倒计时起点
     @State private var receivedAt = Date()
 
-    public init(question: PendingQuestion, onAnswer: @escaping ([QuestionAnswerItem], Bool) -> Void) {
+    public init(
+        question: PendingQuestion,
+        scopeText: String? = nil,
+        isActionable: Bool? = nil,
+        ownershipNote: String? = nil,
+        peerHandled: Bool = false,
+        submitState: QuestionSubmitState = .idle,
+        onAnswer: @escaping ([QuestionAnswerItem], Bool) -> Void
+    ) {
         self.question = question
+        self.scopeText = scopeText
+        self.isActionable = isActionable
+        self.ownershipNote = ownershipNote
+        self.peerHandled = peerHandled
+        self.submitState = submitState
         self.onAnswer = onAnswer
     }
 
-    /// 倒计时窗口（秒）；未给或非正数 = 不限时
-    private var timeoutSeconds: Int? {
-        guard let raw = question.timeoutSeconds, raw > 0 else { return nil }
-        return Int(raw.rounded())
+    private var model: QuestionCardModel {
+        QuestionCardModel(
+            question: question,
+            scopeText: scopeText,
+            isActionable: isActionable,
+            ownershipNote: ownershipNote,
+            peerHandled: peerHandled
+        )
     }
 
-    private var countdownStart: Date { FachuanTime.parse(question.createdAt) ?? receivedAt }
+    private var canInteract: Bool {
+        let model = self.model
+        return model.canSubmit && !submitState.blocksActions
+    }
+
+    private func submitToneColor(_ tone: TaskCenterStatusTone) -> (bg: Color, fg: Color) {
+        switch tone {
+        case .pending: return (FachuanColor.statusYellowBg, FachuanColor.statusYellowFg)
+        case .running: return (FachuanColor.statusBlueBg, FachuanColor.statusBlueFg)
+        case .success: return (FachuanColor.statusGreenBg, FachuanColor.statusGreenFg)
+        case .failure: return (FachuanColor.statusRedBg, FachuanColor.statusRedFg)
+        case .muted: return (FachuanColor.muted, FachuanColor.mutedForeground)
+        }
+    }
 
     public var body: some View {
+        let model = self.model
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: FachuanSpacing.lg) {
-                    header
+                    header(model)
+                    if let note = model.peerHandledNote {
+                        notice(note, color: FachuanColor.statusYellowFg)
+                    } else if let note = model.actionabilityNote {
+                        notice(note, color: FachuanColor.statusYellowFg)
+                    }
+                    if let message = submitState.message {
+                        let colors = submitToneColor(submitState.tone)
+                        Text(message)
+                            .font(FachuanType.meta)
+                            .foregroundStyle(colors.fg)
+                            .padding(FachuanSpacing.sm)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(colors.bg, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                            .accessibilityIdentifier("question.submitState")
+                    }
                     ForEach(question.questions, id: \.id) { spec in
                         specCard(spec)
                     }
+                    .disabled(!canInteract)
                 }
                 .padding(FachuanSpacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,22 +96,47 @@ public struct QuestionSheet: View {
         .background(FachuanColor.background)
     }
 
-    private var header: some View {
+    private func notice(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(FachuanType.meta)
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func header(_ model: QuestionCardModel) -> some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
             Text("请回答问题")
                 .font(FachuanType.title)
                 .foregroundStyle(FachuanColor.foreground)
-            if let timeout = timeoutSeconds {
-                questionCountdown(timeout)
+            HStack(spacing: FachuanSpacing.xs) {
+                Text("范围")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                Text(model.scopeText)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.foreground)
+            }
+            if let timeout = model.timeoutSeconds {
+                questionCountdown(timeout, model: model)
+                Text(model.windowBasisText)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                Text(model.timeoutExplanation)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+            } else {
+                Text(model.windowBasisText)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
             }
         }
     }
 
     /// 提问超时不是「失效」而是「本轮按假设继续，仍可补答」——文案必须说清楚，
     /// 否则律师会以为自己错过了、答案送不到（对齐 Web `QuestionCountdown`）。
-    private func questionCountdown(_ timeout: Int) -> some View {
+    private func questionCountdown(_ timeout: Int, model: QuestionCardModel) -> some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            let remaining = max(0, timeout - Int(context.date.timeIntervalSince(countdownStart)))
+            let remaining = model.remainingSeconds(at: context.date, receivedAt: receivedAt) ?? 0
             HStack(spacing: 3) {
                 Image(systemName: "clock")
                     .font(FachuanType.meta)
@@ -223,6 +300,7 @@ public struct QuestionSheet: View {
                 onAnswer([], true)
             }
             .buttonStyle(.bordered)
+            .disabled(!canInteract)
             Spacer()
             Button("提交") {
                 let answers = buildAnswers()
@@ -235,6 +313,7 @@ public struct QuestionSheet: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(FachuanColor.primary)
+            .disabled(!canInteract)
         }
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.md)
