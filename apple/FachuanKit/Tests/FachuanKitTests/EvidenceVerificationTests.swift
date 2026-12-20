@@ -483,6 +483,7 @@ final class EvidenceVerificationTests: XCTestCase {
 
     // MARK: - EvidencePreviewView (value-driven wiring)
 
+    @MainActor
     func testEvidencePreviewViewDisablesActionsWithoutCallbackAndMarksLocalOnly() {
         let disabled = EvidencePreviewView(
             layer: .citationSnapshot,

@@ -547,6 +547,7 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertEqual(notRestorable.recoverabilityText, "恢复前请先关闭编辑器")
     }
 
+    @MainActor
     func testWriteConfirmViewIsValueDrivenWithDefaultNoOpAction() {
         let model = WriteConfirmModel(preflight: validPreflight())
         let view = WriteConfirmView(model: model)
