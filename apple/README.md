@@ -59,15 +59,17 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 export DB_NAME=test_fachuan_dev
 work="$(mktemp -d "${TMPDIR:-/tmp}/bot-check.XXXXXX")"
 swift test --package-path apple/FachuanKit --scratch-path "$work/kit" -j 4 \
-  --filter 'StateCopilotStoreTests|StateDraftBookTests|StateTranscriptTests|StateControlsTests|StateRecoveryTests|NetRegressionTests|NetAPIClientTests|NetLiveCopilotAPITests|NetAuthManagerTests|NetSSEClientTests|DomainFuncTests.testBuild'
+  --filter 'StateCopilotStoreTests|StateRunTests|StateDraftBookTests|StateTranscriptTests|StateTranscriptReconcilerTests|StateControlsTests|StateRecoveryTests|StateStreamAccumulatorTests|NetRegressionTests|NetAPIClientTests|NetLiveCopilotAPITests|NetAuthManagerTests|NetSSEClientTests|DomainFuncTests.testBuild'
 xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   -destination 'platform=macOS' -derivedDataPath "$work/bot-tests" CODE_SIGNING_ALLOWED=NO test
 ```
 
 - **换案**：文字、附件、`@`、选段、后台开关一起切换。同案不同会话、两份本地新稿、不同账号或部署互不继承。已有会话需核实业务归属且历史加载成功才恢复私稿；旧的全局草稿和上次会话偏好保留原处，不自动认领。
 - **保存**：文字、引用、附件元数据和未确认快照保存在本机加密档案中。附件原件只在内存，重新登录或重启后标为「需重新选择」；移除占位并重新添加才可携带该附件发送。身份或存储保护不可用时提示「草稿仅本次可用」。
-- **发送**：可先预览。校验失败不上传、不清稿；已有内容时快捷卡只预填。只有普通发送支持材料，且拒绝跨业务引用。后台限默认配置的纯文本；插话、追问限支持排队的当前轮纯文本。无会话时普通发送保留本地稿，需显式新建会话。
-- **未确认**：先核对服务器是否已接收，避免重复提交。下一稿还没编辑时原稿会自动回到输入框；否则从「查看待发送内容」查看，处理完新稿后再「恢复上一稿」。恢复不会自动重发。
+- **首发**：新建只开本地稿。发送第一条普通消息时先核对新会话归属，再逐件上传、发送。创建响应丢失会刷新列表，保留原稿等你核对，不会按标题认领或再次自动创建。已有内容时快捷卡只预填。后台任务用独立接口，只支持默认配置的纯文本；插话、追问限支持排队的当前轮纯文本。
+- **上传失败**：显示每件材料的状态。输入框未改动时会放回原稿，已开始写下一稿时不会覆盖它。在本次登录内点「重试同次发送」只补未完成的附件。换材料、改稿后按新操作处理，不沿用旧回执。
+- **发送未确认**：先点「检查状态」，只读服务器结果。仅可安全重试时提供「重试同次发送」，保留原问题、材料、模型和幂等键；重复消息或已有工具活动不再重投。从「查看待发送内容」取回编辑不会立即发送，之后另发是新操作，可能重复执行。重启后只保留草稿与未确认快照，不自动续传。
+- **离开与停止**：切会话或切 Web 不会中止已提交的回答。当前只允许一轮普通问答或重生成；可浏览其它会话、写草稿，点「返回会话」查看进度。上传时停止只取消本地工作；提交后主动停止才向原会话请求中止，停止结果未知时暂不允许在该会话再发。断线不会转成后台任务；保留半截回答，按消息编号补查，一时没有完整正文可稍后再检查。
 
 ## 两个 Tab
 
@@ -130,8 +132,8 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 
 - **已集成**：`KeychainStore` / `AuthManager`（单飞刷新，refresh 轮换落库）/ `APIClient` + `SSEClient` + `LiveCopilotAPI` / `Transcript` + `StreamAccumulator` + `CopilotStore` / `FachuanKitUI`（Theme + MessageRow + ComposerView + ApprovalSheet + QuestionSheet + SessionListView + BotChatView）/ `AppModel` 两 Tab 共用登录态。
 - **2026-12-20 对齐 Codex / Claude 的补齐**（详见 `CONTRACT.md` 末尾「2026-12-20 补齐」）：
-  - 当前会话：默认 8s 轮询待审批、待答与后台清单，轮次结束刷新列表。仍是单活流，切到其他会话会停止已提交的流；只在上传时离开不发 `abort`。支持历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 回执。
-  - 多答基础：`selectedAgents`（最多 5 栏）、`StreamAccumulator.applyLane`、`MultiAnswerView`（宽 ≥600 并排，窄堆叠）。发送入口统一校验单栏与多栏快照，不代表已接通多选界面或多栏断线恢复。
+  - 当前会话：默认 8s 轮询待审批、待答与后台清单，轮次结束刷新列表。`RunRegistry` 让订阅与当前选择分离。支持历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 现场回执。
+  - 多答基础：`selectedAgents`（最多 5 栏）、按轮和栏处理流、`MultiAnswerView`（宽 ≥600 并排，窄堆叠）。断开后只补控制帧、历史和待办，不能保证多栏续跑或逐字续接。正式多选界面另行接入。
   - 出站引用：`OutgoingBuilder` 按发送快照组装「选段 → 业务提示与正文 → @ 引用 → 附件」。实时与历史用户气泡共用 `Transcript`，分开显示正文、选段、业务归属、引用和上传文件名。
   - 消息行：实时和历史都展示引用、选段及上传文件名。`CitationPopover`、`ToolRowView` 和 `DiffView` 等组件已有实现，正式消息行仍展示静态来源和工具摘要。
   - 输入区：`@` 引用菜单（Mention.detectToken / MentionMenuView，含案件/合同/文件夹/文书）、`/` 技能 + 内置命令菜单（SlashMenuView）、QuotedBar / MentionChips、BackgroundRunsBar、FolderTreeSheet、SkillDrawerSheet、草稿按会话持久化、粘贴图片、附件拒绝提示、后台模式、审批/提问倒计时与 waiterDead 提示。

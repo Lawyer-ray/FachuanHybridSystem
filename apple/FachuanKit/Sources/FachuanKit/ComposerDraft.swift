@@ -58,7 +58,8 @@ public struct DraftKey: Codable, Hashable, Sendable {
 public struct SelectionEpoch: Codable, Hashable, Sendable {
     public let key: DraftKey
     let login: UUID
-    let generation: UUID
+    /// 本地稿绑定真实会话仍是同一次选择，保留编辑器焦点；切换或重登则换代。
+    public let generation: UUID
 }
 
 /// 选择文件、粘贴和候选查询还需区分同一会话中提交前后的两份输入。

@@ -1,0 +1,151 @@
+import Foundation
+
+extension SessionRun {
+    /// 回放只补控制帧。没有可重放的正文序列，不能把 delta、计费或 UI 操作再执行一遍。
+    func accept(_ event: AgentStreamEvent, cursor: Int?, replay: Bool) -> Bool {
+        if replay && !["approval_request", "question_request", "citations", "error", "done"].contains(event.type) {
+            return false
+        }
+        let agent = event.agent ?? ""
+        let lane = multi ? agent : ""
+        if multi && agent.isEmpty {
+            guard ["meta", "activity", "usage", "approval_request", "question_request", "error"].contains(event.type) else {
+                return false
+            }
+        } else {
+            guard bubbles[lane] != nil, !closed.contains(lane) else { return false }
+            if !multi, !agent.isEmpty, let expected = agents.first?.kind, expected != agent { return false }
+        }
+        if let cursor, cursor <= lastEventID { return false }
+        if let server = event.runId, !server.isEmpty {
+            // 回放是会话级窗口，可能含后来另起的一轮。只能用现场帧学习本栏的运行 ID。
+            if replay && serverRuns[lane] != server { return false }
+            if let expected = serverRuns[lane], server != expected { return false }
+            if serverRuns.contains(where: { $0.key != lane && $0.value == server }) { return false }
+            serverRuns[lane] = server
+        } else if replay && event.type == "done" && serverRuns[lane] != nil { return false }
+        if let cursor { lastEventID = cursor }
+        if multi, !lane.isEmpty { startedLanes.insert(lane) }
+        if event.type == "activity", event.status == "degraded" { degraded = true }
+        receivedFrame = true
+        if !replay { phase = .streaming }
+        if !["meta", "activity", "error"].contains(event.type) { mayHaveRun = true }
+        return true
+    }
+
+    func recordError(code: String?, detail: [String: JSONValue]?) {
+        switch code?.lowercased() {
+        case "duplicate_message": duplicate = true
+        case "rate_limited": rateLimited = true
+        default: break
+        }
+        if let delay = detail?["retry_after_seconds"] ?? detail?["retry_after"] ?? detail?["retryAfterSeconds"],
+           let seconds = delay.intValue ?? delay.stringValue.flatMap(Int.init), seconds > 0 {
+            retryAfter = Date().addingTimeInterval(TimeInterval(seconds))
+        }
+    }
+
+    func recordHTTPFailure(_ error: Error) {
+        guard case FachuanAPIError.http(let status, let body) = error else { return }
+        let fields = try? JSONDecoder().decode([String: JSONValue].self, from: Data(body.utf8))
+        let detail = fields?["detail"]?.objectValue ?? fields
+        recordError(code: detail?["code"]?.stringValue ?? fields?["code"]?.stringValue, detail: detail)
+        if status == 429 { rateLimited = true }
+    }
+}
+
+extension CopilotStore {
+    func consume(_ frame: SSEFrame, in session: SessionRuntime, run: SessionRun, replay: Bool = false) {
+        var event = frame.event
+        guard let sessionID = session.key.sessionID, event.sessionId == nil || event.sessionId == sessionID else { return }
+        // 不让上一轮或其它栏的编号占掉本轮的占位，甚至不能让它推进游标。
+        if event.type == "done", let id = event.messageId,
+           session.superseded.contains(id) || session.messages.contains(where: { $0.serverId == id }) { return }
+        guard run.accept(event, cursor: frame.id, replay: replay) else { return }
+        event.sessionId = sessionID
+        let lane = run.multi ? event.agent ?? "" : ""
+        let bubbleID = run.bubbles[lane]
+        if let id = event.approvalId, session.decided.contains(id) { return }
+        if let id = event.questionId, session.answered.contains(id) { return }
+        if event.type == "done" {
+            guard let bubbleID else { return }
+            if let id = event.messageId, id <= 0 { event.messageId = nil }
+            // 服务端比较位不足时先发 degraded 活动，再以仅含主栏的 agents 收尾；
+            // 只有两项证据齐全、其它栏确未启动时，才能撤掉其空占位。
+            if run.multi, run.degraded, run.agents.first?.kind == lane, event.agents == [lane], run.startedLanes == [lane] {
+                run.skippedLanes = Set(run.bubbles.keys).subtracting([lane])
+                run.closed.formUnion(run.skippedLanes)
+                let unused = Set(run.skippedLanes.compactMap { run.bubbles[$0] })
+                session.messages.removeAll { unused.contains($0.id) }
+            }
+            run.closed.insert(lane)
+            let reason = event.finishReason ?? "ok"
+            if let id = event.messageId, ["ok", "degraded"].contains(reason), !run.failed.contains(lane) {
+                // 重生成在首字前断线会收起空占位。补到所属轮的 done 时仍以原占位接受正文。
+                if replay, run.replacement != nil, !session.messages.contains(where: { $0.id == bubbleID }) {
+                    var placeholder = CopilotMessage(id: bubbleID, role: .assistant, agentKind: run.agents.first?.kind)
+                    placeholder.localTurn = run.id
+                    session.messages.append(placeholder)
+                }
+                run.confirmed[lane] = id
+                if reason == "degraded" { run.degraded = true }
+                if replay || session.messages.first(where: { $0.id == bubbleID })?.content.isEmpty != false {
+                    run.missingBodies.insert(id)
+                }
+            } else {
+                run.failed.insert(lane)
+            }
+            if let used = event.contextUsedTokens {
+                session.contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? session.contextUsage.total)
+            }
+        }
+        if event.type == "error" {
+            if bubbleID != nil { run.failed.insert(lane) }
+            else { run.failed.formUnion(run.bubbles.keys.filter { !run.closed.contains($0) }) }
+            run.recordError(code: event.code, detail: event.detail)
+            session.errorMessage = run.duplicate ? "该提问已提交，正在核对已有结果。" : event.message ?? "请求失败"
+            session.lastErrorCode = event.code
+            session.lastErrorScope = event.scope
+            session.lastErrorDetail = event.detail
+        }
+        StreamAccumulator.apply(event, turnID: run.id, bubbleID: bubbleID, to: &session.messages,
+                                approvals: &session.approvals, questions: &session.questions)
+        if let usage = StreamAccumulator.usageFrom(event) {
+            run.outputTokens += usage.output
+            run.inputTokens += usage.input
+            run.cacheReadTokens += usage.cacheRead
+            run.cacheWriteTokens += usage.cacheWrite
+        }
+        if !replay { handleUIFrame(event, session: session, run: run) }
+    }
+
+    private func handleUIFrame(_ event: AgentStreamEvent, session: SessionRuntime, run: SessionRun) {
+        switch event.type {
+        case "ui_action":
+            guard let id = event.callId, !id.isEmpty, run.handled.insert("action:\(id)").inserted else { return }
+            let action = event.action ?? ""
+            let supported = action == "ui_copilot_open" && session === runtime
+            session.uiActionBanner = (action, "running")
+            Task { [weak self] in
+                guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
+                let opened = supported && self.runtime === session
+                try? await self.api.submitUiActionResult(
+                    callId: id, outcome: opened ? "ok" : "aborted", code: opened ? "" : "unsupported",
+                    detail: opened ? "" : "原生端无法执行该页面动作", observedLocation: "native"
+                )
+                guard self.runs.contains(session, run) else { return }
+                session.uiActionBanner = (action, opened ? "ok" : "error")
+                try? await Task.sleep(for: .milliseconds(1200))
+                if self.runs.contains(session, run), session.uiActionBanner?.action == action { session.uiActionBanner = nil }
+            }
+        case "ui_snapshot_request":
+            guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
+            Task { [weak self] in
+                guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
+                try? await self.api.submitUiSnapshot(requestId: id, state: [:], route: "native", note: "原生端无页面状态",
+                                                     availableActions: [], blockedActions: [], privateState: [:])
+            }
+        default: break
+        }
+    }
+}

@@ -190,7 +190,8 @@ final class StateControlsTests: XCTestCase {
         await mock.yield(event("tool_result") {
             $0.toolCallId = "tc-1"; $0.result = "结果"; $0.isError = false
         })
-        _ = await eventually { store.messages.last { $0.role == .tool }?.content == "结果" }
+        let received = await eventually { store.messages.last { $0.role == .tool }?.content == "结果" }
+        XCTAssertTrue(received)
         XCTAssertEqual(store.messages.last { $0.role == .tool }?.toolState, .stopped)
 
         await mock.yield(event("tool_call") { $0.toolCallId = "tc-2"; $0.name = "write_file" })

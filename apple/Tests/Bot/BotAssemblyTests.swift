@@ -42,6 +42,48 @@ private actor FixtureAuth: AppAuthentication {
     }
 }
 
+/// 专用于首发的隔离传输：第一次消息流以空 EOF 结束，点同次重试才返回正文与终帧。
+private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var posts: [String] = []
+    static var writes: [String] { lock.withLock { posts } }
+    static func reset() { lock.withLock { posts = [] } }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, url.host == "first.test" else {
+            XCTFail("不得请求外部地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let row = #"{"session_id":"created","title":"首发","origin":"chat","agent_kind":"pi","status":"active","llm_model":"","created_at":"","updated_at":""}"#
+        let body: String
+        var mime = "application/json"
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/v1/agent/sessions"): body = Self.writes.isEmpty ? "[]" : "[\(row)]"
+        case ("GET", "/api/v1/contracts/contracts"): body = #"{"items":[]}"#
+        case ("GET", "/api/v1/cases/cases"): body = #"[{"id":1,"name":"采购"}]"#
+        case ("GET", _): body = "[]"
+        case ("POST", "/api/v1/agent/sessions"):
+            Self.lock.withLock { Self.posts.append("create") }
+            body = row
+        case ("POST", "/api/v1/agent/sessions/created/messages"):
+            Self.lock.withLock { Self.posts.append("message") }
+            mime = "text/event-stream"
+            body = Self.writes.count == 2 ? "" : "data: {\"type\":\"delta\",\"content\":\"已收到\"}\n\ndata: {\"type\":\"done\",\"message_id\":8,\"finish_reason\":\"ok\"}\n\n"
+        default:
+            XCTFail("只允许首发会话和普通消息")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 private final class FixtureTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -86,7 +128,7 @@ final class BotAssemblyTests: XCTestCase {
             "FACHUAN_API_BASE_URL": "https://\(host)/api/v1", "FACHUAN_WEB_URL": "https://\(host)",
         ])
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [FixtureTransport.self]
+        config.protocolClasses = [host == "first.test" ? FirstSendTransport.self : FixtureTransport.self]
         return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth) { [directory, key] in
             ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
         }
@@ -103,6 +145,41 @@ final class BotAssemblyTests: XCTestCase {
     private func ready(_ app: AppModel, session: String = "A") async throws -> CopilotStore {
         try await waitFor { app.store?.currentSessionId == session && app.store?.isScopeConfirmed == true }
         return try XCTUnwrap(app.store)
+    }
+
+    func testR04R05FirstQuickPromptAndManualRetryUseOneCreatedSessionAndKeepNextDraft() async throws {
+        FirstSendTransport.reset()
+        let app = model(host: "first.test")
+        await app.login(username: "1", password: "")
+        let store = try XCTUnwrap(app.store)
+        try await waitFor { !store.scopeOptions.isEmpty }
+        XCTAssertNil(store.currentSessionId)
+        XCTAssertTrue(FirstSendTransport.writes.isEmpty)
+        let empty = BotComposerInput(store: store)
+        empty.quickPrompt("空态首问")
+        empty.quickPrompt("重复点击")
+        let next = BotComposerInput(store: store)
+        next.text.wrappedValue = "正在打的下一问"
+        try await waitFor { store.runStatus?.canRetry == true }
+        XCTAssertEqual(store.currentSessionId, "created")
+        let retryInput = BotComposerInput(store: store)
+        let turn = try XCTUnwrap(retryInput.status?.id)
+        XCTAssertEqual(retryInput.owner?.selection.generation, next.owner?.selection.generation)
+        XCTAssertFalse(next.isCurrent()) // 同一编辑器焦点，旧键的附件回调仍作废。
+        next.text.wrappedValue = "迟到输入"
+        next.retry(turn)
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message"])
+        retryInput.synchronize(turn)
+        try await waitFor { store.runStatus?.canRetry == true }
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message"])
+        retryInput.retry(turn)
+        retryInput.retry(turn)
+        try await waitFor { store.runStatus == nil && store.messages.last?.serverId == 8 }
+        XCTAssertEqual(FirstSendTransport.writes, ["create", "message", "message"])
+        XCTAssertEqual(store.messages.map(\.content), ["空态首问", "已收到"])
+        XCTAssertEqual(store.draft.text, "正在打的下一问")
+        XCTAssertTrue(store.recoverableSends.isEmpty)
+        await app.logout()
     }
 
     func testR02NativeAndWebLogoutAccountSwitchAndDeployment() async throws {

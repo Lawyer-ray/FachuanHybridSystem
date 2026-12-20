@@ -474,6 +474,9 @@ public struct CopilotMessage: Identifiable, Equatable, Sendable {
     public var refs: [SentRefMeta]
     /// 只供展示，不把历史中的 attachment_id 当成可复用的授权。
     public var attachmentNames: [String] = []
+    /// 仅本地分组使用。历史不承诺返回提问 ID，不能用相同正文合并两次提问。
+    var localTurn: UUID?
+    public internal(set) var isLocalCopy = false
     public var quote: SelectionQuote?
     public var pageHint: String?
     public var bizHint: BizHint?

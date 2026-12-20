@@ -59,6 +59,9 @@ extension BotComposerInput {
             scopeConfirmed: store.isScopeConfirmed, memoryOnly: store.draftsInMemoryOnly,
             submitting: store.isSubmitting, creating: store.isCreatingSession,
             localDrafts: store.otherLocalDrafts, recoverable: store.recoverableSends,
+            status: store.runStatus, retry: { store.retrySend($0, for: owner) },
+            synchronize: { store.synchronize($0, for: owner) },
+            acknowledgeCreation: { store.acknowledgeCreation($0, for: owner) },
             submit: { mode in
                 switch mode {
                 case .message, .background:
@@ -85,10 +88,15 @@ private struct CopilotScreen: View {
     let model: AppModel
     let store: CopilotStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         let owner = store.draftOwner
         let epoch = owner.selection
+        let newDraft: (SessionScope) -> Void = { scope in
+            guard isEnabled, store.selection == epoch, model.store === store else { return }
+            store.startDraft(scope: scope)
+        }
         BotChatView(
             messages: store.messages,
             sessions: store.sessions,
@@ -116,7 +124,7 @@ private struct CopilotScreen: View {
             },
             onCancelTool: { toolCallId in Task { if store.selection == epoch { await store.cancelTool(toolCallId) } } },
             onSelectSession: { id in store.beginSelection(id) },
-            onNewSession: { scope in createSession(scope, from: epoch) },
+            onNewSession: newDraft,
             onDeleteSession: { id in Task { await store.deleteSession(id) } },
             onRenameSession: { id, title in Task { await store.renameSession(id: id, title: title) } },
             onStop: { if store.selection == epoch { store.stop() } },
@@ -138,7 +146,7 @@ private struct CopilotScreen: View {
             onSelectModel: { model in store.selectedModel = model },
             onSelectThinkingLevel: { level in store.selectedThinkingLevel = level },
             onCompact: { Task { if store.selection == epoch { await store.compactContext() } } },
-            onSelectScope: { scope in store.startDraft(scope: scope) },
+            onSelectScope: newDraft,
             onLogout: { Task { if model.store === store { await model.logout() } } },
             onMentionQuery: { query in await Self.mentionCandidates(for: query, store: store, owner: owner) },
             skills: store.skills,
@@ -168,21 +176,11 @@ private struct CopilotScreen: View {
         .onDisappear { store.flushDrafts(); store.stopPolling() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { store.flushDrafts() } }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { _ in
-            createSession(store.selectedScope, from: epoch)
+            newDraft(store.selectedScope)
         }
         .onChange(of: store.sessions.map { "\($0.sessionId):\($0.taskState ?? "")" }) { old, new in
             guard model.store === store else { return }
             Self.notifyTaskTransitions(old: old, new: new, sessions: store.sessions, model: model)
-        }
-    }
-
-    private func createSession(_ scope: SessionScope, from epoch: SelectionEpoch) {
-        guard store.selection == epoch, !store.isCreatingSession else { return }
-        if store.currentSessionId != nil || store.selectedScope != scope { store.startDraft(scope: scope) }
-        let local = store.selection
-        Task {
-            guard store.selection == local else { return }
-            await store.newSession(agentKind: store.selectedBackend, scope: scope)
         }
     }
 

@@ -16,24 +16,29 @@ public struct SendSnapshot: Identifiable, Codable, Equatable, Sendable {
     public let agents: [AgentSpec]
     let idempotencyKey: String?
 
-    init(intent: SendIntent, draft: ComposerDraft, scope: SessionScope, agents: [AgentSpec]) {
-        id = UUID()
+    init(intent: SendIntent, draft: ComposerDraft, scope: SessionScope, agents: [AgentSpec],
+         id: UUID = UUID(), idempotencyKey: String? = nil) {
+        self.id = id
         self.intent = intent
         self.draft = draft
         self.scope = scope
         self.agents = agents
-        idempotencyKey = intent.mode == .message ? UUID().uuidString : nil
+        self.idempotencyKey = intent.mode == .message ? (idempotencyKey ?? UUID().uuidString) : nil
+    }
+
+    /// 仅创建回执可以迁移目标。业务、编辑版本、模型、内容和操作标识不变。
+    func bound(to key: DraftKey) -> SendSnapshot {
+        var copy = draft
+        copy.key = key
+        let epoch = intent.owner.selection
+        let target = SelectionEpoch(key: key, login: epoch.login, generation: epoch.generation)
+        let owner = DraftOwner(selection: target, editorID: intent.owner.editorID)
+        return SendSnapshot(intent: SendIntent(owner: owner, revision: intent.revision, mode: intent.mode,
+                                               targetRun: intent.targetRun),
+                            draft: copy, scope: scope, agents: agents, id: id, idempotencyKey: idempotencyKey)
     }
 
     public var text: String { draft.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-}
-
-struct SendAttempt {
-    var receipts: [String: AttachmentReceipt] = [:]
-    var submitted = false
-    var receivedFrame = false
-    var sawError = false
-    var confirmedLanes: Set<String> = []
 }
 
 struct SendIssue: LocalizedError {
@@ -111,25 +116,27 @@ enum OutgoingBuilder {
     static func message(_ snapshot: SendSnapshot, receipts: [String: AttachmentReceipt]) throws -> String {
         var body = base(snapshot)
         for file in snapshot.draft.attachments {
-            guard let receipt = receipts[file.id], !receipt.attachmentId.isEmpty,
-                  receipt.attachmentId.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
-                throw SendIssue("未收到有效的附件回执，草稿已保留。")
-            }
-            let block: String
-            if receipt.refOwnerKind != nil || receipt.refSubpath != nil || receipt.refContractId != nil {
-                guard let kind = receipt.refOwnerKind, let owner = receipt.refContractId else {
-                    throw SendIssue("无法确认附件归属，草稿已保留。")
-                }
-                let ref = MentionCandidate(kind: "document", label: receipt.filename, subpath: receipt.refSubpath,
-                                           ownerKind: kind, ownerId: owner)
-                try validate(ref, scope: snapshot.scope)
-                block = Mention.refBlock(ref, attachmentId: receipt.attachmentId)
-            } else {
-                block = Transcript.appendAttachmentBlock("", filename: receipt.filename, attachmentId: receipt.attachmentId)
-            }
-            append(block, to: &body)
+            guard let receipt = receipts[file.id] else { throw SendIssue("缺少 \(file.filename) 的上传回执。") }
+            append(try attachmentBlock(receipt, scope: snapshot.scope), to: &body)
         }
         return body
+    }
+
+    static func attachmentBlock(_ receipt: AttachmentReceipt, scope: SessionScope) throws -> String {
+        guard !receipt.attachmentId.isEmpty,
+              receipt.attachmentId.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) else {
+            throw SendIssue("未收到有效的附件回执，草稿已保留。")
+        }
+        if receipt.refOwnerKind != nil || receipt.refSubpath != nil || receipt.refContractId != nil {
+            guard let kind = receipt.refOwnerKind, let owner = receipt.refContractId else {
+                throw SendIssue("无法确认附件归属，草稿已保留。")
+            }
+            let ref = MentionCandidate(kind: "document", label: receipt.filename, subpath: receipt.refSubpath,
+                                       ownerKind: kind, ownerId: owner)
+            try validate(ref, scope: scope)
+            return Mention.refBlock(ref, attachmentId: receipt.attachmentId)
+        }
+        return Transcript.appendAttachmentBlock("", filename: receipt.filename, attachmentId: receipt.attachmentId)
     }
 
     private static func append(_ block: String, to message: inout String) {

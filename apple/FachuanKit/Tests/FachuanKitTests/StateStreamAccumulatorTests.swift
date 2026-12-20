@@ -8,6 +8,28 @@ final class StateStreamAccumulatorTests: XCTestCase {
         return event
     }
 
+    func testR10SameToolIDIsScopedToLaneAndSubscriptionAndDoesNotLeaveTerminalState() {
+        var messages: [CopilotMessage] = []
+        var approvals: [PendingApproval] = [], questions: [PendingQuestion] = []
+        let first = UUID(), second = UUID()
+        func apply(_ type: String, _ turn: UUID, _ agent: String, result: String? = nil) {
+            let frame = makeEvent(type) { $0.agent = agent; $0.toolCallId = "same"; $0.result = result }
+            StreamAccumulator.apply(frame, turnID: turn, bubbleID: nil, to: &messages, approvals: &approvals, questions: &questions)
+        }
+        apply("tool_call", first, "left")
+        apply("tool_call", first, "right")
+        apply("tool_result", first, "left", result: "左")
+        apply("tool_cancelled", first, "right")
+        let settled = messages
+        apply("tool_call", first, "left")
+        apply("tool_result", first, "left", result: "迟到")
+        apply("tool_result", first, "right", result: "迟到")
+        XCTAssertEqual(messages, settled)
+        apply("tool_call", second, "right")
+        XCTAssertEqual(messages.map(\.toolState), [.ok, .stopped, .running])
+        XCTAssertEqual(messages.map(\.localTurn), [first, first, second])
+    }
+
     func testFullEventSequenceAccumulatesTranscript() {
         var messages: [CopilotMessage] = [
             CopilotMessage(id: "u1", role: .user, content: "问"),

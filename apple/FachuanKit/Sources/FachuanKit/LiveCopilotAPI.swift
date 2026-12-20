@@ -176,7 +176,10 @@ public struct LiveCopilotAPI: CopilotAPI {
         )
         let data: Data
         do {
-            data = try FachuanJSON.encoder().encode(body)
+            // 手动重试会重新构建请求；同一不可变消息的 JSON 字节也保持一致。
+            let encoder = FachuanJSON.encoder()
+            encoder.outputFormatting.insert(.sortedKeys)
+            data = try encoder.encode(body)
         } catch {
             throw FachuanAPIError.decoding("请求体编码失败：\(error.localizedDescription)")
         }

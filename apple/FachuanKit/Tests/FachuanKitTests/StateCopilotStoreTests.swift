@@ -2,7 +2,7 @@ import XCTest
 @testable import FachuanKit
 
 /// 测试精确控制一次 await 的返回顺序（即使调用者已经取消）。
-private actor RequestGate {
+actor RequestGate {
     private var waiting: CheckedContinuation<Void, Never>?
     var suspended: Bool { waiting != nil }
 
@@ -16,8 +16,21 @@ private actor RequestGate {
     }
 }
 
-private actor MockCopilotAPI: CopilotAPI {
-    enum Pause { case create, history, search, folder, upload, task, queue }
+actor MockCopilotAPI: CopilotAPI {
+    enum Pause { case create, history, search, folder, upload, task, queue, abort, replay }
+    var trace: [String] = []
+    var historyCalls: [String] = []
+    var replayCalls: [Int] = []
+    var pendingCalls = 0
+    var loseCreateResponse = false
+    var createResponse: AgentSession?
+    var uploadFailureNumber: Int?
+    var abortError: FachuanAPIError?
+    func loseNextCreation() { loseCreateResponse = true }
+    func setCreateResponse(_ session: AgentSession) { createResponse = session }
+    func failUpload(number: Int) { uploadFailureNumber = number }
+    func setAbortError(_ error: FachuanAPIError) { abortError = error }
+    func setReplay(_ events: [AgentStreamEvent]) { replayReturn = events }
     private var gates: [Pause: RequestGate] = [:]
     func pauseNext(_ request: Pause) -> RequestGate {
         let gate = RequestGate()
@@ -194,9 +207,11 @@ private actor MockCopilotAPI: CopilotAPI {
     }
 
     func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
+        trace.append("create")
         createdAgentKinds.append(agentKind)
         createdScopes.append(scope)
         await gates.removeValue(forKey: .create)?.wait()
+        if let createResponse { return createResponse }
         let session = AgentSession(
             sessionId: "created-\(sessions.count + 1)",
             title: title,
@@ -206,6 +221,10 @@ private actor MockCopilotAPI: CopilotAPI {
             contractId: scope.kind == .contract ? scope.refId : nil
         )
         sessions.append(session)
+        if loseCreateResponse {
+            loseCreateResponse = false
+            throw FachuanAPIError.network("创建响应丢失")
+        }
         return session
     }
 
@@ -227,6 +246,7 @@ private actor MockCopilotAPI: CopilotAPI {
     }
 
     func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage] {
+        historyCalls.append(sessionId)
         if beforeId != nil, let rows = historyBefore[sessionId] {
             return rows
         }
@@ -298,7 +318,10 @@ private actor MockCopilotAPI: CopilotAPI {
     }
 
     func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] {
-        replayReturn
+        replayCalls.append(lastEventId)
+        let events = replayReturn
+        await gates.removeValue(forKey: .replay)?.wait()
+        return events
     }
 
     func regenerate(
@@ -320,6 +343,7 @@ private actor MockCopilotAPI: CopilotAPI {
         idempotencyKey: String
     ) async throws -> AsyncThrowingStream<SSEFrame, Error> {
         if let sendError { throw sendError }
+        trace.append("send:\(sessionId)")
         sentCalls.append(SentCall(
             sessionId: sessionId,
             message: message,
@@ -333,6 +357,8 @@ private actor MockCopilotAPI: CopilotAPI {
 
     func abort(sessionId: String) async throws -> AbortReceipt {
         abortCalls.append(sessionId)
+        await gates.removeValue(forKey: .abort)?.wait()
+        if let abortError { throw abortError }
         return AbortReceipt(success: true, disposition: "aborted")
     }
 
@@ -342,7 +368,8 @@ private actor MockCopilotAPI: CopilotAPI {
     }
 
     func pendingApprovals() async throws -> [PendingApproval] {
-        pendingApprovalRows
+        pendingCalls += 1
+        return pendingApprovalRows
     }
 
     func answerQuestion(questionId: String, answers: [QuestionAnswerItem], skipped: Bool) async throws -> QuestionAnswerReceipt {
@@ -359,9 +386,15 @@ private actor MockCopilotAPI: CopilotAPI {
     }
 
     func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt {
+        trace.append("upload:\(sessionId):\(filename)")
         uploadCalls.append(UploadCall(sessionId: sessionId, filename: filename, mime: mime, data: data))
+        let number = uploadCalls.count
         await gates.removeValue(forKey: .upload)?.wait()
         if let uploadError { throw uploadError }
+        if let uploadFailureNumber {
+            if number == uploadFailureNumber { throw FachuanAPIError.network("第 \(number) 个文件失败") }
+            return AttachmentReceipt(attachmentId: "receipt-\(number)", filename: filename, size: data.count, mime: mime)
+        }
         return uploadReceipt
     }
 
@@ -393,8 +426,8 @@ private actor MockCopilotAPI: CopilotAPI {
         continuation?.yield(SSEFrame(id: id, event: event))
     }
 
-    func finishStream() {
-        continuation?.finish()
+    func finishStream(throwing error: FachuanAPIError? = nil) {
+        continuation?.finish(throwing: error)
         continuation = nil
     }
 
@@ -1131,9 +1164,11 @@ final class StateCopilotStoreTests: XCTestCase {
     func testR07QuickCardAndOldPreviewCannotSubmitUnreviewedMaterials() async throws {
         let mock = caseAPI()
         let store = CopilotStore(api: mock)
+        // 空稿快捷首发见 R04；已有本地稿时卡片仍只能预填，不会创建或提交会话。
+        store.setDraftText("已有内容", for: store.draftOwner)
         store.quickPrompt("新会话问题", for: store.draftOwner)
-        XCTAssertEqual(store.draft.text, "新会话问题")
-        XCTAssertNotNil(store.errorMessage)
+        XCTAssertEqual(store.draft.text, "已有内容\n新会话问题")
+        XCTAssertNil(store.errorMessage)
         await store.selectSession("A")
         let owner = store.draftOwner
         store.addAttachments([fileA], for: owner)
@@ -1765,7 +1800,7 @@ final class StateCopilotStoreTests: XCTestCase {
     }
 
     @MainActor
-    func testSelectSessionWhileStreamingAbortsPreviousSession() async {
+    func testR08SwitchKeepsSubscriptionAndOnlyExplicitStopAbortsOnce() async {
         let mock = MockCopilotAPI(
             sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: [:],
@@ -1782,8 +1817,20 @@ final class StateCopilotStoreTests: XCTestCase {
 
         await store.selectSession("s2")
         XCTAssertEqual(store.currentSessionId, "s2")
-        matched = await eventually { await mock.abortCalls.contains("s1") }
-        XCTAssertTrue(matched, "切会话应 abort 旧会话")
+        await mock.yield(makeEvent("delta") { $0.content = "选别的会话时收到" })
+        XCTAssertTrue(store.messages.isEmpty)
+        let beforeStop = await mock.abortCalls
+        XCTAssertTrue(beforeStop.isEmpty)
+        await store.selectSession("s1")
+        matched = await eventually(timeout: 0.5) { store.messages.last?.content == "选别的会话时收到" }
+        XCTAssertTrue(matched && store.isStreaming)
+        store.stop()
+        store.stop()
+        await store.selectSession("s2")
+        matched = await eventually { await mock.abortCalls == ["s1"] }
+        XCTAssertTrue(matched)
+        XCTAssertTrue(store.messages.isEmpty)
+        await mock.finishStream()
     }
 
     @MainActor

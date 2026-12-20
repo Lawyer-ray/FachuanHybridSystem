@@ -114,6 +114,30 @@ final class NetRegressionTests: XCTestCase {
         XCTAssertEqual(payload["idempotency_key"], key)
     }
 
+    func testR05ExplicitMessageRetryKeepsExactJSONBytesIncludingModelAndMaterials() async throws {
+        let recorder = NetRequestRecorder()
+        NetMockURLProtocol.install { request in
+            recorder.record(request)
+            return .sse([])
+        }
+        let api = LiveCopilotAPI(baseURL: URL(string: "https://example.test/api/v1")!,
+                                 tokenStore: NetMockTokenStore(access: nil), session: NetMockURLProtocol.makeSession())
+        let key = UUID().uuidString
+        let text = "核对\n\n[已上传附件：甲.pdf (attachment_id=test-id)]"
+        let specs = [AgentSpec(kind: "pi", model: "sample", thinkingLevel: "high")]
+        for _ in 0..<2 {
+            let stream = try await api.sendMessage(sessionId: "example", message: text, agents: specs, idempotencyKey: key)
+            for try await _ in stream { XCTFail("空流没有完成证据") }
+        }
+        XCTAssertEqual(recorder.requests.count, 2)
+        let original = try XCTUnwrap(recorder.requests.first?.body)
+        XCTAssertEqual(recorder.requests.last?.body, original)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        XCTAssertEqual(json["idempotency_key"] as? String, key)
+        XCTAssertEqual(json["message"] as? String, text)
+        XCTAssertEqual(json["agents"] as? [[String: String]], [["kind": "pi", "model": "sample", "thinking_level": "high"]])
+    }
+
     // MARK: - Store regressions
 
     @MainActor

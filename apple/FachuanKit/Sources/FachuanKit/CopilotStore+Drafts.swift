@@ -101,7 +101,7 @@ extension CopilotStore {
     public func clearMentions() { drafts.edit(draftOwner) { $0.mentions.removeAll() } }
 
     public func quickPrompt(_ prompt: String, for owner: DraftOwner) {
-        guard drafts.matches(owner), !isLoadingHistory, !isStreaming else { return }
+        guard drafts.matches(owner), !isLoadingHistory, !isStreaming, runStatus?.blocksSend != true else { return }
         let prefillOnly = !draft.isEmpty || draft.sendMode == .background
         let prefix = draft.text.isEmpty ? "" : draft.text + "\n"
         setDraftText(prefix + prompt, for: owner)

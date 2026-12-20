@@ -90,17 +90,27 @@ final class DraftBook {
         flush()
     }
 
-    /// 手动新建的回执只接走发起创建的本地稿。焦点已经切走时也不碰眼前的稿子。
-    func bindLocal(_ local: DraftKey, to sessionID: String, scope: SessionScope) {
+    /// 创建回执一次迁移下一稿和本次待发快照，不接管其它操作，也不把焦点从别处抢回来。
+    func bindLocal(_ local: DraftKey, to sessionID: String, scope: SessionScope, sendID: UUID? = nil) -> DraftKey? {
         let real = DraftKey(account: account, destination: .session(sessionID), scope: scope)
         guard isActive, local.account == account, local.sessionID == nil, local.matches(scope),
-              archive.drafts[real] == nil, var draft = archive.drafts[local] else { return }
+              archive.drafts[real] == nil, var draft = archive.drafts[local] else { return nil }
+        if let sendID {
+            guard inFlight.contains(sendID), let index = archive.outbox.firstIndex(where: {
+                $0.id == sendID && $0.draft.key == local && $0.intent.mode == .message
+            }) else { return nil }
+            archive.outbox[index] = archive.outbox[index].bound(to: real)
+        }
         draft.key = real
-        draft.revision &+= 1
         archive.drafts[real] = draft
-        if selection.key != local { archive.drafts.removeValue(forKey: local) }
-        else { archive.drafts[local] = ComposerDraft(key: local) }
+        archive.drafts[local] = archive.outbox.contains { $0.draft.key == local } ? ComposerDraft(key: local) : nil
+        if selection.key == local {
+            selection = SelectionEpoch(key: real, login: selection.login, generation: selection.generation)
+        }
+        if archive.lastKey == local { archive.lastKey = real }
         dirty = true
+        flush()
+        return real
     }
 
     func edit(_ expected: DraftOwner, _ change: (inout ComposerDraft) -> Void) {
@@ -132,18 +142,37 @@ final class DraftBook {
         flush()
     }
 
-    func finish(_ snapshot: SendSnapshot, confirmed: Bool) {
-        guard isActive, inFlight.remove(snapshot.id) != nil,
-              archive.outbox.contains(where: { $0.id == snapshot.id && $0.draft.key == snapshot.draft.key &&
-                  $0.draft.revision == snapshot.draft.revision }) else { return }
+    func pending(_ id: UUID, for key: DraftKey) -> SendSnapshot? {
+        archive.outbox.first { $0.id == id && $0.draft.key == key }
+    }
+
+    /// POST 可能送达时不能自动填回编辑器；否则再按一次发送就会悄悄换键。
+    func hold(_ id: UUID) { inFlight.remove(id) }
+
+    func resume(_ snapshot: SendSnapshot) -> Bool {
+        guard isActive, snapshot.draft.key == selection.key,
+              pending(snapshot.id, for: selection.key) == snapshot else { return false }
+        return inFlight.insert(snapshot.id).inserted
+    }
+
+    /// 对账可以晚于本地订阅结束；仅匹配的操作可清理对应的快照。
+    @discardableResult
+    func finish(_ snapshot: SendSnapshot, confirmed: Bool) -> ComposerDraft? {
+        let key = snapshot.draft.key
+        guard isActive, let saved = pending(snapshot.id, for: key),
+              saved.draft.revision == snapshot.draft.revision else { return nil }
+        let wasActive = inFlight.remove(snapshot.id) != nil
+        var restored: ComposerDraft?
         if confirmed {
             archive.outbox.removeAll { $0.id == snapshot.id }
-        } else if let editing = archive.drafts[snapshot.draft.key], editing.revision == snapshot.draft.revision &+ 1,
+        } else if wasActive, let editing = archive.drafts[key], editing.revision == snapshot.draft.revision &+ 1,
                   editing.isEmpty {
-            restore(snapshot, replacing: editing)
+            restore(saved, replacing: editing)
+            restored = archive.drafts[key]
         } // 已编辑下一稿时旧快照仍在待发区，交给用户取回。
         dirty = true
         flush()
+        return restored
     }
 
     func recover(_ id: UUID) {

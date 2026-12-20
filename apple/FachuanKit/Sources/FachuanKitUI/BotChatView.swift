@@ -278,6 +278,10 @@ public struct BotChatView: View {
             if let attachmentNotice {
                 attachmentNoticeRow(attachmentNotice)
             }
+            if let status = input.status {
+                RunStatusView(status: status, input: input, select: onSelectSession)
+                    .id(status.id)
+            }
             draftStatus
             if let quote = input.draft.quote {
                 QuotedBar(quote: quote, onRemove: input.removeQuote)
@@ -298,7 +302,7 @@ public struct BotChatView: View {
                         .sheet(isPresented: $showFolderSheet) { folderTreeSheet }
                         .id(input.owner)
                 }
-                .id(input.owner?.selection)
+                .id(input.owner?.selection.generation)
         }
         .background(FachuanColor.background)
         #if os(macOS)
@@ -364,7 +368,7 @@ public struct BotChatView: View {
     private var composer: some View {
         ComposerView(
             text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory && input.scopeConfirmed,
-            isSteering: isSteering || input.submitting || input.creating, canSteer: canSteer,
+            isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true, canSteer: canSteer,
             background: input.background, onSubmit: input.submit,
             onPreview: { recovering = false; review = input.preview() }, onStop: onStop,
             onPickAttachment: { if input.isCurrent() { importerOwner = input.owner } },
@@ -927,7 +931,7 @@ public struct BotChatView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!input.scopeConfirmed || input.creating || input.submitting)
+                    .disabled(!input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true)
                     .help(item.prompt)
                     .accessibilityLabel(item.label)
                 }

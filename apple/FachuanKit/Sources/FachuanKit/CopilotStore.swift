@@ -1,231 +1,6 @@
 import Foundation
 import Observation
 
-/// 纯函数式的 SSE 事件归并：把一帧 `AgentStreamEvent` 应用到转录与待办卡片。
-public enum StreamAccumulator {
-    /// 把一帧事件应用到消息/审批/提问列表（单栏：取最后一条 streaming assistant）。
-    public static func apply(
-        _ event: AgentStreamEvent,
-        to messages: inout [CopilotMessage],
-        approvals: inout [PendingApproval],
-        questions: inout [PendingQuestion]
-    ) {
-        applyCore(
-            event,
-            to: &messages,
-            approvals: &approvals,
-            questions: &questions,
-            assistantIndex: { currentAssistantIndex(in: $0) }
-        )
-    }
-
-    /// 多栏：把一帧事件写进 `event.agent` 对应的那一栏（`agentKind` 相同且仍在 streaming）。
-    /// 返回 false = 没有匹配的栏，调用方改走单栏 `apply`。
-    public static func applyLane(
-        _ event: AgentStreamEvent,
-        to messages: inout [CopilotMessage],
-        approvals: inout [PendingApproval],
-        questions: inout [PendingQuestion]
-    ) -> Bool {
-        guard let agent = event.agent, !agent.isEmpty,
-              laneAssistantIndex(in: messages, agent: agent) != nil else { return false }
-        applyCore(
-            event,
-            to: &messages,
-            approvals: &approvals,
-            questions: &questions,
-            assistantIndex: { laneAssistantIndex(in: $0, agent: agent) }
-        )
-        return true
-    }
-
-    /// `apply` / `applyLane` 的唯一实现：差别只在「哪一条 assistant 是目标栏」。
-    private static func applyCore(
-        _ event: AgentStreamEvent,
-        to messages: inout [CopilotMessage],
-        approvals: inout [PendingApproval],
-        questions: inout [PendingQuestion],
-        assistantIndex: ([CopilotMessage]) -> Int?
-    ) {
-        switch event.type {
-        case "delta":
-            guard let chunk = event.content, !chunk.isEmpty,
-                  let index = assistantIndex(messages) else { return }
-            messages[index].content += chunk
-            messages[index].thinkingDone = true
-
-        case "thinking":
-            guard let index = assistantIndex(messages) else { return }
-            if let chunk = event.content, !chunk.isEmpty {
-                messages[index].thinking += chunk
-            }
-            messages[index].thinkingDone = false
-
-        case "tool_call":
-            applyToolCall(event, to: &messages)
-
-        case "tool_result":
-            applyToolResult(event, to: &messages)
-
-        case "tool_cancelled":
-            guard let index = toolIndex(matching: event.toolCallId, in: messages) else { return }
-            messages[index].streaming = false
-            if messages[index].toolState == nil || messages[index].toolState == .running || messages[index].toolState == .paused {
-                messages[index].toolState = .stopped
-            }
-            if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
-
-        case "citations":
-            let incoming = Transcript.narrowCitations(event.citations)
-            guard !incoming.isEmpty,
-                  let index = assistantIndex(messages) else { return }
-            messages[index].citations = Transcript.mergeCitations(messages[index].citations, incoming)
-
-        case "approval_request":
-            guard let approvalId = event.approvalId, !approvalId.isEmpty else { return }
-            if approvals.contains(where: { $0.approvalId == approvalId }) { return }
-            approvals.append(PendingApproval(
-                approvalId: approvalId,
-                sessionId: event.sessionId,
-                toolName: event.toolName ?? "",
-                toolArgs: event.toolArgs ?? [:],
-                message: event.message ?? "",
-                riskLevel: event.riskLevel,
-                needsSecondConfirmation: event.needsSecondConfirmation ?? false,
-                agent: event.agent
-            ))
-
-        case "question_request":
-            guard let questionId = event.questionId, !questionId.isEmpty,
-                  let specs = event.questions, !specs.isEmpty else { return }
-            if questions.contains(where: { $0.questionId == questionId }) { return }
-            questions.append(PendingQuestion(
-                questionId: questionId,
-                sessionId: event.sessionId ?? "",
-                questions: specs,
-                timeoutSeconds: event.timeoutSeconds,
-                agentKind: event.agent
-            ))
-
-        case "error":
-            guard let index = assistantIndex(messages) else { return }
-            messages[index].failed = true
-
-        case "done":
-            guard let index = assistantIndex(messages) else { return }
-            messages[index].streaming = false
-            if let messageId = event.messageId {
-                messages[index].serverId = messageId
-            }
-            messages[index].finishReason = event.finishReason ?? "ok"
-            if let used = event.contextUsedTokens { messages[index].contextUsedTokens = used }
-            if let total = event.contextTotalTokens { messages[index].contextTotalTokens = total }
-
-        case "usage":
-            // 由 store 通过 `usageFrom` 归集到 turn 统计。
-            break
-
-        default:
-            // meta / activity / compaction / ui_action / ui_snapshot_request / unknown 不入转录
-            break
-        }
-    }
-
-    /// 从 `usage` 事件提取四个 token 计数；非 usage 或全空返回 nil。
-    public static func usageFrom(_ event: AgentStreamEvent) -> (output: Int, input: Int, cacheRead: Int, cacheWrite: Int)? {
-        guard event.type == "usage" else { return nil }
-        guard event.outputTokens != nil || event.inputTokens != nil
-            || event.cacheReadTokens != nil || event.cacheWriteTokens != nil else { return nil }
-        return (
-            output: event.outputTokens ?? 0,
-            input: event.inputTokens ?? 0,
-            cacheRead: event.cacheReadTokens ?? 0,
-            cacheWrite: event.cacheWriteTokens ?? 0
-        )
-    }
-
-    // MARK: - Tool helpers
-
-    private static func applyToolCall(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
-        let state: ToolState = event.status == "paused" ? .paused : .running
-        if let index = toolIndex(matching: event.toolCallId, in: messages) {
-            if let name = event.name, !name.isEmpty {
-                messages[index].toolName = name
-            }
-            if let agent = event.agent, !agent.isEmpty {
-                messages[index].agentKind = agent
-            }
-            messages[index].streaming = true
-            messages[index].toolState = state
-            if messages[index].toolStartedAt == nil { messages[index].toolStartedAt = Date() }
-            if let args = event.arguments { messages[index].toolArgs = args }
-            return
-        }
-        messages.append(CopilotMessage(
-            role: .tool,
-            content: "",
-            streaming: true,
-            agentKind: nonEmpty(event.agent),
-            toolName: nonEmpty(event.name),
-            toolCallId: nonEmpty(event.toolCallId),
-            toolState: state,
-            toolStartedAt: Date(),
-            toolArgs: event.arguments
-        ))
-    }
-
-    private static func applyToolResult(_ event: AgentStreamEvent, to messages: inout [CopilotMessage]) {
-        let result = event.result ?? ""
-        let state: ToolState = event.isError == true ? .error : .ok
-        if let index = toolIndex(matching: event.toolCallId, in: messages) {
-            messages[index].content = result
-            messages[index].truncated = false
-            messages[index].streaming = false
-            // 先到终态胜：已 stopped 的保持 stopped（与 Web applyToolResult 幂等同口径）
-            if messages[index].toolState != .stopped {
-                messages[index].toolState = state
-            }
-            messages[index].toolEndedAt = Date()
-            if let name = event.name, !name.isEmpty, messages[index].toolName == nil {
-                messages[index].toolName = name
-            }
-            return
-        }
-        messages.append(CopilotMessage(
-            role: .tool,
-            content: result,
-            streaming: false,
-            truncated: false,
-            agentKind: nonEmpty(event.agent),
-            toolName: nonEmpty(event.name),
-            toolCallId: nonEmpty(event.toolCallId),
-            toolState: state,
-            toolEndedAt: Date()
-        ))
-    }
-
-    // MARK: - Lookup helpers
-
-    private static func currentAssistantIndex(in messages: [CopilotMessage]) -> Int? {
-        messages.lastIndex { $0.role == .assistant && $0.streaming }
-    }
-
-    /// 多栏目标栏：agentKind 相同且仍在 streaming 的 assistant。
-    private static func laneAssistantIndex(in messages: [CopilotMessage], agent: String) -> Int? {
-        messages.lastIndex { $0.role == .assistant && $0.agentKind == agent && $0.streaming }
-    }
-
-    private static func toolIndex(matching callId: String?, in messages: [CopilotMessage]) -> Int? {
-        guard let callId, !callId.isEmpty else { return nil }
-        return messages.lastIndex { $0.role == .tool && $0.toolCallId == callId }
-    }
-
-    private static func nonEmpty(_ value: String?) -> String? {
-        guard let value, !value.isEmpty else { return nil }
-        return value
-    }
-}
-
 /// 法穿 Bot 的会话状态机（Swift Observation）。
 @MainActor
 @Observable
@@ -239,19 +14,32 @@ public final class CopilotStore {
     private var creating: Set<DraftKey> = []
     private var deleting: Set<String> = []
     private var pendingSubmissions: [UUID: Task<Void, Never>] = [:]
-    private var latestTurn = UUID()
-    private var activeSnapshot: SendSnapshot?
-    private var submittedRun = false
-    private var unsubmittedBubbleIDs: Set<String> = []
-    private var runSupportsSteering = false
-    public var canSteer: Bool { isStreaming && submittedRun && runSupportsSteering }
-    public var isCreatingSession: Bool { creating.contains(selection.key) }
-    public var messages: [CopilotMessage] = []
-    public var approvals: [PendingApproval] = []
-    public var questions: [PendingQuestion] = []
-    public var isStreaming: Bool = false
-    public var isLoadingHistory: Bool = false
-    public var errorMessage: String?
+    let runs = RunRegistry()
+    private(set) var runtime: SessionRuntime
+    var latestTurn: UUID? { runtime.turn?.id }
+    var activeRunToken: UUID? { isStreaming ? latestTurn : nil }
+    public var canSteer: Bool {
+        isStreaming && runtime.turn?.submitted == true && runtime.turn?.supportsSteering == true
+    }
+    public var isCreatingSession: Bool { creating.contains(selection.key) || runtime.turn?.phase == .creating }
+    public var messages: [CopilotMessage] {
+        get { runtime.messages }
+        set { runtime.messages = newValue }
+    }
+    public var approvals: [PendingApproval] {
+        get { runtime.approvals }
+        set { runtime.approvals = newValue }
+    }
+    public var questions: [PendingQuestion] {
+        get { runtime.questions }
+        set { runtime.questions = newValue }
+    }
+    public var isStreaming: Bool { runtime.turn?.isStreaming == true }
+    public var isLoadingHistory = false
+    public var errorMessage: String? {
+        get { runtime.errorMessage }
+        set { runtime.errorMessage = newValue }
+    }
     public var backends: [BackendOption] = []
     public var selectedBackend: String?
     public var selectedModel: String?
@@ -262,30 +50,36 @@ public final class CopilotStore {
     /// 新建会话归属候选（项目=合同 / 子项目=案件）。
     public var scopeOptions: [ScopeOption] = []
     /// 上下文水位（done 事件或 stats 回填）。
-    public var contextUsage = ContextUsage()
+    public var contextUsage: ContextUsage {
+        get { runtime.contextUsage }
+        set { runtime.contextUsage = newValue }
+    }
     public var isCompacting = false
     /// 已排队（插话 / 追问）的原文（流式中有效；撤回后清空）。
-    public var queuedSteers: [String] = []
+    public var queuedSteers: [String] {
+        get { runtime.queuedSteers }
+        set { runtime.queuedSteers = newValue }
+    }
     /// 当前轮 SSE 的帧号游标（`id:` 行；断线回放 `events/replay?last_event_id=` 用）。
-    public private(set) var lastEventId: Int = 0
+    public var lastEventId: Int { runtime.turn?.lastEventID ?? 0 }
     /// 正在等待插话/追问回执（防重入）。
     public var isSteering: Bool = false
 
-    public private(set) var turnOutputTokens: Int = 0
-    public private(set) var turnInputTokens: Int = 0
-    public private(set) var turnCacheReadTokens: Int = 0
-    public private(set) var turnCacheWriteTokens: Int = 0
+    public var turnOutputTokens: Int { runtime.turn?.outputTokens ?? 0 }
+    public var turnInputTokens: Int { runtime.turn?.inputTokens ?? 0 }
+    public var turnCacheReadTokens: Int { runtime.turn?.cacheReadTokens ?? 0 }
+    public var turnCacheWriteTokens: Int { runtime.turn?.cacheWriteTokens ?? 0 }
 
     /// 该会话「后台还有什么在跑」（refreshBackground 回填）。
     public private(set) var background: BackgroundOut?
     /// 正在往前翻历史（防重入）。
     public private(set) var isLoadingOlder = false
     /// 历史已翻到头（最近一页或更早一页不足 200 条）。
-    public private(set) var noMoreHistory = false
+    public var noMoreHistory: Bool { runtime.noMoreHistory }
     /// error 帧错误码 / 作用域 / 可操作参数（`error.code` / `error.scope` / `error.detail`）。
-    public private(set) var lastErrorCode: String?
-    public private(set) var lastErrorScope: String?
-    public private(set) var lastErrorDetail: [String: JSONValue]?
+    public var lastErrorCode: String? { runtime.lastErrorCode }
+    public var lastErrorScope: String? { runtime.lastErrorScope }
+    public var lastErrorDetail: [String: JSONValue]? { runtime.lastErrorDetail }
     /// 技能列表（loadSkills 回填）。
     public var skills: [SkillOut] = []
     /// 用量汇总（loadUsage 回填）。
@@ -296,17 +90,18 @@ public final class CopilotStore {
     /// 本轮参与栏（由 UI 勾选）；count >= 2 走多栏并排，<= 1 走单栏。
     public var selectedAgents: [AgentSpec] = []
     /// 多栏本轮尚未 done 的栏 agent（空 = 单栏或本轮已收尾）。
-    public private(set) var activeLaneAgents: Set<String> = []
+    public var activeLaneAgents: Set<String> {
+        guard let run = runtime.turn, run.multi, run.isStreaming else { return [] }
+        return Set(run.bubbles.keys).subtracting(run.closed)
+    }
     public var pendingQuote: SelectionQuote? { draft.quote }
     public var pendingMentions: [MentionCandidate] { draft.mentions }
     /// UI 动作帧的当前横幅（action + running/ok/error），1.2s 后自清。
-    public private(set) var uiActionBanner: (action: String, state: String)?
+    public var uiActionBanner: (action: String, state: String)? { runtime.uiActionBanner }
     /// 轮询随视图启停；切会话时沿用同一任务，旧选择的结果按代次丢弃。
     public private(set) var pollingRequested = false
 
-    private let api: any CopilotAPI
-    private var streamTask: Task<Void, Never>?
-    private var activeRunToken: UUID?
+    let api: any CopilotAPI
     private var pollingTask: Task<Void, Never>?
     /// 文件夹条目缓存：key = `origin:refId:subpath` 存文件行，`row:origin:refId` 存聚合行。
     private var folderCache: [String: [FolderFileEntry]] = [:]
@@ -316,14 +111,16 @@ public final class CopilotStore {
 
     public init(api: any CopilotAPI, account: AccountNamespace = .temporary, storage: (any DraftStorage)? = nil) {
         self.api = api
-        drafts = DraftBook(account: account, storage: storage)
+        let book = DraftBook(account: account, storage: storage)
+        drafts = book
+        runtime = SessionRuntime(key: book.selection.key)
     }
 
     // MARK: - Sessions
 
     public func loadSessions() async { await refreshSessions(reportError: true) }
 
-    private func refreshSessions(reportError: Bool = false) async {
+    func refreshSessions(reportError: Bool = false) async {
         guard drafts.isActive else { return }
         let request = UUID(), epoch = selection
         sessionsRequest = request
@@ -331,10 +128,15 @@ public final class CopilotStore {
             let rows = try await api.listSessions(limit: 200, origin: nil, caseId: nil, contractId: nil)
             guard drafts.isActive, sessionsRequest == request, !Task.isCancelled else { return }
             sessions = rows
+            let byID = Dictionary(rows.map { ($0.sessionId, $0) }, uniquingKeysWith: { first, _ in first })
+            runs.remove(where: { key in
+                guard let id = key.sessionID else { return false }
+                guard let scope = byID[id]?.businessScope else { return true }
+                return !key.matches(scope)
+            }, drafts: drafts)
             // 列表刷新也可能改变可见范围。封存原稿，不让旧投影留在新归属下，亦不向已不可信的 ID 发 abort。
             if let id = currentSessionId, selection.key.kind != nil {
                 guard let scope = selectedSession?.businessScope, selection.key.matches(scope) else {
-                    detachStream()
                     activate(.session(id), scope: nil)
                     errorMessage = "会话归属已变化或暂时无法确认，原稿已保留，请重新选择会话。"
                     return
@@ -406,31 +208,22 @@ public final class CopilotStore {
 
     /// 切换时先同步移走旧投影。即使两次选择的是同一个字符串，也不能复用旧请求的代次。
     private func activate(_ destination: DraftKey.Destination, scope: SessionScope?) {
-        if isStreaming { stop() }
+        // 本地附件还没有提交时离开，按原稿撤回；已发出的问答继续订阅，不发 abort。
+        if let run = runtime.turn, run.isStreaming, !run.submitted, run.phase != .creating {
+            cancelBeforeSubmission(runtime, run)
+        }
         drafts.select(destination, scope: scope)
         currentScope = scope?.kind == .chat ? nil : scope
         clearProjection()
     }
 
     private func clearProjection() {
-        messages = []
-        approvals = []
-        questions = []
-        queuedSteers = []
+        runtime = runs.project(selection.key)
         isSteering = false
         isCompacting = false
         background = nil
-        uiActionBanner = nil
-        contextUsage = ContextUsage()
-        lastEventId = 0
-        turnOutputTokens = 0
-        turnInputTokens = 0
-        turnCacheReadTokens = 0
-        turnCacheWriteTokens = 0
-        dismissError()
         isLoadingOlder = false
         isLoadingHistory = false
-        noMoreHistory = false
         folderCache.removeAll()
         folderRequests.removeAll()
     }
@@ -461,6 +254,10 @@ public final class CopilotStore {
             if errorMessage == nil { errorMessage = "未能确认会话归属，请刷新列表后重新选择。" }
             return
         }
+        let key = DraftKey(account: loading.key.account, destination: destination, scope: expected)
+        let target = runs.project(key)
+        let request = UUID()
+        target.historyRequest = request
         let rows: [AgentHistoryMessage]
         do {
             rows = try await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil)
@@ -480,8 +277,11 @@ public final class CopilotStore {
         }
         drafts.select(destination, scope: scope)
         currentScope = scope.kind == .chat ? nil : scope
-        messages = Transcript.historyToMessages(rows)
-        noMoreHistory = rows.count < 200
+        runtime = target
+        if target.historyRequest == request {
+            mergeHistory(rows, into: target)
+            if rows.count < 200 { target.noMoreHistory = true }
+        }
         if (selectedModel ?? "").isEmpty, !session.llmModel.isEmpty { selectedModel = session.llmModel }
         if (selectedBackend ?? "").isEmpty, !session.agentKind.isEmpty { selectedBackend = session.agentKind }
         let epoch = selection
@@ -501,7 +301,7 @@ public final class CopilotStore {
         activate(key.destination, scope: scope)
     }
 
-    /// 仅显式新建。普通发送无会话时仍留稿，不隐式建会话。
+    /// 显式 API 与首发共用创建闸门。界面上的「新建」只选一个独立本地稿，不预建空会话。
     public func newSession(agentKind: String? = nil, scope: SessionScope? = nil) async {
         guard drafts.isActive else { return }
         let target = scope ?? selectedScope
@@ -510,31 +310,41 @@ public final class CopilotStore {
             return
         }
         if currentSessionId != nil || !selection.key.matches(target) { startDraft(scope: target) }
+        guard !isCreatingSession, !isSubmitting, runtime.turn?.phase != .creationUnknown else { return }
         let epoch = selection
-        guard !drafts.hasSubmission(for: epoch.key), creating.insert(epoch.key).inserted else { return }
-        defer { creating.remove(epoch.key) }
         stopPolling()
         do {
-            let session = try await api.createSession(title: "", agentKind: agentKind, scope: target)
-            guard drafts.isActive else { return }
-            guard let actual = session.businessScope, epoch.key.matches(actual),
-                  !sessions.contains(where: { $0.sessionId == session.sessionId }) else {
-                throw SendIssue("新会话归属未确认，原稿已保留，请核对会话列表。")
-            }
-            sessionsRequest = UUID()
-            sessions.insert(session, at: 0)
-            guard drafts.matches(epoch) else { return }
-            drafts.bindLocal(epoch.key, to: session.sessionId, scope: actual)
-            activate(.session(session.sessionId), scope: actual.title.isEmpty ? target : actual)
+            let session = try await ensureSession(epoch.key, scope: target, agentKind: agentKind)
+            guard drafts.matches(epoch), let actual = session.businessScope,
+                  let key = drafts.bindLocal(epoch.key, to: session.sessionId, scope: actual) else { return }
+            activate(key.destination, scope: actual.title.isEmpty ? target : actual)
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
         }
     }
 
+    func ensureSession(_ local: DraftKey, scope: SessionScope, agentKind: String?) async throws -> AgentSession {
+        guard drafts.isActive, local.sessionID == nil, local.matches(scope), creating.insert(local).inserted else {
+            throw SendIssue("新会话正在创建，请稍候。")
+        }
+        defer { creating.remove(local) }
+        let session = try await api.createSession(title: "", agentKind: agentKind, scope: scope)
+        try Task.checkCancellation()
+        guard drafts.isActive, !session.sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              session.origin == scope.origin, session.status != "archived",
+              let actual = session.businessScope, local.matches(actual),
+              !sessions.contains(where: { $0.sessionId == session.sessionId }) else {
+            throw SendIssue("新会话归属未确认，原稿已保留，请核对会话列表。")
+        }
+        sessionsRequest = UUID()
+        sessions.insert(session, at: 0)
+        return session
+    }
+
     public func deleteSession(_ sessionId: String) async {
         guard drafts.isActive, !deleting.contains(sessionId) else { return }
         let state = sessions.first { $0.sessionId == sessionId }?.taskState
-        guard !(currentSessionId == sessionId && isStreaming), state != "queued", state != "running",
+        guard runs.active?.key.sessionID != sessionId, state != "queued", state != "running",
               !drafts.hasSubmission(sessionID: sessionId) else {
             errorMessage = "该会话正在运行，请先明确停止或等待完成后再删除。"
             return
@@ -549,6 +359,7 @@ public final class CopilotStore {
             sessionsRequest = UUID()
             sessions.removeAll { $0.sessionId == sessionId }
             if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
+            runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
             drafts.discardSession(sessionId)
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
@@ -596,10 +407,14 @@ public final class CopilotStore {
 
     public func preview(_ intent: SendIntent) -> SendSnapshot? {
         guard validate(intent) else { return nil }
+        if let run = runtime.turn, canResumeUpload(run, intent: intent), let id = run.sendID {
+            return SendSnapshot(intent: intent, draft: draft, scope: run.scope, agents: run.agents,
+                                id: id, idempotencyKey: run.idempotencyKey)
+        }
         return SendSnapshot(intent: intent, draft: draft, scope: sendScope, agents: agentSpecs)
     }
 
-    private func checkDestination() throws {
+    func checkDestination() throws {
         guard !isLoadingHistory, isScopeConfirmed else { throw SendIssue("正在确认归属，草稿已保留。") }
         guard selectedSession?.status != "archived" else { throw SendIssue("会话已归档，不能发送。草稿已保留。") }
     }
@@ -615,8 +430,11 @@ public final class CopilotStore {
             try OutgoingBuilder.validate(draft, mode: intent.mode, scope: sendScope)
             switch intent.mode {
             case .message:
-                guard currentSessionId != nil else { throw SendIssue("请先选择或新建会话，草稿已保留。") }
-                guard !isStreaming else { throw SendIssue("请等待当前回答完成。") }
+                try checkRunSlot()
+                let kinds = agentSpecs.map(\.kind)
+                guard Set(kinds).count == kinds.count, !kinds.contains("") else {
+                    throw SendIssue("请选择不同的可用后端，避免多栏回答无法区分。")
+                }
             case .background:
                 let standard = backends.first(where: { $0.available })
                 let customModel = !(selectedModel ?? "").isEmpty && selectedModel != standard?.defaultModel
@@ -656,8 +474,7 @@ public final class CopilotStore {
         dismissError()
         drafts.stage(snapshot)
         if snapshot.intent.mode == .message {
-            startStream(snapshot)
-            return streamTask
+            return startStream(snapshot)
         }
         if snapshot.intent.mode != .background { isSteering = true }
         let task = Task { [weak self] in
@@ -675,327 +492,17 @@ public final class CopilotStore {
         submit(intent(.message))
     }
 
-    private func supportsSteering(_ specs: [AgentSpec]) -> Bool {
+    func supportsSteering(_ specs: [AgentSpec]) -> Bool {
         guard specs.count == 1, let kind = specs.first?.kind else { return false }
         return backends.first(where: { $0.kind == kind && $0.available })?.capabilities?.steer == true
     }
 
-    // MARK: - Send / stream
-
-    private func startStream(_ snapshot: SendSnapshot) {
-        guard let sessionId = snapshot.draft.key.sessionID, let idempotencyKey = snapshot.idempotencyKey else {
-            drafts.finish(snapshot, confirmed: false)
-            return
-        }
-        let epoch = snapshot.intent.owner.selection
-        let userMessageId = UUID().uuidString
-        let runToken = snapshot.id
-        latestTurn = runToken
-        activeSnapshot = snapshot
-        submittedRun = false
-        runSupportsSteering = supportsSteering(snapshot.agents)
-        let specs = snapshot.agents
-        let multi = specs.count > 1
-        let laneBubbleIds = multi ? specs.map { _ in UUID().uuidString } : []
-        let assistantId = laneBubbleIds.first ?? UUID().uuidString
-        unsubmittedBubbleIDs = Set(laneBubbleIds + [userMessageId, assistantId])
-        uiActionBanner = nil
-        messages.append(Transcript.userBubble(id: userMessageId, content: OutgoingBuilder.base(snapshot)))
-        if multi {
-            for (index, spec) in specs.enumerated() {
-                messages.append(CopilotMessage(
-                    id: laneBubbleIds[index], role: .assistant, content: "",
-                    streaming: true, agentKind: spec.kind, model: spec.model
-                ))
-            }
-            activeLaneAgents = Set(specs.map(\.kind))
-        } else {
-            messages.append(CopilotMessage(id: assistantId, role: .assistant, content: "", streaming: true))
-            activeLaneAgents = []
-        }
-        isStreaming = true
-        queuedSteers = []
-        lastEventId = 0
-        errorMessage = nil
-        clearLastError()
-        activeRunToken = runToken
-        turnOutputTokens = 0
-        turnInputTokens = 0
-        turnCacheReadTokens = 0
-        turnCacheWriteTokens = 0
-
-        let api = self.api
-
-        streamTask = Task { [weak self] in
-            guard let self, self.drafts.matches(epoch), self.activeRunToken == runToken else { return }
-            var attempt = SendAttempt()
-            do {
-                try Task.checkCancellation()
-                try self.checkDestination()
-                for attachment in snapshot.draft.attachments {
-                    guard let data = attachment.data else { throw SendIssue("附件需重新选择") }
-                    let receipt = try await api.uploadAttachment(
-                        sessionId: sessionId, filename: attachment.filename, mime: attachment.mime, data: data
-                    )
-                    try Task.checkCancellation()
-                    guard self.drafts.matches(epoch), self.activeRunToken == runToken else { return }
-                    try self.checkDestination()
-                    attempt.receipts[attachment.id] = receipt
-                }
-                let outgoing = try OutgoingBuilder.message(snapshot, receipts: attempt.receipts)
-                if let index = self.messages.firstIndex(where: { $0.id == userMessageId }) {
-                    self.messages[index] = Transcript.userBubble(id: userMessageId, content: outgoing)
-                }
-                attempt.submitted = true
-                self.submittedRun = true
-                self.unsubmittedBubbleIDs = []
-                let stream = try await api.sendMessage(
-                    sessionId: sessionId, message: outgoing, agents: specs, idempotencyKey: idempotencyKey
-                )
-                // 返回流对象不是接收证明。只认当前轮、当前会话、带服务端消息 ID 的成功终帧。
-                for try await frame in stream {
-                    guard self.activeRunToken == runToken, self.drafts.matches(epoch), !Task.isCancelled else { break }
-                    var event = frame.event
-                    guard event.sessionId == nil || event.sessionId == sessionId else { continue }
-                    event.sessionId = sessionId
-                    attempt.receivedFrame = true
-                    if let id = frame.id, id > self.lastEventId { self.lastEventId = id }
-                    if event.type == "error" { attempt.sawError = true }
-                    if event.type == "done", !attempt.sawError, (event.messageId ?? 0) > 0,
-                       ["ok", "degraded"].contains(event.finishReason ?? "ok"),
-                       !multi || self.activeLaneAgents.contains(event.agent ?? "") {
-                        attempt.confirmedLanes.insert(event.agent ?? "")
-                        if !multi || attempt.confirmedLanes.count == specs.count {
-                            self.drafts.finish(snapshot, confirmed: true)
-                            self.activeSnapshot = nil
-                        }
-                    }
-                    if multi {
-                        if event.type == "done", let agent = event.agent, self.activeLaneAgents.contains(agent) {
-                            _ = StreamAccumulator.applyLane(
-                                event, to: &self.messages, approvals: &self.approvals, questions: &self.questions
-                            )
-                            self.activeLaneAgents.remove(agent)
-                            if self.activeLaneAgents.isEmpty {
-                                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
-                            }
-                        } else if !StreamAccumulator.applyLane(
-                            event, to: &self.messages, approvals: &self.approvals, questions: &self.questions
-                        ) && (event.agent ?? "").isEmpty {
-                            // 不带 agent 的轮级帧（审批/提问/usage）仍走单栏归并；带了 agent
-                            // 但栏已收尾的帧（迟到 delta / 重复 done）丢掉，不污染其它栏。
-                            StreamAccumulator.apply(
-                                event, to: &self.messages, approvals: &self.approvals, questions: &self.questions
-                            )
-                        }
-                    } else {
-                        StreamAccumulator.apply(
-                            event,
-                            to: &self.messages,
-                            approvals: &self.approvals,
-                            questions: &self.questions
-                        )
-                    }
-                    self.handleUIFrame(event)
-                    if let usage = StreamAccumulator.usageFrom(event) {
-                        self.turnOutputTokens += usage.output
-                        self.turnInputTokens += usage.input
-                        self.turnCacheReadTokens += usage.cacheRead
-                        self.turnCacheWriteTokens += usage.cacheWrite
-                    }
-                    if event.type == "error" {
-                        self.errorMessage = event.message ?? "请求失败"
-                        self.lastErrorCode = event.code
-                        self.lastErrorScope = event.scope
-                        self.lastErrorDetail = event.detail
-                    }
-                    if event.type == "done", let used = event.contextUsedTokens {
-                        self.contextUsage = ContextUsage(
-                            used: used,
-                            total: event.contextTotalTokens ?? self.contextUsage.total
-                        )
-                    }
-                }
-                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
-            } catch {
-                guard self.drafts.matches(epoch), self.activeRunToken == runToken else { return }
-                let cancelled = error is CancellationError || (error as? FachuanAPIError) == .cancelled
-                if !cancelled { self.errorMessage = Self.errorMessage(for: error) }
-                if !attempt.submitted {
-                    self.removeLocalTurn(userMessageId: userMessageId, assistantIds: laneBubbleIds + [assistantId])
-                }
-                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
-                if attempt.receivedFrame && !cancelled && !Task.isCancelled {
-                    await self.recoverFromDisconnect(sessionId: sessionId, lastEventId: self.lastEventId)
-                }
-            }
-        }
-    }
-
-    /// 撤掉本轮本地未落库的气泡（用户气泡 + 各栏占位）。
-    private func removeLocalTurn(userMessageId: String, assistantIds: [String]) {
-        let ids = Set([userMessageId] + assistantIds)
-        messages.removeAll { ids.contains($0.id) }
-    }
-
-    /// `ui_action` / `ui_snapshot_request` 帧：置横幅、回执。原生端只支持打开 Copilot。
-    private func handleUIFrame(_ event: AgentStreamEvent) {
-        let epoch = selection, turn = latestTurn
-        switch event.type {
-        case "ui_action":
-            let action = event.action ?? ""
-            uiActionBanner = (action: action, state: "running")
-            guard let callId = event.callId, !callId.isEmpty else { return }
-            let supported = action == "ui_copilot_open"
-            Task { [weak self] in
-                guard let self, self.drafts.matches(epoch), self.latestTurn == turn else { return }
-                try? await self.api.submitUiActionResult(
-                    callId: callId,
-                    outcome: supported ? "ok" : "aborted",
-                    code: supported ? "" : "unsupported",
-                    detail: supported ? "" : "原生端不支持该页面动作",
-                    observedLocation: "native"
-                )
-                guard self.drafts.matches(epoch), self.latestTurn == turn else { return }
-                self.uiActionBanner = (action: action, state: supported ? "ok" : "error")
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard self.drafts.matches(epoch), self.latestTurn == turn else { return }
-                if self.uiActionBanner?.action == action { self.uiActionBanner = nil }
-            }
-
-        case "ui_snapshot_request":
-            guard let requestId = event.requestId, !requestId.isEmpty else { return }
-            Task { [weak self] in
-                guard let self, self.drafts.matches(epoch), self.latestTurn == turn else { return }
-                try? await self.api.submitUiSnapshot(
-                    requestId: requestId,
-                    state: [:],
-                    route: "native",
-                    note: "原生端无页面状态",
-                    availableActions: [],
-                    blockedActions: [],
-                    privateState: [:]
-                )
-            }
-
-        default:
-            break
-        }
-    }
-
-    /// 仅断开本地订阅，并把未确认的稿件交回原所有者。
-    private func detachStream() {
-        streamTask?.cancel()
-        streamTask = nil
-        if let activeSnapshot { drafts.finish(activeSnapshot, confirmed: false) }
-        activeSnapshot = nil
-        activeRunToken = nil
-        submittedRun = false
-        unsubmittedBubbleIDs = []
-        isStreaming = false
-        activeLaneAgents = []
-        queuedSteers = []
-    }
-
-    public func stop() {
-        guard let turn = activeRunToken else { return }
-        let epoch = selection, shouldAbort = submittedRun
-        if !unsubmittedBubbleIDs.isEmpty {
-            messages.removeAll { unsubmittedBubbleIDs.contains($0.id) }
-        }
-        detachStream()
-        for index in messages.indices where messages[index].streaming {
-            messages[index].streaming = false
-            if messages[index].role == .assistant {
-                // 停止 = 截断：标 truncated，让「继续写」（canContinue）可用（与 Web markInterrupted 同口径）
-                messages[index].truncated = true
-            }
-        }
-        for index in messages.indices where messages[index].role == .tool {
-            if messages[index].toolState == .running || messages[index].toolState == .paused || messages[index].streaming {
-                messages[index].streaming = false
-                messages[index].toolState = .stopped
-                if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
-            }
-        }
-        guard shouldAbort, let sessionId = currentSessionId else { return }
-        let api = self.api
-        Task { [weak self] in
-            guard let self, self.drafts.isActive else { return }
-            _ = try? await api.abort(sessionId: sessionId)
-            try? await Task.sleep(nanoseconds: 400_000_000)
-            guard self.drafts.matches(epoch), self.latestTurn == turn else { return }
-            if let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil),
-               self.drafts.matches(epoch), self.latestTurn == turn {
-                self.messages = Transcript.historyToMessages(rows)
-                await self.refreshContextUsage(sessionId: sessionId)
-            }
-            await self.refreshSessions()
-        }
-    }
-
     public func refreshContextUsage(sessionId: String) async {
         let epoch = selection, turn = latestTurn
-        if currentSessionId == sessionId, let stats = try? await api.sessionStats(sessionId: sessionId),
-           drafts.matches(epoch), latestTurn == turn {
+        if currentSessionId == sessionId, !isStreaming, let stats = try? await api.sessionStats(sessionId: sessionId),
+           drafts.matches(epoch), latestTurn == turn, !isStreaming {
             contextUsage = ContextUsage(used: stats.contextUsedTokens, total: stats.contextTotalTokens)
         }
-    }
-
-    private func completeRun(sessionId: String, assistantId: String, runToken: UUID, failed: Bool) {
-        guard activeRunToken == runToken, currentSessionId == sessionId else { return }
-        if let snapshot = activeSnapshot {
-            drafts.finish(snapshot, confirmed: false)
-            activeSnapshot = nil
-            if errorMessage == nil { errorMessage = "未收到完成确认，原稿已保留。请先核对会话，避免重复提交。" }
-        }
-        unsubmittedBubbleIDs = []
-        if let index = messages.firstIndex(where: { $0.id == assistantId }) {
-            if messages[index].streaming {
-                messages[index].streaming = false
-            }
-            if failed {
-                messages[index].failed = true
-            }
-        }
-        // 收尾结算：仍在 running/paused 的工具行（断线/停止时 tool_result 不会再来）
-        for index in messages.indices where messages[index].role == .tool {
-            if messages[index].toolState == .running || messages[index].toolState == .paused || messages[index].streaming {
-                messages[index].streaming = false
-                messages[index].toolState = failed ? .error : .stopped
-                if messages[index].toolEndedAt == nil { messages[index].toolEndedAt = Date() }
-            }
-        }
-        activeRunToken = nil
-        streamTask = nil
-        isStreaming = false
-        activeLaneAgents = []
-        queuedSteers = []
-        Task { [weak self] in await self?.refreshSessions() }
-    }
-
-    /// 断线恢复：按 `last_event_id` 回放漏掉的控制帧（审批/提问/done 等），再把转录与
-    /// 服务端历史对齐（历史刷新会带回落库的 assistant 行）。与 Web `replayMissedFrames` 同口径。
-    private func recoverFromDisconnect(sessionId: String, lastEventId: Int) async {
-        guard currentSessionId == sessionId else { return }
-        let epoch = selection, turn = latestTurn
-        if lastEventId > 0, let events = try? await api.replayEvents(sessionId: sessionId, lastEventId: lastEventId) {
-            guard drafts.matches(epoch), latestTurn == turn else { return }
-            for var event in events where event.sessionId == nil || event.sessionId == sessionId {
-                event.sessionId = sessionId
-                StreamAccumulator.apply(event, to: &messages, approvals: &approvals, questions: &questions)
-                if event.type == "done", let used = event.contextUsedTokens {
-                    contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? contextUsage.total)
-                }
-            }
-        }
-        guard drafts.matches(epoch), latestTurn == turn else { return }
-        if let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil),
-           drafts.matches(epoch), latestTurn == turn, !rows.isEmpty || messages.isEmpty {
-            messages = Transcript.historyToMessages(rows)
-            await refreshContextUsage(sessionId: sessionId)
-        }
-        await refreshSessions()
     }
 
     // MARK: - Live controls (steer / follow-up / queue / tool cancel / regenerate)
@@ -1060,7 +567,9 @@ public final class CopilotStore {
             let receipt = try await api.cancelTool(sessionId: sessionId, toolCallId: toolCallId)
             guard drafts.matches(epoch), latestTurn == turn else { return }
             if receipt.ok {
-                if let index = messages.lastIndex(where: { $0.role == .tool && $0.toolCallId == toolCallId }) {
+                if let index = messages.lastIndex(where: {
+                    $0.role == .tool && $0.toolCallId == toolCallId && $0.localTurn == turn && $0.toolEndedAt == nil
+                }) {
                     messages[index].toolState = .stopped
                     messages[index].toolEndedAt = Date()
                 }
@@ -1072,112 +581,11 @@ public final class CopilotStore {
         }
     }
 
-    /// 重生成 / 续写（复用原提问，旧回答由服务端标 superseded；流结束后刷新历史去旧）。
-    public func regenerate(fromMessageId: Int, mode: RegenerateMode) {
-        guard let sessionId = currentSessionId, !isStreaming, !isSubmitting, !deleting.contains(sessionId) else { return }
-        guard fromMessageId > 0, let target = messages.first(where: { $0.serverId == fromMessageId && $0.role == .assistant }) else {
-            errorMessage = "这条回答还没落库，暂时不能重生成"
-            return
-        }
-        do { try checkDestination() } catch { errorMessage = error.localizedDescription; return }
-        let epoch = selection
-        let lane = target.agentKind
-        let assistantId = UUID().uuidString
-        let runToken = UUID()
-        messages.append(CopilotMessage(
-            id: assistantId, role: .assistant, content: "", streaming: true,
-            agentKind: lane, model: target.model
-        ))
-        isStreaming = true
-        errorMessage = nil
-        clearLastError()
-        activeRunToken = runToken
-        latestTurn = runToken
-        submittedRun = true
-        runSupportsSteering = supportsSteering(lane.map { [AgentSpec(kind: $0)] } ?? agentSpecs)
-        lastEventId = 0
-        uiActionBanner = nil
-        let api = self.api
-        streamTask = Task { [weak self] in
-            guard let self, self.drafts.matches(epoch), self.activeRunToken == runToken else { return }
-            var receivedFrame = false
-            do {
-                let stream = try await api.regenerate(
-                    sessionId: sessionId, fromMessageId: fromMessageId,
-                    mode: mode, agent: lane
-                )
-                for try await frame in stream {
-                    guard !Task.isCancelled, self.activeRunToken == runToken, self.drafts.matches(epoch) else { return }
-                    guard frame.event.sessionId == nil || frame.event.sessionId == sessionId else { continue }
-                    receivedFrame = true
-                    if let id = frame.id, id > self.lastEventId { self.lastEventId = id }
-                    var event = frame.event
-                    if event.sessionId == nil { event.sessionId = sessionId }
-                    StreamAccumulator.apply(event, to: &self.messages, approvals: &self.approvals, questions: &self.questions)
-                    self.handleUIFrame(event)
-                    if let usage = StreamAccumulator.usageFrom(event) {
-                        self.turnOutputTokens += usage.output
-                        self.turnInputTokens += usage.input
-                        self.turnCacheReadTokens += usage.cacheRead
-                        self.turnCacheWriteTokens += usage.cacheWrite
-                    }
-                    if event.type == "error" {
-                        self.errorMessage = event.message ?? "重生成失败"
-                        self.lastErrorCode = event.code
-                        self.lastErrorScope = event.scope
-                        self.lastErrorDetail = event.detail
-                    }
-                    if event.type == "done", let used = event.contextUsedTokens {
-                        self.contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? self.contextUsage.total)
-                    }
-                }
-                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
-                // 服务端是真相：superseded 旧气泡与新主键都在那边 → 重拉历史
-                if self.drafts.matches(epoch), self.latestTurn == runToken,
-                   let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil),
-                   self.drafts.matches(epoch), self.latestTurn == runToken {
-                    self.messages = Transcript.historyToMessages(rows)
-                }
-            } catch is CancellationError {
-                if !receivedFrame, self.activeRunToken == runToken { self.messages.removeAll { $0.id == assistantId } }
-                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: false)
-            } catch {
-                let cancelled = (error as? FachuanAPIError) == .cancelled
-                if self.activeRunToken == runToken, self.currentSessionId == sessionId {
-                    self.errorMessage = Self.errorMessage(for: error)
-                }
-                if !receivedFrame, self.activeRunToken == runToken { self.messages.removeAll { $0.id == assistantId } }
-                self.completeRun(sessionId: sessionId, assistantId: assistantId, runToken: runToken, failed: !cancelled)
-            }
-        }
-    }
-
     // MARK: - Approvals / questions
 
     public func loadPending() async {
-        guard isScopeConfirmed, let sessionId = currentSessionId else { return }
-
-        let epoch = selection, turn = latestTurn
-        let pendingApprovalRows = try? await api.pendingApprovals()
-        guard drafts.matches(epoch), latestTurn == turn, !Task.isCancelled else { return }
-        if let pendingApprovalRows {
-            // 严格相等：审批是合规闸门，缺 session_id 的项宁可丢弃也不能跨会话展示
-            for approval in pendingApprovalRows where approval.sessionId == sessionId {
-                if !approvals.contains(where: { $0.approvalId == approval.approvalId }) {
-                    approvals.append(approval)
-                }
-            }
-        }
-
-        let pendingQuestionRows = try? await api.pendingQuestions()
-        guard drafts.matches(epoch), latestTurn == turn, !Task.isCancelled else { return }
-        if let pendingQuestionRows {
-            for question in pendingQuestionRows where question.sessionId == sessionId {
-                if !questions.contains(where: { $0.questionId == question.questionId }) {
-                    questions.append(question)
-                }
-            }
-        }
+        guard isScopeConfirmed, currentSessionId != nil else { return }
+        await refreshPending(in: runtime)
     }
 
     /// 给一条已落库消息点赞/点踩（`rating`: `up` / `down` / `none`）。
@@ -1206,6 +614,7 @@ public final class CopilotStore {
             )
             guard drafts.matches(epoch) else { return }
             if result.success {
+                runtime.decided.insert(approval.approvalId)
                 approvals.removeAll { $0.approvalId == approval.approvalId }
             } else {
                 errorMessage = result.error ?? "审批提交失败"
@@ -1227,6 +636,7 @@ public final class CopilotStore {
             guard drafts.matches(epoch) else { return }
             if receipt.success || receipt.accepted == true {
                 // 超时后补交：后端 success=false 但 accepted=true（答案已记录，本轮已继续）
+                runtime.answered.insert(question.questionId)
                 questions.removeAll { $0.questionId == question.questionId }
                 if let note = receipt.note, !note.isEmpty {
                     errorMessage = note
@@ -1246,19 +656,13 @@ public final class CopilotStore {
         guard let sessionId = currentSessionId, !isLoadingOlder, !noMoreHistory,
               !isLoadingHistory, !isStreaming else { return }
         guard let beforeId = messages.first(where: { $0.serverId != nil })?.serverId else { return }
-        let epoch = selection
+        let epoch = selection, turn = latestTurn
         isLoadingOlder = true
         defer { if drafts.matches(epoch) { isLoadingOlder = false } }
         let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: beforeId)
-        guard drafts.matches(epoch), let rows else { return }
-        if rows.count < 200 { noMoreHistory = true }
-        let older = Transcript.historyToMessages(rows)
-        let existing = Set(messages.compactMap(\.serverId))
-        let unique = older.filter { item in
-            guard let serverId = item.serverId else { return true }
-            return !existing.contains(serverId)
-        }
-        messages.insert(contentsOf: unique, at: 0)
+        guard drafts.matches(epoch), turn == latestTurn, let rows else { return }
+        if rows.count < 200 { runtime.noMoreHistory = true }
+        runtime.messages = TranscriptReconciler.merge(messages, rows: rows, page: .older, superseded: runtime.superseded)
     }
 
     // MARK: - Background tasks
@@ -1413,7 +817,7 @@ public final class CopilotStore {
     public func invalidate() {
         guard drafts.isActive else { return }
         stopPolling()
-        detachStream()
+        runs.remove(where: { _ in true }, drafts: drafts)
         for task in pendingSubmissions.values { task.cancel() }
         pendingSubmissions.removeAll()
         drafts.invalidate()
@@ -1438,14 +842,14 @@ public final class CopilotStore {
     }
 
     private func clearLastError() {
-        lastErrorCode = nil
-        lastErrorScope = nil
-        lastErrorDetail = nil
+        runtime.lastErrorCode = nil
+        runtime.lastErrorScope = nil
+        runtime.lastErrorDetail = nil
     }
 
     // MARK: - Helpers
 
-    private static func errorMessage(for error: Error) -> String {
+    static func errorMessage(for error: Error) -> String {
         if let apiError = error as? FachuanAPIError {
             return apiError.errorDescription ?? "请求失败"
         }

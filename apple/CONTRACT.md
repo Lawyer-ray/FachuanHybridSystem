@@ -26,7 +26,13 @@ apple/
 │   │   ├── DraftBook.swift        # 编辑区、未确认快照与 DraftStorage 接口
 │   │   ├── OutgoingBuilder.swift  # 发送快照、校验与纯组装
 │   │   ├── CopilotStore+Drafts.swift
-│   │   └── CopilotStore.swift     # 会话选择、提交与流式状态
+│   │   ├── RunRegistry.swift       # 登录内单活订阅、会话运行态与界面进度
+│   │   ├── CopilotStore+Runs.swift # 首发、上传、普通重试与重生成
+│   │   ├── CopilotStore+Events.swift
+│   │   ├── CopilotStore+Recovery.swift
+│   │   ├── StreamAccumulator.swift # 按轮与栏归并事件
+│   │   ├── TranscriptReconciler.swift # 分页与落库对账
+│   │   └── CopilotStore.swift     # 会话选择、提交与当前会话投影
 │   ├── Sources/FachuanKitUI/      # ui-bot lane（SwiftUI 视图，不直接依赖 CopilotStore）
 │   └── Tests/FachuanKitTests/     # 各自写自己模块的测试（文件名前缀区分）
 ├── Tests/Bot/                     # 无宿主 macOS 装配测试（FachuanBotTests）
@@ -75,7 +81,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 \n
 ```
 
-- 读法：按空行切帧，`data:` 行拼 JSON（可能有 `id:` 行；`id` 是断线回放游标，可忽略）。
+- 读法：按空行切帧，`data:` 行拼 JSON。可选 `id:` 是会话级控制帧游标；每轮从零开始，只记录本轮已接收的有效编号。没有游标时直接核对历史和待办，不推断正文可续接。
 - 15 种 `type`（见 `frontend/src/features/copilot/sse-events.ts`，Swift 侧 `AgentStreamEvent` 已建模）：
   `meta` / `activity` / `delta` / `thinking` / `tool_call` / `tool_result` / `tool_cancelled` /
   `approval_request` / `usage` / `question_request` / `ui_action` / `ui_snapshot_request` /
@@ -139,14 +145,23 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 ### kit-state（`Sources/FachuanKit/`）
 
-#### 草稿与提交（A0–A2）
+#### 草稿与提交（A0–A3）
 
 - `AccountNamespace` 由 API 的 scheme、host、有效端口、网络层实际部署路径、稳定用户 ID 和可选租户 ID 生成。身份不可靠时分配本次登录的独立内存空间，不读取历史档案。`DraftKey` 再加会话 ID 或独立本地 UUID、业务种类和 ID；重命名不换键，`task` 按案件优先、合同次之确定业务。未知归属不等于通用对话。
 - `ComposerDraft` 统一文字、`DraftAttachment`、`MentionCandidate`、`SelectionQuote` 与模式。每次有效编辑增加 `revision`。`SelectionEpoch` 绑定登录和选择代次；`DraftOwner` 另含编辑器 ID，过期的文件面板、拖放、粘贴、搜索与目录结果不能写下一稿，往返同一会话也不例外。
 - `DraftBook` 持有活动稿、上次选择和待确认快照。打字合并写入，切换、提交、进入后台和退登时立即封存。`beginSelection` 同步清旧投影；会话元数据与历史响应前后归属匹配才恢复。只有确认删除才释放该会话的草稿和待发项。未经确认的全局旧偏好不读取、不销毁。
-- 发送按钮、⌘↩、快捷卡、后台、插话和追问都走 `SendIntent → validate → SendSnapshot`。确认预览时复核所有者、版本、业务和模型。`SendSnapshot` 冻结原稿、业务锚、模式、AgentSpec、轮次 ID 及普通消息幂等键；`SendAttempt` 另记上传、连接和帧处理进度。已有草稿时快捷卡只预填。
+- 发送按钮、⌘↩、快捷卡、后台、插话和追问都走 `SendIntent → validate → SendSnapshot`。确认预览时复核所有者、版本、业务和模型。`SendSnapshot` 冻结原稿、业务锚、模式、AgentSpec、操作 ID 及普通消息幂等键；`SessionRun.id` 是另一个每次订阅都会改变的标识。已有草稿时快捷卡只预填。
+- 新建入口调用 `startDraft(scope:)`。普通首发的 `ensureSession` 按本地稿单飞，返回的非空 ID 需为新会话、未归档且归属一致；`bindLocal` 同步迁移本轮待发快照及下一稿，绑定不抢回已切走的选择。创建结果未知先刷新列表，不自动认领或重发。
 - 普通消息可发同一业务的材料，不支持跨业务授权或从历史复用上传 ID。后台仅默认配置纯文本，由任务接口创建独立会话。插话/追问仅当前支持排队的运行、纯文本；`success` 且 `queued` / `follow_up` 才显示可撤回，`handled` 不加入队列。模式不支持则原稿不变，提示改用普通发送。
-- 先保存快照，再创建独立编辑区。流对象和 EOF 都不是接收证明。普通消息要求本轮无错误、匹配会话且带正数 `message_id` 的成功 `done`（多栏按栏确认）；后台需有效任务与会话 ID 和受支持的已接收状态。只清匹配版本的快照。失败时下一稿未动则恢复；有新稿则保留待发项，用户可查看并在输入框为空时显式取回，绝不自动重发。
+- 先保存快照，再创建独立编辑区。上传失败时下一稿未动则恢复；有新稿则保留待发项。同一次操作、同一会话、同一版本才复用内存中的逐件回执。已提交的请求不会自动填回编辑器。`retrySend` 只允许安全情形下用户主动重试，遵守限流等待，沿用原键、原归属与原载荷，普通消息 JSON 按键排序。取回编辑后另发是新的操作。
+- 流对象和 EOF 都不是接收证明。普通消息要求本轮无错误、匹配会话且带正数 `message_id` 的成功 `done`（多栏逐栏确认）；后台需有效任务与会话 ID 和受支持的已接收状态。只清匹配版本的快照。`duplicate_message`、未确认的工具活动、建会话、任务、重生成等不能借消息幂等重复执行。
+
+#### 运行、停止与对账（A4）
+
+- `RunRegistry` 属于一次登录，每个已验证 `DraftKey` 投影一个 `SessionRuntime`，`SessionRun` 保存本轮订阅、游标、各栏占位、服务端 `run_id` 映射、用量与回执。首版一个普通订阅槽；可以浏览别的会话，不用取消原订阅模拟并发。
+- 离开已提交的会话不请求中止。用户点 `stop()` 时冻结原会话，上传阶段只取消本地工作；已提交只请求一次 `abort`，返回前锁住发送。`409/not_running` 与超时都查历史，结果未知且没有终帧时不在该会话开启下一轮。
+- `synchronize` 不发业务写请求。仅在有游标时补控制帧，回放不执行 UI 动作、工具、计费或追加 delta；待办按会话和业务 ID 去重。即使没有回放，仍拉历史和待办。已有终帧但正文未到时最多再补查两次，再交给用户手动检查。
+- `TranscriptReconciler` 按服务器 ID 合并已展示消息、最新页和更早页。保留原 SwiftUI ID、旧页、未确认轮及半截正文。不用相同文字匹配用户提问，保留可展开的本地副本。重生成成功且拿到对应正文才替换目标、排除已替代编号；失败仍保留原答。
 
 - `public enum Transcript`：
   - `static func historyToMessages(_ rows: [AgentHistoryMessage]) -> [CopilotMessage]`
@@ -155,12 +170,12 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
   - `static func appendAttachmentBlock(_ message: String, filename: String, attachmentId: String) -> String`
 - `public enum StreamAccumulator`（纯函数式、可测）：
   - `static func apply(_ event: AgentStreamEvent, to messages: inout [CopilotMessage], approvals: inout [PendingApproval], questions: inout [PendingQuestion])`
-  - 规则：`delta` 追加到最后一条 streaming assistant 的 `content`；`thinking` 追加 `thinking` 并把 `thinkingDone=false`；
+  - 正式流和回放按本轮与指定栏的气泡 ID 归并，兼容的单栏 `apply` 才取最后一条流式回答。`delta` 追加 `content`；`thinking` 追加 `thinking` 并把 `thinkingDone=false`；
     首个 `delta` 到达后 `thinkingDone=true`；`tool_call` 追加一条 `role: .tool`（`streaming=true`）；
     `tool_result` 按 `tool_call_id` 找对应 tool 消息回填 `content/truncated=false/streaming=false`，无则新建；
     `tool_cancelled` 标记对应 tool 消息 `streaming=false`；`approval_request` 追加 `PendingApproval`（带 `sessionId`）；
     `question_request` 追加 `PendingQuestion`（带 `sessionId`、`timeoutSeconds`）；`citations` 合并进当前 assistant 的 `citations`（按 `citeNo` 去重后到覆盖）；
-    `usage` 更新 `CopilotStore` 的 turn 统计（可返回给调用方）；`error` 给当前 assistant 标 `failed=true` 并把 message 作为系统提示存 `failureMessage`；
+    `usage` 只计入所属轮的现场统计；`error` 给对应栏标 `failed=true`，错误提示属于原会话的 `errorMessage`；
     `done` 收尾：`streaming=false`、回填 `serverId = message_id`、`finishReason`；`activity(status=thinking)` 不产生消息。
 - `public @MainActor @Observable final class CopilotStore`（Swift 6 Observation，`import Observation`）：
   - `init(api: any CopilotAPI, account: AccountNamespace = .temporary, storage: (any DraftStorage)? = nil)`
@@ -177,7 +192,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
   - `BotChatView.swift`：消息列表（user 气泡右、assistant 左、tool 行折叠）、空态、流式光标
   - `MessageRow.swift`：assistant 正文用 AttributedString markdown 渲染（`AttributedString(markdown:)` / TextKit2 方案可后续升级；
     引用角标 `[Kn]` 高亮可点击、代码块等宽、思考折叠、`failed/truncated` 标记、`serverId` 才显示赞/踩）
-  - `BotComposerInput.swift`：接收整稿、文字/模式 Binding、预览、恢复和材料动作。`SendReview` 查看当次快照，确认时不重新读取输入拼报文。
+  - `BotComposerInput.swift`：接收整稿、文字/模式 Binding、预览、恢复和材料动作。`SendReview` 查看当次快照，确认时不重新读取输入拼报文。`RunStatusView.swift` 按本轮 ID 展示逐件进度、核对、重试、等待时间或返回运行中会话的入口。
   - `ComposerView.swift`：多行 `TextEditor`、发送/停止和附件按钮，提交统一为 `onSubmit(SendMode)`；按 PIT-006 不把裸 Enter 当发送。
   - `ApprovalSheet.swift`：工具名、riskLevel 徽标、toolArgs 预览、拒绝理由输入、同意/拒绝按钮（`needs_second_confirmation` 时同意需二次确认）
   - `QuestionSheet.swift`：按 `QuestionSpec` 渲染单选/多选/自由文本/comment，提交/跳过
@@ -253,13 +268,13 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 ### `CopilotStore` 新增状态与动作
 
-- 轮询与后台：`background: BackgroundOut?`、`refreshBackground()`、`startPolling(intervalNanoseconds:)` / `stopPolling()` / `pollingRequested`（**默认不自动启动**，`BotTabView` 的 `.task` 调 `startPolling()`）、`refreshSessions()`（completeRun / recoverFromDisconnect / stop / submitTask / cancelTask 后静默刷新）。
+- 轮询与后台：`background: BackgroundOut?`、`refreshBackground()`、`startPolling(intervalNanoseconds:)` / `stopPolling()` / `pollingRequested`（**默认不自动启动**，`BotTabView` 的 `.task` 调 `startPolling()`）、`refreshSessions()`（正常完成、对账或提交/取消任务后静默刷新）。
 - 历史与错误：`isLoadingOlder` / `noMoreHistory` / `loadOlderHistory()`（首条 `serverId` 作 `before_id`，`< 200` 判到底）、`lastErrorCode` / `lastErrorScope` / `lastErrorDetail` / `dismissError()`。
 - 域能力：`skills` / `loadSkills()` / `toggleSkill`、`usage` / `loadUsage(days:)`、`loadFolderEntries(scope:subpath:)` / `loadScopeFolderRows(scope:)`（根层 + 前 6 子目录，带缓存）、`globalSearch(query:)` / `globalSearchCandidates(query:)`、`submitTask(text:)`、`cancelTask()`。
-- 多栏：`selectedAgents: [AgentSpec]`（`maxAnswerAgents = 5`）、`activeLaneAgents`；`StreamAccumulator.applyLane(_:to:approvals:questions:) -> Bool`（按 `event.agent` 找 `agentKind` 匹配且 streaming 的 assistant 栏，找不到返回 false 回落旧 `apply`；旧 `apply` 签名与单栏行为逐字不变）；`done(agent)` 逐栏收尾，`activeLaneAgents` 空才 `completeRun`。
+- 多栏：`selectedAgents: [AgentSpec]`（`maxAnswerAgents = 5`）、`activeLaneAgents`。正文按 `agent` 和占位 ID 定向，错误栏、重复终帧及已关闭栏的后续帧不回落到别栏。`done(agent)` 逐栏收尾；仅服务端明确降级为主栏且其它栏未启动时去掉多余空占位。
 - `pendingQuote` / `pendingMentions` 仅为当前稿的投影。`setPendingQuote(_:for:)`、`pickMention(_:for:)`、`removeMention(at:for:)` 按输入所有者操作。提交后材料随原稿保留在快照中，不因开流而清除，确认与恢复见上文「草稿与提交」。
-- UI 帧：`uiActionBanner: (action, state)?`（`ui_copilot_open` 回 `ok`，其余 `aborted/unsupported`，1.2s 自清）；`ui_snapshot_request` 回空态（`state:[:]`, `note:"原生端无页面状态"`）；`handleUIFrame` 在 `send` 与 `regenerate` 流循环里调用。
-- 当前仍是单活流。切到其他会话或本地稿时 `activate` 只通过 `stop()` 收尾一次，只有消息已进入提交阶段才请求 `abort`；仅上传时不请求。失去归属或退出时只断开本地订阅。历史成功且归属仍匹配才回填消息、分页及业务信息。
+- UI 帧：`uiActionBanner: (action, state)?`（当前会话的 `ui_copilot_open` 回 `ok`，其余 `aborted/unsupported`，1.2s 自清）；`ui_snapshot_request` 回空态（`state:[:]`, `note:"原生端无页面状态"`）。只处理现场帧，按本轮 call/request ID 去重。
+- `activate` 只切换投影；尚在本地上传时离开会撤回未提交的工作，已提交的原会话继续订阅。失去归属或退出时只断开本地订阅。历史成功且归属仍匹配才回填消息、分页及业务信息。
 
 ### 新纯函数域（`FachuanKit/Sources/FachuanKit/`）
 
@@ -295,8 +310,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 ### 未做（边界）
 
 - 原生 Text 选区无法编程获取 → 没有「选中即引用到输入框」浮条；`replace` 走 `@` 引用 / `FolderTreeSheet`。
-- `ui_action` / `ui_snapshot_request` 只在 `send` / `regenerate` 流循环处理，断线回放（`recoverFromDisconnect`）不做回执。
-- 多栏下无 `agent` 的 tool 帧落旧 `apply`（写 nil `agentKind` 的 tool 行）。
+- `ui_action` / `ui_snapshot_request` 不在断线回放中重做回执。多栏缺 `agent` 的工具或正文帧不猜栏位。现有回放不是正文续流，多栏断线可能按截断收尾。
 - `/agent/bots`（收件人 / BotWizard）、`/review` 评审、`/synthesis` 综合结论、`/memory` 记忆抽屉未接原生 UI。
 - iOS 17 的 WebView `<input type="file">` 上传未实现（需 iOS 18.4+ `runOpenPanelWith` 或完整 `UIDocumentPicker` 委托）。
-- 普通首发还需显式建会话；逐件复用上传回执、安全重试、离开与停止解耦、非破坏式历史合并未做。当前轮询只覆盖选中会话，切换复用原轮询任务，显式新建仍会停止轮询。全局任务监控与通知点击路由另行验收。
+- 逐件回执、可复用的请求正文与当前订阅只在本次登录内有效。重启不静默重试，不假设上传回执有未声明的有效期，也不按用户文本猜测重复键命中了哪一行。当前轮询只覆盖选中会话；全局任务监控、通知点击路由及正式来源、工具交互另行验收。

@@ -15,6 +15,10 @@ public struct BotComposerInput {
     let creating: Bool
     let localDrafts: [ComposerDraft]
     let recoverable: [SendSnapshot]
+    let status: RunStatus?
+    let retry: (UUID) -> Void
+    let synchronize: (UUID) -> Void
+    let acknowledgeCreation: (UUID) -> Void
     let submit: (SendMode) -> Void
     let preview: () -> SendSnapshot?
     let confirm: (SendSnapshot) -> Void
@@ -31,6 +35,8 @@ public struct BotComposerInput {
         owner: DraftOwner?, isCurrent: @escaping () -> Bool, draft: ComposerDraft, text: Binding<String>, background: Binding<Bool>,
         scopeConfirmed: Bool, memoryOnly: Bool, submitting: Bool, creating: Bool,
         localDrafts: [ComposerDraft], recoverable: [SendSnapshot],
+        status: RunStatus? = nil, retry: @escaping (UUID) -> Void = { _ in },
+        synchronize: @escaping (UUID) -> Void = { _ in }, acknowledgeCreation: @escaping (UUID) -> Void = { _ in },
         submit: @escaping (SendMode) -> Void, preview: @escaping () -> SendSnapshot?,
         confirm: @escaping (SendSnapshot) -> Void, recover: @escaping (UUID) -> Void,
         selectLocal: @escaping (DraftKey) -> Void, quickPrompt: @escaping (String) -> Void,
@@ -49,6 +55,10 @@ public struct BotComposerInput {
         self.creating = creating
         self.localDrafts = localDrafts
         self.recoverable = recoverable
+        self.status = status
+        self.retry = retry
+        self.synchronize = synchronize
+        self.acknowledgeCreation = acknowledgeCreation
         self.submit = submit
         self.preview = preview
         self.confirm = confirm
@@ -109,7 +119,7 @@ struct SendReview: View {
                     }
                 }
                 if recovering {
-                    Text(canRecover ? "尚未确认送达，请先核对会话。恢复不会自动发送。" : "输入框已有新稿，请先处理新稿，或复制上面的内容。")
+                    Text(canRecover ? "上一轮可能已送达，请先核对。取回只还原草稿；编辑后另发是新操作，可能重复执行。" : "输入框已有新稿，请先处理新稿，或复制上面的内容。")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -117,7 +127,7 @@ struct SendReview: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(recovering ? "恢复上一稿" : "确认发送") { action(); dismiss() }
+                    Button(recovering ? "取回编辑" : "确认发送") { action(); dismiss() }
                         .disabled(recovering && !canRecover)
                 }
             }
