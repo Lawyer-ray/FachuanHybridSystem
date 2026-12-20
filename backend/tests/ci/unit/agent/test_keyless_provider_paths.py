@@ -11,12 +11,11 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from apps.agent.backends import dsh_config, gateway_cache
+from apps.agent.backends import dsh_config
 from apps.agent.backends.dsh_config import DSH_HOME_ENV
 from apps.agent.backends.gateway_cache import GatewaySettings, resolve_gateway_target
 from apps.agent.pi import model_config
