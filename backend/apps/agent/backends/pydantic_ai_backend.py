@@ -182,23 +182,23 @@ def apply_thinking_level(plan: GatewayPlan, level: str | None) -> GatewayPlan:
     if not cleaned:
         return plan
 
-    from apps.core.llm.gateway_profile import gateway_effort
+    from apps.core.llm.gateway_profile import resolve_thinking, wire_fields
 
     def _apply(candidate: ModelCandidate) -> ModelCandidate:
         if not candidate.supports_thinking:
             return candidate
-        if cleaned == "off":
-            return replace(
-                candidate,
-                thinking_wire={"chat_template_kwargs": {"thinking": False}},
-                thinking_enabled=False,
-            )
-        if not candidate.thinking_enabled:
+        # 平台总开关（``thinking_enabled``）关着时保持关，不因本轮档位重新打开。
+        if not candidate.thinking_enabled and cleaned != "off":
             return candidate
+        directives = resolve_thinking(
+            candidate.model,
+            enable_thinking=cleaned != "off",
+            level=cleaned,
+        )
         return replace(
             candidate,
-            thinking_wire={**candidate.thinking_wire, "reasoning_effort": gateway_effort(cleaned)},
-            thinking_enabled=True,
+            thinking_wire=wire_fields(directives),
+            thinking_enabled=directives.enabled,
         )
 
     return replace(

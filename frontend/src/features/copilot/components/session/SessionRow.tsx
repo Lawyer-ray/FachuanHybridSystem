@@ -120,7 +120,7 @@ export function SessionRow({
       }}
     >
       <MessageSquare className={`h-3 w-3 flex-none ${active ? 'text-foreground/70' : 'text-muted-foreground/70'}`} />
-      <span className="line-clamp-2 min-w-0 flex-1 text-balance wrap-anywhere" title={session.title || undefined}>
+      <span className="line-clamp-2 min-w-0 flex-1 wrap-anywhere" title={session.title || undefined}>
         {session.title || '未命名对话'}
       </span>
       {/* 操作浮在标题末端，不参与行高计算。否则悬停挤出第二行会把下一条会话推走。

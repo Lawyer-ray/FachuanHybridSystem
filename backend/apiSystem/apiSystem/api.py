@@ -142,6 +142,7 @@ _OPENAPI_TAGS: list[dict[str, str]] = [
     {"name": "案件工作人员", "description": "案件工作人员联系方式管理"},
     {"name": "社交登录", "description": "微信/Google 等社交平台登录"},
     {"name": "工作流引擎", "description": "诉讼工作流管理与审批"},
+    {"name": "微信来件", "description": "客户微信文件自动入卷与合同审查"},
 ]
 
 from django.conf import settings as django_settings
