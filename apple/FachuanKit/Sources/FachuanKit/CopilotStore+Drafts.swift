@@ -66,6 +66,59 @@ extension CopilotStore {
 
     public func setPendingQuote(_ quote: SelectionQuote?, for owner: DraftOwner? = nil) {
         drafts.edit(owner ?? draftOwner) { $0.quote = quote }
+        pendingQuoteReplacement = nil
+    }
+
+    /// 来源弹窗/成果区的「引用此段」：可信选段直接写入；已有另一条可信选段时
+    /// 不静默覆盖，而是记下 `pendingQuoteReplacement` 由用户显式确认/取消。
+    public func requestQuoteInsertion(_ quote: SelectionQuote, for owner: DraftOwner) {
+        guard drafts.matches(owner) else { return }
+        let outcome = EvidenceModel.prepareQuoteInsertion(
+            state: QuoteInsertionState(quote: draft.quote),
+            action: .selection(quote),
+            scope: currentScope
+        )
+        switch outcome.plan {
+        case .insert(let value), .replace(let value), .restore(let value):
+            setPendingQuote(value, for: owner)
+        case .insertText(let value):
+            appendDraftText(value, for: owner)
+        case .askReplace(let existing, let incoming):
+            let pending = PendingQuoteReplacement(existing: existing, incoming: incoming)
+            if let current = pendingQuoteReplacement, current.incoming == incoming { return }
+            pendingQuoteReplacement = pending
+        case .none, .remove:
+            break
+        }
+    }
+
+    /// 用户显式确认替换；校验仍由 `prepareQuoteInsertion` 完成，失败退化为文字摘录。
+    public func confirmQuoteReplacement(for owner: DraftOwner) {
+        guard drafts.matches(owner), let pending = pendingQuoteReplacement else { return }
+        let outcome = EvidenceModel.prepareQuoteInsertion(
+            state: QuoteInsertionState(quote: draft.quote),
+            action: .confirmReplace(pending.incoming),
+            scope: currentScope
+        )
+        switch outcome.plan {
+        case .replace(let value), .insert(let value):
+            setPendingQuote(value, for: owner)
+        case .insertText(let value):
+            appendDraftText(value, for: owner)
+        default:
+            break
+        }
+        pendingQuoteReplacement = nil
+    }
+
+    public func cancelQuoteReplacement(for owner: DraftOwner) {
+        guard drafts.matches(owner) else { return }
+        pendingQuoteReplacement = nil
+    }
+
+    private func appendDraftText(_ text: String, for owner: DraftOwner) {
+        let current = drafts.current.text
+        drafts.edit(owner) { $0.text = current.isEmpty ? text : current + "\n" + text }
     }
 
     /// 选择时即说明来源冲突；提交时再校验一次，以防从存储恢复了失效项。
@@ -122,7 +175,9 @@ extension CopilotStore {
     }
 
     var agentSpecs: [AgentSpec] {
-        if !selectedAgents.isEmpty { return Array(selectedAgents.prefix(Self.maxAnswerAgents)) }
+        // 不静默截断：超过上限由 `validate(_:)` 在发送前明确拦截，
+        // 避免用户以为 6 栏都发出去了、实际只跑了前 5 栏。
+        if !selectedAgents.isEmpty { return selectedAgents }
         guard let backend = selectedBackend else { return [] }
         let thinking = selectedThinkingLevel.isEmpty ? nil : selectedThinkingLevel
         return [AgentSpec(kind: backend, model: selectedModel, thinkingLevel: thinking)]

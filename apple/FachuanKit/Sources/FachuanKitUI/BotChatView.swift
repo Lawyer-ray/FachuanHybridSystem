@@ -66,11 +66,17 @@ public struct BotChatView: View {
     /// C2：来源弹窗的引用此段 / 文字摘录插入。
     public let onQuoteEvidence: ((SelectionQuote) -> Void)?
     public let onInsertExcerpt: ((String) -> Void)?
+    /// 已有选段时的替换确认：不能静默覆盖原选段。
+    public let quoteReplacement: PendingQuoteReplacement?
+    public let onConfirmQuoteReplacement: (() -> Void)?
+    public let onCancelQuoteReplacement: (() -> Void)?
     /// C1：成果区打开回调（传来源 K 号和当前消息引用）；宿主可忽略，由内建检查器展示。
     public let workspaceAccount: AccountNamespace
     public let onOpenSource: ((String, Int, Citation) -> Void)?
     /// D1：多答选择回调（壳层写回 store.selectedAgents）；nil 时选择器仅展示。
     public let onSelectAgents: (([AgentSpec]) -> Void)?
+    /// 当前真实参与栏（用于重开选择器时回显 Store 中的选择）。
+    public let selectedAgents: [AgentSpec]
     /// D3：案件笔记预填与发布回调。
     public let memoryTargets: [MemoryNoteTarget]
     public let onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)?
@@ -127,6 +133,7 @@ public struct BotChatView: View {
     /// C1：当前窗口的成果区状态（切会话时由壳层重置或按会话隔离）。
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
+    @State private var workspaceCitation: Citation?
     @State private var showMultiLane = false
     @State private var multiLaneSelection = MultiLaneSelection()
     @State private var showMemoryNote = false
@@ -184,9 +191,13 @@ public struct BotChatView: View {
         onCopyToNewSession: ((String) -> Void)? = nil,
         onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
         onInsertExcerpt: ((String) -> Void)? = nil,
+        quoteReplacement: PendingQuoteReplacement? = nil,
+        onConfirmQuoteReplacement: (() -> Void)? = nil,
+        onCancelQuoteReplacement: (() -> Void)? = nil,
         workspaceAccount: AccountNamespace = .temporary,
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onSelectAgents: (([AgentSpec]) -> Void)? = nil,
+        selectedAgents: [AgentSpec] = [],
         memoryTargets: [MemoryNoteTarget] = [],
         onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
         onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
@@ -258,9 +269,17 @@ public struct BotChatView: View {
         self.onCopyToNewSession = onCopyToNewSession
         self.onQuoteEvidence = onQuoteEvidence
         self.onInsertExcerpt = onInsertExcerpt
+        self.quoteReplacement = quoteReplacement
+        self.onConfirmQuoteReplacement = onConfirmQuoteReplacement
+        self.onCancelQuoteReplacement = onCancelQuoteReplacement
         self.workspaceAccount = workspaceAccount
         self.onOpenSource = onOpenSource
         self.onSelectAgents = onSelectAgents
+        self.selectedAgents = selectedAgents
+        let initialLanes = selectedAgents.map {
+            MultiLaneChoice(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel)
+        }
+        _multiLaneSelection = State(initialValue: MultiLaneSelection(lanes: initialLanes, defaultKind: selectedBackend))
         self.memoryTargets = memoryTargets
         self.onPublishMemory = onPublishMemory
         self.onConfirmMemoryFact = onConfirmMemoryFact
@@ -307,6 +326,14 @@ public struct BotChatView: View {
             .sheet(isPresented: $showFind) {
                 SessionFindSheet(messages: messages, query: $findQuery, index: $findIndex)
             }
+            .onChange(of: selectedAgents) { _, specs in
+                let lanes = specs.map {
+                    MultiLaneChoice(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel)
+                }
+                if multiLaneSelection.lanes != lanes {
+                    multiLaneSelection = MultiLaneSelection(lanes: lanes, defaultKind: selectedBackend)
+                }
+            }
             .sheet(isPresented: $showMultiLane) {
                 MultiLanePickerView(
                     selection: multiLaneSelection,
@@ -315,7 +342,8 @@ public struct BotChatView: View {
                     isBusy: isStreaming || input.submitting,
                     onToggle: { kind in
                         var next = multiLaneSelection
-                        _ = next.toggle(kind)
+                        let result = next.toggle(kind)
+                        if case .rejected = result { return }
                         multiLaneSelection = next
                         onSelectAgents?(next.lanes.map { AgentSpec(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel) })
                     },
@@ -386,7 +414,12 @@ public struct BotChatView: View {
                         onQuoteEvidence: { quote in
                             workspace.close()
                             onQuoteEvidence?(quote)
-                        }
+                        },
+                        onInsertExcerpt: { text in
+                            workspace.close()
+                            onInsertExcerpt?(text)
+                        },
+                        sourceCitation: workspaceCitation
                     )
                     .frame(minWidth: 380, minHeight: 460)
                 }
@@ -394,6 +427,14 @@ public struct BotChatView: View {
             .onChange(of: currentSessionId) { _, id in
                 workspace.switchSession(id ?? "local")
                 workspaceBodyState = .missing
+                workspaceCitation = nil
+            }
+            .onChange(of: workspaceAccount) { _, account in
+                if workspace.account != account {
+                    workspace = WindowWorkspaceState(account: account, session: currentSessionId ?? "local")
+                    workspaceBodyState = .missing
+                    workspaceCitation = nil
+                }
             }
             .sheet(item: pendingQuestionBinding) { pending in
                 QuestionSheet(
@@ -567,6 +608,9 @@ public struct BotChatView: View {
             // 首行选段或已选材料（@ 引用 / 附件）有内容时才出现材料区。
             if input.draft.hasMaterials {
                 VStack(spacing: 0) {
+                    if let pending = quoteReplacement {
+                        quoteReplacementBar(pending)
+                    }
                     if let quote = input.draft.quote {
                         QuotedBar(quote: quote, onRemove: input.removeQuote)
                     }
@@ -659,6 +703,38 @@ public struct BotChatView: View {
             .padding(.horizontal, FachuanSpacing.lg)
             .padding(.top, FachuanSpacing.xs)
         }
+    }
+
+    /// askReplace：已有选段与新选段都列出来，由用户决定替换或保留原选段。
+    private func quoteReplacementBar(_ pending: PendingQuoteReplacement) -> some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            Text("已有一段引用，是否替换？")
+                .font(FachuanType.meta.weight(.medium))
+                .foregroundStyle(FachuanColor.foreground)
+            Text("当前：\(pending.existing.name) · \(pending.existing.text)")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .lineLimit(2)
+            Text("新的：\(pending.incoming.name) · \(pending.incoming.text)")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .lineLimit(2)
+            HStack(spacing: FachuanSpacing.sm) {
+                Button("替换") { onConfirmQuoteReplacement?() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(onConfirmQuoteReplacement == nil)
+                Button("保留原选段") { onCancelQuoteReplacement?() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(onCancelQuoteReplacement == nil)
+            }
+        }
+        .padding(FachuanSpacing.sm)
+        .frame(maxWidth: 780, alignment: .leading)
+        .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .padding(.horizontal, FachuanSpacing.lg)
+        .accessibilityIdentifier("bot.quote.replacement")
     }
 
     private func draftLabel(_ draft: ComposerDraft) -> String {
@@ -789,10 +865,13 @@ public struct BotChatView: View {
                 }
                 Divider()
                 Button("导出 Markdown") { exportSession(markdown: true) }
+                    .disabled(messages.isEmpty)
                 Button("导出纯文本") { exportSession(markdown: false) }
+                    .disabled(messages.isEmpty)
                 Button("导出 Markdown（含思考与工具）") {
                     exportSession(markdown: true, includeThinking: true, includeTools: true)
                 }
+                .disabled(messages.isEmpty)
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(FachuanType.meta)
@@ -800,8 +879,7 @@ public struct BotChatView: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .disabled(messages.isEmpty)
-            .help("导出当前会话为 Markdown / 纯文本")
+            .help("参与者、案件笔记与导出")
         }
         .padding(.horizontal, FachuanSpacing.lg)
         .frame(height: 34)
@@ -1124,12 +1202,15 @@ public struct BotChatView: View {
             guard scope.kind != .chat, let refId = scope.refId, refId > 0 else { return nil }
             return WorkspaceOwner(kind: scope.kind == .caseGroup ? .caseGroup : .contract, id: refId)
         }()
-        if workspace.session != session {
+        // 账号或会话变化必须重建命名空间：新本地稿的 session 常量是 "local"，
+        // 若只比 session，默认 `.temporary` 账号的旧状态会拒绝新账号的 SourceKey。
+        if workspace.session != session || workspace.account != workspaceAccount {
             workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
         }
+        workspaceCitation = citation
+        // 同一引用重开保持上次页签；不要无条件覆盖回原文。
         _ = workspace.openCitation(key, citation: citation, trustedOwner: trustedOwner)
         workspaceBodyState = workspace.currentBody ?? .missing
-        workspace.selectTab(.original)
     }
 
     @ViewBuilder

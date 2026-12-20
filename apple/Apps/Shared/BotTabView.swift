@@ -145,9 +145,12 @@ private struct CopilotScreen: View {
                   store.draftOwner == owner else { return FolderEntries(browsable: false, message: "目录不可达") }
             return entries
         }
+        // 本机偏好按 `AccountNamespace` 隔离：用户名可能改名或在不同部署/租户重名，
+        // 不能作为跨部署/跨账号的 UserDefaults 键。
+        let accountKey = store.draft.key.account.identifier
         let commandContext = SessionCommandContext(
             windowToken: commandWindowToken,
-            accountKey: model.user?.username,
+            accountKey: accountKey,
             pendingSessionIds: pendingSessionIDs,
             runningSessionIds: runningSessionIDs,
             onLoadFolder: loadFolder
@@ -305,33 +308,27 @@ private struct CopilotScreen: View {
             },
             onQuoteEvidence: { quote in
                 guard store.selection == epoch, store.draftOwner == owner else { return }
-                let outcome = EvidenceModel.prepareQuoteInsertion(
-                    state: QuoteInsertionState(quote: store.draft.quote),
-                    action: .selection(quote),
-                    scope: store.currentScope
-                )
-                switch outcome.plan {
-                case .insert(let value), .replace(let value), .restore(let value):
-                    store.setPendingQuote(value, for: owner)
-                case .insertText(let value):
-                    store.setDraftText(store.draft.text.isEmpty ? value : store.draft.text + "\n" + value, for: owner)
-                case .askReplace(let existing, let incoming):
-                    // 已有选段：先确认替换，不默默覆盖。
-                    store.setPendingQuote(incoming, for: owner)
-                    _ = existing
-                case .none, .remove:
-                    break
-                }
+                store.requestQuoteInsertion(quote, for: owner)
             },
             onInsertExcerpt: { text in
                 guard store.selection == epoch, store.draftOwner == owner else { return }
                 let current = store.draft.text
                 store.setDraftText(current.isEmpty ? text : current + "\n" + text, for: owner)
             },
+            quoteReplacement: store.pendingQuoteReplacement,
+            onConfirmQuoteReplacement: {
+                guard store.selection == epoch, store.draftOwner == owner else { return }
+                store.confirmQuoteReplacement(for: owner)
+            },
+            onCancelQuoteReplacement: {
+                guard store.selection == epoch, store.draftOwner == owner else { return }
+                store.cancelQuoteReplacement(for: owner)
+            },
             workspaceAccount: store.draft.key.account,
             onSelectAgents: { specs in
                 store.selectedAgents = specs
             },
+            selectedAgents: store.selectedAgents,
             memoryTargets: {
                 var targets: [MemoryNoteTarget] = []
                 if let scope = store.currentScope, let id = scope.refId, id > 0 {
@@ -342,11 +339,11 @@ private struct CopilotScreen: View {
             }(),
             onPublishMemory: { draft in
                 // 只预填/本地发布由纯模型判定；真实写接口在 D3 联调前保持关闭。
-                var service = MemoryNoteService(notes: [], currentUserID: model.user?.username, canPublish: false)
+                var service = MemoryNoteService(notes: [], currentUserID: accountKey, canPublish: false)
                 return service.publish(draft)
             },
             onConfirmMemoryFact: { draft in
-                var service = MemoryNoteService(notes: [], currentUserID: model.user?.username, canPublish: false, canConfirmFacts: false)
+                var service = MemoryNoteService(notes: [], currentUserID: accountKey, canPublish: false, canConfirmFacts: false)
                 return service.confirmFact(draft, noteID: draft.existingNoteID ?? "")
             },
             approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
@@ -356,7 +353,7 @@ private struct CopilotScreen: View {
                 .compactMap { entry in entry.key.kind == .question ? (entry.key.itemID, entry) : nil },
                 uniquingKeysWith: { first, _ in first }),
             windowToken: commandWindowToken,
-            accountKey: model.user?.username,
+            accountKey: accountKey,
             pendingSessionIds: pendingSessionIDs,
             runningSessionIds: runningSessionIDs,
             onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
@@ -377,7 +374,7 @@ private struct CopilotScreen: View {
         .overlay {
             if scenePhase != .active {
                 PrivacyShieldView(state: PrivacyShieldState(
-                    accountID: model.user?.username,
+                    accountID: accountKey,
                     phase: scenePhase == .active ? .active : .background,
                     isDeviceLocked: false,
                     isUnlocked: true

@@ -153,7 +153,9 @@ final class SessionRun {
         replacement = nil
         userID = UUID().uuidString
         let lanes = agents.count > 1 ? agents.map(\.kind) : [""]
-        bubbles = Dictionary(uniqueKeysWithValues: lanes.map { ($0, UUID().uuidString) })
+        // 发出前 `CopilotStore.validate` 已经拒绝重复 kind；这里再防御一次，
+        // 避免异常/旧状态让 `Dictionary(uniqueKeysWithValues:)` 直接运行时崩溃。
+        bubbles = Dictionary(lanes.map { ($0, UUID().uuidString) }, uniquingKeysWith: { first, _ in first })
         let prior = previous?.sendID == snapshot.id ? previous : nil
         let reusable = prior?.receipts ?? [:]
         receipts = reusable

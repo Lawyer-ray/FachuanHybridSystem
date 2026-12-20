@@ -521,4 +521,22 @@ final class EvidenceModelTests: XCTestCase {
         XCTAssertEqual(EvidenceView.insertExcerptActionTitle, "作为文字摘录插入")
         XCTAssertEqual(EvidenceView.copyActionTitle, "复制")
     }
+
+    func testNormalizeCitationsHandlesDuplicateCiteNoConflictAndDisplay() {
+        let first = Citation(citeNo: 1, kind: "contract", refId: 7, name: "合同.pdf", page: 3, text: "甲方")
+        let conflicting = Citation(citeNo: 1, kind: "contract", refId: 7, name: "合同.pdf", page: 4, text: "乙方")
+        let normalized = EvidenceModel.normalizeCitations([first, conflicting])
+        XCTAssertEqual(normalized.count, 1)
+        XCTAssertTrue(normalized[0].conflict)
+        XCTAssertEqual(normalized[0].displayName, "来源冲突")
+        XCTAssertEqual(normalized[0].kindLabel, "冲突")
+        XCTAssertNil(normalized[0].excerptText, "冲突项不能插入或引用")
+
+        // 同号同内容去重，保留首个位置。
+        let dup = EvidenceModel.normalizeCitations([first, first])
+        XCTAssertEqual(dup.count, 1)
+        XCTAssertFalse(dup[0].conflict)
+        XCTAssertEqual(dup[0].displayName, "合同.pdf")
+        XCTAssertEqual(dup[0].excerptText, "甲方")
+    }
 }

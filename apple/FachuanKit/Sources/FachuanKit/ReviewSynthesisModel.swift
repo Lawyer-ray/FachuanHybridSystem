@@ -1890,17 +1890,22 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
     public var candidates: Int?
     public var how: String?
     public var author: String?
-    public var revIds: [String]?
+    /// 后端 `DocWriteResultOut.rev_ids` 是 `list[int]`；旧版误写 `[String]` 会让真实
+    /// 成功回执在客户端解码失败（被当成失败/待核对）。
+    public var revIds: [Int]?
+    public var commentIds: [Int]?
     public var fileUrl: String?
     public var mirrorToCanvas: Bool?
     public var failedIndex: Int?
     public var count: Int?
-    public var failures: [String]?
+    /// 后端为 `list[dict[str, Any]]`（含 index/reason），不是字符串数组。
+    public var failures: [JSONValue]?
     public var wroteDisk: Bool?
-    public var patches: [String]?
+    /// 后端为 `list[dict[str, str]]`（orig/sug），不是字符串数组。
+    public var patches: [JSONValue]?
     private enum CodingKeys: String, CodingKey {
-        case applied, mode, reason, candidates, how, author, revIds, fileUrl, mirrorToCanvas,
-             failedIndex, count, failures, wroteDisk, patches
+        case applied, mode, reason, candidates, how, author, revIds, commentIds, fileUrl,
+             mirrorToCanvas, failedIndex, count, failures, wroteDisk, patches
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1910,14 +1915,15 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
         candidates = try c.decodeIfPresent(Int.self, forKey: .candidates)
         how = try c.decodeIfPresent(String.self, forKey: .how)
         author = try c.decodeIfPresent(String.self, forKey: .author)
-        revIds = try c.decodeIfPresent([String].self, forKey: .revIds)
+        revIds = try c.decodeIfPresent([Int].self, forKey: .revIds)
+        commentIds = try c.decodeIfPresent([Int].self, forKey: .commentIds)
         fileUrl = try c.decodeIfPresent(String.self, forKey: .fileUrl)
         mirrorToCanvas = try c.decodeIfPresent(Bool.self, forKey: .mirrorToCanvas)
         failedIndex = try c.decodeIfPresent(Int.self, forKey: .failedIndex)
         count = try c.decodeIfPresent(Int.self, forKey: .count)
-        failures = try c.decodeIfPresent([String].self, forKey: .failures)
+        failures = try c.decodeIfPresent([JSONValue].self, forKey: .failures)
         wroteDisk = try c.decodeIfPresent(Bool.self, forKey: .wroteDisk)
-        patches = try c.decodeIfPresent([String].self, forKey: .patches)
+        patches = try c.decodeIfPresent([JSONValue].self, forKey: .patches)
     }
 }
 

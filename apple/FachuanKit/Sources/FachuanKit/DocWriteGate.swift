@@ -137,9 +137,12 @@ public struct WritePreflight: Equatable, Sendable {
         guard normalizedOwnerKind == "case" || normalizedOwnerKind == "contract", ownerID > 0 else {
             return false
         }
-        let path = subpath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty, path != "." else { return false }
-        return !path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+        // 与 DocumentKey 共用同一套可信相对路径判定：反斜杠、绝对路径、控制字符、
+        // 空段与 `..` 全部拒绝；不能只按 "/" 切分而放过 `..\\evil.docx`。
+        // 必须按原始 subpath 校验：带前后空格或反斜杠的路径即使 trim 后像相对路径，
+        // 也不能交给写回接口当作可信文件锚。
+        guard let trusted = DocumentKey.trustedSubpath(subpath), trusted == subpath else { return false }
+        return true
     }
 
     /// 写回默认关闭：不传 settings 时一定先被 `.writeBackDisabled` 阻断。
@@ -192,12 +195,15 @@ public struct WriteReceipt: Equatable, Sendable, Decodable {
         self.httpStatus = httpStatus
     }
 
+    // 注意：FachuanJSON.decoder() 启用了 .convertFromSnakeCase，JSON 键在进入
+    // container 前已被转成 camelCase（如 wrote_disk → wroteDisk）；CodingKeys 的
+    // rawValue 必须与转换后的键一致，不能再写回 snake_case，否则字段会静默落空。
     private enum CodingKeys: String, CodingKey {
         case applied
         case mode
-        case wroteDisk = "wrote_disk"
-        case mirrorToCanvas = "mirror_to_canvas"
-        case previousSeq = "previous_seq"
+        case wroteDisk
+        case mirrorToCanvas
+        case previousSeq
         case reason
     }
 
@@ -322,14 +328,16 @@ public struct SnapshotMetadata: Equatable, Sendable, Decodable {
         self.createdAt = createdAt
     }
 
+    // `.convertFromSnakeCase` 把 actor_id / created_at 等转成 actorId / createdAt；
+    //  acronym 的尾段是小写开头的 Id（不是 ID），CodingKey rawValue 必须匹配它。
     private enum CodingKeys: String, CodingKey {
         case seq
         case sha256
         case size
         case reason
-        case actorKind = "actor_kind"
-        case actorID = "actor_id"
-        case createdAt = "created_at"
+        case actorKind
+        case actorID = "actorId"
+        case createdAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -393,11 +401,11 @@ public struct SnapshotCompare: Equatable, Sendable, Decodable {
         case found
         case reason
         case seq
-        case totalParagraphs = "total_paragraphs"
-        case changedParagraphs = "changed_paragraphs"
+        case totalParagraphs
+        case changedParagraphs
         case unchanged
-        case changedIndices = "changed_indices"
-        case oldSHA256 = "old_sha256"
+        case changedIndices
+        case oldSHA256 = "oldSha256"
     }
 
     public init(from decoder: Decoder) throws {
@@ -453,7 +461,7 @@ public struct SnapshotRestoreReceipt: Equatable, Sendable, Decodable {
         case reason
         case seq
         case sha256
-        case previousSeq = "previous_seq"
+        case previousSeq
     }
 
     public init(from decoder: Decoder) throws {

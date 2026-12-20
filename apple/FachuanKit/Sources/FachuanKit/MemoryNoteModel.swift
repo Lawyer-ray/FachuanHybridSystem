@@ -203,8 +203,9 @@ public struct MemoryNoteDraft: Equatable, Sendable {
         content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// 按字符计字数（中文一字算一个），与界面上显示的字数一致。
-    public var characterCount: Int { content.count }
+    /// 按 Unicode 标量计字数，与服务端 Python `len(str)`（码点）同口径。
+    /// 用 Swift `Character` 会把 ZWJ emoji / 国旗算成 1，本地放过而服务端 400。
+    public var characterCount: Int { content.unicodeScalars.count }
 
     public var remainingCharacters: Int { Self.maxContentLength - characterCount }
 
@@ -833,14 +834,22 @@ public extension MemoryNoteWire {
             }
             return nil
         }()
+        // 服务端 `scope` 只有 lawyer/team/law_firm；项目笔记同样落 scope=lawyer，
+        // 靠 contract_id/case_id 锚点与跨项目个人记忆区分。没锚点的 lawyer 记忆
+        // 属于个人偏好/习惯，不能叫团队案件笔记；有锚点的归案件笔记。
         let classification: MemoryNoteClassification
-        if scope.lowercased().contains("personal") { classification = .personalPreference }
-        else if scope.lowercased().contains("session") { classification = .sessionTemporary }
-        else { classification = fallbackClassification }
+        if target != nil {
+            classification = .teamCaseNote
+        } else {
+            classification = .personalPreference
+        }
         let kindValue: MemoryNoteKind
         switch kind.lowercased() {
         case "fact": kindValue = .fact
         case "preference", "rule", "instruction": kindValue = .preference
+        case "procedure": kindValue = .procedure
+        case "correction": kindValue = .correction
+        case "playbook": kindValue = .procedure
         default: kindValue = .inference
         }
         return MemoryNote(

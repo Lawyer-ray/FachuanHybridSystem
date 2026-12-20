@@ -204,6 +204,17 @@ public enum QuoteInsertionAction: Equatable, Sendable {
     case switchScope(SessionScope?)
 }
 
+/// 已有选段时等待用户显式确认是否替换：`askReplace` 阶段只记录，不覆盖原选段。
+public struct PendingQuoteReplacement: Equatable, Sendable {
+    public let existing: SelectionQuote
+    public let incoming: SelectionQuote
+
+    public init(existing: SelectionQuote, incoming: SelectionQuote) {
+        self.existing = existing
+        self.incoming = incoming
+    }
+}
+
 public enum QuoteInsertionPlan: Equatable, Sendable {
     case insert(SelectionQuote)
     case askReplace(existing: SelectionQuote, incoming: SelectionQuote)

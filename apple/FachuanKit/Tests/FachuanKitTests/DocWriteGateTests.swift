@@ -214,15 +214,33 @@ final class DocWriteGateTests: XCTestCase {
     }
 
     func testReceiptDecodesSnakeCaseAndDefaults() throws {
+        // 真实网络路径走 `FachuanJSON.decoder()`（.convertFromSnakeCase）；
+        // 用裸 JSONDecoder 测会把 CodingKeys rawValue 写错的 bug 漏过去。
         let canvasJSON = #"{"applied":false,"mode":"canvas","wrote_disk":false,"mirror_to_canvas":false,"previous_seq":0}"#
-        let canvas = try JSONDecoder().decode(WriteReceipt.self, from: Data(canvasJSON.utf8))
+        let canvas = try FachuanJSON.decoder().decode(WriteReceipt.self, from: Data(canvasJSON.utf8))
         XCTAssertFalse(canvas.applied)
         XCTAssertEqual(canvas.mode, "canvas")
         XCTAssertFalse(canvas.wroteDisk)
         XCTAssertEqual(canvas.previousSeq, 0)
         XCTAssertEqual(WriteReceiptInterpreter.interpret(canvas), .canvasOnly)
 
-        let minimal = try JSONDecoder().decode(WriteReceipt.self, from: Data(#"{"applied":true}"#.utf8))
+        let diskJSON = #"{"applied":true,"mode":"disk","wrote_disk":true,"mirror_to_canvas":true,"previous_seq":7,"reason":""}"#
+        let disk = try FachuanJSON.decoder().decode(WriteReceipt.self, from: Data(diskJSON.utf8))
+        XCTAssertTrue(disk.applied)
+        XCTAssertTrue(disk.wroteDisk)
+        XCTAssertTrue(disk.mirrorToCanvas)
+        XCTAssertEqual(disk.previousSeq, 7)
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(disk), .awaitingEditor)
+
+        // 关键矛盾回执：`applied=true` 但 `wrote_disk=false` 必须解成 false，不能回落默认值 true。
+        let contradictory = try FachuanJSON.decoder().decode(
+            WriteReceipt.self,
+            from: Data(#"{"applied":true,"mode":"disk","wrote_disk":false}"#.utf8)
+        )
+        XCTAssertFalse(contradictory.wroteDisk, "wrote_disk=false 不能被默认值覆盖成 true")
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(contradictory), .needsVerification)
+
+        let minimal = try FachuanJSON.decoder().decode(WriteReceipt.self, from: Data(#"{"applied":true}"#.utf8))
         XCTAssertEqual(minimal.mode, "disk")
         XCTAssertTrue(minimal.wroteDisk)
         XCTAssertFalse(minimal.mirrorToCanvas)
@@ -245,11 +263,15 @@ final class DocWriteGateTests: XCTestCase {
           "content": "正文不应该进入时间线"
         }
         """#
-        let snapshot = try JSONDecoder().decode(SnapshotMetadata.self, from: Data(json.utf8))
+        let snapshot = try FachuanJSON.decoder().decode(SnapshotMetadata.self, from: Data(json.utf8))
         XCTAssertEqual(snapshot.seq, 3)
         let expectedShort = "abcdef123456" // pragma: allowlist secret
         XCTAssertEqual(snapshot.shortSHA, expectedShort)
-        XCTAssertEqual(snapshot.actorID, 9)
+        XCTAssertEqual(snapshot.actorKind, "ai")
+        XCTAssertEqual(snapshot.actorID, 9, "actor_id 在 convertFromSnakeCase 下必须解到 actorID")
+        XCTAssertEqual(snapshot.createdAt, "2026-12-20T10:00:00Z")
+        XCTAssertEqual(snapshot.size, 2048)
+        XCTAssertEqual(snapshot.reason, "ai_rewrite")
         XCTAssertTrue(snapshot.isMetadataOnly)
         XCTAssertTrue(snapshot.summaryText.contains("v3"))
         XCTAssertTrue(snapshot.summaryText.contains("ai_rewrite"))
@@ -273,10 +295,14 @@ final class DocWriteGateTests: XCTestCase {
           "old_sha256": "aaaa"
         }
         """#
-        let compare = try JSONDecoder().decode(SnapshotCompare.self, from: Data(json.utf8))
+        let compare = try FachuanJSON.decoder().decode(SnapshotCompare.self, from: Data(json.utf8))
         XCTAssertTrue(compare.found)
         XCTAssertTrue(compare.isParagraphLevelOnly)
         XCTAssertEqual(compare.changedIndices, [1, 4])
+        XCTAssertEqual(compare.totalParagraphs, 12)
+        XCTAssertEqual(compare.changedParagraphs, 2)
+        XCTAssertFalse(compare.unchanged)
+        XCTAssertEqual(compare.oldSHA256, "aaaa")
         XCTAssertTrue(compare.summaryText.contains("段落级对照"))
         XCTAssertFalse(compare.summaryText.contains("全文"))
         XCTAssertTrue(compare.summaryText.contains("12"))
@@ -301,6 +327,71 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertEqual(blocked, .readOnly(reason: "缺少并发保护：版本时间线保持只读，不能恢复。"))
         XCTAssertEqual(timeline.restorePlan(for: 2, concurrencyProtected: true), .ready(seq: 2))
         XCTAssertEqual(timeline.restorePlan(for: 99, concurrencyProtected: true), .unavailable(reason: "找不到第 99 版快照。"))
+    }
+
+    func testSnapshotRestoreReceiptDecodesSnakeCaseUnderFachuanJSON() throws {
+        let json = #"{"restored":true,"reason":"","seq":2,"sha256":"bbbb","previous_seq":4}"#
+        let receipt = try FachuanJSON.decoder().decode(SnapshotRestoreReceipt.self, from: Data(json.utf8))
+        XCTAssertTrue(receipt.restored)
+        XCTAssertEqual(receipt.seq, 2)
+        XCTAssertEqual(receipt.sha256, "bbbb")
+        XCTAssertEqual(receipt.previousSeq, 4, "previous_seq 不能被默认 0 吞掉")
+
+        let itemsJSON = #"{"items":[{"seq":5,"sha256":"cccc","size":10,"reason":"restore","actor_kind":"human","actor_id":3,"created_at":"2026-12-20T11:00:00Z"}]}"#
+        let list = try FachuanJSON.decoder().decode(DocSnapshotListResponse.self, from: Data(itemsJSON.utf8))
+        XCTAssertEqual(list.items.count, 1)
+        XCTAssertEqual(list.items.first?.actorID, 3)
+        XCTAssertEqual(list.items.first?.actorKind, "human")
+
+        let compareJSON = #"{"found":true,"reason":"","seq":5,"total_paragraphs":4,"changed_paragraphs":1,"unchanged":false,"changed_indices":[2],"old_sha256":""}"#
+        let compare = try FachuanJSON.decoder().decode(DocCompareResponse.self, from: Data(compareJSON.utf8))
+        XCTAssertEqual(compare.changedIndices, [2])
+        XCTAssertEqual(compare.totalParagraphs, 4)
+
+        let restoreJSON = #"{"restored":true,"reason":"","seq":1,"sha256":"dddd","previous_seq":6}"#
+        let restore = try FachuanJSON.decoder().decode(DocRestoreResponse.self, from: Data(restoreJSON.utf8))
+        XCTAssertEqual(restore.previousSeq, 6)
+        XCTAssertEqual(restore.seq, 1)
+    }
+
+    func testDocApplyResponseDecodesRealBackendShapes() throws {
+        // DocWriteResultOut: rev_ids/comment_ids 是 int 数组，failures/patches 是 dict 数组。
+        let batchJSON = #"{"applied":true,"mode":"disk","reason":"","failed_index":null,"count":2,"rev_ids":[11,12],"comment_ids":[21],"failures":[{"index":0,"reason":"x"}],"author":"ai","file_url":"/api/v1/contracts/8/folder-file?subpath=a.docx","mirror_to_canvas":false,"patches":[{"selection":"a","suggested":"b"}],"wrote_disk":true}"#
+        let batch = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(batchJSON.utf8))
+        XCTAssertTrue(batch.applied)
+        XCTAssertEqual(batch.revIds, [11, 12])
+        XCTAssertEqual(batch.commentIds, [21])
+        XCTAssertEqual(batch.failures?.count, 1)
+        XCTAssertEqual(batch.patches?.count, 1)
+        XCTAssertEqual(batch.count, 2)
+        XCTAssertEqual(batch.wroteDisk, true)
+        XCTAssertEqual(batch.fileUrl, "/api/v1/contracts/8/folder-file?subpath=a.docx")
+        XCTAssertEqual(batch.mirrorToCanvas, false)
+
+        // DocApplySpanOut 没有 wrote_disk / comment_ids / failures / patches 字段。
+        let spanJSON = #"{"applied":true,"mode":"disk","reason":"","candidates":1,"how":"unique","author":"ai","rev_ids":[5],"file_url":"/file","mirror_to_canvas":true}"#
+        let span = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(spanJSON.utf8))
+        XCTAssertTrue(span.applied)
+        XCTAssertEqual(span.revIds, [5])
+        XCTAssertNil(span.wroteDisk)
+        XCTAssertEqual(span.mirrorToCanvas, true)
+        XCTAssertEqual(span.candidates, 1)
+        XCTAssertEqual(span.how, "unique")
+
+        let failed = try FachuanJSON.decoder().decode(
+            DocApplyResponse.self,
+            from: Data(#"{"applied":false,"mode":"disk","reason":"原文不唯一","failures":[{"index":1,"reason":"not found"}]}"#.utf8)
+        )
+        XCTAssertFalse(failed.applied)
+        XCTAssertEqual(failed.reason, "原文不唯一")
+        XCTAssertEqual(failed.failures?.first?.objectValue?["reason"]?.stringValue, "not found")
+    }
+
+    func testWritePreflightRejectsRawPathWithWhitespaceOrBackslash() {
+        XCTAssertFalse(validPreflight(subpath: " 一审/合同.docx").hasFileAnchor)
+        XCTAssertFalse(validPreflight(subpath: "一审/合同.docx ").hasFileAnchor)
+        XCTAssertFalse(validPreflight(subpath: "一审\\合同.docx").hasFileAnchor)
+        XCTAssertTrue(validPreflight(subpath: "一审/合同.docx").hasFileAnchor)
     }
 
     func testRestorePlanIsIndependentFromWithdrawDecision() {

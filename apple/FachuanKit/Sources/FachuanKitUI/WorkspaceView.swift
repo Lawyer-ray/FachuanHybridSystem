@@ -13,6 +13,9 @@ public struct WorkspaceView: View {
     public let onEditDraft: ((String) -> Void)?
     public let evidenceScope: SessionScope?
     public let onQuoteEvidence: ((SelectionQuote) -> Void)?
+    public let onInsertExcerpt: ((String) -> Void)?
+    /// 当前选中的引用载荷；用于在成果区内继续「引用此段 / 作为文字摘录插入」。
+    public let sourceCitation: Citation?
 
     public init(
         state: WindowWorkspaceState,
@@ -21,7 +24,9 @@ public struct WorkspaceView: View {
         onClose: @escaping () -> Void,
         onEditDraft: ((String) -> Void)? = nil,
         evidenceScope: SessionScope? = nil,
-        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil
+        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
+        onInsertExcerpt: ((String) -> Void)? = nil,
+        sourceCitation: Citation? = nil
     ) {
         self.state = state
         self.bodyState = bodyState
@@ -30,6 +35,8 @@ public struct WorkspaceView: View {
         self.onEditDraft = onEditDraft
         self.evidenceScope = evidenceScope
         self.onQuoteEvidence = onQuoteEvidence
+        self.onInsertExcerpt = onInsertExcerpt
+        self.sourceCitation = sourceCitation
     }
 
     public var body: some View {
@@ -127,14 +134,17 @@ public struct WorkspaceView: View {
 
     @ViewBuilder
     private func originalTab(_ selection: WorkspaceSelection) -> some View {
-        if case .citation(let key) = selection.target {
-            EvidencePreviewView(
-                layer: .citationSnapshot,
-                state: bodyState.isMissing ? .noExcerpt : .excerptOnly,
-                sourceName: targetTitle,
-                excerpt: bodyState.text,
-                anchor: nil
-            )
+        if case .citation = selection.target {
+            VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+                EvidencePreviewView(
+                    layer: .citationSnapshot,
+                    state: bodyState.isMissing ? .noExcerpt : .excerptOnly,
+                    sourceName: targetTitle,
+                    excerpt: bodyState.text,
+                    anchor: nil
+                )
+                citationActions
+            }
             .padding(FachuanSpacing.sm)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
@@ -151,6 +161,55 @@ public struct WorkspaceView: View {
             }
             .padding(FachuanSpacing.md)
         }
+    }
+
+    /// C2：成果区里的引用动作。引用载荷带可信归属+路径且目标匹配时才能组成选段，
+    /// 否则只能显式作为文字摘录插入或复制，不伪造结构化引用。
+    @ViewBuilder
+    private var citationActions: some View {
+        let evidence = citationEvidence
+        let quoteResult = EvidenceModel.buildSelectionQuote(evidence: evidence, scope: evidenceScope)
+        let excerpt = bodyState.text ?? sourceCitation?.text
+        HStack(spacing: FachuanSpacing.sm) {
+            Button("引用此段") {
+                if let quote = quoteResult.quote { onQuoteEvidence?(quote) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(quoteResult.quote == nil || onQuoteEvidence == nil)
+            .help(quoteResult.quote == nil
+                ? "来源缺少可信归属或路径，只能作为文字摘录插入"
+                : "作为选段引用随下一条消息发送")
+
+            Button("作为文字摘录插入") {
+                if let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    onInsertExcerpt?(excerpt)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(excerpt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true || onInsertExcerpt == nil)
+
+            Button("复制") {
+                if let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    fachuanCopy(excerpt)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(excerpt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var citationEvidence: EvidenceItem {
+        guard let citation = sourceCitation else {
+            return EvidenceItem(citeNo: Int.max, name: targetTitle)
+        }
+        var item = EvidenceModel.normalizeCitations([citation]).first ?? EvidenceItem(citation)
+        if let text = bodyState.text, !text.isEmpty { item.text = text }
+        if item.name.isEmpty { item.name = targetTitle }
+        return item
     }
 
     private var revisionTab: some View {

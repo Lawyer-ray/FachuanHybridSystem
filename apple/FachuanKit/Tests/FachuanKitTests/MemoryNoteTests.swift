@@ -619,6 +619,57 @@ final class MemoryNoteTests: XCTestCase {
         XCTAssertTrue(warning?.contains("不要写不该给同事看的内容") == true)
     }
 
+    func testLengthBoundaryCountsUnicodeScalarsLikeServerPythonLen() {
+        // 服务端 `len(str)` 按码点计；ZWJ emoji / 国旗在 Swift `Character` 里是 1，
+        // 但 Python 是多个码点。本地必须提前拦住，否则服务端 400。
+        let family = "👨‍👩‍👧‍👦"
+        XCTAssertEqual(family.count, 1)
+        XCTAssertEqual(family.unicodeScalars.count, 7)
+        var draft = MemoryNoteDraft(
+            content: String(repeating: family, count: 43),
+            target: target(.caseFile, 3)
+        )
+        XCTAssertEqual(draft.characterCount, 301)
+        XCTAssertTrue(draft.isContentTooLong, "43 × 7 = 301 码点，必须按服务端口径判超限")
+        XCTAssertFalse(draft.canPublish)
+
+        draft.content = String(repeating: family, count: 42) + "字"
+        XCTAssertEqual(draft.characterCount, 295)
+        XCTAssertFalse(draft.isContentTooLong)
+        XCTAssertTrue(draft.canPublish)
+    }
+
+    func testWireMappingDoesNotMistakeLawyerMemoriesForPersonalOrDropKinds() {
+        let base = MemoryNoteWire(
+            id: "9", scope: "lawyer", kind: "procedure", content: "先发催款函",
+            status: "active", confidence: 1, hitCount: 0, createdAt: "t",
+            sourceSessionId: "", contractId: 8, caseId: nil,
+            confirmedAt: "", confirmedBy: "", supersedesId: "", isSuperseded: false
+        )
+        let anchored = base.makeMemoryNote()
+        XCTAssertEqual(anchored.classification, .teamCaseNote, "有项目锚点的 lawyer scope 笔记不是个人偏好")
+        XCTAssertEqual(anchored.target, target(.contract, 8))
+        XCTAssertEqual(anchored.kind, .procedure)
+
+        var unanchored = base
+        unanchored.contractId = nil
+        XCTAssertEqual(unanchored.makeMemoryNote().classification, .personalPreference)
+        XCTAssertNil(unanchored.makeMemoryNote().target)
+
+        var correction = base
+        correction.kind = "correction"
+        XCTAssertEqual(correction.makeMemoryNote().kind, .correction)
+
+        var fact = base
+        fact.confirmedAt = "2026-12-20T10:00:00Z"
+        fact.confirmedBy = "7"
+        let confirmed = fact.makeMemoryNote()
+        XCTAssertTrue(confirmed.isConfirmedFact)
+        XCTAssertEqual(confirmed.confirmedBy, "7")
+        XCTAssertEqual(fact.makeConfirmation().confirmedBy, "7")
+        XCTAssertTrue(base.makeReceipt().id == "9")
+    }
+
     func testEditorButtonsDisabledWithoutCallbackAndLocalValidation() {
         let caseTarget = target(.caseFile, 2)
         let draft = MemoryNoteDraft(content: "对方同意分期六个月", target: caseTarget)

@@ -38,18 +38,22 @@ public struct SessionGroupNode: Identifiable, Equatable, Sendable {
 public enum SessionTreeBuilder {
     /// 把会话列表组织成「通用对话 + 项目（合同，含其下子项目案件）+ 孤儿子项目 + 后台任务」。
     public static func build(sessions: [AgentSession], scopeOptions: [ScopeOption] = []) -> [SessionGroupNode] {
+        // 上游列表异常/重复数据不能触发 `Dictionary(uniqueKeysWithValues:)` 崩溃；
+        // 保留首次出现的名称，与列表顺序一致。
         let contractNames: [Int: String] = Dictionary(
-            uniqueKeysWithValues: scopeOptions.compactMap { option in
+            scopeOptions.compactMap { option -> (Int, String)? in
                 guard option.kind == "contract", let id = option.contractId else { return nil }
                 return (id, option.name)
-            }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
         let caseNames: [Int: String] = Dictionary(
-            uniqueKeysWithValues: scopeOptions.compactMap { option in
+            scopeOptions.compactMap { option -> (Int, String)? in
                 guard option.kind == "case" else { return nil }
                 guard let id = Int(option.id.split(separator: ":").last ?? "") else { return nil }
                 return (id, option.name)
-            }
+            },
+            uniquingKeysWith: { first, _ in first }
         )
 
         var chatSessions: [AgentSession] = []

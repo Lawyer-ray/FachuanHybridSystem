@@ -3,11 +3,6 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
-private struct ActiveCitation: Identifiable {
-    let id = UUID()
-    let citation: Citation
-}
-
 public struct MessageRow: View {
     public let message: CopilotMessage
     public let userName: String?
@@ -29,7 +24,7 @@ public struct MessageRow: View {
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
-    @State private var activeCitation: ActiveCitation?
+    @State private var activeCitation: EvidenceItem?
 
     public init(
         message: CopilotMessage,
@@ -228,9 +223,9 @@ public struct MessageRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .popover(item: $activeCitation) { active in
-                // C2：来源弹窗展示可信节选状态；「引用此段」只在归属与路径可信时可用。
+                // C2：来源弹窗展示可信节选状态；同号冲突不任取一份，直接展示冲突占位。
                 EvidenceView(
-                    evidence: EvidenceItem(active.citation),
+                    evidence: active,
                     scope: evidenceScope,
                     onQuote: onQuoteEvidence,
                     onInsertExcerpt: onInsertExcerpt,
@@ -276,51 +271,58 @@ public struct MessageRow: View {
         }
     }
 
-    /// 行内 `[Kn]` 与底部来源共用同一入口：按 citeNo 查当前消息的引用再打开同一个 CitationPopover。
+    /// 同号同内容去重，同号不同内容标为来源冲突（不任取其中一条）；
+    /// 行内 `[Kn]` 与底部来源共用同一入口。
+    private var normalizedCitations: [EvidenceItem] {
+        EvidenceModel.normalizeCitations(message.citations)
+    }
+
+    /// 行内 `[Kn]` 与底部来源共用同一入口：按 citeNo 查当前消息的引用再打开同一个来源弹窗。
     private func openCitation(_ citeNo: Int) {
-        guard let citation = message.citations.first(where: { $0.citeNo == citeNo }) else { return }
-        if let onOpenSource {
+        guard let item = normalizedCitations.first(where: { $0.citeNo == citeNo }) else { return }
+        if item.conflict {
+            // 同号内容不一致：只展示冲突占位，不开放“引用此段”，也不进成果区冒充可信来源。
+            activeCitation = item
+            return
+        }
+        if let onOpenSource, let citation = message.citations.first(where: { $0.citeNo == citeNo }) {
             onOpenSource(message.id, citeNo, citation)
         } else {
-            activeCitation = ActiveCitation(citation: citation)
+            activeCitation = item
         }
     }
 
     private var citationsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: FachuanSpacing.xs) {
-                ForEach(uniqueCitations, id: \.citeNo) { citation in
+                ForEach(normalizedCitations, id: \.citeNo) { item in
                     Button {
-                        openCitation(citation.citeNo)
+                        openCitation(item.citeNo)
                     } label: {
                         HStack(spacing: 3) {
-                            Text("K\(citation.citeNo)")
+                            Text("K\(item.citeNo)")
                                 .font(FachuanType.micro)
                                 .foregroundStyle(FachuanColor.mutedForeground)
                                 .monospacedDigit()
-                            Text(citation.name)
+                            Text(item.displayName)
                                 .font(FachuanType.micro)
-                                .foregroundStyle(FachuanColor.foreground)
+                                .foregroundStyle(item.conflict ? FachuanColor.statusRedFg : FachuanColor.foreground)
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, FachuanSpacing.sm)
                         .padding(.vertical, 3)
-                        .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
+                        .background(item.conflict ? FachuanColor.statusRedBg : FachuanColor.muted,
+                                    in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
                         .frame(minWidth: actionHitTarget, minHeight: actionHitTarget)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(MessageActions.citationAccessibilityLabel(citeNo: citation.citeNo, name: citation.name))
-                    .accessibilityHint("查看来源节选")
-                    .accessibilityIdentifier("bot.message.citation.\(citation.citeNo)")
+                    .accessibilityLabel(MessageActions.citationAccessibilityLabel(citeNo: item.citeNo, name: item.displayName))
+                    .accessibilityHint(item.conflict ? "查看来源编号冲突" : "查看来源节选")
+                    .accessibilityIdentifier("bot.message.citation.\(item.citeNo)")
                 }
             }
         }
-    }
-
-    private var uniqueCitations: [Citation] {
-        var seen = Set<Int>()
-        return message.citations.filter { $0.citeNo > 0 && seen.insert($0.citeNo).inserted }
     }
 
     private var canRegenerate: Bool {

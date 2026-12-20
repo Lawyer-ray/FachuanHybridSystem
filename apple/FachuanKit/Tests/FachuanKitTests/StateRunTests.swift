@@ -625,6 +625,114 @@ final class StateRunTests: XCTestCase {
         XCTAssertEqual(store.messages.map(\.content), ["新答", "另一栏"])
     }
 
+    // MARK: - D1 多答绝不在发前静默截断
+
+    func testD1SixAgentsAreBlockedBeforeSendInsteadOfSilentlyPrefixingFive() async {
+        let mock = api(), store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.selectedAgents = [
+            AgentSpec(kind: "a"), AgentSpec(kind: "b"), AgentSpec(kind: "c"),
+            AgentSpec(kind: "d"), AgentSpec(kind: "e"), AgentSpec(kind: "f"),
+        ]
+        store.setDraftText("六栏", for: store.draftOwner)
+
+        XCTAssertEqual(store.agentSpecs.count, 6, "agentSpecs 不得静默 prefix(5)")
+        XCTAssertNil(store.preview(store.intent()))
+        XCTAssertNil(store.submit(store.intent()))
+        XCTAssertEqual(store.draft.text, "六栏", "被拦后草稿必须保留")
+        XCTAssertTrue(store.errorMessage?.contains("最多同时选择 5 栏") == true)
+        let trace = await mock.trace, sent = await mock.sentCalls
+        XCTAssertTrue(trace.isEmpty && sent.isEmpty)
+    }
+
+    func testD1FiveAgentsStillAllowedAndDuplicateKindsStillBlocked() async throws {
+        let mock = api(), store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        let five = [
+            AgentSpec(kind: "a"), AgentSpec(kind: "b"), AgentSpec(kind: "c"),
+            AgentSpec(kind: "d"), AgentSpec(kind: "e"),
+        ]
+        store.selectedAgents = five
+        store.setDraftText("五栏", for: store.draftOwner)
+        let send = try XCTUnwrap(store.submit(store.intent()))
+        try await until("五栏发出") { await mock.sentCalls.count == 1 }
+        let sentCalls = await mock.sentCalls
+        let call = try XCTUnwrap(sentCalls.first)
+        XCTAssertEqual(call.agents.map(\.kind), ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(store.messages.filter { $0.role == .assistant }.count, 5)
+        await mock.yield(event("done") { $0.agent = "a" })
+        await mock.yield(event("done") { $0.agent = "b" })
+        await mock.yield(event("done") { $0.agent = "c" })
+        await mock.yield(event("done") { $0.agent = "d" })
+        await mock.yield(event("done") { $0.agent = "e" })
+        await mock.finishStream()
+        await send.value
+
+        store.selectedAgents = [AgentSpec(kind: "pi"), AgentSpec(kind: "pi")]
+        store.setDraftText("重复", for: store.draftOwner)
+        XCTAssertNil(store.submit(store.intent()))
+        XCTAssertTrue(store.errorMessage?.contains("不同") == true)
+        // 重复 kind 绝不能走到 RunRegistry 的 bubbles 字典构造而触发崩溃。
+        XCTAssertEqual(store.messages.filter { $0.role == .assistant }.count, 5)
+    }
+
+    func testD1SessionTreeToleratesDuplicateScopeOptions() {
+        let options = [
+            ScopeOption(id: "contract:5", kind: "contract", name: "先到合同", contractId: 5),
+            ScopeOption(id: "contract:5", kind: "contract", name: "重复合同", contractId: 5),
+            ScopeOption(id: "case:10", kind: "case", name: "先到案件", contractId: 5),
+            ScopeOption(id: "case:10", kind: "case", name: "重复案件", contractId: 5),
+        ]
+        let tree = SessionTreeBuilder.build(sessions: [
+            AgentSession(sessionId: "m1", title: "", origin: "contract", contractId: 5),
+            AgentSession(sessionId: "k1", title: "", origin: "case", caseId: 10, contractId: 5),
+        ], scopeOptions: options)
+        XCTAssertEqual(tree.first { $0.kind == .contract }?.label, "先到合同")
+        XCTAssertEqual(tree.first { $0.kind == .contract }?.children.first?.label, "先到案件")
+    }
+
+    // MARK: - C2 选段替换必须显式确认，不能静默覆盖
+
+    func testC2RequestQuoteInsertionDoesNotSilentlyReplaceTrustedQuote() async {
+        let mock = api(), store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        let first = SelectionQuote(kind: "case", ownerId: 1, subpath: "甲.pdf", name: "甲.pdf", text: "甲段")
+        let second = SelectionQuote(kind: "case", ownerId: 1, subpath: "乙.pdf", name: "乙.pdf", text: "乙段")
+        let owner = store.draftOwner
+
+        store.requestQuoteInsertion(first, for: owner)
+        XCTAssertEqual(store.pendingQuote, first)
+        XCTAssertNil(store.pendingQuoteReplacement)
+
+        store.requestQuoteInsertion(second, for: owner)
+        XCTAssertEqual(store.pendingQuote, first, "已有可信选段时不能静默覆盖")
+        XCTAssertEqual(store.pendingQuoteReplacement?.existing, first)
+        XCTAssertEqual(store.pendingQuoteReplacement?.incoming, second)
+
+        // 重复点同一条不应重置确认状态
+        store.requestQuoteInsertion(second, for: owner)
+        XCTAssertEqual(store.pendingQuoteReplacement?.incoming, second)
+
+        // 取消：保留原选段
+        store.cancelQuoteReplacement(for: owner)
+        XCTAssertNil(store.pendingQuoteReplacement)
+        XCTAssertEqual(store.pendingQuote, first)
+
+        // 确认：替换为新选段并清掉待确认状态
+        store.requestQuoteInsertion(second, for: owner)
+        store.confirmQuoteReplacement(for: owner)
+        XCTAssertNil(store.pendingQuoteReplacement)
+        XCTAssertEqual(store.pendingQuote, second)
+
+        // 切会话/偏离 owner 的旧回调不得改当前稿或待确认状态
+        store.requestQuoteInsertion(first, for: owner)
+        await store.selectSession("B")
+        XCTAssertNil(store.pendingQuoteReplacement, "切会话清掉旧代次的替换确认")
+        XCTAssertNil(store.pendingQuote)
+        store.confirmQuoteReplacement(for: owner)
+        XCTAssertNil(store.pendingQuote, "旧 owner 确认不能作用到 B 会话")
+    }
+
     func testR10WrongLaneAndLateEventsCannotMutateContentOrUsage() async throws {
         let mock = api(), store = CopilotStore(api: mock)
         await store.selectSession("A")

@@ -89,6 +89,8 @@ public final class CopilotStore {
     public var currentScopeTitle: String? { currentScope?.title }
     /// 本轮参与栏（由 UI 勾选）；count >= 2 走多栏并排，<= 1 走单栏。
     public var selectedAgents: [AgentSpec] = []
+    /// 已有选段时的待确认替换：`askReplace` 不能静默覆盖原选段，必须由用户确认或取消。
+    public var pendingQuoteReplacement: PendingQuoteReplacement?
     /// 多栏本轮尚未 done 的栏 agent（空 = 单栏或本轮已收尾）。
     public var activeLaneAgents: Set<String> {
         guard let run = runtime.turn, run.multi, run.isStreaming else { return [] }
@@ -203,6 +205,7 @@ public final class CopilotStore {
 
     private func clearProjection() {
         runtime = runs.project(selection.key)
+        pendingQuoteReplacement = nil
         isSteering = false
         isCompacting = false
         background = nil
@@ -416,7 +419,11 @@ public final class CopilotStore {
             switch intent.mode {
             case .message:
                 try checkRunSlot()
-                let kinds = agentSpecs.map(\.kind)
+                let specs = agentSpecs
+                guard specs.count <= Self.maxAnswerAgents else {
+                    throw SendIssue("最多同时选择 \(Self.maxAnswerAgents) 栏回答（当前 \(specs.count) 栏），请先减少参与者。")
+                }
+                let kinds = specs.map(\.kind)
                 guard Set(kinds).count == kinds.count, !kinds.contains("") else {
                     throw SendIssue("请选择不同的可用后端，避免多栏回答无法区分。")
                 }
@@ -847,6 +854,7 @@ public final class CopilotStore {
         usage = nil
         backends = []
         selectedAgents = []
+        pendingQuoteReplacement = nil
         selectedBackend = nil
         selectedModel = nil
         selectedThinkingLevel = ""
