@@ -20,6 +20,12 @@ public struct MessageRow: View {
     public let onEditAndResend: ((CopilotMessage) -> Void)?
     /// 复制到新会话：只传本条文本，不继承当前会话完整上下文（`MessageActions.copyToNewSession`）。
     public let onCopyToNewSession: ((String) -> Void)?
+    /// C2：来源弹窗的「引用此段」与「作为文字摘录插入」；缺回调时对应按钮禁用。
+    public let evidenceScope: SessionScope?
+    public let onQuoteEvidence: ((SelectionQuote) -> Void)?
+    public let onInsertExcerpt: ((String) -> Void)?
+    /// C1：打开成果区检查器（传消息稳定 ID、K 号、引用）；缺回调时仍用 CitationPopover。
+    public let onOpenSource: ((String, Int, Citation) -> Void)?
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
@@ -33,7 +39,11 @@ public struct MessageRow: View {
         onCancelTool: ((String) -> Void)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
-        onCopyToNewSession: ((String) -> Void)? = nil
+        onCopyToNewSession: ((String) -> Void)? = nil,
+        evidenceScope: SessionScope? = nil,
+        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
+        onInsertExcerpt: ((String) -> Void)? = nil,
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil
     ) {
         self.message = message
         self.userName = userName
@@ -43,6 +53,10 @@ public struct MessageRow: View {
         self.onInsertToDraft = onInsertToDraft
         self.onEditAndResend = onEditAndResend
         self.onCopyToNewSession = onCopyToNewSession
+        self.evidenceScope = evidenceScope
+        self.onQuoteEvidence = onQuoteEvidence
+        self.onInsertExcerpt = onInsertExcerpt
+        self.onOpenSource = onOpenSource
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
 
@@ -214,10 +228,17 @@ public struct MessageRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .popover(item: $activeCitation) { active in
-                CitationPopover(citation: active.citation)
-                    #if os(iOS)
-                    .presentationCompactAdaptation(.popover)
-                    #endif
+                // C2：来源弹窗展示可信节选状态；「引用此段」只在归属与路径可信时可用。
+                EvidenceView(
+                    evidence: EvidenceItem(active.citation),
+                    scope: evidenceScope,
+                    onQuote: onQuoteEvidence,
+                    onInsertExcerpt: onInsertExcerpt,
+                    onCopy: { fachuanCopy($0) }
+                )
+                #if os(iOS)
+                .presentationCompactAdaptation(.popover)
+                #endif
             }
             Spacer(minLength: 0)
         }
@@ -258,7 +279,11 @@ public struct MessageRow: View {
     /// 行内 `[Kn]` 与底部来源共用同一入口：按 citeNo 查当前消息的引用再打开同一个 CitationPopover。
     private func openCitation(_ citeNo: Int) {
         guard let citation = message.citations.first(where: { $0.citeNo == citeNo }) else { return }
-        activeCitation = ActiveCitation(citation: citation)
+        if let onOpenSource {
+            onOpenSource(message.id, citeNo, citation)
+        } else {
+            activeCitation = ActiveCitation(citation: citation)
+        }
     }
 
     private var citationsRow: some View {

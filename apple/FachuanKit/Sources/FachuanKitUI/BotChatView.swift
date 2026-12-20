@@ -63,6 +63,23 @@ public struct BotChatView: View {
     public let onInsertToDraft: ((String) -> Void)?
     public let onEditAndResend: ((CopilotMessage) -> Void)?
     public let onCopyToNewSession: ((String) -> Void)?
+    /// C2：来源弹窗的引用此段 / 文字摘录插入。
+    public let onQuoteEvidence: ((SelectionQuote) -> Void)?
+    public let onInsertExcerpt: ((String) -> Void)?
+    /// C1：成果区打开回调（传来源 K 号和当前消息引用）；宿主可忽略，由内建检查器展示。
+    public let workspaceAccount: AccountNamespace
+    public let onOpenSource: ((String, Int, Citation) -> Void)?
+    /// D1：多答选择回调（壳层写回 store.selectedAgents）；nil 时选择器仅展示。
+    public let onSelectAgents: (([AgentSpec]) -> Void)?
+    /// D3：案件笔记预填与发布回调。
+    public let memoryTargets: [MemoryNoteTarget]
+    public let onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)?
+    public let onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
+    /// D2：评审/综合模型由壳层创建并传入值驱动视图。
+    public let reviewSynthesis: ReviewSynthesisView?
+    /// D5：跨设备同步横幅模型（可选，nil 不显示）。
+    public let crossDeviceBanner: CrossDeviceBannerModel?
+    public let onCrossDeviceRecheck: (() -> Void)?
     /// B5：审批/提问卡片的归属与提交状态；nil 时保持旧行为（仅 waiterDead/倒计时）。
     public let approvalEntries: [String: PendingEntry]
     public let questionEntries: [String: PendingEntry]
@@ -107,6 +124,15 @@ public struct BotChatView: View {
     @State private var exportNotice: String?
     @State private var measuredWidth: CGFloat = 0
     @State private var renderCache = MarkdownRenderCache()
+    /// C1：当前窗口的成果区状态（切会话时由壳层重置或按会话隔离）。
+    @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
+    @State private var workspaceBodyState: WorkspaceBodyState = .missing
+    @State private var showMultiLane = false
+    @State private var multiLaneSelection = MultiLaneSelection()
+    @State private var showMemoryNote = false
+    @State private var memoryDraft = MemoryNoteDraft()
+    @State private var memoryRetainReason: MemoryNoteRetainReason?
+    @State private var showReviewSynthesis = false
 
 
     public init(
@@ -156,6 +182,17 @@ public struct BotChatView: View {
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
         onCopyToNewSession: ((String) -> Void)? = nil,
+        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
+        onInsertExcerpt: ((String) -> Void)? = nil,
+        workspaceAccount: AccountNamespace = .temporary,
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onSelectAgents: (([AgentSpec]) -> Void)? = nil,
+        memoryTargets: [MemoryNoteTarget] = [],
+        onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
+        onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
+        reviewSynthesis: ReviewSynthesisView? = nil,
+        crossDeviceBanner: CrossDeviceBannerModel? = nil,
+        onCrossDeviceRecheck: (() -> Void)? = nil,
         approvalEntries: [String: PendingEntry] = [:],
         questionEntries: [String: PendingEntry] = [:],
         layoutWidth: CGFloat? = nil,
@@ -219,6 +256,17 @@ public struct BotChatView: View {
         self.onInsertToDraft = onInsertToDraft
         self.onEditAndResend = onEditAndResend
         self.onCopyToNewSession = onCopyToNewSession
+        self.onQuoteEvidence = onQuoteEvidence
+        self.onInsertExcerpt = onInsertExcerpt
+        self.workspaceAccount = workspaceAccount
+        self.onOpenSource = onOpenSource
+        self.onSelectAgents = onSelectAgents
+        self.memoryTargets = memoryTargets
+        self.onPublishMemory = onPublishMemory
+        self.onConfirmMemoryFact = onConfirmMemoryFact
+        self.reviewSynthesis = reviewSynthesis
+        self.crossDeviceBanner = crossDeviceBanner
+        self.onCrossDeviceRecheck = onCrossDeviceRecheck
         self.approvalEntries = approvalEntries
         self.questionEntries = questionEntries
         self.layoutWidth = layoutWidth
@@ -258,6 +306,94 @@ public struct BotChatView: View {
             }
             .sheet(isPresented: $showFind) {
                 SessionFindSheet(messages: messages, query: $findQuery, index: $findIndex)
+            }
+            .sheet(isPresented: $showMultiLane) {
+                MultiLanePickerView(
+                    selection: multiLaneSelection,
+                    catalog: MultiLaneCatalog(backends: backends, defaultKind: selectedBackend),
+                    hasMaterials: input.draft.hasMaterials,
+                    isBusy: isStreaming || input.submitting,
+                    onToggle: { kind in
+                        var next = multiLaneSelection
+                        _ = next.toggle(kind)
+                        multiLaneSelection = next
+                        onSelectAgents?(next.lanes.map { AgentSpec(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel) })
+                    },
+                    onSelectModel: { kind, model in
+                        var next = multiLaneSelection
+                        _ = next.setModel(model, forKind: kind)
+                        multiLaneSelection = next
+                        onSelectAgents?(next.lanes.map { AgentSpec(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel) })
+                    },
+                    onSelectThinkingLevel: { kind, level in
+                        var next = multiLaneSelection
+                        _ = next.setThinkingLevel(level, forKind: kind)
+                        multiLaneSelection = next
+                        onSelectAgents?(next.lanes.map { AgentSpec(kind: $0.kind, model: $0.model, thinkingLevel: $0.thinkingLevel) })
+                    }
+                )
+                .frame(minWidth: 360, minHeight: 420)
+            }
+            .sheet(isPresented: $showMemoryNote) {
+                MemoryNoteEditorView(
+                    draft: $memoryDraft,
+                    availableTargets: memoryTargets,
+                    retainReason: memoryRetainReason,
+                    onPublish: { draft in
+                        if let outcome = onPublishMemory?(draft) {
+                            switch outcome {
+                            case .published:
+                                memoryRetainReason = nil
+                                showMemoryNote = false
+                            case .retained(_, let reason):
+                                memoryRetainReason = reason
+                            }
+                        }
+                    },
+                    onConfirmFact: { draft in
+                        if let outcome = onConfirmMemoryFact?(draft) {
+                            switch outcome {
+                            case .confirmed:
+                                memoryRetainReason = nil
+                                showMemoryNote = false
+                            case .retained(_, let reason):
+                                memoryRetainReason = reason
+                            }
+                        }
+                    },
+                    onCancel: { showMemoryNote = false }
+                )
+                .frame(minWidth: 420, minHeight: 480)
+            }
+            .sheet(isPresented: $showReviewSynthesis) {
+                if let reviewSynthesis {
+                    ScrollView { reviewSynthesis.padding(FachuanSpacing.md) }
+                        .frame(minWidth: 460, minHeight: 520)
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { workspace.isOpen },
+                set: { if !$0 { workspace.close() } }
+            )) {
+                if workspace.isOpen {
+                    WorkspaceView(
+                        state: workspace,
+                        bodyState: workspaceBodyState,
+                        onSelectTab: { tab in workspace.selectTab(tab) },
+                        onClose: { workspace.close() },
+                        onEditDraft: { text in workspace.editDraft(text) },
+                        evidenceScope: currentScope ?? selectedScope,
+                        onQuoteEvidence: { quote in
+                            workspace.close()
+                            onQuoteEvidence?(quote)
+                        }
+                    )
+                    .frame(minWidth: 380, minHeight: 460)
+                }
+            }
+            .onChange(of: currentSessionId) { _, id in
+                workspace.switchSession(id ?? "local")
+                workspaceBodyState = .missing
             }
             .sheet(item: pendingQuestionBinding) { pending in
                 QuestionSheet(
@@ -390,6 +526,13 @@ public struct BotChatView: View {
 
     private var chatContent: some View {
         VStack(spacing: 0) {
+            if let crossDeviceBanner {
+                CrossDeviceBannerView(model: crossDeviceBanner, onRecheck: onCrossDeviceRecheck)
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, FachuanSpacing.lg)
+                    .padding(.top, FachuanSpacing.xs)
+            }
             if showsTopBar { topBar }
             if let uiActionBanner {
                 uiActionBannerView(uiActionBanner)
@@ -629,6 +772,22 @@ public struct BotChatView: View {
                 }
             }
             Menu {
+                Button("参与者 / 多答…") { showMultiLane = true }
+                if reviewSynthesis != nil {
+                    Button("评审与综合…") { showReviewSynthesis = true }
+                }
+                Button("保存为案件笔记…") {
+                    memoryDraft = MemoryNoteDraft(
+                        content: "",
+                        target: memoryTargets.first(where: \.isValid),
+                        sessionID: currentSessionId,
+                        kind: .inference,
+                        classification: .teamCaseNote
+                    )
+                    memoryRetainReason = nil
+                    showMemoryNote = true
+                }
+                Divider()
                 Button("导出 Markdown") { exportSession(markdown: true) }
                 Button("导出纯文本") { exportSession(markdown: false) }
                 Button("导出 Markdown（含思考与工具）") {
@@ -949,6 +1108,30 @@ public struct BotChatView: View {
         .id(input.owner?.selection)
     }
 
+
+    /// C1：点击行内/底部来源打开可返回的成果区（原文 / 修订 / 草稿），按本条消息稳定 ID + K 号定位。
+    private func openWorkspaceSource(stableMessageID: String, citeNo: Int, citation: Citation) {
+        let session = currentSessionId ?? "local"
+        let key = SourceKey(
+            account: workspaceAccount,
+            session: session,
+            stableMessageID: stableMessageID,
+            lane: nil,
+            citeNo: citeNo
+        )
+        let trustedOwner: WorkspaceOwner? = {
+            let scope = currentScope ?? selectedScope
+            guard scope.kind != .chat, let refId = scope.refId, refId > 0 else { return nil }
+            return WorkspaceOwner(kind: scope.kind == .caseGroup ? .caseGroup : .contract, id: refId)
+        }()
+        if workspace.session != session {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
+        }
+        _ = workspace.openCitation(key, citation: citation, trustedOwner: trustedOwner)
+        workspaceBodyState = workspace.currentBody ?? .missing
+        workspace.selectTab(.original)
+    }
+
     @ViewBuilder
     private func messageGroup(_ group: MessageGroup) -> some View {
         let rendered = renderRows(group.rows)
@@ -956,12 +1139,16 @@ public struct BotChatView: View {
             MessageRow(message: message, userName: userName, onRate: onRate,
                        onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                        onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                       onCopyToNewSession: onCopyToNewSession)
+                       onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
+                       onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
                             onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                             onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                            onCopyToNewSession: onCopyToNewSession)
+                            onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
+                            onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in
@@ -970,7 +1157,9 @@ public struct BotChatView: View {
                         MessageRow(message: message, userName: userName, onRate: onRate,
                                    onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                                    onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                                   onCopyToNewSession: onCopyToNewSession)
+                                   onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
+                                   onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
                     case .toolGroup(_, let summary):
                         ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool)
                     }

@@ -15,6 +15,10 @@ public struct MultiAnswerView: View {
     public let onInsertToDraft: ((String) -> Void)?
     public let onEditAndResend: ((CopilotMessage) -> Void)?
     public let onCopyToNewSession: ((String) -> Void)?
+    public let evidenceScope: SessionScope?
+    public let onQuoteEvidence: ((SelectionQuote) -> Void)?
+    public let onInsertExcerpt: ((String) -> Void)?
+    public let onOpenSource: ((String, Int, Citation) -> Void)?
 
     public init(
         messages: [CopilotMessage],
@@ -24,7 +28,11 @@ public struct MultiAnswerView: View {
         onCancelTool: ((String) -> Void)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
-        onCopyToNewSession: ((String) -> Void)? = nil
+        onCopyToNewSession: ((String) -> Void)? = nil,
+        evidenceScope: SessionScope? = nil,
+        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
+        onInsertExcerpt: ((String) -> Void)? = nil,
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil
     ) {
         self.messages = messages
         self.userName = userName
@@ -34,6 +42,10 @@ public struct MultiAnswerView: View {
         self.onInsertToDraft = onInsertToDraft
         self.onEditAndResend = onEditAndResend
         self.onCopyToNewSession = onCopyToNewSession
+        self.evidenceScope = evidenceScope
+        self.onQuoteEvidence = onQuoteEvidence
+        self.onInsertExcerpt = onInsertExcerpt
+        self.onOpenSource = onOpenSource
     }
 
     private struct AnswerColumn: Identifiable {
@@ -146,7 +158,11 @@ public struct MultiAnswerView: View {
             onCancelTool: onCancelTool,
             onInsertToDraft: onInsertToDraft,
             onEditAndResend: onEditAndResend,
-            onCopyToNewSession: onCopyToNewSession
+            onCopyToNewSession: onCopyToNewSession,
+            evidenceScope: evidenceScope,
+            onQuoteEvidence: onQuoteEvidence,
+            onInsertExcerpt: onInsertExcerpt,
+            onOpenSource: onOpenSource
         )
     }
 

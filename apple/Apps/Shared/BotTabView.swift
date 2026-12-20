@@ -303,6 +303,52 @@ private struct CopilotScreen: View {
                 store.startDraft(scope: store.selectedScope)
                 store.setDraftText(copy.seedText, for: store.draftOwner)
             },
+            onQuoteEvidence: { quote in
+                guard store.selection == epoch, store.draftOwner == owner else { return }
+                let outcome = EvidenceModel.prepareQuoteInsertion(
+                    state: QuoteInsertionState(quote: store.draft.quote),
+                    action: .selection(quote),
+                    scope: store.currentScope
+                )
+                switch outcome.plan {
+                case .insert(let value), .replace(let value), .restore(let value):
+                    store.setPendingQuote(value, for: owner)
+                case .insertText(let value):
+                    store.setDraftText(store.draft.text.isEmpty ? value : store.draft.text + "\n" + value, for: owner)
+                case .askReplace(let existing, let incoming):
+                    // 已有选段：先确认替换，不默默覆盖。
+                    store.setPendingQuote(incoming, for: owner)
+                    _ = existing
+                case .none, .remove:
+                    break
+                }
+            },
+            onInsertExcerpt: { text in
+                guard store.selection == epoch, store.draftOwner == owner else { return }
+                let current = store.draft.text
+                store.setDraftText(current.isEmpty ? text : current + "\n" + text, for: owner)
+            },
+            workspaceAccount: store.draft.key.account,
+            onSelectAgents: { specs in
+                store.selectedAgents = specs
+            },
+            memoryTargets: {
+                var targets: [MemoryNoteTarget] = []
+                if let scope = store.currentScope, let id = scope.refId, id > 0 {
+                    targets.append(MemoryNoteTarget(scope: scope.kind == .caseGroup ? .caseFile : .contract,
+                                                     id: id, isTrusted: true))
+                }
+                return targets
+            }(),
+            onPublishMemory: { draft in
+                // 只预填/本地发布由纯模型判定；真实写接口在 D3 联调前保持关闭。
+                var service = MemoryNoteService(notes: [], currentUserID: model.user?.username, canPublish: false)
+                return service.publish(draft)
+            },
+            onConfirmMemoryFact: { draft in
+                var service = MemoryNoteService(notes: [], currentUserID: model.user?.username, canPublish: false, canConfirmFacts: false)
+                return service.confirmFact(draft, noteID: draft.existingNoteID ?? "")
+            },
             approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
                 .compactMap { entry in entry.key.kind == .approval ? (entry.key.itemID, entry) : nil },
                 uniquingKeysWith: { first, _ in first }),
@@ -328,6 +374,16 @@ private struct CopilotScreen: View {
             messageCacheNamespace: store.selection.key.sessionID ?? "local"
         )
         .environment(\.sessionCommandContext, commandContext)
+        .overlay {
+            if scenePhase != .active {
+                PrivacyShieldView(state: PrivacyShieldState(
+                    accountID: model.user?.username,
+                    phase: scenePhase == .active ? .active : .background,
+                    isDeviceLocked: false,
+                    isUnlocked: true
+                ))
+            }
+        }
         .background(WindowTokenAttachment(token: commandWindowToken))
         .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
         .task {
