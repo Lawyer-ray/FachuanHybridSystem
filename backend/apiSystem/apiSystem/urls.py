@@ -32,7 +32,13 @@ def api_redirect(request: HttpRequest) -> HttpResponseRedirect:
     new_path = request.path.replace("/api/", "/api/v1/", 1)
     if request.META.get("QUERY_STRING"):
         new_path += "?" + request.META["QUERY_STRING"]
-    return HttpResponseRedirect(new_path)
+    # CodeQL py/url-redirection：new_path 来自用户输入，必须用 Django 的 host/scheme
+    # 白名单校验后才重定向（只允许本 host 的相对跳转，挡掉 //evil.com 一类开放重定向）。
+    from django.utils.http import url_has_allowed_host_and_scheme
+
+    if url_has_allowed_host_and_scheme(new_path, allowed_hosts={request.get_host()}):
+        return HttpResponseRedirect(new_path)
+    return HttpResponseRedirect("/api/v1/")
 
 
 def favicon_view(request: HttpRequest) -> HttpResponseRedirect:
