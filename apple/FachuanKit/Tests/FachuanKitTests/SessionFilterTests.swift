@@ -161,8 +161,11 @@ final class SessionFilterTests: XCTestCase {
         XCTAssertEqual(all.first?.items.map(\.title),
                        ["劳动争议仲裁咨询", "合同审查要点", "等待审批的保全申请"],
                        "最近会话按 updatedAt 倒序且排除归档")
-        XCTAssertEqual(all.first { $0.group == .scopes }?.items.map(\.title),
-                       ["某建设工程合同", "张三诉李四借款案"])
+        // 归属选项按名称 localizedCaseInsensitiveCompare 排序：中文 collation 结果随系统
+        // locale 变化（en-US 与 zh-CN 不同），用同一比较器推期望顺序，避免把 CI locale 钉死。
+        let expectedScopes = ["某建设工程合同", "张三诉李四借款案"]
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        XCTAssertEqual(all.first { $0.group == .scopes }?.items.map(\.title), expectedScopes)
         let actionItems = all.first { $0.group == .actions }?.items ?? []
         XCTAssertEqual(actionItems.compactMap { item -> SessionCommandAction? in
             if case .action(let action) = item.target { return action }
