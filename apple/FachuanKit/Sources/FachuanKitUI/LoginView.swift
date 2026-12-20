@@ -1,12 +1,13 @@
-// 原生登录页：白底极简、左对齐单栏、发丝线字段、近黑实底主按钮（对映 Web login-* 设计语言）。
 import SwiftUI
 
+/// 登录页按可用窗口居中。小屏或键盘弹出后，表单可以整页滚动。
 public struct LoginView: View {
     @Binding public var username: String
     @Binding public var password: String
     public let isLoggingIn: Bool
     public let errorMessage: String?
     public let onSubmit: () -> Void
+    private let onWebLogin: (() -> Void)?
 
     @State private var showPassword = false
     @FocusState private var focusedField: Field?
@@ -21,12 +22,14 @@ public struct LoginView: View {
         password: Binding<String>,
         isLoggingIn: Bool,
         errorMessage: String?,
+        onWebLogin: (() -> Void)? = nil,
         onSubmit: @escaping () -> Void
     ) {
         self._username = username
         self._password = password
         self.isLoggingIn = isLoggingIn
         self.errorMessage = errorMessage
+        self.onWebLogin = onWebLogin
         self.onSubmit = onSubmit
     }
 
@@ -36,155 +39,176 @@ public struct LoginView: View {
     }
 
     public var body: some View {
-        ZStack {
-            FachuanColor.background.ignoresSafeArea()
+        GeometryReader { viewport in
+            let compact = viewport.size.width < 500
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    brandMark
-                    Spacer(minLength: 44)
-                    Text("登录法穿 SI Copilot")
-                        .font(FachuanType.hero)
-                        .foregroundStyle(FachuanColor.foreground)
-                    Text("一线执业律师主导研发的办案系统")
-                        .font(FachuanType.small)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .padding(.top, 6)
-
-                    fields
-                        .padding(.top, 32)
-
-                    if let errorMessage, !errorMessage.isEmpty {
-                        HStack(spacing: 6) {
-                            Image(systemName: "exclamationmark.circle")
-                                .font(FachuanType.meta)
-                            Text(errorMessage)
-                                .font(FachuanType.small)
+                // ScrollView 不给子视图提议高度；用视口做下限，而不是把表单锁死在固定高度。
+                form
+                    .padding(compact ? 0 : FachuanSpacing.xxl)
+                    .frame(maxWidth: compact ? 380 : 440)
+                    .background {
+                        if !compact {
+                            RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+                                .fill(FachuanColor.card)
+                                .shadow(color: .black.opacity(0.06), radius: 24, y: 8)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+                                        .strokeBorder(FachuanColor.border)
+                                }
                         }
-                        .foregroundStyle(FachuanColor.statusRedFg)
-                        .padding(.top, FachuanSpacing.md)
                     }
-
-                    submitButton
-                        .padding(.top, FachuanSpacing.xl)
-
-                    Text("其他登录方式（通行密钥 / 扫码 / 社交登录）请使用「Web」标签。")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .padding(.top, FachuanSpacing.lg)
-                }
-                .frame(maxWidth: 380, alignment: .leading)
-                .padding(.horizontal, 32)
-                .padding(.vertical, 48)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(FachuanSpacing.xl)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(compact ? FachuanColor.card : FachuanColor.muted)
         }
+        #if os(macOS)
         .onAppear { focusedField = .username }
+        #endif
     }
 
-    private var brandMark: some View {
-        HStack(spacing: 8) {
-            FachuanOrb(size: 22)
-            Text("法穿")
-                .font(FachuanType.lead.weight(.semibold))
+    private var form: some View {
+        VStack(spacing: 0) {
+            FachuanOrb(size: 84)
+            Text("法穿 SI Copilot")
+                .font(FachuanType.hero)
                 .foregroundStyle(FachuanColor.foreground)
-            Text("SI COPILOT")
-                .font(.system(size: 10, weight: .medium))
-                .tracking(1.2)
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .padding(.top, FachuanSpacing.md)
+                .accessibilityAddTraits(.isHeader)
+
+            fields
+                .padding(.top, FachuanSpacing.xxl)
+            if let errorMessage, !errorMessage.isEmpty {
+                Label(errorMessage, systemImage: "exclamationmark.circle")
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.statusRedFg)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, FachuanSpacing.md)
+            }
+            submitButton
+                .padding(.top, FachuanSpacing.lg)
+
+            if let onWebLogin {
+                Divider().padding(.vertical, FachuanSpacing.xl)
+                Button {
+                    focusedField = nil
+                    showPassword = false
+                    onWebLogin()
+                } label: {
+                    HStack(spacing: FachuanSpacing.md) {
+                        Image(systemName: "globe")
+                            .font(FachuanType.title)
+                        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                            Text("使用 Web 登录").font(FachuanType.lead)
+                            Text("通行密钥、扫码或社交账号")
+                                .font(FachuanType.small)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(FachuanType.body.weight(.semibold))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    .foregroundStyle(FachuanColor.foreground)
+                    .padding(.horizontal, FachuanSpacing.xs)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isLoggingIn)
+            }
         }
     }
 
     private var fields: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            field(label: "USERNAME") {
-                TextField("", text: $username, prompt: Text("用户名").foregroundStyle(FachuanColor.mutedForeground))
+        VStack(spacing: FachuanSpacing.md) {
+            field(.username, icon: "person") {
+                TextField("用户名", text: $username)
                     .textContentType(.username)
                     .focused($focusedField, equals: .username)
                     .submitLabel(.next)
                     .onSubmit { focusedField = .password }
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
             }
-            field(label: "PASSWORD") {
-                HStack(spacing: FachuanSpacing.sm) {
-                    Group {
-                        if showPassword {
-                            TextField("", text: $password, prompt: Text("密码").foregroundStyle(FachuanColor.mutedForeground))
-                        } else {
-                            SecureField("", text: $password, prompt: Text("密码").foregroundStyle(FachuanColor.mutedForeground))
-                        }
+            field(.password, icon: "lock") {
+                Group {
+                    if showPassword {
+                        TextField("密码", text: $password)
+                    } else {
+                        SecureField("密码", text: $password)
                     }
-                    .textContentType(.password)
-                    .focused($focusedField, equals: .password)
-                    .submitLabel(.go)
-                    .onSubmit { if canSubmit { onSubmit() } }
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    #endif
-                    Button(showPassword ? "隐藏" : "显示") { showPassword.toggle() }
-                        .font(FachuanType.meta)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(FachuanColor.mutedForeground)
                 }
+                .textContentType(.password)
+                .focused($focusedField, equals: .password)
+                .submitLabel(.go)
+                .onSubmit { if canSubmit { onSubmit() } }
+
+                Button {
+                    showPassword.toggle()
+                    focusedField = .password
+                } label: {
+                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
             }
         }
+        #if os(iOS)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        #endif
     }
 
-    private func field<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .tracking(1.1)
+    private func field<Content: View>(_ field: Field, icon: String, @ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+        return HStack(spacing: FachuanSpacing.sm) {
+            Image(systemName: icon)
                 .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(width: 20)
+                .accessibilityHidden(true)
             content()
-                .font(FachuanType.body)
-                .foregroundStyle(FachuanColor.foreground)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-                .overlay(
-                    RoundedRectangle(cornerRadius: FachuanRadius.card)
-                        .stroke(FachuanColor.border, lineWidth: 1)
-                )
         }
+        .font(FachuanType.lead)
+        .foregroundStyle(FachuanColor.foreground)
+        .textFieldStyle(.plain)
+        .padding(.leading, FachuanSpacing.md)
+        .padding(.trailing, field == .username ? FachuanSpacing.md : 0)
+        .frame(minHeight: 48)
+        .background(FachuanColor.card, in: shape)
+        .overlay {
+            shape.strokeBorder(focusedField == field ? Color.accentColor : FachuanColor.border)
+                .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { focusedField = field }
     }
 
     private var submitButton: some View {
         Button(action: onSubmit) {
-            Group {
+            HStack(spacing: FachuanSpacing.sm) {
                 if isLoggingIn {
                     ProgressView().controlSize(.small).tint(FachuanColor.primaryForeground)
-                } else {
-                    Text("登录")
-                        .font(FachuanType.body.weight(.semibold))
                 }
+                Text(isLoggingIn ? "正在登录…" : "登录")
+                    .font(FachuanType.lead.weight(.semibold))
             }
             .foregroundStyle(FachuanColor.primaryForeground)
-            .frame(maxWidth: .infinity)
-            .frame(height: 44)
-            .background(
-                canSubmit ? FachuanColor.primary : FachuanColor.primary.opacity(0.35),
-                in: RoundedRectangle(cornerRadius: FachuanRadius.card)
-            )
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(FachuanColor.primary, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         }
         .buttonStyle(.plain)
         .disabled(!canSubmit)
         .keyboardShortcut(.defaultAction)
-        #if os(macOS)
-        .onHover { hovering in
-            if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
-        }
-        #endif
     }
 }
 
 #Preview("Login") {
     @Previewable @State var username = ""
     @Previewable @State var password = ""
-    LoginView(username: $username, password: $password, isLoggingIn: false, errorMessage: nil, onSubmit: {})
-        .frame(width: 760, height: 560)
+    LoginView(username: $username, password: $password, isLoggingIn: false, errorMessage: nil, onWebLogin: {}, onSubmit: {})
+        .frame(width: 900, height: 600)
 }

@@ -5,12 +5,13 @@ import FachuanKitUI
 /// 「Bot」标签页：登录门 → 原生 SwiftUI 会话页。
 struct BotTabView: View {
     @Bindable var model: AppModel
+    let onWebLogin: () -> Void
 
     var body: some View {
         if model.isRestoring {
             ProgressView("正在恢复登录态…")
         } else if model.user == nil {
-            NativeLoginScreen(model: model)
+            NativeLoginScreen(model: model, onWebLogin: onWebLogin)
         } else if let store = model.store {
             CopilotScreen(model: model, store: store)
         } else {
@@ -22,6 +23,7 @@ struct BotTabView: View {
 /// 登录页：用 FachuanKitUI.LoginView 的外观，状态由 AppModel 持有。
 private struct NativeLoginScreen: View {
     @Bindable var model: AppModel
+    let onWebLogin: () -> Void
     @State private var username = ""
     @State private var password = ""
 
@@ -31,6 +33,7 @@ private struct NativeLoginScreen: View {
             password: $password,
             isLoggingIn: model.isLoggingIn,
             errorMessage: model.loginError,
+            onWebLogin: onWebLogin,
             onSubmit: {
                 let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
                 Task { await model.login(username: name, password: password) }

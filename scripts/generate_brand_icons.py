@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "frontend/public"
 DJANGO = ROOT / "backend/apps/core/static/core/images"
 APPICON = ROOT / "apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset"
+BRAND_ASSETS = ROOT / "apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets"
 MASTER = WEB / "fachuan.svg"
 
 
@@ -56,6 +57,7 @@ def mac_icon(tile: Image.Image) -> Image.Image:
 
 def main() -> None:
     APPICON.mkdir(parents=True, exist_ok=True)
+    render(256).save(BRAND_ASSETS / "FachuanMark.imageset/FachuanMark.png")
     tile = app_tile()
     tile.save(APPICON / "ios-1024.png")
     images = [{"idiom": "universal", "platform": "ios", "size": "1024x1024", "filename": "ios-1024.png"}]

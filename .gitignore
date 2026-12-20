@@ -239,6 +239,7 @@ backend/bilibili_screenshot.png
 !backend/apps/**/static/**/*.png
 !frontend/public/apple-touch-icon.png
 !apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset/*.png
+!apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/FachuanMark.imageset/FachuanMark.png
 /assets/videos/ggbond-competition-20260128.mp4
 
 # 表格与 Office 文档（业务数据，普遍含真实当事人/员工信息，不入库）

@@ -24,6 +24,7 @@ iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode �
 升级「弯弯笑眼」时，在仓库根目录替换 [SVG 母版](../frontend/public/fachuan.svg)，运行
 `uv run scripts/generate_brand_icons.py` 同步两端应用图标及 Web、Django 静态资源，再重新生成工程。
 保留 iOS 的不透明满版图和 macOS 的透明外边距，不要把预览截图放进资产目录。
+登录页和 Bot 头像使用同一脚本生成的透明图 `FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets` 中的 `FachuanMark`，由 SwiftPM 打包。
 
 ## 命令行构建（无签名）
 

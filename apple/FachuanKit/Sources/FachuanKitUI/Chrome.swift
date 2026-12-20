@@ -2,7 +2,7 @@
 import SwiftUI
 import FachuanKit
 
-/// 单色 orb（对映 Web `.copilot-orb`）：前景色实底 + 反色 sparkles。
+/// 原生登录与 Bot 头像共用透明松鼠标记；桌面图标的深紫底不带入界面。
 public struct FachuanOrb: View {
     public let size: CGFloat
 
@@ -11,14 +11,10 @@ public struct FachuanOrb: View {
     }
 
     public var body: some View {
-        Circle()
-            .fill(FachuanColor.foreground)
+        Image("FachuanMark", bundle: .module)
+            .resizable()
+            .scaledToFit()
             .frame(width: size, height: size)
-            .overlay(
-                Image(systemName: "sparkles")
-                    .font(.system(size: size * 0.5, weight: .semibold))
-                    .foregroundStyle(FachuanColor.background)
-            )
             .accessibilityHidden(true)
     }
 }

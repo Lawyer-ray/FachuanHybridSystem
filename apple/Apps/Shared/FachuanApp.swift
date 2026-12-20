@@ -97,6 +97,10 @@ private struct AppRootView: View {
         }
     }
 
+    private var botTab: some View {
+        BotTabView(model: model, onWebLogin: { selectedTab = .web })
+    }
+
     private var webTab: some View {
         WebTabView(
             url: settings.webURLValue,
@@ -121,7 +125,7 @@ private struct AppRootView: View {
     #if os(macOS)
     private var macOSTabs: some View {
         ZStack {
-            tabContent(.bot) { BotTabView(model: model) }
+            tabContent(.bot) { botTab }
             if hasOpenedWeb || selectedTab == .web {
                 tabContent(.web) { webTab }
             }
@@ -158,7 +162,7 @@ private struct AppRootView: View {
     #else
     private var iOSTabs: some View {
         TabView(selection: $selectedTab) {
-            BotTabView(model: model)
+            botTab
                 .tabItem {
                     Label("Bot", systemImage: "bubble.left.and.bubble.right")
                 }

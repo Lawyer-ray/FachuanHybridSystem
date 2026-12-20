@@ -19,7 +19,8 @@ let package = Package(
         .target(
             name: "FachuanKitUI",
             dependencies: ["FachuanKit"],
-            path: "Sources/FachuanKitUI"
+            path: "Sources/FachuanKitUI",
+            resources: [.process("Resources/Brand.xcassets")]
         ),
         .testTarget(
             name: "FachuanKitTests",
