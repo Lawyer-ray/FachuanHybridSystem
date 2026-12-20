@@ -3,6 +3,11 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+private struct ActiveCitation: Identifiable {
+    let id = UUID()
+    let citation: Citation
+}
+
 public struct MessageRow: View {
     public let message: CopilotMessage
     public let userName: String?
@@ -12,6 +17,7 @@ public struct MessageRow: View {
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
+    @State private var activeCitation: ActiveCitation?
 
     public init(
         message: CopilotMessage,
@@ -43,7 +49,7 @@ public struct MessageRow: View {
         case .assistant:
             assistantRow
         case .tool:
-            toolRow
+            ToolRowView(message: message, onCancelTool: onCancelTool)
         }
     }
 
@@ -169,7 +175,9 @@ public struct MessageRow: View {
                 }
 
                 if !message.content.isEmpty {
-                    MarkdownContentView(text: message.content)
+                    MarkdownContentView(text: message.content, citations: message.citations, streaming: message.streaming) { citeNo in
+                        openCitation(citeNo)
+                    }
                 } else if message.streaming && message.thinking.isEmpty {
                     StreamingDots()
                         .padding(.vertical, FachuanSpacing.sm)
@@ -191,6 +199,12 @@ public struct MessageRow: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .popover(item: $activeCitation) { active in
+                CitationPopover(citation: active.citation)
+                    #if os(iOS)
+                    .presentationCompactAdaptation(.popover)
+                    #endif
+            }
             Spacer(minLength: 0)
         }
     }
@@ -218,26 +232,44 @@ public struct MessageRow: View {
         }
     }
 
+    /// 行内 `[Kn]` 与底部来源共用同一入口：按 citeNo 查当前消息的引用再打开同一个 CitationPopover。
+    private func openCitation(_ citeNo: Int) {
+        guard let citation = message.citations.first(where: { $0.citeNo == citeNo }) else { return }
+        activeCitation = ActiveCitation(citation: citation)
+    }
+
     private var citationsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: FachuanSpacing.xs) {
-                ForEach(message.citations, id: \.citeNo) { citation in
-                    HStack(spacing: 3) {
-                        Text("[\(citation.citeNo)]")
-                            .font(FachuanType.micro)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .monospacedDigit()
-                        Text(citation.name)
-                            .font(FachuanType.micro)
-                            .foregroundStyle(FachuanColor.foreground)
-                            .lineLimit(1)
+                ForEach(uniqueCitations, id: \.citeNo) { citation in
+                    Button {
+                        openCitation(citation.citeNo)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("K\(citation.citeNo)")
+                                .font(FachuanType.micro)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                                .monospacedDigit()
+                            Text(citation.name)
+                                .font(FachuanType.micro)
+                                .foregroundStyle(FachuanColor.foreground)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, FachuanSpacing.sm)
+                        .padding(.vertical, 3)
+                        .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
                     }
-                    .padding(.horizontal, FachuanSpacing.sm)
-                    .padding(.vertical, 3)
-                    .background(FachuanColor.muted, in: RoundedRectangle(cornerRadius: FachuanRadius.tag))
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看来源 \(citation.citeNo)：\(citation.name)")
+                    .accessibilityIdentifier("bot.message.citation.\(citation.citeNo)")
                 }
             }
         }
+    }
+
+    private var uniqueCitations: [Citation] {
+        var seen = Set<Int>()
+        return message.citations.filter { $0.citeNo > 0 && seen.insert($0.citeNo).inserted }
     }
 
     private var canRegenerate: Bool {
@@ -338,94 +370,6 @@ public struct MessageRow: View {
             .background(bg, in: Capsule())
     }
 
-    // MARK: - Tool
-
-    private var toolRow: some View {
-        let state = ToolView.state(of: message)
-        let (stateText, tone) = ToolView.label(for: state)
-        let preview = message.content.count > 160
-            ? String(message.content.prefix(160)) + "…"
-            : message.content
-        let duration = ToolView.durationText(message)
-        let argsSummary = ToolView.argsSummary(message.toolArgs)
-        return HStack(alignment: .top, spacing: FachuanSpacing.sm) {
-            Image(systemName: toolIcon(ToolView.kind(of: message.toolName)))
-                .font(FachuanType.micro)
-                .foregroundStyle(toneColor(tone))
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: FachuanSpacing.xs) {
-                    Text(ToolView.shortName(message.toolName))
-                        .font(FachuanType.meta.weight(.medium))
-                        .foregroundStyle(FachuanColor.foreground)
-                    if state == .running || state == .paused {
-                        StreamingDots()
-                    }
-                    Text(stateText)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(toneColor(tone))
-                    if let duration {
-                        Text(duration)
-                            .font(FachuanType.micro)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .monospacedDigit()
-                    }
-                    Spacer(minLength: 0)
-                    if state == .running, let callId = message.toolCallId, let onCancelTool {
-                        Button("停止") { onCancelTool(callId) }
-                            .font(FachuanType.micro)
-                            .buttonStyle(.plain)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .help("只取消这一个工具调用，不影响本轮")
-                    }
-                }
-                if let argsSummary, !argsSummary.isEmpty {
-                    Text(argsSummary)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
-                }
-                if !preview.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(preview)
-                        .font(FachuanType.small)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(state == .error ? 4 : 2)
-                        .textSelection(.enabled)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, FachuanSpacing.sm)
-        .padding(.vertical, FachuanSpacing.sm)
-        .background(
-            FachuanColor.muted.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(tone == .error ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6), lineWidth: 1)
-        )
-    }
-
-    private func toolIcon(_ kind: ToolKind) -> String {
-        switch kind {
-        case .read: return "doc.text"
-        case .search: return "magnifyingglass"
-        case .write: return "square.and.pencil"
-        case .execute: return "terminal"
-        case .fetch: return "globe"
-        case .other: return "wrench.and.screwdriver"
-        }
-    }
-
-    private func toneColor(_ tone: ToolStateTone) -> Color {
-        switch tone {
-        case .muted: return FachuanColor.mutedForeground
-        case .ok: return FachuanColor.statusGreenFg
-        case .warn: return FachuanColor.statusYellowFg
-        case .error: return FachuanColor.statusRedFg
-        }
-    }
 }
 
 private func previewCitations() -> [Citation] {
@@ -439,7 +383,7 @@ private func previewCitations() -> [Citation] {
             MessageRow(message: CopilotMessage(role: .user, content: "帮我看看这份合同的违约责任条款"), userName: "律师")
             MessageRow(message: CopilotMessage(
                 serverId: 42, role: .assistant,
-                content: "根据合同第 12 条，**违约金**为合同总额的 10%。[1]\n\n| 项 | 情况 |\n|---|---|\n| 名称 | 示例合同 |",
+                content: "根据合同第 12 条，**违约金**为合同总额的 10%。[K1]\n\n| 项 | 情况 |\n|---|---|\n| 名称 | 示例合同 |",
                 createdAt: Date(),
                 thinking: "先检索合同条款，再核对违约金比例。", thinkingDone: true,
                 model: "kimi-2.6", citations: previewCitations(), rating: "up"

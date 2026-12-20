@@ -220,6 +220,12 @@ public struct ContextUsage: Equatable, Sendable {
         guard let used, let total, total > 0 else { return nil }
         return Int((Double(used) / Double(total) * 100).rounded())
     }
+
+    /// 仅 used/total 均已知时给出真实用量；未知返回 nil，绝不补 0。
+    public var tokenDetailText: String? {
+        guard let used, let total, total > 0 else { return nil }
+        return "\(used) / \(total) tokens"
+    }
 }
 
 public struct SteerReceipt: Codable, Equatable, Sendable {

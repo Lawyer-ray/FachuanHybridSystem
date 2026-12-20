@@ -89,6 +89,10 @@ private struct CopilotScreen: View {
     let store: CopilotStore
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
+    @State private var presenceToken = UUID()
+    @State private var windowVisible = true
+    @State private var appActive = true
+    @State private var botVisible = true
 
     var body: some View {
         let owner = store.draftOwner
@@ -103,8 +107,8 @@ private struct CopilotScreen: View {
             currentSessionId: store.currentSessionId,
             isStreaming: store.isStreaming,
             isLoadingHistory: store.isLoadingHistory,
-            approvals: store.approvals,
-            questions: store.questions,
+            approvals: model.taskMonitor?.approvals(forSession: store.currentSessionId) ?? store.approvals,
+            questions: model.taskMonitor?.questions(forSession: store.currentSessionId) ?? store.questions,
             backends: store.backends,
             selectedBackend: store.selectedBackend,
             selectedModel: store.selectedModel ?? "",
@@ -129,12 +133,29 @@ private struct CopilotScreen: View {
             onRenameSession: { id, title in Task { await store.renameSession(id: id, title: title) } },
             onStop: { if store.selection == epoch { store.stop() } },
             onApprove: { id, approved, reason in
-                guard let approval = store.approvals.first(where: { $0.approvalId == id }) else { return }
-                Task { if store.selection == epoch { await store.approve(approval, approved: approved, reason: reason) } }
+                guard let approval = store.approvals.first(where: { $0.approvalId == id })
+                    ?? model.taskMonitor?.approvals(forSession: store.currentSessionId).first(where: { $0.approvalId == id }) else { return }
+                Task {
+                    if let monitor = model.taskMonitor {
+                        let outcome = await monitor.decide(approval: approval, approved: approved, reason: reason)
+                        if case .decided = outcome { store.markPendingHandled(kind: .approval, itemID: id, sessionID: approval.sessionId) }
+                    } else if store.selection == epoch {
+                        await store.approve(approval, approved: approved, reason: reason)
+                    }
+                }
             },
             onAnswer: { id, answers, skipped in
-                guard let question = store.questions.first(where: { $0.questionId == id }) else { return }
-                Task { if store.selection == epoch { await store.answer(question: question, answers: answers, skipped: skipped) } }
+                guard let question = store.questions.first(where: { $0.questionId == id })
+                    ?? model.taskMonitor?.questions(forSession: store.currentSessionId).first(where: { $0.questionId == id }) else { return }
+                Task {
+                    if let monitor = model.taskMonitor {
+                        let outcome = await monitor.answer(question: question, answers: answers, skipped: skipped)
+                        if case .answered = outcome { store.markPendingHandled(kind: .question, itemID: id, sessionID: question.sessionId) }
+                        else if case .acceptedAfterTimeout = outcome { store.markPendingHandled(kind: .question, itemID: id, sessionID: question.sessionId) }
+                    } else if store.selection == epoch {
+                        await store.answer(question: question, answers: answers, skipped: skipped)
+                    }
+                }
             },
             onRate: { messageId, rating in Task { if store.selection == epoch { await store.rate(messageId: messageId, rating: rating) } } },
             onSelectBackend: { kind in
@@ -152,16 +173,33 @@ private struct CopilotScreen: View {
             skills: store.skills,
             hasSession: store.currentSessionId != nil && !store.messages.isEmpty,
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
-            background: store.background,
+            background: model.taskMonitor?.background(for: store.currentSessionId) ?? store.background,
             uiActionBanner: store.uiActionBanner,
-            errorMessage: store.errorMessage,
+            errorMessage: model.taskMonitor?.actionMessage ?? store.errorMessage,
             lastErrorDetail: Self.errorDetailText(store),
-            onDismissError: { store.dismissError() },
+            onDismissError: {
+                model.taskMonitor?.clearActionMessage()
+                store.dismissError()
+            },
+            onRetry: { turn in
+                guard store.selection == epoch, store.draftOwner == owner else { return }
+                _ = store.retrySend(turn, for: owner)
+            },
             onLoadOlder: { Task { if store.selection == epoch { await store.loadOlderHistory() } } },
             hasOlder: !store.noMoreHistory && store.messages.first(where: { $0.serverId != nil }) != nil,
             isLoadingOlder: store.isLoadingOlder,
             currentScope: store.currentScope,
-            onCancelTask: { Task { if store.selection == epoch { await store.cancelTask() } } },
+            onCancelTask: { sessionId in
+                guard let target = sessionId, store.selection == epoch else { return }
+                Task {
+                    if let monitor = model.taskMonitor {
+                        _ = await monitor.cancelTask(sessionId: target)
+                        await store.loadSessions()
+                    } else {
+                        _ = await store.cancelTask(sessionId: target)
+                    }
+                }
+            },
             onLoadFolder: { scope, subpath in
                 guard store.draftOwner == owner,
                       let entries = await store.loadFolderEntries(scope: scope, subpath: subpath),
@@ -170,35 +208,29 @@ private struct CopilotScreen: View {
             }
         )
         .task {
-            store.startPolling()
             await store.loadSkills()
         }
-        .onDisappear { store.flushDrafts(); store.stopPolling() }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { store.flushDrafts() } }
+        .onDisappear { store.flushDrafts() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { store.flushDrafts() }
+            appActive = phase == .active
+            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                 appActive: appActive, botVisible: botVisible)
+        }
+        .onAppear {
+            appActive = scenePhase == .active
+            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                 appActive: appActive, botVisible: botVisible)
+            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming)
+        }
+        .onChange(of: store.currentSessionId) { _, id in
+            model.updateBotSelection(sessionId: id, streaming: store.isStreaming)
+        }
+        .onChange(of: store.isStreaming) { _, streaming in
+            model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { _ in
             newDraft(store.selectedScope)
-        }
-        .onChange(of: store.sessions.map { "\($0.sessionId):\($0.taskState ?? "")" }) { old, new in
-            guard model.store === store else { return }
-            Self.notifyTaskTransitions(old: old, new: new, sessions: store.sessions, model: model)
-        }
-    }
-
-    /// 后台任务跑完（taskState 从 queued/running 转终态）时发一条本地通知。
-    @MainActor
-    private static func notifyTaskTransitions(old: [String], new: [String], sessions: [AgentSession], model: AppModel) {
-        var previous: [String: String] = [:]
-        for pair in old {
-            let parts = pair.split(separator: ":", maxSplits: 1).map(String.init)
-            previous[parts.first ?? ""] = parts.count > 1 ? parts[1] : ""
-        }
-        for session in sessions where session.origin == "task" {
-            let before = previous[session.sessionId] ?? ""
-            let after = session.taskState ?? ""
-            guard before == "queued" || before == "running",
-                  after == "succeeded" || after == "failed" || after == "cancelled" else { continue }
-            let label = after == "succeeded" ? "已完成" : after == "failed" ? "失败" : "已取消"
-            model.postNotification(title: "后台任务\(label)", body: "打开 Bot 查看任务详情。")
         }
     }
 

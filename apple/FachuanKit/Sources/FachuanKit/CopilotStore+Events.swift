@@ -117,6 +117,12 @@ extension CopilotStore {
             run.cacheWriteTokens += usage.cacheWrite
         }
         if !replay { handleUIFrame(event, session: session, run: run) }
+        if !replay, event.type == "approval_request", let approval = session.approvals.last(where: { $0.approvalId == event.approvalId }) {
+            onPendingEvent?(PendingEvent(sessionId: sessionID, approval: approval))
+        }
+        if !replay, event.type == "question_request", let question = session.questions.last(where: { $0.questionId == event.questionId }) {
+            onPendingEvent?(PendingEvent(sessionId: sessionID, question: question))
+        }
     }
 
     private func handleUIFrame(_ event: AgentStreamEvent, session: SessionRuntime, run: SessionRun) {

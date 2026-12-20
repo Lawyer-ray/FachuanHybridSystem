@@ -12,6 +12,7 @@ struct FachuanApp: App {
         let settings = SettingsStore()
         _settings = StateObject(wrappedValue: settings)
         _model = State(initialValue: AppModel(settings: settings))
+        NotificationCenterBridge.installSystemDelegate()
     }
 
     @SceneBuilder
@@ -20,7 +21,7 @@ struct FachuanApp: App {
         mainWindow
             .commands { FachuanCommands() }
 
-        Settings { SettingsView(settings: settings) }
+        Settings { SettingsView(settings: settings, onNotificationsChanged: { model.notificationsSettingChanged($0) }) }
         #else
         WindowGroup {
             AppRootView(settings: settings, model: model)
@@ -85,6 +86,9 @@ private struct AppRootView: View {
         }
         .task {
             model.applyAppearance()
+            NotificationCenterBridge.installTapHandler { [model] userInfo in
+                model.handleNotificationTap(userInfo: userInfo)
+            }
             await model.restore()
             #if DEBUG
             // 仅调试：本地验收免手输（FACHUAN_DEV_LOGIN=user:pass）

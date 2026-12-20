@@ -5,12 +5,24 @@
 // CodeBlock 要解决的问题。这里按块切分后逐块渲染，行内语法仍走 AttributedString。
 import Foundation
 import SwiftUI
+import FachuanKit
 
 public struct MarkdownContentView: View {
     public let text: String
+    public let citations: [Citation]
+    public let streaming: Bool
+    public let onCitationTap: ((Int) -> Void)?
 
-    public init(text: String) {
+    public init(text: String, citations: [Citation] = [], streaming: Bool = false,
+                onCitationTap: ((Int) -> Void)? = nil) {
         self.text = text
+        self.citations = citations
+        self.streaming = streaming
+        self.onCitationTap = onCitationTap
+    }
+
+    private var knownCitations: Set<Int> {
+        Set(citations.filter { $0.citeNo > 0 }.map(\.citeNo))
     }
 
     public var body: some View {
@@ -21,6 +33,16 @@ public struct MarkdownContentView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction { url in
+            if let citeNo = CitationView.citeNo(from: url, known: knownCitations), let onCitationTap {
+                onCitationTap(citeNo)
+                return .handled
+            }
+            if url.scheme?.lowercased() == CitationView.citationScheme { return .discarded }
+            // 非 citation 链接保持系统行为；伪造的自定义 scheme 一律丢弃，不执行。
+            if let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) { return .systemAction }
+            return .discarded
+        })
     }
 
     @ViewBuilder
@@ -172,10 +194,40 @@ public struct MarkdownContentView: View {
 
     private func inline(_ source: String) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        if let attributed = try? AttributedString(markdown: source, options: options) {
-            return attributed
+        let parsed = (try? AttributedString(markdown: source, options: options)) ?? AttributedString(source)
+        return MarkdownCitationLinker.linkCitations(in: parsed, known: knownCitations)
+    }
+}
+
+/// 行内 `[Kn]` → 内部 citation 链接（仅 known 编号，跳过行内代码与已有链接）。
+/// 纯转换，可独立单测；无 citations 时返回原 AttributedString。
+enum MarkdownCitationLinker {
+    static func linkCitations(in source: AttributedString, known: Set<Int>) -> AttributedString {
+        guard !known.isEmpty else { return source }
+        var output = AttributedString()
+        for run in source.runs {
+            let text = String(source[run.range].characters)
+            let intent = run.inlinePresentationIntent
+            let hasLink = run.link != nil
+            let isCode = intent?.contains(.code) == true
+            if hasLink || isCode || !text.contains("[K") {
+                var piece = AttributedString(text)
+                piece.mergeAttributes(run.attributes)
+                output += piece
+                continue
+            }
+            let segments = CitationView.splitCiteSegments(text, known: known)
+            for segment in segments {
+                var piece = AttributedString(segment.text)
+                piece.mergeAttributes(run.attributes)
+                if segment.isCite, let citeNo = segment.citeNo, let url = CitationView.citationURL(citeNo: citeNo) {
+                    piece.link = url
+                    piece.foregroundColor = FachuanColor.statusBlueFg
+                }
+                output += piece
+            }
         }
-        return AttributedString(source)
+        return output
     }
 }
 

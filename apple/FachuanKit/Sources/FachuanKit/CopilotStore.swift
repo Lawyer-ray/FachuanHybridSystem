@@ -98,11 +98,16 @@ public final class CopilotStore {
     public var pendingMentions: [MentionCandidate] { draft.mentions }
     /// UI 动作帧的当前横幅（action + running/ok/error），1.2s 后自清。
     public var uiActionBanner: (action: String, state: String)? { runtime.uiActionBanner }
-    /// 轮询随视图启停；切会话时沿用同一任务，旧选择的结果按代次丢弃。
-    public private(set) var pollingRequested = false
+
+    /// 应用级监控器钩子：待办来自 SSE 或恢复快照时同步到全局索引，不在视图层另存一份。
+    public var onPendingEvent: ((PendingEvent) -> Void)?
+    public var onPendingSnapshot: (([PendingApproval], [PendingQuestion]) -> Void)?
+    public var onPendingHandled: ((PendingKind, String, String?) -> Void)?
+    public var onTaskReceipt: ((AgentTaskReceipt) -> Void)?
+    public var onTaskMutation: (() -> Void)?
+    public var onSessionsRefreshed: (([AgentSession]) -> Void)?
 
     let api: any CopilotAPI
-    private var pollingTask: Task<Void, Never>?
     /// 文件夹条目缓存：key = `origin:refId:subpath` 存文件行，`row:origin:refId` 存聚合行。
     private var folderCache: [String: [FolderFileEntry]] = [:]
 
@@ -128,6 +133,7 @@ public final class CopilotStore {
             let rows = try await api.listSessions(limit: 200, origin: nil, caseId: nil, contractId: nil)
             guard drafts.isActive, sessionsRequest == request, !Task.isCancelled else { return }
             sessions = rows
+            onSessionsRefreshed?(rows)
             let byID = Dictionary(rows.map { ($0.sessionId, $0) }, uniquingKeysWith: { first, _ in first })
             runs.remove(where: { key in
                 guard let id = key.sessionID else { return false }
@@ -144,6 +150,7 @@ public final class CopilotStore {
                 currentScope = scope.kind == .chat ? nil : scope
             }
         } catch {
+            if drafts.matches(epoch), sessionsRequest == request { onTaskMutation?() }
             if reportError, drafts.matches(epoch), sessionsRequest == request { errorMessage = Self.errorMessage(for: error) }
         }
     }
@@ -159,29 +166,6 @@ public final class CopilotStore {
         background = result
     }
 
-    /// 开始轮询待处理项与后台进度（默认不自动启动，由调用方显式开启）。
-    public func startPolling(intervalNanoseconds: UInt64 = 8_000_000_000) {
-        guard drafts.isActive else { return }
-        pollingRequested = true
-        pollingTask?.cancel()
-        pollingTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: intervalNanoseconds)
-                guard let self, self.drafts.isActive, !Task.isCancelled else { return }
-                guard !self.isStreaming, self.currentSessionId != nil else { continue }
-                let epoch = self.selection
-                await self.loadPending()
-                guard self.drafts.matches(epoch), !Task.isCancelled else { continue }
-                await self.refreshBackground()
-            }
-        }
-    }
-
-    public func stopPolling() {
-        pollingRequested = false
-        pollingTask?.cancel()
-        pollingTask = nil
-    }
 
     public func loadScopeOptions() async {
         guard drafts.isActive, let rows = try? await api.fetchScopeOptions(), drafts.isActive else { return }
@@ -312,7 +296,6 @@ public final class CopilotStore {
         if currentSessionId != nil || !selection.key.matches(target) { startDraft(scope: target) }
         guard !isCreatingSession, !isSubmitting, runtime.turn?.phase != .creationUnknown else { return }
         let epoch = selection
-        stopPolling()
         do {
             let session = try await ensureSession(epoch.key, scope: target, agentKind: agentKind)
             guard drafts.matches(epoch), let actual = session.businessScope,
@@ -361,8 +344,10 @@ public final class CopilotStore {
             if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
             runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
             drafts.discardSession(sessionId)
+            onTaskMutation?()
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+            onTaskMutation?()
         }
     }
 
@@ -588,6 +573,19 @@ public final class CopilotStore {
         await refreshPending(in: runtime)
     }
 
+    /// 应用级监控器处理完待办后，把当前会话 runtime 的已处理标记同步回来，防止 SSE 回放复活。
+    public func markPendingHandled(kind: PendingKind, itemID: String, sessionID: String?) {
+        guard let sessionID, sessionID == currentSessionId else { return }
+        switch kind {
+        case .approval:
+            runtime.decided.insert(itemID)
+            approvals.removeAll { $0.approvalId == itemID }
+        case .question:
+            runtime.answered.insert(itemID)
+            questions.removeAll { $0.questionId == itemID }
+        }
+    }
+
     /// 给一条已落库消息点赞/点踩（`rating`: `up` / `down` / `none`）。
     public func rate(messageId: Int, rating: String) async {
         guard drafts.isActive else { return }
@@ -616,11 +614,14 @@ public final class CopilotStore {
             if result.success {
                 runtime.decided.insert(approval.approvalId)
                 approvals.removeAll { $0.approvalId == approval.approvalId }
+                onPendingHandled?(.approval, approval.approvalId, approval.sessionId)
             } else {
                 errorMessage = result.error ?? "审批提交失败"
             }
+            onTaskMutation?()
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+            onTaskMutation?()
         }
     }
 
@@ -638,14 +639,17 @@ public final class CopilotStore {
                 // 超时后补交：后端 success=false 但 accepted=true（答案已记录，本轮已继续）
                 runtime.answered.insert(question.questionId)
                 questions.removeAll { $0.questionId == question.questionId }
+                onPendingHandled?(.question, question.questionId, question.sessionId)
                 if let note = receipt.note, !note.isEmpty {
                     errorMessage = note
                 }
             } else {
                 errorMessage = receipt.error ?? receipt.note ?? "提交答案失败"
             }
+            onTaskMutation?()
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+            onTaskMutation?()
         }
     }
 
@@ -688,33 +692,48 @@ public final class CopilotStore {
             }
             drafts.finish(snapshot, confirmed: true)
             await refreshSessions()
+            onTaskReceipt?(receipt)
             guard drafts.matches(epoch), draft.revision == snapshot.draft.revision &+ 1, !isStreaming,
                   let task = sessions.first(where: { $0.sessionId == receipt.sessionId && $0.origin == "task" }),
                   let scope = task.businessScope, snapshot.draft.key.matches(scope) else { return }
             await selectSession(receipt.sessionId)
         } catch {
             drafts.finish(snapshot, confirmed: false)
+            onTaskMutation?()
             if drafts.matches(epoch) { errorMessage = "未确认后台任务是否提交，草稿已保留。请先核对任务列表。" }
         }
     }
 
-    /// 取消当前会话的后台任务（仅任务会话且排队/运行中可取消）。
-    public func cancelTask() async {
-        guard let sessionId = currentSessionId,
-              let session = sessions.first(where: { $0.sessionId == sessionId }),
+    /// 取消指定会话的后台任务：目标必须显式传入，绝不偷用当前选择。
+    @discardableResult
+    public func cancelTask(sessionId: String) async -> TaskCancelReceipt? {
+        guard let session = sessions.first(where: { $0.sessionId == sessionId }),
               session.origin == "task",
-              session.taskState == "queued" || session.taskState == "running" else { return }
-        let epoch = selection
+              session.taskState == "queued" || session.taskState == "running" else {
+            if currentSessionId == sessionId { errorMessage = "任务已结束或不是后台任务。" }
+            return nil
+        }
+        guard drafts.isActive else { return nil }
         do {
             let receipt = try await api.cancelTask(sessionId: sessionId)
-            guard drafts.matches(epoch) else { return }
-            if !receipt.success, !receipt.message.isEmpty {
+            guard drafts.isActive else { return receipt }
+            if !receipt.success, !receipt.message.isEmpty, selection.key.sessionID == sessionId {
                 errorMessage = receipt.message
             }
+            onTaskMutation?()
             await refreshSessions()
+            return receipt
         } catch {
-            if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+            if drafts.isActive, selection.key.sessionID == sessionId { errorMessage = Self.errorMessage(for: error) }
+            onTaskMutation?()
+            return nil
         }
+    }
+
+    /// 兼容旧调用：只取消当前会话的后台任务；新代码请显式传目标 sessionId。
+    public func cancelTask() async {
+        guard let sessionId = currentSessionId else { return }
+        _ = await cancelTask(sessionId: sessionId)
     }
 
     // MARK: - Skills / usage
@@ -816,7 +835,6 @@ public final class CopilotStore {
     /// 退登/换号不等于替用户中止服务端任务。先封存，再使所有订阅和迟到回调失效。
     public func invalidate() {
         guard drafts.isActive else { return }
-        stopPolling()
         runs.remove(where: { _ in true }, drafts: drafts)
         for task in pendingSubmissions.values { task.cancel() }
         pendingSubmissions.removeAll()

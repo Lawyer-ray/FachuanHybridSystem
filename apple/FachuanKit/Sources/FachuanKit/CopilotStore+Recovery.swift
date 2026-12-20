@@ -206,5 +206,7 @@ extension CopilotStore {
         for item in questions ?? [] where item.sessionId == id && !session.answered.contains(item.questionId) {
             if !session.questions.contains(where: { $0.questionId == item.questionId }) { session.questions.append(item) }
         }
+        // 恢复/检查状态时顺带拉到的待办同步进全局索引（只合并不做缺席删除）。
+        onPendingSnapshot?(approvals ?? [], questions ?? [])
     }
 }

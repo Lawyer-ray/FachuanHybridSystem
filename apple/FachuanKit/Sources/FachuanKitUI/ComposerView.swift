@@ -656,7 +656,7 @@ public struct ComposerView: View {
             .buttonStyle(.plain)
             .disabled(onCompact == nil || isCompacting || isStreaming)
             .accessibilityIdentifier("bot.composer.context")
-            .help("上下文窗口占用：\(usage.used ?? 0) / \(usage.total ?? 0) tokens；点击手动压缩上下文")
+            .help(usage.tokenDetailText.map { "上下文窗口占用：\($0)；点击手动压缩上下文" } ?? "上下文用量暂时未知")
         }
     }
 

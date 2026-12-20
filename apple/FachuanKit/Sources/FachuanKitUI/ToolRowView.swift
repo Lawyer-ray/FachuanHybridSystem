@@ -25,6 +25,10 @@ public struct ToolRowView: View {
         return DiffModel.rewriteArgs(from: message.toolArgs)
     }
 
+    private var rewriteOutcome: RewriteOutcome? {
+        ToolView.rewriteOutcome(for: message)
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             header
@@ -119,9 +123,14 @@ public struct ToolRowView: View {
 
     @ViewBuilder
     private var expandedContent: some View {
-        let output = ToolContent.format(message.content)
+        let output = ToolRedaction.redactText(ToolContent.format(message.content))
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             if let rewrite = settledRewrite {
+                if let outcome = rewriteOutcome {
+                    Text(outcome.caption)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(outcomeColor(outcome))
+                }
                 DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
             }
             if let args = message.toolArgs {
@@ -130,7 +139,7 @@ public struct ToolRowView: View {
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     ScrollView {
-                        Text(prettyArgs(args))
+                        Text(prettyArgs(ToolRedaction.redactArgs(args)))
                             .font(FachuanType.meta.monospaced())
                             .foregroundStyle(FachuanColor.foreground)
                             .textSelection(.enabled)
@@ -156,20 +165,42 @@ public struct ToolRowView: View {
                     .frame(maxHeight: 280)
                 }
             }
-            if settledRewrite == nil && message.toolArgs == nil && output.isEmpty {
-                Text("（无返回内容）")
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+            if output.isEmpty {
+                if state == .error {
+                    Text("工具失败，未返回内容")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.statusRedFg)
+                } else if state == .stopped {
+                    Text("已取消，无返回内容")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                } else if settledRewrite == nil && message.toolArgs == nil {
+                    Text("（无返回内容）")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
             }
         }
         .padding(.top, FachuanSpacing.xs)
     }
 
+    private func outcomeColor(_ outcome: RewriteOutcome) -> Color {
+        switch outcome {
+        case .applied: return FachuanColor.statusGreenFg
+        case .attemptFailed: return FachuanColor.statusRedFg
+        case .attemptUnconfirmed: return FachuanColor.statusYellowFg
+        }
+    }
+
     /// 入参美化：对象按键排序逐行展开；其余走同一个 `fachuanReadableJSON`。
+    /// 改写工具的长文 original/replacement 已在 DiffView 展示，这里折叠为占位避免重复倾倒。
     private func prettyArgs(_ args: JSONValue) -> String {
         if case .object(let fields) = args, !fields.isEmpty {
             return fields.keys.sorted().map { key in
-                "\(key): \(fachuanReadableJSON(fields[key] ?? .null))"
+                if DiffModel.isRewriteTool(message.toolName), key == "original" || key == "replacement" {
+                    return "\(key): （见上方修订）"
+                }
+                return "\(key): \(fachuanReadableJSON(fields[key] ?? .null))"
             }.joined(separator: "\n")
         }
         return fachuanReadableJSON(args)

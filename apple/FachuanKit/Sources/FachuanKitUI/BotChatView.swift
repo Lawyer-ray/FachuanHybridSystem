@@ -52,12 +52,12 @@ public struct BotChatView: View {
     public let errorMessage: String?
     public let lastErrorDetail: String?
     public let onDismissError: (() -> Void)?
-    public let onRetry: (() -> Void)?
+    public let onRetry: ((UUID) -> Void)?
     public let onLoadOlder: (() -> Void)?
     public let hasOlder: Bool
     public let isLoadingOlder: Bool
     public let currentScope: SessionScope?
-    public let onCancelTask: (() -> Void)?
+    public let onCancelTask: ((String?) -> Void)?
     public let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
 
     @State private var review: SendSnapshot?
@@ -117,12 +117,12 @@ public struct BotChatView: View {
         errorMessage: String? = nil,
         lastErrorDetail: String? = nil,
         onDismissError: (() -> Void)? = nil,
-        onRetry: (() -> Void)? = nil,
+        onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
         hasOlder: Bool = false,
         isLoadingOlder: Bool = false,
         currentScope: SessionScope? = nil,
-        onCancelTask: (() -> Void)? = nil,
+        onCancelTask: ((String?) -> Void)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil
     ) {
         self.messages = messages; self.sessions = sessions
@@ -457,7 +457,7 @@ public struct BotChatView: View {
                         .background(tone.bg, in: Capsule())
                 }
                 if isCurrentTask, taskIsActive, let onCancelTask {
-                    Button("取消任务", action: onCancelTask)
+                    Button("取消任务") { onCancelTask(currentSessionId) }
                         .font(FachuanType.micro)
                         .buttonStyle(.plain)
                         .foregroundStyle(FachuanColor.destructive)
@@ -601,8 +601,8 @@ public struct BotChatView: View {
                 }
             }
             Spacer(minLength: 0)
-            if let onRetry {
-                Button("重试", action: onRetry)
+            if let status = input.status, status.canRetry, let onRetry {
+                retryButton(status, onRetry)
                     .font(FachuanType.meta)
                     .buttonStyle(.plain)
             }
@@ -619,6 +619,27 @@ public struct BotChatView: View {
         .padding(.vertical, FachuanSpacing.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(FachuanColor.statusRedBg)
+    }
+
+    /// 错误横幅的重试只指向原失败操作（`RunStatus.id`），不重发当前草稿；冷却期内禁用倒计时。
+    @ViewBuilder
+    private func retryButton(_ status: RunStatus, _ onRetry: @escaping (UUID) -> Void) -> some View {
+        if let deadline = status.retryAfter, deadline > Date() {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let remaining = deadline.timeIntervalSince(context.date)
+                if remaining > 0 {
+                    Text("\(Int(ceil(remaining))) 秒后可重试")
+                        .monospacedDigit()
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                } else {
+                    Button("重试") { onRetry(status.id) }
+                }
+            }
+        } else {
+            Button("重试") { onRetry(status.id) }
+                .disabled(input.submitting || status.blocksSend)
+                .accessibilityIdentifier("bot.error.retry")
+        }
     }
 
     private func attachmentNoticeRow(_ notice: String) -> some View {

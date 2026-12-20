@@ -94,5 +94,22 @@ public enum CitationView {
         return result
     }
 
+    /// 行内角标使用的内部链接 scheme；只用于触发行内来源弹层，不打开系统浏览器或执行动作。
+    public static let citationScheme = "fachuan-citation"
+
+    public static func citationURL(citeNo: Int) -> URL? {
+        guard citeNo > 0 else { return nil }
+        return URL(string: "\(citationScheme)://cite/\(citeNo)")
+    }
+
+    /// 只接受本应用生成的 citation URL 且编号在已知引用里；其它链接/未知编号返回 nil。
+    public static func citeNo(from url: URL, known: Set<Int>) -> Int? {
+        guard url.scheme?.lowercased() == citationScheme, url.host?.lowercased() == "cite",
+              url.query == nil, url.fragment == nil else { return nil }
+        let components = url.pathComponents.filter { $0 != "/" }
+        guard components.count == 1, let number = Int(components[0]), number > 0, known.contains(number) else { return nil }
+        return number
+    }
+
     private static let citePattern = try! NSRegularExpression(pattern: #"\[K(\d{1,3})\]"#)
 }

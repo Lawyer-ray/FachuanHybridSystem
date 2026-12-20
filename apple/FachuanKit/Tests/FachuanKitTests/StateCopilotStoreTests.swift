@@ -1835,6 +1835,8 @@ final class StateCopilotStoreTests: XCTestCase {
 
     @MainActor
     func testPollingRequestedResumesAfterSelectSessionAndStopsOnNewSession() async {
+        // A5：轮询已迁到应用级 TaskMonitor；Store 不再随选择/新建启停全局轮询。
+        // 新建会话不会偷偷停止同步：任务与待办由 TaskMonitor 的独立循环负责。
         let mock = MockCopilotAPI(
             sessions: [AgentSession(sessionId: "s1", origin: "chat"), AgentSession(sessionId: "s2", origin: "chat")],
             history: [:],
@@ -1843,15 +1845,11 @@ final class StateCopilotStoreTests: XCTestCase {
         )
         let store = CopilotStore(api: mock)
         await store.loadSessions()
-        XCTAssertFalse(store.pollingRequested)
-
-        store.startPolling(intervalNanoseconds: 3_600_000_000_000)
-        XCTAssertTrue(store.pollingRequested)
         await store.selectSession("s1")
-        XCTAssertTrue(store.pollingRequested, "切会话后恢复轮询")
         await store.newSession(agentKind: "pi")
-        XCTAssertFalse(store.pollingRequested, "新建会话停止轮询")
-        store.stopPolling()
+        XCTAssertNotNil(store.currentSessionId)
+        // 新建/切换会话后 current selection 改变，但既有列表和草稿上下文仍完整。
+        XCTAssertEqual(store.sessions.count, 3)
     }
 
     // MARK: - 多栏 / 锚点 / 引用 / UI 动作

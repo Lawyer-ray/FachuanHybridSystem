@@ -44,6 +44,23 @@ private actor FixtureAuth: AppAuthentication {
     }
 }
 
+private final class FakeNotificationSink: AppNotificationSink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _posts: [(title: String, body: String, identifier: String, userInfo: [String: String])] = []
+    private var _withdrawn: [[String]] = []
+    private var _authorizationRequests = 0
+
+    var posts: [(title: String, body: String, identifier: String, userInfo: [String: String])] { lock.withLock { _posts } }
+    var withdrawn: [[String]] { lock.withLock { _withdrawn } }
+    var authorizationRequests: Int { lock.withLock { _authorizationRequests } }
+
+    func requestAuthorization() async { lock.withLock { _authorizationRequests += 1 } }
+    func post(title: String, body: String, identifier: String, userInfo: [String: String]) {
+        lock.withLock { _posts.append((title, body, identifier, userInfo)) }
+    }
+    func withdraw(_ identifiers: [String]) { lock.withLock { _withdrawn.append(identifiers) } }
+}
+
 private final class FixtureTransport: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -122,18 +139,21 @@ final class BotAssemblyTests: XCTestCase {
     private let key = SymmetricKey(size: .bits256)
     private let auth = FixtureAuth()
 
-    private func model(host: String = "h1.test") -> AppModel {
+    private func model(host: String = "h1.test", notificationsEnabled: Bool = false,
+                       sink: (any AppNotificationSink)? = nil) -> AppModel {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         defaults.register(defaults: ["fachuan.draft.A": "未知归属", "fachuan.draft.new": "旧稿",
-                                     "fachuan.lastSessionId": "B", "fachuan.notificationsEnabled": false])
+                                     "fachuan.lastSessionId": "B", "fachuan.notificationsEnabled": notificationsEnabled])
+        defaults.set(notificationsEnabled, forKey: "fachuan.notificationsEnabled")
         let settings = SettingsStore(defaults: defaults, environment: [
             "FACHUAN_API_BASE_URL": "https://\(host)/api/v1", "FACHUAN_WEB_URL": "https://\(host)",
         ])
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [host == "first.test" ? FirstSendTransport.self : FixtureTransport.self]
-        return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth) { [directory, key] in
+        return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
+                        draftStorage: { [directory, key] in
             ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
-        }
+        }, notificationSink: sink)
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
@@ -359,6 +379,51 @@ final class BotAssemblyTests: XCTestCase {
         _ = try await auth.login(username: "2", password: "")
         do { _ = try await old.accessToken(); XCTFail("不应返回新用户凭据") } catch is CancellationError {}
         do { _ = try await old.refreshTokens(); XCTFail("不应为旧请求刷新新凭据") } catch is CancellationError {}
+    }
+
+    func testR11R13AppOwnsSingleMonitorGatesNotificationsAndValidatesTaps() async throws {
+        let sink = FakeNotificationSink()
+        let app = model(notificationsEnabled: false, sink: sink)
+        await app.login(username: "1", password: "")
+        let store = try await ready(app)
+        let monitor = try XCTUnwrap(app.taskMonitor)
+        XCTAssertTrue(monitor.isRunning)
+        monitor.stop() // 避免后台定时请求干扰断言
+        monitor.start()
+        XCTAssertTrue(app.taskMonitor === monitor, "每个账号只一个监控器")
+
+        // 关闭通知：任务转终态不发系统通知（应用内 monitor.tasks 仍更新）。
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T", taskId: "t1", taskState: "queued", title: "虚构任务"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T", taskId: "t1", taskState: "succeeded", title: "虚构任务"))
+        XCTAssertEqual(monitor.taskState(for: "T"), .succeeded)
+        XCTAssertTrue(sink.posts.isEmpty)
+
+        // 打开开关后才有授权请求；任务再次转终态仅一条、文案脱敏。
+        app.settings.notificationsEnabled = true
+        app.notificationsSettingChanged(true)
+        try await waitFor { sink.authorizationRequests == 1 }
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "running", title: "虚构任务二"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "failed", title: "虚构任务二"))
+        monitor.observe(receipt: AgentTaskReceipt(sessionId: "T2", taskId: "t2", taskState: "failed", title: "虚构任务二"))
+        XCTAssertEqual(sink.posts.count, 1)
+        XCTAssertEqual(sink.posts.first?.title, "后台任务失败")
+        XCTAssertFalse(sink.posts.first?.title.contains("虚构任务二") == true)
+        XCTAssertFalse(sink.posts.first?.body.contains("虚构任务二") == true)
+        XCTAssertEqual(sink.posts.first?.userInfo["sessionId"], "T2")
+
+        // 通知点击：伪造会话不导航；合法会话才切到该会话（不调用任何审批/写入）。
+        let forged = try XCTUnwrap(sink.posts.first?.userInfo).merging(["sessionId": "forged-id"]) { _, v in v }
+        app.handleNotificationTap(userInfo: forged)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNotEqual(store.currentSessionId, "forged-id")
+        app.handleNotificationTap(userInfo: sink.posts.first!.userInfo)
+        try await waitFor { store.currentSessionId == "T2" }
+
+        // 退登：监控器停止、撤回通知、清空账号投影。
+        await app.logout()
+        XCTAssertNil(app.taskMonitor)
+        XCTAssertFalse(monitor.isRunning)
+        XCTAssertEqual(sink.withdrawn.last?.isEmpty, false, "退登撤回本次登录投递的通知")
     }
 
     func testR02ProtectedArchiveRequiresOriginalKeyAndAccountEvenAfterFileCopy() async throws {

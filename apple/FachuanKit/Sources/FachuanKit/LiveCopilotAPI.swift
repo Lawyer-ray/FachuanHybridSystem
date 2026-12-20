@@ -307,6 +307,12 @@ public struct LiveCopilotAPI: CopilotAPI {
         try await client.delete("agent/tasks/\(sessionId)")
     }
 
+    /// 定点查询后台任务状态（`GET /agent/tasks/{session_id}`）。
+    /// 后端该端点不校验 origin，调用方只应对已由 `origin=task` 列表/回执验证过的会话使用。
+    public func taskStatus(sessionId: String) async throws -> AgentTaskReceipt {
+        try await client.get("agent/tasks/\(sessionId)")
+    }
+
     public func fetchSkills() async throws -> [SkillOut] {
         // 端点回执是 {skills: [...]}，协议出口给裸列表。
         let list: SkillListOut = try await client.get("agent/skills")
@@ -402,6 +408,8 @@ public struct LiveCopilotAPI: CopilotAPI {
         let _: JSONValue = try await client.post("agent/ui-snapshots/\(requestId)", body: body)
     }
 }
+
+extension LiveCopilotAPI: TaskMonitorAPI {}
 
 // MARK: - Request DTOs
 

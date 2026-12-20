@@ -9,6 +9,29 @@ public enum ToolStateTone: String, Sendable {
     case muted, ok, warn, error
 }
 
+/// 改写工具的结果确认等级：未确认只显示参数差异，不虚报写回成功。
+public enum RewriteOutcome: Equatable, Sendable {
+    case applied(filename: String?)
+    case attemptUnconfirmed(filename: String?)
+    case attemptFailed(filename: String?)
+
+    public var caption: String {
+        let name = filename.map { $0.isEmpty ? nil : $0 }.flatMap { $0 }
+        let suffix = name.map { " · \($0)" } ?? ""
+        switch self {
+        case .applied: return "已写回\(suffix)"
+        case .attemptUnconfirmed: return "尝试修改 · 未确认写回（仅显示参数差异）\(suffix)"
+        case .attemptFailed: return "尝试修改 · 工具失败，未确认写回\(suffix)"
+        }
+    }
+
+    public var filename: String? {
+        switch self {
+        case .applied(let name), .attemptUnconfirmed(let name), .attemptFailed(let name): return name
+        }
+    }
+}
+
 public enum ToolView {
     private static let kindWords: [(ToolKind, [String])] = [
         (.search, ["search", "find", "grep", "glob", "query"]),
@@ -60,6 +83,32 @@ public enum ToolView {
         let seconds = max(0, ended.timeIntervalSince(started))
         if seconds < 1 { return "\(Int(seconds * 1000))ms" }
         return String(format: "%.1fs", seconds)
+    }
+
+    /// 改写类工具的结果只能以服务端 `applied=true` + 归属 id + subpath 确认写回；
+    /// 只有参数差异绝不显示“已写回”。失败/截断/缺字段一律降级为“尝试修改”。
+    public static func rewriteOutcome(for message: CopilotMessage) -> RewriteOutcome? {
+        guard Self.state(of: message) == .ok || Self.state(of: message) == .error else { return nil }
+        guard DiffModel.isRewriteTool(message.toolName),
+              let rewrite = DiffModel.rewriteArgs(from: message.toolArgs) else { return nil }
+        if Self.state(of: message) == .error {
+            return .attemptFailed(filename: rewrite.filename)
+        }
+        guard !message.truncated,
+              let data = ToolContent.format(message.content).data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let applied = object["applied"] as? Bool, applied,
+              let subpath = object["subpath"] as? String, !subpath.isEmpty,
+              Self.positiveID(object["contract_id"]) || Self.positiveID(object["case_id"]) else {
+            return .attemptUnconfirmed(filename: rewrite.filename)
+        }
+        return .applied(filename: rewrite.filename)
+    }
+
+    private static func positiveID(_ value: Any?) -> Bool {
+        if let number = value as? NSNumber, number.intValue > 0 { return true }
+        if let text = value as? String, let number = Int(text), number > 0 { return true }
+        return false
     }
 
     /// 入参 → 一行短标题（截断到 40 字）。

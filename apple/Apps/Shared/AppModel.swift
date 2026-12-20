@@ -61,20 +61,27 @@ final class AppModel {
     private var signingOut: Task<Void, Never>?
     private var notificationIDs: [String] = []
     private var restoreStarted = false
+    private let notificationSink: any AppNotificationSink
+    private var monitorAccountID: String?
+    private var pendingRoute: (accountID: String, sessionId: String)?
+    private var monitorPresence: [UUID: TaskPresence] = [:]
 
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
+    private(set) var taskMonitor: TaskMonitor?
     private(set) var isRestoring = true
     private(set) var tokens: (access: String, refresh: String)?
     var isLoggingIn = false
     var loginError: String?
 
     init(settings: SettingsStore, session: URLSession = URLSession(configuration: .ephemeral),
-         auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil) {
+         auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil,
+         notificationSink: (any AppNotificationSink)? = nil) {
         self.settings = settings
         apiURL = settings.apiBaseURLValue
         webURL = settings.webURLValue
         self.session = session
+        self.notificationSink = notificationSink ?? SystemNotificationSink()
         // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
         let account = apiURL.absoluteString == "https://app.xlaw.top/api/v1"
             ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
@@ -133,13 +140,18 @@ final class AppModel {
         bootstrap = nil
         webLogin?.cancel()
         webLogin = nil
+        taskMonitor?.stop()
+        taskMonitor = nil
+        monitorAccountID = nil
+        pendingRoute = nil
+        monitorPresence = [:]
         store?.invalidate()
         store = nil
         user = nil
         tokens = nil
         isLoggingIn = false
         isRestoring = false
-        NotificationCenterBridge.withdraw(notificationIDs)
+        notificationSink.withdraw(notificationIDs)
         notificationIDs = []
     }
 
@@ -162,11 +174,58 @@ final class AppModel {
 
     func selectSession(_ id: String) async { await store?.selectSession(id) }
 
-    func postNotification(title: String, body: String) {
+    func postNotification(title: String, body: String, userInfo: [String: String] = [:]) {
         guard user != nil, settings.notificationsEnabled else { return }
         let id = UUID().uuidString
         notificationIDs.append(id)
-        NotificationCenterBridge.post(title: title, body: body, identifier: id)
+        notificationSink.post(title: title, body: body, identifier: id, userInfo: userInfo)
+    }
+
+    /// 只在用户打开通知开关时请求系统授权；关闭开关不弹窗。
+    func notificationsSettingChanged(_ enabled: Bool) {
+        guard enabled else { return }
+        Task { [notificationSink] in await notificationSink.requestAuthorization() }
+    }
+
+    // MARK: - Application-level TaskMonitor
+
+    func updatePresence(token: UUID, windowVisible: Bool, appActive: Bool, botVisible: Bool) {
+        let presence = TaskPresence(token: token, windowVisible: windowVisible, appActive: appActive, botVisible: botVisible)
+        monitorPresence[token] = presence
+        taskMonitor?.updatePresence(presence)
+    }
+
+    func removePresence(token: UUID) {
+        monitorPresence.removeValue(forKey: token)
+        taskMonitor?.removePresence(token: token)
+    }
+
+    func updateBotSelection(sessionId: String?, streaming: Bool) {
+        taskMonitor?.updateBotSelection(sessionID: sessionId, streaming: streaming)
+    }
+
+    /// 通知点击/受限深链：必须经过登录态、账号匹配和会话所有权核验，只导航，不审批不执行。
+    func handleNotificationTap(userInfo: [String: String]) {
+        guard let sessionId = userInfo["sessionId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sessionId.isEmpty, !sessionId.contains("/") else { return }
+        guard let accountID = userInfo["accountID"], !accountID.isEmpty else { return }
+        guard user != nil, let store else {
+            pendingRoute = (accountID: accountID, sessionId: sessionId)
+            return
+        }
+        guard accountID == monitorAccountID else { return }
+        let epoch = loginEpoch
+        Task { [weak self] in
+            guard let self, self.loginEpoch == epoch, self.store === store, self.user != nil else { return }
+            if !store.sessions.contains(where: { $0.sessionId == sessionId }) {
+                await store.loadSessions()
+                guard self.loginEpoch == epoch, self.store === store else { return }
+            }
+            let known = store.sessions.contains { $0.sessionId == sessionId }
+                || self.taskMonitor?.tasks.contains { $0.sessionId == sessionId && $0.verification == .verifiedTask } == true
+            guard known else { return }
+            await store.selectSession(sessionId)
+        }
     }
 
     func applyAppearance() {
@@ -204,9 +263,14 @@ final class AppModel {
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session)
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
         let created = CopilotStore(api: api, account: account, storage: account.isPersistent ? makeDraftStorage() : nil)
+        let monitor = TaskMonitor(api: api, account: account)
         store = created
+        taskMonitor = monitor
+        monitorAccountID = account.identifier
+        wire(store: created, monitor: monitor, account: account, epoch: epoch)
         let initial = created.draftOwner
         let preferred = created.lastDraftKey
+        monitor.start()
         bootstrap = Task {
             await created.loadBackends()
             guard !Task.isCancelled else { return }
@@ -222,6 +286,37 @@ final class AppModel {
             } else if let first = created.sessions.first {
                 await created.selectSession(first.sessionId)
             }
+        }
+    }
+
+    /// 唯一装配点：Store → TaskMonitor 回执/待办事件、监控器 → 通知闸控、恢复登录后的PendingRoute。
+    private func wire(store: CopilotStore, monitor: TaskMonitor, account: AccountNamespace, epoch: UUID) {
+        let accountID = account.identifier
+        store.onPendingEvent = { [weak monitor] event in monitor?.observe(event) }
+        store.onPendingSnapshot = { [weak monitor] approvals, questions in
+            monitor?.observePending(approvals: approvals, questions: questions)
+        }
+        store.onPendingHandled = { [weak monitor] kind, itemID, sessionID in
+            monitor?.markHandled(kind: kind, itemID: itemID, sessionID: sessionID)
+        }
+        store.onTaskReceipt = { [weak monitor] receipt in
+            monitor?.observe(receipt: receipt)
+            monitor?.requestRefresh()
+        }
+        store.onTaskMutation = { [weak monitor] in monitor?.requestRefresh() }
+        store.onSessionsRefreshed = { [weak monitor] rows in
+            monitor?.registerSessionIDs(rows.map(\.sessionId))
+        }
+        monitor.onNotice = { [weak self] notice in
+            guard let self, self.loginEpoch == epoch, self.taskMonitor === monitor,
+                  self.monitorAccountID == accountID, self.user != nil,
+                  self.settings.notificationsEnabled else { return }
+            self.postNotification(title: notice.title, body: notice.body, userInfo: notice.userInfo)
+        }
+        for presence in monitorPresence.values { monitor.updatePresence(presence) }
+        if let route = pendingRoute, route.accountID == accountID {
+            pendingRoute = nil
+            handleNotificationTap(userInfo: ["sessionId": route.sessionId, "accountID": route.accountID])
         }
     }
 

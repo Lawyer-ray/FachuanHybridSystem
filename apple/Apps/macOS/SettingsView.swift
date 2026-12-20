@@ -6,6 +6,7 @@ import SwiftUI
 /// 外观要落到 `NSApp.appearance`，由 `AppModel.applyAppearance()` 负责。
 struct SettingsView: View {
     @ObservedObject var settings: SettingsStore
+    let onNotificationsChanged: ((Bool) -> Void)?
 
     var body: some View {
         Form {
@@ -26,6 +27,9 @@ struct SettingsView: View {
             }
             Section("通知") {
                 Toggle("任务完成时发送系统通知", isOn: $settings.notificationsEnabled)
+                    .onChange(of: settings.notificationsEnabled) { _, enabled in
+                        onNotificationsChanged?(enabled)
+                    }
             }
         }
         .formStyle(.grouped)
