@@ -24,7 +24,7 @@ iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode �
 升级「弯弯笑眼」时，在仓库根目录替换 [SVG 母版](../frontend/public/fachuan.svg)，运行
 `uv run scripts/generate_brand_icons.py` 同步两端应用图标及 Web、Django 静态资源，再重新生成工程。
 保留 iOS 的不透明满版图和 macOS 的透明外边距，不要把预览截图放进资产目录。
-登录页和 Bot 头像使用同一脚本生成的透明图 `FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets` 中的 `FachuanMark`，由 SwiftPM 打包。
+`FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets` 由 SwiftPM 打包。Bot 头像使用 `FachuanMark`；登录页的 `SquirrelHead`、`SquirrelPlume`、`SquirrelWrap` 由同一脚本拆自母版，眼睛和前爪单独绘制。改母版结构时同步检查 `LoginSquirrel.swift` 的 256 单位坐标和旋转锚点。
 
 ## 命令行构建（无签名）
 
@@ -65,6 +65,8 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 ## 配置与环境变量
 
 两个平台的应用名及安装包名都是 **法穿SI Copilot**；工程、Scheme、模块名和 Bundle ID 保持不变。桌面宽屏并排展示松林湖景和表单，窄屏用单栏。表单下方显示本次登录的 API 主机和端口。
+
+登录动效验收：鼠标划过左图时松鼠看向指针，松林与远山错动；点松鼠抛星，点湖心泛起涟漪。密码框获得焦点或明文显示时松鼠捂眼，动画不接收账号或密码。窄屏只显示可轻点的松鼠。开启系统「减弱动态效果」、应用不活跃或切到 Web 时暂停动画。
 
 | 配置 | macOS Debug（本机开发栈） | macOS Release / iOS | 运行时覆盖 |
 |---|---|---|---|

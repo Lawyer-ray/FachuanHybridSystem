@@ -5,6 +5,7 @@
 """从法穿 SVG 母版生成 Apple / Web 图标：uv run scripts/generate_brand_icons.py。"""
 
 import json
+import xml.etree.ElementTree as ET
 from io import BytesIO
 from pathlib import Path
 from shutil import copyfile
@@ -24,6 +25,42 @@ MASTER = WEB / "fachuan.svg"
 def render(size: int) -> Image.Image:
     png = resvg_py.svg_to_bytes(svg_path=str(MASTER), width=size, skip_system_fonts=True)
     return Image.open(BytesIO(png)).convert("RGBA")
+
+
+def login_layers() -> None:
+    """从同一个 256 单位画布导出松鼠的三层，眼睛由 SwiftUI 在原位绘制。"""
+    ns = "{http://www.w3.org/2000/svg}"
+    source = ET.parse(MASTER).getroot()
+    paths = source.findall(f"{ns}path")
+    head = source.find(f"{ns}g")
+    if head is None or len(paths) != 4 or paths[-1].get("fill") != "url(#fc0-tail)":
+        raise ValueError("松鼠母版结构已变化，请同步调整登录动效分层")
+    eyes = head.find(f"{ns}path[@stroke]")
+    if eyes is None:
+        raise ValueError("未找到松鼠笑眼路径")
+    head.remove(eyes)
+    layers = {
+        "SquirrelPlume": paths[:-1],
+        "SquirrelHead": [head],
+        "SquirrelWrap": paths[-1:],
+    }
+    for name, nodes in layers.items():
+        svg = ET.Element(source.tag, source.attrib)
+        svg.extend(source.findall(f"{ns}defs") + nodes)
+        png = resvg_py.svg_to_bytes(
+            svg_string=ET.tostring(svg, encoding="unicode"), width=512, skip_system_fonts=True
+        )
+        folder = BRAND_ASSETS / f"{name}.imageset"
+        folder.mkdir(exist_ok=True)
+        (folder / f"{name}.png").write_bytes(png)
+        catalog = {
+            "images": [{"filename": f"{name}.png", "idiom": "universal"}],
+            "info": {"author": "xcode", "version": 1},
+            "properties": {"template-rendering-intent": "original"},
+        }
+        (folder / "Contents.json").write_text(
+            json.dumps(catalog, indent=2) + "\n", encoding="utf-8"
+        )
 
 
 def app_tile() -> Image.Image:
@@ -57,6 +94,7 @@ def mac_icon(tile: Image.Image) -> Image.Image:
 
 def main() -> None:
     APPICON.mkdir(parents=True, exist_ok=True)
+    login_layers()
     render(256).save(BRAND_ASSETS / "FachuanMark.imageset/FachuanMark.png")
     tile = app_tile()
     tile.save(APPICON / "ios-1024.png")

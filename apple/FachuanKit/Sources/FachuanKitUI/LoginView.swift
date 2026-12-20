@@ -45,7 +45,7 @@ public struct LoginView: View {
             let wide = viewport.size.width >= 860
             HStack(spacing: 0) {
                 if wide {
-                    illustration
+                    LoginScene(coverEyes: focusedField == .password || showPassword)
                         .frame(width: min(viewport.size.width * 0.52, viewport.size.width - 448))
                         .ignoresSafeArea()
                 }
@@ -66,29 +66,12 @@ public struct LoginView: View {
         #endif
     }
 
-    private var illustration: some View {
-        GeometryReader { pane in
-            let size = pane.size
-            Image("PineLake", bundle: .module)
-                .resizable()
-                .scaledToFill()
-                .frame(width: size.width, height: size.height)
-                .clipped()
-                .accessibilityHidden(true)
-            VStack(spacing: FachuanSpacing.lg) {
-                FachuanOrb(size: min(132, size.height * 0.15))
-                Text("法穿SI Copilot")
-                    .font(FachuanType.hero)
-                    .foregroundStyle(.white)
-            }
-            .position(x: size.width / 2, y: size.height * 0.275)
-        }
-    }
-
     private func form(wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if !wide {
-                FachuanOrb(size: 72).padding(.bottom, FachuanSpacing.lg)
+                LoginScene(coverEyes: focusedField == .password || showPassword, compact: true)
+                    .frame(width: 88, height: 88)
+                    .padding(.bottom, FachuanSpacing.md)
             }
             Text(wide ? "欢迎回来" : "法穿SI Copilot")
                 .font(FachuanType.hero)
