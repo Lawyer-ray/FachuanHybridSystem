@@ -132,10 +132,10 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 
 - **已集成**：`KeychainStore` / `AuthManager`（单飞刷新，refresh 轮换落库）/ `APIClient` + `SSEClient` + `LiveCopilotAPI` / `Transcript` + `StreamAccumulator` + `CopilotStore` / `FachuanKitUI`（Theme + MessageRow + ComposerView + ApprovalSheet + QuestionSheet + SessionListView + BotChatView）/ `AppModel` 两 Tab 共用登录态。
 - **2026-12-20 对齐 Codex / Claude 的补齐**（详见 `CONTRACT.md` 末尾「2026-12-20 补齐」）：
-  - 当前会话：默认 8s 轮询待审批、待答与后台清单，轮次结束刷新列表。`RunRegistry` 让订阅与当前选择分离。支持历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 现场回执。
+  - 全局任务与待办：应用级 `TaskMonitor`（`FachuanKit/TaskMonitor.swift`）按账号聚合 `origin=task` 任务、离线审批/提问和通知终态转换；8s/30s 退避且不重叠，不依赖当前会话或页面生命周期。`RunRegistry` 让订阅与当前选择分离。支持历史分页 `loadOlderHistory`、`submitTask` / `cancelTask`、skills / usage / folder-entries / globalSearch、error 帧 `code/scope/detail`、`ui_action` / `ui_snapshot_request` 现场回执。
   - 多答基础：`selectedAgents`（最多 5 栏）、按轮和栏处理流、`MultiAnswerView`（宽 ≥600 并排，窄堆叠）。断开后只补控制帧、历史和待办，不能保证多栏续跑或逐字续接。正式多选界面另行接入。
   - 出站引用：`OutgoingBuilder` 按发送快照组装「选段 → 业务提示与正文 → @ 引用 → 附件」。实时与历史用户气泡共用 `Transcript`，分开显示正文、选段、业务归属、引用和上传文件名。
-  - 消息行：实时和历史都展示引用、选段及上传文件名。`CitationPopover`、`ToolRowView` 和 `DiffView` 等组件已有实现，正式消息行仍展示静态来源和工具摘要。
+  - 消息行：实时和历史都展示引用、选段及上传文件名；行内 `[Kn]` 与底部来源共用 `CitationPopover`，工具行使用 `ToolRowView`（脱敏入参/输出、RewriteOutcome 尝试修改/写回判定、停止与失败/取消态）。
   - 输入区：`@` 引用菜单（Mention.detectToken / MentionMenuView，含案件/合同/文件夹/文书）、`/` 技能 + 内置命令菜单（SlashMenuView）、QuotedBar / MentionChips、BackgroundRunsBar、FolderTreeSheet、SkillDrawerSheet、草稿按会话持久化、粘贴图片、附件拒绝提示、后台模式、审批/提问倒计时与 waiterDead 提示。
   - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
 - **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；Bot 收件人/BotWizard 未接（`/agent/bots` 接口在但原生 UI 未做）；`/review` 评审与 `/synthesis` 综合结论未接；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。

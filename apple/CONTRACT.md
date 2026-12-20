@@ -269,7 +269,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 ### `CopilotStore` 新增状态与动作
 
-- 轮询与后台：`background: BackgroundOut?`、`refreshBackground()`、`startPolling(intervalNanoseconds:)` / `stopPolling()` / `pollingRequested`（**默认不自动启动**，`BotTabView` 的 `.task` 调 `startPolling()`）、`refreshSessions()`（正常完成、对账或提交/取消任务后静默刷新）。
+- 全局任务与待办：`TaskMonitor`（`FachuanKit/TaskMonitor.swift`，应用级每账号一个，`AppModel` 持有）维护 `TaskItem`、`PendingIndex`（按 `(account,sessionID,type,itemID)` 去重，SSE/快照代次合并与墓碑）、后台 `/background` 与 `TaskNotice`；不依赖当前会话或视图生命周期。`CopilotStore` 的 `startPolling/stopPolling` 已移除；显式取消用 `cancelTask(sessionId:)`（仍保留无参兼容旧调用）。`LiveCopilotAPI.taskStatus(sessionId:)` 调 `GET agent/tasks/{session_id}`，只对已验证 `origin=task` 的 session 使用。`refreshSessions()` 在正常完成、对账或提交/取消任务后静默刷新。
 - 历史与错误：`isLoadingOlder` / `noMoreHistory` / `loadOlderHistory()`（首条 `serverId` 作 `before_id`，`< 200` 判到底）、`lastErrorCode` / `lastErrorScope` / `lastErrorDetail` / `dismissError()`。
 - 域能力：`skills` / `loadSkills()` / `toggleSkill`、`usage` / `loadUsage(days:)`、`loadFolderEntries(scope:subpath:)` / `loadScopeFolderRows(scope:)`（根层 + 前 6 子目录，带缓存）、`globalSearch(query:)` / `globalSearchCandidates(query:)`、`submitTask(text:)`、`cancelTask()`。
 - 多栏：`selectedAgents: [AgentSpec]`（`maxAnswerAgents = 5`）、`activeLaneAgents`。正文按 `agent` 和占位 ID 定向，错误栏、重复终帧及已关闭栏的后续帧不回落到别栏。`done(agent)` 逐栏收尾；仅服务端明确降级为主栏且其它栏未启动时去掉多余空占位。
@@ -292,7 +292,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 ### `FachuanKitUI` 新增
 
 - `MarkdownContentView(text:citations:streaming:)`：`splitStreamingBlocks` 流式分块缓存；`[Kn]` 行内角标通过 `OpenURLAction` 触发 `CitationPopover`；代码块复制/语言/滚动；表格「复制表格」TSV。
-- `MessageRow` 分别展示用户正文、已引用材料与 `attachmentNames`，不把已上传文件当作下轮草稿。回答的静态来源和工具摘要仍待接入 `CitationPopover`、`ToolRowView` 与 `DiffView`。
+- `MessageRow` 分别展示用户正文、已引用材料与 `attachmentNames`，不把已上传文件当作下轮草稿；行内 `[Kn]` 与底部来源共用 `CitationPopover`，工具行改用 `ToolRowView`（`ToolRedaction` 脱敏、`RewriteOutcome` 仅以 `applied=true` + 归属确认写回、DiffView、单工具停止与失败/取消态）。
 - 新组件：`CitationPopover` / `ToolRowView` / `DiffView` / `MultiAnswerView`（按 `agentKind` 分栏，`ViewThatFits` 宽度 ≥600 并排）/ `SlashMenuView` / `MentionMenuView` / `QuotedBar`（含 `MentionChips`）/ `BackgroundRunsBar` / `FolderTreeSheet` / `SkillDrawerSheet`。
 - `ComposerView` 绑定文字、后台开关与运行参数（`backends`/`selectedBackend`/`selectedModel`/`selectedThinkingLevel` 及三个回调；缺省时不渲染对应菜单）；`@` / `/` 菜单共用 `Mention.detectToken`；裸 Enter 选菜单项或换行，⌘↩ 与发送按钮走同一 `onSubmit`。文字、附件、引用和选段都不在视图中抢先清除。
 - `BotChatView(input: …)` 从 `BotComposerInput` 取得整稿、快捷卡、预览、确认与待发稿恢复动作。文字编辑器按选择代次保留焦点；文件面板按 `DraftOwner` 失效，同一会话的下一稿也不接收迟到回调。窗口内按 `DraftKey` 记住已加载消息组的顶部 ID 和是否在底部，不写进草稿。
