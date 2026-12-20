@@ -57,6 +57,7 @@ private struct AppRootView: View {
     @ObservedObject var settings: SettingsStore
     let model: AppModel
     @State private var selectedTab: AppTab = .bot
+    @State private var returnToLogin = false
 
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
@@ -98,13 +99,36 @@ private struct AppRootView: View {
     }
 
     private var botTab: some View {
-        BotTabView(model: model, onWebLogin: { selectedTab = .web })
+        BotTabView(model: model, onWebLogin: {
+            returnToLogin = model.needsAccessVerification
+            selectedTab = .web
+        })
     }
 
+    @ViewBuilder
     private var webTab: some View {
+        if model.needsAccessVerification {
+            AccessVerificationView(
+                site: model.apiURL,
+                dataStore: model.webDataStore,
+                session: model.session
+            ) {
+                model.needsAccessVerification = false
+                model.loginError = nil
+                if returnToLogin { selectedTab = .bot }
+                returnToLogin = false
+            }
+        } else {
+            webContent
+        }
+    }
+
+    private var webContent: some View {
         WebTabView(
-            url: settings.webURLValue,
-            apiBaseURL: settings.apiBaseURLValue,
+            url: model.webURL,
+            apiBaseURL: model.apiURL,
+            dataStore: model.webDataStore,
+            onAccessRequired: { model.needsAccessVerification = true },
             tokens: model.tokens,
             onTokenReceived: { access, refresh in
                 Task { @MainActor in

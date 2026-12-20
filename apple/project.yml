@@ -10,6 +10,8 @@ options:
 settings:
   base:
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    PRODUCT_NAME: 法穿SI Copilot
+    PRODUCT_MODULE_NAME: $(TARGET_NAME)
 
 packages:
   FachuanKit:
@@ -19,6 +21,7 @@ targets:
   Fachuan:
     type: application
     platform: iOS
+    productName: 法穿SI Copilot
     sources:
       - path: Apps/Shared
       - path: Apps/iOS
@@ -42,6 +45,7 @@ targets:
   FachuanMac:
     type: application
     platform: macOS
+    productName: 法穿SI Copilot
     sources:
       - path: Apps/Shared
       - path: Apps/macOS

@@ -64,24 +64,16 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 
 ## 配置与环境变量
 
-`Apps/Shared/SettingsStore.swift` 用 `UserDefaults` 持久化，环境变量优先覆盖：
+两个平台的应用名及安装包名都是 **法穿SI Copilot**；工程、Scheme、模块名和 Bundle ID 保持不变。桌面宽屏并排展示松林湖景和表单，窄屏用单栏。表单下方显示本次登录的 API 主机和端口。
 
-| 配置 | 默认值 | 环境变量覆盖 |
-|---|---|---|
-| API 基地址 `apiBaseURL` | `https://app.xlaw.top/api/v1` | `FACHUAN_API_BASE_URL` |
-| Web 入口 `webURL` | `https://app.xlaw.top` | `FACHUAN_WEB_URL` |
-| 上次会话 `lastSessionId` | 无 | — |
+| 配置 | macOS Debug（本机开发栈） | macOS Release / iOS | 运行时覆盖 |
+|---|---|---|---|
+| API 基地址 | `http://127.0.0.1:8002/api/v1` | `https://app.xlaw.top/api/v1` | `FACHUAN_API_BASE_URL` |
+| Web 入口 | `http://127.0.0.1:5090` | `https://app.xlaw.top` | `FACHUAN_WEB_URL` |
 
-本地联调示例（`Info.plist` 已开启 `NSAppTransportSecurity.NSAllowsLocalNetworking`，允许 `http://127.0.0.1`）：
-
-```bash
-FACHUAN_WEB_URL=http://127.0.0.1:5090 \
-FACHUAN_API_BASE_URL=http://127.0.0.1:8002/api/v1 \
-xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
-  -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
-```
-
-说明：通过环境变量生效的值不会写回 `UserDefaults`；重启去掉环境变量后回到 `UserDefaults` 中的值。
+- 运行时环境变量优先于 macOS 设置和构建默认值，不写回 `UserDefaults`。在 Xcode 的 Scheme → Run → Arguments → Environment Variables 设置，单给 `xcodebuild build` 传值不会改变产物。自定义部署请配对设置两个地址；修改连接后重启应用。API 和 Web 采用启动时的配置，不在请求失败时改投其他服务器。不同 API 地址的登录凭证隔离保存。
+- 本机 Debug 登录需要先启动 Django；使用 Web 标签还需要启动 Vite。真机的 `127.0.0.1` 指向手机自己，不是开发机。
+- 公网受 Cloudflare Access 保护时，点「前往 Web 完成访问验证」。用户在独立、无原生消息桥的验证页完成验证后，再回到原生表单登录。不会向验证站点重放密码，也不读取系统浏览器的会话。应用本次运行的网关授权只保存在内存，重启可能需要重新验证。
 
 ## WebView ↔ 原生桥（`nativeAuth`）
 

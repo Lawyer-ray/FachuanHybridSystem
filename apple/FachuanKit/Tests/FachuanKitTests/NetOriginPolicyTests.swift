@@ -47,6 +47,36 @@ final class NetOriginPolicyTests: XCTestCase {
         XCTAssertTrue(OriginPolicy.isAllowed(URL(string: "https://127.0.0.1:8443/")!, allowed: httpsAllowed))
     }
 
+    func testAccessVerificationDoesNotExpandTrustedBridgeOrigins() throws {
+        let site = try XCTUnwrap(URL(string: "https://example.test/api/v1"))
+        let portal = try XCTUnwrap(URL(string: "https://team.cloudflareaccess.com/cdn-cgi/access/login/example.test?state=demo"))
+        XCTAssertTrue(OriginPolicy.isAccessLogin(portal, for: site))
+        XCTAssertFalse(OriginPolicy.isAllowed(portal, allowed: OriginPolicy.allowedOrigins(for: site)))
+        for target in [
+            "http://team.cloudflareaccess.com/cdn-cgi/access/login/example.test",
+            "https://team.cloudflareaccess.com.example.test/cdn-cgi/access/login/example.test",
+            "https://team.cloudflareaccess.com/cdn-cgi/access/login/other.test",
+            "https://team.cloudflareaccess.com:8443/cdn-cgi/access/login/example.test",
+        ] {
+            XCTAssertFalse(OriginPolicy.isAccessLogin(try XCTUnwrap(URL(string: target)), for: site))
+        }
+    }
+
+    func testAccessAuthorizationMustBeSecureAndScopedToTheAPIHost() throws {
+        let site = try XCTUnwrap(URL(string: "https://example.test/api/v1"))
+        func cookie(_ domain: String, _ name: String = "CF_Authorization", secure: Bool = true) throws -> HTTPCookie {
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: name, .value: "demo", .path: "/", .domain: domain
+            ]
+            if secure { properties[.secure] = "TRUE" }
+            return try XCTUnwrap(HTTPCookie(properties: properties))
+        }
+        XCTAssertTrue(OriginPolicy.isSiteAccessCookie(try cookie("example.test"), for: site))
+        XCTAssertFalse(OriginPolicy.isSiteAccessCookie(try cookie("team.cloudflareaccess.com"), for: site))
+        XCTAssertFalse(OriginPolicy.isSiteAccessCookie(try cookie("example.test", "other"), for: site))
+        XCTAssertFalse(OriginPolicy.isSiteAccessCookie(try cookie("example.test", secure: false), for: site))
+    }
+
     func testNonHTTPSchemesAreNeverAllowed() {
         let web = URL(string: "https://app.xlaw.top")!
         let allowed = OriginPolicy.allowedOrigins(for: web)

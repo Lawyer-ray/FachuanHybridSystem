@@ -139,6 +139,7 @@ final class WebViewCoordinator: NSObject,
     private var allowedOrigins: Set<String>
     private var lastLoadedURL: URL?
     private var currentTokens: (access: String, refresh: String)?
+    private let onAccessRequired: () -> Void
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
     private let refreshHandler: () async -> (access: String, refresh: String)?
@@ -146,6 +147,7 @@ final class WebViewCoordinator: NSObject,
     init(
         webURL: URL,
         apiBaseURL: URL,
+        onAccessRequired: @escaping () -> Void,
         tokens: (access: String, refresh: String)?,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void,
@@ -154,6 +156,7 @@ final class WebViewCoordinator: NSObject,
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
         self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+        self.onAccessRequired = onAccessRequired
         self.currentTokens = tokens
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
@@ -177,12 +180,13 @@ final class WebViewCoordinator: NSObject,
     /// 创建配置好脚本与桥的 WebView（iOS / macOS 共用）。
     static func makeWebView(
         coordinator: WebViewCoordinator,
+        dataStore: WKWebsiteDataStore,
         apiBaseURL: URL,
         webURL: URL
     ) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         // 非持久化存储：注入的 token 只存在于当前 WebView 内存，不落 WebKit 磁盘。
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = dataStore
         let controller = configuration.userContentController
         controller.add(coordinator, name: WebBridge.messageHandlerName)
         controller.addUserScript(
@@ -382,6 +386,14 @@ final class WebViewCoordinator: NSObject,
             return
         }
         if !isAllowed(url: url) {
+            // 认证页使用无脚本、无凭证桥的独立 WebView，不能将外部站点加入桥白名单。
+            if navigationAction.targetFrame?.isMainFrame == true,
+               OriginPolicy.key(of: apiBaseURL) == OriginPolicy.key(of: webURL),
+               OriginPolicy.isAccessLogin(url, for: webURL) {
+                decisionHandler(.cancel)
+                onAccessRequired()
+                return
+            }
             if navigationAction.targetFrame?.isMainFrame ?? true {
                 WebBridge.openExternally(url)
             }
@@ -508,45 +520,35 @@ final class WebViewCoordinator: NSObject,
 
 // MARK: - SwiftUI 封装
 
-#if os(iOS)
-struct WebTabView: UIViewRepresentable {
+struct WebTabView {
     let url: URL
     let apiBaseURL: URL
+    let dataStore: WKWebsiteDataStore
+    let onAccessRequired: () -> Void
     let tokens: (access: String, refresh: String)?
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
     let refreshHandler: () async -> (access: String, refresh: String)?
 
-    init(
-        url: URL,
-        apiBaseURL: URL,
-        tokens: (access: String, refresh: String)?,
-        onTokenReceived: @escaping (String, String) -> Void,
-        onLogout: @escaping () -> Void,
-        refreshHandler: @escaping () async -> (access: String, refresh: String)?
-    ) {
-        self.url = url
-        self.apiBaseURL = apiBaseURL
-        self.tokens = tokens
-        self.onTokenReceived = onTokenReceived
-        self.onLogout = onLogout
-        self.refreshHandler = refreshHandler
-    }
-
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
             webURL: url,
             apiBaseURL: apiBaseURL,
+            onAccessRequired: onAccessRequired,
             tokens: tokens,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout,
             refreshHandler: refreshHandler
         )
     }
+}
 
+#if os(iOS)
+extension WebTabView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
+            dataStore: dataStore,
             apiBaseURL: apiBaseURL,
             webURL: url
         )
@@ -561,44 +563,11 @@ struct WebTabView: UIViewRepresentable {
     }
 }
 #elseif os(macOS)
-struct WebTabView: NSViewRepresentable {
-    let url: URL
-    let apiBaseURL: URL
-    let tokens: (access: String, refresh: String)?
-    let onTokenReceived: (String, String) -> Void
-    let onLogout: () -> Void
-    let refreshHandler: () async -> (access: String, refresh: String)?
-
-    init(
-        url: URL,
-        apiBaseURL: URL,
-        tokens: (access: String, refresh: String)?,
-        onTokenReceived: @escaping (String, String) -> Void,
-        onLogout: @escaping () -> Void,
-        refreshHandler: @escaping () async -> (access: String, refresh: String)?
-    ) {
-        self.url = url
-        self.apiBaseURL = apiBaseURL
-        self.tokens = tokens
-        self.onTokenReceived = onTokenReceived
-        self.onLogout = onLogout
-        self.refreshHandler = refreshHandler
-    }
-
-    func makeCoordinator() -> WebViewCoordinator {
-        WebViewCoordinator(
-            webURL: url,
-            apiBaseURL: apiBaseURL,
-            tokens: tokens,
-            onTokenReceived: onTokenReceived,
-            onLogout: onLogout,
-            refreshHandler: refreshHandler
-        )
-    }
-
+extension WebTabView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
+            dataStore: dataStore,
             apiBaseURL: apiBaseURL,
             webURL: url
         )

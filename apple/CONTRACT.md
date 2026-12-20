@@ -36,7 +36,7 @@ apple/
 
 ## 后端契约（唯一来源：`backend/openapi.json` + 前端 `src/features/copilot/*`）
 
-基地址可配（默认 `https://app.xlaw.top/api/v1`，开发 `http://127.0.0.1:8002/api/v1`）。
+基地址可配（macOS Debug 默认 `http://127.0.0.1:8002/api/v1`；macOS Release / iOS 默认 `https://app.xlaw.top/api/v1`）。
 所有业务请求带 `Authorization: Bearer <access>`。
 
 | 用途 | 方法与路径 | 请求体 / 说明 |
@@ -195,7 +195,7 @@ kit-state 的 `Transcript` 负责解析前三种（文件/目录/页面/业务/�
 - `Apps/Shared/`：
   - `FachuanApp.swift`：`@main struct FachuanApp: App`，iOS 用 `TabView`，macOS 在窗口工具栏右侧切换 Bot / Web。展开、调整或收起会话侧栏不改变切换器距窗口右边缘的距离；Web 不显示 Bot 侧栏按钮。
   - `WebTabView.swift`：`WKWebView` 封装（`UIViewRepresentable`/`NSViewRepresentable` 按 `#if os(iOS)` 分支）：
-    - 加载 `https://app.xlaw.top`（可用 `FACHUAN_WEB_URL` 环境变量/Info.plist 覆盖；开发可填 `http://127.0.0.1:5090`）
+    - 加载 `https://app.xlaw.top`（macOS Debug 默认 `http://127.0.0.1:5090`；可用 `FACHUAN_WEB_URL` 覆盖）。Cloudflare Access 验证页面独立于原生消息桥。
     - `WKUserScript` 在 `documentStart` 注入 `localStorage.setItem('api_base_url', ...)`（若配了 GLB 覆盖）
     - JS → 原生：注册 `WKScriptMessageHandler` 名为 `nativeAuth`，接收 `{type:'tokenUpdate', access, refresh}` / `{type:'logout'}`，写入共享 Keychain（`KeychainStore`）
     - 原生 → JS：`evaluateJavaScript("localStorage.setItem('access_token', ...)")` 注入已登录 token（`WKUserScript` 更稳，在 documentStart 用当前 token 生成）

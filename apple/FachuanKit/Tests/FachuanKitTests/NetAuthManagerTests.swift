@@ -19,6 +19,55 @@ final class NetAuthManagerTests: XCTestCase {
         KeychainStore(service: "top.xlaw.fachuan.tests.\(UUID().uuidString)", account: "tokens")
     }
 
+    func testLoginExchangesCredentialsThenLoadsProfile() async throws {
+        let manager = makeManager(store: testStore())
+        let recorder = NetRequestRecorder()
+        NetMockURLProtocol.install { request in
+            recorder.record(request)
+            switch request.url?.path {
+            case "/api/v1/token/pair":
+                return .json(#"{"username":"tester","access":"demo-access","refresh":"demo-refresh"}"#)
+            case "/api/v1/organization/me":
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer demo-access")
+                return .json(#"{"username":"tester","id":7,"real_name":"测试律师"}"#)
+            default:
+                return .json("{}", status: 404)
+            }
+        }
+        let sample = UUID().uuidString
+        let user = try await manager.login(username: "tester", password: sample)
+        XCTAssertEqual(user.id, 7)
+        XCTAssertEqual(user.realName, "测试律师")
+        XCTAssertEqual(recorder.requests.map(\.method), ["POST", "GET"])
+        let body = try XCTUnwrap(recorder.requests.first?.body)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: body),
+                       ["username": "tester", "password": sample])
+        await manager.clear()
+    }
+
+    func testLoginRecognizesAccessChallengeAndRejectsNonTokenResponses() async {
+        let manager = makeManager(store: testStore())
+        let loginURL = "https://team.cloudflareaccess.com/cdn-cgi/access/login/example.test?state=example"
+        let cases: [(NetMockURLProtocol.Stub, FachuanAPIError)] = [
+            (.init(statusCode: 302, headers: ["Location": loginURL]), .accessVerificationRequired),
+            (.init(headers: ["Content-Type": "text/html; charset=UTF-8"], chunks: [Data("<html>".utf8)]), .invalidResponse),
+            (.json(#"{"access":"","refresh":"example"}"#), .invalidResponse),
+            (.json("{}", status: 401), .unauthorized),
+        ]
+        for (stub, expected) in cases {
+            NetMockURLProtocol.install { _ in stub }
+            do {
+                _ = try await manager.login(username: "tester", password: UUID().uuidString)
+                XCTFail("non-token response must not establish a session")
+            } catch {
+                XCTAssertEqual(error as? FachuanAPIError, expected)
+            }
+            let refresh = await manager.refreshToken()
+            XCTAssertNil(refresh)
+        }
+        await manager.clear()
+    }
+
     func testJWTExpiryUsesPayloadWithThirtySecondSkew() {
         XCTAssertEqual(AuthManager.expiration(of: "e30.eyJleHAiOjE3MDAwMDAwMDB9.sig"), 1_700_000_000)
         let expired = "e30.eyJleHAiOjE3MDAwMDAwMDB9.sig"

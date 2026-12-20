@@ -4,6 +4,7 @@ import Foundation
 
 public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
     case unauthorized
+    case accessVerificationRequired
     case http(status: Int, body: String)
     case invalidResponse
     case decoding(String)
@@ -14,6 +15,8 @@ public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
         switch self {
         case .unauthorized:
             return "登录已过期，请重新登录"
+        case .accessVerificationRequired:
+            return "请先在 Web 中完成 Cloudflare 访问验证，再返回登录。"
         case .http(let status, _):
             // 不把服务端响应体回显到界面/截图（可能含业务参数）；body 仅供调试。
             return "请求失败（HTTP \(status)）"

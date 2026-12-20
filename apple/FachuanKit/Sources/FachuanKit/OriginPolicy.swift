@@ -27,6 +27,22 @@ public enum OriginPolicy {
         key(scheme: url.scheme, host: url.host, port: url.port)
     }
 
+    /// 仅放行本站发起的 Cloudflare Access 登录跳转，不扩大原生桥的 origin 白名单。
+    public static func isAccessLogin(_ url: URL, for site: URL) -> Bool {
+        guard site.scheme == "https", let siteHost = site.host?.lowercased(),
+              url.scheme == "https", url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil,
+              url.host?.lowercased().hasSuffix(".cloudflareaccess.com") == true else { return false }
+        return url.path.lowercased() == "/cdn-cgi/access/login/\(siteHost)"
+    }
+
+    public static func isSiteAccessCookie(_ cookie: HTTPCookie, for site: URL) -> Bool {
+        guard site.scheme == "https", cookie.isSecure, cookie.name == "CF_Authorization",
+              cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == site.host?.lowercased(),
+              cookie.path == "/", !cookie.value.isEmpty else { return false }
+        return cookie.expiresDate.map { $0 > Date() } ?? true
+    }
+
     public static func isLoopback(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
         return host == "127.0.0.1" || host == "localhost" || host == "::1"

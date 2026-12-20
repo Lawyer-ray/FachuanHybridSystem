@@ -12,6 +12,9 @@ struct SettingsView: View {
             Section("连接") {
                 TextField("API 地址", text: $settings.apiBaseURL)
                 TextField("Web 地址", text: $settings.webURL)
+                Text("修改连接地址后，重新启动应用生效。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("外观") {
                 Picker("外观", selection: $settings.appearance) {

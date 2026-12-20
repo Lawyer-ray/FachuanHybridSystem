@@ -96,6 +96,10 @@ public enum FachuanColor {
     public static let secondary = fachuanDynamic(0xF4F4F5, 0x26262B)
     public static let destructive = fachuanDynamic(0xEF4444, 0xE05A5A)
 
+    // 原生登录：呼应图标的深紫底，输入焦点和主操作共用一组色相。
+    static let loginAction = fachuanDynamic(0x321E4B, 0x68499C)
+    static let loginFocus = fachuanDynamic(0x744BA1, 0xBF9BEC)
+
     // 状态五色：主色 / 浅背景 / 文字档
     public static let statusGreen = fachuanDynamic(0x22C55E, 0x22C55E)
     public static let statusGreenBg = fachuanDynamic(0xF0FDF4, 0x1C3527)

@@ -6,8 +6,14 @@ import Foundation
 /// 持久化在 `UserDefaults`；环境变量 `FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL`
 /// 优先于 `UserDefaults`（便于本地联调与 CI 覆盖，环境变量值不写回 `UserDefaults`）。
 final class SettingsStore: ObservableObject {
+    // 只在 Mac 开发构建默认连接同机开发栈。绝不根据网络请求结果自动切换服务器。
+    #if DEBUG && os(macOS)
+    static let defaultAPIBaseURL = "http://127.0.0.1:8002/api/v1"
+    static let defaultWebURL = "http://127.0.0.1:5090"
+    #else
     static let defaultAPIBaseURL = "https://app.xlaw.top/api/v1"
     static let defaultWebURL = "https://app.xlaw.top"
+    #endif
     /// 外观取值："system"（跟随系统）/ "light" / "dark"。
     static let defaultAppearance = "system"
 

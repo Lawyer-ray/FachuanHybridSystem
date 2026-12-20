@@ -71,6 +71,9 @@ public actor AuthManager: TokenStore {
             bodyData: try Self.encode(LoginBody(username: username, password: password)),
             accessToken: nil
         )
+        guard !response.access.isEmpty, !response.refresh.isEmpty else {
+            throw FachuanAPIError.invalidResponse
+        }
         epoch &+= 1
         refreshTask?.cancel()
         refreshTask = nil
@@ -301,7 +304,7 @@ public actor AuthManager: TokenStore {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: AuthRedirectPolicy())
         } catch is CancellationError {
             throw CancellationError()
         } catch let error as URLError where error.code == .cancelled {
@@ -315,6 +318,12 @@ public actor AuthManager: TokenStore {
         guard let http = response as? HTTPURLResponse else {
             throw FachuanAPIError.invalidResponse
         }
+        if (300..<400).contains(http.statusCode),
+           let location = http.value(forHTTPHeaderField: "Location"),
+           let target = URL(string: location, relativeTo: baseURL),
+           OriginPolicy.isAccessLogin(target, for: baseURL) {
+            throw FachuanAPIError.accessVerificationRequired
+        }
         if http.statusCode == 401 {
             throw FachuanAPIError.unauthorized
         }
@@ -324,10 +333,29 @@ public actor AuthManager: TokenStore {
                 body: String(decoding: data.prefix(2000), as: UTF8.self)
             )
         }
+        guard http.mimeType != "text/html" else { throw FachuanAPIError.invalidResponse }
         do {
             return try FachuanJSON.decoder().decode(T.self, from: data)
         } catch {
-            throw FachuanAPIError.decoding("响应解析失败：\(error.localizedDescription)")
+            throw FachuanAPIError.invalidResponse
         }
+    }
+}
+
+/// 认证请求不携带密码、刷新凭证或 Bearer 跟随跳转到其他站点。
+private final class AuthRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard let source = task.originalRequest?.url, let target = request.url,
+              let origin = OriginPolicy.key(of: source), origin == OriginPolicy.key(of: target) else {
+            completionHandler(nil)
+            return
+        }
+        completionHandler(request)
     }
 }

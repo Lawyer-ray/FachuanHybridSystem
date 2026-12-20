@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import WebKit
 import FachuanKit
 #if os(macOS)
 import AppKit
@@ -15,7 +16,12 @@ import AppKit
 @Observable
 final class AppModel {
     let settings: SettingsStore
-    private let keychain = KeychainStore()
+    // 一次运行使用固定的服务对，避免修改设置的过程中把凭证发到另一台服务器。
+    let apiURL: URL
+    let webURL: URL
+    let session: URLSession
+    let webDataStore = WKWebsiteDataStore.nonPersistent()
+    var needsAccessVerification = false
     private let authManager: AuthManager
 
     private(set) var user: LawyerUser?
@@ -28,26 +34,23 @@ final class AppModel {
 
     init(settings: SettingsStore) {
         self.settings = settings
-        self.authManager = AuthManager(store: keychain, baseURL: settings.apiBaseURLValue)
-        Task { [weak self, authManager] in
-            await authManager.setTokenChangeHandler { [weak self] pair in
-                Task { @MainActor in
-                    self?.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
-                }
-            }
-            await self?.restore()
-        }
+        apiURL = settings.apiBaseURLValue
+        webURL = settings.webURLValue
+        session = URLSession(configuration: .ephemeral)
+        // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
+        let account = apiURL.absoluteString == "https://app.xlaw.top/api/v1"
+            ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
+        authManager = AuthManager(store: KeychainStore(account: account), baseURL: apiURL, session: session)
     }
 
     // MARK: - Session lifecycle
 
     func restore() async {
-        let stored = await authManager.accessToken() != nil
-        guard stored else {
-            user = nil
-            tokens = nil
-            isRestoring = false
-            return
+        guard isRestoring else { return }
+        await authManager.setTokenChangeHandler { [weak self] pair in
+            Task { @MainActor in
+                self?.tokens = pair.map { (access: $0.access, refresh: $0.refresh) }
+            }
         }
         let restored = await authManager.restoreSession()
         user = restored
@@ -69,6 +72,7 @@ final class AppModel {
             await refreshTokensFromKeychain()
             makeStore()
         } catch {
+            needsAccessVerification = (error as? FachuanAPIError) == .accessVerificationRequired
             loginError = Self.describe(error)
         }
     }
@@ -137,7 +141,7 @@ final class AppModel {
     // MARK: - Bot store
 
     private func makeStore() {
-        let api = LiveCopilotAPI(baseURL: settings.apiBaseURLValue, tokenStore: authManager)
+        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: authManager, session: session)
         let created = CopilotStore(api: api)
         store = created
         Task { [weak self] in
@@ -197,6 +201,8 @@ final class AppModel {
             switch apiError {
             case .unauthorized:
                 return "用户名或密码错误"
+            case .invalidResponse, .decoding:
+                return "未收到有效的登录数据，请检查 API 地址或服务状态。"
             case .http(let status, _) where status == 401:
                 return "用户名或密码错误"
             default:
