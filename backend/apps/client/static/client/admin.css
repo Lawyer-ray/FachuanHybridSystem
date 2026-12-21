@@ -118,3 +118,419 @@
     padding-top: 4px;
     padding-bottom: 4px;
 }
+
+
+/* ============================================================
+   利冲预检弹窗（change_form 单客户 + 客户端列表批量 Action）
+   ============================================================ */
+.fc-conflict-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 48px 16px;
+    overflow-y: auto;
+    background: rgba(15, 23, 42, 0.55);
+}
+
+.fc-conflict-overlay[hidden] {
+    display: none !important;
+}
+
+.fc-conflict-dialog {
+    width: min(1080px, 100%);
+    max-height: calc(100vh - 96px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--fc-bg-card, #fff);
+    color: var(--fc-text-primary, #1f2937);
+    border: 1px solid var(--fc-border, #d1d5db);
+    border-radius: 10px;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.fc-conflict-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--fc-border, #e5e7eb);
+}
+
+.fc-conflict-header h2 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+    color: inherit;
+}
+
+.fc-conflict-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--fc-text-muted, #6b7280);
+    font-size: 22px;
+    line-height: 1;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.fc-conflict-close:hover {
+    background: var(--fc-bg-muted, #f3f4f6);
+    color: var(--fc-text-primary, #111827);
+}
+
+.fc-conflict-body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 16px 20px;
+}
+
+.fc-conflict-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
+    font-size: 13px;
+}
+
+.fc-conflict-toolbar select {
+    margin-left: 4px;
+    padding: 4px 8px;
+    border: 1px solid var(--fc-border-input, #cbd5e1);
+    border-radius: 4px;
+    background: var(--fc-bg-card, #fff);
+    color: var(--fc-text-primary, #111827);
+    font-size: 13px;
+}
+
+.fc-conflict-result {
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.fc-conflict-loading {
+    padding: 18px 0;
+    color: var(--fc-text-muted, #6b7280);
+}
+
+.fc-conflict-summary {
+    margin-bottom: 14px;
+}
+
+.fc-conflict-summary-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 8px;
+}
+
+.fc-verdict-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 10px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.fc-verdict-block {
+    color: #b91c1c;
+    background: #fef2f2;
+    border-color: #fca5a5;
+}
+
+.fc-verdict-approve {
+    color: #6d28d9;
+    background: #f5f3ff;
+    border-color: #c4b5fd;
+}
+
+.fc-verdict-review {
+    color: #92400e;
+    background: #fffbeb;
+    border-color: #fcd34d;
+}
+
+.fc-verdict-none {
+    color: #197a3d;
+    background: #ecfdf5;
+    border-color: #86efac;
+}
+
+.fc-verdict-unknown {
+    color: var(--fc-text-muted, #4b5563);
+    background: var(--fc-bg-muted, #f9fafb);
+    border-color: var(--fc-border, #9ca3af);
+    border-style: dashed;
+}
+
+.fc-conflict-total {
+    color: var(--fc-text-muted, #6b7280);
+    font-size: 12px;
+}
+
+.fc-conflict-advice {
+    margin: 0 0 10px;
+    color: inherit;
+}
+
+.fc-conflict-warning {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border: 1px solid #fcd34d;
+    border-radius: 6px;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+.fc-conflict-warning-title {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+.fc-conflict-warning-reason {
+    word-break: break-word;
+}
+
+.fc-conflict-oa-login-btn {
+    margin-top: 10px;
+}
+
+.fc-conflict-table-wrap {
+    overflow-x: auto;
+    margin-top: 10px;
+    border: 1px solid var(--fc-border, #e5e7eb);
+    border-radius: 6px;
+}
+
+.fc-conflict-hits {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+
+.fc-conflict-hits th,
+.fc-conflict-hits td {
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--fc-border, #f1f5f9);
+    text-align: left;
+    vertical-align: top;
+    white-space: nowrap;
+}
+
+.fc-conflict-hits th {
+    background: var(--fc-bg-muted, #f8fafc);
+    color: var(--fc-text-secondary, #475569);
+    font-weight: 600;
+}
+
+.fc-conflict-hits tr:last-child td {
+    border-bottom: none;
+}
+
+.fc-hit-role {
+    font-weight: 600;
+}
+
+.fc-hit-role-adverse {
+    color: #b91c1c;
+}
+
+.fc-hit-role-client {
+    color: #1d4ed8;
+}
+
+.fc-hit-open {
+    color: #b45309;
+    font-weight: 600;
+}
+
+.fc-conflict-batch-group {
+    margin-top: 14px;
+    border-top: 1px solid var(--fc-border, #e5e7eb);
+    padding-top: 12px;
+}
+
+.fc-conflict-batch-title {
+    margin-bottom: 8px;
+    color: var(--fc-text-muted, #6b7280);
+    font-size: 12px;
+}
+
+.fc-conflict-batch-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    width: 100%;
+    margin-bottom: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--fc-border, #e5e7eb);
+    border-radius: 6px;
+    background: var(--fc-bg-card, #fff);
+    color: inherit;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.fc-conflict-batch-row:hover {
+    border-color: var(--fc-primary, #2563eb);
+    background: var(--fc-primary-subtle, #eff6ff);
+}
+
+.fc-conflict-batch-row.is-static {
+    cursor: default;
+}
+
+.fc-conflict-batch-row.is-static:hover {
+    border-color: var(--fc-border, #e5e7eb);
+    background: var(--fc-bg-card, #fff);
+}
+
+.fc-conflict-batch-name {
+    font-weight: 600;
+    word-break: break-all;
+}
+
+.fc-conflict-batch-verdict {
+    color: var(--fc-text-secondary, #475569);
+}
+
+.fc-conflict-batch-count,
+.fc-conflict-batch-toggle {
+    color: var(--fc-text-muted, #6b7280);
+    font-size: 12px;
+}
+
+.fc-conflict-batch-toggle {
+    margin-left: auto;
+}
+
+.fc-conflict-oa-login {
+    margin-top: 14px;
+}
+
+.fc-oa-login-box {
+    padding: 12px;
+    border: 1px solid var(--fc-border, #cbd5e1);
+    border-radius: 8px;
+    background: var(--fc-bg-muted, #f8fafc);
+}
+
+.fc-oa-login-title {
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.fc-oa-login-message {
+    margin-bottom: 8px;
+    color: var(--fc-text-secondary, #475569);
+}
+
+.fc-oa-login-qr-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin: 10px 0;
+}
+
+.fc-oa-login-qr {
+    width: 220px;
+    height: 220px;
+    object-fit: contain;
+    border: 1px solid var(--fc-border, #cbd5e1);
+    border-radius: 6px;
+    background: #fff;
+}
+
+.fc-oa-login-hint,
+.fc-oa-login-waiting {
+    color: var(--fc-text-muted, #6b7280);
+    font-size: 12px;
+}
+
+.fc-oa-login-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.fc-conflict-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--fc-border, #e5e7eb);
+    background: var(--fc-bg-muted, #f8fafc);
+}
+
+.fc-conflict-fallback {
+    margin-right: auto;
+}
+
+/* 批量 Action 返回的独立内联页（不继承 admin base 模板） */
+body.fc-conflict-standalone {
+    margin: 0;
+    background: #f3f4f6;
+    color: #1f2937;
+}
+
+body.fc-conflict-standalone .fc-conflict-overlay {
+    position: static;
+    min-height: 100vh;
+    padding: 24px 16px;
+    background: transparent;
+    overflow: visible;
+    align-items: flex-start;
+}
+
+body.fc-conflict-standalone .fc-conflict-dialog {
+    max-height: none;
+    margin: 0 auto;
+}
+
+/* 批量 Action 独立内联页没有 Django admin base.css，给按钮与链接补最小样式 */
+body.fc-conflict-standalone .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px 14px;
+    border: 1px solid var(--fc-border-input, #cbd5e1);
+    border-radius: 4px;
+    background: #fff;
+    color: #1f2937;
+    font-size: 13px;
+    line-height: 1.4;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+body.fc-conflict-standalone .button:hover {
+    border-color: var(--fc-primary, #2563eb);
+    color: var(--fc-primary, #2563eb);
+}
+
+body.fc-conflict-standalone .button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}

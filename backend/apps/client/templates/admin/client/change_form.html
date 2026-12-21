@@ -355,8 +355,7 @@
               style="display:none">
             {% csrf_token %}
         </form>
-        <a href="#" class="historylink"
-           onclick="if(confirm('将打开金诚同达OA利益冲突信息预检页，并自动填入当事人名称搜索。继续？')){document.getElementById('conflict-check-form').submit();}return false;">
+        <a href="#" class="historylink" id="client-conflict-check-trigger">
             🚨 {% trans "利冲检查" %}
         </a>
     </li>
@@ -1137,4 +1136,38 @@
         }
     })();
     </script>
+{% endblock %}
+
+{% block extrabody %}
+{{ block.super }}
+{% if original %}
+<div id="client-conflict-modal" class="fc-conflict-overlay"
+     data-client-name="{{ original.name }}" hidden>
+    <div class="fc-conflict-dialog" role="dialog" aria-modal="true" aria-labelledby="client-conflict-title">
+        <div class="fc-conflict-header">
+            <h2 id="client-conflict-title">🚨 {% trans "利益冲突检查" %}</h2>
+            <button type="button" class="fc-conflict-close" id="client-conflict-close" aria-label="{% trans "关闭" %}">×</button>
+        </div>
+        <div class="fc-conflict-body">
+            <div class="fc-conflict-toolbar">
+                <span>当事人：<strong id="client-conflict-name">{{ original.name }}</strong></span>
+                <label>立场：
+                    <select id="client-conflict-side">
+                        <option value="PRINCIPAL" selected>我方（委托人）</option>
+                        <option value="OPPOSING">对方（对方当事人）</option>
+                    </select>
+                </label>
+                <button type="button" id="client-conflict-requery" class="button">重新查询</button>
+            </div>
+            <div id="client-conflict-result" class="fc-conflict-result"></div>
+            <div id="client-conflict-oa-login" class="fc-conflict-oa-login" hidden></div>
+        </div>
+        <div class="fc-conflict-footer">
+            <button type="button" class="button fc-conflict-fallback" id="client-conflict-fallback">在 OA 浏览器中打开原页复核</button>
+            <button type="button" class="button" id="client-conflict-close-btn">{% trans "关闭" %}</button>
+        </div>
+    </div>
+</div>
+<script src="{% static 'client/client_conflict_modal.js' %}?v=1"></script>
+{% endif %}
 {% endblock %}
