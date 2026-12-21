@@ -1,0 +1,59 @@
+mod app;
+mod bot_tab;
+mod login_view;
+mod web_bridge;
+mod web_tab;
+
+use std::sync::Arc;
+
+use fachuan_core::{AuthManager, CopilotStore, LiveCopilotAPI, StoreEvent};
+use gtk4::glib;
+use gtk4::prelude::*;
+
+const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8002/api/v1";
+const DEFAULT_WEB_URL: &str = "http://127.0.0.1:5090";
+
+fn main() -> glib::ExitCode {
+    let api_base = std::env::var("FACHUAN_API_BASE_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
+    let web_url = std::env::var("FACHUAN_WEB_URL")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_WEB_URL.to_string());
+
+    #[cfg(debug_assertions)]
+    let dev_login = std::env::var("FACHUAN_DEV_LOGIN").ok().and_then(|raw| {
+        let (username, password) = raw.split_once(':')?;
+        if username.is_empty() || password.is_empty() {
+            None
+        } else {
+            Some((username.to_string(), password.to_string()))
+        }
+    });
+    #[cfg(not(debug_assertions))]
+    let dev_login: Option<(String, String)> = None;
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("failed to start tokio runtime");
+
+    let auth = AuthManager::new(&api_base);
+    let api = LiveCopilotAPI::new(&api_base, auth.clone());
+    let (store_tx, store_rx) = async_channel::unbounded::<StoreEvent>();
+    let store = CopilotStore::new(api, store_tx);
+
+    let ctx = Arc::new(app::AppContext::new(
+        runtime,
+        auth,
+        store,
+        store_rx,
+        api_base,
+        web_url,
+        dev_login,
+    ));
+    let application = app::build_application(ctx);
+    application.run()
+}
