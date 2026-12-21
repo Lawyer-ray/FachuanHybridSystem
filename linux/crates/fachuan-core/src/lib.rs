@@ -1,0 +1,46 @@
+//! Pure-logic core for the Linux native shell: models, auth, HTTP/SSE clients,
+//! transcript mapping, event accumulation, domain helpers and the shared copilot store.
+
+pub mod api;
+pub mod auth;
+pub mod background_model;
+pub mod citation_view;
+pub mod diff_model;
+pub mod draft;
+pub mod draft_book;
+pub mod draft_storage;
+pub mod error;
+pub mod live_api;
+pub mod message_actions;
+pub mod mention;
+pub mod models;
+pub mod outgoing_builder;
+pub mod plain_text;
+pub mod run_registry;
+pub mod session_export;
+pub mod session_filter;
+pub mod session_tree;
+pub mod slash_command;
+pub mod sse;
+pub mod store;
+pub mod stream_accumulator;
+pub mod task_monitor;
+pub mod tool_content;
+pub mod tool_redaction;
+pub mod tool_view;
+pub mod transcript;
+pub mod transcript_reconciler;
+
+#[cfg(test)]
+pub(crate) mod test_util;
+
+pub use api::APIClient;
+pub use auth::{AuthManager, TokenStore};
+pub use error::FachuanError;
+pub use live_api::{CopilotAPI, LiveCopilotAPI};
+pub use models::*;
+pub use session_filter::SessionQuickFilter;
+pub use session_tree::{SessionGroupKind, SessionGroupNode, SessionTreeBuilder};
+pub use store::{CopilotStore, StoreEvent};
+pub use stream_accumulator::StreamAccumulator;
+pub use transcript::Transcript;
