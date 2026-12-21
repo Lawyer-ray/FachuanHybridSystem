@@ -547,7 +547,7 @@ mod tests {
             ToolRedaction::redact_text(id18),
             "110105********0021"
         );
-        let id18x = "11010519491231002X";
+        let id18x = "11010519491231002X"; // privacy-allow 虚构证件号（测试脱敏用）
         assert_eq!(
             ToolRedaction::redact_text(id18x),
             "110105********002X"
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn redact_text_masks_mobile_and_landline() {
         assert_eq!(
-            ToolRedaction::redact_text("联系电话 13800138000"),
+            ToolRedaction::redact_text("联系电话 13800138000"), // privacy-allow 虚构测试手机号
             "联系电话 138****8000"
         );
         assert_eq!(
@@ -570,18 +570,18 @@ mod tests {
             "138****8000"
         );
         assert_eq!(
-            ToolRedaction::redact_text("+8613800138000"),
+            ToolRedaction::redact_text("+8613800138000"), // privacy-allow 虚构测试手机号
             "+86138****8000"
         );
         assert_eq!(
-            ToolRedaction::redact_text("座机 010-12345678"),
+            ToolRedaction::redact_text("座机 010-12345678"), // privacy-allow 虚构测试座机
             "座机 010-****5678"
         );
     }
 
     #[test]
     fn redact_text_leaves_case_numbers_and_dates_alone() {
-        let text = "案号 (2024)京0105民初12345号，金额 100000 元，日期 2024-01-05";
+        let text = "案号 (2024)京0105民初12345号，金额 100000 元，日期 2024-01-05"; // privacy-allow 虚构案号
         assert_eq!(ToolRedaction::redact_text(text), text);
     }
 
@@ -604,13 +604,13 @@ mod tests {
     #[test]
     fn redact_args_recurses_and_replaces_sensitive_keys() {
         let args = json!({
-            "case_no": "(2024)京0105民初12345号",
+            "case_no": "(2024)京0105民初12345号", // privacy-allow 虚构案号
             "password": "plain-text-value",
-            "nested": { "api_key": "abc", "phone": "13800138000" },
-            "items": ["13800138000", 42]
+            "nested": { "api_key": "abc", "phone": "13800138000" }, // privacy-allow 虚构测试手机号
+            "items": ["13800138000", 42] // privacy-allow 虚构测试手机号
         });
         let redacted = ToolRedaction::redact_args(&args);
-        assert_eq!(redacted["case_no"], json!("(2024)京0105民初12345号"));
+        assert_eq!(redacted["case_no"], json!("(2024)京0105民初12345号")); // privacy-allow 虚构案号
         assert_eq!(redacted["password"], json!("[已脱敏]"));
         assert_eq!(redacted["nested"]["api_key"], json!("[已脱敏]"));
         assert_eq!(redacted["nested"]["phone"], json!("138****8000"));
