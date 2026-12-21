@@ -377,7 +377,8 @@ class PlaywrightFilingMixin:  # pragma: no cover
                 await page.click('a.legal_btn[data-type="addConfict"]')
 
                 async def _conflict_row_added() -> bool:
-                    return await page.locator('#divConfict table[id^="table_confilct_"]').count() > idx
+                    row_count: int = await page.locator('#divConfict table[id^="table_confilct_"]').count()
+                    return row_count > idx
 
                 await poll_until(_conflict_row_added, timeout=5.0, interval=0.25)
 

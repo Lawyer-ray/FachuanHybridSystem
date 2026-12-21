@@ -62,7 +62,7 @@ async def _wait_upload_result(upload_frame: Any, filename: str, *, timeout: floa
             return text
         return None
 
-    settled = await poll_until(_settled, timeout=timeout, interval=0.25)
+    settled: str | None = await poll_until(_settled, timeout=timeout, interval=0.25)
     if settled is not None:
         return settled
     return str(await upload_frame.evaluate("() => document.body ? document.body.innerText : ''") or "")

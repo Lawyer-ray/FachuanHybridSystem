@@ -172,7 +172,7 @@ class HttpFilingMixin:  # pragma: no cover
         else:
             logger.info("无缓存 cookies，尝试纯 HTTP 会话自愈")
 
-        healed = await self._try_headless_session_self_heal(client)
+        healed: httpx.Response | None = await self._try_headless_session_self_heal(client)
         if healed is not None:
             logger.info("HTTP 登录成功（飞连一键登录/账密自愈）")
             return healed
