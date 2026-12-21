@@ -13,9 +13,13 @@
   - 补收 `Content-Disposition: inline` 文档/PDF 附件，并提取 `cid:` 内联图片在详情接口安全重写为受控白名单 `data:` URI（修复沙箱 iframe 内联图破图）；纯文本上限 10,000 字
 - **Exchange EWS 原生协议通道（`mail_protocol = ews / auto`）**：
   - 基于 `httpx[http2]` + `defusedxml`，支持 `SyncFolderItems` 增量游标、`GetItem` 批量拉元信息、`GetAttachment` 单附件直取与多文件夹同步；`auto` 模式下 EWS 不可用时自动回落 IMAP
+- **一张网高速统一通道（`source_type = court`，送达 + 站内通知 + 庭审日程）**：
+  - **纯 HTTP 优先登录 + 官方 `token_refresh` 保活**：登录直调 SM2 + 进程内单例 `ddddocr`（约 0.8s，仅失败时降级 Playwright）；复用官方 `POST /yzw-zxfw-yhfw/api/v1/token_refresh`（~118ms、0 验证码）原地续期，并在统一 `court_zxfw` 命名空间 + Valkey 分布式登录锁下与 `case_sync` 跨模块共享热 Token
+  - **共享 Keep-Alive 连接池 + 三通道并发**：`CourtAllFetcher` 单次取热 Token，复用同一长连接池并发拉取送达（`pageSize=50` + 4 路并发详情与 OSS 下载）、站内消息（双 tab 并发）、庭审日程（`pageSize=100` + 批量预加载消除 N+1）
+  - **增量游标早停与 SSE 实时推送**：`sync_cursor` 记录 `court_sdfw` 水位 `sdbh`、`court_znxx` 日期回看窗口（`last_date - 2天`）与 `court_probe` 指纹，定时/手动增量不再全量翻历史页；落库同步更新耗时/新增/连续失败指标并推送 Valkey → SSE
 - **秒级实时到达与快慢车道解耦**：
-  - `sync_source_by_id`（快车道，带 `source_id` 级互斥锁与 `SyncStatus.RUNNING` 态）只做拉信入库；四条重活（短信提交 / AI 归档 / 回传件归位 / 自动转材料包）异步扇出至 `run_post_sync_automations`（`long_cluster`）
-  - 常驻守护命令 `manage.py mail_watcher` 托管 IMAP `IDLE` 长连接（1–3 秒唤醒同步；无 `IDLE` 或 EWS 自动降级为轻频探测），配合 Valkey PubSub → `GET /api/v1/inbox/events` SSE 推送给前端自动刷新
+  - `sync_source_by_id`（快车道，带 `source_id` 级互斥锁与 `SyncStatus.RUNNING` 态，覆盖邮箱与一张网）只做拉信入库；四条重活（短信提交 / AI 归档 / 回传件归位 / 自动转材料包）异步扇出至 `run_post_sync_automations`（`long_cluster`）
+  - 常驻守护命令 `manage.py mail_watcher` 同步托管邮箱（IMAP `IDLE` 1–3 秒唤醒 / EWS 轻频探测）与一张网（每 18 分钟 `token_refresh` 保活 + 每 120 秒 `znxx/count` + `sdfw(pageSize=5)` 轻量并发探测，仅指纹变化时秒级唤醒同步），配合 Valkey PubSub → `GET /api/v1/inbox/events` SSE 推送给前端自动刷新
 - **自动发现与在线测连**：
   - `POST /sources/discover`（内置国内主流邮箱预设 + MX 记录 + RFC 6186 SRV + Exchange EWS 探测）
   - `POST /sources/{id}/test`（实时校验连通性、延迟 ms、是否支持 `IDLE`/`EWS` 与服务器文件夹清单）
@@ -33,7 +37,7 @@ message_hub/
 ├── api/                          # inbox_api + message_source_api + upload_link_api + public_upload_api
 ├── schemas.py                    # InboxMessageOut / SlimOut / DetailOut（含 cid 内联图重写）
 ├── management/commands/
-│   └── mail_watcher.py           # 常驻 IMAP IDLE / EWS 实时监听守护进程
+│   └── mail_watcher.py           # 常驻实时监听守护进程（IMAP IDLE / EWS + 一张网 Token 保活与轻量探测）
 ├── services/
 │   ├── __init__.py               # get_fetcher + AutoMailFetcher 协议路由器
 │   ├── base.py                   # MessageFetcher 抽象 + 路径工具 + 同步窗口
@@ -80,20 +84,21 @@ message_hub/
 
 ## Admin
 
-- `MessageSourceAdmin`：来源类型与同步四态徽章、立即同步按钮、折叠的邮件协议配置（协议/端口/SSL/EWS/监听文件夹）与同步观测指标
+- `MessageSourceAdmin`：来源类型与同步四态徽章、耗时 / 新增数指标、一张网零网络开销 Token 存活态徽章（`热 · Xm` / `冷`）、折叠的邮件协议配置（协议/端口/SSL/EWS/监听文件夹）与观测字段；行内与批量操作拆分为「立即同步（7 天增量）」「预热Token」「全量（重置游标回填）」
 - `InboxMessageAdmin`：来源徽章、正文 iframe sandbox 预览、附件卡片式重命名面板、submit-to-sms 视图
 
 ## 异步任务与常驻监听
 
-- **定时心跳兜底**：`message_hub:sync_all_sources`（每 1 分钟检查各来源 `poll_interval_minutes` 到点情况，经 `apps.ready()` 自动校正）；邮箱源进默认快池（timeout=300s），一张网源进 `long_cluster`（timeout=1800s）
+- **定时心跳兜底**：`message_hub:sync_all_sources`（每 1 分钟检查各来源 `poll_interval_minutes` 到点情况，经 `apps.ready()` 自动校正）；邮箱源（timeout=300s）与一张网纯 HTTP 源（timeout=600s）均进默认快池，不再占 `long_cluster`
 - **快慢车道分离**：`sync_source_by_id` 持有 `source_id` 级 Redis 锁，只拉消息入库；开启尾部自动化时异步派发 `run_post_sync_automations` 到 `long_cluster`
 - **秒级实时监听（可选常驻进程）**：
   ```bash
   cd backend/apiSystem && ../.venv/bin/python manage.py mail_watcher
+  # 可选参数：--court-poll-seconds 120 --court-refresh-minutes 18 --no-court
   ```
   生产环境可通过 `deploy/launchd/com.user.fachuan-mail-watcher.plist` 托管。
 
 ## 外部集成与依赖
 
-- IMAP4_SSL / STARTTLS（标准库 `imaplib` + `asyncio` IDLE）、Microsoft Exchange EWS（`httpx[http2]` + `defusedxml`）、DNS 发现（`dnspython`）、Valkey PubSub（`valkey`）、RapidOCR / Apple Vision、plugins 一张网统一适配器
+- IMAP4_SSL / STARTTLS（标准库 `imaplib` + `asyncio` IDLE）、Microsoft Exchange EWS（`httpx[http2]` + `defusedxml`）、DNS 发现（`dnspython`）、Valkey PubSub（`valkey`）、RapidOCR / Apple Vision、plugins 一张网高速统一适配器（`plugins/message_hub/services/court/{court_session,court_all_fetcher,court_fetcher,court_message_fetcher,court_schedule_fetcher}.py`）
 - 依赖模块：`apps.core`（tasking、异常、认证、storage_service）、`apps.organization`、`apps.automation`、`plugins.message_hub`
