@@ -102,8 +102,10 @@ public final class CopilotStore {
     }
     public var pendingQuote: SelectionQuote? { draft.quote }
     public var pendingMentions: [MentionCandidate] { draft.mentions }
-    /// UI 动作帧的当前横幅（action + running/ok/error），1.2s 后自清。
+    /// UI 动作帧的当前横幅（action + running/ok/error），完成 1.2s 或非支持类 8s 后自清。
     public var uiActionBanner: (action: String, state: String)? { runtime.uiActionBanner }
+    /// 当前 UI 动作对应的站内目标路径（可用于「在 Web 标签打开」精准落页）。
+    public var uiActionPath: String? { runtime.uiActionPath }
 
     /// 应用级监控器钩子：待办来自 SSE 或恢复快照时同步到全局索引，不在视图层另存一份。
     public var onPendingEvent: ((PendingEvent) -> Void)?

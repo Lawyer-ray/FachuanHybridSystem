@@ -107,6 +107,9 @@ extension CopilotStore {
         // 仍在订阅的本轮交给 SSE；取回焦点时不能先插入同一回答的第二个气泡。
         let run = session.turn
         if run?.isStreaming == true { return }
+        // 先把服务端真实的用户消息主键绑回本地提问气泡，避免刚发完一轮的会话在
+        // 刷新历史后仍把提问当成「未落库」，让评审/综合一直卡在缺权威轮次映射。
+        session.messages = TranscriptReconciler.adoptUserServerIDs(session.messages, rows: rows)
         session.messages = TranscriptReconciler.merge(session.messages, rows: rows, superseded: session.superseded)
         guard let run, !run.missingBodies.isEmpty else { return }
         for row in rows where run.missingBodies.contains(row.messageId) && row.role == "assistant" {

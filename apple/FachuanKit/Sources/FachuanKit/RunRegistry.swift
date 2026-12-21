@@ -46,6 +46,7 @@ final class RunRegistry {
         session.historyRequest = UUID()
         session.queuedSteers = []
         session.uiActionBanner = nil
+        session.uiActionPath = nil
     }
 
     func bind(_ session: SessionRuntime, to key: DraftKey) {
@@ -89,6 +90,9 @@ final class SessionRuntime {
     var queuedSteers: [String] = []
     var contextUsage = ContextUsage()
     var uiActionBanner: (action: String, state: String)?
+    /// 该动作用到的站内路径（如 `ui_navigate` 的 path / `ui_copilot_open` 的业务归属），
+    /// 让原生横幅的「在 Web 标签打开」落到目标页而不是当前业务首页。
+    var uiActionPath: String?
     var errorMessage: String?
     var lastErrorCode: String?
     var lastErrorScope: String?

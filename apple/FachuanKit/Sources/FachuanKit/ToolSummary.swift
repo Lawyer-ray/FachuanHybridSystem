@@ -21,6 +21,8 @@ public struct ToolActivityStep: Identifiable, Equatable, Sendable {
     public let failureReason: String?
     /// 改写工具的结果口径（已写回 / 尝试修改·未确认 / 尝试修改·失败）。
     public let rewriteCaption: String?
+    /// 已结算改写工具的结构化前后文差异（供点击进入成果区逐条审阅）。
+    public let rewriteArgs: RewriteArgs?
     /// 仅运行中的工具行可取消（需要 tool_call_id）。
     public let cancelCallId: String?
 
@@ -29,16 +31,20 @@ public struct ToolActivityStep: Identifiable, Equatable, Sendable {
     init(id: String, message: CopilotMessage) {
         let state = ToolView.state(of: message)
         let kind = ToolView.kind(of: message.toolName)
+        let isRewrite = DiffModel.isRewriteTool(message.toolName)
         self.id = id
         self.toolName = ToolView.shortName(message.toolName)
         self.kind = kind
         self.state = state
         self.stateText = ToolView.label(for: state).text
-        self.isRewrite = DiffModel.isRewriteTool(message.toolName)
+        self.isRewrite = isRewrite
         self.objectText = ToolActivitySummary.objectText(from: message.toolArgs)
         self.durationText = ToolView.durationText(message)
         self.failureReason = ToolActivitySummary.failureReason(from: message)
         self.rewriteCaption = ToolView.rewriteOutcome(for: message)?.caption
+        self.rewriteArgs = (isRewrite && (state == .ok || state == .error))
+            ? DiffModel.rewriteArgs(from: message.toolArgs)
+            : nil
         let callId = (message.toolCallId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.cancelCallId = state == .running && !callId.isEmpty ? callId : nil
     }

@@ -131,21 +131,34 @@ public struct TaskCenterModel: Equatable, Sendable {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
     public let backgroundById: [String: BackgroundOut]
+    /// 本会话内综合结论 job 的客户端本地投影（`/agent/sessions/{id}/synthesize` 提交/轮询的回执）。
+    /// 后端 `/background` 目前不列综合 job，TaskMonitor 也不认识它；不注入就会永远卡在「不可见」。
+    public let synthesisJobs: [SynthesisTaskCenterRegistration]
+    /// 会话 ID → 已核验业务归属（来自会话列表，含普通 case/contract 会话）；
+    /// 让 `/background` 里的 turn/subtask 和综合 job 也能显示范围并参与按案件筛选。
+    public let sessionScopes: [String: SessionScope]
     public let caseOptions: [TaskCenterCaseOption]
     private let allEntries: [TaskCenterEntry]
 
     public init(
         tasks: [TaskItem] = [],
         pendingEntries: [PendingEntry] = [],
-        backgroundById: [String: BackgroundOut] = [:]
+        backgroundById: [String: BackgroundOut] = [:],
+        synthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        sessionScopes: [String: SessionScope] = [:]
     ) {
         self.tasks = tasks
         self.pendingEntries = pendingEntries
         self.backgroundById = backgroundById
+        self.synthesisJobs = synthesisJobs
+        self.sessionScopes = sessionScopes
 
         var entries: [TaskCenterEntry] = []
         for task in tasks {
             entries.append(Self.entry(for: task))
+        }
+        for job in synthesisJobs {
+            entries.append(Self.entry(forSynthesis: job, tasks: tasks, sessionScopes: sessionScopes))
         }
 
         let taskSessionIDs = Set(tasks.map(\.sessionId))
@@ -161,20 +174,20 @@ public struct TaskCenterModel: Equatable, Sendable {
                    taskSessionIDs.contains(sessionId) || taskIDs.contains(item.id) {
                     continue
                 }
-                entries.append(Self.entry(for: item, sessionId: sessionId, tasks: tasks))
+                entries.append(Self.entry(for: item, sessionId: sessionId, tasks: tasks, sessionScopes: sessionScopes))
             }
         }
 
         for pending in pendingEntries {
-            if let entry = Self.entry(for: pending, tasks: tasks) {
+            if let entry = Self.entry(for: pending, tasks: tasks, sessionScopes: sessionScopes) {
                 entries.append(entry)
             }
         }
         self.allEntries = entries
 
         var caseTitles: [Int: String] = [:]
-        for task in tasks {
-            guard let scope = task.scope, scope.kind == .caseGroup, let id = scope.refId else { continue }
+        func noteCase(_ scope: SessionScope?) {
+            guard let scope, scope.kind == .caseGroup, let id = scope.refId else { return }
             let title = scope.title.trimmingCharacters(in: .whitespacesAndNewlines)
             if let existing = caseTitles[id] {
                 if existing.hasPrefix("案件 #") && !title.isEmpty { caseTitles[id] = title }
@@ -182,6 +195,8 @@ public struct TaskCenterModel: Equatable, Sendable {
                 caseTitles[id] = title.isEmpty ? "案件 #\(id)" : title
             }
         }
+        for task in tasks { noteCase(task.scope) }
+        for scope in sessionScopes.values { noteCase(scope) }
         self.caseOptions = caseTitles.map { TaskCenterCaseOption(id: $0.key, title: $0.value) }
             .sorted { lhs, rhs in
                 if lhs.title != rhs.title { return lhs.title < rhs.title }
@@ -258,6 +273,77 @@ public struct TaskCenterModel: Equatable, Sendable {
 
     // MARK: Entry builders
 
+    private static func entry(forSynthesis job: SynthesisTaskCenterRegistration, tasks: [TaskItem], sessionScopes: [String: SessionScope]) -> TaskCenterEntry {
+        let category: TaskCenterCategory = job.isActive ? .running : .ended
+        let statusText: String
+        let tone: TaskCenterStatusTone
+        if job.isCancelled {
+            statusText = "已取消"
+            tone = .muted
+        } else {
+            switch job.status {
+            case .queued, .running:
+                statusText = job.progressText
+                tone = .running
+            case .succeeded:
+                statusText = "已完成"
+                tone = .success
+            case .failed:
+                statusText = "失败"
+                tone = .failure
+            case .cancelled:
+                statusText = "已取消"
+                tone = .muted
+            }
+        }
+        let error = job.error.trimmingCharacters(in: .whitespacesAndNewlines)
+        let failureReason = error.isEmpty ? nil : error
+        let nextStep: String
+        if job.isActive {
+            nextStep = !job.cancelRequested
+                ? "生成中；可回原会话查看或取消"
+                : "正在取消；回原会话确认终态"
+        } else if job.status == .failed {
+            nextStep = "失败：\(failureReason ?? "未提供原因")；回原会话查看或重新生成"
+        } else if job.status == .cancelled {
+            nextStep = "已取消，无需处理"
+        } else {
+            nextStep = "已完成；回原会话查看综合结论"
+        }
+        let taskScope = Self.scope(for: job.sessionId, tasks: tasks, sessionScopes: sessionScopes)
+        let priority: Int
+        if category == .running {
+            priority = job.status == .running ? 0 : 1
+        } else if job.status == .failed {
+            priority = 0
+        } else if job.status == .succeeded {
+            priority = 2
+        } else {
+            priority = 3
+        }
+        return TaskCenterEntry(
+            id: "synthesis|\(job.sessionId)|\(job.turn)|\(job.jobId)",
+            kind: .followUpJob,
+            category: category,
+            scopeText: scopeText(taskScope),
+            caseId: Self.caseId(from: taskScope),
+            title: job.title,
+            typeText: TaskCenterEntryKind.followUpJob.displayName,
+            updatedAt: job.updatedAt,
+            statusText: statusText,
+            statusTone: tone,
+            nextStepText: nextStep,
+            failureReason: failureReason,
+            sessionId: job.sessionId,
+            isFailed: job.status == .failed,
+            supportsCancel: false,
+            requiresResync: false,
+            sortPriority: priority,
+            sortTimestamp: job.updatedAt,
+            sortSequence: 0
+        )
+    }
+
     private static func isOrderedBefore(_ lhs: TaskCenterEntry, _ rhs: TaskCenterEntry) -> Bool {
         if lhs.sortPriority != rhs.sortPriority { return lhs.sortPriority < rhs.sortPriority }
         let leftTime = lhs.sortTimestamp.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -293,9 +379,9 @@ public struct TaskCenterModel: Equatable, Sendable {
         return scope.refId
     }
 
-    private static func scope(for sessionId: String?, tasks: [TaskItem]) -> SessionScope? {
+    private static func scope(for sessionId: String?, tasks: [TaskItem], sessionScopes: [String: SessionScope] = [:]) -> SessionScope? {
         guard let sessionId, !sessionId.isEmpty else { return nil }
-        return tasks.first { $0.sessionId == sessionId }?.scope
+        return tasks.first { $0.sessionId == sessionId }?.scope ?? sessionScopes[sessionId]
     }
 
     private static func entry(for task: TaskItem) -> TaskCenterEntry {
@@ -398,7 +484,7 @@ public struct TaskCenterModel: Equatable, Sendable {
         )
     }
 
-    private static func entry(for item: BackgroundItem, sessionId: String, tasks: [TaskItem]) -> TaskCenterEntry {
+    private static func entry(for item: BackgroundItem, sessionId: String, tasks: [TaskItem], sessionScopes: [String: SessionScope] = [:]) -> TaskCenterEntry {
         let kind = TaskCenterEntryKind.backgroundKind(item.kind)
         let rawStatus = item.status.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = rawStatus.lowercased()
@@ -467,7 +553,7 @@ public struct TaskCenterModel: Equatable, Sendable {
             title = "后台工作"
         }
 
-        let taskScope = Self.scope(for: sessionId, tasks: tasks)
+        let taskScope = Self.scope(for: sessionId, tasks: tasks, sessionScopes: sessionScopes)
         let requiresResync = !isActive && !isFailure && !isSuccess && !isCancelled
         let priority: Int
         if category == .running {
@@ -502,9 +588,9 @@ public struct TaskCenterModel: Equatable, Sendable {
         )
     }
 
-    private static func entry(for pending: PendingEntry, tasks: [TaskItem]) -> TaskCenterEntry? {
+    private static func entry(for pending: PendingEntry, tasks: [TaskItem], sessionScopes: [String: SessionScope] = [:]) -> TaskCenterEntry? {
         let sessionId = pending.key.sessionID.isEmpty ? nil : pending.key.sessionID
-        let taskScope = Self.scope(for: sessionId, tasks: tasks)
+        let taskScope = Self.scope(for: sessionId, tasks: tasks, sessionScopes: sessionScopes)
         let kind: TaskCenterEntryKind = pending.key.kind == .approval ? .approval : .question
         let title: String
         var statusText: String

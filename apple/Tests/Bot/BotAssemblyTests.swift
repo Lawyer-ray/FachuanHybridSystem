@@ -453,4 +453,80 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertThrowsError(try locked.read(for: first))
         XCTAssertEqual(try Data(contentsOf: file), sealed)
     }
+
+    func testD4SecondaryWindowIsolatesSelectionAndNeverClobbersPrimaryEncryptedDraftArchive() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let primary = try await ready(app, session: "A")
+        primary.setDraftText("主窗口持久化甲案草稿", for: primary.draftOwner)
+        primary.flushDrafts()
+
+        let secondary = try XCTUnwrap(app.makeSecondaryWindowStore())
+        XCTAssertTrue(app.isOwnedStore(primary))
+        XCTAssertTrue(app.isOwnedStore(secondary))
+        XCTAssertTrue(secondary.draftsInMemoryOnly, "辅助窗口遵循单写者原则，不抢写主窗口加密草稿档案")
+
+        try await waitFor { !secondary.sessions.isEmpty }
+        await secondary.selectSession("B")
+        XCTAssertEqual(secondary.currentSessionId, "B")
+        XCTAssertEqual(primary.currentSessionId, "A", "辅助窗口切换会话不得影响主窗口当前会话")
+
+        secondary.setDraftText("辅助窗口乙案临时草稿", for: secondary.draftOwner)
+        secondary.flushDrafts()
+        XCTAssertEqual(primary.draft.text, "主窗口持久化甲案草稿")
+
+        // 辅助窗口新建本地草稿同样受 isOwnedStore 放行，且不影响主窗口
+        secondary.startDraft(scope: SessionScope(kind: .caseGroup, refId: 2, title: "租赁"))
+        XCTAssertNil(secondary.currentSessionId)
+        XCTAssertEqual(primary.currentSessionId, "A")
+
+        // 退登后主/辅窗口 Store 一并收回，重新登录验证主窗口磁盘加密草稿未被辅助窗口覆盖
+        await app.logout()
+        XCTAssertFalse(app.isOwnedStore(secondary))
+        XCTAssertTrue(secondary.sessions.isEmpty && secondary.draft.isEmpty)
+
+        await app.login(username: "1", password: "")
+        let restored = try await ready(app, session: "A")
+        XCTAssertEqual(restored.draft.text, "主窗口持久化甲案草稿")
+        await app.logout()
+    }
+
+    func testDeepLinkOpenURLRoutesSafelyAndClearsLiveServicesOnLogout() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        XCTAssertNotNil(app.memoryNoteAPI)
+        XCTAssertNotNil(app.reviewSynthesisAPI)
+        XCTAssertNotNil(app.docWorkspaceAPI)
+
+        // 任务中心与微信来件深链：切回 Bot 标签并生成非空触发令牌
+        app.handleOpenURL(URL(string: "fachuan://task-center")!)
+        XCTAssertEqual(app.requestedTab?.isBot, true)
+        let firstTrigger = try XCTUnwrap(app.requestedOpenTaskCenter)
+
+        app.handleOpenURL(URL(string: "fachuan://wechat-intake")!)
+        XCTAssertNotEqual(app.requestedOpenTaskCenter, firstTrigger)
+
+        // 业务深链：切到 Web 标签并构造站内相对路径；拒绝 // 外部协议相对跳转
+        app.handleOpenURL(URL(string: "fachuan://case/2")!)
+        XCTAssertEqual(app.requestedTab?.isBot, false)
+        XCTAssertEqual(app.requestedWebPath?.path, "/cases/2")
+        app.openInWeb(path: "//evil.example/phish")
+        XCTAssertEqual(app.requestedWebPath?.path, "/cases/2")
+
+        // 会话深链：只允许切到当前账号已核验会话，伪造 sessionId 不导航
+        app.handleOpenURL(URL(string: "fachuan://session/forged-session")!)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(store.currentSessionId, "A")
+
+        app.handleOpenURL(URL(string: "fachuan://session/B")!)
+        try await waitFor { store.currentSessionId == "B" }
+        XCTAssertEqual(app.requestedTab?.isBot, true)
+
+        await app.logout()
+        XCTAssertNil(app.memoryNoteAPI)
+        XCTAssertNil(app.reviewSynthesisAPI)
+        XCTAssertNil(app.docWorkspaceAPI)
+        XCTAssertNil(app.requestedOpenTaskCenter)
+    }
 }

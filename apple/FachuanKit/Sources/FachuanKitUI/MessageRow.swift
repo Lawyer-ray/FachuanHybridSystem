@@ -21,6 +21,10 @@ public struct MessageRow: View {
     public let onInsertExcerpt: ((String) -> Void)?
     /// C1：打开成果区检查器（传消息稳定 ID、K 号、引用）；缺回调时仍用 CitationPopover。
     public let onOpenSource: ((String, Int, Citation) -> Void)?
+    /// C4：将本条回复及同轮改写建议生成候选稿并在成果区审阅。
+    public let onOpenCandidateDraft: ((CopilotMessage) -> Void)?
+    /// C4：从工具改写行直接打开成果区修订对比。
+    public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     @State private var thinkingExpanded: Bool
     @State private var copied = false
@@ -38,7 +42,9 @@ public struct MessageRow: View {
         evidenceScope: SessionScope? = nil,
         onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
         onInsertExcerpt: ((String) -> Void)? = nil,
-        onOpenSource: ((String, Int, Citation) -> Void)? = nil
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
     ) {
         self.message = message
         self.userName = userName
@@ -52,6 +58,8 @@ public struct MessageRow: View {
         self.onQuoteEvidence = onQuoteEvidence
         self.onInsertExcerpt = onInsertExcerpt
         self.onOpenSource = onOpenSource
+        self.onOpenCandidateDraft = onOpenCandidateDraft
+        self.onOpenRewrite = onOpenRewrite
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
 
@@ -70,7 +78,7 @@ public struct MessageRow: View {
         case .assistant:
             assistantRow
         case .tool:
-            ToolRowView(message: message, onCancelTool: onCancelTool)
+            ToolRowView(message: message, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
         }
     }
 
@@ -422,7 +430,8 @@ public struct MessageRow: View {
             for: message,
             hasInsertToDraft: onInsertToDraft != nil,
             hasEditAndResend: onEditAndResend != nil,
-            hasCopyToNewSession: onCopyToNewSession != nil
+            hasCopyToNewSession: onCopyToNewSession != nil,
+            hasOpenCandidateDraft: onOpenCandidateDraft != nil
         ).filter(\.isVisible)
     }
 
@@ -466,6 +475,8 @@ public struct MessageRow: View {
         case .copyToNewSession:
             guard let copy = MessageActions.copyToNewSession(from: message) else { return }
             onCopyToNewSession?(copy.seedText)
+        case .openCandidateDraft:
+            onOpenCandidateDraft?(message)
         default:
             break
         }

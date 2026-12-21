@@ -111,7 +111,6 @@ private struct AppRootView: View {
         .onChange(of: model.requestedOpenTaskCenter) { _, id in
             guard id != nil, !isSecondaryWindow else { return }
             selectedTab = .bot
-            NotificationCenter.default.post(name: .fachuanOpenTaskCenter, object: nil)
         }
         .task {
             model.applyAppearance()

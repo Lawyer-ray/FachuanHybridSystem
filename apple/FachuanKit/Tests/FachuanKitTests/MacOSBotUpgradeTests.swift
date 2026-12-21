@@ -147,6 +147,233 @@ final class MacOSBotUpgradeTests: XCTestCase {
         let snapJSON = "{\"content\":\"## 团队笔记\\n- 先给结论\"}"
         let snap = try FachuanJSON.decoder().decode(MemorySnapshotResponse.self, from: Data(snapJSON.utf8))
         XCTAssertTrue(snap.content.contains("先给结论"))
+
+        let wireJSON = """
+        {
+          "id": "note-1",
+          "scope": "case",
+          "kind": "inference",
+          "content": "违约金上限主张按实际损失 130%",
+          "status": "confirmed",
+          "confidence": 0.9,
+          "hit_count": 2,
+          "created_at": "2026-12-21T03:00:00+08:00",
+          "source_session_id": "s-1",
+          "contract_id": null,
+          "case_id": 12,
+          "confirmed_at": "2026-12-21T04:00:00+08:00",
+          "confirmed_by": "测试律师",
+          "supersedes_id": "",
+          "is_superseded": false
+        }
+        """
+        let wire = try FachuanJSON.decoder().decode(MemoryNoteWire.self, from: Data(wireJSON.utf8))
+        let note = wire.toMemoryNote()
+        XCTAssertEqual(note.id, "note-1")
+        XCTAssertEqual(note.target, MemoryNoteTarget(scope: .caseFile, id: 12, isTrusted: true))
+        XCTAssertTrue(note.isConfirmedFact)
+        XCTAssertEqual(note.confirmedBy, "测试律师")
+
+        XCTAssertEqual(MemoryNoteHTTPFailure.retainReason(for: FachuanAPIError.http(status: 403, body: "forbidden")), .permissionDenied)
+        XCTAssertEqual(MemoryNoteHTTPFailure.retainReason(for: FachuanAPIError.http(status: 404, body: "not found")), .noteNotFound)
+        XCTAssertEqual(MemoryNoteHTTPFailure.retainReason(for: FachuanAPIError.http(status: 409, body: "duplicate note")), .duplicateOnSameTarget)
+        XCTAssertEqual(MemoryNoteHTTPFailure.retainReason(for: FachuanAPIError.http(status: 409, body: "锚点冲突")), .anchorConflict)
+    }
+
+    func testReviewTurnMappingBlocksIncompleteWindowAndExtractsActualTurnLanes() {
+        var localCopy = CopilotMessage(role: .user, content: "本地副本")
+        localCopy.isLocalCopy = true
+        let messages: [CopilotMessage] = [
+            CopilotMessage(serverId: 101, role: .user, content: "第一问"),
+            CopilotMessage(serverId: 102, role: .assistant, content: "第一答", agentKind: "pi"),
+            localCopy,
+            CopilotMessage(serverId: 205, role: .user, content: "第二问"),
+            CopilotMessage(serverId: 206, role: .assistant, content: "Pi 回答", agentKind: "pi"),
+            CopilotMessage(serverId: 207, role: .assistant, content: "DSH 回答", agentKind: "dsh"),
+            CopilotMessage(serverId: 208, role: .assistant, content: "已综合结论", agentKind: "synthesis"),
+            CopilotMessage(serverId: nil, role: .user, content: "发送中未落库的第三问"),
+        ]
+
+        // 历史分页未翻到顶（windowComplete == false）必须返回 nil，阻断评审防错位
+        XCTAssertNil(ReviewTurnMapping.fromCompleteTranscript(sessionId: "s-1", messages: messages, windowComplete: false))
+        let blocked = ReviewScopeResolver.resolve(
+            sessionId: "s-1",
+            userMessageId: 205,
+            mapping: ReviewTurnMapping.fromCompleteTranscript(sessionId: "s-1", messages: messages, windowComplete: false),
+            agents: ["pi", "dsh"]
+        )
+        XCTAssertEqual(blocked, .blocked(.missingAuthoritativeTurnMapping))
+
+        // 完整历史窗口：准确映射第 1、2 轮，跳过本地副本，且不在未落库第 3 问上虚构轮次
+        let mapping = ReviewTurnMapping.fromCompleteTranscript(sessionId: "s-1", messages: messages, windowComplete: true)
+        XCTAssertEqual(mapping?.turn(sessionId: "s-1", userMessageId: 101)?.value, 1)
+        XCTAssertEqual(mapping?.turn(sessionId: "s-1", userMessageId: 205)?.value, 2)
+
+        let lanes = ReviewTurnMapping.lanesForTurn(
+            userMessageId: 205,
+            in: messages,
+            defaultKind: "pi",
+            fallbackKinds: ["pi"]
+        )
+        XCTAssertEqual(lanes, ["pi", "dsh"])
+
+        let ready = ReviewScopeResolver.resolve(
+            sessionId: "s-1",
+            userMessageId: 205,
+            mapping: mapping,
+            agents: lanes,
+            maxLanes: 5
+        )
+        XCTAssertEqual(ready.scope?.turnValue, 2)
+        XCTAssertEqual(ready.scope?.agents, ["pi", "dsh"])
+    }
+
+    func testDocWriteTimestampParserActionMenuCandidateDraftAndToolSummaryRewrite() throws {
+        let isoEpoch = try XCTUnwrap(DocWriteTimestampParser.parseEpochSeconds("2026-12-21T09:00:00+08:00"))
+        let rfcEpoch = try XCTUnwrap(DocWriteTimestampParser.parseEpochSeconds("Mon, 21 Dec 2026 01:00:00 GMT"))
+        XCTAssertEqual(isoEpoch, rfcEpoch, accuracy: 0.001)
+        XCTAssertNil(DocWriteTimestampParser.parseEpochSeconds(""))
+        XCTAssertNil(DocWriteTimestampParser.parseEpochSeconds("not-a-date"))
+
+        let assistant = CopilotMessage(role: .assistant, content: "建议将违约金调整为合同总额 10%。")
+        let items = MessageActions.actionMenu(
+            for: assistant,
+            hasInsertToDraft: true,
+            hasEditAndResend: true,
+            hasCopyToNewSession: true,
+            hasOpenCandidateDraft: true
+        ).filter(\.isVisible)
+        XCTAssertTrue(items.contains { $0.action == .openCandidateDraft && $0.isEnabled })
+
+        let settledTool = CopilotMessage(
+            role: .tool,
+            content: "{\"applied\":false}",
+            toolName: "mcp__fachuan__rewrite_folder_file",
+            toolState: .ok,
+            toolArgs: .object([
+                "subpath": .string("1-合同/采购合同.docx"),
+                "original": .string("违约金为 30%"),
+                "replacement": .string("违约金为 10%"),
+            ])
+        )
+        let runningTool = CopilotMessage(
+            role: .tool,
+            content: "",
+            toolName: "mcp__fachuan__rewrite_folder_file",
+            toolState: .running,
+            toolArgs: .object([
+                "original": .string("半截"),
+                "replacement": .string("半截"),
+            ])
+        )
+        let summary = try XCTUnwrap(ToolActivitySummary.summarize([settledTool, runningTool]))
+        XCTAssertEqual(summary.steps.count, 2)
+        XCTAssertEqual(summary.steps[0].rewriteArgs?.subpath, "1-合同/采购合同.docx")
+        XCTAssertEqual(summary.steps[0].rewriteArgs?.filename, "采购合同.docx")
+        XCTAssertEqual(summary.steps[0].rewriteArgs?.original, "违约金为 30%")
+        XCTAssertNil(summary.steps[1].rewriteArgs, "运行中改写参数未结算，不应暴露半截修订")
+
+        // 无时区 ISO（后端 bound_folder_browse 的当前输出）也要能解析；非法路径不进入 subpath
+        let naiveISO = try XCTUnwrap(DocWriteTimestampParser.parseEpochSeconds("2026-12-21T12:00:00"))
+        XCTAssertGreaterThan(naiveISO, 1_700_000_000)
+        let unsafeArgs: JSONValue = .object([
+            "original": .string("甲"),
+            "replacement": .string("乙"),
+            "subpath": .string("../越界.docx"),
+        ])
+        XCTAssertNil(DiffModel.rewriteArgs(from: unsafeArgs)?.subpath)
+    }
+
+    func testUIActionTargetPathRoutesNavigateAndCopilotOpenContext() {
+        XCTAssertEqual(
+            CopilotStore.uiActionTargetPath(action: "ui_navigate", arguments: .object(["path": .string("/material-prep?stage=todo")])),
+            "/material-prep?stage=todo"
+        )
+        XCTAssertNil(CopilotStore.uiActionTargetPath(action: "ui_navigate", arguments: .object(["path": .string("//evil.example")])))
+        XCTAssertNil(CopilotStore.uiActionTargetPath(action: "ui_navigate", arguments: .object(["path": .string("https://evil.example")])))
+        XCTAssertEqual(
+            CopilotStore.uiActionTargetPath(action: "ui_copilot_open", arguments: .object([
+                "origin": .string("case"), "refId": .int(812), "title": .string("示例案"),
+            ])),
+            "/cases/812"
+        )
+        // 半截上下文（缺 title）不算业务内会话，不得拼出假路径
+        XCTAssertNil(CopilotStore.uiActionTargetPath(action: "ui_copilot_open", arguments: .object([
+            "origin": .string("contract"), "refId": .int(44),
+        ])))
+    }
+
+    func testCompleteTranscriptTurnRecoversUnsavedUserBubbleWhenWindowComplete() {
+        let messages: [CopilotMessage] = [
+            CopilotMessage(role: .user, content: "第一问"),
+            CopilotMessage(role: .assistant, content: "第一答"),
+            CopilotMessage(role: .user, content: "第二问"),
+            CopilotMessage(role: .assistant, content: "第二答"),
+        ]
+        XCTAssertEqual(ReviewTurnMapping.completeTranscriptTurn(messages: messages, windowComplete: true)?.value, 2)
+        XCTAssertNil(ReviewTurnMapping.completeTranscriptTurn(messages: messages, windowComplete: false))
+        let resolved = ReviewScopeResolver.resolve(
+            sessionId: "s-1",
+            turn: ReviewTurnMapping.completeTranscriptTurn(messages: messages, windowComplete: true),
+            userMessageId: nil,
+            agents: ["pi", "dsh"],
+            maxLanes: 5
+        )
+        XCTAssertEqual(resolved.scope?.turnValue, 2)
+        XCTAssertEqual(resolved.scope?.agents, ["pi", "dsh"])
+
+        // 本地已落库的 user 气泡（有 serverId）与未落库的新气泡组合：
+        // 未落库指针为 0 时，最后一条非副本 user 后面的实际参与者是 pi + dsh。
+        let withIds: [CopilotMessage] = [
+            CopilotMessage(serverId: 101, role: .user, content: "第一问"),
+            CopilotMessage(serverId: 102, role: .assistant, content: "第一答", agentKind: "pi"),
+            CopilotMessage(role: .user, content: "第二问"),
+            CopilotMessage(role: .assistant, content: "Pi 回答", agentKind: "pi"),
+            CopilotMessage(role: .assistant, content: "DSH 回答", agentKind: "dsh"),
+        ]
+        XCTAssertEqual(
+            ReviewTurnMapping.lanesForLastTurn(in: withIds, defaultKind: "pi", fallbackKinds: ["pi"]),
+            ["pi", "dsh"]
+        )
+    }
+
+    func testAdoptUserServerIDsBindsSentBubbleWithoutDuplicatingOrFolding() {
+        let sent = CopilotMessage(role: .user, content: "第二问")
+        let shown: [CopilotMessage] = [
+            CopilotMessage(serverId: 101, role: .user, content: "第一问"),
+            CopilotMessage(serverId: 102, role: .assistant, content: "第一答"),
+            sent,
+            CopilotMessage(role: .assistant, content: "第二答", streaming: true),
+        ]
+        let rows: [AgentHistoryMessage] = [
+            AgentHistoryMessage(messageId: 101, role: "user", content: "第一问"),
+            AgentHistoryMessage(messageId: 102, role: "assistant", content: "第一答"),
+            AgentHistoryMessage(messageId: 201, role: "user", content: "第二问"),
+        ]
+        let adopted = TranscriptReconciler.adoptUserServerIDs(shown, rows: rows)
+        XCTAssertEqual(adopted.count, shown.count, "不得插入重复的 user 行")
+        XCTAssertEqual(adopted.last(where: { $0.content == "第二问" })?.serverId, 201)
+        XCTAssertEqual(adopted.last(where: { $0.content == "第二问" })?.id, sent.id, "稳定气泡 ID 保持不变")
+        XCTAssertFalse(adopted.last(where: { $0.content == "第二问" })?.isLocalCopy == true)
+    }
+
+    func testSynthesisJobAppearsInTaskCenterAsFollowUpJob() {
+        let presentation = SynthesisJobPresentation.make(job: SynthesisJob(
+            jobId: "job-9",
+            sessionId: "sess-1",
+            turn: 2,
+            status: .running,
+            stage: "synthesis",
+            updatedAt: "2026-12-21T05:00:00+08:00"
+        ))
+        let registration = SynthesisTaskCenterRegistration(job: presentation)
+        let model = TaskCenterModel(synthesisJobs: [registration])
+        let entry = model.entries(in: .running).first { $0.kind == .followUpJob }
+        XCTAssertNotNil(entry, "综合 job 必须出现在任务中心运行中")
+        XCTAssertEqual(entry?.id, "synthesis|sess-1|2|job-9")
+        XCTAssertEqual(entry?.title, "综合结论 · 第 2 轮")
+        XCTAssertEqual(entry?.sessionId, "sess-1")
+        XCTAssertEqual(entry?.typeText, "后续综合")
     }
 }
 

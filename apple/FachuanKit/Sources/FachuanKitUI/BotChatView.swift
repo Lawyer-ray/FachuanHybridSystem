@@ -49,6 +49,8 @@ public struct BotChatView: View {
     public let onToggleSkill: ((String, Bool) -> Void)?
     public let background: BackgroundOut?
     public let uiActionBanner: (action: String, state: String)?
+    /// `ui_action` 指向的站内路径（`ui_navigate.path` 或 `ui_copilot_open` 业务归属）。
+    public let uiActionPath: String?
     public let errorMessage: String?
     public let lastErrorDetail: String?
     public let onDismissError: (() -> Void)?
@@ -81,6 +83,8 @@ public struct BotChatView: View {
     public let memoryTargets: [MemoryNoteTarget]
     public let onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)?
     public let onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
+    public let onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)?
+    public let onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)?
     /// D2：评审/综合模型由壳层创建并传入值驱动视图。
     public let reviewSynthesis: ReviewSynthesisView?
     /// D5：跨设备同步横幅模型（可选，nil 不显示）。
@@ -100,6 +104,10 @@ public struct BotChatView: View {
     /// A5：应用级任务中心数据（由 TaskMonitor/TabView 投影成值，FachuanKitUI 不依赖 Store）。
     public let taskCenterTasks: [TaskItem]
     public let taskCenterBackgroundById: [String: BackgroundOut]
+    /// 当前会话综合结论 job 的客户端投影响（`SynthesisJobModel.taskCenterRegistration`）。
+    public let taskCenterSynthesisJobs: [SynthesisTaskCenterRegistration]
+    /// 会话 ID → 已核验业务归属（来自会话列表，供任务中心范围标签 / 按案件筛选）。
+    public let taskCenterSessionScopes: [String: SessionScope]
     public let onTaskCenterResync: (() -> Void)?
     public let onTaskCenterCancel: ((String) async -> TaskCancelOutcome)?
     /// B4：返回会话级滚动状态释放信号（切会话/退登后清理缓存）。
@@ -116,6 +124,9 @@ public struct BotChatView: View {
     /// C5：是否允许在工作区弹出写回确认（默认关闭）。
     public let writeBackEnabled: Bool
     public let onRequestWriteBack: ((String, SessionScope?) -> Void)?
+    public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
+    /// 应用级触发打开任务中心的单调令牌（解决菜单栏 / URL 深链无焦点窗口令牌问题）。
+    public let openTaskCenterTrigger: UUID?
     /// 微信来件最近记录（展示在任务中心与空态态势卡）。
     public let wechatIntakeRecords: [WeChatIntakeRecord]
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
@@ -156,6 +167,8 @@ public struct BotChatView: View {
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
     @State private var workspaceCitation: Citation?
+    /// C4：按 `DraftArtifactID` 隔离的候选稿与逐条修订历史（支持采纳/保留/撤回/重做）。
+    @State private var draftArtifacts: [DraftArtifactID: DraftArtifact] = [:]
     /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
     @State private var localVerificationRecords: [String: [EvidenceVerificationRecord]] = [:]
     @State private var showMultiLane = false
@@ -163,7 +176,9 @@ public struct BotChatView: View {
     @State private var showMemoryNote = false
     @State private var memoryDraft = MemoryNoteDraft()
     @State private var memoryRetainReason: MemoryNoteRetainReason?
+    @State private var isSubmittingMemoryNote = false
     @State private var showReviewSynthesis = false
+    @State private var lastHandledTaskCenterTrigger: UUID?
 
 
     public init(
@@ -200,6 +215,7 @@ public struct BotChatView: View {
         onToggleSkill: ((String, Bool) -> Void)? = nil,
         background: BackgroundOut? = nil,
         uiActionBanner: (action: String, state: String)? = nil,
+        uiActionPath: String? = nil,
         errorMessage: String? = nil,
         lastErrorDetail: String? = nil,
         onDismissError: (() -> Void)? = nil,
@@ -225,6 +241,8 @@ public struct BotChatView: View {
         memoryTargets: [MemoryNoteTarget] = [],
         onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
         onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
+        onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)? = nil,
+        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil,
         reviewSynthesis: ReviewSynthesisView? = nil,
         crossDeviceBanner: CrossDeviceBannerModel? = nil,
         onCrossDeviceRecheck: (() -> Void)? = nil,
@@ -238,6 +256,8 @@ public struct BotChatView: View {
         onOpenTaskCenter: (() -> Void)? = nil,
         taskCenterTasks: [TaskItem] = [],
         taskCenterBackgroundById: [String: BackgroundOut] = [:],
+        taskCenterSynthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        taskCenterSessionScopes: [String: SessionScope] = [:],
         onTaskCenterResync: (() -> Void)? = nil,
         onTaskCenterCancel: ((String) async -> TaskCancelOutcome)? = nil,
         messageCacheNamespace: String? = nil,
@@ -248,6 +268,8 @@ public struct BotChatView: View {
         onOpenInWeb: ((String) -> Void)? = nil,
         writeBackEnabled: Bool = false,
         onRequestWriteBack: ((String, SessionScope?) -> Void)? = nil,
+        onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
+        openTaskCenterTrigger: UUID? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
@@ -291,6 +313,7 @@ public struct BotChatView: View {
         self.onToggleSkill = onToggleSkill
         self.background = background
         self.uiActionBanner = uiActionBanner
+        self.uiActionPath = uiActionPath
         self.errorMessage = errorMessage
         self.lastErrorDetail = lastErrorDetail
         self.onDismissError = onDismissError
@@ -320,6 +343,8 @@ public struct BotChatView: View {
         self.memoryTargets = memoryTargets
         self.onPublishMemory = onPublishMemory
         self.onConfirmMemoryFact = onConfirmMemoryFact
+        self.onPublishMemoryAsync = onPublishMemoryAsync
+        self.onConfirmMemoryFactAsync = onConfirmMemoryFactAsync
         self.reviewSynthesis = reviewSynthesis
         self.crossDeviceBanner = crossDeviceBanner
         self.onCrossDeviceRecheck = onCrossDeviceRecheck
@@ -333,6 +358,8 @@ public struct BotChatView: View {
         self.onOpenTaskCenter = onOpenTaskCenter
         self.taskCenterTasks = taskCenterTasks
         self.taskCenterBackgroundById = taskCenterBackgroundById
+        self.taskCenterSynthesisJobs = taskCenterSynthesisJobs
+        self.taskCenterSessionScopes = taskCenterSessionScopes
         self.onTaskCenterResync = onTaskCenterResync
         self.onTaskCenterCancel = onTaskCenterCancel
         self.messageCacheNamespace = messageCacheNamespace
@@ -343,6 +370,8 @@ public struct BotChatView: View {
         self.onOpenInWeb = onOpenInWeb
         self.writeBackEnabled = writeBackEnabled
         self.onRequestWriteBack = onRequestWriteBack
+        self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
+        self.openTaskCenterTrigger = openTaskCenterTrigger
         self.wechatIntakeRecords = wechatIntakeRecords
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
@@ -364,6 +393,8 @@ public struct BotChatView: View {
                     tasks: taskCenterTasks,
                     pendingEntries: Array(approvalEntries.values) + Array(questionEntries.values),
                     backgroundById: taskCenterBackgroundById,
+                    synthesisJobs: taskCenterSynthesisJobs,
+                    sessionScopes: taskCenterSessionScopes,
                     onOpenSession: { id in
                         showTaskCenter = false
                         onSelectSession(id)
@@ -431,8 +462,22 @@ public struct BotChatView: View {
                     draft: $memoryDraft,
                     availableTargets: memoryTargets,
                     retainReason: memoryRetainReason,
-                    onPublish: { draft in
-                        if let outcome = onPublishMemory?(draft) {
+                    onPublish: (onPublishMemoryAsync != nil || onPublishMemory != nil) ? { draft in
+                        if let asyncHandler = onPublishMemoryAsync {
+                            guard !isSubmittingMemoryNote else { return }
+                            isSubmittingMemoryNote = true
+                            Task { @MainActor in
+                                let outcome = await asyncHandler(draft)
+                                isSubmittingMemoryNote = false
+                                switch outcome {
+                                case .published:
+                                    memoryRetainReason = nil
+                                    showMemoryNote = false
+                                case .retained(_, let reason):
+                                    memoryRetainReason = reason
+                                }
+                            }
+                        } else if let outcome = onPublishMemory?(draft) {
                             switch outcome {
                             case .published:
                                 memoryRetainReason = nil
@@ -441,9 +486,23 @@ public struct BotChatView: View {
                                 memoryRetainReason = reason
                             }
                         }
-                    },
-                    onConfirmFact: { draft in
-                        if let outcome = onConfirmMemoryFact?(draft) {
+                    } : nil,
+                    onConfirmFact: (onConfirmMemoryFactAsync != nil || onConfirmMemoryFact != nil) ? { draft in
+                        if let asyncHandler = onConfirmMemoryFactAsync {
+                            guard !isSubmittingMemoryNote else { return }
+                            isSubmittingMemoryNote = true
+                            Task { @MainActor in
+                                let outcome = await asyncHandler(draft)
+                                isSubmittingMemoryNote = false
+                                switch outcome {
+                                case .confirmed:
+                                    memoryRetainReason = nil
+                                    showMemoryNote = false
+                                case .retained(_, let reason):
+                                    memoryRetainReason = reason
+                                }
+                            }
+                        } else if let outcome = onConfirmMemoryFact?(draft) {
                             switch outcome {
                             case .confirmed:
                                 memoryRetainReason = nil
@@ -452,7 +511,7 @@ public struct BotChatView: View {
                                 memoryRetainReason = reason
                             }
                         }
-                    },
+                    } : nil,
                     onCancel: { showMemoryNote = false }
                 )
                 .frame(minWidth: 420, minHeight: 480)
@@ -482,7 +541,14 @@ public struct BotChatView: View {
                     workspace = WindowWorkspaceState(account: account, session: currentSessionId ?? "local")
                     workspaceBodyState = .missing
                     workspaceCitation = nil
+                    draftArtifacts.removeAll()
                 }
+            }
+            .onAppear {
+                consumeTaskCenterTrigger(openTaskCenterTrigger)
+            }
+            .onChange(of: openTaskCenterTrigger) { _, next in
+                consumeTaskCenterTrigger(next)
             }
             .sheet(item: pendingQuestionBinding) { pending in
                 QuestionSheet(
@@ -566,8 +632,16 @@ public struct BotChatView: View {
         }
     }
 
+    private func consumeTaskCenterTrigger(_ trigger: UUID?) {
+        guard let trigger, trigger != lastHandledTaskCenterTrigger else { return }
+        lastHandledTaskCenterTrigger = trigger
+        showTaskCenter = true
+    }
+
     private var workspaceInspectorView: some View {
         let recordKey = currentVerificationKey
+        let currentArtifactID = workspace.currentArtifactID
+        let currentDraftArtifact = currentArtifactID.flatMap { draftArtifacts[$0] }
         let openWebAction: (() -> Void)? = {
             guard let path = scopeWebPath, let onOpenInWeb else { return nil }
             return { onOpenInWeb(path) }
@@ -577,7 +651,13 @@ public struct BotChatView: View {
             bodyState: workspaceBodyState,
             onSelectTab: { tab in workspace.selectTab(tab) },
             onClose: { workspace.close() },
-            onEditDraft: { text in workspace.editDraft(text) },
+            onEditDraft: { text in
+                workspace.editDraft(text)
+                if let id = currentArtifactID, var art = draftArtifacts[id] {
+                    art.editCandidate(to: text)
+                    draftArtifacts[id] = art
+                }
+            },
             evidenceScope: currentScope ?? selectedScope,
             onQuoteEvidence: { quote in
                 if !showsDockedInspector { workspace.close() }
@@ -604,6 +684,29 @@ public struct BotChatView: View {
                 )
                 localVerificationRecords[recordKey, default: []].append(record)
             },
+            draftPreview: currentDraftArtifact?.mergedPreview(),
+            onDraftDecide: currentArtifactID.map { id in
+                { proposalID, decision in
+                    guard var art = draftArtifacts[id] else { return }
+                    art.decide(proposalID, decision)
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
+            onDraftUndo: currentArtifactID.map { id in
+                {
+                    guard var art = draftArtifacts[id], art.undoDecision() else { return }
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
+            onDraftRedo: currentArtifactID.map { id in
+                {
+                    guard var art = draftArtifacts[id], art.redoDecision() else { return }
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
             writeBackEnabled: writeBackEnabled,
             onRequestWriteBack: onRequestWriteBack.map { handler in
                 {
@@ -611,6 +714,7 @@ public struct BotChatView: View {
                     handler(draftText, currentScope ?? selectedScope)
                 }
             },
+            onRequestStructuredWriteBack: onRequestStructuredWriteBack,
             onOpenInWeb: openWebAction
         )
     }
@@ -1159,7 +1263,7 @@ public struct BotChatView: View {
             Spacer(minLength: 0)
             if banner.state == "error", let onOpenInWeb {
                 Button("在 Web 标签打开") {
-                    onOpenInWeb(scopeWebPath ?? "/")
+                    onOpenInWeb(uiActionPath ?? scopeWebPath ?? "/")
                 }
                 .font(FachuanType.micro.weight(.medium))
                 .buttonStyle(.bordered)
@@ -1418,23 +1522,160 @@ public struct BotChatView: View {
         workspaceBodyState = workspace.currentBody ?? .missing
     }
 
+    /// C4：从助手回复或同轮改写工具构建候选稿，并在成果区打开「修订」或「草稿」页。
+    private func openCandidateDraft(for message: CopilotMessage, in groupRows: [CopilotMessage]) {
+        let session = currentSessionId ?? "local"
+        if workspace.session != session || workspace.account != workspaceAccount {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
+        }
+        let rewrites: [RewriteArgs] = groupRows.compactMap { row in
+            guard row.role == .tool else { return nil }
+            let st = ToolView.state(of: row)
+            guard (st == .ok || st == .error), DiffModel.isRewriteTool(row.toolName) else { return nil }
+            return DiffModel.rewriteArgs(from: row.toolArgs)
+        }
+        let scope = currentScope ?? selectedScope
+        let candidateSubpath = DocumentKey.trustedSubpath(rewrites.first?.subpath)
+            ?? message.citations.compactMap({ DocumentKey.trustedSubpath($0.name) }).first(where: { $0.contains(".") })
+        if scope.kind != .chat, let refId = scope.refId, refId > 0, let subpath = candidateSubpath {
+            let docKey = DocumentKey(
+                account: workspaceAccount,
+                ownerKind: scope.kind == .caseGroup ? .caseGroup : .contract,
+                ownerID: refId,
+                subpath: subpath
+            )
+            workspaceCitation = message.citations.first
+            _ = workspace.openDocument(docKey)
+        } else {
+            let firstCite = message.citations.first
+            let key = SourceKey(
+                account: workspaceAccount,
+                session: session,
+                stableMessageID: message.id,
+                lane: message.agentKind,
+                citeNo: max(1, firstCite?.citeNo ?? 1)
+            )
+            workspaceCitation = firstCite
+            _ = workspace.openCitation(key)
+        }
+        guard let artID = workspace.currentArtifactID else { return }
+        if !rewrites.isEmpty {
+            var uniqueOriginals: [String] = []
+            for rw in rewrites where !uniqueOriginals.contains(rw.original) {
+                uniqueOriginals.append(rw.original)
+            }
+            let baseOriginal = uniqueOriginals.joined(separator: "\n\n")
+            let proposals = rewrites.enumerated().map { idx, rw in
+                RevisionProposal(
+                    stableID: "\(message.id)-rev-\(idx)",
+                    documentVersion: 1,
+                    anchor: .snippet(rw.original),
+                    original: rw.original,
+                    candidate: rw.replacement,
+                    reason: rw.filename ?? "工具改写建议 #\(idx + 1)"
+                )
+            }
+            let artifact = DraftArtifact(
+                artifactID: "\(session):\(message.id)",
+                sourceMessageID: message.id,
+                documentKey: candidateSubpath,
+                original: baseOriginal,
+                revisions: proposals
+            )
+            draftArtifacts[artID] = artifact
+            _ = workspace.setRevision(rewrites.first)
+            _ = workspace.editDraft(artifact.mergedPreview().candidate)
+            _ = workspace.selectTab(.revision)
+        } else if let retrieved = MessageActions.retrieveDraft(from: message) {
+            let artifact = DraftArtifact(
+                artifactID: "\(session):\(message.id)",
+                sourceMessageID: message.id,
+                documentKey: candidateSubpath,
+                original: retrieved.markdown,
+                revisions: []
+            )
+            draftArtifacts[artID] = artifact
+            _ = workspace.editDraft(retrieved.markdown)
+            _ = workspace.selectTab(.draft)
+        }
+        workspaceBodyState = workspace.currentBody ?? .missing
+    }
+
+    /// C4：点击工具改写行「审阅修订」直接打开成果区修订对比。
+    private func openRewriteInWorkspace(stepID: String, rewrite: RewriteArgs) {
+        let session = currentSessionId ?? "local"
+        if workspace.session != session || workspace.account != workspaceAccount {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
+        }
+        let scope = currentScope ?? selectedScope
+        let subpath = DocumentKey.trustedSubpath(rewrite.subpath)
+            ?? DocumentKey.trustedSubpath(rewrite.filename)
+        if scope.kind != .chat, let refId = scope.refId, refId > 0, let subpath {
+            let docKey = DocumentKey(
+                account: workspaceAccount,
+                ownerKind: scope.kind == .caseGroup ? .caseGroup : .contract,
+                ownerID: refId,
+                subpath: subpath
+            )
+            workspaceCitation = nil
+            _ = workspace.openDocument(docKey)
+        } else {
+            let key = SourceKey(
+                account: workspaceAccount,
+                session: session,
+                stableMessageID: stepID,
+                lane: nil,
+                citeNo: 1
+            )
+            workspaceCitation = nil
+            _ = workspace.openCitation(key)
+        }
+        guard let artID = workspace.currentArtifactID else { return }
+        let proposal = RevisionProposal(
+            stableID: "\(stepID)-rev-0",
+            documentVersion: 1,
+            anchor: .snippet(rewrite.original),
+            original: rewrite.original,
+            candidate: rewrite.replacement,
+            reason: rewrite.filename ?? "工具改写建议"
+        )
+        let artifact = DraftArtifact(
+            artifactID: "\(session):\(stepID)",
+            sourceMessageID: stepID,
+            documentKey: subpath,
+            original: rewrite.original,
+            revisions: [proposal]
+        )
+        draftArtifacts[artID] = artifact
+        _ = workspace.setRevision(rewrite)
+        _ = workspace.editDraft(artifact.mergedPreview().candidate)
+        _ = workspace.selectTab(.revision)
+        workspaceBodyState = workspace.currentBody ?? .missing
+    }
+
     @ViewBuilder
     private func messageGroup(_ group: MessageGroup) -> some View {
         let rendered = renderRows(group.rows)
+        let openDraft: (CopilotMessage) -> Void = { msg in openCandidateDraft(for: msg, in: group.rows) }
+        let openRewrite: (String, RewriteArgs) -> Void = { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) }
         if group.rows.count == 1, rendered.count == 1, case .message(let message) = rendered[0] {
             MessageRow(message: message, userName: userName, onRate: onRate,
                        onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                        onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                        onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                        onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                       onOpenCandidateDraft: openDraft,
+                       onOpenRewrite: openRewrite)
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
                             onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                             onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                             onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                             onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                            onOpenCandidateDraft: openDraft,
+                            onOpenRewrite: openRewrite)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in
@@ -1445,9 +1686,11 @@ public struct BotChatView: View {
                                    onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                                    onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                                    onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                                   onOpenCandidateDraft: openDraft,
+                                   onOpenRewrite: openRewrite)
                     case .toolGroup(_, let summary):
-                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool)
+                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: openRewrite)
                     }
                 }
             }

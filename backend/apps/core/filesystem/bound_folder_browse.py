@@ -114,6 +114,8 @@ class BoundFolderBrowseService:
                         "name": child.name,
                         "subpath": self._subpath_of(root, child),
                         "size": stat.st_size,
+                        # 保持服务器本地时区的无时区串：前端直接 slice(0,10) 展示，
+                        # 改成 UTC 会让东八区凌晨修改的文件日期少一天；客户端按本机本地时区解析。
                         "modified_at": datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds"),
                     }
                 )

@@ -138,14 +138,27 @@ private struct CopilotScreen: View {
     @State private var newNoteRetainReason: MemoryNoteRetainReason?
     // C5 受控写回确认面板（写回默认关闭）
     @State private var writeConfirmModel: WriteConfirmModel?
-    @State private var pendingWriteText: String?
-    @State private var pendingWriteScope: SessionScope?
+    @State private var pendingWritePatches: [DocApplyBatchRequest.Patch] = []
+    @State private var writePreflightToken = UUID()
     // D2 评审与综合 live 模型
     @State private var reviewModel: ReviewModel?
     @State private var synthesisModel: SynthesisJobModel?
     @State private var adoptionModel: AdoptionModel?
     @State private var adoptionNoteDraft = ""
     @State private var reviewApiBoundID: ObjectIdentifier?
+
+    private func taskCenterSessionScopes(store: CopilotStore) -> [String: SessionScope] {
+        var out: [String: SessionScope] = [:]
+        for session in store.sessions {
+            if let scope = session.businessScope { out[session.sessionId] = scope }
+        }
+        if let monitor = model.taskMonitor {
+            for task in monitor.tasks {
+                if let scope = task.scope { out[task.sessionId] = scope }
+            }
+        }
+        return out
+    }
 
     private var pendingSessionIDs: Set<String> {
         var ids = Set<String>()
@@ -181,7 +194,7 @@ private struct CopilotScreen: View {
         let owner = store.draftOwner
         let epoch = owner.selection
         let newDraft: (SessionScope) -> Void = { scope in
-            guard isEnabled, store.selection == epoch, model.store === store else { return }
+            guard isEnabled, store.selection == epoch, model.isOwnedStore(store) else { return }
             store.startDraft(scope: scope)
         }
         let loadFolder: (SessionScope, String) async -> FolderEntries = { scope, subpath in
@@ -277,13 +290,14 @@ private struct CopilotScreen: View {
             onSelectThinkingLevel: { level in store.selectThinkingLevel(level) },
             onCompact: { Task { if store.selection == epoch { await store.compactContext() } } },
             onSelectScope: newDraft,
-            onLogout: { Task { if model.store === store { await model.logout() } } },
+            onLogout: { Task { if model.isOwnedStore(store) { await model.logout() } } },
             onMentionQuery: { query in await Self.mentionCandidates(for: query, store: store, owner: owner) },
             skills: store.skills,
             hasSession: store.currentSessionId != nil && !store.messages.isEmpty,
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
             background: model.taskMonitor?.background(for: store.currentSessionId) ?? store.background,
             uiActionBanner: store.uiActionBanner,
+            uiActionPath: store.uiActionPath,
             errorMessage: model.taskMonitor?.actionMessage ?? store.errorMessage,
             lastErrorDetail: Self.errorDetailText(store),
             onDismissError: {
@@ -382,28 +396,11 @@ private struct CopilotScreen: View {
                 }
                 return targets
             }(),
-            onPublishMemory: { draft in
-                guard model.memoryNoteAPI != nil else {
-                    var service = MemoryNoteService(notes: [], currentUserID: accountKey, canPublish: false)
-                    return service.publish(draft)
-                }
-                if let reason = retainReason(for: draft) {
-                    return .retained(draft: draft, reason: reason)
-                }
-                Task { @MainActor in
-                    await publishMemoryNote(draft, store: store)
-                }
-                return .retained(draft: draft, reason: .anchorConflict)
+            onPublishMemoryAsync: { draft in
+                await publishMemoryNoteOutcome(draft, store: store)
             },
-            onConfirmMemoryFact: { draft in
-                guard model.memoryNoteAPI != nil, let noteID = draft.existingNoteID, !noteID.isEmpty else {
-                    var service = MemoryNoteService(notes: [], currentUserID: accountKey, canPublish: false, canConfirmFacts: false)
-                    return service.confirmFact(draft, noteID: draft.existingNoteID ?? "")
-                }
-                Task { @MainActor in
-                    await confirmMemoryNote(noteID: noteID, content: draft.trimmedContent)
-                }
-                return .retained(draft: draft, reason: .permissionDenied)
+            onConfirmMemoryFactAsync: { draft in
+                await confirmMemoryNoteOutcome(draft, store: store)
             },
             reviewSynthesis: liveReviewSynthesisView(store: store),
             approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
@@ -419,6 +416,8 @@ private struct CopilotScreen: View {
             onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
             taskCenterTasks: model.taskMonitor?.tasks ?? [],
             taskCenterBackgroundById: model.taskMonitor?.background ?? [:],
+            taskCenterSynthesisJobs: synthesisModel?.taskCenterRegistration.map { [$0] } ?? [],
+            taskCenterSessionScopes: taskCenterSessionScopes(store: store),
             onTaskCenterResync: { model.taskMonitor?.requestRefresh() },
             onTaskCenterCancel: { sessionId in
                 if let monitor = model.taskMonitor {
@@ -441,8 +440,29 @@ private struct CopilotScreen: View {
             onOpenInWeb: { path in model.openInWeb(path: path) },
             writeBackEnabled: model.settings.docWriteBackEnabled,
             onRequestWriteBack: { draftText, scope in
-                openWriteConfirm(draftText: draftText, scope: scope)
+                let ownerKind = scope?.kind == .caseGroup ? "case" : (scope?.kind == .contract ? "contract" : "")
+                let ownerID = scope?.refId ?? 0
+                openWriteConfirm(
+                    request: WorkspaceWriteBackRequest(
+                        ownerKind: ownerKind,
+                        ownerID: ownerID,
+                        subpath: "",
+                        baseMtime: nil,
+                        candidateVersion: nil,
+                        adoptedCount: 0,
+                        unadoptedCount: 0,
+                        conflictCount: 0,
+                        diffSummary: "未定位原文件与结构化修订片段。",
+                        patches: [],
+                        draftText: draftText
+                    ),
+                    store: store
+                )
             },
+            onRequestStructuredWriteBack: { request in
+                openWriteConfirm(request: request, store: store)
+            },
+            openTaskCenterTrigger: model.store === store ? model.requestedOpenTaskCenter : nil,
             wechatIntakeRecords: store.wechatIntakeRecords,
             onAskAboutIntake: { record in
                 if let contractId = record.contractId {
@@ -553,30 +573,67 @@ private struct CopilotScreen: View {
         .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
         .task {
             setupReviewModelsIfNeeded(store: store)
+            async let o: Void = loadReviewOptionsIfNeeded()
             async let s: Void = store.loadSkills()
             async let u: Void = store.loadUsage(days: 30)
             async let b: Void = store.loadBots()
             async let w: Void = store.loadWeChatIntake(limit: 20)
-            _ = await (s, u, b, w)
+            _ = await (o, s, u, b, w)
+            syncReviewScope(store: store)
         }
-        .onDisappear { store.flushDrafts() }
+        .onDisappear {
+            store.flushDrafts()
+            model.removePresence(token: presenceToken)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { store.flushDrafts() }
             appActive = phase == .active
             model.updatePresence(token: presenceToken, windowVisible: windowVisible,
-                                 appActive: appActive, botVisible: botVisible)
+                                 appActive: appActive, botVisible: isActive)
+        }
+        .onChange(of: isActive) { _, active in
+            botVisible = active
+            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                 appActive: appActive, botVisible: active)
+            if active {
+                model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming)
+            }
         }
         .onAppear {
             appActive = scenePhase == .active
+            botVisible = isActive
             model.updatePresence(token: presenceToken, windowVisible: windowVisible,
-                                 appActive: appActive, botVisible: botVisible)
+                                 appActive: appActive, botVisible: isActive)
             model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming)
+            if model.store === store, model.requestedOpenTaskCenter != nil {
+                model.taskMonitor?.requestRefresh()
+            }
+        }
+        .onChange(of: model.requestedOpenTaskCenter) { _, trigger in
+            if model.store === store, trigger != nil {
+                model.taskMonitor?.requestRefresh()
+            }
         }
         .onChange(of: store.currentSessionId) { _, id in
             model.updateBotSelection(sessionId: id, streaming: store.isStreaming)
+            syncReviewScope(store: store)
         }
         .onChange(of: store.isStreaming) { _, streaming in
             model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming)
+            if !streaming { syncReviewScope(store: store) }
+        }
+        .onChange(of: store.messages.count) { _, _ in
+            syncReviewScope(store: store)
+        }
+        .onChange(of: store.messages.map(\.serverId)) { _, _ in
+            // 历史刷新/user 主键回填会改变 serverId 而不改 count，需重新解析权威轮次。
+            syncReviewScope(store: store)
+        }
+        .onChange(of: store.noMoreHistory) { _, _ in
+            syncReviewScope(store: store)
+        }
+        .onChange(of: store.selectedAgents) { _, _ in
+            syncReviewScope(store: store)
         }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { note in
             guard isActive,
@@ -634,15 +691,12 @@ private struct CopilotScreen: View {
     }
 
     @MainActor
-    private func publishMemoryNote(_ draft: MemoryNoteDraft, store: CopilotStore) async {
+    private func publishMemoryNoteOutcome(_ draft: MemoryNoteDraft, store: CopilotStore) async -> MemoryNotePublishOutcome {
         guard let api = model.memoryNoteAPI else {
-            newNoteRetainReason = .permissionDenied
-            caseNotesError = "记忆发布服务未就绪"
-            return
+            return .retained(draft: draft, reason: .permissionDenied)
         }
         if let reason = retainReason(for: draft) {
-            newNoteRetainReason = reason
-            return
+            return .retained(draft: draft, reason: reason)
         }
         let target = draft.target
         let request = ProjectNoteRequest(
@@ -650,18 +704,57 @@ private struct CopilotScreen: View {
             contractId: target?.scope == .contract ? target?.id : nil,
             caseId: target?.scope == .caseFile ? target?.id : nil,
             sessionId: store.currentSessionId,
-            kind: draft.kind.rawValue,
+            kind: draft.kind.wireKind,
             supersedeId: draft.supersedeID
         )
         do {
-            _ = try await api.writeProjectNote(request)
+            let wire = try await api.writeProjectNote(request)
             newNoteRetainReason = nil
             caseNotesError = nil
-            showNewNoteEditor = false
+            if showCaseContext {
+                await loadCaseNotes(store: store)
+            }
+            return .published(note: wire.toMemoryNote(), superseded: nil)
         } catch {
-            newNoteRetainReason = .permissionDenied
+            let reason = MemoryNoteHTTPFailure.retainReason(for: error)
             caseNotesError = "发布失败，草稿已保留：\(error.localizedDescription)"
             store.errorMessage = "发布笔记失败，草稿已保留：\(error.localizedDescription)"
+            return .retained(draft: draft, reason: reason)
+        }
+    }
+
+    @MainActor
+    private func publishMemoryNote(_ draft: MemoryNoteDraft, store: CopilotStore) async {
+        let outcome = await publishMemoryNoteOutcome(draft, store: store)
+        switch outcome {
+        case .published:
+            newNoteRetainReason = nil
+            showNewNoteEditor = false
+        case .retained(_, let reason):
+            newNoteRetainReason = reason
+        }
+    }
+
+    @MainActor
+    private func confirmMemoryNoteOutcome(_ draft: MemoryNoteDraft, store: CopilotStore) async -> MemoryNoteConfirmOutcome {
+        guard let api = model.memoryNoteAPI else {
+            return .retained(draft: draft, reason: .permissionDenied)
+        }
+        guard let noteID = draft.existingNoteID?.trimmingCharacters(in: .whitespacesAndNewlines), !noteID.isEmpty else {
+            return .retained(draft: draft, reason: .noteNotFound)
+        }
+        if draft.isContentEmpty { return .retained(draft: draft, reason: .emptyContent) }
+        if draft.isContentTooLong { return .retained(draft: draft, reason: .contentTooLong) }
+        do {
+            let wire = try await api.confirmProjectNote(memoryId: noteID, request: NoteConfirmRequest(content: draft.trimmedContent))
+            if showCaseContext {
+                await loadCaseNotes(store: store)
+            }
+            return .confirmed(wire.toMemoryNote())
+        } catch {
+            let reason = MemoryNoteHTTPFailure.retainReason(for: error)
+            caseNotesError = "确认项目事实失败：\(error.localizedDescription)"
+            return .retained(draft: draft, reason: reason)
         }
     }
 
@@ -675,52 +768,130 @@ private struct CopilotScreen: View {
         }
     }
 
-    private func openWriteConfirm(draftText: String, scope: SessionScope?) {
-        let ownerKind = scope?.kind == .caseGroup ? "case" : (scope?.kind == .contract ? "contract" : "")
-        let ownerID = scope?.refId ?? 0
+    private func openWriteConfirm(request: WorkspaceWriteBackRequest, store: CopilotStore) {
+        let token = UUID()
+        writePreflightToken = token
+        pendingWritePatches = request.patches
+        let formatSupported = request.subpath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || request.isDocx
         let preflight = WritePreflight(
-            ownerKind: ownerKind,
-            ownerID: ownerID,
-            subpath: "",
-            baseMtime: nil,
-            candidateVersion: draftText.isEmpty ? nil : 1,
-            adoptedCount: draftText.isEmpty ? 0 : 1,
-            unadoptedCount: 0,
-            conflictCount: 0,
+            ownerKind: request.ownerKind,
+            ownerID: request.ownerID,
+            subpath: request.subpath,
+            baseMtime: request.baseMtime,
+            candidateVersion: request.candidateVersion,
+            adoptedCount: request.adoptedCount,
+            unadoptedCount: request.unadoptedCount,
+            conflictCount: request.conflictCount,
             mirrorToCanvas: false,
             hasCanvasHolder: false,
-            formatSupported: true
+            formatSupported: formatSupported
         )
         let settings = DocWriteSettings(writeBackEnabled: model.settings.docWriteBackEnabled)
-        pendingWriteText = draftText
-        pendingWriteScope = scope
-        writeConfirmModel = WriteConfirmModel(preflight: preflight, settings: settings)
+        writeConfirmModel = WriteConfirmModel(
+            preflight: preflight,
+            settings: settings,
+            diffSummary: request.diffSummary,
+            canRestore: preflight.hasFileAnchor && request.baseMtime != nil
+        )
+        if request.baseMtime == nil, preflight.hasFileAnchor {
+            Task { @MainActor in
+                await resolveFolderBaseMtimeIfNeeded(
+                    token: token,
+                    ownerKind: request.ownerKind,
+                    ownerID: request.ownerID,
+                    subpath: request.subpath,
+                    store: store
+                )
+            }
+        }
+    }
+
+    @MainActor
+    private func resolveFolderBaseMtimeIfNeeded(
+        token: UUID,
+        ownerKind: String,
+        ownerID: Int,
+        subpath: String,
+        store: CopilotStore
+    ) async {
+        let scopeKind: SessionScope.Kind = ownerKind == "case" ? .caseGroup : .contract
+        let scope = SessionScope(kind: scopeKind, refId: ownerID)
+        let parts = subpath.split(separator: "/")
+        let parentDir = parts.count > 1 ? parts.dropLast().joined(separator: "/") : ""
+        guard let entries = await store.loadFolderEntries(scope: scope, subpath: parentDir),
+              writePreflightToken == token,
+              var current = writeConfirmModel else { return }
+        if let entry = entries.files.first(where: { $0.subpath == subpath || $0.name == parts.last.map(String.init) }),
+           let mtime = DocWriteTimestampParser.parseEpochSeconds(entry.modifiedAt) {
+            current.preflight.baseMtime = mtime
+            current.originalVersion = "基准 \(entry.modifiedAt)"
+            current.canRestore = true
+            writeConfirmModel = current
+        }
     }
 
     @MainActor
     private func submitWriteBack(store: CopilotStore) async {
         guard let wm = writeConfirmModel, wm.canConfirm,
+              !pendingWritePatches.isEmpty,
               let api = model.docWorkspaceAPI else { return }
         var updating = wm
         updating.isSubmitting = true
         writeConfirmModel = updating
-        let request = DocApplySpanRequest(
-            kind: wm.preflight.ownerKind,
-            ownerId: wm.preflight.ownerID,
-            subpath: wm.preflight.subpath,
-            selection: "",
-            suggested: pendingWriteText ?? "",
-            baseMtime: wm.preflight.baseMtime
-        )
         do {
-            _ = try await api.applySpan(request)
-            writeConfirmModel = nil
+            let response: DocApplyResponse
+            if pendingWritePatches.count == 1, let patch = pendingWritePatches.first {
+                response = try await api.applySpan(DocApplySpanRequest(
+                    kind: wm.preflight.ownerKind,
+                    ownerId: wm.preflight.ownerID,
+                    subpath: wm.preflight.subpath,
+                    selection: patch.selection,
+                    suggested: patch.suggested,
+                    baseMtime: wm.preflight.baseMtime
+                ))
+            } else {
+                response = try await api.applyBatch(DocApplyBatchRequest(
+                    kind: wm.preflight.ownerKind,
+                    ownerId: wm.preflight.ownerID,
+                    subpath: wm.preflight.subpath,
+                    patches: pendingWritePatches,
+                    baseMtime: wm.preflight.baseMtime
+                ))
+            }
+            let receipt = WriteReceipt(
+                applied: response.applied,
+                mode: response.mode ?? "disk",
+                wroteDisk: response.wroteDisk ?? response.applied,
+                mirrorToCanvas: response.mirrorToCanvas ?? false,
+                reason: response.reason ?? ""
+            )
+            let outcome = WriteReceiptInterpreter.interpret(receipt)
+            if outcome == .written {
+                writeConfirmModel = nil
+                pendingWritePatches = []
+            } else {
+                // 落盘成功但要求重放画布（awaitingEditor）也不得再次提交同一批修订；
+                // 其余（仅画布 / 待核对 / 失败）同样保留面板并展示真实回执，
+                // 同时锁住确认键，避免盲重发。
+                writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message)
+                if outcome.isDiskWriteConfirmed { pendingWritePatches = [] }
+                store.errorMessage = outcome.message
+            }
         } catch {
-            var failed = wm
-            failed.isSubmitting = false
-            store.errorMessage = "写回请求失败：\(error.localizedDescription)"
-            writeConfirmModel = failed
+            // 结果未知（超时 / 断网 / 409 冲突）：不允许直接再点确认造成第二次写入，
+            // 必须关闭面板重新从成果区发起并经服务端版本校验。
+            let notice = "写回请求失败：\(error.localizedDescription)。为避免重复写入，请重新打开成果区核对后再提交。"
+            writeConfirmModel = lockedWriteConfirm(after: wm, notice: notice)
+            store.errorMessage = notice
         }
+    }
+
+    private func lockedWriteConfirm(after wm: WriteConfirmModel, notice: String) -> WriteConfirmModel {
+        var locked = wm
+        locked.isSubmitting = false
+        locked.outcomeNotice = notice
+        locked.requiresReopen = true
+        return locked
     }
 
     @MainActor
@@ -729,9 +900,106 @@ private struct CopilotScreen: View {
         let apiID = ObjectIdentifier(model)
         if reviewApiBoundID == apiID, reviewModel != nil, synthesisModel != nil, adoptionModel != nil { return }
         reviewApiBoundID = apiID
-        reviewModel = ReviewModel(api: api)
-        synthesisModel = SynthesisJobModel(api: api)
-        adoptionModel = AdoptionModel(api: api)
+        let rm = ReviewModel(api: api)
+        let sm = SynthesisJobModel(
+            api: api,
+            kind: store.selectedBackend ?? "pi",
+            model: store.selectedModel ?? ""
+        )
+        let am = AdoptionModel(api: api)
+        let monitor = model.taskMonitor
+        sm.onTaskCenterRegister = { [weak monitor] _ in
+            monitor?.requestRefresh()
+        }
+        sm.onReviewReloadRequested = { [weak rm, weak am] _ in
+            Task { @MainActor in
+                await rm?.loadReview()
+                if let revId = rm?.result?.reviewId {
+                    await am?.load(reviewId: revId)
+                }
+            }
+        }
+        reviewModel = rm
+        synthesisModel = sm
+        adoptionModel = am
+    }
+
+    @MainActor
+    private func loadReviewOptionsIfNeeded() async {
+        guard let rm = reviewModel, rm.options == nil, !rm.isLoadingOptions else { return }
+        await rm.loadOptions()
+    }
+
+    private func currentReviewScopeResolution(store: CopilotStore) -> ReviewScopeResolution {
+        let sessionId = store.currentSessionId ?? ""
+        // 与 Web `AnswerGroupView` 同口径：已翻到顶或总量不足一页（<200）才视为完整窗口。
+        // 新建会话首轮落库前 noMoreHistory 恒为 false，旧判断会把每一轮都误阻断。
+        let windowComplete = (store.noMoreHistory || store.messages.count < 200)
+            && !store.isLoadingHistory && !store.isStreaming
+        let mapping = ReviewTurnMapping.fromCompleteTranscript(
+            sessionId: sessionId,
+            messages: store.messages,
+            windowComplete: windowComplete
+        )
+        // 取最后一条非本地副本的用户提问；若它尚未落库（serverId 为空），保持 0 →
+        // 显式阻断，绝不回退到上一条旧提问的轮次静默展示旧评审。
+        let lastUser = store.messages.last(where: { $0.role == .user && !$0.isLocalCopy })
+        let lastUserMsgId = lastUser?.serverId ?? 0
+        let fallbackKinds = store.selectedAgents.isEmpty
+            ? (store.selectedBackend.map { [$0] } ?? [])
+            : store.selectedAgents.map(\.kind)
+        let lanes = lastUserMsgId > 0
+            ? ReviewTurnMapping.lanesForTurn(
+                userMessageId: lastUserMsgId,
+                in: store.messages,
+                defaultKind: store.selectedBackend,
+                fallbackKinds: fallbackKinds
+            )
+            : (lastUser != nil
+                ? ReviewTurnMapping.lanesForLastTurn(
+                    in: store.messages,
+                    defaultKind: store.selectedBackend,
+                    fallbackKinds: fallbackKinds
+                )
+                : fallbackKinds)
+        // 权威映射优先（用户消息均带 serverId）；刚发完一轮的本地 user 气泡还没有
+        // serverId 时，完整窗口下用「第几条 user 消息」补出服务端轮次，避免每轮新会话
+        // 都被误阻断（与 Web `AnswerGroupView` 的 reviewTurnOf 同口径）。
+        let mappedTurn = lastUserMsgId > 0 ? mapping?.turn(sessionId: sessionId, userMessageId: lastUserMsgId) : nil
+        let turn = mappedTurn ?? ReviewTurnMapping.completeTranscriptTurn(
+            messages: store.messages,
+            windowComplete: windowComplete
+        )
+        return ReviewScopeResolver.resolve(
+            sessionId: sessionId,
+            turn: turn,
+            userMessageId: lastUserMsgId > 0 ? lastUserMsgId : nil,
+            agents: lanes,
+            maxLanes: reviewModel?.options?.maxLanes
+        )
+    }
+
+    @MainActor
+    private func syncReviewScope(store: CopilotStore) {
+        guard let rm = reviewModel, let sm = synthesisModel, let am = adoptionModel else { return }
+        let resolution = currentReviewScopeResolution(store: store)
+        let changed = rm.scope != resolution.scope || rm.scopeBlockedReason != resolution.blockedReason
+        guard changed else { return }
+        rm.updateScope(resolution)
+        sm.updateScope(resolution)
+        am.reset()
+        adoptionNoteDraft = ""
+        guard resolution.scope != nil else { return }
+        Task { @MainActor in
+            if rm.options == nil && !rm.isLoadingOptions {
+                await rm.loadOptions()
+            }
+            await rm.loadReview()
+            if let revId = rm.result?.reviewId {
+                await am.load(reviewId: revId)
+            }
+            await sm.restore()
+        }
     }
 
     private func liveReviewSynthesisView(store: CopilotStore) -> ReviewSynthesisView? {
@@ -739,22 +1007,13 @@ private struct CopilotScreen: View {
         let rm = reviewModel
         let sm = synthesisModel
         let am = adoptionModel
-        let activeKinds = store.selectedAgents.isEmpty
-            ? (store.selectedBackend.map { [$0] } ?? [])
-            : store.selectedAgents.map(\.kind)
-        // D2 规则：缺权威轮次映射时显式阻断，不按消息数组下标猜测轮次。
-        let resolution = ReviewScopeResolver.resolve(
-            sessionId: store.currentSessionId ?? "",
-            userMessageId: store.messages.last(where: { $0.role == .user })?.serverId ?? 0,
-            mapping: nil,
-            agents: activeKinds
-        )
+        let resolution = currentReviewScopeResolution(store: store)
         let availableKinds = store.backends.filter(\.available).map(\.kind)
         return ReviewSynthesisView(
             scope: resolution.scope,
             scopeBlockedReason: resolution.blockedReason,
             options: rm?.options,
-            optionsError: rm?.errorMessage,
+            optionsError: rm?.optionsError,
             review: rm?.presentation,
             reviewError: rm?.errorMessage,
             reviewIsRunning: rm?.isRunning ?? false,
@@ -774,11 +1033,42 @@ private struct CopilotScreen: View {
             adoptionNote: adoptionNoteDraft,
             adoptionIsSubmitting: am?.isSubmitting ?? false,
             adoptionError: am?.errorMessage,
+            canRunReview: rm?.canRunReview ?? false,
+            onRunReview: rm.map { rModel in
+                {
+                    Task { @MainActor in
+                        await rModel.runReview()
+                        if let revId = rModel.result?.reviewId {
+                            await adoptionModel?.load(reviewId: revId)
+                        }
+                    }
+                }
+            },
             onSubmitSynthesis: sm.map { model in { Task { @MainActor in await model.submit() } } },
             onCancelSynthesis: sm.map { model in { Task { @MainActor in await model.cancel() } } },
             onToggleReview: sm.map { model in { flag in model.withReview = flag } },
             onSelectKind: sm.map { model in { kind in model.kind = kind } },
             onSelectModel: sm.map { model in { value in model.model = value } },
+            onAdoptLane: am.map { aModel in
+                { lane in
+                    Task { @MainActor in
+                        if aModel.reviewId == nil, let revId = rm?.result?.reviewId {
+                            await aModel.load(reviewId: revId)
+                        }
+                        await aModel.adopt(lane: lane, merged: false, note: adoptionNoteDraft)
+                    }
+                }
+            },
+            onAdoptMerged: am.map { aModel in
+                {
+                    Task { @MainActor in
+                        if aModel.reviewId == nil, let revId = rm?.result?.reviewId {
+                            await aModel.load(reviewId: revId)
+                        }
+                        await aModel.adopt(lane: nil, merged: true, note: adoptionNoteDraft)
+                    }
+                }
+            },
             onAdoptionNoteChange: { adoptionNoteDraft = $0 }
         )
     }

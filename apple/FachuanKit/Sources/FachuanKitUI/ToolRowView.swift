@@ -6,12 +6,18 @@ import FachuanKit
 public struct ToolRowView: View {
     public let message: CopilotMessage
     public let onCancelTool: ((String) -> Void)?
+    public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     @State private var expanded = false
 
-    public init(message: CopilotMessage, onCancelTool: ((String) -> Void)? = nil) {
+    public init(
+        message: CopilotMessage,
+        onCancelTool: ((String) -> Void)? = nil,
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
+    ) {
         self.message = message
         self.onCancelTool = onCancelTool
+        self.onOpenRewrite = onOpenRewrite
     }
 
     private var state: ToolState {
@@ -82,6 +88,13 @@ public struct ToolRowView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(name)，\(stateText)")
             Spacer(minLength: 0)
+            if let rewrite = settledRewrite, let onOpenRewrite {
+                Button("审阅修订") { onOpenRewrite(message.id, rewrite) }
+                    .font(FachuanType.micro.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(FachuanColor.statusBlueFg)
+                    .help("在成果区检查器中逐条审阅修订差异")
+            }
             if state == .running, let callId = message.toolCallId, let onCancelTool {
                 Button("停止") { onCancelTool(callId) }
                     .font(FachuanType.micro)
@@ -220,16 +233,19 @@ public struct ToolRowView: View {
 public struct ToolActivityGroupView: View {
     public let summary: ToolActivitySummary
     public let onCancelTool: ((String) -> Void)?
+    public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     @State private var expanded: Bool
 
     public init(
         summary: ToolActivitySummary,
         initiallyExpanded: Bool = false,
-        onCancelTool: ((String) -> Void)? = nil
+        onCancelTool: ((String) -> Void)? = nil,
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
     ) {
         self.summary = summary
         self.onCancelTool = onCancelTool
+        self.onOpenRewrite = onOpenRewrite
         _expanded = State(initialValue: initiallyExpanded)
     }
 
@@ -269,7 +285,7 @@ public struct ToolActivityGroupView: View {
             if expanded {
                 VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                     ForEach(summary.steps) { step in
-                        ToolActivityStepRow(step: step, onCancelTool: onCancelTool)
+                        ToolActivityStepRow(step: step, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
                     }
                 }
                 .padding(.top, FachuanSpacing.xs)
@@ -294,6 +310,7 @@ public struct ToolActivityGroupView: View {
 private struct ToolActivityStepRow: View {
     let step: ToolActivityStep
     let onCancelTool: ((String) -> Void)?
+    let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -316,6 +333,12 @@ private struct ToolActivityStepRow: View {
                         .monospacedDigit()
                 }
                 Spacer(minLength: 0)
+                if let rewrite = step.rewriteArgs, let onOpenRewrite {
+                    Button("审阅修订") { onOpenRewrite(step.id, rewrite) }
+                        .font(FachuanType.micro.weight(.medium))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(FachuanColor.statusBlueFg)
+                }
                 if let callId = step.cancelCallId, let onCancelTool {
                     Button("停止") { onCancelTool(callId) }
                         .font(FachuanType.micro)

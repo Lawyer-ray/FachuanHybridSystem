@@ -74,7 +74,9 @@ public struct ReviewSynthesisView: View {
     public let adoptionNote: String
     public let adoptionIsSubmitting: Bool
     public let adoptionError: String?
+    public let canRunReview: Bool
 
+    public let onRunReview: (() -> Void)?
     public let onSubmitSynthesis: (() -> Void)?
     public let onCancelSynthesis: (() -> Void)?
     public let onToggleReview: ((Bool) -> Void)?
@@ -111,6 +113,8 @@ public struct ReviewSynthesisView: View {
         adoptionNote: String = "",
         adoptionIsSubmitting: Bool = false,
         adoptionError: String? = nil,
+        canRunReview: Bool = false,
+        onRunReview: (() -> Void)? = nil,
         onSubmitSynthesis: (() -> Void)? = nil,
         onCancelSynthesis: (() -> Void)? = nil,
         onToggleReview: ((Bool) -> Void)? = nil,
@@ -144,6 +148,8 @@ public struct ReviewSynthesisView: View {
         self.adoptionNote = adoptionNote
         self.adoptionIsSubmitting = adoptionIsSubmitting
         self.adoptionError = adoptionError
+        self.canRunReview = canRunReview
+        self.onRunReview = onRunReview
         self.onSubmitSynthesis = onSubmitSynthesis
         self.onCancelSynthesis = onCancelSynthesis
         self.onToggleReview = onToggleReview
@@ -233,6 +239,7 @@ public struct ReviewSynthesisView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: FachuanSpacing.sm) {
                     runButton
+                    if onRunReview != nil { reviewOnlyButton }
                     if synthesisJob?.isActive == true { cancelButton }
                     Spacer(minLength: 0)
                     configurationControls
@@ -240,6 +247,7 @@ public struct ReviewSynthesisView: View {
                 VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                     HStack(spacing: FachuanSpacing.sm) {
                         runButton
+                        if onRunReview != nil { reviewOnlyButton }
                         if synthesisJob?.isActive == true { cancelButton }
                     }
                     configurationControls
@@ -276,6 +284,15 @@ public struct ReviewSynthesisView: View {
                 isCancelling: isCancellingSynthesis
             ))
             .accessibilityIdentifier("review-synthesis-cancel")
+    }
+
+    private var reviewOnlyButton: some View {
+        Button(reviewIsRunning ? "评审中…" : "仅跑评审") { onRunReview?() }
+            .font(FachuanType.small)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(onRunReview == nil || !canRunReview || reviewIsRunning || configurationLocked)
+            .accessibilityIdentifier("review-only-run")
     }
 
     private var configurationControls: some View {

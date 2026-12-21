@@ -19,6 +19,8 @@ public struct MultiAnswerView: View {
     public let onQuoteEvidence: ((SelectionQuote) -> Void)?
     public let onInsertExcerpt: ((String) -> Void)?
     public let onOpenSource: ((String, Int, Citation) -> Void)?
+    public let onOpenCandidateDraft: ((CopilotMessage) -> Void)?
+    public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     public init(
         messages: [CopilotMessage],
@@ -32,7 +34,9 @@ public struct MultiAnswerView: View {
         evidenceScope: SessionScope? = nil,
         onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
         onInsertExcerpt: ((String) -> Void)? = nil,
-        onOpenSource: ((String, Int, Citation) -> Void)? = nil
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
     ) {
         self.messages = messages
         self.userName = userName
@@ -46,6 +50,8 @@ public struct MultiAnswerView: View {
         self.onQuoteEvidence = onQuoteEvidence
         self.onInsertExcerpt = onInsertExcerpt
         self.onOpenSource = onOpenSource
+        self.onOpenCandidateDraft = onOpenCandidateDraft
+        self.onOpenRewrite = onOpenRewrite
     }
 
     private struct AnswerColumn: Identifiable {
@@ -162,7 +168,9 @@ public struct MultiAnswerView: View {
             evidenceScope: evidenceScope,
             onQuoteEvidence: onQuoteEvidence,
             onInsertExcerpt: onInsertExcerpt,
-            onOpenSource: onOpenSource
+            onOpenSource: onOpenSource,
+            onOpenCandidateDraft: onOpenCandidateDraft,
+            onOpenRewrite: onOpenRewrite
         )
     }
 

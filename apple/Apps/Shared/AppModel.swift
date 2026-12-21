@@ -66,8 +66,14 @@ final class AppModel {
     private var pendingRoute: (accountID: String, sessionId: String)?
     private var monitorPresence: [UUID: TaskPresence] = [:]
 
+    private final class WeakStoreBox {
+        weak var value: CopilotStore?
+        init(_ value: CopilotStore) { self.value = value }
+    }
+
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
+    private var secondaryStores: [WeakStoreBox] = []
     private(set) var taskMonitor: TaskMonitor?
     private(set) var memoryNoteAPI: (any MemoryNoteAPI)?
     private(set) var reviewSynthesisAPI: (any ReviewSynthesisAPI)?
@@ -167,6 +173,10 @@ final class AppModel {
         monitorAccountID = nil
         pendingRoute = nil
         monitorPresence = [:]
+        for box in secondaryStores {
+            box.value?.invalidate()
+        }
+        secondaryStores.removeAll()
         store?.invalidate()
         store = nil
         memoryNoteAPI = nil
@@ -297,16 +307,27 @@ final class AppModel {
         }
     }
 
+    /// 校验某个 Store 是否仍归属当前有效登录代次（主窗口 Store 或当前账号派生的辅助窗口 Store）。
+    func isOwnedStore(_ candidate: CopilotStore) -> Bool {
+        if store === candidate { return true }
+        secondaryStores.removeAll { $0.value == nil }
+        return secondaryStores.contains { $0.value === candidate }
+    }
+
     /// D4 多窗口支持：为额外窗口创建独立的 `CopilotStore`（独立会话选择/草稿代次），
     /// 共享同一账号命名空间、`LoginCredentials` 与应用级 `TaskMonitor`。
+    /// 持久化遵循单写者原则：主窗口 `store` 独占 `ProtectedDraftStorage`，辅助窗口草稿仅驻留内存，
+    /// 杜绝两窗口各自 flush 覆盖磁盘加密草稿档案。
     func makeSecondaryWindowStore() -> CopilotStore? {
         guard let credentials, let currentAccount else { return nil }
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session)
         let secondary = CopilotStore(
             api: api,
             account: currentAccount,
-            storage: currentAccount.isPersistent ? makeDraftStorage() : nil
+            storage: nil
         )
+        secondaryStores.removeAll { $0.value == nil }
+        secondaryStores.append(WeakStoreBox(secondary))
         if let monitor = taskMonitor {
             wire(store: secondary, monitor: monitor, account: currentAccount, epoch: loginEpoch)
         }

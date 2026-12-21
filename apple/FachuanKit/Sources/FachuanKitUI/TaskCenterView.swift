@@ -8,6 +8,10 @@ public struct TaskCenterView: View {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
     public let backgroundById: [String: BackgroundOut]
+    /// 当前会话综合结论 job 的客户端投影（后端 `/background` 未列综合 job，由 `SynthesisJobModel` 提供）。
+    public let synthesisJobs: [SynthesisTaskCenterRegistration]
+    /// 会话 ID → 已核验业务归属（来自会话列表，供范围标签 / 按案件筛选）。
+    public let sessionScopes: [String: SessionScope]
     public let onOpenSession: (String) -> Void
     public let onResync: () -> Void
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
@@ -26,6 +30,8 @@ public struct TaskCenterView: View {
         tasks: [TaskItem],
         pendingEntries: [PendingEntry],
         backgroundById: [String: BackgroundOut],
+        synthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        sessionScopes: [String: SessionScope] = [:],
         onOpenSession: @escaping (String) -> Void,
         onResync: @escaping () -> Void = {},
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
@@ -36,6 +42,8 @@ public struct TaskCenterView: View {
         self.tasks = tasks
         self.pendingEntries = pendingEntries
         self.backgroundById = backgroundById
+        self.synthesisJobs = synthesisJobs
+        self.sessionScopes = sessionScopes
         self.onOpenSession = onOpenSession
         self.onResync = onResync
         self.onCancelTask = onCancelTask
@@ -45,7 +53,13 @@ public struct TaskCenterView: View {
     }
 
     private var model: TaskCenterModel {
-        TaskCenterModel(tasks: tasks, pendingEntries: pendingEntries, backgroundById: backgroundById)
+        TaskCenterModel(
+            tasks: tasks,
+            pendingEntries: pendingEntries,
+            backgroundById: backgroundById,
+            synthesisJobs: synthesisJobs,
+            sessionScopes: sessionScopes
+        )
     }
 
     public var body: some View {

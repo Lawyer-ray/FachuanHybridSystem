@@ -85,6 +85,94 @@ public struct ReviewTurnMapping: Equatable, Sendable {
         return ReviewTurnMapping(entries: entries)
     }
 
+    /// 与 Web `fusion.ts` `reviewTurnOf` 及后端 `ReviewIn.turn` 同口径：
+    /// - 只有 `windowComplete == true`（历史已翻到顶或总条数不足一页）才建立权威轮次映射；
+    ///   截断的 200 条窗口必须返回 `nil`，绝不把后半页消息错挂到错误轮次；
+    /// - 跳过无服务端编号的本地提问副本（`isLocalCopy`），遇到尚未落库的用户消息即停止。
+    public static func fromCompleteTranscript(
+        sessionId: String,
+        messages: [CopilotMessage],
+        windowComplete: Bool
+    ) -> ReviewTurnMapping? {
+        let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard windowComplete, !trimmed.isEmpty else { return nil }
+        var turn = 0
+        var entries: [Entry] = []
+        for message in messages where !message.isLocalCopy {
+            guard message.role == .user else { continue }
+            guard let serverId = message.serverId, serverId > 0 else { break }
+            turn += 1
+            entries.append(Entry(sessionId: trimmed, userMessageId: serverId, turn: turn))
+        }
+        return entries.isEmpty ? nil : ReviewTurnMapping(entries: entries)
+    }
+
+    /// 完整历史窗口里的当前轮次（= 第几条 user 消息，1 起，与后端 `ReviewIn.turn` /
+    /// Web `fusion.ts` `reviewTurnOf` 同口径）。
+    ///
+    /// 与 `fromCompleteTranscript` 的区别：刚发完一轮时本地 user 气泡还没有 serverId
+    /// （`done` 帧只回填助手消息主键），旧实现会在这里返 nil 把每轮新会话都误阻断；
+    /// 窗口完整时用户消息条数就是服务端轮次，不需要先等一次历史刷新。
+    public static func completeTranscriptTurn(
+        messages: [CopilotMessage],
+        windowComplete: Bool
+    ) -> ReviewTurn? {
+        guard windowComplete else { return nil }
+        let count = messages.filter { $0.role == .user && !$0.isLocalCopy }.count
+        return ReviewTurn(count)
+    }
+
+    /// 提取指定用户提问轮次下实际作答的参与栏（按消息到达保序去重，排除 `synthesis` 合成结果栏）；
+    /// 若本轮尚无已落库助手回复则回退到当前选中的参与栏。
+    public static func lanesForTurn(
+        userMessageId: Int,
+        in messages: [CopilotMessage],
+        defaultKind: String?,
+        fallbackKinds: [String]
+    ) -> [String] {
+        guard userMessageId > 0,
+              let startIndex = messages.firstIndex(where: {
+                  $0.role == .user && !$0.isLocalCopy && $0.serverId == userMessageId
+              }) else {
+            return lanesForLastTurn(in: messages, defaultKind: defaultKind, fallbackKinds: fallbackKinds)
+        }
+        return lanesAfter(startIndex: startIndex, in: messages, defaultKind: defaultKind, fallbackKinds: fallbackKinds)
+    }
+
+    /// 刚发完一轮时本地 user 气泡还没有 serverId；直接按「最后一条非副本用户消息」
+    /// 后面的助手栏取实际参与者，而不是回退到当前选择器状态。
+    public static func lanesForLastTurn(
+        in messages: [CopilotMessage],
+        defaultKind: String?,
+        fallbackKinds: [String]
+    ) -> [String] {
+        guard let startIndex = messages.lastIndex(where: { $0.role == .user && !$0.isLocalCopy }) else {
+            return ReviewScopeResolver.normalizedAgents(fallbackKinds)
+        }
+        return lanesAfter(startIndex: startIndex, in: messages, defaultKind: defaultKind, fallbackKinds: fallbackKinds)
+    }
+
+    private static func lanesAfter(
+        startIndex: Int,
+        in messages: [CopilotMessage],
+        defaultKind: String?,
+        fallbackKinds: [String]
+    ) -> [String] {
+        let fallbackLane = (defaultKind ?? "pi").trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedDefault = fallbackLane.isEmpty ? "pi" : fallbackLane
+        var seen = Set<String>()
+        var lanes: [String] = []
+        for message in messages.dropFirst(startIndex + 1) {
+            if message.role == .user && !message.isLocalCopy { break }
+            guard message.role == .assistant else { continue }
+            let raw = (message.agentKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let kind = raw.isEmpty ? resolvedDefault : raw
+            guard kind != "synthesis", seen.insert(kind).inserted else { continue }
+            lanes.append(kind)
+        }
+        return lanes.isEmpty ? ReviewScopeResolver.normalizedAgents(fallbackKinds) : lanes
+    }
+
     public func turn(sessionId: String, userMessageId: Int) -> ReviewTurn? {
         let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, userMessageId > 0 else { return nil }
@@ -162,17 +250,33 @@ public enum ReviewScopeResolver {
     ) -> ReviewScopeResolution {
         let trimmedSession = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedSession.isEmpty else { return .blocked(.emptySession) }
+        let turn = mapping?.turn(sessionId: trimmedSession, userMessageId: userMessageId)
+        return resolve(
+            sessionId: trimmedSession,
+            turn: turn,
+            userMessageId: userMessageId,
+            agents: agents,
+            maxLanes: maxLanes
+        )
+    }
+
+    /// 直接以解析出的轮次构造目标（调用方已校验 `windowComplete`）；没有轮次则显式阻断。
+    public static func resolve(
+        sessionId: String,
+        turn: ReviewTurn?,
+        userMessageId: Int?,
+        agents: [String],
+        maxLanes: Int? = nil
+    ) -> ReviewScopeResolution {
+        let trimmedSession = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedSession.isEmpty else { return .blocked(.emptySession) }
 
         let lanes = normalizedAgents(agents)
         guard !lanes.isEmpty else { return .blocked(.noAgents) }
         if let maxLanes, maxLanes > 0, lanes.count > maxLanes {
             return .blocked(.exceedsServerLaneLimit(maxLanes))
         }
-
-        guard let mapping,
-              let turn = mapping.turn(sessionId: trimmedSession, userMessageId: userMessageId) else {
-            return .blocked(.missingAuthoritativeTurnMapping)
-        }
+        guard let turn else { return .blocked(.missingAuthoritativeTurnMapping) }
         return .ready(ReviewScope(
             sessionId: trimmedSession,
             turn: turn,
@@ -1979,6 +2083,43 @@ public struct MemoryNoteWire: Codable, Equatable, Sendable {
     public var confirmedBy: String
     public var supersedesId: String
     public var isSuperseded: Bool
+
+    /// 单一映射口径：复用 `MemoryNoteModel.makeMemoryNote()`，避免两套分类/kind 规则漂移。
+    public func toMemoryNote() -> MemoryNote {
+        makeMemoryNote()
+    }
+}
+
+public enum MemoryNoteHTTPFailure {
+    /// 将服务端 HTTP 错误映射为可保留草稿的明确原因，绝不硬编码伪造 `.anchorConflict`。
+    public static func retainReason(for error: Error) -> MemoryNoteRetainReason {
+        guard let apiError = error as? FachuanAPIError else { return .permissionDenied }
+        switch apiError {
+        case .unauthorized, .accessVerificationRequired:
+            return .permissionDenied
+        case let .http(status, body):
+            let lowered = body.lowercased()
+            if status == 404 { return .noteNotFound }
+            if status == 403 || status == 401 { return .permissionDenied }
+            if lowered.contains("supersed") || body.contains("推翻") { return .noteAlreadySuperseded }
+            if lowered.contains("already") && lowered.contains("confirm") || body.contains("已确认") {
+                return .alreadyConfirmed
+            }
+            if body.contains("其他案件") || body.contains("其他合同") || body.contains("其他项目")
+                || lowered.contains("cross") {
+                return .crossCaseDuplicate
+            }
+            if status == 409 || body.contains("重复") || lowered.contains("duplicate") {
+                if body.contains("锚点") || lowered.contains("anchor") { return .anchorConflict }
+                return .duplicateOnSameTarget
+            }
+            if body.contains("字") && (body.contains("超") || body.contains("300")) { return .contentTooLong }
+            if body.contains("目标") || lowered.contains("target") { return .missingTarget }
+            return .permissionDenied
+        default:
+            return .permissionDenied
+        }
+    }
 }
 
 public struct NoteConfirmRequest: Codable, Equatable, Sendable {

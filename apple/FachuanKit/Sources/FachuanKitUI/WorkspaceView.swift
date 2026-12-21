@@ -29,6 +29,7 @@ public struct WorkspaceView: View {
     /// C5：显式触发受控写回确认面板（写回默认关闭）。
     public let writeBackEnabled: Bool
     public let onRequestWriteBack: (() -> Void)?
+    public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
     /// 在 Web 标签打开对应合同/案件页面。
     public let onOpenInWeb: (() -> Void)?
 
@@ -36,6 +37,7 @@ public struct WorkspaceView: View {
     @State private var isLoadingFile = false
     @State private var fileLoadError: String?
     @State private var loadedFileKey: String?
+    @State private var draftSaveNotice: String?
 
     public init(
         state: WindowWorkspaceState,
@@ -56,6 +58,7 @@ public struct WorkspaceView: View {
         onDraftRedo: (() -> Void)? = nil,
         writeBackEnabled: Bool = false,
         onRequestWriteBack: (() -> Void)? = nil,
+        onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
         onOpenInWeb: (() -> Void)? = nil
     ) {
         self.state = state
@@ -76,6 +79,7 @@ public struct WorkspaceView: View {
         self.onDraftRedo = onDraftRedo
         self.writeBackEnabled = writeBackEnabled
         self.onRequestWriteBack = onRequestWriteBack
+        self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
         self.onOpenInWeb = onOpenInWeb
     }
 
@@ -176,8 +180,14 @@ public struct WorkspaceView: View {
         if case .document(let key) = state.selection?.target, key.isValid {
             return (key.ownerKind == .caseGroup ? "case" : "contract", key.ownerID, key.subpath)
         }
-        guard let scope = evidenceScope, scope.kind != .chat, let refId = scope.refId, refId > 0,
-              let subpath = DocumentKey.trustedSubpath(sourceCitation?.name), subpath.contains(".") else {
+        guard let scope = evidenceScope, scope.kind != .chat, let refId = scope.refId, refId > 0 else {
+            return nil
+        }
+        let candidateSubpath = DocumentKey.trustedSubpath(draftPreview?.documentKey)
+            ?? DocumentKey.trustedSubpath(state.currentRevision?.subpath)
+            ?? DocumentKey.trustedSubpath(state.currentRevision?.filename)
+            ?? DocumentKey.trustedSubpath(sourceCitation?.name)
+        guard let subpath = candidateSubpath, subpath.contains(".") else {
             return nil
         }
         return (scope.kind == .caseGroup ? "case" : "contract", refId, subpath)
@@ -327,21 +337,132 @@ public struct WorkspaceView: View {
         return item
     }
 
+    private var hasWriteBackHandler: Bool {
+        onRequestStructuredWriteBack != nil || onRequestWriteBack != nil
+    }
+
+    private func triggerWriteBackReview() {
+        if let onRequestStructuredWriteBack {
+            onRequestStructuredWriteBack(buildWriteBackRequest())
+        } else {
+            onRequestWriteBack?()
+        }
+    }
+
+    private func buildWriteBackRequest() -> WorkspaceWriteBackRequest {
+        let anchor = trustedFileAnchor
+        let currentKey = anchor.map(fileAnchorKey)
+        let loadedMtime: Double? = {
+            if let loadedFile, loadedFileKey == currentKey {
+                return DocWriteTimestampParser.parseEpochSeconds(loadedFile.lastModified)
+            }
+            if case .document(let key) = state.selection?.target {
+                return DocWriteTimestampParser.parseEpochSeconds(key.baseVersion)
+            }
+            return DocWriteTimestampParser.parseEpochSeconds(draftPreview?.baseVersion)
+        }()
+        let draftText = state.currentDraft?.text ?? draftPreview?.candidate ?? ""
+        if let preview = draftPreview {
+            let patches: [DocApplyBatchRequest.Patch] = preview.items.compactMap { item in
+                guard item.isApplied else { return nil }
+                let orig = item.proposal.original.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cand = item.proposal.candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !orig.isEmpty, !cand.isEmpty else { return nil }
+                return DocApplyBatchRequest.Patch(selection: item.proposal.original, suggested: item.proposal.candidate)
+            }
+            return WorkspaceWriteBackRequest(
+                ownerKind: anchor?.ownerKind ?? "",
+                ownerID: anchor?.ownerId ?? 0,
+                subpath: anchor?.subpath ?? "",
+                baseMtime: loadedMtime,
+                candidateVersion: patches.isEmpty ? nil : preview.draftRevision,
+                adoptedCount: patches.count,
+                unadoptedCount: preview.pendingCount + preview.keptCount,
+                conflictCount: preview.conflictCount,
+                diffSummary: patches.isEmpty
+                    ? "尚未采纳任何可定位修订（请先在「修订」页逐条点采纳；独立新稿请直接复制或另存）"
+                    : preview.comparison.summaryText,
+                patches: patches,
+                draftText: draftText
+            )
+        }
+        if let rewrite = state.currentRevision,
+           !rewrite.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !rewrite.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return WorkspaceWriteBackRequest(
+                ownerKind: anchor?.ownerKind ?? "",
+                ownerID: anchor?.ownerId ?? 0,
+                subpath: anchor?.subpath ?? "",
+                baseMtime: loadedMtime,
+                candidateVersion: 1,
+                adoptedCount: 1,
+                unadoptedCount: 0,
+                conflictCount: 0,
+                diffSummary: "单段工具改写候选（原片段 → 改写建议）",
+                patches: [DocApplyBatchRequest.Patch(selection: rewrite.original, suggested: rewrite.replacement)],
+                draftText: draftText
+            )
+        }
+        return WorkspaceWriteBackRequest(
+            ownerKind: anchor?.ownerKind ?? "",
+            ownerID: anchor?.ownerId ?? 0,
+            subpath: anchor?.subpath ?? "",
+            baseMtime: loadedMtime,
+            candidateVersion: nil,
+            adoptedCount: 0,
+            unadoptedCount: 0,
+            conflictCount: 0,
+            diffSummary: "当前草稿无原文定位锚点，仅支持预览/复制/另存，不能直接覆写原 DOCX。",
+            patches: [],
+            draftText: draftText
+        )
+    }
+
     private var revisionTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                 if let draftPreview {
+                    if hasWriteBackHandler {
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
+                                triggerWriteBackReview()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                     DraftPreviewView(
                         preview: draftPreview,
                         onDecide: onDraftDecide,
                         onUndo: onDraftUndo,
                         onRedo: onDraftRedo,
-                        onCopy: { fachuanCopy($0) }
+                        onCopy: { fachuanCopy($0) },
+                        onSaveAs: { text in
+                            let name = fachuanDraftSaveName(documentKey: draftPreview.documentKey, draftRevision: draftPreview.draftRevision)
+                            draftSaveNotice = fachuanSaveText(text, suggestedName: name).map { "已另存为 \($0)（不覆盖原文件）" } ?? "已取消另存"
+                        }
                     )
+                    if let draftSaveNotice {
+                        Text(draftSaveNotice)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .accessibilityIdentifier("workspace.draft.saveNotice")
+                    }
                 } else if let rewrite = state.currentRevision {
-                    Text("修订来自工具调用参数，仅作解释，不自动写回。")
-                        .font(FachuanType.small)
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                    HStack {
+                        Text("修订来自工具调用参数，仅作解释，不自动写回。")
+                            .font(FachuanType.small)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                        Spacer(minLength: 0)
+                        if hasWriteBackHandler {
+                            Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
+                                triggerWriteBackReview()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                     DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
                 } else {
                     Text("当前没有待审修订。可在助手回复的「…」菜单选择「生成候选稿」，或点击工具改写行的修订差异。")
@@ -360,9 +481,9 @@ public struct WorkspaceView: View {
                     .font(FachuanType.meta)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Spacer(minLength: 0)
-                if let onRequestWriteBack {
+                if hasWriteBackHandler {
                     Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
-                        onRequestWriteBack()
+                        triggerWriteBackReview()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -380,6 +501,26 @@ public struct WorkspaceView: View {
                 Text("暂无草稿正文。可在助手回复的「…」菜单选择「生成候选稿」。")
                     .font(FachuanType.small)
                     .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            if let draft = state.currentDraft, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: FachuanSpacing.sm) {
+                    Button("复制") { fachuanCopy(draft.text) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    Button("另存…") {
+                        let name = fachuanDraftSaveName(documentKey: draftPreview?.documentKey, draftRevision: Int(draft.revision))
+                        draftSaveNotice = fachuanSaveText(draft.text, suggestedName: name).map { "已另存为 \($0)" } ?? "已取消另存"
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Spacer(minLength: 0)
+                }
+                if let draftSaveNotice {
+                    Text(draftSaveNotice)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("workspace.draft.saveNotice")
+                }
             }
         }
         .padding(FachuanSpacing.md)
