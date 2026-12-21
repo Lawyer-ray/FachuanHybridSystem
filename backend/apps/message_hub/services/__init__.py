@@ -41,6 +41,10 @@ def get_fetcher(source_type: str) -> MessageFetcher:
         from plugins.message_hub.services.court.court_message_fetcher import CourtMessageFetcher
 
         return CourtMessageFetcher()
+    if source_type == SourceType.COURT:
+        from plugins.message_hub.services.court.court_all_fetcher import CourtAllFetcher
+
+        return CourtAllFetcher()
     raise ValueError(f"未知来源类型: {source_type}")
 
 

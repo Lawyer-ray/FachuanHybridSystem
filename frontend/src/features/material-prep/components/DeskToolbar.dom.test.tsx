@@ -105,7 +105,7 @@ describe('DeskToolbar：收件箱槽位', () => {
     const menu = await openSourceMenu()
 
     // 顺序即 INBOX_SELECTABLE_SOURCES
-    expect(menuSourceLabels(menu)).toEqual(['全部', '一张网', '一张网通知', '邮箱'])
+    expect(menuSourceLabels(menu)).toEqual(['全部', '一张网', '邮箱'])
     // 反向断言：这是本次改动的硬要求。少了它，「法院短信」被谁顺手加回来
     // 都不会有人知道（它是一条通往永远空档位的路，见 INBOX_EMPTY_GUIDE）。
     expect(within(menu).queryByRole('menuitemradio', { name: /法院短信/ })).toBeNull()
@@ -141,7 +141,7 @@ describe('DeskToolbar：收件箱槽位', () => {
     expect(within(menu).getByRole('menuitemradio', { name: '全部' }).getAttribute('aria-checked')).toBe('false')
 
     fireEvent.click(within(menu).getByRole('menuitemradio', { name: '一张网' }))
-    expect(onSourceChange).toHaveBeenCalledWith('court_inbox')
+    expect(onSourceChange).toHaveBeenCalledWith('court')
   })
 
   it('当前档位是不可选的历史值（court_sms）时，标题仍写得出来', () => {
@@ -180,7 +180,7 @@ describe('DeskToolbar：收件箱槽位', () => {
   it('同步按钮：按下触发当前档位的同步', () => {
     const run = vi.fn()
     syncMock.useSyncSources.mockReturnValue(syncResult({ run }))
-    renderToolbar('inbox', { source: 'court_inbox' })
+    renderToolbar('inbox', { source: 'court' })
     fireEvent.click(screen.getByRole('button', { name: /同步一张网/ }))
     expect(run).toHaveBeenCalled()
   })

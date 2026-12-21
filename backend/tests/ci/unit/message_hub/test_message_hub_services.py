@@ -44,6 +44,11 @@ class TestMessageHubModules:
 
         assert CourtMessageFetcher is not None
 
+    def test_court_all_fetcher_importable(self) -> None:
+        from plugins.message_hub.services.court.court_all_fetcher import CourtAllFetcher
+
+        assert CourtAllFetcher is not None
+
     def test_imap_fetcher_importable(self) -> None:
         from apps.message_hub.services.imap.imap_fetcher import ImapFetcher
 

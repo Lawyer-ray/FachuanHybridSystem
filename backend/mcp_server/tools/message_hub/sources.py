@@ -23,7 +23,7 @@ def get_message_source(source_id: int) -> dict[str, Any]:
 def create_message_source(
     display_name: Annotated[str, Field(description="来源显示名称")],
     source_type: Annotated[
-        Literal["imap", "manual_upload", "court_inbox", "court_schedule", "court_message", "client_upload"],
+        Literal["imap", "manual_upload", "court", "court_inbox", "court_schedule", "court_message", "client_upload"],
         Field(description="来源类型:imap IMAP 邮箱(没有 email 这个值)/manual_upload 前端手动上传/court_inbox 一张网收件箱/court_schedule 一张网庭审日程/court_message 一张网站内消息"),
     ],
     credential_id: Annotated[int, Field(description="关联 Organization 的账号凭证 ID", ge=1)],

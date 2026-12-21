@@ -25,8 +25,11 @@ import type { InboxRow, InboxSourceFilter, InboxSourceTab } from './types'
  */
 export const INBOX_SOURCE_TABS: InboxSourceTab[] = [
   { key: 'all', label: '全部' },
-  { key: 'court_inbox', label: '一张网' },
-  { key: 'court_message', label: '一张网通知' },
+  { key: 'court', label: '一张网' },
+  // 旧「一张网收件箱 / 一张网通知」已并入 「一张网」(court)：迁移 0026 把存量来源与
+  // 消息都归到 court 下，旧档位留在类型里只为「合法值总叫得出名字」+ 历史数据仍可筛选。
+  { key: 'court_inbox', label: '一张网收件箱', selectable: false },
+  { key: 'court_message', label: '一张网通知', selectable: false },
   { key: 'imap', label: '邮箱' },
   { key: 'court_sms', label: '法院短信', selectable: false },
 ]
@@ -48,7 +51,8 @@ export function inboxSourceLabel(source: InboxSourceFilter): string {
 
 /** source_type → 中文来源标签（行内小徽章用；未知来源回原位展示原值） */
 export const SOURCE_LABEL: Record<string, string> = {
-  court_inbox: '一张网',
+  court: '一张网',
+  court_inbox: '一张网收件箱',
   court_message: '一张网通知',
   imap: '邮箱',
   court_sms: '法院短信',
@@ -59,6 +63,7 @@ export const SOURCE_LABEL: Record<string, string> = {
 
 /** source_type → 徽章配色（法院类用醒目色，其余中性） */
 export const SOURCE_BADGE: Record<string, string> = {
+  court: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   court_inbox: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   court_message: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   court_sms: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
@@ -138,6 +143,7 @@ export interface SyncSpec {
  */
 export const INBOX_SYNC_SPEC: { [K in InboxSourceFilter]: SyncSpec } = {
   all: { target: 'all' },
+  court: { target: ['court'] },
   court_inbox: { target: ['court_inbox'] },
   court_message: { target: ['court_message'] },
   imap: { target: ['imap'] },

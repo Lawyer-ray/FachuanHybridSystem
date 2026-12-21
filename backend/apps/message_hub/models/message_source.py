@@ -13,6 +13,7 @@ class SourceType(models.TextChoices):
     COURT_INBOX = "court_inbox", "一张网收件箱"
     COURT_SCHEDULE = "court_schedule", "一张网庭审日程"
     COURT_MESSAGE = "court_message", "一张网站内消息"
+    COURT = "court", "一张网"
     CLIENT_UPLOAD = "client_upload", "客户链接上传"
 
 

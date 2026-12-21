@@ -40,6 +40,7 @@ export type InboxMessageOut = Pick<
 
 const INBOX_ICON: Record<string, InboxItem['kind']> = {
   court_sms: 'sms',
+  court: 'mail',
   court_inbox: 'mail',
   court_message: 'mail',
   manual_upload: 'mat',

@@ -235,7 +235,7 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
     const { unmount } = renderDesk('/material-prep')
     const menu = await openSourceMenu()
     fireEvent.click(within(menu).getByRole('menuitemradio', { name: '一张网' }))
-    expect(syncMock.useSyncSources).toHaveBeenLastCalledWith('court_inbox')
+    expect(syncMock.useSyncSources).toHaveBeenLastCalledWith('court')
     unmount()
   })
 })
