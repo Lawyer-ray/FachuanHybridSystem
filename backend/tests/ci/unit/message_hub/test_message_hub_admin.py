@@ -118,3 +118,21 @@ class TestMessageSourceAdmin:
         """list_filter 应存在"""
         admin_obj = MessageSourceAdmin(MessageSource, AdminSite())
         assert len(admin_obj.list_filter) > 0
+
+    def test_display_badges_render_under_django_61_format_html(self) -> None:
+        """Django 6.1 要求 format_html 必传 args/kwargs：逐列渲染邮箱与一张网来源不抛 TypeError。"""
+        cred, imap_src = _create_message_source()
+        court_src = MessageSource.objects.create(
+            credential=cred,
+            source_type="court",
+            display_name="测试一张网",
+            is_enabled=True,
+            poll_interval_minutes=30,
+            sync_since=timezone.now(),
+        )
+        admin_obj = MessageSourceAdmin(MessageSource, AdminSite())
+        for src in (imap_src, court_src):
+            assert admin_obj.source_type_badge(src)
+            assert admin_obj.sync_status_badge(src)
+            assert admin_obj.sync_metrics_badge(src)
+            assert admin_obj.court_token_badge(src)

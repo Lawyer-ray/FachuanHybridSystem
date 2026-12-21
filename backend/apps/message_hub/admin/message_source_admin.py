@@ -286,7 +286,7 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
         new_cnt = int(getattr(obj, "last_sync_new_count", 0) or 0)
         fails = int(getattr(obj, "consecutive_failures", 0) or 0)
         if dur_ms <= 0 and new_cnt == 0 and fails == 0:
-            return format_html('<span style="color:#888;font-size:12px">—</span>')
+            return format_html('<span style="color:#888;font-size:12px">{}</span>', "—")
         dur_text = f"{dur_ms}ms" if dur_ms < 1000 else f"{dur_ms / 1000:.1f}s"
         if fails > 0:
             return format_html(
@@ -304,13 +304,13 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
     def court_token_badge(self, obj: MessageSource) -> SafeString:  # pragma: no cover
         cred = obj.credential
         if obj.source_type != SourceType.COURT or cred is None:
-            return format_html('<span style="color:#aaa;font-size:12px">—</span>')
+            return format_html('<span style="color:#aaa;font-size:12px">{}</span>', "—")
         try:
             from plugins.message_hub.services.court.court_session import get_token_status_for_account
 
             st = get_token_status_for_account(cred.account)
         except (ImportError, OSError, RuntimeError, ValueError):
-            return format_html('<span style="color:#aaa;font-size:12px">未知</span>')
+            return format_html('<span style="color:#aaa;font-size:12px">{}</span>', "未知")
 
         if st.get("alive"):
             rem_min = max(1, int(st.get("remaining_seconds", 0)) // 60)
@@ -319,7 +319,8 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
                 rem_min,
             )
         return format_html(
-            '<span style="background:#6c757d;color:#fff;padding:2px 6px;border-radius:4px;font-size:11px">冷</span>'
+            '<span style="background:#6c757d;color:#fff;padding:2px 6px;border-radius:4px;font-size:11px">{}</span>',
+            "冷",
         )
 
     @admin.display(description="操作")
