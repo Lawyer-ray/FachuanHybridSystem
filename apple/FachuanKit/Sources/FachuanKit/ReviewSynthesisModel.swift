@@ -2127,12 +2127,281 @@ public struct NoteConfirmRequest: Codable, Equatable, Sendable {
     public init(content: String?) { self.content = content }
 }
 
+public struct DocPresenceMember: Decodable, Equatable, Sendable {
+    public var userId: Int
+    public var name: String
+}
+
+public struct DocPresenceList: Decodable, Equatable, Sendable {
+    public var items: [DocPresenceMember]
+    public var ttlSeconds: Int
+
+    public init(items: [DocPresenceMember] = [], ttlSeconds: Int = 0) {
+        self.items = items
+        self.ttlSeconds = ttlSeconds
+    }
+
+    /// 是否有真实画布在注视这份文件（Web/OnlyOffice 登记的在场名单）。
+    public var hasCanvasHolder: Bool { !items.isEmpty }
+}
+
+public struct CanvasStatePayload: Decodable, Equatable, Sendable {
+    public var stale: Bool
+    public var reason: String
+    public var droppedAt: String?
+
+    public init(stale: Bool = false, reason: String = "", droppedAt: String? = nil) {
+        self.stale = stale
+        self.reason = reason
+        self.droppedAt = droppedAt
+    }
+}
+
+public struct CanvasAckResponse: Decodable, Equatable, Sendable {
+    public var ok: Bool
+    public var reason: String?
+
+    public init(ok: Bool, reason: String? = nil) {
+        self.ok = ok
+        self.reason = reason
+    }
+}
+
+/// OnlyOffice 站内路径构造：与后端 `write_service.editor_source_path` 逐字同口径
+/// （`/api/v1/{cases|contracts}/{id}/folder-file?subpath=<percent-encoded, safe=''>`），
+/// 否则 `EditorSession.source_path` 对不上，画布状态/ack 会找不到会话。
+public enum CanvasSourcePath {
+    private static let unreserved: CharacterSet = {
+        var set = CharacterSet()
+        set.insert(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-~")
+        return set
+    }()
+
+    public static func editorSourcePath(kind: String, ownerID: Int, subpath: String) -> String? {
+        let normalized = kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base: String
+        switch normalized {
+        case "case": base = "/api/v1/cases"
+        case "contract": base = "/api/v1/contracts"
+        default: return nil
+        }
+        guard ownerID > 0, let trusted = DocumentKey.trustedSubpath(subpath), trusted == subpath else { return nil }
+        let encoded = trusted.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+        return "\(base)/\(ownerID)/folder-file?subpath=\(encoded)"
+    }
+}
+
+public struct SnapshotTimelineState: Equatable, Sendable {
+    public var timeline: SnapshotTimelineModel
+    public var isLoading: Bool
+    public var isLoadingCompare: Bool
+    public var restoringSeq: Int?
+    public var errorMessage: String?
+    public var notice: String?
+    /// 恢复已被服务端验证并发保护（restore 内部 read mtime → capture → 带 expect_mtime 写）。
+    public var concurrencyProtected: Bool
+
+    public init(
+        timeline: SnapshotTimelineModel = SnapshotTimelineModel(),
+        isLoading: Bool = false,
+        isLoadingCompare: Bool = false,
+        restoringSeq: Int? = nil,
+        errorMessage: String? = nil,
+        notice: String? = nil,
+        concurrencyProtected: Bool = true
+    ) {
+        self.timeline = timeline
+        self.isLoading = isLoading
+        self.isLoadingCompare = isLoadingCompare
+        self.restoringSeq = restoringSeq
+        self.errorMessage = errorMessage
+        self.notice = notice
+        self.concurrencyProtected = concurrencyProtected
+    }
+}
+
+/// C6 快照时间线控制器：只通过 `DocWorkspaceAPI` 拉取元数据/段落级对照/显式确认后的恢复，
+/// 恢复成功后再拉一次时间线校验新快照存在，不把“HTTP 200”当唯一成功证据。
+@MainActor
+@Observable
+public final class SnapshotTimelineController {
+    public private(set) var state = SnapshotTimelineState()
+    private let api: any DocWorkspaceAPI
+    private var target: (kind: String, ownerId: Int, subpath: String)?
+    private var generation = UUID()
+
+    public init(api: any DocWorkspaceAPI) {
+        self.api = api
+    }
+
+    public func bind(kind: String, ownerId: Int, subpath: String) async {
+        guard ownerId > 0, DocumentKey.trustedSubpath(subpath) == subpath else {
+            target = nil
+            generation = UUID()
+            state = SnapshotTimelineState()
+            return
+        }
+        let changed = target?.kind != kind || target?.ownerId != ownerId || target?.subpath != subpath
+        target = (kind, ownerId, subpath)
+        guard changed || state.timeline.snapshots.isEmpty else { return }
+        await reload()
+    }
+
+    public func reload() async {
+        guard let target else { return }
+        let gen = generation
+        state.isLoading = true
+        state.errorMessage = nil
+        do {
+            let list = try await api.fetchSnapshots(DocSnapshotQuery(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath))
+            guard gen == generation else { return }
+            var timeline = SnapshotTimelineModel(snapshots: list.items)
+            if let current = state.timeline.currentSeq, list.items.contains(where: { $0.seq == current }) {
+                timeline = SnapshotTimelineModel(
+                    snapshots: list.items,
+                    currentSeq: current,
+                    recoverySeq: state.timeline.recoverySeq,
+                    selectedSeq: state.timeline.selectedSeq,
+                    compare: state.timeline.compare,
+                    lastRestore: state.timeline.lastRestore
+                )
+            }
+            state.timeline = timeline
+            state.isLoading = false
+        } catch {
+            guard gen == generation else { return }
+            state.isLoading = false
+            state.errorMessage = "读取版本时间线失败：\(Self.describe(error))"
+        }
+    }
+
+    public func select(_ seq: Int?) {
+        state.timeline = state.timeline.selecting(seq)
+        state.isLoadingCompare = false
+        state.errorMessage = nil
+    }
+
+    public func compare(seq: Int) async {
+        guard let target, seq > 0 else { return }
+        let gen = generation
+        state.isLoadingCompare = true
+        state.errorMessage = nil
+        do {
+            let res = try await api.compare(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath, seq: seq)
+            guard gen == generation else { return }
+            state.timeline = state.timeline.selecting(seq).applying(compare: SnapshotCompare(
+                found: res.found,
+                reason: res.reason,
+                seq: res.seq,
+                totalParagraphs: res.totalParagraphs,
+                changedParagraphs: res.changedParagraphs,
+                unchanged: res.unchanged,
+                changedIndices: res.changedIndices,
+                oldSHA256: res.oldSha256
+            ))
+            state.isLoadingCompare = false
+        } catch {
+            guard gen == generation else { return }
+            state.isLoadingCompare = false
+            state.errorMessage = "对照历史版本失败：\(Self.describe(error))"
+        }
+    }
+
+    /// 显式确认后的恢复：失败/结果不明绝不宣称成功；成功后重拉时间线核对新快照。
+    public func restore(seq: Int, confirmed: Bool) async {
+        guard let target, seq > 0, confirmed else { return }
+        let plan = state.timeline.restorePlan(for: seq, concurrencyProtected: state.concurrencyProtected)
+        guard plan.canRestore else {
+            state.errorMessage = plan.message
+            return
+        }
+        let gen = generation
+        state.restoringSeq = seq
+        state.errorMessage = nil
+        state.notice = nil
+        do {
+            let res = try await api.restoreSnapshot(DocRestoreRequest(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath, seq: seq))
+            guard gen == generation else { return }
+            let receipt = SnapshotRestoreReceipt(
+                restored: res.restored,
+                reason: res.reason,
+                seq: res.seq,
+                sha256: res.sha256,
+                previousSeq: res.previousSeq
+            )
+            state.restoringSeq = nil
+            if !receipt.restored {
+                state.timeline = state.timeline.applyingRestoreReceipt(receipt)
+                state.errorMessage = "恢复失败：\(receipt.reason.isEmpty ? "服务端未确认恢复" : receipt.reason)"
+                return
+            }
+            // 回读确认：恢复前内容被自动存为 previous_seq；时间线里必须能看到这一版。
+            let verified: Bool
+            do {
+                let list = try await api.fetchSnapshots(DocSnapshotQuery(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath))
+                guard gen == generation else { return }
+                verified = receipt.previousSeq > 0 && list.items.contains(where: { $0.seq == receipt.previousSeq })
+                var timeline = state.timeline
+                timeline = SnapshotTimelineModel(
+                    snapshots: list.items,
+                    currentSeq: timeline.currentSeq,
+                    recoverySeq: timeline.recoverySeq,
+                    selectedSeq: timeline.selectedSeq,
+                    compare: timeline.compare,
+                    lastRestore: timeline.lastRestore
+                )
+                state.timeline = timeline.applyingRestoreReceipt(receipt)
+            } catch {
+                guard gen == generation else { return }
+                state.timeline = state.timeline.applyingRestoreReceipt(receipt)
+                state.notice = "已请求恢复，但回读时间线失败：请稍后点「刷新」核对（回退版 \(receipt.previousSeq)）。"
+                return
+            }
+            if verified {
+                state.notice = "已恢复到 v\(receipt.seq)；原稿留底为 v\(receipt.previousSeq)，可再次恢复撤销。"
+            } else {
+                state.notice = "服务端报告已恢复（v\(receipt.seq)），但未在时间线中看到留底版本 \(receipt.previousSeq)；请刷新核对。"
+            }
+        } catch {
+            guard gen == generation else { return }
+            state.restoringSeq = nil
+            state.errorMessage = "恢复失败：\(Self.describe(error))（原文件未确认更改，请刷新核对）"
+        }
+    }
+
+    public func reset() {
+        generation = UUID()
+        target = nil
+        state = SnapshotTimelineState()
+    }
+
+    private static func describe(_ error: Error) -> String {
+        if let apiError = error as? FachuanAPIError {
+            if case .http(let status, let body) = apiError {
+                if let data = body.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    if let detail = obj["detail"] as? String, !detail.isEmpty { return detail }
+                }
+                return apiError.errorDescription ?? "请求失败（HTTP \(status)）"
+            }
+            return apiError.errorDescription ?? error.localizedDescription
+        }
+        return error.localizedDescription
+    }
+}
+
 public protocol DocWorkspaceAPI: Sendable {
     func applySpan(_ request: DocApplySpanRequest) async throws -> DocApplyResponse
     func applyBatch(_ request: DocApplyBatchRequest) async throws -> DocApplyResponse
     func fetchSnapshots(_ query: DocSnapshotQuery) async throws -> DocSnapshotListResponse
     func compare(kind: String, ownerId: Int, subpath: String, seq: Int) async throws -> DocCompareResponse
     func restoreSnapshot(_ request: DocRestoreRequest) async throws -> DocRestoreResponse
+    /// 这份文件上当前用户画布是否落后于磁盘；写回前/后各查一次。
+    func fetchCanvasState(fileURL: String) async throws -> CanvasStatePayload
+    /// 画布在场名单（Web/OnlyOffice 登记心跳）；非空说明服务端会把写回标记为 `mirror_to_canvas=true`。
+    func fetchPresence(kind: String, ownerId: Int, subpath: String) async throws -> DocPresenceList
+    /// 仅真实持有画布且重放成功后由持有方调用；原生只读预览绝不能代发。
+    func ackCanvas(fileURL: String) async throws -> CanvasAckResponse
 }
 
 public struct MemorySnapshotResponse: Decodable, Equatable, Sendable {
@@ -2171,6 +2440,18 @@ public struct LiveDocWorkspaceAPI: DocWorkspaceAPI {
     }
     public func restoreSnapshot(_ request: DocRestoreRequest) async throws -> DocRestoreResponse {
         try await client.post("doc-workspace/snapshots/restore", body: request)
+    }
+    public func fetchCanvasState(fileURL: String) async throws -> CanvasStatePayload {
+        try await client.get("onlyoffice/canvas-state", query: ["file_url": fileURL])
+    }
+    public func fetchPresence(kind: String, ownerId: Int, subpath: String) async throws -> DocPresenceList {
+        try await client.get("doc-workspace/presence", query: [
+            "kind": kind, "owner_id": String(ownerId), "subpath": subpath,
+        ])
+    }
+    public func ackCanvas(fileURL: String) async throws -> CanvasAckResponse {
+        struct Body: Encodable { let fileUrl: String }
+        return try await client.post("onlyoffice/canvas-ack", body: Body(fileUrl: fileURL))
     }
 }
 

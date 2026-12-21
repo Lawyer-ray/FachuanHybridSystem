@@ -35,6 +35,10 @@ public final class CopilotStore {
         set { runtime.questions = newValue }
     }
     public var isStreaming: Bool { runtime.turn?.isStreaming == true }
+    /// 当前账号在飞的并发会话 ID（不含空白未建会话），供侧栏「运行中」筛选与状态指示。
+    public var activeStreamingSessionIDs: Set<String> { runs.activeSessionIDs }
+    /// 是否仍有任一会话处于活跃流式/上传/停止中，供 `TaskMonitor` 保持活跃轮询节奏。
+    public var hasActiveRuns: Bool { runs.activeCount > 0 }
     public var isLoadingHistory = false
     public var errorMessage: String? {
         get { runtime.errorMessage }
@@ -375,7 +379,7 @@ public final class CopilotStore {
     public func deleteSession(_ sessionId: String) async {
         guard drafts.isActive, !deleting.contains(sessionId) else { return }
         let state = sessions.first { $0.sessionId == sessionId }?.taskState
-        guard runs.active?.key.sessionID != sessionId, state != "queued", state != "running",
+        guard !runs.hasActiveRun(sessionID: sessionId), state != "queued", state != "running",
               !drafts.hasSubmission(sessionID: sessionId) else {
             errorMessage = "该会话正在运行，请先明确停止或等待完成后再删除。"
             return

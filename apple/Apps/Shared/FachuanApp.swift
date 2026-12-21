@@ -93,6 +93,17 @@ private struct AppRootView: View {
             #if os(macOS)
             macOSTabs
                 .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
+                .focusedSceneValue(\.fachuanSwitchTab) { isBot in
+                    selectedTab = isBot ? .bot : .web
+                    if !isBot { hasOpenedWeb = true }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
+                    guard !isSecondaryWindow,
+                          let raw = note.userInfo?["tab"] as? String else { return }
+                    let isBot = raw == "bot"
+                    selectedTab = isBot ? .bot : .web
+                    if !isBot { hasOpenedWeb = true }
+                }
             #else
             iOSTabs
                 .preferredColorScheme(Self.preferredScheme(settings.appearance))
@@ -249,10 +260,14 @@ private struct MenuBarIconLabel: View {
     @Bindable var model: AppModel
 
     private var badgeCount: Int {
-        guard let monitor = model.taskMonitor else { return 0 }
-        let pending = monitor.pending.entries.values.filter(\.isActionable).count
-        let running = monitor.tasks.filter { $0.state == .running && $0.verification == .verifiedTask }.count
-        return pending + running
+        let pending = model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0
+        var runningIDs = model.store?.activeStreamingSessionIDs ?? []
+        if let monitor = model.taskMonitor {
+            for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
+                if !task.sessionId.isEmpty { runningIDs.insert(task.sessionId) }
+            }
+        }
+        return pending + runningIDs.count
     }
 
     var body: some View {
@@ -277,7 +292,24 @@ private struct FachuanMenuBarView: View {
     }
 
     private var runningCount: Int {
-        model.taskMonitor?.tasks.filter { $0.state == .running && $0.verification == .verifiedTask }.count ?? 0
+        var ids = model.store?.activeStreamingSessionIDs ?? []
+        if let monitor = model.taskMonitor {
+            for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
+                if !task.sessionId.isEmpty { ids.insert(task.sessionId) }
+            }
+        }
+        return ids.count
+    }
+
+    private var canDirectSend: Bool {
+        guard let store = model.store else { return false }
+        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty
+            && store.isScopeConfirmed
+            && !store.isStreaming
+            && !store.isSubmitting
+            && !store.isCreatingSession
+            && store.runStatus?.blocksSend != true
     }
 
     var body: some View {
@@ -327,9 +359,22 @@ private struct FachuanMenuBarView: View {
                         model.requestedTab = (UUID(), true)
                         NSApp.activate(ignoringOtherApps: true)
                     }
-                    .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    Button("直接发送") {
+                        guard let store = model.store, canDirectSend else { return }
+                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let owner = store.draftOwner
+                        store.setDraftText(trimmed, for: owner)
+                        store.submit(store.intent())
+                        quickText = ""
+                        model.requestedTab = (UUID(), true)
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!canDirectSend)
                 }
 
                 Divider()

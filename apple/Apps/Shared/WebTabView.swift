@@ -140,6 +140,8 @@ final class WebViewCoordinator: NSObject,
     private var lastLoadedURL: URL?
     private var currentTokens: (access: String, refresh: String)?
     private var lastHandledNavID: UUID?
+    private var initialNavigationRequest: (id: UUID, path: String)?
+    private var initialTokenSyncCompleted = false
     private let onAccessRequired: () -> Void
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
@@ -150,6 +152,7 @@ final class WebViewCoordinator: NSObject,
         apiBaseURL: URL,
         onAccessRequired: @escaping () -> Void,
         tokens: (access: String, refresh: String)?,
+        initialNavigationRequest: (id: UUID, path: String)? = nil,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void,
         refreshHandler: @escaping () async -> (access: String, refresh: String)?
@@ -159,6 +162,7 @@ final class WebViewCoordinator: NSObject,
         self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
         self.onAccessRequired = onAccessRequired
         self.currentTokens = tokens
+        self.initialNavigationRequest = initialNavigationRequest
         self.onTokenReceived = onTokenReceived
         self.onLogout = onLogout
         self.refreshHandler = refreshHandler
@@ -200,9 +204,33 @@ final class WebViewCoordinator: NSObject,
         webView.allowsBackForwardNavigationGestures = true
         coordinator.attach(webView)
         coordinator.applyTokens(to: webView, tokens: coordinator.currentTokens) {
-            coordinator.loadIfNeeded(force: true)
+            coordinator.finishInitialLoad()
         }
         return webView
+    }
+
+    /// 首次注入完同源 cookie 后再起首帧加载：如果壳层已经带了深链目标（例如从 Bot 点「在 Web 打开」），
+    /// 直接加载目标页，避免首帧 `loadIfNeeded(force: true)` 把深链冲回 `/`。
+    private func finishInitialLoad() {
+        initialTokenSyncCompleted = true
+        guard let webView else { return }
+        if let nav = initialNavigationRequest,
+           nav.id != lastHandledNavID,
+           let target = resolvedNavigationURL(path: nav.path) {
+            lastHandledNavID = nav.id
+            initialNavigationRequest = nil
+            lastLoadedURL = target
+            webView.load(URLRequest(url: target))
+            return
+        }
+        loadIfNeeded(force: true)
+    }
+
+    func resolvedNavigationURL(path: String) -> URL? {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"),
+              let target = URL(string: path, relativeTo: webURL)?.absoluteURL,
+              isAllowed(url: target) else { return nil }
+        return target
     }
 
     private func attach(_ webView: WKWebView) {
@@ -221,6 +249,7 @@ final class WebViewCoordinator: NSObject,
         if self.webURL != webURL {
             self.webURL = webURL
             self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+            lastLoadedURL = nil
             if let webView = webView as WKWebView? {
                 applyTokens(to: webView, tokens: currentTokens)
             }
@@ -239,11 +268,15 @@ final class WebViewCoordinator: NSObject,
                 webView.reload()
             }
         }
+        if !initialTokenSyncCompleted {
+            if let nav = navigationRequest, nav.id != lastHandledNavID {
+                initialNavigationRequest = nav
+            }
+            return
+        }
         loadIfNeeded(force: false)
         if let nav = navigationRequest, nav.id != lastHandledNavID,
-           nav.path.hasPrefix("/"), !nav.path.hasPrefix("//"),
-           let target = URL(string: nav.path, relativeTo: webURL)?.absoluteURL,
-           isAllowed(url: target) {
+           let target = resolvedNavigationURL(path: nav.path) {
             lastHandledNavID = nav.id
             let pathLiteral = WebBridge.jsStringLiteral(nav.path)
             let js = """
@@ -266,7 +299,7 @@ final class WebViewCoordinator: NSObject,
 
     func loadIfNeeded(force: Bool) {
         guard let webView else { return }
-        if !force, lastLoadedURL == webURL { return }
+        if !force, lastLoadedURL != nil { return }
         lastLoadedURL = webURL
         webView.load(URLRequest(url: webURL))
     }
@@ -566,6 +599,7 @@ struct WebTabView {
             apiBaseURL: apiBaseURL,
             onAccessRequired: onAccessRequired,
             tokens: tokens,
+            initialNavigationRequest: navigationRequest,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout,
             refreshHandler: refreshHandler

@@ -5,8 +5,21 @@ import FachuanKit
 struct RunStatusView: View {
     let status: RunStatus
     let input: BotComposerInput
+    let sessionTitles: [String: String]
     let select: (String) -> Void
     @State private var confirmCreation = false
+
+    init(
+        status: RunStatus,
+        input: BotComposerInput,
+        sessionTitles: [String: String] = [:],
+        select: @escaping (String) -> Void
+    ) {
+        self.status = status
+        self.input = input
+        self.sessionTitles = sessionTitles
+        self.select = select
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
@@ -45,7 +58,16 @@ struct RunStatusView: View {
 
     private var actions: some View {
         HStack(spacing: FachuanSpacing.sm) {
-            if let other = status.otherSessionID {
+            if status.otherSessionIDs.count > 1 {
+                Menu("切换运行中会话 (\(status.otherSessionIDs.count))") {
+                    ForEach(status.otherSessionIDs, id: \.self) { sid in
+                        let title = sessionTitles[sid]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Button(title?.isEmpty == false ? title! : "会话 \(sid.prefix(8))") {
+                            select(sid)
+                        }
+                    }
+                }
+            } else if let other = status.otherSessionID {
                 Button("返回会话") { select(other) }
             }
             if status.canSync {

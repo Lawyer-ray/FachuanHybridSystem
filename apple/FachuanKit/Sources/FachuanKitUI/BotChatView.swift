@@ -90,6 +90,14 @@ public struct BotChatView: View {
     /// D5：跨设备同步横幅模型（可选，nil 不显示）。
     public let crossDeviceBanner: CrossDeviceBannerModel?
     public let onCrossDeviceRecheck: (() -> Void)?
+    public let onCrossDeviceDismiss: (() -> Void)?
+    /// C6：成果区文件快照时间线状态与回调（nil = 未绑定时不显示）。
+    public let snapshotTimeline: SnapshotTimelineState?
+    public let onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)?
+    public let onTimelineRefresh: (() -> Void)?
+    public let onTimelineSelect: ((Int?) -> Void)?
+    public let onTimelineCompare: ((Int) -> Void)?
+    public let onTimelineRestore: ((Int) -> Void)?
     /// B5：审批/提问卡片的归属与提交状态；nil 时保持旧行为（仅 waiterDead/倒计时）。
     public let approvalEntries: [String: PendingEntry]
     public let questionEntries: [String: PendingEntry]
@@ -167,6 +175,7 @@ public struct BotChatView: View {
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
     @State private var workspaceCitation: Citation?
+    @State private var lastClosedSelection: WorkspaceSelection?
     /// C4：按 `DraftArtifactID` 隔离的候选稿与逐条修订历史（支持采纳/保留/撤回/重做）。
     @State private var draftArtifacts: [DraftArtifactID: DraftArtifact] = [:]
     /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
@@ -246,6 +255,13 @@ public struct BotChatView: View {
         reviewSynthesis: ReviewSynthesisView? = nil,
         crossDeviceBanner: CrossDeviceBannerModel? = nil,
         onCrossDeviceRecheck: (() -> Void)? = nil,
+        onCrossDeviceDismiss: (() -> Void)? = nil,
+        snapshotTimeline: SnapshotTimelineState? = nil,
+        onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)? = nil,
+        onTimelineRefresh: (() -> Void)? = nil,
+        onTimelineSelect: ((Int?) -> Void)? = nil,
+        onTimelineCompare: ((Int) -> Void)? = nil,
+        onTimelineRestore: ((Int) -> Void)? = nil,
         approvalEntries: [String: PendingEntry] = [:],
         questionEntries: [String: PendingEntry] = [:],
         layoutWidth: CGFloat? = nil,
@@ -348,6 +364,13 @@ public struct BotChatView: View {
         self.reviewSynthesis = reviewSynthesis
         self.crossDeviceBanner = crossDeviceBanner
         self.onCrossDeviceRecheck = onCrossDeviceRecheck
+        self.onCrossDeviceDismiss = onCrossDeviceDismiss
+        self.snapshotTimeline = snapshotTimeline
+        self.onSnapshotAnchorChange = onSnapshotAnchorChange
+        self.onTimelineRefresh = onTimelineRefresh
+        self.onTimelineSelect = onTimelineSelect
+        self.onTimelineCompare = onTimelineCompare
+        self.onTimelineRestore = onTimelineRestore
         self.approvalEntries = approvalEntries
         self.questionEntries = questionEntries
         self.layoutWidth = layoutWidth
@@ -535,13 +558,17 @@ public struct BotChatView: View {
                 workspace.switchSession(id ?? "local")
                 workspaceBodyState = .missing
                 workspaceCitation = nil
+                lastClosedSelection = nil
+                onSnapshotAnchorChange?(nil)
             }
             .onChange(of: workspaceAccount) { _, account in
                 if workspace.account != account {
                     workspace = WindowWorkspaceState(account: account, session: currentSessionId ?? "local")
                     workspaceBodyState = .missing
                     workspaceCitation = nil
+                    lastClosedSelection = nil
                     draftArtifacts.removeAll()
+                    onSnapshotAnchorChange?(nil)
                 }
             }
             .onAppear {
@@ -578,6 +605,18 @@ public struct BotChatView: View {
                     notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
                 ) else { return }
                 showFind = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanStopStreaming)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
+                if isStreaming { onStop() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanToggleInspector)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
+                toggleWorkspaceInspector()
             }
             #endif
             .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
@@ -650,7 +689,10 @@ public struct BotChatView: View {
             state: workspace,
             bodyState: workspaceBodyState,
             onSelectTab: { tab in workspace.selectTab(tab) },
-            onClose: { workspace.close() },
+            onClose: {
+                lastClosedSelection = workspace.selection
+                workspace.close()
+            },
             onEditDraft: { text in
                 workspace.editDraft(text)
                 if let id = currentArtifactID, var art = draftArtifacts[id] {
@@ -715,7 +757,13 @@ public struct BotChatView: View {
                 }
             },
             onRequestStructuredWriteBack: onRequestStructuredWriteBack,
-            onOpenInWeb: openWebAction
+            onOpenInWeb: openWebAction,
+            snapshotTimeline: snapshotTimeline,
+            onSnapshotAnchorChange: onSnapshotAnchorChange,
+            onTimelineRefresh: onTimelineRefresh,
+            onTimelineSelect: onTimelineSelect,
+            onTimelineCompare: onTimelineCompare,
+            onTimelineRestore: onTimelineRestore
         )
     }
 
@@ -811,7 +859,11 @@ public struct BotChatView: View {
     private var chatContent: some View {
         VStack(spacing: 0) {
             if let crossDeviceBanner {
-                CrossDeviceBannerView(model: crossDeviceBanner, onRecheck: onCrossDeviceRecheck)
+                CrossDeviceBannerView(
+                    model: crossDeviceBanner,
+                    onRecheck: onCrossDeviceRecheck,
+                    onDismiss: onCrossDeviceDismiss
+                )
                     .frame(maxWidth: 780)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
@@ -844,7 +896,8 @@ public struct BotChatView: View {
                 .padding(.vertical, 4)
             }
             if let status = input.status {
-                RunStatusView(status: status, input: input, select: onSelectSession)
+                let titles = Dictionary(sessions.map { ($0.sessionId, $0.title) }, uniquingKeysWith: { first, _ in first })
+                RunStatusView(status: status, input: input, sessionTitles: titles, select: onSelectSession)
                     .id(status.id)
             }
             draftStatus
@@ -999,7 +1052,12 @@ public struct BotChatView: View {
             onManageSkills: { handleManageSkills() },
             outputTokens: turnOutputTokens, inputTokens: turnInputTokens,
             contextUsage: contextUsage, isCompacting: isCompacting,
-            onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction,
+            onPasteAttachment: { addPastedAttachment($0) },
+            onPasteFileURLs: { urls in
+                guard input.isCurrent() else { return }
+                addAttachments(from: urls)
+            },
+            onPickFolder: folderPickAction,
             backends: backends, selectedBackend: selectedBackend,
             selectedModel: selectedModel, selectedThinkingLevel: selectedThinkingLevel,
             onSelectBackend: onSelectBackend, onSelectModel: onSelectModel,
@@ -1433,10 +1491,10 @@ public struct BotChatView: View {
                 }
             }
             .onChange(of: messages.last?.content.count) { _, _ in
-                if anchor.atBottom { scrollToLast(proxy) }
+                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
             }
             .onChange(of: messages.last?.id) { _, _ in
-                if anchor.atBottom { scrollToLast(proxy) }
+                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
             }
             .onChange(of: pendingJumpMessageID) { _, targetID in
                 guard let targetID else { return }
@@ -1653,10 +1711,54 @@ public struct BotChatView: View {
         workspaceBodyState = workspace.currentBody ?? .missing
     }
 
+    /// D3：从单条助手回复预填案件笔记（去除隐藏协议块，绝不截断超长文本，也不自动保存）。
+    private func openMemoryNote(from message: CopilotMessage) {
+        let content = MessageActions.retrieveDraft(from: message)?.plainText ?? ""
+        memoryDraft = MemoryNoteDraft(
+            content: content,
+            target: memoryTargets.first(where: \.isValid),
+            sessionID: currentSessionId,
+            kind: .inference,
+            classification: .teamCaseNote
+        )
+        memoryRetainReason = nil
+        showMemoryNote = true
+    }
+
+    /// 快捷键 ⌘\ 切换成果区显示/隐藏：已打开时收起并记住上次选中，关闭时恢复上次选中或定位最近一条带引用的回复。
+    private func toggleWorkspaceInspector() {
+        if workspace.isOpen {
+            lastClosedSelection = workspace.selection
+            workspace.close()
+            return
+        }
+        if let prev = lastClosedSelection {
+            switch prev.target {
+            case .citation(let key):
+                if workspace.openCitation(key) {
+                    _ = workspace.selectTab(prev.tab)
+                    workspaceBodyState = workspace.currentBody ?? .missing
+                    return
+                }
+            case .document(let key):
+                if workspace.openDocument(key) {
+                    _ = workspace.selectTab(prev.tab)
+                    workspaceBodyState = workspace.currentBody ?? .missing
+                    return
+                }
+            }
+        }
+        if let msg = messages.last(where: { $0.role == .assistant && !$0.citations.isEmpty }),
+           let cite = msg.citations.first {
+            openWorkspaceSource(stableMessageID: msg.id, citeNo: cite.citeNo, citation: cite)
+        }
+    }
+
     @ViewBuilder
     private func messageGroup(_ group: MessageGroup) -> some View {
         let rendered = renderRows(group.rows)
         let openDraft: (CopilotMessage) -> Void = { msg in openCandidateDraft(for: msg, in: group.rows) }
+        let saveNote: (CopilotMessage) -> Void = { msg in openMemoryNote(from: msg) }
         let openRewrite: (String, RewriteArgs) -> Void = { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) }
         if group.rows.count == 1, rendered.count == 1, case .message(let message) = rendered[0] {
             MessageRow(message: message, userName: userName, onRate: onRate,
@@ -1666,6 +1768,7 @@ public struct BotChatView: View {
                        onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
                        onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
                        onOpenCandidateDraft: openDraft,
+                       onSaveAsMemoryNote: saveNote,
                        onOpenRewrite: openRewrite)
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
@@ -1675,6 +1778,7 @@ public struct BotChatView: View {
                             onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
                             onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
                             onOpenCandidateDraft: openDraft,
+                            onSaveAsMemoryNote: saveNote,
                             onOpenRewrite: openRewrite)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
@@ -1688,6 +1792,7 @@ public struct BotChatView: View {
                                    onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
                                    onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
                                    onOpenCandidateDraft: openDraft,
+                                   onSaveAsMemoryNote: saveNote,
                                    onOpenRewrite: openRewrite)
                     case .toolGroup(_, let summary):
                         ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: openRewrite)

@@ -37,6 +37,7 @@ public struct ComposerView: View {
     private let contextUsage: ContextUsage?
     private let isCompacting: Bool
     private let onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)?
+    private let onPasteFileURLs: (@MainActor ([URL]) -> Void)?
     private let onPickFolder: (() -> Void)?
     private let backends: [BackendOption]
     private let selectedBackend: String?
@@ -89,6 +90,7 @@ public struct ComposerView: View {
         contextUsage: ContextUsage? = nil,
         isCompacting: Bool = false,
         onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)? = nil,
+        onPasteFileURLs: (@MainActor ([URL]) -> Void)? = nil,
         onPickFolder: (() -> Void)? = nil,
         backends: [BackendOption] = [],
         selectedBackend: String? = nil,
@@ -125,6 +127,7 @@ public struct ComposerView: View {
         self.contextUsage = contextUsage
         self.isCompacting = isCompacting
         self.onPasteAttachment = onPasteAttachment
+        self.onPasteFileURLs = onPasteFileURLs
         self.onPickFolder = onPickFolder
         self.backends = backends
         self.selectedBackend = selectedBackend
@@ -555,7 +558,8 @@ public struct ComposerView: View {
                 onPasteAttachments: { attachments in
                     guard let onPasteAttachment else { return }
                     for item in attachments { onPasteAttachment(item) }
-                }
+                },
+                onPasteFileURLs: onPasteFileURLs
             )
             .frame(height: editorHeight)
             .accessibilityIdentifier("bot.composer.text")
@@ -1069,6 +1073,7 @@ private extension ComposerKey {
 private final class ComposerNSTextView: NSTextView {
     var onKey: ((ComposerKey) -> Bool)?
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)?
+    var onPasteFileURLs: (([URL]) -> Void)?
 
     override func keyDown(with event: NSEvent) {
         if let onKey, onKey(.from(event: event)) { return }
@@ -1077,25 +1082,33 @@ private final class ComposerNSTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         let pb = NSPasteboard.general
-        // 1) Finder / 微信里 ⌘C 复制的本地文件直贴为附件
-        if let onPasteAttachments,
-           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+        // 1) Finder / 微信里 ⌘C 复制的本地文件直贴为附件（全量交壳层预检，被拒文件会弹提示而非回落贴文件名）
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
            !urls.isEmpty {
-            var loaded: [OutgoingAttachment] = []
-            for url in urls where url.isFileURL {
-                let ext = url.pathExtension.lowercased()
-                guard DraftAttachment.allowedExtensions.contains(ext) else { continue }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize),
-                   size > DraftAttachment.maxBytes { continue }
-                guard let data = try? Data(contentsOf: url), !data.isEmpty,
-                      data.count <= DraftAttachment.maxBytes else { continue }
-                loaded.append(OutgoingAttachment(filename: url.lastPathComponent, mime: Self.mime(for: ext), data: data))
-            }
-            if !loaded.isEmpty {
-                onPasteAttachments(loaded)
-                return
+            let fileURLs = urls.filter(\.isFileURL)
+            if !fileURLs.isEmpty {
+                if let onPasteFileURLs {
+                    onPasteFileURLs(fileURLs)
+                    return
+                }
+                if let onPasteAttachments {
+                    var loaded: [OutgoingAttachment] = []
+                    for url in fileURLs {
+                        let ext = url.pathExtension.lowercased()
+                        guard DraftAttachment.allowedExtensions.contains(ext) else { continue }
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+                           size > DraftAttachment.maxBytes { continue }
+                        guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                              data.count <= DraftAttachment.maxBytes else { continue }
+                        loaded.append(OutgoingAttachment(filename: url.lastPathComponent, mime: Self.mime(for: ext), data: data))
+                    }
+                    if !loaded.isEmpty {
+                        onPasteAttachments(loaded)
+                        return
+                    }
+                }
             }
         }
         // 2) 剪贴板位图（截图：PNG / TIFF / JPEG）；有纯文本时优先让系统粘贴文本
@@ -1152,6 +1165,7 @@ private struct ComposerNativeEditor: NSViewRepresentable {
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
+    var onPasteFileURLs: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1191,6 +1205,9 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         tv.onPasteAttachments = { [weak coordinator = context.coordinator] items in
             coordinator?.parent.onPasteAttachments?(items)
         }
+        tv.onPasteFileURLs = { [weak coordinator = context.coordinator] urls in
+            coordinator?.parent.onPasteFileURLs?(urls)
+        }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
         return scroll
@@ -1203,17 +1220,21 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         tv.isSelectable = isEnabled
         let length = (text as NSString).length
         if tv.string != text {
+            // PIT-006：中文/日文输入法组词态不得从外部覆盖 tv.string，防止打断未上屏候选。
+            guard !tv.hasMarkedText() else { return }
             context.coordinator.isApplyingExternal = true
             tv.string = text
-            context.coordinator.isApplyingExternal = false
             if let pending = bridge.consumePendingSelection() {
                 tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
             } else {
                 tv.setSelectedRange(NSRange(location: length, length: 0))
             }
+            context.coordinator.isApplyingExternal = false
             context.coordinator.reportSelectionSoon()
         } else if let pending = bridge.consumePendingSelection() {
+            context.coordinator.isApplyingExternal = true
             tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
+            context.coordinator.isApplyingExternal = false
             context.coordinator.reportSelectionSoon()
         }
         context.coordinator.reportHeightSoon()
@@ -1236,7 +1257,8 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            reportSelection()
+            guard !isApplyingExternal else { return }
+            reportSelectionSoon()
         }
 
         func reportSelection() {
@@ -1310,6 +1332,7 @@ private struct ComposerNativeEditor: UIViewRepresentable {
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
+    var onPasteFileURLs: (([URL]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1385,7 +1408,8 @@ private struct ComposerNativeEditor: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            reportSelection()
+            guard !isApplyingExternal else { return }
+            reportSelectionSoon()
         }
 
         func reportSelection() {

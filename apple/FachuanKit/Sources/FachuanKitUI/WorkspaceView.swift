@@ -32,6 +32,13 @@ public struct WorkspaceView: View {
     public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
     /// 在 Web 标签打开对应合同/案件页面。
     public let onOpenInWeb: (() -> Void)?
+    /// C6：当前选中文件的版本时间线状态（nil = 还没绑定时不显示面板）。
+    public let snapshotTimeline: SnapshotTimelineState?
+    public let onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)?
+    public let onTimelineRefresh: (() -> Void)?
+    public let onTimelineSelect: ((Int?) -> Void)?
+    public let onTimelineCompare: ((Int) -> Void)?
+    public let onTimelineRestore: ((Int) -> Void)?
 
     @State private var loadedFile: DownloadedFolderFile?
     @State private var isLoadingFile = false
@@ -59,7 +66,13 @@ public struct WorkspaceView: View {
         writeBackEnabled: Bool = false,
         onRequestWriteBack: (() -> Void)? = nil,
         onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
-        onOpenInWeb: (() -> Void)? = nil
+        onOpenInWeb: (() -> Void)? = nil,
+        snapshotTimeline: SnapshotTimelineState? = nil,
+        onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)? = nil,
+        onTimelineRefresh: (() -> Void)? = nil,
+        onTimelineSelect: ((Int?) -> Void)? = nil,
+        onTimelineCompare: ((Int) -> Void)? = nil,
+        onTimelineRestore: ((Int) -> Void)? = nil
     ) {
         self.state = state
         self.bodyState = bodyState
@@ -81,10 +94,18 @@ public struct WorkspaceView: View {
         self.onRequestWriteBack = onRequestWriteBack
         self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
         self.onOpenInWeb = onOpenInWeb
+        self.snapshotTimeline = snapshotTimeline
+        self.onSnapshotAnchorChange = onSnapshotAnchorChange
+        self.onTimelineRefresh = onTimelineRefresh
+        self.onTimelineSelect = onTimelineSelect
+        self.onTimelineCompare = onTimelineCompare
+        self.onTimelineRestore = onTimelineRestore
     }
 
     public var body: some View {
         if state.isOpen, let selection = state.selection {
+            let anchor = trustedFileAnchor
+            let anchorKey = anchor.map(fileAnchorKey)
             VStack(alignment: .leading, spacing: 0) {
                 header(selection)
                 Divider().overlay(FachuanColor.border)
@@ -94,6 +115,9 @@ public struct WorkspaceView: View {
             }
             .background(FachuanColor.card)
             .accessibilityIdentifier("workspace.inspector")
+            .task(id: anchorKey) {
+                onSnapshotAnchorChange?(anchor)
+            }
         }
     }
 
@@ -253,6 +277,17 @@ public struct WorkspaceView: View {
                         searchQuery: bodyState.text ?? sourceCitation?.text
                     )
                     .frame(minHeight: 340)
+                }
+
+                if let snapshotTimeline, anchor != nil {
+                    SnapshotTimelineView(
+                        state: snapshotTimeline,
+                        onRefresh: onTimelineRefresh,
+                        onSelect: onTimelineSelect,
+                        onCompare: onTimelineCompare,
+                        onRestore: onTimelineRestore,
+                        onOpenInWeb: onOpenInWeb
+                    )
                 }
             }
             .padding(FachuanSpacing.sm)

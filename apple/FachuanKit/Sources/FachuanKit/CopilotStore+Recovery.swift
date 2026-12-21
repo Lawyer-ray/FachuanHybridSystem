@@ -4,7 +4,7 @@ extension CopilotStore {
     /// 唯一会请求 abort 的入口。保留单活槽直到这次会话级请求返回，避免误杀下一轮。
     public func stop() {
         let session = runtime
-        guard let run = session.turn, run.isStreaming, !run.stopRequested, runs.active === session else { return }
+        guard let run = session.turn, run.isStreaming, !run.stopRequested, runs.isActive(session, run) else { return }
         guard run.submitted, let id = session.key.sessionID else {
             cancelBeforeSubmission(session, run)
             return
@@ -53,6 +53,7 @@ extension CopilotStore {
     }
 
     private func settleBubbles(_ session: SessionRuntime, run: SessionRun) {
+        flushPendingStreamText(in: session, run: run)
         session.queuedSteers = []
         for i in session.messages.indices where session.messages[i].localTurn == run.id {
             switch session.messages[i].role {

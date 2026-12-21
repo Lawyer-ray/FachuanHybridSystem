@@ -18,35 +18,56 @@ struct BotTabView: View {
     @State private var secondaryUserID: String?
 
     var body: some View {
-        if model.isRestoring {
-            ProgressView("正在恢复登录态…")
-        } else if model.user == nil {
-            NativeLoginScreen(model: model, onWebLogin: onWebLogin)
-                .onAppear {
-                    secondaryStore?.invalidate()
-                    secondaryStore = nil
-                    secondaryUserID = nil
-                }
-        } else if let activeStore = resolvedStore {
-            CopilotScreen(model: model, store: activeStore, isActive: isActive)
-                .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
-        } else {
-            ProgressView("正在准备会话…")
-                .onAppear { ensureSecondaryStoreIfNeeded() }
+        Group {
+            if model.isRestoring {
+                ProgressView("正在恢复登录态…")
+            } else if model.user == nil {
+                NativeLoginScreen(model: model, onWebLogin: onWebLogin)
+                    .onAppear {
+                        resetSecondaryStore()
+                    }
+            } else if let activeStore = resolvedStore {
+                CopilotScreen(model: model, store: activeStore, isActive: isActive)
+                    .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
+            } else {
+                ProgressView("正在准备会话…")
+                    .onAppear { ensureSecondaryStoreIfNeeded() }
+            }
         }
+        .onChange(of: currentUserIdentity) { _, _ in
+            if model.user == nil {
+                resetSecondaryStore()
+            } else {
+                ensureSecondaryStoreIfNeeded()
+            }
+        }
+        .onChange(of: model.store.map(ObjectIdentifier.init)) { _, _ in
+            ensureSecondaryStoreIfNeeded()
+        }
+    }
+
+    private var currentUserIdentity: String? {
+        guard let user = model.user else { return nil }
+        return "\(user.id ?? -1):\(user.username)"
     }
 
     private var resolvedStore: CopilotStore? {
         if isSecondaryWindow {
-            return secondaryStore
+            guard let store = secondaryStore, model.isOwnedStore(store) else { return nil }
+            return store
         }
         return model.store
     }
 
+    private func resetSecondaryStore() {
+        secondaryStore?.invalidate()
+        secondaryStore = nil
+        secondaryUserID = nil
+    }
+
     private func ensureSecondaryStoreIfNeeded() {
-        guard isSecondaryWindow, let user = model.user else { return }
-        let uid = "\(user.id ?? -1):\(user.username)"
-        if secondaryStore != nil, secondaryUserID == uid { return }
+        guard isSecondaryWindow, let uid = currentUserIdentity else { return }
+        if let existing = secondaryStore, secondaryUserID == uid, model.isOwnedStore(existing) { return }
         secondaryStore?.invalidate()
         secondaryStore = model.makeSecondaryWindowStore()
         secondaryUserID = uid
@@ -136,10 +157,14 @@ private struct CopilotScreen: View {
     @State private var showNewNoteEditor = false
     @State private var newNoteDraft = MemoryNoteDraft()
     @State private var newNoteRetainReason: MemoryNoteRetainReason?
+    @State private var confirmingCaseNoteIDs: Set<String> = []
     // C5 受控写回确认面板（写回默认关闭）
     @State private var writeConfirmModel: WriteConfirmModel?
     @State private var pendingWritePatches: [DocApplyBatchRequest.Patch] = []
     @State private var writePreflightToken = UUID()
+    // C6 文档快照时间线控制器（成果区打开可信文件锚点时自动绑定）
+    @State private var snapshotController: SnapshotTimelineController?
+    @State private var snapshotAnchorKey: String?
     // D2 评审与综合 live 模型
     @State private var reviewModel: ReviewModel?
     @State private var synthesisModel: SynthesisJobModel?
@@ -178,7 +203,7 @@ private struct CopilotScreen: View {
     }
 
     private var runningSessionIDs: Set<String> {
-        var ids = Set<String>()
+        var ids = store.activeStreamingSessionIDs
         if let monitor = model.taskMonitor {
             for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
                 if !task.sessionId.isEmpty { ids.insert(task.sessionId) }
@@ -188,6 +213,16 @@ private struct CopilotScreen: View {
             ids.insert(session.sessionId)
         }
         return ids
+    }
+
+    private func crossDeviceBannerModel(accountKey: String) -> CrossDeviceBannerModel? {
+        guard let monitor = model.taskMonitor else { return nil }
+        let isOffline = monitor.sessionsState == .stale || monitor.pendingState == .stale
+        let peerHandled = monitor.peerHandledNoticeCount > 0
+        guard isOffline || peerHandled else { return nil }
+        let state = CrossDeviceState(deviceID: "apple-client", accountID: accountKey)
+        let notices: [CrossDeviceNotice] = peerHandled ? [CrossDeviceNotice(kind: .peerHandled)] : []
+        return CrossDeviceBannerModel.make(state: state, notices: notices, isOffline: isOffline, push: .available)
     }
 
     var body: some View {
@@ -224,6 +259,15 @@ private struct CopilotScreen: View {
             },
             findInSession: {
                 SessionWindowNotification.post(.fachuanFindInSession, windowToken: commandWindowToken)
+            },
+            stopStreaming: {
+                SessionWindowNotification.post(.fachuanStopStreaming, windowToken: commandWindowToken)
+            },
+            toggleInspector: {
+                SessionWindowNotification.post(.fachuanToggleInspector, windowToken: commandWindowToken)
+            },
+            openTaskCenter: {
+                SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken)
             }
         )
         BotChatView(
@@ -403,6 +447,25 @@ private struct CopilotScreen: View {
                 await confirmMemoryNoteOutcome(draft, store: store)
             },
             reviewSynthesis: liveReviewSynthesisView(store: store),
+            crossDeviceBanner: crossDeviceBannerModel(accountKey: accountKey),
+            onCrossDeviceRecheck: { model.taskMonitor?.requestRefresh() },
+            onCrossDeviceDismiss: { model.taskMonitor?.clearPeerHandledNotices() },
+            snapshotTimeline: snapshotAnchorKey != nil ? snapshotController?.state : nil,
+            onSnapshotAnchorChange: { anchor in
+                bindSnapshotAnchor(anchor)
+            },
+            onTimelineRefresh: {
+                Task { @MainActor in await snapshotController?.reload() }
+            },
+            onTimelineSelect: { seq in
+                snapshotController?.select(seq)
+            },
+            onTimelineCompare: { seq in
+                Task { @MainActor in await snapshotController?.compare(seq: seq) }
+            },
+            onTimelineRestore: { seq in
+                Task { @MainActor in await snapshotController?.restore(seq: seq, confirmed: true) }
+            },
             approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
                 .compactMap { entry in entry.key.kind == .approval ? (entry.key.itemID, entry) : nil },
                 uniquingKeysWith: { first, _ in first }),
@@ -518,7 +581,9 @@ private struct CopilotScreen: View {
                     showNewNoteEditor = true
                 },
                 onConfirmFact: { note in
+                    guard confirmingCaseNoteIDs.insert(note.id).inserted else { return }
                     Task { @MainActor in
+                        defer { confirmingCaseNoteIDs.remove(note.id) }
                         await confirmMemoryNote(noteID: note.id, content: nil)
                         await loadCaseNotes(store: store)
                     }
@@ -532,7 +597,8 @@ private struct CopilotScreen: View {
                     newNoteDraft = MemoryNoteDraft(content: note.content, target: target, sessionID: store.currentSessionId, kind: .correction, supersedeID: note.id, classification: .teamCaseNote)
                     newNoteRetainReason = nil
                     showNewNoteEditor = true
-                }
+                },
+                confirmingNoteIDs: confirmingCaseNoteIDs
             )
             .sheet(isPresented: $showNewNoteEditor) {
                 let targets: [MemoryNoteTarget] = {
@@ -596,7 +662,7 @@ private struct CopilotScreen: View {
             model.updatePresence(token: presenceToken, windowVisible: windowVisible,
                                  appActive: appActive, botVisible: active)
             if active {
-                model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming)
+                model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
             }
         }
         .onAppear {
@@ -604,7 +670,7 @@ private struct CopilotScreen: View {
             botVisible = isActive
             model.updatePresence(token: presenceToken, windowVisible: windowVisible,
                                  appActive: appActive, botVisible: isActive)
-            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming)
+            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
             if model.store === store, model.requestedOpenTaskCenter != nil {
                 model.taskMonitor?.requestRefresh()
             }
@@ -615,12 +681,15 @@ private struct CopilotScreen: View {
             }
         }
         .onChange(of: store.currentSessionId) { _, id in
-            model.updateBotSelection(sessionId: id, streaming: store.isStreaming)
+            model.updateBotSelection(sessionId: id, streaming: store.isStreaming || store.hasActiveRuns)
             syncReviewScope(store: store)
         }
         .onChange(of: store.isStreaming) { _, streaming in
-            model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming)
+            model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming || store.hasActiveRuns)
             if !streaming { syncReviewScope(store: store) }
+        }
+        .onChange(of: store.hasActiveRuns) { _, hasRuns in
+            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || hasRuns)
         }
         .onChange(of: store.messages.count) { _, _ in
             syncReviewScope(store: store)
@@ -869,12 +938,16 @@ private struct CopilotScreen: View {
             if outcome == .written {
                 writeConfirmModel = nil
                 pendingWritePatches = []
+                await snapshotController?.reload()
             } else {
                 // 落盘成功但要求重放画布（awaitingEditor）也不得再次提交同一批修订；
                 // 其余（仅画布 / 待核对 / 失败）同样保留面板并展示真实回执，
                 // 同时锁住确认键，避免盲重发。
                 writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message)
-                if outcome.isDiskWriteConfirmed { pendingWritePatches = [] }
+                if outcome.isDiskWriteConfirmed {
+                    pendingWritePatches = []
+                    await snapshotController?.reload()
+                }
                 store.errorMessage = outcome.message
             }
         } catch {
@@ -895,7 +968,29 @@ private struct CopilotScreen: View {
     }
 
     @MainActor
+    private func bindSnapshotAnchor(_ anchor: (ownerKind: String, ownerId: Int, subpath: String)?) {
+        guard let anchor, let api = model.docWorkspaceAPI else {
+            snapshotAnchorKey = nil
+            snapshotController?.reset()
+            return
+        }
+        let key = "\(anchor.ownerKind):\(anchor.ownerId):\(anchor.subpath)"
+        if snapshotController == nil {
+            snapshotController = SnapshotTimelineController(api: api)
+        }
+        guard snapshotAnchorKey != key else { return }
+        snapshotAnchorKey = key
+        let controller = snapshotController
+        Task { @MainActor in
+            await controller?.bind(kind: anchor.ownerKind, ownerId: anchor.ownerId, subpath: anchor.subpath)
+        }
+    }
+
+    @MainActor
     private func setupReviewModelsIfNeeded(store: CopilotStore) {
+        if snapshotController == nil, let docAPI = model.docWorkspaceAPI {
+            snapshotController = SnapshotTimelineController(api: docAPI)
+        }
         guard let api = model.reviewSynthesisAPI else { return }
         let apiID = ObjectIdentifier(model)
         if reviewApiBoundID == apiID, reviewModel != nil, synthesisModel != nil, adoptionModel != nil { return }

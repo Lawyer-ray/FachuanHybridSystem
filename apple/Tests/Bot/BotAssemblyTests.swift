@@ -529,4 +529,28 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertNil(app.docWorkspaceAPI)
         XCTAssertNil(app.requestedOpenTaskCenter)
     }
+
+    func testSecondaryWindowInvalidatesOnAccountSwitchAndPreservesWebNavIntent() async throws {
+        let app = model()
+        await app.login(username: "1", password: "")
+        _ = try await ready(app, session: "A")
+        let oldSecondary = try XCTUnwrap(app.makeSecondaryWindowStore())
+        XCTAssertTrue(app.isOwnedStore(oldSecondary))
+
+        // 切账号（不经退出直接换凭据）必须吊销旧辅助窗口 Store，并能为新账号重新派生
+        await app.login(username: "2", password: "")
+        _ = try await ready(app, session: "A")
+        XCTAssertFalse(app.isOwnedStore(oldSecondary), "换账号后旧辅助窗口 Store 不得继续归属当前登录代次")
+        let newSecondary = try XCTUnwrap(app.makeSecondaryWindowStore())
+        XCTAssertTrue(app.isOwnedStore(newSecondary))
+        XCTAssertFalse(oldSecondary === newSecondary)
+
+        app.openInWeb(path: "/contracts/42")
+        XCTAssertEqual(app.requestedTab?.isBot, false)
+        XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
+        app.openInWeb(path: "https://evil.example/phish")
+        XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
+
+        await app.logout()
+    }
 }

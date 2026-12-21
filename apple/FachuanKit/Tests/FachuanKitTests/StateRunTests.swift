@@ -60,8 +60,9 @@ final class StateRunTests: XCTestCase {
         store.setDraftText("B 的草稿", for: owner)
         await gate.release()
         try await until("隐身的首发") { await mock.sentCalls.count == 1 }
-        XCTAssertEqual(store.runStatus?.otherSessionID, "created-3")
-        XCTAssertNil(store.submit(store.intent()))
+        // A4 后续：不同会话可以并发回答，未到并发上限时不阻断 B；迟到回执仍不得改写 B 的选择与草稿。
+        XCTAssertNil(store.runStatus, "并发槽未满时，别的会话在跑不应阻断当前会话")
+        XCTAssertNotNil(store.preview(store.intent()), "B 可以并发发送")
         await finish(mock)
         await task.value
         XCTAssertEqual(store.draftOwner, owner)
@@ -527,6 +528,98 @@ final class StateRunTests: XCTestCase {
         XCTAssertTrue(store.messages.isEmpty)
         await store.selectSession("A")
         XCTAssertEqual(store.messages.map(\.id), ids)
+    }
+
+    // MARK: - A4 后续：不同会话有上限并发
+
+    func testConcurrentDifferentSessionsStreamInParallelAndIsolateEvents() async throws {
+        let mock = MockCopilotAPI(sessions: [
+            AgentSession(sessionId: "A", origin: "case", caseId: 1, scopeName: "设备采购"),
+            AgentSession(sessionId: "B", origin: "case", caseId: 2, scopeName: "仓库租赁"),
+            AgentSession(sessionId: "C", origin: "contract", contractId: 3, scopeName: "委托"),
+            AgentSession(sessionId: "D", origin: "case", caseId: 4, scopeName: "第四个案件"),
+        ], history: [:], pendingApprovals: [], pendingQuestions: [])
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.send(text: "甲案问题")
+        try await until("A 发出") { await mock.sentCalls.count == 1 }
+
+        // 切到 B：A 仍流动，B 可以并发发送
+        await store.selectSession("B")
+        XCTAssertFalse(store.isStreaming, "切会话只换投影，不把 A 的流算到 B")
+        store.send(text: "乙案问题")
+        try await until("B 发出") { await mock.sentCalls.count == 2 }
+
+        // 切到 C：同一会话内仍单活；不同会话可再开一槽
+        await store.selectSession("C")
+        store.send(text: "丙案问题")
+        try await until("C 发出") { await mock.sentCalls.count == 3 }
+        XCTAssertEqual(store.runs.activeCount, 3)
+
+        // 第四会话超出上限：明确阻断且不发请求
+        await store.selectSession("D")
+        store.setDraftText("丁案问题", for: store.draftOwner)
+        XCTAssertNil(store.submit(store.intent()))
+        XCTAssertNil(store.preview(store.intent()))
+        XCTAssertTrue(store.errorMessage?.contains("最多同时 3 个会话") == true)
+        let sentWhileFull = await mock.sentCalls.count
+        XCTAssertEqual(sentWhileFull, 3)
+        store.dismissError()
+
+        // 事件按会话隔离：给 A 的 delta 只写进 A，不污染当前 D
+        await mock.yield(event("delta") { $0.content = "甲案回答" }, session: "A")
+        await mock.yield(event("done") { $0.messageId = 101 }, session: "A")
+        await mock.finishStream(session: "A")
+        try await until("A 结束") { store.runs.activeCount == 2 }
+        XCTAssertTrue(store.messages.isEmpty, "当前在 D，不应看到 A 的任何消息")
+
+        // 释放一槽后 D 可发送
+        XCTAssertNotNil(store.preview(store.intent()))
+        let dTask = try XCTUnwrap(store.submit(store.intent()))
+        try await until("D 发出") { await mock.sentCalls.count == 4 }
+
+        // 切回 A：已完成的回答原样保留
+        await store.selectSession("A")
+        XCTAssertEqual(store.messages.map(\.content), ["甲案问题", "甲案回答"])
+        XCTAssertEqual(store.messages.last?.serverId, 101)
+
+        // 结束剩余流
+        await mock.yield(event("done") { $0.messageId = 102 }, session: "B")
+        await mock.finishStream(session: "B")
+        await mock.yield(event("done") { $0.messageId = 103 }, session: "C")
+        await mock.finishStream(session: "C")
+        await mock.yield(event("done") { $0.messageId = 104 }, session: "D")
+        await mock.finishStream(session: "D")
+        await dTask.value
+        try await until("全部结束") { store.runs.activeCount == 0 }
+        await store.selectSession("B")
+        XCTAssertEqual(store.messages.last?.serverId, 102)
+    }
+
+    func testConcurrentStopAbortsOnlyTargetSessionAndFreesSlot() async throws {
+        let mock = MockCopilotAPI(sessions: [
+            AgentSession(sessionId: "A", origin: "case", caseId: 1, scopeName: "设备采购"),
+            AgentSession(sessionId: "B", origin: "case", caseId: 2, scopeName: "仓库租赁"),
+        ], history: [:], pendingApprovals: [], pendingQuestions: [])
+        let store = CopilotStore(api: mock)
+        await store.selectSession("A")
+        store.send(text: "甲案")
+        try await until("A 发出") { await mock.sentCalls.count == 1 }
+        await store.selectSession("B")
+        store.send(text: "乙案")
+        try await until("B 发出") { await mock.sentCalls.count == 2 }
+        XCTAssertEqual(store.runs.activeCount, 2)
+
+        // 停止 B 只向 B 发 abort，A 不受影响
+        store.stop()
+        try await until("B abort") { await mock.abortCalls.count == 1 }
+        let abortCalls = await mock.abortCalls
+        XCTAssertEqual(abortCalls, ["B"])
+        try await until("B 释放") { store.runs.activeCount == 1 }
+        await store.selectSession("A")
+        XCTAssertTrue(store.isStreaming, "停止 B 不应取消 A 的流")
+        XCTAssertEqual(store.runs.activeCount, 1)
+        await mock.finishStream(session: "A")
     }
 
     func testR10RejectsForeignOrPreviouslyDisplayedDoneBeforeBinding() async throws {

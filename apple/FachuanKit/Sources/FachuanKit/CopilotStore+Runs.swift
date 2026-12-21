@@ -2,10 +2,15 @@ import Foundation
 
 extension CopilotStore {
     public var runStatus: RunStatus? {
-        if let active = runs.active, active !== runtime, let run = active.turn {
-            return RunStatus(id: run.id, title: run.phase == .stopping ? "正在停止另一会话" : "另一会话正在处理，完成后可发送",
-                             files: [], canSync: false, canRetry: false, retryAfter: nil, needsCreationDecision: false,
-                             blocksSend: true, otherSessionID: active.key.sessionID)
+        // 只有并发槽满且当前会话自己没在跑时才阻断；未满时别的会话在跑不阻碍本会话发送。
+        if !isStreaming, runs.activeCount >= RunRegistry.maxConcurrent {
+            let others = runs.activeOtherSessionIDs(excluding: runtime)
+            if let first = others.first {
+                return RunStatus(id: RunRegistry.fullSlotStatusID,
+                                 title: "同时回答的会话已达上限（\(RunRegistry.maxConcurrent) 个），完成一个后可发送",
+                                 files: [], canSync: false, canRetry: false, retryAfter: nil, needsCreationDecision: false,
+                                 blocksSend: true, otherSessionID: first, otherSessionIDs: others)
+            }
         }
         guard let run = runtime.turn else { return nil }
         let title: String
@@ -39,9 +44,13 @@ extension CopilotStore {
     }
 
     func checkRunSlot() throws {
-        if let active = runs.active {
-            if active.turn?.phase == .stopping { throw SendIssue("正在停止上一轮，请稍候。") }
-            throw SendIssue(active === runtime ? "请等待当前回答完成。" : "另一个会话正在回答，请先等它完成或返回该会话停止。")
+        // 正在进行中的同会话轮次（包括 stopping 尚未拿到 abort 回执、仍在占槽的阶段）一律阻断。
+        if let run = runtime.turn, runs.isActive(runtime, run) {
+            if run.phase == .stopping { throw SendIssue("正在停止上一轮，请稍候。") }
+            throw SendIssue("请等待当前回答完成。")
+        }
+        if runs.activeCount >= RunRegistry.maxConcurrent {
+            throw SendIssue("最多同时 \(RunRegistry.maxConcurrent) 个会话并行回答，请先等其中一个完成。")
         }
         if runtime.turn?.phase == .creationUnknown { throw SendIssue("请先核对会话列表，避免重复创建。") }
         if runtime.turn?.phase == .stopUnknown { throw SendIssue("停止结果尚未确认，请先核对状态。") }
@@ -79,7 +88,7 @@ extension CopilotStore {
     /// 创建 POST 无幂等保证。用户在列表里核对后才能解锁本地稿，并且仍需另点发送。
     public func acknowledgeCreation(_ turnID: UUID, for owner: DraftOwner) {
         guard drafts.matches(owner), let run = runtime.turn, run.id == turnID,
-              run.phase == .creationUnknown, runs.active == nil else { return }
+              run.phase == .creationUnknown, !runs.isActive(runtime, run) else { return }
         run.phase = .cancelled
         dismissError()
     }
@@ -170,7 +179,7 @@ extension CopilotStore {
     }
 
     private func live(_ session: SessionRuntime, _ run: SessionRun) -> Bool {
-        drafts.isActive && !Task.isCancelled && !run.stopRequested && runs.active === session && runs.contains(session, run)
+        drafts.isActive && !Task.isCancelled && !run.stopRequested && runs.isActive(session, run)
     }
 
     /// 不借用当前选中会话的 scope/agent。每次 await 回来重新验证冻结的目的地。

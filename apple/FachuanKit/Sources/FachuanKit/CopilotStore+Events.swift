@@ -108,6 +108,14 @@ extension CopilotStore {
             session.lastErrorScope = event.scope
             session.lastErrorDetail = event.detail
         }
+        let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
+        if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
+            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
+            return
+        }
+        if !run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty {
+            flushPendingStreamText(in: session, run: run)
+        }
         StreamAccumulator.apply(event, turnID: run.id, bubbleID: bubbleID, to: &session.messages,
                                 approvals: &session.approvals, questions: &session.questions)
         if let usage = StreamAccumulator.usageFrom(event) {
@@ -193,6 +201,51 @@ extension CopilotStore {
                                                      availableActions: [], blockedActions: [], privateState: [:])
             }
         default: break
+        }
+    }
+
+    // MARK: - B4 33ms 流式微批合并（首帧立刷，后续 33ms 内合并，控制帧/终帧前同步冲刷）
+
+    private static let streamCoalesceInterval: Duration = .milliseconds(33)
+
+    private func enqueueStreamText(type: String, chunk: String, bubbleID: String, in session: SessionRuntime, run: SessionRun) {
+        if type == "delta" {
+            run.pendingDeltas[bubbleID, default: ""] += chunk
+        } else {
+            run.pendingThinking[bubbleID, default: ""] += chunk
+        }
+        let now = ContinuousClock.now
+        if let last = run.lastTextFlush, now - last < Self.streamCoalesceInterval {
+            guard run.deltaFlushTask == nil else { return }
+            let remaining = Self.streamCoalesceInterval - (now - last)
+            run.deltaFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: remaining)
+                guard let self, !Task.isCancelled, self.runs.contains(session, run) else { return }
+                self.flushPendingStreamText(in: session, run: run)
+            }
+            return
+        }
+        flushPendingStreamText(in: session, run: run)
+    }
+
+    func flushPendingStreamText(in session: SessionRuntime, run: SessionRun) {
+        run.deltaFlushTask?.cancel()
+        run.deltaFlushTask = nil
+        guard !run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty else { return }
+        let thinking = run.pendingThinking
+        let deltas = run.pendingDeltas
+        run.pendingThinking.removeAll(keepingCapacity: true)
+        run.pendingDeltas.removeAll(keepingCapacity: true)
+        run.lastTextFlush = ContinuousClock.now
+        for (bubbleID, chunk) in thinking {
+            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
+            session.messages[index].thinking += chunk
+            session.messages[index].thinkingDone = false
+        }
+        for (bubbleID, chunk) in deltas {
+            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
+            session.messages[index].content += chunk
+            session.messages[index].thinkingDone = true
         }
     }
 }

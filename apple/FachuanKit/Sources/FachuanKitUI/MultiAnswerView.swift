@@ -20,6 +20,7 @@ public struct MultiAnswerView: View {
     public let onInsertExcerpt: ((String) -> Void)?
     public let onOpenSource: ((String, Int, Citation) -> Void)?
     public let onOpenCandidateDraft: ((CopilotMessage) -> Void)?
+    public let onSaveAsMemoryNote: ((CopilotMessage) -> Void)?
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
     public init(
@@ -36,6 +37,7 @@ public struct MultiAnswerView: View {
         onInsertExcerpt: ((String) -> Void)? = nil,
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
+        onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
         onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
     ) {
         self.messages = messages
@@ -51,6 +53,7 @@ public struct MultiAnswerView: View {
         self.onInsertExcerpt = onInsertExcerpt
         self.onOpenSource = onOpenSource
         self.onOpenCandidateDraft = onOpenCandidateDraft
+        self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
     }
 
@@ -170,6 +173,7 @@ public struct MultiAnswerView: View {
             onInsertExcerpt: onInsertExcerpt,
             onOpenSource: onOpenSource,
             onOpenCandidateDraft: onOpenCandidateDraft,
+            onSaveAsMemoryNote: onSaveAsMemoryNote,
             onOpenRewrite: onOpenRewrite
         )
     }

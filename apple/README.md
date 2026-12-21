@@ -69,7 +69,7 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 - **首发**：新建只开本地稿。发送第一条普通消息时先核对新会话归属，再逐件上传、发送。创建响应丢失会刷新列表，保留原稿等你核对，不会按标题认领或再次自动创建。已有内容时快捷卡只预填。后台任务用独立接口，只支持默认配置的纯文本；插话、追问限支持排队的当前轮纯文本。
 - **上传失败**：显示每件材料的状态。输入框未改动时会放回原稿，已开始写下一稿时不会覆盖它。在本次登录内点「重试同次发送」只补未完成的附件。换材料、改稿后按新操作处理，不沿用旧回执。
 - **发送未确认**：先点「检查状态」，只读服务器结果。仅可安全重试时提供「重试同次发送」，保留原问题、材料、模型和幂等键；重复消息或已有工具活动不再重投。从「查看待发送内容」取回编辑不会立即发送，之后另发是新操作，可能重复执行。重启后只保留草稿与未确认快照，不自动续传。
-- **离开与停止**：切会话或切 Web 不会中止已提交的回答。当前只允许一轮普通问答或重生成；可浏览其它会话、写草稿，点「返回会话」查看进度。上传时停止只取消本地工作；提交后主动停止才向原会话请求中止，停止结果未知时暂不允许在该会话再发。断线不会转成后台任务；保留半截回答，按消息编号补查，一时没有完整正文可稍后再检查。
+- **离开与停止**：切会话或切 Web 不会中止已提交的回答。登录内最多支持 **3 个不同会话同时流式**（同一会话不重入）；可浏览其它会话、写草稿，满槽时可从状态条切换任意运行中会话。上传时停止只取消本地工作；提交后主动停止才向原会话请求中止，停止结果未知时暂不允许在该会话再发。断线不会转成后台任务；保留半截回答，按消息编号补查，一时没有完整正文可稍后再检查。
 
 ## 两个 Tab
 
@@ -140,10 +140,10 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
 - **2026-12-21 macOS 桌面增强与 C/D 接线**（详见 `CONTRACT.md` 末尾）：
   - 三栏工作台：宽屏 `WorkspaceView` 右侧常驻（340–460pt），集成 `NativeFilePreviewView`（`PDFKit` 节选词高亮 + `QuickLook` 安全预览）、助手回复「生成候选稿」与工具改写行「审阅修订」→ `DraftPreviewView`、`WriteConfirmView`（默认关闭，带 `base_mtime` 乐观锁、`applySpan`/`applyBatch` 与 `WriteReceiptInterpreter` 回执自证）及本机核验记录标记。
-  - macOS 壳层与快捷键：`⌘F` 会话查找与滚屏定位、通知点击自动切回 Bot Tab、`fachuan://` 深链、系统锁屏感知遮罩（默认不因失焦遮挡）、`⌘V` 粘贴 Finder 文件与图片、`MenuBarExtra` 菜单栏待办与速问、独立办案副窗口（主窗口单写者持久化草稿，副窗口内存隔离防覆写）。
-  - 业务接线：本案上下文/团队笔记（`CaseContextSheet` + `LiveMemoryNoteAPI` 真实异步发布/确认；`inference` 发服务端前映射为 `fact`，`toMemoryNote` 复用单一映射并优先认案件 ID）、评审与综合（`LiveReviewSynthesisAPI`，完整历史窗口映射权威轮次、分页未到顶显式阻断；不足 200 条的新会话也能按第几条 user 消息得到服务端轮次；历史刷新回填用户消息主键；打通选项加载、回读与采纳留痕）、微信来件（`TaskCenterView` 分区）、综合 job 在任务中心以「后续综合」展示、专业 Bot 切换、近 30 天用量卡片（`BotUsageCard`）、Bot↔Web 同源 SPA 联动跳转（`ui_action` 失败横幅落到 `ui_navigate.path` / `ui_copilot_open` 目标业务）。
-  - 修正：`RewriteArgs` 拆出 `subpath` 与 `filename`（候选稿/原件按完整相对路径定位）；`folder-file` 响应带 `Last-Modified`；写回确认在结果未确认/+ 请求未知时锁住确认键并展示回执原文；候选稿「另存…」在 macOS/iOS 均接通。
-- **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；BotWizard 新建/编辑与完整 Skill 编辑器仍在 Web Tab 完成；多会话并发 SSE 槽位、C6 快照时间线恢复界面与 OnlyOffice 画布实时 ack、D5 跨设备横幅壳层挂载、macOS 系统级 `NSServices`/Share Extension 及独立桌宠进程留作后续分期；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
+  - macOS 壳层与快捷键：`⌘N` 新建、`⌘K` 命令面板、`⌘F` 会话查找与滚屏定位、`⌘.` 停止生成、`⌘\` 显示/隐藏成果区、`⌘⇧T` 任务中心、`⌘1`/`⌘2` 切换 Bot/Web；通知点击自动切回 Bot Tab、`fachuan://` 深链、系统锁屏感知遮罩（默认不因失焦遮挡）、`⌘V` 粘贴 Finder 文件与图片、`MenuBarExtra` 菜单栏待办计数/直接发送/带入草稿、独立办案副窗口（主窗口单写者持久化草稿，副窗口内存隔离且换号自动重建）。
+  - 并发流、C6/D5 与业务接线：支持最多 3 会话并发 SSE 流式（33ms 合帧刷写）；成果区自动绑定 C6 `SnapshotTimelineView`（元数据列表、段落级对照、确认恢复与 `previous_seq` 撤销）；壳层挂载 D5 `CrossDeviceBannerView`（离线待补查与他端已处理提示）；助手消息 `…` 菜单支持「保存为案件笔记」；本案上下文/团队笔记（`CaseContextSheet` + `LiveMemoryNoteAPI` 真实异步发布/确认；`inference` 发服务端前映射为 `fact`，`toMemoryNote` 复用单一映射并优先认案件 ID）、评审与综合（`LiveReviewSynthesisAPI`，完整历史窗口映射权威轮次、分页未到顶显式阻断；不足 200 条的新会话也能按第几条 user 消息得到服务端轮次；历史刷新回填用户消息主键；打通选项加载、回读与采纳留痕）、微信来件（`TaskCenterView` 分区）、综合 job 在任务中心以「后续综合」展示、专业 Bot 切换、近 30 天用量卡片（`BotUsageCard`）、Bot↔Web 同源 SPA 联动跳转（首次打开深链不回冲 `/`；`ui_action` 失败横幅落到 `ui_navigate.path` / `ui_copilot_open` 目标业务）。
+  - 修正：`RewriteArgs` 拆出 `subpath` 与 `filename`（候选稿/原件按完整相对路径定位）；`folder-file` 响应带 `Last-Modified`、`DownloadedFolderFile.loadID` 保证同名文件重载刷新预览；写回确认在结果未确认/请求未知时锁住确认键并展示回执原文；候选稿「另存…」在 macOS/iOS 均接通；修复 `ComposerNSTextView` IME 组词防护与 `Modifying state during view update` 告警。
+- **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；BotWizard 新建/编辑与完整 Skill 编辑器仍在 Web Tab 完成；OnlyOffice 画布实时 ack、macOS 系统级 `NSServices`/Share Extension 及独立桌宠进程留作后续分期；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
 - **Token 单点**：`AuthManager` 是唯一刷新方；Bot Tab 的 `APIClient`/SSE 与 Web Tab 的 `fetch('/token/refresh')` 拦截都走它（`setTokenChangeHandler` 把新 pair 推给 `AppModel` → `WebTabView.applyTokens` 写 cookie + localStorage）。
 
 ## 目录（本 lane 维护的范围）

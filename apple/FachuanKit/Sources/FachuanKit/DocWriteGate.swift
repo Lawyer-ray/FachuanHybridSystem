@@ -301,7 +301,8 @@ public enum WriteReceiptInterpreter {
 // MARK: - 快照与恢复
 
 /// 时间线只保存元数据，不保存正文；正文按需另取。
-public struct SnapshotMetadata: Equatable, Sendable, Decodable {
+public struct SnapshotMetadata: Identifiable, Equatable, Sendable, Decodable {
+    public var id: Int { seq }
     public var seq: Int
     public var sha256: String
     public var size: Int

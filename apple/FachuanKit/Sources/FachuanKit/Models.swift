@@ -1094,6 +1094,7 @@ public struct GlobalSearchResult: Codable, Equatable, Sendable {
 // MARK: - 原件下载（folder-file）与微信来件（wechat-intake）
 
 public struct DownloadedFolderFile: Equatable, Sendable {
+    public var loadID: UUID
     public var data: Data
     public var filename: String
     public var mimeType: String
@@ -1101,12 +1102,14 @@ public struct DownloadedFolderFile: Equatable, Sendable {
     public var isDangerousInline: Bool
 
     public init(
+        loadID: UUID = UUID(),
         data: Data,
         filename: String,
         mimeType: String,
         lastModified: String? = nil,
         isDangerousInline: Bool = false
     ) {
+        self.loadID = loadID
         self.data = data
         self.filename = filename
         self.mimeType = mimeType

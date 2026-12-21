@@ -23,6 +23,8 @@ public struct MessageRow: View {
     public let onOpenSource: ((String, Int, Citation) -> Void)?
     /// C4：将本条回复及同轮改写建议生成候选稿并在成果区审阅。
     public let onOpenCandidateDraft: ((CopilotMessage) -> Void)?
+    /// D3：将本条助手回复带入案件笔记编辑器（预填不截断、不自动保存）。
+    public let onSaveAsMemoryNote: ((CopilotMessage) -> Void)?
     /// C4：从工具改写行直接打开成果区修订对比。
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
@@ -44,6 +46,7 @@ public struct MessageRow: View {
         onInsertExcerpt: ((String) -> Void)? = nil,
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
+        onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
         onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
     ) {
         self.message = message
@@ -59,6 +62,7 @@ public struct MessageRow: View {
         self.onInsertExcerpt = onInsertExcerpt
         self.onOpenSource = onOpenSource
         self.onOpenCandidateDraft = onOpenCandidateDraft
+        self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
@@ -431,7 +435,8 @@ public struct MessageRow: View {
             hasInsertToDraft: onInsertToDraft != nil,
             hasEditAndResend: onEditAndResend != nil,
             hasCopyToNewSession: onCopyToNewSession != nil,
-            hasOpenCandidateDraft: onOpenCandidateDraft != nil
+            hasOpenCandidateDraft: onOpenCandidateDraft != nil,
+            hasSaveAsMemoryNote: onSaveAsMemoryNote != nil
         ).filter(\.isVisible)
     }
 
@@ -477,6 +482,8 @@ public struct MessageRow: View {
             onCopyToNewSession?(copy.seedText)
         case .openCandidateDraft:
             onOpenCandidateDraft?(message)
+        case .saveAsMemoryNote:
+            onSaveAsMemoryNote?(message)
         default:
             break
         }

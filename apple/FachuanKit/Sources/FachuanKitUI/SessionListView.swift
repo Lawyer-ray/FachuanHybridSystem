@@ -16,15 +16,22 @@ public struct FachuanWindowCommandHandler {
     public var openCommandPalette: () -> Void
     public var focusSearch: (() -> Void)?
     public var findInSession: (() -> Void)?
+    public var stopStreaming: (() -> Void)?
+    public var toggleInspector: (() -> Void)?
+    public var openTaskCenter: (() -> Void)?
 
     public init(windowToken: UUID, newSession: @escaping () -> Void,
                 openCommandPalette: @escaping () -> Void, focusSearch: (() -> Void)? = nil,
-                findInSession: (() -> Void)? = nil) {
+                findInSession: (() -> Void)? = nil, stopStreaming: (() -> Void)? = nil,
+                toggleInspector: (() -> Void)? = nil, openTaskCenter: (() -> Void)? = nil) {
         self.windowToken = windowToken
         self.newSession = newSession
         self.openCommandPalette = openCommandPalette
         self.focusSearch = focusSearch
         self.findInSession = findInSession
+        self.stopStreaming = stopStreaming
+        self.toggleInspector = toggleInspector
+        self.openTaskCenter = openTaskCenter
     }
 }
 

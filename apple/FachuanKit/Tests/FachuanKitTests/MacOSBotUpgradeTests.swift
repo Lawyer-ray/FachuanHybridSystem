@@ -375,6 +375,164 @@ final class MacOSBotUpgradeTests: XCTestCase {
         XCTAssertEqual(entry?.sessionId, "sess-1")
         XCTAssertEqual(entry?.typeText, "后续综合")
     }
+
+    @MainActor
+    func testConcurrentRunRegistryTracksOrderedSessionsAndStableFullSlotID() {
+        let registry = RunRegistry()
+        let account = AccountNamespace(apiURL: URL(string: "https://example.test/api/v1")!, userID: 7)
+        let k1 = DraftKey(account: account, destination: .session("s-1"), scope: .chat)
+        let k2 = DraftKey(account: account, destination: .session("s-2"), scope: .chat)
+        let k3 = DraftKey(account: account, destination: .session("s-3"), scope: .chat)
+        let k4 = DraftKey(account: account, destination: .session("s-4"), scope: .chat)
+        let s1 = registry.project(k1)
+        let s2 = registry.project(k2)
+        let s3 = registry.project(k3)
+        let s4 = registry.project(k4)
+        let agents = [AgentSpec(kind: "pi")]
+        let r1 = SessionRun(source: 1, mode: .regenerate, scope: .chat, agents: agents, supportsSteering: false)
+        let r2 = SessionRun(source: 2, mode: .regenerate, scope: .chat, agents: agents, supportsSteering: false)
+        let r3 = SessionRun(source: 3, mode: .regenerate, scope: .chat, agents: agents, supportsSteering: false)
+
+        XCTAssertLessThan(registry.activeCount, RunRegistry.maxConcurrent)
+        registry.begin(r1, in: s1)
+        registry.begin(r2, in: s2)
+        registry.begin(r3, in: s3)
+        XCTAssertEqual(registry.activeCount, RunRegistry.maxConcurrent)
+        XCTAssertEqual(registry.activeSessionIDs, ["s-1", "s-2", "s-3"])
+        XCTAssertEqual(registry.activeOtherSessionIDs(excluding: s4), ["s-1", "s-2", "s-3"])
+        XCTAssertEqual(registry.activeOtherSessionIDs(excluding: s2), ["s-1", "s-3"])
+        XCTAssertEqual(RunRegistry.fullSlotStatusID, RunRegistry.fullSlotStatusID)
+    }
+
+    @MainActor
+    func testStreamTextCoalescingFlushesSynchronouslyBeforeControlAndDone() async throws {
+        func frame(_ id: Int, _ json: String) throws -> SSEFrame {
+            let event = try FachuanJSON.decoder().decode(AgentStreamEvent.self, from: Data(json.utf8))
+            return SSEFrame(id: id, event: event)
+        }
+        let frames: [SSEFrame] = [
+            try frame(1, #"{"type":"thinking","content":"先核","agent":"pi"}"#),
+            try frame(2, #"{"type":"thinking","content":"对条款","agent":"pi"}"#),
+            try frame(3, #"{"type":"delta","content":"第一","agent":"pi"}"#),
+            try frame(4, #"{"type":"delta","content":"段","agent":"pi"}"#),
+            try frame(5, #"{"type":"delta","content":"结论。","agent":"pi"}"#),
+            try frame(6, #"{"type":"tool_call","agent":"pi","tool_call_id":"tc-1","tool_name":"read_file"}"#),
+            try frame(7, #"{"type":"delta","content":"补充说明。","agent":"pi"}"#),
+            try frame(8, #"{"type":"done","agent":"pi","session_id":"s-coalesce","message_id":88,"finish_reason":"ok"}"#),
+        ]
+        let api = BurstStreamCopilotAPI(frames: frames)
+        let store = CopilotStore(api: api)
+        await store.loadSessions()
+        await store.selectSession("s-coalesce")
+        store.setDraftText("请审查违约责任", for: store.draftOwner)
+        store.submit(store.intent())
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while store.isStreaming && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(store.isStreaming)
+        let assistant = try XCTUnwrap(store.messages.last(where: { $0.role == .assistant }))
+        XCTAssertEqual(assistant.thinking, "先核对条款")
+        XCTAssertTrue(assistant.thinkingDone)
+        XCTAssertEqual(assistant.content, "第一段结论。补充说明。")
+        XCTAssertEqual(assistant.serverId, 88)
+        XCTAssertTrue(store.messages.contains(where: { $0.role == .tool && $0.toolCallId == "tc-1" }))
+    }
+
+    func testActionMenuSaveAsMemoryNoteAndDownloadedFileLoadIDUniqueness() {
+        let assistant = CopilotMessage(role: .assistant, content: "本案诉讼时效自 2026-01-01 起算。")
+        let items = MessageActions.actionMenu(
+            for: assistant,
+            hasInsertToDraft: false,
+            hasEditAndResend: false,
+            hasCopyToNewSession: false,
+            hasOpenCandidateDraft: false,
+            hasSaveAsMemoryNote: true
+        ).filter(\.isVisible)
+        XCTAssertEqual(items.map(\.action), [.saveAsMemoryNote])
+        XCTAssertTrue(items[0].isEnabled)
+
+        let emptyAssistant = CopilotMessage(role: .assistant, content: "   ")
+        let emptyItems = MessageActions.actionMenu(
+            for: emptyAssistant,
+            hasInsertToDraft: false,
+            hasEditAndResend: false,
+            hasCopyToNewSession: false,
+            hasOpenCandidateDraft: false,
+            hasSaveAsMemoryNote: true
+        ).filter(\.isVisible)
+        let disabledSaveNote = emptyItems.first { $0.action == .saveAsMemoryNote }
+        XCTAssertNotNil(disabledSaveNote)
+        XCTAssertEqual(disabledSaveNote?.isEnabled, false)
+
+        let fileA = DownloadedFolderFile(data: Data("1234".utf8), filename: "合同.pdf", mimeType: "application/pdf")
+        let fileB = DownloadedFolderFile(data: Data("5678".utf8), filename: "合同.pdf", mimeType: "application/pdf")
+        XCTAssertNotEqual(fileA.loadID, fileB.loadID, "同名同字节数的文件切换/重载必须拥有唯一 loadID 驱动预览刷新")
+    }
+
+    func testPendingIndexCountsPeerHandledRemovalsWithoutCountingLocalHandled() {
+        var index = PendingIndex(accountID: "acc-1")
+        let verified: Set<String> = ["s-1"]
+        let a1 = PendingApproval(approvalId: "ap-peer", sessionId: "s-1", toolName: "rewrite", message: "需批")
+        let a2 = PendingApproval(approvalId: "ap-local", sessionId: "s-1", toolName: "rewrite", message: "需批")
+        index.ingestSSEApproval(a1, verifiedSessionIDs: verified)
+        index.ingestSSEApproval(a2, verifiedSessionIDs: verified)
+        index.markHandled(index.key(approvalId: "ap-local", sessionId: "s-1"))
+
+        let started = index.beginSnapshot()
+        let removed = index.mergeApprovalsSnapshot([], verifiedSessionIDs: verified, startedAt: started, complete: true)
+        XCTAssertEqual(removed, 1, "只统计未在本地处理但从完整快照消失的他端已处理条目")
+    }
+}
+
+private struct BurstStreamCopilotAPI: CopilotAPI {
+    let frames: [SSEFrame]
+    func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
+        [AgentSession(sessionId: "s-coalesce", title: "流式合帧测试", origin: "chat", updatedAt: "2026-12-21T10:00:00Z")]
+    }
+    func createSession(title: String, agentKind: String?, scope: SessionScope) async throws -> AgentSession {
+        AgentSession(sessionId: "s-coalesce", title: title)
+    }
+    func renameSession(sessionId: String, title: String) async throws -> AgentSession {
+        AgentSession(sessionId: sessionId, title: title)
+    }
+    func deleteSession(sessionId: String) async throws -> Int { 1 }
+    func fetchHistory(sessionId: String, limit: Int, beforeId: Int?) async throws -> [AgentHistoryMessage] { [] }
+    func fetchBackends() async throws -> [BackendOption] { [] }
+    func sessionStats(sessionId: String) async throws -> SessionStats {
+        SessionStats(outputTokens: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0)
+    }
+    func compact(sessionId: String) async throws -> CompactReceipt { CompactReceipt(compacted: false) }
+    func fetchScopeOptions() async throws -> [ScopeOption] { [] }
+    func steer(sessionId: String, message: String) async throws -> SteerReceipt { SteerReceipt(success: false, disposition: "none") }
+    func followUp(sessionId: String, message: String) async throws -> SteerReceipt { SteerReceipt(success: false, disposition: "none") }
+    func clearQueue(sessionId: String) async throws -> ClearQueueReceipt { ClearQueueReceipt(success: true, messages: []) }
+    func cancelTool(sessionId: String, toolCallId: String) async throws -> ToolCancelReceipt { ToolCancelReceipt(ok: false) }
+    func replayEvents(sessionId: String, lastEventId: Int) async throws -> [AgentStreamEvent] { [] }
+    func sendMessage(sessionId: String, message: String, agents: [AgentSpec], idempotencyKey: String) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+        let list = frames
+        return AsyncThrowingStream { cont in
+            for frame in list { cont.yield(frame) }
+            cont.finish()
+        }
+    }
+    func regenerate(sessionId: String, fromMessageId: Int, mode: RegenerateMode, agent: String?) async throws -> AsyncThrowingStream<SSEFrame, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+    func abort(sessionId: String) async throws -> AbortReceipt { AbortReceipt(success: false, disposition: "not_running") }
+    func decideApproval(approvalId: String, approved: Bool, reason: String) async throws -> ApprovalDecideResult {
+        ApprovalDecideResult(success: false, approved: approved)
+    }
+    func pendingApprovals() async throws -> [PendingApproval] { [] }
+    func answerQuestion(questionId: String, answers: [QuestionAnswerItem], skipped: Bool) async throws -> QuestionAnswerReceipt {
+        QuestionAnswerReceipt(success: false)
+    }
+    func pendingQuestions() async throws -> [PendingQuestion] { [] }
+    func rateMessage(messageId: Int, rating: String) async throws -> RatingReceipt { RatingReceipt(messageId: messageId, rating: rating) }
+    func uploadAttachment(sessionId: String, filename: String, mime: String, data: Data) async throws -> AttachmentReceipt {
+        AttachmentReceipt(attachmentId: "a-1", filename: filename, size: data.count, mime: mime)
+    }
 }
 
 private struct StubCopilotAPI: CopilotAPI {

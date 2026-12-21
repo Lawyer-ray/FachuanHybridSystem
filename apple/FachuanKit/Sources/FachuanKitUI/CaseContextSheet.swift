@@ -13,6 +13,7 @@ public struct CaseContextSheet: View {
     public let onNewNote: () -> Void
     public let onConfirmFact: ((MemoryNoteWire) -> Void)?
     public let onSupersede: ((MemoryNoteWire) -> Void)?
+    public let confirmingNoteIDs: Set<String>
 
     @State private var showSuperseded = false
     @State private var showSnapshot = false
@@ -27,7 +28,8 @@ public struct CaseContextSheet: View {
         onRefresh: @escaping () -> Void = {},
         onNewNote: @escaping () -> Void = {},
         onConfirmFact: ((MemoryNoteWire) -> Void)? = nil,
-        onSupersede: ((MemoryNoteWire) -> Void)? = nil
+        onSupersede: ((MemoryNoteWire) -> Void)? = nil,
+        confirmingNoteIDs: Set<String> = []
     ) {
         self.title = title
         self.notes = notes
@@ -38,6 +40,7 @@ public struct CaseContextSheet: View {
         self.onNewNote = onNewNote
         self.onConfirmFact = onConfirmFact
         self.onSupersede = onSupersede
+        self.confirmingNoteIDs = confirmingNoteIDs
     }
 
     private var activeNotes: [MemoryNoteWire] { notes.filter { !$0.isSuperseded } }
@@ -182,9 +185,11 @@ public struct CaseContextSheet: View {
             if !superseded {
                 HStack(spacing: FachuanSpacing.sm) {
                     if !isConfirmed, let onConfirmFact {
-                        Button("确认为项目事实") { onConfirmFact(note) }
+                        let isConfirming = confirmingNoteIDs.contains(note.id)
+                        Button(isConfirming ? "确认中…" : "确认为项目事实") { onConfirmFact(note) }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
+                            .disabled(isConfirming)
                     }
                     if let onSupersede {
                         Button("纠正 / 推翻") { onSupersede(note) }
@@ -212,7 +217,7 @@ public struct CaseContextSheet: View {
 
     private func kindLabel(_ kind: String) -> String {
         switch kind {
-        case "fact": return "事实线索"
+        case "fact": return "待确认判断 / 事实线索"
         case "preference": return "偏好"
         case "procedure": return "惯例"
         case "correction": return "纠正"

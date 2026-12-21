@@ -67,6 +67,7 @@ public struct NativeFilePreviewView: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 NativePDFRepresentable(
+                    loadID: file.loadID,
                     data: file.data,
                     searchQuery: searchQuery,
                     activeMatchIndex: activeMatchIndex,
@@ -117,7 +118,7 @@ public struct NativeFilePreviewView: View {
             }
         }
         .onAppear { prepareTempFileIfNeeded() }
-        .onChange(of: file.filename) { _, _ in
+        .onChange(of: file.loadID) { _, _ in
             cleanupTempFile()
             activeMatchIndex = 0
             matchCount = 0
@@ -169,6 +170,7 @@ public struct NativeFilePreviewView: View {
 
 @MainActor
 private struct NativePDFRepresentable {
+    let loadID: UUID
     let data: Data
     let searchQuery: String?
     let activeMatchIndex: Int
@@ -176,7 +178,7 @@ private struct NativePDFRepresentable {
 
     @MainActor
     final class Coordinator {
-        var lastDataCount = 0
+        var lastLoadID: UUID?
         var lastQuery = ""
         var selections: [PDFSelection] = []
     }
@@ -184,8 +186,8 @@ private struct NativePDFRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func configure(_ pdfView: PDFView, coordinator: Coordinator) {
-        if coordinator.lastDataCount != data.count || pdfView.document == nil {
-            coordinator.lastDataCount = data.count
+        if coordinator.lastLoadID != loadID || pdfView.document == nil {
+            coordinator.lastLoadID = loadID
             pdfView.document = PDFDocument(data: data)
             coordinator.lastQuery = ""
             coordinator.selections = []
