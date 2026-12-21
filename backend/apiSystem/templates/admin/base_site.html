@@ -288,6 +288,51 @@ document.addEventListener('DOMContentLoaded', function() {
         padding: 0;
     }
 
+    /* Django 6.1: 带 use_fieldset=True 的控件（AdminSplitDateTime / RadioSelect /
+       CheckboxSelectMultiple / FilteredSelectMultiple / ClearableFileInput 等）
+       会被字段集模板包进嵌套 <fieldset><legend>，默认 legend 独占一行、控件缩到
+       左列，与普通字段「label 170px 左列 + 控件右列」的横向布局错位。
+       Chrome 的 <fieldset> 不能按 display:flex 排 legend，沿用上游 legend float：
+       legend 占 170px 左列，内容容器左移 176px 与普通字段的控件列对齐 */
+    .aligned .form-row > fieldset {
+        display: flow-root;
+        width: 100%;
+    }
+    .aligned .form-row > fieldset > legend {
+        float: left;
+        width: 170px;
+        min-width: 170px;
+        box-sizing: border-box;
+        padding: 0;
+        margin: 0;
+    }
+    .aligned .form-row > fieldset > .flex-container {
+        margin-left: 176px;
+        width: auto;
+        min-width: 0;
+    }
+    /* Django 6.1: datetime 控件在 ≤1024 响应式里 input 被限制到 120px/75% 宽，
+       会把「今天/现在 | 图标」整组挤到下一行；保持行内不折行、input 用自然宽度 */
+    .aligned p.datetime {
+        white-space: nowrap;
+    }
+    @media (max-width: 1024px) {
+        .aligned p.datetime input.vDateField,
+        .aligned p.datetime input.vTimeField {
+            width: auto;
+            max-width: none;
+        }
+    }
+    @media (max-width: 480px) {
+        .aligned .form-row > fieldset > legend {
+            float: none;
+            width: auto;
+        }
+        .aligned .form-row > fieldset > .flex-container {
+            margin-left: 0;
+        }
+    }
+
     /* Django 6.1: 隐藏空 content-title 且不包含 object-tools 的容器
        自定义页面通常覆盖 content_title 为空，但 .titles-and-tools flex 容器仍会占位 */
     .titles-and-tools:has(.content-title:empty):not(:has(.object-tools)) {
