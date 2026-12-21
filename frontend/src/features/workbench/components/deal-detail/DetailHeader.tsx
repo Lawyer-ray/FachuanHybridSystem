@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 
 import { projectEdit } from '@/app/paths'
@@ -20,6 +20,7 @@ export function DetailHeader({
   deal,
   stageChips,
   onOpenActions,
+  extraActions,
 }: {
   deal: WorkbenchDeal
   /**
@@ -38,6 +39,13 @@ export function DetailHeader({
    * 从案件卡进去时它看起来像「一审的 OA 立案」，二审就会有人去重复建卷。
    */
   onOpenActions?: () => void
+  /**
+   * 页面级补充动作（与「项目办理 / 编辑 / AI 上下文」同一排）。
+   *
+   * 收在这里而不是在左栏再摆一张卡：这些动作只需要一个入口，说明细节归各自的
+   * 弹窗，常驻正文只会把主内容（服务事项流 / 阶段表）往下推一屏。
+   */
+  extraActions?: ReactNode
 }) {
   /** 抽屉开关留在页头（谁渲染触发器谁持状态）：抽屉自身不碰导航，纯只读面板 */
   const [memoryOpen, setMemoryOpen] = useState(false)
@@ -80,6 +88,7 @@ export function DetailHeader({
             <ActionButton title="本项目所有 AI 笔记（同团队可见）" onClick={() => setMemoryOpen(true)}>
               AI 上下文
             </ActionButton>
+            {extraActions}
             {/* 这里不再放「＋ 新增期限 / ＋ 记项目日志」：右栏「期限」节和每张案件卡
                 已有对应入口，页头再来一份只是重复。页头只留「编辑」（导航）与
                 「AI 上下文」（只读抽屉） */}

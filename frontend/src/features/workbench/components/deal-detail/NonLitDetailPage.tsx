@@ -17,7 +17,7 @@ import { ServiceItemStream } from './ServiceItemStream'
 import { PhaseListCard } from './PhaseListCard'
 import { ContractFolderSection } from './ContractFolderSection'
 import { AdvisorWorkbench, CrossBorderWorkbench } from './nonlit-workbench'
-import { ClientUploadCard } from './ClientUploadCard'
+import { ClientUploadAction } from './ClientUploadAction'
 import { parseDraftStages } from './phase-draft-from-stages'
 import { PHASE_DESIGN_APPLY_EVENT } from './phase-design-events'
 import { useContractLogs } from './use-contract-logs'
@@ -211,7 +211,11 @@ export function NonLitDetailPage() {
 
   return (
     <main className="app-page-enter @container mx-auto max-w-[1280px] px-[30px] pt-[26px] pb-20 min-[1400px]:max-w-[1400px] min-[1900px]:max-w-[1760px] min-[2400px]:max-w-[2200px] min-[2600px]:max-w-[2480px] max-[680px]:px-3 max-[680px]:pt-4">
-      <DetailHeader deal={deal} onOpenActions={() => setActionsOpen(true)} />
+      <DetailHeader
+        deal={deal}
+        onOpenActions={() => setActionsOpen(true)}
+        extraActions={<ClientUploadAction deal={deal} />}
+      />
 
       {/* 周期轴：常法 → 服务期 + 事项刻度；专项 → 项目周期 + 阶段里程碑 */}
       <NonLitTermBar
@@ -274,7 +278,6 @@ export function NonLitDetailPage() {
             原先这里另挂一张只读的「阶段进度」卡，下半截又把同一棵阶段树列了一遍，
             与下面的 `PhaseTable` 逐行重复，2026-12 整体并表、不再套一层版面。 */}
         <div className={NONLIT_STACK}>
-          <ClientUploadCard deal={deal} />
           {isCrossBorder ? (
             <CrossBorderWorkbench deal={deal} tree={tree} today={todayStr} />
           ) : isSpecial ? (
