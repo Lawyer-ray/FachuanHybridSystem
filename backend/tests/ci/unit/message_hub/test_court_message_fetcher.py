@@ -351,6 +351,29 @@ class TestCourtMessageFetcher:
         with pytest.raises(ValueError, match="没有附件"):
             self.fetcher.download_attachment(self.source, "any-id", 0)
 
+    @patch("plugins.message_hub.services.court.court_message_fetcher._api_post")
+    @patch("plugins.message_hub.services.court.court_message_fetcher._acquire_token")
+    def test_bulk_create_ignores_concurrent_conflict(self, mock_token: MagicMock, mock_api: MagicMock) -> None:
+        """并发同步（手动 + 定时同秒触发）撞唯一键时不整批失败。"""
+        mock_token.return_value = "fake-token"
+        mock_api.return_value = {
+            "data": [_msg_record("conc-1"), _msg_record("conc-2")],
+            "totalRows": 2,
+        }
+        # 另一进程已插入 conc-1：pre-check 看见它，只提交 conc-2
+        InboxMessage.objects.create(
+            source=self.source,
+            message_id="conc-1",
+            subject="已存在",
+            sender="法院",
+            received_at=timezone.now(),
+        )
+
+        count = self.fetcher.fetch_new_messages(self.source)
+        assert count == 1
+        assert InboxMessage.objects.filter(source=self.source, message_id="conc-1").count() == 1
+        assert InboxMessage.objects.filter(source=self.source, message_id="conc-2").count() == 1
+
 
 class TestGetFetcherDispatch:
     def test_court_message_returns_new_fetcher(self) -> None:
