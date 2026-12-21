@@ -27,7 +27,7 @@ from apps.message_hub.models import SyncStatus
 from apps.message_hub.services.base import resolve_media_attachment_path
 
 if TYPE_CHECKING:
-    from apps.message_hub.models import InboxMessage, MessageSource
+    from apps.message_hub.models import MessageSource
 
 logger = logging.getLogger("apps.message_hub")
 

@@ -367,7 +367,7 @@ class JtnCaseGuidScript:
                 client,
                 probe_url=_CASE_LIST_URL,
                 is_ready=lambda resp: _VIEWSTATE_FIELD in extract_viewstate_fields(resp.text),
-                quick_login_token_fetcher=lambda: _fetch_local_quick_login_token(),
+                quick_login_token_fetcher=_fetch_local_quick_login_token,
             )
         except JtnSessionExpiredError as exc:
             raise _SessionExpiredError(str(exc)) from exc
