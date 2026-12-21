@@ -21,19 +21,100 @@ impl StreamAccumulator {
         approvals: &mut Vec<PendingApproval>,
         questions: &mut Vec<PendingQuestion>,
     ) {
+        apply_core(event, messages, approvals, questions, current_assistant_index, None);
+    }
+
+    /// Apply one event to the exact bubble this turn owns.
+    ///
+    /// Needed for multi-lane turns and for control-frame replay, where the
+    /// placeholder is no longer streaming (so "the last streaming assistant"
+    /// would either hit another lane or nothing at all). `turn_id` is stamped on
+    /// tool rows created by this apply, so a later reconcile can settle them
+    /// with the rest of the turn.
+    pub fn apply_to_bubble(
+        event: &AgentStreamEvent,
+        messages: &mut Vec<CopilotMessage>,
+        bubble_id: Option<&str>,
+        turn_id: Option<&str>,
+        approvals: &mut Vec<PendingApproval>,
+        questions: &mut Vec<PendingQuestion>,
+    ) {
+        apply_core(
+            event,
+            messages,
+            approvals,
+            questions,
+            |rows| match bubble_id {
+                Some(bubble_id) => rows
+                    .iter()
+                    .rposition(|row| row.role == MessageRole::Assistant && row.id == bubble_id),
+                None => None,
+            },
+            turn_id,
+        );
+    }
+
+    /// Extract `(output, input, cache_read, cache_write)` from a `usage` event.
+    pub fn usage_from(event: &AgentStreamEvent) -> Option<(i64, i64, i64, i64)> {
+        if event.event_type != "usage" {
+            return None;
+        }
+        if event.output_tokens.is_none()
+            && event.input_tokens.is_none()
+            && event.cache_read_tokens.is_none()
+            && event.cache_write_tokens.is_none()
+        {
+            return None;
+        }
+        Some((
+            event.output_tokens.unwrap_or(0),
+            event.input_tokens.unwrap_or(0),
+            event.cache_read_tokens.unwrap_or(0),
+            event.cache_write_tokens.unwrap_or(0),
+        ))
+    }
+}
+
+/// The single event fold. `assistant_index` decides which bubble an
+/// assistant-scoped event lands in; `turn_id` tags newly created tool rows.
+fn apply_core(
+    event: &AgentStreamEvent,
+    messages: &mut Vec<CopilotMessage>,
+    approvals: &mut Vec<PendingApproval>,
+    questions: &mut Vec<PendingQuestion>,
+    assistant_index: impl Fn(&[CopilotMessage]) -> Option<usize>,
+    turn_id: Option<&str>,
+) {
+    let count = messages.len();
+    apply_inner(event, messages, approvals, questions, &assistant_index, turn_id);
+    // At most one row is appended per event (a tool row); tag it with the turn.
+    if messages.len() > count {
+        messages[count].local_turn = turn_id.map(str::to_string);
+    }
+}
+
+fn apply_inner(
+    event: &AgentStreamEvent,
+    messages: &mut Vec<CopilotMessage>,
+    approvals: &mut Vec<PendingApproval>,
+    questions: &mut Vec<PendingQuestion>,
+    assistant_index: &dyn Fn(&[CopilotMessage]) -> Option<usize>,
+    turn_id: Option<&str>,
+) {
+    {
         match event.event_type.as_str() {
             "delta" => {
                 let Some(chunk) = event.content.as_deref().filter(|chunk| !chunk.is_empty()) else {
                     return;
                 };
-                let Some(index) = current_assistant_index(messages) else {
+                let Some(index) = assistant_index(messages) else {
                     return;
                 };
                 messages[index].content.push_str(chunk);
                 messages[index].thinking_done = true;
             }
             "thinking" => {
-                let Some(index) = current_assistant_index(messages) else {
+                let Some(index) = assistant_index(messages) else {
                     return;
                 };
                 if let Some(chunk) = event.content.as_deref().filter(|chunk| !chunk.is_empty()) {
@@ -63,7 +144,7 @@ impl StreamAccumulator {
                 if incoming.is_empty() {
                     return;
                 }
-                let Some(index) = current_assistant_index(messages) else {
+                let Some(index) = assistant_index(messages) else {
                     return;
                 };
                 messages[index].citations =
@@ -124,13 +205,13 @@ impl StreamAccumulator {
                 });
             }
             "error" => {
-                let Some(index) = current_assistant_index(messages) else {
+                let Some(index) = assistant_index(messages) else {
                     return;
                 };
                 messages[index].failed = true;
             }
             "done" => {
-                let Some(index) = current_assistant_index(messages) else {
+                let Some(index) = assistant_index(messages) else {
                     return;
                 };
                 messages[index].streaming = false;
@@ -151,26 +232,7 @@ impl StreamAccumulator {
             _ => {}
         }
     }
-
-    /// Extract `(output, input, cache_read, cache_write)` from a `usage` event.
-    pub fn usage_from(event: &AgentStreamEvent) -> Option<(i64, i64, i64, i64)> {
-        if event.event_type != "usage" {
-            return None;
-        }
-        if event.output_tokens.is_none()
-            && event.input_tokens.is_none()
-            && event.cache_read_tokens.is_none()
-            && event.cache_write_tokens.is_none()
-        {
-            return None;
-        }
-        Some((
-            event.output_tokens.unwrap_or(0),
-            event.input_tokens.unwrap_or(0),
-            event.cache_read_tokens.unwrap_or(0),
-            event.cache_write_tokens.unwrap_or(0),
-        ))
-    }
+    let _ = turn_id;
 }
 
 fn current_assistant_index(messages: &[CopilotMessage]) -> Option<usize> {

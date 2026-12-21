@@ -298,6 +298,17 @@ impl AuthManager {
         }
     }
 
+    /// The stored **refresh** token, if any, without touching the network.
+    ///
+    /// Used as a presence check ("is there a session to restore?") and as the
+    /// account dimension of cache keys. Callers must never log or display it.
+    pub fn refresh_token(&self) -> Option<String> {
+        self.store
+            .load()
+            .map(|pair| pair.refresh)
+            .filter(|refresh| !refresh.is_empty())
+    }
+
     pub async fn access_token(&self) -> Option<String> {
         let tokens = self.store.load()?;
         if is_token_expired_at(&tokens.access, now_unix_secs()) {
