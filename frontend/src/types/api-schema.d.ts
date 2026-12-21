@@ -12280,6 +12280,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/oa-filing/session-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Health
+         * @description 只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。
+         */
+        get: operations["apps_oa_filing_api_filing_api_get_session_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oa-filing/session-refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Session
+         * @description 无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。
+         */
+        post: operations["apps_oa_filing_api_filing_api_refresh_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/oa-filing/execute": {
         parameters: {
             query?: never;
@@ -50773,6 +50813,55 @@ export interface operations {
             };
         };
     };
+    apps_oa_filing_api_filing_api_get_session_health: {
+        parameters: {
+            query?: {
+                site_name?: string;
+                probe?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    apps_oa_filing_api_filing_api_refresh_session: {
+        parameters: {
+            query?: {
+                site_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     apps_oa_filing_api_filing_api_execute_filing: {
         parameters: {
             query?: never;
@@ -55047,4 +55136,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 8f1fd7223dbc746293a963554f69252b448a99f4cc14fe5d934e01625800e5b3
+// openapi-json-sha256: 67840e039e8e7561775c7b6d9ab4bf6ab18f1f21f60177a749c4d7b2efa640ac

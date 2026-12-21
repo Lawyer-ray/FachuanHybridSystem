@@ -28779,6 +28779,98 @@
         ]
       }
     },
+    "/api/v1/oa-filing/session-health": {
+      "get": {
+        "operationId": "apps_oa_filing_api_filing_api_get_session_health",
+        "summary": "Get Session Health",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "site_name",
+            "schema": {
+              "default": "金诚同达OA",
+              "title": "Site Name",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "probe",
+            "schema": {
+              "default": false,
+              "title": "Probe",
+              "type": "boolean"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "description": "只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。",
+        "tags": [
+          "OA立案"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/oa-filing/session-refresh": {
+      "post": {
+        "operationId": "apps_oa_filing_api_filing_api_refresh_session",
+        "summary": "Refresh Session",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "site_name",
+            "schema": {
+              "default": "金诚同达OA",
+              "title": "Site Name",
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response",
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "description": "无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。",
+        "tags": [
+          "OA立案"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/oa-filing/execute": {
       "post": {
         "operationId": "apps_oa_filing_api_filing_api_execute_filing",
