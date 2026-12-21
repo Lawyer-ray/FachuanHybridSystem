@@ -42,7 +42,16 @@ class PlaywrightInvoiceMixin:
 
         try:
             # ── 登录 ──
+            from ..session_manager import fetch_headless_cookies
+
             cached = self._auth.load_cookies()
+            if not cached:
+                refreshed = await fetch_headless_cookies(
+                    self._auth, account=self._account, password=self._password, probe_url=_INVOICE_URL
+                )
+                if refreshed:
+                    cached = refreshed
+                    logger.info("纯 HTTP 无感刷新成功，直接注入发票页会话（免扫码）")
             if cached:
                 logger.info("使用缓存 cookies 登录发票页面")
                 await inject_to_context(context, cached)
@@ -51,10 +60,18 @@ class PlaywrightInvoiceMixin:
                 if "login" not in page.url.lower():
                     logger.info("Cookies 有效，已进入发票页面")
                 else:
-                    logger.warning("缓存 cookies 已失效，执行 SSO 扫码登录")
-                    # 在当前页面执行 SSO 扫码，复用已有浏览器窗口
-                    cookies = await self._auth.perform_sso_login(page, context)
-                    await inject_to_context(context, cookies)
+                    logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
+                    refreshed = await fetch_headless_cookies(
+                        self._auth, account=self._account, password=self._password, probe_url=_INVOICE_URL
+                    )
+                    if refreshed:
+                        await inject_to_context(context, refreshed)
+                        await page.goto(_INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
+                        await asyncio.sleep(_MEDIUM_WAIT)
+                    if "login" in page.url.lower():
+                        logger.warning("无感续期失败，执行 SSO 扫码登录")
+                        cookies = await self._auth.perform_sso_login(page, context)
+                        await inject_to_context(context, cookies)
             else:
                 logger.info("无缓存 cookies，执行 SSO 扫码登录")
                 # 在当前页面执行 SSO 扫码，复用已有浏览器窗口

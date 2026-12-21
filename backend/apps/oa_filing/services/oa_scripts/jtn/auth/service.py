@@ -9,8 +9,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
+import tempfile
+import threading
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -19,6 +23,9 @@ import httpx
 from .constants import _HTTP_HEADERS, _LOGIN_URL, cookie_path
 
 logger = logging.getLogger("apps.oa_filing.jtn_auth")
+
+# 同一进程内保护 cookies 文件读写的线程锁（后台线程与请求线程可能同时刷新会话）。
+_COOKIE_IO_LOCK = threading.RLock()
 
 #: 等企业微信扫码的上限（毫秒）。单独抽常量：日志文案里的秒数必须由它派生，
 #: 否则调大调小之后「日志说 180 秒、实际等 300 秒」这种漂移没人会发现。
@@ -61,24 +68,53 @@ class JtnAuthService:  # pragma: no cover
     # ------------------------------------------------------------------
 
     def save_cookies(self, cookies: list[dict[str, Any]]) -> None:
-        """保存 cookies 到磁盘。"""
-        self._cookie_path.parent.mkdir(parents=True, exist_ok=True)
-        self._cookie_path.write_text(json.dumps(cookies, indent=2, ensure_ascii=False))
+        """原子保存 cookies 到磁盘（同目录临时文件 + os.replace，0600 权限）。
+
+        并发读写时直接 write_text 会让另一线程读到半截 JSON；先写临时文件再
+        os.replace 保证要么是旧文件、要么是完整新文件。
+        """
+        with _COOKIE_IO_LOCK:
+            self._cookie_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = json.dumps(cookies, indent=2, ensure_ascii=False)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self._cookie_path.parent), prefix=f".{self._cookie_path.name}.", suffix=".tmp"
+            )
+            tmp_path = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.chmod(tmp_path, 0o600)
+                os.replace(tmp_path, self._cookie_path)
+            except BaseException:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
         logger.info("已保存 %d 个 cookies 到 %s", len(cookies), self._cookie_path)
 
     def load_cookies(self) -> list[dict[str, Any]] | None:
         """从磁盘加载 cookies，过滤已过期的。"""
-        if not self._cookie_path.exists():
-            return None
-        try:
-            cookies = json.loads(self._cookie_path.read_text())
-        except (json.JSONDecodeError, OSError):
-            return None
+        with _COOKIE_IO_LOCK:
+            if not self._cookie_path.exists():
+                return None
+            try:
+                cookies = json.loads(self._cookie_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                return None
 
+        if not isinstance(cookies, list):
+            return None
         now = time.time()
         valid = []
         for c in cookies:
+            if not isinstance(c, dict):
+                continue
             expires = c.get("expires", -1)
+            if expires is None:
+                expires = -1
             if expires == -1 or expires > now:
                 valid.append(c)
         if not valid:

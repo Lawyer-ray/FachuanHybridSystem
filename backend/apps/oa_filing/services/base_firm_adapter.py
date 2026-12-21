@@ -153,6 +153,15 @@ class CaseGuidLookupAdapter(Protocol):
 
 
 @runtime_checkable
+class SessionRefreshAdapter(Protocol):
+    """OA 会话无感刷新协议（可选，纯 HTTP，不弹浏览器）。"""
+
+    async def refresh_oa_cookies(self) -> bool:
+        """尝试纯 HTTP 刷新当前账号 cookie 并写盘；成功返回 True，飞连不可用/失败返回 False。"""
+        ...
+
+
+@runtime_checkable
 class ClientImportAdapter(Protocol):
     """客户导入适配器协议。"""
 

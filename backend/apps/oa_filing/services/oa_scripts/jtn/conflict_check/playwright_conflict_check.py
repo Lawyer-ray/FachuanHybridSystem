@@ -54,8 +54,17 @@ class PlaywrightConflictCheckMixin:
             raise
 
     async def _login(self: Any, page: Page, context: Any) -> None:  # pragma: no cover
-        """登录 OA：优先缓存 cookies，否则在当前页面 SSO 扫码。"""
+        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。"""
+        from ..session_manager import fetch_headless_cookies
+
         cached = self._auth.load_cookies()
+        if not cached:
+            refreshed = await fetch_headless_cookies(
+                self._auth, account=self._account, password=self._password, probe_url=CONFLICT_CHECK_URL
+            )
+            if refreshed:
+                cached = refreshed
+                logger.info("纯 HTTP 无感刷新成功，直接注入利冲检查会话（免扫码）")
         if cached:
             logger.info("使用缓存 cookies 登录利冲检查页面")
             await inject_to_context(context, cached)
@@ -64,7 +73,18 @@ class PlaywrightConflictCheckMixin:
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入利冲检查页面")
                 return
-            logger.warning("缓存 cookies 已失效，执行 SSO 扫码登录")
+            logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
+            refreshed = await fetch_headless_cookies(
+                self._auth, account=self._account, password=self._password, probe_url=CONFLICT_CHECK_URL
+            )
+            if refreshed:
+                await inject_to_context(context, refreshed)
+                await page.goto(CONFLICT_CHECK_URL, wait_until="domcontentloaded", timeout=60_000)
+                await asyncio.sleep(MEDIUM_WAIT)
+                if "login" not in page.url.lower():
+                    logger.info("无感续期成功，已进入利冲检查页面")
+                    return
+            logger.warning("无感续期失败，执行 SSO 扫码登录")
 
         cookies = await self._auth.perform_sso_login(page, context)
         await inject_to_context(context, cookies)

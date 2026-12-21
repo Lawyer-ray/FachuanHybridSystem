@@ -150,28 +150,52 @@ class HttpFilingMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _http_login(self: Any, client: httpx.AsyncClient) -> None:  # pragma: no cover
-        """HTTP 登录：优先使用缓存 cookies，过期则走 SSO 扫码流程。"""
-        # 优先尝试缓存 cookies
+        """HTTP 登录：缓存可用直接用；失效先纯 HTTP 无感自愈，仍失败才回落 SSO 扫码。"""
         cached = self._auth.load_cookies()
         if cached is not None:
             inject_to_httpx(client, cached)
-            # 验证 cookies 是否有效
             probe = await client.get(_FILING_URL)
             if "login" not in str(probe.url).lower() and "aspnetForm" in probe.text:
                 logger.info("HTTP 登录成功（使用缓存 cookies）")
                 return
-            logger.info("缓存 cookies 已失效，重新登录")
+            logger.info("缓存 cookies 已失效，尝试纯 HTTP 会话自愈")
             client.cookies.clear()
+        else:
+            logger.info("无缓存 cookies，尝试纯 HTTP 会话自愈")
 
-        # 走 SSO 扫码 + 凭证登录
+        if await self._try_headless_session_self_heal(client):
+            logger.info("HTTP 登录成功（飞连一键登录/账密自愈）")
+            return
+
+        # 无感自愈失败：走 SSO 扫码 + 凭证登录
         logger.info("SSO 登录 OA（需要扫码）")
+        client.cookies.clear()
         await self._auth.sso_login()
-        # 将新 cookies 注入 httpx client
         new_cookies = self._auth.load_cookies()
         if new_cookies is None:
             raise RuntimeError("SSO 登录后未获取到 cookies")
         inject_to_httpx(client, new_cookies)
         logger.info("HTTP 登录成功（SSO 扫码完成）")
+
+    async def _try_headless_session_self_heal(self: Any, client: httpx.AsyncClient) -> bool:
+        """在同一个 client 内跑 session_manager 三层自愈；失败返回 False 交调用方回落扫码。"""
+        from ..session_manager import JtnSessionManager
+
+        manager = JtnSessionManager(
+            self._auth,
+            account=getattr(self, "_account", ""),
+            password=getattr(self, "_password", ""),
+        )
+
+        def _ready(resp: httpx.Response) -> bool:
+            return "login" not in str(resp.url).lower() and "aspnetForm" in str(resp.text)
+
+        try:
+            await manager.ensure_client_session(client, probe_url=_FILING_URL, is_ready=_ready)
+            return True
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.info("OA 纯 HTTP 会话自愈失败，准备回落 SSO 扫码: %s", exc)
+            return False
 
     # ------------------------------------------------------------------
     # 表单加载 / 解析

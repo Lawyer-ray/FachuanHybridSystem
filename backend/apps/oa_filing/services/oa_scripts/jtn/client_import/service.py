@@ -28,9 +28,9 @@ from ..http_session import (
     cached_cookies_raw,
     http_login_cookies,
     is_oa_login_page,
-    resolve_session_cookies,
     to_context_cookie_list,
 )
+from ..session_manager import JtnSessionManager
 
 logger = logging.getLogger("apps.oa_filing.jtn_client_import")
 
@@ -97,7 +97,8 @@ class JtnClientImportScript:  # pragma: no cover
         self._emit_progress("discovery_started", message="正在登录OA并进入客户列表")
 
         try:
-            shared_cookies = await resolve_session_cookies(self._auth)
+            manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
+            shared_cookies = await manager.resolve_http_cookies(probe_url=_CLIENT_LIST_URL)
             all_items = await self._discover_clients_via_http(shared_cookies=shared_cookies, limit=limit)
 
             logger.info("HTTP 共收集到 %d 个客户", len(all_items))

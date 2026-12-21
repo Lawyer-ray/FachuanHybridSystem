@@ -11,7 +11,7 @@ import httpx
 from lxml import html as lxml_html
 
 from ..auth.constants import _DEFAULT_HTTP_TIMEOUT, _HTTP_HEADERS, _LOGIN_URL
-from ..http_session import build_client, http_login_cookies
+from ..http_session import build_client
 from . import html_parser
 from .models import CaseListFormState, CaseSearchItem, OACaseData, OAListCaseCandidate
 
@@ -166,10 +166,10 @@ class JtnHttpClientMixin:
         if self._http_cookies_cache:
             return dict(self._http_cookies_cache)
 
-        # 保持「每批全新登录」语义，不读磁盘缓存：磁盘缓存若失效会令整批
-        # HTTP 链路全挂（逐案报缺 aspnetForm → 整批回落 Playwright），
-        # 比省 2 个登录请求更伤；批内复用靠上方内存缓存。
-        cookies = await http_login_cookies(self._auth)
+        from ..session_manager import JtnSessionManager
+
+        manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
+        cookies = await manager.resolve_http_cookies(probe_url=_CASE_LIST_URL)
         self._http_cookies_cache = dict(cookies)
         return dict(cookies)
 

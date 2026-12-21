@@ -647,6 +647,35 @@ class ScriptExecutorService:
         self._spawn_open_page_thread("open_conflict_check_page", site_name, credential, keyword)
 
     # ------------------------------------------------------------------
+    # OA 会话无感刷新（纯 HTTP，供跨 app 调用，不直接 import jtn）
+    # ------------------------------------------------------------------
+
+    def refresh_oa_cookies(self, user: Any, site_name: str = "金诚同达OA") -> bool:  # privacy-allow 站点注册表 key
+        """纯 HTTP 尝试无感刷新当前用户 OA 登录态并写盘（飞连一键登录 + 账密）；成功返回 True。
+
+        供 contracts 利冲等跨 app 场景在遇到 cookie 缺失/网关重定向时先续期一次再重查，
+        避免直接弹窗扫码。无凭证返回 False（不抛错）；飞连不可用也返回 False。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return False
+        try:
+            adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+            refresh = getattr(adapter, "refresh_oa_cookies", None)
+            if refresh is None:
+                return False
+            return bool(
+                run_coro_sync(
+                    refresh(),
+                    timeout=60,
+                    thread_name_prefix="oa-cookie-refresh",
+                )
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            logger.info("OA 会话无感刷新失败（保持原登录态）: %s", exc)
+            return False
+
+    # ------------------------------------------------------------------
     # 案号查 GUID（纯 HTTP 只读）
     # ------------------------------------------------------------------
 

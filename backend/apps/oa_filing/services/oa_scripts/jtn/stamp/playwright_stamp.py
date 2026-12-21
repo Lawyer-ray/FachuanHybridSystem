@@ -91,8 +91,18 @@ class PlaywrightStampMixin:  # pragma: no cover
     # ------------------------------------------------------------------
 
     async def _login_to_stamp(self: Any, page: Page, context: Any) -> None:  # pragma: no cover
-        """登录 OA：优先缓存 cookies，否则在当前页面 SSO 扫码。"""
+        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。"""
+        from ..session_manager import fetch_headless_cookies
+
         cached = self._auth.load_cookies()
+        if not cached:
+            # 缓存不存在：先试纯 HTTP 无感刷新（飞连一键登录 + 账密），成功则直接注入免扫码
+            refreshed = await fetch_headless_cookies(
+                self._auth, account=self._account, password=self._password, probe_url=STAMP_PAGE_URL
+            )
+            if refreshed:
+                cached = refreshed
+                logger.info("纯 HTTP 无感刷新成功，直接注入盖章会话（免扫码）")
         if cached:
             logger.info("使用缓存 cookies 登录盖章页面")
             await inject_to_context(context, cached)
@@ -102,7 +112,18 @@ class PlaywrightStampMixin:  # pragma: no cover
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入盖章页面")
                 return
-            logger.warning("缓存 cookies 已失效，执行 SSO 扫码登录")
+            logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
+            refreshed = await fetch_headless_cookies(
+                self._auth, account=self._account, password=self._password, probe_url=STAMP_PAGE_URL
+            )
+            if refreshed:
+                await inject_to_context(context, refreshed)
+                await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
+                await asyncio.sleep(MEDIUM_WAIT)
+                if "login" not in page.url.lower():
+                    logger.info("无感续期成功，已进入盖章页面")
+                    return
+            logger.warning("无感续期失败，执行 SSO 扫码登录")
 
         # 在当前页面执行 SSO 扫码登录（复用现有浏览器窗口）
         cookies = await self._auth.perform_sso_login(page, context)
