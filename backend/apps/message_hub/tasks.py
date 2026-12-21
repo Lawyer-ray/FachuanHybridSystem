@@ -233,7 +233,7 @@ def sync_all_sources(*_args: object) -> None:
     from apps.core.tasking import submit_task
     from apps.core.tasking.submission import long_cluster_name
 
-    court_types = {SourceType.COURT_INBOX, SourceType.COURT_SCHEDULE}
+    court_types = {SourceType.COURT_INBOX, SourceType.COURT_SCHEDULE, SourceType.COURT_MESSAGE}
     # 归位预算必须加在提交超时里：钩子挂在 sync_source_by_id 尾部，超时是整个任务的墙钟
     # 上限，装不下「取件 + 最多 5 条归位」（算术见 _returned_scan_budget_seconds）。
     returned_budget = _returned_scan_budget_seconds()

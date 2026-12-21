@@ -56,6 +56,7 @@ const SOURCES = [
   { id: 2, source_type: 'court_inbox', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
   { id: 3, source_type: 'court_inbox', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
   { id: 4, source_type: 'court_schedule', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
+  { id: 5, source_type: 'court_message', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
 ]
 
 beforeEach(() => {
@@ -70,6 +71,7 @@ describe('同步按钮可访问名跟随档位', () => {
   it.each([
     ['all', '同步全部'],
     ['court_inbox', '同步一张网'],
+    ['court_message', '同步一张网通知'],
     ['imap', '同步邮箱'],
   ] as const)('%s 档位的可访问名是「%s」', (source, expected) => {
     render(wrap(<Harness source={source} />))
@@ -97,6 +99,16 @@ describe('同步按钮的调用目标', () => {
     expect(ids).toEqual([2, 3])
     // 不应调用 sync-all（那是「全部」档位的事）
     expect(apiMock.syncAllSources).not.toHaveBeenCalled()
+  })
+
+  it('一张网通知档位只同步 court_message 来源', async () => {
+    render(wrap(<Harness source="court_message" />))
+    fireEvent.click(screen.getByRole('button', { name: /同步一张网通知/ }))
+
+    await waitFor(() => {
+      expect(apiMock.syncSource).toHaveBeenCalledTimes(1)
+    })
+    expect(apiMock.syncSource.mock.calls[0]?.[0]).toBe(5)
   })
 
   it('邮箱档位只同步 imap 来源', async () => {

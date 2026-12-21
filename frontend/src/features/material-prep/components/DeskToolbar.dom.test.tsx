@@ -105,7 +105,7 @@ describe('DeskToolbar：收件箱槽位', () => {
     const menu = await openSourceMenu()
 
     // 顺序即 INBOX_SELECTABLE_SOURCES
-    expect(menuSourceLabels(menu)).toEqual(['全部', '一张网', '邮箱'])
+    expect(menuSourceLabels(menu)).toEqual(['全部', '一张网', '一张网通知', '邮箱'])
     // 反向断言：这是本次改动的硬要求。少了它，「法院短信」被谁顺手加回来
     // 都不会有人知道（它是一条通往永远空档位的路，见 INBOX_EMPTY_GUIDE）。
     expect(within(menu).queryByRole('menuitemradio', { name: /法院短信/ })).toBeNull()

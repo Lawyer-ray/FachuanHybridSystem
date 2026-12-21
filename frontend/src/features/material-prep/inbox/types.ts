@@ -53,7 +53,7 @@ export type ReturnedFiling = Omit<components['schemas']['ReturnedFilingOut'], 'c
  *
  * 收件箱现在只收「外来」消息：法院送达、邮箱、法院短信。
  */
-export type InboxSourceFilter = 'all' | 'court_inbox' | 'imap' | 'court_sms'
+export type InboxSourceFilter = 'all' | 'court_inbox' | 'court_message' | 'imap' | 'court_sms'
 
 /**
  * 收件箱列表请求实际带上的 source_type 值（逗号分隔多值）。
@@ -62,7 +62,7 @@ export type InboxSourceFilter = 'all' | 'court_inbox' | 'imap' | 'court_sms'
  * manual_upload / client_upload——那些是「材料包」，属于一级导航的另一支，
  * 不该混进收件箱（否则同一份材料两处都能看到，两处角标也对不上）。
  */
-export const INBOX_ONLY_SOURCE_TYPES = 'court_inbox,imap,court_sms,court_schedule'
+export const INBOX_ONLY_SOURCE_TYPES = 'court_inbox,court_message,imap,court_sms,court_schedule'
 
 /** 来源筛选档位定义（顺序即来源菜单渲染顺序） */
 export interface InboxSourceTab {

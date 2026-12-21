@@ -46,6 +46,7 @@ class TestMessageSourceModel:
         assert SourceType.IMAP == "imap"
         assert SourceType.COURT_INBOX == "court_inbox"
         assert SourceType.COURT_SCHEDULE == "court_schedule"
+        assert SourceType.COURT_MESSAGE == "court_message"
 
     def test_sync_status_choices(self) -> None:
         """同步状态选项"""

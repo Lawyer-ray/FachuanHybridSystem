@@ -262,6 +262,15 @@ class TestSyncAllSources:
             "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=3600, cluster=None
         )
 
+    def test_court_message_source_gets_long_timeout(self, db):
+        """一张网站内消息源同样享受一张网超时预算（可能触发 Playwright 登录）。"""
+        rows = [(9, "court_message", 30, None)]
+        mock_submit_task, _ = self._run(rows)
+
+        mock_submit_task.assert_called_once_with(
+            "apps.message_hub.tasks.sync_source_by_id", 9, group="message_hub", timeout=3600, cluster=None
+        )
+
     def test_zero_interval_source_never_auto_synced(self, db):
         """poll_interval_minutes=0 的来源不参与自动轮询。"""
         rows = [(8, "manual_upload", 0, None)]

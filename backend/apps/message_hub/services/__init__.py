@@ -27,14 +27,20 @@ def get_fetcher(source_type: str) -> MessageFetcher:
 
         return ManualUploadFetcher()
 
-    # 一张网适配器位于 plugins（独立子模块），按需懒加载
-    from plugins.message_hub.services.court.court_fetcher import CourtInboxFetcher
-    from plugins.message_hub.services.court.court_schedule_fetcher import CourtScheduleFetcher
-
+    # 一张网适配器位于 plugins（独立子模块），按需懒加载（各分支独立 import，
+    # 旧版插件缺某一适配器时不影响其他来源类型）
     if source_type == SourceType.COURT_INBOX:
+        from plugins.message_hub.services.court.court_fetcher import CourtInboxFetcher
+
         return CourtInboxFetcher()
     if source_type == SourceType.COURT_SCHEDULE:
+        from plugins.message_hub.services.court.court_schedule_fetcher import CourtScheduleFetcher
+
         return CourtScheduleFetcher()
+    if source_type == SourceType.COURT_MESSAGE:
+        from plugins.message_hub.services.court.court_message_fetcher import CourtMessageFetcher
+
+        return CourtMessageFetcher()
     raise ValueError(f"未知来源类型: {source_type}")
 
 

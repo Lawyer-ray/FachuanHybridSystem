@@ -326,7 +326,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.display(description="来源")
     def source_badge(self, obj: InboxMessage) -> SafeString:  # pragma: no cover
-        colors = {"imap": "#0d6efd", "court_inbox": "#6f42c1"}
+        colors = {"imap": "#0d6efd", "court_inbox": "#6f42c1", "court_message": "#17a2b8"}
         st = obj.source.source_type
         color = colors.get(st, "#6c757d")
         # display_name 用户可控，必须转义（format_html 占位符传参）
