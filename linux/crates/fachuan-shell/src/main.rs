@@ -1,6 +1,18 @@
 mod app;
 mod bot_tab;
+mod composer;
+mod dialogs;
+mod export_dialog;
+mod folder_sheet;
 mod login_view;
+mod message_view;
+mod parity;
+mod session_local;
+mod session_sidebar;
+mod settings;
+mod skill_drawer;
+mod task_center;
+mod theme;
 mod web_bridge;
 mod web_tab;
 
@@ -10,18 +22,10 @@ use fachuan_core::{AuthManager, CopilotStore, LiveCopilotAPI, StoreEvent};
 use gtk4::glib;
 use gtk4::prelude::*;
 
-const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8002/api/v1";
-const DEFAULT_WEB_URL: &str = "http://127.0.0.1:5090";
-
 fn main() -> glib::ExitCode {
-    let api_base = std::env::var("FACHUAN_API_BASE_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_API_BASE_URL.to_string());
-    let web_url = std::env::var("FACHUAN_WEB_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_WEB_URL.to_string());
+    let settings = settings::Settings::load();
+    let api_base = settings.api_base_url.clone();
+    let web_url = settings.web_url.clone();
 
     #[cfg(debug_assertions)]
     let dev_login = std::env::var("FACHUAN_DEV_LOGIN").ok().and_then(|raw| {
@@ -43,16 +47,19 @@ fn main() -> glib::ExitCode {
     let auth = AuthManager::new(&api_base);
     let api = LiveCopilotAPI::new(&api_base, auth.clone());
     let (store_tx, store_rx) = async_channel::unbounded::<StoreEvent>();
-    let store = CopilotStore::new(api, store_tx);
+    let store = CopilotStore::new(api.clone(), store_tx);
+    store.set_runtime_handle(runtime.handle().clone());
 
     let ctx = Arc::new(app::AppContext::new(
         runtime,
         auth,
         store,
+        api,
         store_rx,
         api_base,
         web_url,
         dev_login,
+        settings,
     ));
     let application = app::build_application(ctx);
     application.run()

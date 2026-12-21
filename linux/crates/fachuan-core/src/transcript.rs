@@ -223,6 +223,8 @@ impl Transcript {
                         .unwrap_or_default(),
                     tool_started_at: None,
                     tool_ended_at: None,
+                    local_turn: None,
+                    is_local_copy: false,
                 }
             })
             .collect()

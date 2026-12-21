@@ -11,10 +11,12 @@ use crate::api::APIClient;
 use crate::auth::{AuthManager, BoxFuture};
 use crate::error::FachuanError;
 use crate::models::{
-    AbortReceipt, AgentHistoryMessage, AgentSession, AgentSpec, ApprovalDecideResult,
-    AttachmentReceipt, BackendOption, CompactReceipt, PendingApproval, PendingQuestion,
-    QuestionAnswerItem, QuestionAnswerReceipt, ScopeKind, ScopeOption, SessionScope, SessionStats,
-    SSEFrame,
+    AbortReceipt, AgentHistoryMessage, AgentSession, AgentSpec, AgentStreamEvent,
+    AgentTaskReceipt, ApprovalDecideResult, AttachmentReceipt, BackendOption, BackgroundOut,
+    ClearQueueReceipt, CompactReceipt, FolderEntries, GlobalSearchResult, PendingApproval,
+    PendingQuestion, QuestionAnswerItem, QuestionAnswerReceipt, RegenerateMode, ScopeKind,
+    ScopeOption, SessionScope, SessionStats, SkillOut, SkillListOut, SkillToggleReceipt,
+    SteerReceipt, TaskCancelReceipt, ToolCancelReceipt, UsageSummary, SSEFrame,
 };
 use crate::sse::{parse_sse_stream, SseRetry};
 
@@ -145,6 +147,164 @@ pub trait CopilotAPI: Send + Sync {
         mime: &'a str,
         data: Vec<u8>,
     ) -> BoxFuture<'a, Result<AttachmentReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    // MARK: - Live controls while a turn is running
+
+    /// In-turn interjection: applied after the current tool call, before the
+    /// next model call.
+    fn steer<'a>(
+        &'a self,
+        session_id: &'a str,
+        message: &'a str,
+    ) -> BoxFuture<'a, Result<SteerReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    /// Queue one more turn after the current one drains.
+    fn follow_up<'a>(
+        &'a self,
+        session_id: &'a str,
+        message: &'a str,
+    ) -> BoxFuture<'a, Result<SteerReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    /// Withdraw queued steers / follow-ups.
+    fn clear_queue<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<ClearQueueReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    /// Cancel one running tool call without touching the rest of the turn.
+    fn cancel_tool<'a>(
+        &'a self,
+        session_id: &'a str,
+        tool_call_id: &'a str,
+    ) -> BoxFuture<'a, Result<ToolCancelReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    /// Replay control frames after `last_event_id` (empty without Redis).
+    fn replay_events<'a>(
+        &'a self,
+        session_id: &'a str,
+        last_event_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<AgentStreamEvent>, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    /// Regenerate / continue from a persisted answer (same SSE shape as send).
+    fn regenerate<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_message_id: i64,
+        mode: &'a RegenerateMode,
+        agent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<SSEFrame, FachuanError>>, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    // MARK: - Domain supplement
+
+    fn fetch_background<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<BackgroundOut, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn submit_task<'a>(
+        &'a self,
+        message: &'a str,
+        title: &'a str,
+        scope: &'a SessionScope,
+    ) -> BoxFuture<'a, Result<AgentTaskReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn cancel_task<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<TaskCancelReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn task_status<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<AgentTaskReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn fetch_skills(&self) -> BoxFuture<'_, Result<Vec<SkillOut>, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn toggle_skill<'a>(
+        &'a self,
+        key: &'a str,
+        enabled: bool,
+    ) -> BoxFuture<'a, Result<SkillToggleReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn fetch_usage<'a>(&'a self, days: i32) -> BoxFuture<'a, Result<UsageSummary, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn fetch_folder_entries<'a>(
+        &'a self,
+        scope: &'a SessionScope,
+        subpath: &'a str,
+    ) -> BoxFuture<'a, Result<FolderEntries, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn create_folder_ref<'a>(
+        &'a self,
+        session_id: &'a str,
+        kind: &'a str,
+        owner_id: i64,
+        subpath: &'a str,
+    ) -> BoxFuture<'a, Result<AttachmentReceipt, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    fn global_search<'a>(
+        &'a self,
+        query: &'a str,
+        limit: i32,
+    ) -> BoxFuture<'a, Result<GlobalSearchResult, FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_ui_action_result<'a>(
+        &'a self,
+        call_id: &'a str,
+        outcome: &'a str,
+        code: &'a str,
+        detail: &'a str,
+        observed_location: &'a str,
+    ) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async { Err(FachuanError::Network("未实现".into())) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_ui_snapshot<'a>(
+        &'a self,
+        request_id: &'a str,
+        state: &'a serde_json::Map<String, Value>,
+        route: &'a str,
+        note: Option<&'a str>,
+        available_actions: &'a [String],
+        blocked_actions: &'a [String],
+        private_state: &'a serde_json::Map<String, Value>,
+    ) -> BoxFuture<'a, Result<(), FachuanError>> {
         Box::pin(async { Err(FachuanError::Network("未实现".into())) })
     }
 }
@@ -323,9 +483,18 @@ impl LiveCopilotAPI {
         };
         let body_bytes = serde_json::to_vec(&body)
             .map_err(|_| FachuanError::Decoding("请求体编码失败".into()))?;
-        let url = self
-            .client
-            .build_url(&format!("agent/sessions/{session_id}/messages"), &[])?;
+        self.open_sse(&format!("agent/sessions/{session_id}/messages"), body_bytes)
+            .await
+    }
+
+    /// Open one SSE POST with the same one-shot 401 refresh/replay as the JSON
+    /// client. Shared by `messages` and `regenerate`.
+    async fn open_sse(
+        &self,
+        path: &str,
+        body_bytes: Vec<u8>,
+    ) -> Result<BoxStream<'static, Result<SSEFrame, FachuanError>>, FachuanError> {
+        let url = self.client.build_url(path, &[])?;
         let access = self.client.token_store().access_token().await;
         let response = send_sse_request(
             self.client.http().clone(),
@@ -452,10 +621,292 @@ impl LiveCopilotAPI {
     }
 
     /// `GET /agent/sessions/{id}/background`.
-    pub async fn fetch_background(&self, session_id: &str) -> Result<Value, FachuanError> {
+    pub async fn fetch_background(&self, session_id: &str) -> Result<BackgroundOut, FachuanError> {
         self.client
             .get(&format!("agent/sessions/{session_id}/background"), &[])
             .await
+    }
+
+    // MARK: - Live controls
+
+    pub async fn steer(&self, session_id: &str, message: &str) -> Result<SteerReceipt, FachuanError> {
+        self.client
+            .post(
+                &format!("agent/sessions/{session_id}/steer"),
+                &SteerBody { message },
+            )
+            .await
+    }
+
+    pub async fn follow_up(&self, session_id: &str, message: &str) -> Result<SteerReceipt, FachuanError> {
+        self.client
+            .post(
+                &format!("agent/sessions/{session_id}/follow-up"),
+                &SteerBody { message },
+            )
+            .await
+    }
+
+    pub async fn clear_queue(&self, session_id: &str) -> Result<ClearQueueReceipt, FachuanError> {
+        self.client
+            .delete(&format!("agent/sessions/{session_id}/queue"))
+            .await
+    }
+
+    pub async fn cancel_tool(
+        &self,
+        session_id: &str,
+        tool_call_id: &str,
+    ) -> Result<ToolCancelReceipt, FachuanError> {
+        self.client
+            .post_empty(&format!(
+                "agent/sessions/{session_id}/tools/{tool_call_id}/cancel"
+            ))
+            .await
+    }
+
+    /// `GET /agent/sessions/{id}/events/replay?last_event_id=N`. Each element is
+    /// a raw `AgentStreamEvent` object; unparseable rows are skipped.
+    pub async fn replay_events(
+        &self,
+        session_id: &str,
+        last_event_id: i64,
+    ) -> Result<Vec<AgentStreamEvent>, FachuanError> {
+        let frames: Vec<Value> = self
+            .client
+            .get(
+                &format!("agent/sessions/{session_id}/events/replay"),
+                &[("last_event_id", last_event_id.to_string())],
+            )
+            .await?;
+        Ok(frames
+            .into_iter()
+            .filter_map(|frame| AgentStreamEvent::parse(&frame.to_string()).ok())
+            .collect())
+    }
+
+    pub async fn regenerate(
+        &self,
+        session_id: &str,
+        from_message_id: i64,
+        mode: &RegenerateMode,
+        agent: Option<&str>,
+    ) -> Result<BoxStream<'static, Result<SSEFrame, FachuanError>>, FachuanError> {
+        let body = RegenerateBody {
+            from_message_id,
+            mode: mode.as_str(),
+            agents: agent
+                .filter(|agent| !agent.is_empty())
+                .map(|agent| vec![agent.to_string()]),
+        };
+        let body_bytes = serde_json::to_vec(&body)
+            .map_err(|_| FachuanError::Decoding("请求体编码失败".into()))?;
+        self.open_sse(&format!("agent/sessions/{session_id}/regenerate"), body_bytes)
+            .await
+    }
+
+    // MARK: - Domain supplement
+
+    pub async fn submit_task(
+        &self,
+        message: &str,
+        title: &str,
+        scope: &SessionScope,
+    ) -> Result<AgentTaskReceipt, FachuanError> {
+        // `TaskIn` only has case_id / contract_id; origin is always `task`.
+        let body = SubmitTaskBody {
+            message,
+            title,
+            case_id: if scope.kind == ScopeKind::Case {
+                scope.ref_id
+            } else {
+                None
+            },
+            contract_id: if scope.kind == ScopeKind::Contract {
+                scope.ref_id
+            } else {
+                None
+            },
+        };
+        self.client.post("agent/tasks", &body).await
+    }
+
+    pub async fn cancel_task(&self, session_id: &str) -> Result<TaskCancelReceipt, FachuanError> {
+        match self
+            .client
+            .delete::<TaskCancelReceipt>(&format!("agent/tasks/{session_id}"))
+            .await
+        {
+            Ok(receipt) => Ok(receipt),
+            // The backend answers 409 when the task already started: that is a
+            // refusal, not a transport failure. The body is never echoed.
+            Err(FachuanError::Http { status: 409, .. }) => Ok(TaskCancelReceipt {
+                success: false,
+                task_state: String::new(),
+                message: "任务当前无法取消".to_string(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn task_status(&self, session_id: &str) -> Result<AgentTaskReceipt, FachuanError> {
+        self.client
+            .get(&format!("agent/tasks/{session_id}"), &[])
+            .await
+    }
+
+    /// `GET /agent/skills` returns `{skills: [...]}`; callers get the list.
+    pub async fn fetch_skills(&self) -> Result<Vec<SkillOut>, FachuanError> {
+        let list: SkillListOut = self.client.get("agent/skills", &[]).await?;
+        Ok(list.skills)
+    }
+
+    /// `key` looks like `builtin:web-research` / `skill:<uuid>`. It is passed
+    /// through unencoded: `:` is a legal path character and the URL builder
+    /// encodes everything else exactly once.
+    pub async fn toggle_skill(
+        &self,
+        key: &str,
+        enabled: bool,
+    ) -> Result<SkillToggleReceipt, FachuanError> {
+        self.client
+            .patch(&format!("agent/skills/{key}"), &SkillToggleBody { enabled })
+            .await
+    }
+
+    pub async fn fetch_usage(&self, days: i32) -> Result<UsageSummary, FachuanError> {
+        self.client
+            .get("agent/usage", &[("days", days.to_string())])
+            .await
+    }
+
+    pub async fn fetch_folder_entries(
+        &self,
+        scope: &SessionScope,
+        subpath: &str,
+    ) -> Result<FolderEntries, FachuanError> {
+        let path = match scope.kind {
+            ScopeKind::Contract => match scope.ref_id {
+                Some(id) => format!("contracts/{id}/folder-entries"),
+                None => {
+                    return Ok(FolderEntries {
+                        browsable: false,
+                        message: Some("未指定合同".to_string()),
+                        ..Default::default()
+                    })
+                }
+            },
+            ScopeKind::Case => match scope.ref_id {
+                Some(id) => format!("cases/{id}/folder-entries"),
+                None => {
+                    return Ok(FolderEntries {
+                        browsable: false,
+                        message: Some("未指定案件".to_string()),
+                        ..Default::default()
+                    })
+                }
+            },
+            // A chat session has no bound folder; that is a state, not an error.
+            ScopeKind::Chat => {
+                return Ok(FolderEntries {
+                    browsable: false,
+                    message: Some("该会话没有绑定文件夹".to_string()),
+                    ..Default::default()
+                })
+            }
+        };
+        let mut query: Vec<(&str, String)> = Vec::new();
+        if !subpath.is_empty() {
+            query.push(("subpath", subpath.to_string()));
+        }
+        self.client.get(&path, &query).await
+    }
+
+    pub async fn create_folder_ref(
+        &self,
+        session_id: &str,
+        kind: &str,
+        owner_id: i64,
+        subpath: &str,
+    ) -> Result<AttachmentReceipt, FachuanError> {
+        self.client
+            .post(
+                &format!("agent/sessions/{session_id}/folder-refs"),
+                &FolderRefBody {
+                    kind,
+                    owner_id,
+                    subpath,
+                },
+            )
+            .await
+    }
+
+    pub async fn global_search(
+        &self,
+        query: &str,
+        limit: i32,
+    ) -> Result<GlobalSearchResult, FachuanError> {
+        self.client
+            .get(
+                "search",
+                &[("q", query.to_string()), ("limit", limit.to_string())],
+            )
+            .await
+    }
+
+    /// The receipt (`accepted` / `success` / `note`) only matters to the waiting
+    /// page, so it is parsed and dropped.
+    pub async fn submit_ui_action_result(
+        &self,
+        call_id: &str,
+        outcome: &str,
+        code: &str,
+        detail: &str,
+        observed_location: &str,
+    ) -> Result<(), FachuanError> {
+        let _: Value = self
+            .client
+            .post(
+                "agent/ui-action-results",
+                &UiActionResultBody {
+                    call_id,
+                    outcome,
+                    code,
+                    detail,
+                    observed_location,
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// `state` / `private_state` are free-form page state; their keys are sent
+    /// verbatim (the page owns them, they are not snake_cased).
+    pub async fn submit_ui_snapshot(
+        &self,
+        request_id: &str,
+        state: &serde_json::Map<String, Value>,
+        route: &str,
+        note: Option<&str>,
+        available_actions: &[String],
+        blocked_actions: &[String],
+        private_state: &serde_json::Map<String, Value>,
+    ) -> Result<(), FachuanError> {
+        let _: Value = self
+            .client
+            .post(
+                &format!("agent/ui-snapshots/{request_id}"),
+                &UiSnapshotBody {
+                    state,
+                    route,
+                    note,
+                    available_actions,
+                    blocked_actions,
+                    private_state,
+                },
+            )
+            .await?;
+        Ok(())
     }
 }
 
@@ -600,6 +1051,178 @@ impl CopilotAPI for LiveCopilotAPI {
             LiveCopilotAPI::upload_attachment(self, session_id, filename, mime, data).await
         })
     }
+
+    fn steer<'a>(
+        &'a self,
+        session_id: &'a str,
+        message: &'a str,
+    ) -> BoxFuture<'a, Result<SteerReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::steer(self, session_id, message).await })
+    }
+
+    fn follow_up<'a>(
+        &'a self,
+        session_id: &'a str,
+        message: &'a str,
+    ) -> BoxFuture<'a, Result<SteerReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::follow_up(self, session_id, message).await })
+    }
+
+    fn clear_queue<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<ClearQueueReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::clear_queue(self, session_id).await })
+    }
+
+    fn cancel_tool<'a>(
+        &'a self,
+        session_id: &'a str,
+        tool_call_id: &'a str,
+    ) -> BoxFuture<'a, Result<ToolCancelReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::cancel_tool(self, session_id, tool_call_id).await })
+    }
+
+    fn replay_events<'a>(
+        &'a self,
+        session_id: &'a str,
+        last_event_id: i64,
+    ) -> BoxFuture<'a, Result<Vec<AgentStreamEvent>, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::replay_events(self, session_id, last_event_id).await })
+    }
+
+    fn regenerate<'a>(
+        &'a self,
+        session_id: &'a str,
+        from_message_id: i64,
+        mode: &'a RegenerateMode,
+        agent: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<BoxStream<'static, Result<SSEFrame, FachuanError>>, FachuanError>>
+    {
+        Box::pin(async move {
+            LiveCopilotAPI::regenerate(self, session_id, from_message_id, mode, agent).await
+        })
+    }
+
+    fn fetch_background<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<BackgroundOut, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_background(self, session_id).await })
+    }
+
+    fn submit_task<'a>(
+        &'a self,
+        message: &'a str,
+        title: &'a str,
+        scope: &'a SessionScope,
+    ) -> BoxFuture<'a, Result<AgentTaskReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::submit_task(self, message, title, scope).await })
+    }
+
+    fn cancel_task<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<TaskCancelReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::cancel_task(self, session_id).await })
+    }
+
+    fn task_status<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<AgentTaskReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::task_status(self, session_id).await })
+    }
+
+    fn fetch_skills(&self) -> BoxFuture<'_, Result<Vec<SkillOut>, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_skills(self).await })
+    }
+
+    fn toggle_skill<'a>(
+        &'a self,
+        key: &'a str,
+        enabled: bool,
+    ) -> BoxFuture<'a, Result<SkillToggleReceipt, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::toggle_skill(self, key, enabled).await })
+    }
+
+    fn fetch_usage<'a>(&'a self, days: i32) -> BoxFuture<'a, Result<UsageSummary, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_usage(self, days).await })
+    }
+
+    fn fetch_folder_entries<'a>(
+        &'a self,
+        scope: &'a SessionScope,
+        subpath: &'a str,
+    ) -> BoxFuture<'a, Result<FolderEntries, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::fetch_folder_entries(self, scope, subpath).await })
+    }
+
+    fn create_folder_ref<'a>(
+        &'a self,
+        session_id: &'a str,
+        kind: &'a str,
+        owner_id: i64,
+        subpath: &'a str,
+    ) -> BoxFuture<'a, Result<AttachmentReceipt, FachuanError>> {
+        Box::pin(async move {
+            LiveCopilotAPI::create_folder_ref(self, session_id, kind, owner_id, subpath).await
+        })
+    }
+
+    fn global_search<'a>(
+        &'a self,
+        query: &'a str,
+        limit: i32,
+    ) -> BoxFuture<'a, Result<GlobalSearchResult, FachuanError>> {
+        Box::pin(async move { LiveCopilotAPI::global_search(self, query, limit).await })
+    }
+
+    fn submit_ui_action_result<'a>(
+        &'a self,
+        call_id: &'a str,
+        outcome: &'a str,
+        code: &'a str,
+        detail: &'a str,
+        observed_location: &'a str,
+    ) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async move {
+            LiveCopilotAPI::submit_ui_action_result(
+                self,
+                call_id,
+                outcome,
+                code,
+                detail,
+                observed_location,
+            )
+            .await
+        })
+    }
+
+    fn submit_ui_snapshot<'a>(
+        &'a self,
+        request_id: &'a str,
+        state: &'a serde_json::Map<String, Value>,
+        route: &'a str,
+        note: Option<&'a str>,
+        available_actions: &'a [String],
+        blocked_actions: &'a [String],
+        private_state: &'a serde_json::Map<String, Value>,
+    ) -> BoxFuture<'a, Result<(), FachuanError>> {
+        Box::pin(async move {
+            LiveCopilotAPI::submit_ui_snapshot(
+                self,
+                request_id,
+                state,
+                route,
+                note,
+                available_actions,
+                blocked_actions,
+                private_state,
+            )
+            .await
+        })
+    }
 }
 
 // MARK: - Request / response DTOs
@@ -645,6 +1268,60 @@ struct QuestionAnswerBody<'a> {
 #[derive(Serialize)]
 struct RatingBody<'a> {
     rating: &'a str,
+}
+
+#[derive(Serialize)]
+struct SteerBody<'a> {
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct RegenerateBody<'a> {
+    from_message_id: i64,
+    mode: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agents: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct SubmitTaskBody<'a> {
+    message: &'a str,
+    title: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    case_id: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contract_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SkillToggleBody {
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+struct FolderRefBody<'a> {
+    kind: &'a str,
+    owner_id: i64,
+    subpath: &'a str,
+}
+
+#[derive(Serialize)]
+struct UiActionResultBody<'a> {
+    call_id: &'a str,
+    outcome: &'a str,
+    code: &'a str,
+    detail: &'a str,
+    observed_location: &'a str,
+}
+
+#[derive(Serialize)]
+struct UiSnapshotBody<'a> {
+    state: &'a serde_json::Map<String, Value>,
+    route: &'a str,
+    note: Option<&'a str>,
+    available_actions: &'a [String],
+    blocked_actions: &'a [String],
+    private_state: &'a serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1086,7 +1763,9 @@ mod tests {
             .expect("upload");
         assert_eq!(receipt.attachment_id, "att-1");
         let background = api.fetch_background("s-1").await.expect("background");
-        assert_eq!(background["session_id"], "s-1");
+        assert_eq!(background.session_id, "s-1");
+        assert_eq!(background.running, 0);
+        assert!(background.items.is_empty());
     }
 
     #[tokio::test]
@@ -1181,7 +1860,6 @@ mod tests {
         let new_access = future_jwt();
         let refresh_calls = Arc::new(AtomicUsize::new(0));
         let refresh_for_server = refresh_calls.clone();
-        let old_for_server = old_access.clone();
         let new_for_server = new_access.clone();
         let server = MockServer::start(move |req| match (req.method.as_str(), req.path.as_str()) {
             ("GET", path) if path.starts_with("/api/v1/agent/sessions") => {

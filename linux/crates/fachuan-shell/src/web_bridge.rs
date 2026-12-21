@@ -177,3 +177,21 @@ pub fn is_allowed(url: &Url, allowed: &HashSet<String>) -> bool {
 pub fn is_http_url(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
+
+/// Cloudflare Access login URL (`*.cloudflareaccess.com/cdn-cgi/access/login/<host>`).
+pub fn is_access_login_url(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host.to_ascii_lowercase().ends_with(".cloudflareaccess.com")
+        && url.path().starts_with("/cdn-cgi/access/login")
+}
+
+/// Whether two URLs share the same normalized origin.
+#[allow(dead_code)]
+pub fn same_origin(left: &Url, right: &Url) -> bool {
+    match (origin_key_of(left), origin_key_of(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}

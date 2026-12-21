@@ -1,229 +1,466 @@
-//! Native Bot tab: session list, message stream, composer and pending dialogs.
+//! Native Bot tab: orchestrates the session sidebar, message list and composer,
+//! owns the draft state, and executes store/API actions.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use fachuan_core::{
-    CopilotMessage, MessageRole, PendingApproval, PendingQuestion, QuestionAnswerItem, QuestionSpec,
-    SessionScope, ToolState,
+    AgentSession, AgentSpec, CopilotMessage, PendingApproval, PendingQuestion, QuestionAnswerItem,
+    ScopeKind, ScopeOption, SessionScope,
 };
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 
 use crate::app::AppContext;
+use crate::composer::{Composer, ComposerCallbacks};
+use crate::dialogs;
+use crate::export_dialog::{self, ExportKind};
+use crate::message_view::{MessageCallbacks, MessageList};
+use crate::parity::{self, QuickFilter};
+use crate::session_local::{self, SessionLocalState};
+use crate::session_sidebar::{SessionSidebar, SidebarCallbacks};
+use crate::skill_drawer;
+use crate::task_center;
+
+const SIDEBAR_WIDTH: i32 = 304;
+
+/// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via
+/// callbacks).
+#[derive(Clone)]
+pub struct BotState {
+    pub selected_scope: SessionScope,
+    pub draft_mode: bool,
+    pub draft: DraftState,
+    pub quick_filter: QuickFilter,
+    pub search_query: String,
+    pub local: SessionLocalState,
+    pub account_key: String,
+    pub account_display: String,
+    pub scope_options: Vec<ScopeOption>,
+    pub collapsed_groups: HashSet<String>,
+    pub expanded_groups: HashSet<String>,
+    pub archived_expanded: bool,
+}
+
+/// Composer run-config (backend / model / thinking level / background toggle).
+/// Text, quote, mentions and attachments live in the core `DraftBook` (the
+/// single source of truth) and are read back with `AppliedDraft::from_store`.
+#[derive(Clone, Default)]
+pub struct DraftState {
+    pub backend: String,
+    pub model: Option<String>,
+    pub thinking: Option<String>,
+    pub background: bool,
+}
+
+/// Snapshot of the core draft text for the current selection (chips are read
+/// straight from the store by the composer).
+#[derive(Clone, Default)]
+pub struct AppliedDraft {
+    pub text: String,
+}
+
+impl AppliedDraft {
+    pub fn from_store(store: &fachuan_core::CopilotStore) -> Self {
+        Self {
+            text: store.draft().text,
+        }
+    }
+}
+
+impl BotState {
+    fn new() -> Self {
+        Self {
+            selected_scope: SessionScope::chat(),
+            draft_mode: true,
+            draft: DraftState::default(),
+            quick_filter: QuickFilter::Recent,
+            search_query: String::new(),
+            local: SessionLocalState::default(),
+            account_key: String::new(),
+            account_display: "未登录".to_string(),
+            scope_options: Vec::new(),
+            collapsed_groups: HashSet::new(),
+            expanded_groups: HashSet::new(),
+            archived_expanded: false,
+        }
+    }
+}
+
+/// Results of async actions that need to touch GTK widgets on the main thread.
+#[allow(dead_code)]
+enum BotOutcome {
+    Notice(String),
+    ClearComposer,
+    Sent {
+        session_id: String,
+        scope: SessionScope,
+        notice: Option<String>,
+    },
+    Failed(String),
+}
 
 #[derive(Clone)]
 pub struct BotTab {
     pub root: gtk4::Paned,
     ctx: Arc<AppContext>,
     window: libadwaita::ApplicationWindow,
-    session_list: gtk4::ListBox,
-    messages_box: gtk4::Box,
-    messages_scroll: gtk4::ScrolledWindow,
-    context_label: gtk4::Label,
-    input_view: gtk4::TextView,
-    send_button: gtk4::Button,
-    error_label: gtk4::Label,
-    session_ids: Rc<RefCell<Vec<String>>>,
-    rebuilding_sessions: Rc<Cell<bool>>,
+    state: Rc<RefCell<BotState>>,
+    sidebar: Rc<SessionSidebar>,
+    messages: Rc<MessageList>,
+    composer: Composer,
+    title_label: gtk4::Label,
+    streaming_box: gtk4::Box,
+    notice_label: gtk4::Label,
+    notice_generation: Rc<RefCell<u64>>,
     approval_dialog: Rc<RefCell<Option<(String, gtk4::Window)>>>,
     question_dialog: Rc<RefCell<Option<(String, gtk4::Window)>>>,
-    cached_button: Rc<RefCell<String>>,
-    cached_context: Rc<RefCell<String>>,
-    cached_error: Rc<RefCell<Option<String>>>,
+    cached_title: Rc<RefCell<String>>,
+    outcome_tx: async_channel::Sender<BotOutcome>,
+    outcome_rx: async_channel::Receiver<BotOutcome>,
+}
+
+fn bot_cb<T: 'static>(
+    slot: &Rc<RefCell<Option<BotTab>>>,
+    handler: impl Fn(&BotTab, T) + 'static,
+) -> Rc<dyn Fn(T)> {
+    let slot = slot.clone();
+    Rc::new(move |value: T| {
+        let bot = slot.borrow().clone();
+        if let Some(bot) = bot {
+            handler(&bot, value);
+        }
+    })
+}
+
+fn bot_cb0(
+    slot: &Rc<RefCell<Option<BotTab>>>,
+    handler: impl Fn(&BotTab) + 'static,
+) -> Rc<dyn Fn()> {
+    let slot = slot.clone();
+    Rc::new(move || {
+        let bot = slot.borrow().clone();
+        if let Some(bot) = bot {
+            handler(&bot);
+        }
+    })
 }
 
 impl BotTab {
+    pub fn clear_action_message(&self) {
+        self.ctx.store.dismiss_error();
+        self.notice_label.set_text("");
+        self.notice_label.set_visible(false);
+    }
+
     pub fn new(window: &libadwaita::ApplicationWindow, ctx: Arc<AppContext>) -> Self {
+        let state = Rc::new(RefCell::new(BotState::new()));
+        let slot: Rc<RefCell<Option<BotTab>>> = Rc::new(RefCell::new(None));
+        let (outcome_tx, outcome_rx) = async_channel::unbounded::<BotOutcome>();
+
         let root = gtk4::Paned::new(Orientation::Horizontal);
-        root.set_position(280);
+        root.set_position(SIDEBAR_WIDTH);
         root.set_resize_start_child(false);
         root.set_shrink_start_child(false);
         root.set_hexpand(true);
         root.set_vexpand(true);
 
-        // Left: session sidebar.
-        let sidebar = gtk4::Box::new(Orientation::Vertical, 8);
-        sidebar.set_size_request(280, -1);
+        // Chat column: session bar + notice + messages + composer.
+        let chat_column = gtk4::Box::new(Orientation::Vertical, 0);
+        chat_column.set_hexpand(true);
+        chat_column.set_vexpand(true);
 
-        let sidebar_header = gtk4::Box::new(Orientation::Horizontal, 8);
-        sidebar_header.set_margin_top(8);
-        sidebar_header.set_margin_bottom(8);
-        sidebar_header.set_margin_start(10);
-        sidebar_header.set_margin_end(10);
-        let sessions_title = gtk4::Label::new(Some("会话"));
-        sessions_title.add_css_class("heading");
-        sessions_title.set_xalign(0.0);
-        sessions_title.set_hexpand(true);
-        let new_button = gtk4::Button::with_label("新对话");
-        new_button.add_css_class("suggested-action");
-        {
-            let store = ctx.store.clone();
-            let runtime = ctx.runtime.handle().clone();
-            new_button.connect_clicked(move |_| {
-                let store = store.clone();
-                runtime.spawn(async move {
-                    if let Some(session) =
-                        store.create_session("", None, SessionScope::chat()).await
-                    {
-                        store.load_sessions().await;
-                        store.select_session(&session.session_id).await;
-                    }
-                });
-            });
-        }
-        sidebar_header.append(&sessions_title);
-        sidebar_header.append(&new_button);
-        sidebar.append(&sidebar_header);
+        let session_bar = gtk4::Box::new(Orientation::Horizontal, 8);
+        session_bar.set_margin_top(6);
+        session_bar.set_margin_bottom(6);
+        session_bar.set_margin_start(10);
+        session_bar.set_margin_end(10);
 
-        let session_list = gtk4::ListBox::new();
-        session_list.set_selection_mode(gtk4::SelectionMode::Single);
-        let session_scroll = gtk4::ScrolledWindow::new();
-        session_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        session_scroll.set_vexpand(true);
-        session_scroll.set_child(Some(&session_list));
-        sidebar.append(&session_scroll);
-        root.set_start_child(Some(&sidebar));
+        let sidebar_toggle = gtk4::Button::with_label("☰");
+        sidebar_toggle.add_css_class("flat");
+        sidebar_toggle.set_tooltip_text(Some("折叠/展开会话列表"));
+        session_bar.append(&sidebar_toggle);
 
-        // Right: messages + composer.
-        let right = gtk4::Box::new(Orientation::Vertical, 0);
-        right.set_hexpand(true);
-        right.set_vexpand(true);
+        let title_label = gtk4::Label::new(Some("新对话"));
+        title_label.add_css_class("heading");
+        title_label.set_xalign(0.0);
+        title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        title_label.set_hexpand(true);
+        session_bar.append(&title_label);
 
-        let context_label = gtk4::Label::new(None);
-        context_label.add_css_class("dim-label");
-        context_label.set_xalign(1.0);
-        context_label.set_margin_top(8);
-        context_label.set_margin_bottom(4);
-        context_label.set_margin_start(12);
-        context_label.set_margin_end(12);
-        context_label.set_visible(false);
-        right.append(&context_label);
+        let streaming_box = gtk4::Box::new(Orientation::Horizontal, 4);
+        streaming_box.set_visible(false);
+        let streaming_spinner = gtk4::Spinner::new();
+        streaming_spinner.start();
+        let streaming_label = gtk4::Label::new(Some("生成中"));
+        streaming_label.add_css_class("dim-label");
+        streaming_box.append(&streaming_spinner);
+        streaming_box.append(&streaming_label);
+        session_bar.append(&streaming_box);
 
-        let messages_box = gtk4::Box::new(Orientation::Vertical, 6);
-        messages_box.set_valign(Align::Start);
-        let messages_scroll = gtk4::ScrolledWindow::new();
-        messages_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        messages_scroll.set_vexpand(true);
-        messages_scroll.set_hexpand(true);
-        messages_scroll.set_child(Some(&messages_box));
-        right.append(&messages_scroll);
+        let export_button = gtk4::MenuButton::new();
+        export_button.set_icon_name("document-save-symbolic");
+        export_button.add_css_class("flat");
+        export_button.set_tooltip_text(Some("导出 / 复制会话"));
+        session_bar.append(&export_button);
+        chat_column.append(&session_bar);
 
-        let error_label = gtk4::Label::new(None);
-        error_label.add_css_class("error");
-        error_label.set_wrap(true);
-        error_label.set_xalign(0.0);
-        error_label.set_margin_start(12);
-        error_label.set_margin_end(12);
-        error_label.set_margin_top(4);
-        error_label.set_visible(false);
-        right.append(&error_label);
+        let notice_label = gtk4::Label::new(None);
+        notice_label.add_css_class("dim-label");
+        notice_label.set_xalign(0.0);
+        notice_label.set_margin_start(14);
+        notice_label.set_margin_end(14);
+        notice_label.set_wrap(true);
+        notice_label.set_visible(false);
+        chat_column.append(&notice_label);
 
-        let input_area = gtk4::Box::new(Orientation::Vertical, 6);
-        input_area.set_margin_top(8);
-        input_area.set_margin_bottom(12);
-        input_area.set_margin_start(12);
-        input_area.set_margin_end(12);
+        // Sidebar callbacks.
+        let sidebar_callbacks = SidebarCallbacks {
+            on_select_session: bot_cb(&slot, |bot, id: String| bot.select_session(&id)),
+            on_new_draft: bot_cb(&slot, |bot, scope: SessionScope| bot.new_draft(scope)),
+            on_changed: bot_cb0(&slot, BotTab::refresh_ui),
+            on_logout: {
+                let auth = ctx.auth.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move || {
+                    let auth = auth.clone();
+                    runtime.spawn(async move {
+                        auth.logout().await;
+                    });
+                })
+            },
+            on_rename: bot_cb(&slot, |bot, session: AgentSession| bot.rename_session(session)),
+            on_delete: bot_cb(&slot, |bot, session: AgentSession| bot.delete_session(session)),
+        };
+        let sidebar = Rc::new(SessionSidebar::new(
+            ctx.clone(),
+            state.clone(),
+            sidebar_callbacks,
+        ));
 
-        let input_view = gtk4::TextView::new();
-        input_view.set_wrap_mode(gtk4::WrapMode::WordChar);
-        input_view.set_top_margin(8);
-        input_view.set_bottom_margin(8);
-        input_view.set_left_margin(10);
-        input_view.set_right_margin(10);
-        let input_scroll = gtk4::ScrolledWindow::new();
-        input_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        input_scroll.set_min_content_height(84);
-        input_scroll.set_max_content_height(160);
-        input_scroll.set_hexpand(true);
-        input_scroll.set_child(Some(&input_view));
-        input_area.append(&input_scroll);
+        // Message list callbacks.
+        let message_callbacks = MessageCallbacks {
+            on_edit_resend: bot_cb(&slot, |bot, message: CopilotMessage| bot.edit_resend(message)),
+            on_copy_new_session: bot_cb(&slot, |bot, message: CopilotMessage| {
+                bot.copy_to_new_session(message)
+            }),
+            on_regenerate: bot_cb(&slot, |bot, message: CopilotMessage| bot.regenerate(message)),
+            on_continue: bot_cb(&slot, |bot, message: CopilotMessage| bot.continue_answer(message)),
+            on_approve: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move |approval_id: String, approved: bool, reason: String| {
+                    let store = store.clone();
+                    let approval_id = approval_id.clone();
+                    runtime.spawn(async move {
+                        store.approve(&approval_id, approved, &reason).await;
+                    });
+                })
+            },
+            on_answer: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(
+                    move |question_id: String, answers: Vec<QuestionAnswerItem>, skipped: bool| {
+                        let store = store.clone();
+                        let question_id = question_id.clone();
+                        runtime.spawn(async move {
+                            store.answer(&question_id, answers, skipped).await;
+                        });
+                    },
+                )
+            },
+            on_cancel_tool: bot_cb(&slot, |bot, tool_call_id: String| {
+                bot.cancel_tool(tool_call_id)
+            }),
+            on_rate: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move |message_id: i64, rating: &'static str| {
+                    let store = store.clone();
+                    runtime.spawn(async move {
+                        store.rate(message_id, rating).await;
+                    });
+                })
+            },
+            on_load_older: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move || {
+                    let store = store.clone();
+                    runtime.spawn(async move {
+                        store.load_older_history().await;
+                    });
+                })
+            },
+            on_notice: bot_cb(&slot, |bot, message: String| bot.show_notice(message)),
+            on_open_approval_window: bot_cb(&slot, |bot, approval: PendingApproval| {
+                bot.open_approval_dialog(approval)
+            }),
+            on_open_question_window: bot_cb(&slot, |bot, question: PendingQuestion| {
+                bot.open_question_dialog(question)
+            }),
+        };
+        let messages = Rc::new(MessageList::new(ctx.clone(), message_callbacks));
 
-        let input_row = gtk4::Box::new(Orientation::Horizontal, 8);
-        let hint = gtk4::Label::new(Some("Ctrl+Enter 发送 · Enter 换行"));
-        hint.add_css_class("dim-label");
-        hint.set_xalign(0.0);
-        hint.set_hexpand(true);
-        let send_button = gtk4::Button::with_label("发送");
-        send_button.add_css_class("suggested-action");
-        input_row.append(&hint);
-        input_row.append(&send_button);
-        input_area.append(&input_row);
-        right.append(&input_area);
-
-        root.set_end_child(Some(&right));
+        // Composer callbacks.
+        let composer_callbacks = ComposerCallbacks {
+            on_send: bot_cb0(&slot, BotTab::send_draft),
+            on_stop: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move || {
+                    let store = store.clone();
+                    runtime.spawn(async move {
+                        store.stop().await;
+                    });
+                })
+            },
+            on_steer: bot_cb(&slot, |bot, text: String| bot.steer(text, false)),
+            on_follow_up: bot_cb(&slot, |bot, text: String| bot.steer(text, true)),
+            on_compact: {
+                let store = ctx.store.clone();
+                let runtime = ctx.runtime.handle().clone();
+                Rc::new(move || {
+                    let store = store.clone();
+                    runtime.spawn(async move {
+                        store.compact().await;
+                    });
+                })
+            },
+            on_open_skills: bot_cb0(&slot, BotTab::open_skill_drawer),
+            on_pick_mention: Rc::new(|_: fachuan_core::mention::MentionCandidate| {}),
+            on_changed: bot_cb0(&slot, BotTab::refresh_ui),
+            on_notice: bot_cb(&slot, |bot, message: String| bot.show_notice(message)),
+        };
+        let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
 
         let bot = Self {
-            root,
+            root: root.clone(),
             ctx,
             window: window.clone(),
-            session_list,
-            messages_box,
-            messages_scroll,
-            context_label,
-            input_view,
-            send_button,
-            error_label,
-            session_ids: Rc::new(RefCell::new(Vec::new())),
-            rebuilding_sessions: Rc::new(Cell::new(false)),
+            state,
+            sidebar,
+            messages,
+            composer,
+            title_label,
+            streaming_box,
+            notice_label,
+            notice_generation: Rc::new(RefCell::new(0)),
             approval_dialog: Rc::new(RefCell::new(None)),
             question_dialog: Rc::new(RefCell::new(None)),
-            cached_button: Rc::new(RefCell::new(String::new())),
-            cached_context: Rc::new(RefCell::new(String::new())),
-            cached_error: Rc::new(RefCell::new(None)),
+            cached_title: Rc::new(RefCell::new(String::new())),
+            outcome_tx,
+            outcome_rx,
         };
+        *slot.borrow_mut() = Some(bot.clone());
 
-        // Wire session selection.
+        let messages_root = bot.messages.root.clone();
+        chat_column.append(&messages_root);
+
+        let clamp = libadwaita::Clamp::new();
+        clamp.set_maximum_size(780);
+        clamp.set_tightening_threshold(680);
+        clamp.set_hexpand(true);
+        clamp.set_margin_start(12);
+        clamp.set_margin_end(12);
+        clamp.set_margin_bottom(12);
+        clamp.set_child(Some(&bot.composer.root));
+        chat_column.append(&clamp);
+
         {
-            let bot = bot.clone();
-            bot.session_list.connect_row_selected(move |_, row| {
-                if bot.rebuilding_sessions.get() {
-                    return;
-                }
-                let Some(row) = row else {
-                    return;
-                };
-                let index = row.index();
-                if index < 0 {
-                    return;
-                }
-                let session_id = {
-                    let ids = bot.session_ids.borrow();
-                    ids.get(index as usize).cloned()
-                };
-                if let Some(session_id) = session_id {
-                    let store = bot.ctx.store.clone();
-                    bot.ctx.runtime.spawn(async move {
-                        store.select_session(&session_id).await;
-                    });
+            let root = root.clone();
+            sidebar_toggle.connect_clicked(move |_| {
+                if root.position() > 0 {
+                    root.set_position(0);
+                } else {
+                    root.set_position(SIDEBAR_WIDTH);
                 }
             });
         }
 
-        // Wire send button and Ctrl+Enter.
+        // Export menu.
         {
-            let bot_click = bot.clone();
-            bot.send_button.connect_clicked(move |_| {
-                bot_click.send_clicked();
-            });
-            let key_controller = gtk4::EventControllerKey::new();
-            key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            let bot_key = bot.clone();
-            key_controller.connect_key_pressed(move |_, key, _, state| {
-                if state.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-                    && (key == gtk4::gdk::Key::Return || key == gtk4::gdk::Key::KP_Enter)
-                {
-                    bot_key.send_clicked();
-                    return glib::Propagation::Stop;
+            let slot = slot.clone();
+            let popover = gtk4::Popover::new();
+            let menu = gtk4::Box::new(Orientation::Vertical, 2);
+            menu.set_margin_top(6);
+            menu.set_margin_bottom(6);
+            menu.set_margin_start(6);
+            menu.set_margin_end(6);
+            for (label, kind) in [
+                ("导出 Markdown…", Some(ExportKind::Markdown)),
+                ("导出纯文本…", Some(ExportKind::PlainText)),
+                ("复制纯文本", None),
+            ] {
+                let button = gtk4::Button::with_label(label);
+                button.add_css_class("flat");
+                button.set_halign(Align::Fill);
+                if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
+                    inner.set_xalign(0.0);
                 }
-                glib::Propagation::Proceed
-            });
-            bot.input_view.add_controller(key_controller);
+                let popover_ref = popover.clone();
+                let slot = slot.clone();
+                button.connect_clicked(move |_| {
+                    popover_ref.popdown();
+                    let bot = slot.borrow().clone();
+                    if let Some(bot) = bot {
+                        bot.export_session(kind);
+                    }
+                });
+                menu.append(&button);
+            }
+            popover.set_child(Some(&menu));
+            export_button.set_popover(Some(&popover));
         }
+
+        root.set_start_child(Some(&bot.sidebar.root));
+        root.set_end_child(Some(&chat_column));
 
         bot.update_state();
         bot
+    }
+
+    // MARK: - Account / lifecycle
+
+    pub fn set_account(&self, username: &str, display: &str) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.account_key = username.to_string();
+            state.account_display = display.to_string();
+            state.local = session_local::load(username);
+            state.draft_mode = true;
+            state.selected_scope = SessionScope::chat();
+            state.draft = DraftState::default();
+            state.collapsed_groups.clear();
+            state.expanded_groups.clear();
+            state.archived_expanded = false;
+        }
+        self.sync_composer_from_store();
+        self.composer.refresh_controls();
+        self.refresh_ui();
+    }
+
+    pub fn reset_on_logout(&self) {
+        self.close_dialogs();
+        {
+            let mut state = self.state.borrow_mut();
+            state.account_key.clear();
+            state.account_display = "未登录".to_string();
+            state.local = SessionLocalState::default();
+            state.draft_mode = true;
+            state.selected_scope = SessionScope::chat();
+            state.draft = DraftState::default();
+            state.scope_options.clear();
+            state.quick_filter = QuickFilter::Recent;
+            state.search_query = String::new();
+        }
+        self.composer.clear_text();
+        self.sidebar.clear_search();
+        self.cached_title.replace(String::new());
+        self.refresh_ui();
     }
 
     pub fn close_dialogs(&self) {
@@ -235,171 +472,181 @@ impl BotTab {
         }
     }
 
-    fn send_clicked(&self) {
-        if self.ctx.store.is_streaming() {
-            let store = self.ctx.store.clone();
-            self.ctx.runtime.spawn(async move {
-                store.stop().await;
-            });
-            return;
-        }
-        let buffer = self.input_view.buffer();
-        let (start, end) = buffer.bounds();
-        let text = buffer.text(&start, &end, false).trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        buffer.set_text("");
-        let store = self.ctx.store.clone();
-        self.ctx.runtime.spawn(async move {
-            let _ = store.send(text, Vec::new()).await;
-        });
+    pub fn focus_search(&self) {
+        self.sidebar.focus_search();
     }
 
+    pub fn new_draft_in_current_scope(&self) {
+        let scope = self.state.borrow().selected_scope.clone();
+        self.new_draft(scope);
+    }
+
+    pub fn apply_scope_options(&self, options: Vec<ScopeOption>) {
+        self.state.borrow_mut().scope_options = options;
+        self.refresh_ui();
+    }
+
+    pub fn refresh_backends(&self) {
+        self.composer.refresh_controls();
+    }
+
+    // MARK: - Store event hooks
+
     pub fn reload_sessions(&self) {
-        let sessions = self.ctx.store.sessions();
-        let active = self.ctx.store.active_session_id();
-
-        self.rebuilding_sessions.set(true);
-        self.session_list.remove_all();
-        let mut ids = Vec::with_capacity(sessions.len());
-        let mut active_row: Option<gtk4::ListBoxRow> = None;
-
-        for session in sessions {
-            let session_id = session.session_id.clone();
-            ids.push(session_id.clone());
-
-            let row = gtk4::ListBoxRow::new();
-            let row_box = gtk4::Box::new(Orientation::Horizontal, 6);
-            row_box.set_margin_top(6);
-            row_box.set_margin_bottom(6);
-            row_box.set_margin_start(8);
-            row_box.set_margin_end(8);
-
-            let text_box = gtk4::Box::new(Orientation::Vertical, 2);
-            text_box.set_hexpand(true);
-
-            let title_text = if session.title.trim().is_empty() {
-                "新对话"
-            } else {
-                session.title.trim()
-            };
-            let title_label = gtk4::Label::new(Some(title_text));
-            title_label.set_xalign(0.0);
-            title_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            title_label.set_max_width_chars(24);
-            text_box.append(&title_label);
-
-            let subtitle_text = if !session.updated_at.is_empty() {
-                session.updated_at.clone()
-            } else {
-                session.status.clone()
-            };
-            if !subtitle_text.is_empty() {
-                let subtitle_label = gtk4::Label::new(Some(&subtitle_text));
-                subtitle_label.add_css_class("dim-label");
-                subtitle_label.set_xalign(0.0);
-                subtitle_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-                subtitle_label.set_max_width_chars(28);
-                text_box.append(&subtitle_label);
-            }
-
-            let delete_button = gtk4::Button::with_label("×");
-            delete_button.add_css_class("flat");
-            delete_button.set_valign(Align::Center);
-            delete_button.set_tooltip_text(Some("删除会话"));
-            {
-                let store = self.ctx.store.clone();
-                let runtime = self.ctx.runtime.handle().clone();
-                let session_id = session_id.clone();
-                delete_button.connect_clicked(move |_| {
-                    let store = store.clone();
-                    let session_id = session_id.clone();
-                    runtime.spawn(async move {
-                        store.delete_session(&session_id).await;
-                        store.load_sessions().await;
-                    });
-                });
-            }
-
-            row_box.append(&text_box);
-            row_box.append(&delete_button);
-            row.set_child(Some(&row_box));
-            self.session_list.append(&row);
-
-            if active.as_deref() == Some(session_id.as_str()) {
-                active_row = Some(row);
-            }
-        }
-
-        *self.session_ids.borrow_mut() = ids;
-        if let Some(row) = active_row {
-            self.session_list.select_row(Some(&row));
-        }
-        self.rebuilding_sessions.set(false);
+        self.refresh_ui();
     }
 
     pub fn reload_messages(&self) {
-        while let Some(child) = self.messages_box.first_child() {
-            self.messages_box.remove(&child);
-        }
-        for message in self.ctx.store.messages() {
-            let widget = build_message_widget(&message);
-            self.messages_box.append(&widget);
-        }
-        self.refresh_context_label();
-        let adjustment = self.messages_scroll.vadjustment();
-        glib::idle_add_local_once(move || {
-            let target = (adjustment.upper() - adjustment.page_size()).max(0.0);
-            adjustment.set_value(target);
-        });
+        self.update_state();
     }
 
-    fn refresh_context_label(&self) {
-        let (used, total) = self.ctx.store.context();
-        let text = match (used, total) {
-            (Some(used), Some(total)) => format!("上下文 {used} / {total}"),
-            (Some(used), None) => format!("上下文 {used}"),
-            _ => String::new(),
-        };
-        if *self.cached_context.borrow() != text {
-            self.cached_context.replace(text.clone());
-            self.context_label.set_text(&text);
-            self.context_label.set_visible(!text.is_empty());
+    pub fn handle_approvals(&self) {
+        let pending = self.active_approvals();
+        if let Some((id, dialog)) = self.approval_dialog.borrow().as_ref() {
+            if !pending.iter().any(|approval| &approval.approval_id == id) {
+                dialog.close();
+                self.approval_dialog.borrow_mut().take();
+            }
         }
+        self.update_state();
     }
 
+    pub fn handle_questions(&self) {
+        let pending = self.active_questions();
+        if let Some((id, dialog)) = self.question_dialog.borrow().as_ref() {
+            if !pending.iter().any(|question| &question.question_id == id) {
+                dialog.close();
+                self.question_dialog.borrow_mut().take();
+            }
+        }
+        self.update_state();
+    }
+
+    /// Called from the 50ms UI poll: pushes store snapshots into the widgets.
     pub fn update_state(&self) {
-        let streaming = self.ctx.store.is_streaming();
-        let button_text = if streaming { "停止" } else { "发送" };
-        if *self.cached_button.borrow() != button_text {
-            self.cached_button.replace(button_text.to_string());
-            self.send_button.set_label(button_text);
-            if streaming {
-                self.send_button.remove_css_class("suggested-action");
-                self.send_button.add_css_class("destructive-action");
+        self.drain_outcomes();
+        // A local draft that was just sent creates a session in the core store:
+        // follow the selection so the UI leaves draft mode.
+        {
+            let active = self.ctx.store.active_session_id();
+            let mut state = self.state.borrow_mut();
+            if state.draft_mode && active.is_some() {
+                state.draft_mode = false;
+                if let Some(session) = active.and_then(|id| {
+                    self.ctx
+                        .store
+                        .sessions()
+                        .into_iter()
+                        .find(|session| session.session_id == id)
+                }) {
+                    state.selected_scope = scope_of_session(&session);
+                }
+            } else if !state.draft_mode && active.is_none() {
+                state.draft_mode = true;
+            }
+        }
+        let (draft_mode, scope_label) = {
+            let state = self.state.borrow();
+            (state.draft_mode, parity::scope_label(&state.selected_scope))
+        };
+        self.messages.refresh(draft_mode, &scope_label);
+        self.messages.tick();
+        self.composer.update_state();
+        self.refresh_title();
+        self.refresh_sidebar();
+        self.refresh_streaming_indicator();
+    }
+
+    fn drain_outcomes(&self) {
+        while let Ok(outcome) = self.outcome_rx.try_recv() {
+            match outcome {
+                BotOutcome::Notice(message) => self.show_notice(message),
+                BotOutcome::ClearComposer => self.composer.clear_text(),
+                BotOutcome::Failed(message) => self.show_notice(message),
+                BotOutcome::Sent {
+                    session_id,
+                    scope,
+                    notice,
+                } => {
+                    self.enter_session(&session_id, &scope);
+                    self.composer.clear_text();
+                    self.after_send_clear();
+                    if let Some(notice) = notice {
+                        self.show_notice(notice);
+                    }
+                }
+            }
+        }
+    }
+
+    fn refresh_ui(&self) {
+        self.refresh_sidebar();
+        self.refresh_title();
+        self.composer.update_state();
+        let (draft_mode, scope_label) = {
+            let state = self.state.borrow();
+            (state.draft_mode, parity::scope_label(&state.selected_scope))
+        };
+        self.messages.refresh(draft_mode, &scope_label);
+    }
+
+    fn refresh_sidebar(&self) {
+        let sessions = self.ctx.store.sessions();
+        let draft_mode = self.state.borrow().draft_mode;
+        let active = if draft_mode {
+            None
+        } else {
+            self.ctx.store.active_session_id()
+        };
+        let mut pending_ids: HashSet<String> = HashSet::new();
+        for approval in self.ctx.store.approvals() {
+            if let Some(session_id) = approval.session_id {
+                pending_ids.insert(session_id);
+            }
+        }
+        for question in self.ctx.store.questions() {
+            if !question.session_id.is_empty() {
+                pending_ids.insert(question.session_id);
+            }
+        }
+        let mut running_ids: HashSet<String> = HashSet::new();
+        if self.ctx.store.is_streaming() {
+            if let Some(active_id) = self.ctx.store.active_session_id() {
+                running_ids.insert(active_id);
+            }
+        }
+        self.sidebar
+            .refresh(&sessions, active.as_deref(), &pending_ids, &running_ids);
+    }
+
+    fn refresh_title(&self) {
+        let title = {
+            let state = self.state.borrow();
+            if state.draft_mode {
+                format!("新对话 · {}", parity::scope_label(&state.selected_scope))
             } else {
-                self.send_button.remove_css_class("destructive-action");
-                self.send_button.add_css_class("suggested-action");
+                self.ctx
+                    .store
+                    .active_session_id()
+                    .and_then(|id| {
+                        self.ctx
+                            .store
+                            .sessions()
+                            .into_iter()
+                            .find(|session| session.session_id == id)
+                    })
+                    .map(|session| parity::display_title(&session))
+                    .unwrap_or_else(|| "会话".to_string())
             }
+        };
+        if *self.cached_title.borrow() != title {
+            self.cached_title.replace(title.clone());
+            self.title_label.set_text(&title);
         }
+    }
 
-        let error = self.ctx.store.last_error().filter(|value| !value.is_empty());
-        if *self.cached_error.borrow() != error {
-            self.cached_error.replace(error.clone());
-            match error {
-                Some(message) => {
-                    self.error_label.set_text(&message);
-                    self.error_label.set_visible(true);
-                }
-                None => {
-                    self.error_label.set_text("");
-                    self.error_label.set_visible(false);
-                }
-            }
-        }
-
-        self.refresh_context_label();
+    fn refresh_streaming_indicator(&self) {
+        self.streaming_box.set_visible(self.ctx.store.is_streaming());
     }
 
     fn active_approvals(&self) -> Vec<PendingApproval> {
@@ -422,37 +669,414 @@ impl BotTab {
             .store
             .questions()
             .into_iter()
-            .filter(|question| match &active {
-                Some(active_id) => question.session_id == *active_id,
-                None => false,
-            })
+            .filter(|question| active.as_deref() == Some(question.session_id.as_str()))
             .collect()
     }
 
-    pub fn handle_approvals(&self) {
-        let pending = self.active_approvals();
-        let Some(first) = pending.first() else {
-            if let Some((_, dialog)) = self.approval_dialog.borrow_mut().take() {
-                dialog.close();
+    // MARK: - Notices
+
+    pub fn show_notice(&self, message: impl Into<String>) {
+        let text = message.into();
+        self.notice_label.set_text(&text);
+        self.notice_label.set_visible(true);
+        let generation = {
+            let mut generation = self.notice_generation.borrow_mut();
+            *generation = generation.wrapping_add(1);
+            *generation
+        };
+        let label = self.notice_label.clone();
+        let counter = self.notice_generation.clone();
+        glib::timeout_add_seconds_local_once(4, move || {
+            if *counter.borrow() == generation {
+                label.set_visible(false);
             }
+        });
+    }
+
+    // MARK: - Session actions
+
+    /// Flush the composer text into the core draft (debounced on edit, forced
+    /// on switch/send/logout).
+    fn save_current_text(&self) {
+        let text = self.composer.text();
+        let owner = self.ctx.store.draft_owner();
+        if self.ctx.store.draft().text != text {
+            self.ctx.store.set_draft_text(&text, &owner);
+        }
+        self.ctx.store.flush_drafts();
+    }
+
+    /// Pull the core draft (text + chips) into the composer widgets.
+    fn sync_composer_from_store(&self) {
+        let draft = AppliedDraft::from_store(&self.ctx.store);
+        if self.composer.text() != draft.text {
+            self.composer.set_text(&draft.text);
+        }
+        self.composer.refresh_mentions_display();
+    }
+
+    fn select_session(&self, session_id: &str) {
+        self.save_current_text();
+        {
+            let mut state = self.state.borrow_mut();
+            state.draft_mode = false;
+            let session = self
+                .ctx
+                .store
+                .sessions()
+                .into_iter()
+                .find(|session| session.session_id == session_id);
+            if let Some(session) = session {
+                state.selected_scope = scope_of_session(&session);
+                let account = state.account_key.clone();
+                state.local.mark_read(&session.session_id, &session.updated_at);
+                if !account.is_empty() {
+                    session_local::save(&account, &state.local);
+                }
+            }
+        }
+        // Synchronous selection first so the store draft switches immediately;
+        // the history load follows on the tokio runtime.
+        if self.ctx.store.begin_selection(session_id) {
+            self.sync_composer_from_store();
+            let store = self.ctx.store.clone();
+            let session_id = session_id.to_string();
+            self.ctx.runtime.spawn(async move {
+                store.finish_selection(&session_id).await;
+            });
+        }
+        self.refresh_ui();
+    }
+
+    fn new_draft(&self, scope: SessionScope) {
+        self.save_current_text();
+        {
+            let mut state = self.state.borrow_mut();
+            state.draft_mode = true;
+            state.selected_scope = scope.clone();
+        }
+        self.ctx.store.start_draft(scope);
+        self.sync_composer_from_store();
+        self.composer.focus_input();
+        self.refresh_ui();
+    }
+
+    fn rename_session(&self, session: AgentSession) {
+        let store = self.ctx.store.clone();
+        let runtime = self.ctx.runtime.handle().clone();
+        dialogs::rename_dialog(&self.window, &parity::display_title(&session), move |title| {
+            let store = store.clone();
+            let session_id = session.session_id.clone();
+            runtime.spawn(async move {
+                store.rename_session(&session_id, &title).await;
+            });
+        });
+    }
+
+    fn delete_session(&self, session: AgentSession) {
+        let store = self.ctx.store.clone();
+        let runtime = self.ctx.runtime.handle().clone();
+        let session_id = session.session_id.clone();
+        let bot = self.clone();
+        dialogs::confirm_dialog(
+            Some(self.window.clone().upcast::<gtk4::Window>()),
+            "删除会话",
+            &format!(
+                "确定删除会话「{}」？该操作不可恢复。",
+                parity::display_title(&session)
+            ),
+            "删除",
+            move || {
+                let store = store.clone();
+                let session_id_for_task = session_id.clone();
+                runtime.spawn(async move {
+                    store.delete_session(&session_id_for_task).await;
+                });
+                if bot.ctx.store.active_session_id().as_deref() == Some(session_id.as_str()) {
+                    bot.new_draft_in_current_scope();
+                }
+            },
+        );
+    }
+
+    // MARK: - Composer actions
+
+    fn active_scope(&self) -> SessionScope {
+        let state = self.state.borrow();
+        if state.draft_mode {
+            return state.selected_scope.clone();
+        }
+        self.ctx
+            .store
+            .active_session_id()
+            .and_then(|id| {
+                self.ctx
+                    .store
+                    .sessions()
+                    .into_iter()
+                    .find(|session| session.session_id == id)
+            })
+            .map(|session| scope_of_session(&session))
+            .unwrap_or_else(|| state.selected_scope.clone())
+    }
+
+    fn send_draft(&self) {
+        let text = self.composer.text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.ctx.store.is_streaming() {
+            self.show_notice("正在生成中，请等待完成或停止");
+            return;
+        }
+        // Push the composer text and the run-config into the core store, then
+        // let the core draft pipeline validate, freeze and send.
+        let (draft_state, draft_mode) = {
+            let state = self.state.borrow();
+            (state.draft.clone(), state.draft_mode)
+        };
+        let owner = self.ctx.store.draft_owner();
+        if self.ctx.store.draft().text != text {
+            self.ctx.store.set_draft_text(&text, &owner);
+        }
+        // Scope: a session-bound selection resolves from the session list; a
+        // local draft already carries its scope in the DraftBook.
+        if !draft_mode && self.ctx.store.current_scope().is_none() {
+            if let Some(session) = self
+                .ctx
+                .store
+                .active_session_id()
+                .and_then(|id| {
+                    self.ctx
+                        .store
+                        .sessions()
+                        .into_iter()
+                        .find(|session| session.session_id == id)
+                })
+            {
+                let scope = scope_of_session(&session);
+                if scope.kind != ScopeKind::Chat {
+                    // Selecting the session again through the store carries the
+                    // scope; a chat session has no scope anchor to apply.
+                    let _ = scope;
+                }
+            }
+        }
+        // Agent selection: multi-lane via selected_agents, else backend/model/thinking.
+        if draft_state.backend.is_empty() {
+            self.ctx.store.set_selected_agents(Vec::new());
+        } else {
+            self.ctx.store.set_selected_agents(vec![AgentSpec {
+                kind: draft_state.backend.clone(),
+                model: draft_state.model.clone(),
+                thinking_level: draft_state.thinking.clone(),
+            }]);
+        }
+        if draft_state.thinking.is_some() {
+            self.ctx.store.set_selected_thinking_level(
+                draft_state.thinking.as_deref().unwrap_or_default(),
+            );
+        } else {
+            self.ctx.store.set_selected_thinking_level("");
+        }
+        self.ctx.store.set_selected_backend(
+            (!draft_state.backend.is_empty()).then_some(draft_state.backend.as_str()),
+        );
+        self.ctx
+            .store
+            .set_selected_model(draft_state.model.as_deref());
+
+        let mode = if draft_state.background {
+            fachuan_core::draft::SendMode::Background
+        } else {
+            fachuan_core::draft::SendMode::Message
+        };
+        let intent = self.ctx.store.intent(Some(mode));
+        let ok = self.ctx.store.submit_send(intent);
+        if ok {
+            self.composer.clear_text();
+            self.refresh_ui();
+        } else if let Some(error) = self.ctx.store.error_message() {
+            self.show_notice(error);
+        }
+    }
+
+    fn enter_session(&self, session_id: &str, scope: &SessionScope) {
+        let mut state = self.state.borrow_mut();
+        state.draft_mode = false;
+        state.selected_scope = scope.clone();
+        let _ = session_id;
+    }
+
+    fn after_send_clear(&self) {
+        self.refresh_ui();
+    }
+
+    fn steer(&self, text: String, follow_up: bool) {
+        if text.trim().is_empty() {
+            return;
+        }
+        let store = self.ctx.store.clone();
+        let tx = self.outcome_tx.clone();
+        let bot = self.clone();
+        self.ctx.runtime.spawn(async move {
+            let ok = if follow_up {
+                store.follow_up(text.trim()).await
+            } else {
+                store.steer(text.trim()).await
+            };
+            if ok {
+                let _ = tx
+                    .send(BotOutcome::Notice(if follow_up {
+                        "已追加追问".to_string()
+                    } else {
+                        "已插话".to_string()
+                    }))
+                    .await;
+            } else {
+                let message = store
+                    .error_message()
+                    .unwrap_or_else(|| "插话未被接受，草稿已保留".to_string());
+                let _ = tx.send(BotOutcome::Notice(message)).await;
+            }
+        });
+        let _ = bot;
+    }
+
+    fn cancel_tool(&self, tool_call_id: String) {
+        let store = self.ctx.store.clone();
+        let tx = self.outcome_tx.clone();
+        self.ctx.runtime.spawn(async move {
+            store.cancel_tool(&tool_call_id).await;
+            let _ = tx.send(BotOutcome::Notice("已请求取消工具".to_string())).await;
+        });
+    }
+
+    fn edit_resend(&self, message: CopilotMessage) {
+        let Some(draft) = fachuan_core::message_actions::MessageActions::retrieve_draft(&message)
+        else {
+            self.show_notice("这条回复没有可编辑另发的正文");
             return;
         };
-        let already_open = self
-            .approval_dialog
-            .borrow()
-            .as_ref()
-            .map(|(id, _)| id == &first.approval_id)
-            .unwrap_or(false);
-        if already_open {
+        let current = self.ctx.store.draft();
+        let plan = fachuan_core::message_actions::MessageActions::plan_insert_to_draft(
+            &current.text,
+            current.has_materials(),
+            draft.insertion_text(),
+        );
+        match plan {
+            fachuan_core::message_actions::DraftInsertPlan::Insert(text) => {
+                let owner = self.ctx.store.draft_owner();
+                self.ctx.store.set_draft_text(&text, &owner);
+                self.composer.set_text(&text);
+                self.composer.focus_input();
+                self.show_notice("已填入输入框，可编辑后发送");
+            }
+            fachuan_core::message_actions::DraftInsertPlan::Blocked(reason) => {
+                self.show_notice(reason);
+            }
+        }
+    }
+
+    fn copy_to_new_session(&self, message: CopilotMessage) {
+        let Some(copy) =
+            fachuan_core::message_actions::MessageActions::copy_to_new_session(&message)
+        else {
+            self.show_notice("这条回复没有可复制的内容");
             return;
+        };
+        let scope = self.active_scope();
+        self.new_draft(scope);
+        let owner = self.ctx.store.draft_owner();
+        self.ctx.store.set_draft_text(&copy.seed_text, &owner);
+        self.composer.set_text(&copy.seed_text);
+        self.show_notice(copy.notice);
+    }
+
+    fn regenerate(&self, message: CopilotMessage) {
+        let Some(server_id) = message.server_id.filter(|id| *id > 0) else {
+            self.show_notice("这条回答还没落库，暂时不能重生成");
+            return;
+        };
+        if self.ctx.store.is_streaming() {
+            self.show_notice("正在生成中，请稍候");
+            return;
+        }
+        self.ctx
+            .store
+            .regenerate(server_id, fachuan_core::models::RegenerateMode::Regenerate);
+        self.refresh_ui();
+    }
+
+    fn continue_answer(&self, message: CopilotMessage) {
+        let Some(server_id) = message.server_id.filter(|id| *id > 0) else {
+            self.show_notice("这条回答还没落库，暂时不能续写");
+            return;
+        };
+        if self.ctx.store.is_streaming() {
+            self.show_notice("正在生成中，请稍候");
+            return;
+        }
+        self.ctx
+            .store
+            .regenerate(server_id, fachuan_core::models::RegenerateMode::Continue);
+        self.refresh_ui();
+    }
+
+    // MARK: - Export / drawers
+
+    fn export_session(&self, kind: Option<ExportKind>) {
+        let messages = self.ctx.store.messages();
+        if messages.is_empty() {
+            self.show_notice("当前会话还没有可导出的消息");
+            return;
+        }
+        let title = self.title_label.text().to_string().trim().to_string();
+        let title = if title.is_empty() {
+            "法穿问答".to_string()
+        } else {
+            title
+        };
+        let bot = self.clone();
+        let on_notice: Rc<dyn Fn(String)> = Rc::new(move |message| bot.show_notice(message));
+        match kind {
+            Some(kind) => {
+                export_dialog::open_export_dialog(&self.window, messages, title, kind, on_notice)
+            }
+            None => export_dialog::copy_plain_text(&messages, &title, &on_notice),
+        }
+    }
+
+    pub fn open_task_center(&self) {
+        let bot = self.clone();
+        task_center::open_task_center(
+            &self.window,
+            self.ctx.clone(),
+            Rc::new(move |session_id| bot.select_session(&session_id)),
+        );
+    }
+
+    pub fn open_skill_drawer(&self) {
+        skill_drawer::open_skill_drawer(&self.window, self.ctx.clone());
+    }
+
+    pub fn open_usage(&self) {
+        task_center::open_usage_dialog(&self.window, self.ctx.clone());
+    }
+}
+
+impl BotTab {
+    /// Modal approval fallback (same content as the inline card, non-deletable).
+    fn open_approval_dialog(&self, approval: PendingApproval) {
+        if let Some((id, dialog)) = self.approval_dialog.borrow().as_ref() {
+            if id == &approval.approval_id {
+                dialog.present();
+                return;
+            }
         }
         if let Some((_, dialog)) = self.approval_dialog.borrow_mut().take() {
             dialog.close();
         }
-        self.open_approval_dialog(first);
-    }
-
-    fn open_approval_dialog(&self, approval: &PendingApproval) {
         let dialog = gtk4::Window::new();
         dialog.set_title(Some("工具审批"));
         dialog.set_transient_for(Some(&self.window));
@@ -499,10 +1123,12 @@ impl BotTab {
             root.append(&message_label);
         }
 
-        let args_text = serde_json::to_string_pretty(&approval.tool_args)
-            .unwrap_or_else(|_| approval.tool_args.to_string());
+        let redacted = fachuan_core::tool_redaction::ToolRedaction::redact_args(&approval.tool_args);
+        let args_text = serde_json::to_string_pretty(&redacted)
+            .unwrap_or_else(|_| redacted.to_string());
         let args_text = truncate_chars(&args_text, 2000);
         let args_label = gtk4::Label::new(Some(&args_text));
+        args_label.add_css_class("code-label");
         args_label.set_xalign(0.0);
         args_label.set_yalign(0.0);
         args_label.set_wrap(true);
@@ -528,54 +1154,37 @@ impl BotTab {
         button_row.append(&deny_button);
         button_row.append(&approve_button);
         root.append(&button_row);
-
         dialog.set_child(Some(&root));
 
         let approval_id = approval.approval_id.clone();
         {
-            let ctx = self.ctx.clone();
+            let store = self.ctx.store.clone();
+            let runtime = self.ctx.runtime.handle().clone();
             let dialog = dialog.clone();
             let approval_id = approval_id.clone();
             let reason_entry = reason_entry.clone();
-            let approval_dialog = self.approval_dialog.clone();
             deny_button.connect_clicked(move |_| {
                 let reason = reason_entry.text().trim().to_string();
                 dialog.close();
-                if approval_dialog
-                    .borrow()
-                    .as_ref()
-                    .map(|(id, _)| id == &approval_id)
-                    .unwrap_or(false)
-                {
-                    approval_dialog.borrow_mut().take();
-                }
-                let store = ctx.store.clone();
+                let store = store.clone();
                 let approval_id = approval_id.clone();
-                ctx.runtime.spawn(async move {
+                runtime.spawn(async move {
                     store.approve(&approval_id, false, &reason).await;
                 });
             });
         }
         {
-            let ctx = self.ctx.clone();
+            let store = self.ctx.store.clone();
+            let runtime = self.ctx.runtime.handle().clone();
             let dialog = dialog.clone();
             let approval_id = approval_id.clone();
             let reason_entry = reason_entry.clone();
-            let approval_dialog = self.approval_dialog.clone();
             approve_button.connect_clicked(move |_| {
                 let reason = reason_entry.text().trim().to_string();
                 dialog.close();
-                if approval_dialog
-                    .borrow()
-                    .as_ref()
-                    .map(|(id, _)| id == &approval_id)
-                    .unwrap_or(false)
-                {
-                    approval_dialog.borrow_mut().take();
-                }
-                let store = ctx.store.clone();
+                let store = store.clone();
                 let approval_id = approval_id.clone();
-                ctx.runtime.spawn(async move {
+                runtime.spawn(async move {
                     store.approve(&approval_id, true, &reason).await;
                 });
             });
@@ -586,30 +1195,17 @@ impl BotTab {
         dialog.present();
     }
 
-    pub fn handle_questions(&self) {
-        let pending = self.active_questions();
-        let Some(first) = pending.first() else {
-            if let Some((_, dialog)) = self.question_dialog.borrow_mut().take() {
-                dialog.close();
+    /// Modal question fallback (same fields as the inline card, non-deletable).
+    fn open_question_dialog(&self, pending: PendingQuestion) {
+        if let Some((id, dialog)) = self.question_dialog.borrow().as_ref() {
+            if id == &pending.question_id {
+                dialog.present();
+                return;
             }
-            return;
-        };
-        let already_open = self
-            .question_dialog
-            .borrow()
-            .as_ref()
-            .map(|(id, _)| id == &first.question_id)
-            .unwrap_or(false);
-        if already_open {
-            return;
         }
         if let Some((_, dialog)) = self.question_dialog.borrow_mut().take() {
             dialog.close();
         }
-        self.open_question_dialog(first);
-    }
-
-    fn open_question_dialog(&self, pending: &PendingQuestion) {
         let dialog = gtk4::Window::new();
         dialog.set_title(Some("需要确认"));
         dialog.set_transient_for(Some(&self.window));
@@ -628,7 +1224,7 @@ impl BotTab {
         content.set_valign(Align::Start);
 
         struct QuestionWidgets {
-            spec: QuestionSpec,
+            spec: fachuan_core::QuestionSpec,
             options: Vec<(String, gtk4::CheckButton)>,
             freeform: Option<gtk4::Entry>,
             comment: Option<gtk4::Entry>,
@@ -639,14 +1235,12 @@ impl BotTab {
             let block = gtk4::Box::new(Orientation::Vertical, 6);
             block.set_margin_top(4);
             block.set_margin_bottom(4);
-
             let question_label = gtk4::Label::new(Some(&spec.question));
             question_label.add_css_class("heading");
             question_label.set_xalign(0.0);
             question_label.set_wrap(true);
             question_label.set_selectable(true);
             block.append(&question_label);
-
             if let Some(context) = spec.context.as_deref().filter(|value| !value.is_empty()) {
                 let context_label = gtk4::Label::new(Some(context));
                 context_label.add_css_class("dim-label");
@@ -655,7 +1249,6 @@ impl BotTab {
                 context_label.set_selectable(true);
                 block.append(&context_label);
             }
-
             let mut options: Vec<(String, gtk4::CheckButton)> = Vec::new();
             let mut group_anchor: Option<gtk4::CheckButton> = None;
             for option in &spec.options {
@@ -679,7 +1272,6 @@ impl BotTab {
                 block.append(&check);
                 options.push((option.label.clone(), check));
             }
-
             let freeform = if spec.allow_freeform {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("自由输入"));
@@ -689,7 +1281,6 @@ impl BotTab {
             } else {
                 None
             };
-
             let comment = if spec.allow_comment {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("备注（可选）"));
@@ -699,7 +1290,6 @@ impl BotTab {
             } else {
                 None
             };
-
             content.append(&block);
             widgets.push(QuestionWidgets {
                 spec: spec.clone(),
@@ -724,38 +1314,29 @@ impl BotTab {
         button_row.append(&skip_button);
         button_row.append(&submit_button);
         root.append(&button_row);
-
         dialog.set_child(Some(&root));
 
         let widgets = Rc::new(widgets);
         let question_id = pending.question_id.clone();
         {
-            let ctx = self.ctx.clone();
+            let store = self.ctx.store.clone();
+            let runtime = self.ctx.runtime.handle().clone();
             let dialog = dialog.clone();
             let question_id = question_id.clone();
-            let question_dialog = self.question_dialog.clone();
             skip_button.connect_clicked(move |_| {
                 dialog.close();
-                if question_dialog
-                    .borrow()
-                    .as_ref()
-                    .map(|(id, _)| id == &question_id)
-                    .unwrap_or(false)
-                {
-                    question_dialog.borrow_mut().take();
-                }
-                let store = ctx.store.clone();
+                let store = store.clone();
                 let question_id = question_id.clone();
-                ctx.runtime.spawn(async move {
+                runtime.spawn(async move {
                     store.answer(&question_id, Vec::new(), true).await;
                 });
             });
         }
         {
-            let ctx = self.ctx.clone();
+            let store = self.ctx.store.clone();
+            let runtime = self.ctx.runtime.handle().clone();
             let dialog = dialog.clone();
             let question_id = question_id.clone();
-            let question_dialog = self.question_dialog.clone();
             let widgets = widgets.clone();
             submit_button.connect_clicked(move |_| {
                 let mut answers = Vec::with_capacity(widgets.len());
@@ -771,30 +1352,26 @@ impl BotTab {
                         .as_ref()
                         .map(|entry| entry.text().trim().to_string())
                         .unwrap_or_default();
-                    let comment = question
-                        .comment
-                        .as_ref()
-                        .map(|entry| entry.text().trim().to_string())
-                        .unwrap_or_default();
+                    let comment = if question.spec.allow_comment {
+                        question
+                            .comment
+                            .as_ref()
+                            .map(|entry| entry.text().trim().to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
                     answers.push(QuestionAnswerItem {
                         id: question.spec.id.clone(),
-                        selections,
                         text,
+                        selections,
                         comment,
                     });
                 }
                 dialog.close();
-                if question_dialog
-                    .borrow()
-                    .as_ref()
-                    .map(|(id, _)| id == &question_id)
-                    .unwrap_or(false)
-                {
-                    question_dialog.borrow_mut().take();
-                }
-                let store = ctx.store.clone();
+                let store = store.clone();
                 let question_id = question_id.clone();
-                ctx.runtime.spawn(async move {
+                runtime.spawn(async move {
                     store.answer(&question_id, answers, false).await;
                 });
             });
@@ -806,194 +1383,32 @@ impl BotTab {
     }
 }
 
+/// Async send pipeline (Send-only inputs): create session if needed, upload
+/// attachments, then stream-send or submit a background task.
+fn scope_of_session(session: &AgentSession) -> SessionScope {
+    if let Some(case_id) = session.case_id {
+        return SessionScope {
+            kind: ScopeKind::Case,
+            ref_id: Some(case_id),
+            title: session.scope_name.clone().unwrap_or_default(),
+        };
+    }
+    if let Some(contract_id) = session.contract_id {
+        return SessionScope {
+            kind: ScopeKind::Contract,
+            ref_id: Some(contract_id),
+            title: session.scope_name.clone().unwrap_or_default(),
+        };
+    }
+    SessionScope::chat()
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
     } else {
-        let mut result: String = text.chars().take(max).collect();
-        result.push('…');
-        result
+        let mut out: String = text.chars().take(max).collect();
+        out.push('…');
+        out
     }
-}
-
-fn build_message_widget(message: &CopilotMessage) -> gtk4::Widget {
-    match message.role {
-        MessageRole::User => build_user_bubble(message),
-        MessageRole::Assistant => build_assistant_bubble(message),
-        MessageRole::Tool => build_tool_row(message),
-    }
-}
-
-fn build_user_bubble(message: &CopilotMessage) -> gtk4::Widget {
-    let bubble = gtk4::Box::new(Orientation::Vertical, 2);
-    bubble.set_halign(Align::End);
-    bubble.set_margin_top(4);
-    bubble.set_margin_bottom(4);
-    bubble.set_margin_start(140);
-    bubble.set_margin_end(8);
-    bubble.add_css_class("card");
-
-    let mut meta_lines: Vec<String> = Vec::new();
-    for reference in &message.refs {
-        let kind = if reference.is_folder { "目录" } else { "文件" };
-        meta_lines.push(format!("引用{kind}：{}", reference.name));
-    }
-    if let Some(quote) = &message.quote {
-        meta_lines.push(format!("选段：{}", truncate_chars(&quote.text, 80)));
-    }
-    if let Some(page_hint) = &message.page_hint {
-        meta_lines.push(format!("当前页面：{page_hint}"));
-    }
-    if let Some(biz_hint) = &message.biz_hint {
-        meta_lines.push(format!("当前业务：{}", biz_hint.title));
-    }
-    if !message.attachment_names.is_empty() {
-        meta_lines.push(format!("附件：{}", message.attachment_names.join("、")));
-    }
-    if !meta_lines.is_empty() {
-        let meta = gtk4::Label::new(Some(&meta_lines.join("\n")));
-        meta.add_css_class("dim-label");
-        meta.set_wrap(true);
-        meta.set_xalign(1.0);
-        meta.set_max_width_chars(90);
-        bubble.append(&meta);
-    }
-
-    let content = if message.content.is_empty() {
-        "（空消息）"
-    } else {
-        message.content.as_str()
-    };
-    let label = gtk4::Label::new(Some(content));
-    label.set_wrap(true);
-    label.set_selectable(true);
-    label.set_xalign(1.0);
-    label.set_halign(Align::End);
-    label.set_max_width_chars(90);
-    bubble.append(&label);
-    bubble.upcast()
-}
-
-fn build_assistant_bubble(message: &CopilotMessage) -> gtk4::Widget {
-    let bubble = gtk4::Box::new(Orientation::Vertical, 2);
-    bubble.set_halign(Align::Start);
-    bubble.set_margin_top(4);
-    bubble.set_margin_bottom(4);
-    bubble.set_margin_start(8);
-    bubble.set_margin_end(140);
-    bubble.add_css_class("card");
-
-    if !message.thinking.is_empty() {
-        let thinking = gtk4::Label::new(Some(&format!(
-            "思考：{}",
-            truncate_chars(&message.thinking, 400)
-        )));
-        thinking.add_css_class("dim-label");
-        thinking.set_wrap(true);
-        thinking.set_xalign(0.0);
-        thinking.set_max_width_chars(90);
-        bubble.append(&thinking);
-    }
-
-    let content = if message.content.is_empty() && message.streaming {
-        "…"
-    } else if message.content.is_empty() {
-        "（无回复内容）"
-    } else {
-        message.content.as_str()
-    };
-    let label = gtk4::Label::new(Some(content));
-    label.set_wrap(true);
-    label.set_selectable(true);
-    label.set_xalign(0.0);
-    label.set_halign(Align::Start);
-    label.set_max_width_chars(90);
-    bubble.append(&label);
-
-    if !message.citations.is_empty() {
-        let mut lines = Vec::new();
-        for citation in &message.citations {
-            let mut line = format!("[{}] {}", citation.cite_no, citation.name);
-            if let Some(page) = citation.page {
-                line.push_str(&format!("（第 {page} 页）"));
-            }
-            if let Some(clause) = citation.clause.as_deref().filter(|v| !v.is_empty()) {
-                line.push_str(&format!(" {clause}"));
-            }
-            lines.push(line);
-        }
-        let citations = gtk4::Label::new(Some(&lines.join("\n")));
-        citations.add_css_class("dim-label");
-        citations.set_wrap(true);
-        citations.set_selectable(true);
-        citations.set_xalign(0.0);
-        citations.set_max_width_chars(90);
-        bubble.append(&citations);
-    }
-
-    let mut marks: Vec<String> = Vec::new();
-    if message.streaming {
-        marks.push("生成中…".to_string());
-    }
-    if message.failed {
-        marks.push("失败".to_string());
-    }
-    if message.truncated {
-        marks.push("已截断".to_string());
-    }
-    if let Some(reason) = message
-        .finish_reason
-        .as_deref()
-        .filter(|value| !value.is_empty() && *value != "ok")
-    {
-        marks.push(format!("结束：{reason}"));
-    }
-    if let Some(agent) = message.agent_kind.as_deref().filter(|value| !value.is_empty()) {
-        marks.push(agent.to_string());
-    }
-    if !marks.is_empty() {
-        let mark_label = gtk4::Label::new(Some(&marks.join(" · ")));
-        mark_label.add_css_class("dim-label");
-        mark_label.set_xalign(0.0);
-        mark_label.set_max_width_chars(90);
-        mark_label.set_wrap(true);
-        bubble.append(&mark_label);
-    }
-
-    bubble.upcast()
-}
-
-fn build_tool_row(message: &CopilotMessage) -> gtk4::Widget {
-    let state_text = match message.tool_state {
-        Some(ToolState::Preparing) => "准备中",
-        Some(ToolState::Running) => "运行中",
-        Some(ToolState::Paused) => "等待确认",
-        Some(ToolState::Ok) => "完成",
-        Some(ToolState::Error) => "失败",
-        Some(ToolState::Stopped) => "已停止",
-        None => "",
-    };
-    let name = message
-        .tool_name
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .unwrap_or("工具");
-    let preview = truncate_chars(&message.content.replace('\n', " "), 500);
-    let text = if state_text.is_empty() {
-        format!("工具: {name} {preview}")
-    } else {
-        format!("工具: {name} [{state_text}] {preview}")
-    };
-    let label = gtk4::Label::new(Some(text.trim_end()));
-    label.add_css_class("dim-label");
-    label.set_wrap(true);
-    label.set_selectable(true);
-    label.set_xalign(0.0);
-    label.set_halign(Align::Start);
-    label.set_max_width_chars(100);
-    label.set_margin_top(2);
-    label.set_margin_bottom(2);
-    label.set_margin_start(8);
-    label.set_margin_end(8);
-    label.upcast()
 }

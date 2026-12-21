@@ -1,4 +1,6 @@
-//! WebKitGTK 6.0 Web tab and the nativeAuth bridge.
+//! WebKitGTK 6.0 Web tab: ephemeral session, `nativeAuth` bridge, origin
+//! whitelist, file upload/download, permission denial, crash reload and the
+//! Cloudflare Access verification fallback view.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -6,16 +8,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
-use fachuan_core::{AuthManager, TokenPair};
+use fachuan_core::TokenPair;
 use gtk4::prelude::*;
 use url::Url;
 use webkit6::glib;
 use webkit6::prelude::*;
 use webkit6::{
     NetworkSession, PolicyDecisionType, UserContentInjectedFrames, UserScript,
-    UserScriptInjectionTime, WebView,
+    UserScriptInjectionTime, WebProcessTerminationReason, WebView,
 };
 
+use crate::app::{AppContext, UiEvent};
 use crate::web_bridge;
 
 struct RefreshResult {
@@ -26,9 +29,13 @@ struct RefreshResult {
 pub struct WebTab {
     pub root: gtk4::Box,
     webview: WebView,
+    verify_box: gtk4::Box,
+    verify_view: WebView,
     session: NetworkSession,
     web_url: Url,
     api_base: String,
+    #[allow(dead_code)]
+    ctx: Arc<AppContext>,
     current_tokens: Rc<RefCell<Option<TokenPair>>>,
     did_reload_for_injected: Rc<Cell<bool>>,
     has_loaded: Rc<Cell<bool>>,
@@ -38,13 +45,16 @@ pub struct WebTab {
 impl WebTab {
     pub fn new(
         web_url: Url,
-        api_base: String,
-        auth: Arc<AuthManager>,
-        runtime: tokio::runtime::Handle,
+        ctx: Arc<AppContext>,
         initial_tokens: Option<TokenPair>,
+        parent: gtk4::Window,
     ) -> Self {
         let session = NetworkSession::new_ephemeral();
         let user_content_manager = webkit6::UserContentManager::new();
+        let api_base = ctx.api_base.clone();
+        let auth = ctx.auth.clone();
+        let runtime = ctx.runtime.handle().clone();
+        let ui_tx = ctx.ui_tx.clone();
 
         let current_tokens: Rc<RefCell<Option<TokenPair>>> =
             Rc::new(RefCell::new(initial_tokens.clone()));
@@ -59,11 +69,12 @@ impl WebTab {
 
         // Message handler must be connected before registering the handler name.
         {
-            let auth = auth.clone();
-            let runtime = runtime.clone();
             let refresh_tx: Sender<RefreshResult> = refresh_tx.clone();
             let allowed_origins = allowed_origins.clone();
             let view_holder = view_holder.clone();
+            let auth = auth.clone();
+            let runtime = runtime.clone();
+            let ui_tx = ui_tx.clone();
             user_content_manager.connect_script_message_received(
                 Some(web_bridge::MESSAGE_HANDLER_NAME),
                 move |_manager, value| {
@@ -105,8 +116,16 @@ impl WebTab {
                                 refresh: refresh.to_string(),
                             };
                             let auth = auth.clone();
+                            let ui_tx = ui_tx.clone();
                             runtime.spawn(async move {
                                 auth.save_tokens(pair).await;
+                                // Re-confirm identity with /organization/me and let the app
+                                // reload sessions/scopes/backends with the shared tokens.
+                                let user = auth.restore_session().await;
+                                let tokens = auth.current_tokens().await;
+                                let _ = ui_tx
+                                    .send(UiEvent::RestoreDone { user, tokens })
+                                    .await;
                             });
                         }
                         "logout" => {
@@ -150,133 +169,346 @@ impl WebTab {
         webview.set_vexpand(true);
         view_holder.replace(Some(webview.downgrade()));
 
+        // Access verification view: same cookie session, no nativeAuth bridge.
+        let verify_view = WebView::builder().network_session(&session).build();
+        verify_view.set_hexpand(true);
+        verify_view.set_vexpand(true);
+        let verify_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        verify_box.set_visible(false);
+        let verify_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        verify_header.set_margin_top(8);
+        verify_header.set_margin_start(12);
+        verify_header.set_margin_end(12);
+        let verify_label = gtk4::Label::new(Some("需要完成访问验证（Cloudflare Access）"));
+        verify_label.add_css_class("heading");
+        verify_label.set_xalign(0.0);
+        verify_label.set_hexpand(true);
+        let verify_done = gtk4::Button::with_label("完成，返回登录");
+        verify_done.add_css_class("suggested-action");
+        verify_header.append(&verify_label);
+        verify_header.append(&verify_done);
+        verify_box.append(&verify_header);
+        verify_box.append(&verify_view);
+
         let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         root.set_hexpand(true);
         root.set_vexpand(true);
         root.append(&webview);
-
-        // Policy whitelist: only the configured web origin (+ loopback aliases).
-        {
-            let allowed_origins = allowed_origins.clone();
-            webview.connect_decide_policy(move |view, decision, kind| {
-                match kind {
-                    PolicyDecisionType::NavigationAction => {
-                        let mut allow = false;
-                        let mut external: Option<String> = None;
-                        if let Some(nav) =
-                            decision.downcast_ref::<webkit6::NavigationPolicyDecision>()
-                        {
-                            if let Some(uri) = nav
-                                .navigation_action()
-                                .and_then(|action| action.request())
-                                .and_then(|request| request.uri())
-                            {
-                                let uri = uri.to_string();
-                                if uri.starts_with("about:") || uri.starts_with("blob:") {
-                                    allow = true;
-                                } else if let Ok(url) = Url::parse(&uri) {
-                                    if web_bridge::is_allowed(&url, &allowed_origins) {
-                                        allow = true;
-                                    } else if web_bridge::is_http_url(&url) {
-                                        external = Some(uri);
-                                    }
-                                }
-                            }
-                        }
-                        if allow {
-                            decision.use_();
-                        } else {
-                            if let Some(uri) = external {
-                                open_externally(&uri);
-                            }
-                            decision.ignore();
-                        }
-                        true
-                    }
-                    PolicyDecisionType::NewWindowAction => {
-                        let mut load_in_view: Option<String> = None;
-                        let mut external: Option<String> = None;
-                        if let Some(nav) =
-                            decision.downcast_ref::<webkit6::NavigationPolicyDecision>()
-                        {
-                            if let Some(uri) = nav
-                                .navigation_action()
-                                .and_then(|action| action.request())
-                                .and_then(|request| request.uri())
-                            {
-                                let uri = uri.to_string();
-                                if let Ok(url) = Url::parse(&uri) {
-                                    if web_bridge::is_allowed(&url, &allowed_origins) {
-                                        load_in_view = Some(uri);
-                                    } else if web_bridge::is_http_url(&url) {
-                                        external = Some(uri);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(uri) = load_in_view {
-                            view.load_uri(&uri);
-                        }
-                        if let Some(uri) = external {
-                            open_externally(&uri);
-                        }
-                        decision.ignore();
-                        true
-                    }
-                    PolicyDecisionType::Response => {
-                        decision.use_();
-                        true
-                    }
-                    _ => {
-                        decision.use_();
-                        true
-                    }
-                }
-            });
-        }
-
-        // Re-apply tokens after each page load; reload once if the SPA booted on /login.
-        {
-            let tokens = current_tokens.clone();
-            let did_reload = did_reload_for_injected.clone();
-            let loaded = has_loaded.clone();
-            let session = session.clone();
-            let web_url = web_url.clone();
-            let api_base = api_base.clone();
-            webview.connect_load_changed(move |view, event| {
-                if event == webkit6::LoadEvent::Finished {
-                    loaded.set(true);
-                    let current = tokens.borrow().clone();
-                    apply_tokens_to_view(view, &session, &web_url, &api_base, current.clone());
-                    if let Some(pair) = current.as_ref() {
-                        if !pair.access.is_empty() && !did_reload.get() {
-                            if let Some(uri) = view.uri() {
-                                if let Ok(url) = Url::parse(uri.as_str()) {
-                                    if url.path().starts_with("/login") {
-                                        did_reload.set(true);
-                                        view.reload();
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
+        root.append(&verify_box);
 
         let tab = Self {
             root,
             webview,
-            session,
+            verify_box,
+            verify_view,
+            session: session.clone(),
             web_url,
             api_base,
+            ctx,
             current_tokens,
             did_reload_for_injected,
             has_loaded,
             refresh_rx,
         };
+        tab.wire_access_verification(&verify_done);
+        tab.wire_policy();
+        tab.wire_load_events();
+        tab.wire_file_chooser(parent.clone());
+        tab.wire_downloads(parent);
+        tab.wire_permissions_and_crash();
         tab.start_load(initial_tokens);
         tab
+    }
+
+    // MARK: - Wiring
+
+    fn wire_access_verification(&self, verify_done: &gtk4::Button) {
+        let webview = self.webview.clone();
+        let verify_box = self.verify_box.clone();
+        verify_done.connect_clicked(move |_| {
+            verify_box.set_visible(false);
+            webview.set_visible(true);
+            webview.reload();
+        });
+    }
+
+    fn wire_policy(&self) {
+        let allowed_origins = Rc::new(web_bridge::allowed_origins(&self.web_url));
+        let verify_box = self.verify_box.clone();
+        let verify_view = self.verify_view.clone();
+        let webview = self.webview.clone();
+        webview.connect_decide_policy(move |view, decision, kind| {
+            match kind {
+                PolicyDecisionType::NavigationAction => {
+                    let mut allow = false;
+                    let mut external: Option<String> = None;
+                    let mut access_login: Option<String> = None;
+                    if let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() {
+                        if let Some(uri) = nav
+                            .navigation_action()
+                            .and_then(|action| action.request())
+                            .and_then(|request| request.uri())
+                        {
+                            let uri = uri.to_string();
+                            if uri.starts_with("about:") || uri.starts_with("blob:") {
+                                allow = true;
+                            } else if let Ok(url) = Url::parse(&uri) {
+                                if web_bridge::is_access_login_url(&url) {
+                                    access_login = Some(uri.clone());
+                                } else if web_bridge::is_allowed(&url, &allowed_origins) {
+                                    allow = true;
+                                } else if web_bridge::is_http_url(&url) {
+                                    external = Some(uri);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(uri) = access_login {
+                        verify_box.set_visible(true);
+                        view.set_visible(false);
+                        verify_view.load_uri(&uri);
+                        decision.ignore();
+                        return true;
+                    }
+                    if allow {
+                        decision.use_();
+                    } else {
+                        if let Some(uri) = external {
+                            open_externally(&uri);
+                        }
+                        decision.ignore();
+                    }
+                    true
+                }
+                PolicyDecisionType::NewWindowAction => {
+                    let mut load_in_view: Option<String> = None;
+                    let mut external: Option<String> = None;
+                    if let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() {
+                        if let Some(uri) = nav
+                            .navigation_action()
+                            .and_then(|action| action.request())
+                            .and_then(|request| request.uri())
+                        {
+                            let uri = uri.to_string();
+                            if uri.starts_with("about:") || uri.starts_with("blob:") {
+                                load_in_view = Some(uri);
+                            } else if let Ok(url) = Url::parse(&uri) {
+                                if web_bridge::is_allowed(&url, &allowed_origins) {
+                                    load_in_view = Some(uri);
+                                } else if web_bridge::is_http_url(&url) {
+                                    external = Some(uri);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(uri) = load_in_view {
+                        view.load_uri(&uri);
+                    }
+                    if let Some(uri) = external {
+                        open_externally(&uri);
+                    }
+                    decision.ignore();
+                    true
+                }
+                PolicyDecisionType::Response => {
+                    if let Some(response_decision) =
+                        decision.downcast_ref::<webkit6::ResponsePolicyDecision>()
+                    {
+                        let is_attachment = response_decision
+                            .response()
+                            .and_then(|response| response.http_headers())
+                            .and_then(|headers| headers.one("Content-Disposition"))
+                            .map(|value| value.to_ascii_lowercase().contains("attachment"))
+                            .unwrap_or(false);
+                        if !response_decision.is_main_frame_main_resource()
+                            || !response_decision.is_mime_type_supported()
+                            || is_attachment
+                        {
+                            decision.download();
+                            return true;
+                        }
+                    }
+                    decision.use_();
+                    true
+                }
+                _ => {
+                    decision.use_();
+                    true
+                }
+            }
+        });
+
+        // Verification view only navigates within Access / allowed origins.
+        let allowed_verify = Rc::new(web_bridge::allowed_origins(&self.web_url));
+        self.verify_view.connect_decide_policy(move |_view, decision, kind| {
+            match kind {
+                PolicyDecisionType::NavigationAction => {
+                    let mut allow = false;
+                    if let Some(nav) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>() {
+                        if let Some(uri) = nav
+                            .navigation_action()
+                            .and_then(|action| action.request())
+                            .and_then(|request| request.uri())
+                        {
+                            let uri = uri.to_string();
+                            if let Ok(url) = Url::parse(&uri) {
+                                allow = web_bridge::is_access_login_url(&url)
+                                    || web_bridge::is_allowed(&url, &allowed_verify);
+                            }
+                        }
+                    }
+                    if allow {
+                        decision.use_();
+                    } else {
+                        decision.ignore();
+                    }
+                    true
+                }
+                PolicyDecisionType::NewWindowAction => {
+                    decision.ignore();
+                    true
+                }
+                _ => {
+                    decision.use_();
+                    true
+                }
+            }
+        });
+    }
+
+    fn wire_load_events(&self) {
+        let tokens = self.current_tokens.clone();
+        let did_reload = self.did_reload_for_injected.clone();
+        let loaded = self.has_loaded.clone();
+        let session = self.session.clone();
+        let web_url = self.web_url.clone();
+        let api_base = self.api_base.clone();
+        let reloaded_after_crash = Rc::new(Cell::new(true));
+        self.webview.connect_load_changed(move |view, event| {
+            if event == webkit6::LoadEvent::Finished {
+                loaded.set(true);
+                reloaded_after_crash.set(false);
+                let current = tokens.borrow().clone();
+                apply_tokens_to_view(view, &session, &web_url, &api_base, current.clone());
+                if let Some(pair) = current.as_ref() {
+                    if !pair.access.is_empty() && !did_reload.get() {
+                        if let Some(uri) = view.uri() {
+                            if let Ok(url) = Url::parse(uri.as_str()) {
+                                if url.path().starts_with("/login") {
+                                    did_reload.set(true);
+                                    view.reload();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn wire_file_chooser(&self, parent: gtk4::Window) {
+        self.webview.connect_run_file_chooser(move |_, request| {
+            let multiple = request.selects_multiple();
+            let file_dialog = gtk4::FileDialog::new();
+            file_dialog.set_title("上传文件");
+            if let Some(filter) = request.mime_types_filter() {
+                let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+                filters.append(&filter);
+                file_dialog.set_filters(Some(&filters));
+            }
+            let request = request.clone();
+            if multiple {
+                let parent = parent.clone();
+                file_dialog.open_multiple(
+                    Some(&parent),
+                    None::<&gtk4::gio::Cancellable>,
+                    move |result| match result {
+                        Ok(files) => {
+                            let uris = collect_uris(&files);
+                            if uris.is_empty() {
+                                request.cancel();
+                                return;
+                            }
+                            let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
+                            request.select_files(&refs);
+                        }
+                        Err(_) => request.cancel(),
+                    },
+                );
+            } else {
+                let parent = parent.clone();
+                file_dialog.open(
+                    Some(&parent),
+                    None::<&gtk4::gio::Cancellable>,
+                    move |result| match result {
+                        Ok(file) => {
+                            let uri = file.uri().to_string();
+                            request.select_files(&[uri.as_str()]);
+                        }
+                        Err(_) => request.cancel(),
+                    },
+                );
+            }
+            true
+        });
+    }
+
+    fn wire_downloads(&self, _parent: gtk4::Window) {
+        // Save downloads under ~/Downloads (deduplicated filename). A native
+        // save dialog would need an async round-trip inside the synchronous
+        // decide_destination hook; this keeps the download from being lost.
+        self.session.connect_download_started(move |_session, download| {
+            let download = download.clone();
+            download.connect_decide_destination(move |download, suggested| {
+                let raw = if suggested.trim().is_empty() {
+                    download
+                        .response()
+                        .and_then(|response| response.suggested_filename())
+                        .map(|name| name.to_string())
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| "download".to_string())
+                } else {
+                    suggested.to_string()
+                };
+                let safe = raw.replace(['/', '\\'], "_");
+                let base_dir = std::env::var("XDG_DOWNLOAD_DIR")
+                    .ok()
+                    .filter(|dir| !dir.trim().is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| {
+                        std::env::var("HOME")
+                            .ok()
+                            .map(|home| std::path::PathBuf::from(home).join("Downloads"))
+                    })
+                    .unwrap_or_else(|| std::env::temp_dir());
+                let _ = std::fs::create_dir_all(&base_dir);
+                let destination = unique_destination(&base_dir, &safe);
+                download.set_allow_overwrite(false);
+                download.set_destination(&destination.to_string_lossy());
+                true
+            });
+            download.connect_failed(|_, _| {});
+        });
+    }
+
+    fn wire_permissions_and_crash(&self) {
+        // Deny every permission request (geolocation, notifications, camera, ...).
+        self.webview.connect_permission_request(|_, request| {
+            request.deny();
+            true
+        });
+        let reloaded = Rc::new(Cell::new(false));
+        self.webview
+            .connect_web_process_terminated(move |view, reason| {
+                if matches!(
+                    reason,
+                    WebProcessTerminationReason::Crashed
+                        | WebProcessTerminationReason::ExceededMemoryLimit
+                ) && !reloaded.replace(true)
+                {
+                    view.reload();
+                }
+            });
     }
 
     fn start_load(&self, tokens: Option<TokenPair>) {
@@ -295,24 +527,21 @@ impl WebTab {
                 (web_bridge::REFRESH_COOKIE_NAME, pair.refresh.as_str()),
             ];
             for (name, value) in cookies {
-                let mut cookie = webkit6::soup::Cookie::new(name, value, &host, "/", 30 * 24 * 3600);
+                let mut cookie =
+                    webkit6::soup::Cookie::new(name, value, &host, "/", 30 * 24 * 3600);
                 if secure {
                     cookie.set_secure(true);
                 }
                 let counter = counter.clone();
                 let view = self.webview.clone();
                 let url = self.web_url.to_string();
-                manager.add_cookie(
-                    &cookie,
-                    None::<&webkit6::gio::Cancellable>,
-                    move |_| {
-                        let left = counter.get().saturating_sub(1);
-                        counter.set(left);
-                        if left == 0 {
-                            view.load_uri(&url);
-                        }
-                    },
-                );
+                manager.add_cookie(&cookie, None::<&webkit6::gio::Cancellable>, move |_| {
+                    let left = counter.get().saturating_sub(1);
+                    counter.set(left);
+                    if left == 0 {
+                        view.load_uri(&url);
+                    }
+                });
             }
             return;
         }
@@ -347,10 +576,7 @@ impl WebTab {
             |_| {},
         );
 
-        if signed_in_transition
-            && self.has_loaded.get()
-            && !self.did_reload_for_injected.get()
-        {
+        if signed_in_transition && self.has_loaded.get() && !self.did_reload_for_injected.get() {
             let on_login = self
                 .webview
                 .uri()
@@ -362,6 +588,26 @@ impl WebTab {
                 self.webview.reload();
             }
         }
+    }
+
+    /// Clear cookies, localStorage tokens and the loaded page on logout.
+    pub fn clear_browser_state(&self) {
+        write_cookies(&self.session, &self.web_url, None);
+        let script = build_localstorage_script(None, &self.api_base);
+        self.webview.evaluate_javascript(
+            &script,
+            None,
+            None,
+            None::<&webkit6::gio::Cancellable>,
+            |_| {},
+        );
+        self.verify_box.set_visible(false);
+        self.webview.set_visible(true);
+        self.verify_view.load_uri("about:blank");
+        self.webview.load_uri("about:blank");
+        self.current_tokens.replace(None);
+        self.did_reload_for_injected.set(false);
+        self.has_loaded.set(false);
     }
 
     pub fn pump(&self) {
@@ -390,6 +636,24 @@ impl WebTab {
             }
         }
     }
+}
+
+fn collect_uris(files: &gtk4::gio::ListModel) -> Vec<String> {
+    let mut uris = Vec::new();
+    for index in 0..files.n_items() {
+        let Some(file) = files.item(index).and_downcast::<gtk4::gio::File>() else {
+            continue;
+        };
+        if let Some(path) = file.path() {
+            uris.push(gtk4::gio::File::for_path(&path).uri().to_string());
+        } else {
+            let uri = file.uri();
+            if !uri.is_empty() {
+                uris.push(uri.to_string());
+            }
+        }
+    }
+    uris
 }
 
 fn build_localstorage_script(tokens: Option<&TokenPair>, api_base: &str) -> String {
@@ -448,19 +712,11 @@ fn write_cookies(session: &NetworkSession, web_url: &Url, tokens: Option<&TokenP
                 if secure {
                     cookie.set_secure(true);
                 }
-                manager.add_cookie(
-                    &cookie,
-                    None::<&webkit6::gio::Cancellable>,
-                    |_| {},
-                );
+                manager.add_cookie(&cookie, None::<&webkit6::gio::Cancellable>, |_| {});
             }
             None => {
                 let cookie = webkit6::soup::Cookie::new(name, "", &host, "/", 0);
-                manager.delete_cookie(
-                    &cookie,
-                    None::<&webkit6::gio::Cancellable>,
-                    |_| {},
-                );
+                manager.delete_cookie(&cookie, None::<&webkit6::gio::Cancellable>, |_| {});
             }
         }
     }
@@ -492,9 +748,29 @@ fn open_externally(uri: &str) {
         return;
     }
     let launcher = gtk4::UriLauncher::new(uri);
-    launcher.launch(
-        None::<&gtk4::Window>,
-        None::<&gtk4::gio::Cancellable>,
-        |_| {},
-    );
+    launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+}
+
+fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = std::path::Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("download");
+    let ext = path.extension().and_then(|value| value.to_str());
+    for index in 1..1000 {
+        let name = match ext {
+            Some(ext) => format!("{stem} ({index}).{ext}"),
+            None => format!("{stem} ({index})"),
+        };
+        let candidate = dir.join(name);
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    dir.join(filename)
 }

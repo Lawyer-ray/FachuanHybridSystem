@@ -127,6 +127,42 @@ pub struct AgentSession {
     pub updated_at: String,
 }
 
+impl AgentSession {
+    /// The business scope this session belongs to, mirroring Apple's
+    /// `AgentSession.businessScope`: a missing or conflicting anchor never
+    /// degrades into a generic chat scope.
+    pub fn business_scope(&self) -> Option<SessionScope> {
+        if self.session_id.is_empty() {
+            return None;
+        }
+        let origin = self.origin.as_deref().unwrap_or("");
+        if let Some(case_id) = self.case_id {
+            if case_id <= 0 || (origin != "case" && origin != "task") {
+                return None;
+            }
+            return Some(SessionScope {
+                kind: ScopeKind::Case,
+                ref_id: Some(case_id),
+                title: self.scope_name.clone().unwrap_or_default(),
+            });
+        }
+        if let Some(contract_id) = self.contract_id {
+            if contract_id <= 0 || (origin != "contract" && origin != "task") {
+                return None;
+            }
+            return Some(SessionScope {
+                kind: ScopeKind::Contract,
+                ref_id: Some(contract_id),
+                title: self.scope_name.clone().unwrap_or_default(),
+            });
+        }
+        if origin == "chat" || origin == "task" {
+            return Some(SessionScope::chat());
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AgentHistoryMessage {
     #[serde(default, deserialize_with = "de_i64_or_zero")]
@@ -181,7 +217,7 @@ pub struct BackendOption {
     pub action_label: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ScopeKind {
     #[default]
@@ -196,6 +232,16 @@ impl ScopeKind {
             ScopeKind::Chat => "chat",
             ScopeKind::Contract => "contract",
             ScopeKind::Case => "case",
+        }
+    }
+
+    /// Parse a server `origin` string into the scope kind that owns it.
+    pub fn from_origin(origin: &str) -> Option<ScopeKind> {
+        match origin {
+            "chat" => Some(ScopeKind::Chat),
+            "contract" => Some(ScopeKind::Contract),
+            "case" => Some(ScopeKind::Case),
+            _ => None,
         }
     }
 }
@@ -406,6 +452,58 @@ pub struct AttachmentReceipt {
     pub size: i64,
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub mime: String,
+    // Reference-type attachments (a file dragged out of a bound folder) carry
+    // their owner + relative path; plain uploads leave all three as `None`.
+    #[serde(default)]
+    pub ref_owner_kind: Option<String>,
+    #[serde(default)]
+    pub ref_contract_id: Option<i64>,
+    #[serde(default)]
+    pub ref_subpath: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClearQueueReceipt {
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub success: bool,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub messages: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ToolCancelReceipt {
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub ok: bool,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub reason: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub tool_call_id: String,
+}
+
+/// `POST /agent/sessions/{id}/regenerate` `mode` values.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RegenerateMode {
+    #[default]
+    Regenerate,
+    Continue,
+}
+
+impl RegenerateMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            RegenerateMode::Regenerate => "regenerate",
+            RegenerateMode::Continue => "continue",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<RegenerateMode> {
+        match raw.trim() {
+            "regenerate" => Some(RegenerateMode::Regenerate),
+            "continue" => Some(RegenerateMode::Continue),
+            _ => None,
+        }
+    }
 }
 
 // MARK: - Citations / transcript helpers
@@ -509,6 +607,12 @@ pub struct CopilotMessage {
     pub attachment_names: Vec<String>,
     pub tool_started_at: Option<SystemTime>,
     pub tool_ended_at: Option<SystemTime>,
+    /// Local turn id (`SessionRun::id`) that produced this bubble; reconciles a
+    /// streaming placeholder with its persisted row without relying on ids.
+    pub local_turn: Option<String>,
+    /// Set when a local optimistic user bubble is superseded by the server row
+    /// for the same turn; it stays visible but is no longer the anchor.
+    pub is_local_copy: bool,
 }
 
 // MARK: - SSE events
@@ -529,6 +633,9 @@ pub struct AgentStreamEvent {
     pub agent: Option<String>,
     pub parent_run_id: Option<String>,
     pub session_id: Option<String>,
+    /// Lane list carried by `done`; the multi-lane skip rule requires it to
+    /// equal exactly `[primary_lane]`.
+    pub agents: Vec<String>,
     pub content: Option<String>,
     pub status: Option<String>,
     pub tool_call_id: Option<String>,
@@ -560,6 +667,8 @@ pub struct AgentStreamEvent {
     pub input_tokens: Option<i64>,
     pub cache_read_tokens: Option<i64>,
     pub cache_write_tokens: Option<i64>,
+    /// `error.detail` payload (server hints such as `retry_after_seconds`).
+    pub detail: Option<Value>,
 }
 
 impl Default for AgentStreamEvent {
@@ -576,6 +685,7 @@ impl AgentStreamEvent {
             agent: None,
             parent_run_id: None,
             session_id: None,
+            agents: Vec::new(),
             content: None,
             status: None,
             tool_call_id: None,
@@ -607,6 +717,7 @@ impl AgentStreamEvent {
             input_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
+            detail: None,
         }
     }
 
@@ -636,6 +747,7 @@ impl AgentStreamEvent {
         event.agent = str_field("agent");
         event.parent_run_id = str_field("parent_run_id");
         event.session_id = str_field("session_id");
+        event.agents = parse_array(obj.get("agents"));
         event.content = str_field("content");
         event.status = str_field("status");
         event.tool_call_id = str_field("tool_call_id");
@@ -667,6 +779,7 @@ impl AgentStreamEvent {
         event.input_tokens = i64_field("input_tokens");
         event.cache_read_tokens = i64_field("cache_read_tokens");
         event.cache_write_tokens = i64_field("cache_write_tokens");
+        event.detail = value_field("detail");
         Ok(event)
     }
 }
@@ -680,6 +793,228 @@ fn parse_array<T: DeserializeOwned>(value: Option<&Value>) -> Vec<T> {
         .iter()
         .filter_map(|item| serde_json::from_value::<T>(item.clone()).ok())
         .collect()
+}
+
+// MARK: - Domain supplement contracts (background / skills / usage / folders / search)
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BackgroundItem {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub label: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub status: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub agent: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub started_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BackgroundOut {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub items: Vec<BackgroundItem>,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub running: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SkillOut {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub key: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub title: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub scope: String,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub scope_weight: i64,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub source: String,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub enabled: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub editable: bool,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub version: i64,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub status: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub review_status: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub review_note: String,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub published_version: i64,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub has_unpublished_changes: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub effective: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_edit: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_submit: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_review: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_archive: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_restore: bool,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub can_promote: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SkillListOut {
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub skills: Vec<SkillOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SkillToggleReceipt {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub key: String,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsageSummary {
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub runs: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub ok_runs: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub error_runs: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub cancelled_runs: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub input_tokens: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub output_tokens: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub total_tokens: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub cache_read_tokens: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub cache_write_tokens: i64,
+    #[serde(default)]
+    pub cache_hit_rate: f64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub tool_calls: i64,
+    #[serde(default)]
+    pub avg_duration_ms: f64,
+    #[serde(default)]
+    pub error_rate: f64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub month_tokens: i64,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub budget_tokens: i64,
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub budget_warn: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentTaskReceipt {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub session_id: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub task_id: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub task_state: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TaskCancelReceipt {
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub success: bool,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub task_state: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderEntry {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub subpath: String,
+    #[serde(default)]
+    pub file_count: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderFileEntry {
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub subpath: String,
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub size: i64,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct FolderEntries {
+    #[serde(default, deserialize_with = "de_bool_or_false")]
+    pub browsable: bool,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub path_display: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub subpath: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub parent_subpath: String,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub folders: Vec<FolderEntry>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub files: Vec<FolderFileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SearchResultItem {
+    #[serde(default, deserialize_with = "de_i64_or_zero")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub title: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub subtitle: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub side: String,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub case_type: String,
+    #[serde(default)]
+    pub contract_id: Option<i64>,
+    #[serde(default, deserialize_with = "de_string_or_empty")]
+    pub contract_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GlobalSearchResult {
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub clients: Vec<SearchResultItem>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub cases: Vec<SearchResultItem>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub contracts: Vec<SearchResultItem>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub inbox: Vec<SearchResultItem>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub court_sms: Vec<SearchResultItem>,
+    #[serde(default, deserialize_with = "de_vec_or_empty")]
+    pub contacts: Vec<SearchResultItem>,
 }
 
 #[cfg(test)]
