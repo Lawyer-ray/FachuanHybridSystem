@@ -10,6 +10,8 @@ import { describe, expect, it } from 'vitest'
 import {
   bot,
   botSession,
+  caseDetail,
+  isCaseDetailPath,
   isBotPath,
   loginPath,
   materialPrep,
@@ -50,6 +52,21 @@ describe('paths：项目类路径', () => {
 
   it('projectList 就是项目列表路由', () => {
     expect(projectList()).toBe(ROUTES.projects)
+  })
+
+  it('caseDetail 拼出案件独立页路径，缺 id 回落到项目列表', () => {
+    expect(ROUTES.caseDetail).toBe('/cases/:id')
+    expect(caseDetail(512)).toBe('/cases/512')
+    expect(caseDetail(undefined)).toBe('/projects')
+    expect(caseDetail(null)).toBe('/projects')
+    expect(caseDetail('')).toBe('/projects')
+  })
+
+  it('isCaseDetailPath 认 /cases/<id> 及其子路径，不吞 /cases 列表或其邻居', () => {
+    expect(isCaseDetailPath('/cases/512')).toBe(true)
+    expect(isCaseDetailPath('/cases/512/logs')).toBe(true)
+    expect(isCaseDetailPath('/cases')).toBe(false)
+    expect(isCaseDetailPath('/cases-archive')).toBe(false)
   })
 })
 

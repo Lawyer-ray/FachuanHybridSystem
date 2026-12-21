@@ -26,6 +26,8 @@ export const ROUTES = {
   projectDetail: '/projects/:id',
   projectReview: '/projects/:id/review/:taskId',
   projectEdit: '/projects/:id/edit',
+  /** 案件（子项目）独立详情页：`:id` = 案件 id */
+  caseDetail: '/cases/:id',
   /** Bot 独立页（全宽）：抽屉面板放不下的多 agent 并排在这里看 */
   bot: '/bot',
   /** 指定会话的 Bot 页（`:sessionId` 是会话唯一 id）：URL 即会话，见 use-session-route */
@@ -108,6 +110,17 @@ export function projectDetail(id: number | string | undefined | null): string {
 }
 
 /**
+ * 案件（子项目）独立详情页：`/cases/:id`（`:id` = 案件 id）。
+ *
+ * 子项目内容多时不再挤在项目页的案件卡里：独立页有完整空间放概览 / 日志 /
+ * 材料 / 证据 / 期限 / 核查，URL 可刷新可分享，也可从检索与原生端直接打开。
+ * 缺 id 回落到项目列表（与 `projectDetail` 同一个兜底口径）。
+ */
+export function caseDetail(id: number | string | null | undefined): string {
+  return id == null || id === '' ? ROUTES.projects : `/cases/${id}`
+}
+
+/**
  * 合同复审工作台：发起审查后跳入（`:id` 为项目/合同 id，`:taskId` 为审查任务 id）。
  *
  * 两处调用方（材料预处理 Reader、合同文件夹 ContractFileOverlays）必须共用这一条，
@@ -160,6 +173,16 @@ export function isBotPath(pathname: string): boolean {
  */
 export function isProjectDetailPath(pathname: string): boolean {
   return /^\/projects\/[^/]+/.test(pathname)
+}
+
+/**
+ * 这个 pathname 是不是「案件（子项目）独立详情页」——`/cases/<id>` 及其子路径。
+ *
+ * 与 `isProjectDetailPath` 同理收在这里：壳层用它决定 AI 面板是否强制并排，
+ * 判据必须跟 `caseDetail` 路由一起改；散在各处手写正则，改路由时就会静默失效。
+ */
+export function isCaseDetailPath(pathname: string): boolean {
+  return /^\/cases\/[^/]+/.test(pathname)
 }
 
 /** 设置页（系统状态 + 账号绑定） */

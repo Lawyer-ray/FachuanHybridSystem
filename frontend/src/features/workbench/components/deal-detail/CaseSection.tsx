@@ -7,6 +7,7 @@ import { LoadingBlock } from '@/components/shared/AsyncState'
 import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
+import { caseDetail } from '@/app/paths'
 import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
@@ -190,6 +191,9 @@ export function CaseSection({
           {/* 立案与同步一张网案号**不摆在卡上**：两件都是低频、且会真的提交到法院的动作，
               入口只在「办理」抽屉里（见 CourtActionsGroup）。卡片这一排留给每天要用的
               生成文书 / 看文件夹 / 记日志，少两个按钮也少两次误点真提交的机会。 */}
+          <ActionButton sm to={caseDetail(c.id)} title="在独立页面打开本案：日志 / 卷宗 / 证据 / 回传核对占整列，项目内其他案件可互跳">
+            独立页
+          </ActionButton>
           {onOpenActions && (
             <ActionButton
               sm

@@ -16,6 +16,8 @@ export const workbenchKeys = {
     ['workbench', 'contracts-page', f.status, f.cat, f.fee, q, page] as const,
   contractCases: (contractId: number) => ['workbench', 'contract-cases', contractId] as const,
   contract: (contractId: number) => ['workbench', 'contract', contractId] as const,
+  /** 单个案件详情（`/cases/:id` 独立页）：与合同下案件列表分开缓存，避免旧列表缺字段 */
+  caseDetail: (caseId: number) => ['workbench', 'case-detail', caseId] as const,
   /** 本项目 AI 笔记（项目页「AI 上下文」抽屉只在打开时拉，见 ProjectMemoryDrawer） */
   projectNotes: (contractId: number) => ['workbench', 'project-notes', contractId] as const,
   /** 案件直挂提醒按「该合同下的案件 id 集合」缓存：案件增减即换键重拉 */

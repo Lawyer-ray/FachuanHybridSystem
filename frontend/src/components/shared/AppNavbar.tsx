@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { LogOut, Menu, Search, Sparkles, User } from 'lucide-react'
 
-import { loginPath, materialPrep, projectList, ROUTES, settings } from '@/app/paths'
+import { isCaseDetailPath, loginPath, materialPrep, projectList, ROUTES, settings } from '@/app/paths'
 import { preloadPartyPages } from '@/app/preload'
 import { useAuth, type User as AuthUser } from '@/features/auth'
 import { api } from '@/lib/api'
@@ -165,7 +165,7 @@ export function AppNavbar({
     {
       to: projectList(),
       label: '项目',
-      active: navPath.startsWith(ROUTES.projects),
+      active: navPath.startsWith(ROUTES.projects) || isCaseDetailPath(navPath),
     },
   ]
 

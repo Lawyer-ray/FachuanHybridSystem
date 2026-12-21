@@ -4,7 +4,7 @@ import { useLocation } from 'react-router'
 import { useMediaQuery } from '@/hooks/use-media'
 import { COPILOT_LAUNCH_EVENT } from '@/features/copilot/launch'
 
-import { isProjectDetailPath } from '../paths'
+import { isCaseDetailPath, isProjectDetailPath } from '../paths'
 
 /**
  * 壳层的两层全局浮层状态：AI 助手面板（⌘J，常驻侧栏）与 ⌘K 全局检索（模态弹窗）。
@@ -84,7 +84,7 @@ export function useCopilotShell() {
    * 那个切换按钮，详情页就永远退回悬浮、又盖住合同，用户还得再点一次。
    * 详情页的布局是确定的（三栏并置），不该用全局偏好去覆盖它。
    */
-  const onDetailRoute = isProjectDetailPath(pathname)
+  const onDetailRoute = isProjectDetailPath(pathname) || isCaseDetailPath(pathname)
   const effectiveDocked = copilotOpen && isXlUp && (onDetailRoute || copilotDock)
 
   // ⌘K 全局检索面板开关：状态收在壳层（与 copilotOpen 同层），⌘K 快捷键、

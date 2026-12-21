@@ -43,6 +43,14 @@ export async function listCasesByContract(contractId: number): Promise<CaseListI
 }
 
 /**
+ * 单个案件详情：`GET /api/v1/cases/cases/{case_id}`（`CaseOut` 全量，含当事人 /
+ * 指派律师 / 日志 / 案号 / 法院 / 联系人）。案件独立页 `/cases/:id` 的唯一数据源。
+ */
+export async function getCaseDetail(caseId: number): Promise<CaseListItem> {
+  return casesApi.get('cases/' + caseId).json<CaseListItem>()
+}
+
+/**
  * 单份合同（详情页直达 /projects/:id 时列表缓存不一定在）。端点返回全量 ContractOut，
  * 本页消费口径与列表行一致（representation_stages 运行时为中文标签数组、id 必有），
  * 多出的 finalized_materials 不消费，按 ContractListItem 投影即可复用 buildDeals。

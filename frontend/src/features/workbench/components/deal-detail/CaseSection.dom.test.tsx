@@ -6,6 +6,7 @@
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const api = vi.hoisted(() => ({ getCaseFolderBinding: vi.fn() }))
@@ -28,7 +29,9 @@ function renderCase(logs: DealCase['logs']) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
-      <CaseSection c={{ ...base, logs }} ambiguous={false} highlighted={false} />
+      <MemoryRouter>
+        <CaseSection c={{ ...base, logs }} ambiguous={false} highlighted={false} />
+      </MemoryRouter>
     </QueryClientProvider>,
   )
 }

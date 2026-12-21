@@ -128,17 +128,31 @@ export function ProjectHits({
           </div>
         )
       })}
-      {/* 无合同的案件（历史数据）：没有项目页可去，按未建页处理 */}
+      {/* 无合同的案件（历史数据）：案件独立页 /cases/:id 不依赖所属项目，照样可点 */}
       {orphans.map((h) => {
         const idx = flat.indexOf(h)
-        return (
-          <button key={`orphan-${h.id}`} type="button" onClick={() => pick(h)} className={rowCls(idx === cursor, true)}>
+        const to = projectRoute(h)
+        const row = (
+          <>
             <FileText className="h-3.5 w-3.5 flex-none text-muted-foreground" />
             <span className="min-w-0 flex-1 truncate text-small">{h.title}</span>
             {h.subtitle && (
               <span className="max-w-[140px] flex-none truncate text-micro text-muted-foreground">{h.subtitle}</span>
             )}
-            <span className="flex-none text-micro text-muted-foreground">未建页</span>
+          </>
+        )
+        return to ? (
+          <Link
+            key={`orphan-${h.id}`}
+            to={to}
+            onClick={() => onOpenChange(false)}
+            className={cn(rowCls(idx === cursor, false), 'text-secondary-foreground no-underline')}
+          >
+            {row}
+          </Link>
+        ) : (
+          <button key={`orphan-${h.id}`} type="button" onClick={() => pick(h)} className={rowCls(idx === cursor, true)}>
+            {row}
           </button>
         )
       })}
