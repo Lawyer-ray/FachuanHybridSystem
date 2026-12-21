@@ -159,6 +159,14 @@ describe('ArchiveSettingsDialog', () => {
     expect(screen.queryByText('回到根目录')).toBeNull()
   })
 
+  it('切换到「邮箱连接」页签可展示协议选择、自动识别与测试连接按钮', () => {
+    render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('tab', { name: '邮箱连接' }))
+    expect(screen.getByLabelText('连接协议')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /自动识别/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /测试连接/ })).toBeTruthy()
+  })
+
   it('有已存根目录时可一键清除', () => {
     hooksMock.useInboxSources.mockReturnValue(
       sourcesState({ data: [{ ...source, auto_archive_root: '案卷/某案' }] }),

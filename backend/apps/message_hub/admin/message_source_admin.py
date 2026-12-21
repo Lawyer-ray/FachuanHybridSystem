@@ -29,7 +29,19 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
     list_filter: ClassVar = ["source_type", "is_enabled", "last_sync_status"]
     search_fields: ClassVar = ("display_name", "credential__account", "credential__site_name")
     autocomplete_fields: ClassVar = ("credential",)
-    readonly_fields: ClassVar = ["last_sync_at", "last_sync_status", "last_sync_error", "last_synced_uid", "created_at"]
+    readonly_fields: ClassVar = [
+        "last_sync_at",
+        "last_sync_status",
+        "last_sync_error",
+        "last_sync_new_count",
+        "last_sync_duration_ms",
+        "consecutive_failures",
+        "last_synced_uid",
+        "imap_uid_validity",
+        "sync_cursor",
+        "failed_uids",
+        "created_at",
+    ]
 
     class Media:  # pragma: no cover
         css = {"all": ("admin/css/message_source_admin.css",)}
@@ -57,10 +69,38 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
             "发件人过滤",
             {"fields": ("sender_whitelist", "sender_blacklist")},
         ),
-        ("IMAP 配置", {"fields": ("imap_host", "imap_account"), "classes": ("collapse",)}),
+        (
+            "邮件协议配置",
+            {
+                "fields": (
+                    "mail_protocol",
+                    "imap_host",
+                    "imap_port",
+                    "imap_use_ssl",
+                    "imap_account",
+                    "ews_url",
+                    "watched_folders",
+                ),
+                "classes": ("collapse",),
+            },
+        ),
         (
             "同步状态",
-            {"fields": ("last_sync_at", "last_sync_status", "last_sync_error", "last_synced_uid", "created_at")},
+            {
+                "fields": (
+                    "last_sync_at",
+                    "last_sync_status",
+                    "last_sync_error",
+                    "last_sync_new_count",
+                    "last_sync_duration_ms",
+                    "consecutive_failures",
+                    "last_synced_uid",
+                    "imap_uid_validity",
+                    "sync_cursor",
+                    "failed_uids",
+                    "created_at",
+                )
+            },
         ),
     )
 
@@ -92,7 +132,12 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.display(description="同步状态")
     def sync_status_badge(self, obj: MessageSource) -> SafeString:  # pragma: no cover
-        colors = {SyncStatus.SUCCESS: "#28a745", SyncStatus.FAILED: "#dc3545", SyncStatus.PENDING: "#6c757d"}
+        colors = {
+            SyncStatus.SUCCESS: "#28a745",
+            SyncStatus.RUNNING: "#0d6efd",
+            SyncStatus.FAILED: "#dc3545",
+            SyncStatus.PENDING: "#6c757d",
+        }
         color = colors.get(obj.last_sync_status, "#6c757d")  # type: ignore[call-overload]
         return format_html(
             '<span style="background:{};color:#fff;padding:2px 8px;border-radius:4px;font-size:12px">{}</span>',

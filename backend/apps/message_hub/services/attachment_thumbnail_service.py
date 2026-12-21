@@ -267,7 +267,7 @@ def _load_attachment_bytes(message: InboxMessage, part_index: int) -> bytes:
     from apps.message_hub.services import get_fetcher
 
     try:
-        fetcher = get_fetcher(message.source.source_type)
+        fetcher = get_fetcher(message.source.source_type, message.source)
         content, _filename, _content_type = fetcher.download_attachment(message.source, message.message_id, part_index)
     except _fetch_errors() as exc:
         logger.warning(

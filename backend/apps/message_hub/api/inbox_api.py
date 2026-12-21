@@ -61,6 +61,14 @@ def _get_message_or_404(request: HttpRequest, pk: int) -> InboxMessage:
 # ---------------------------------------------------------------------------
 
 
+@router.get("/events")
+def stream_inbox_events(request: HttpRequest) -> Any:  # pragma: no cover
+    """收件箱实时 SSE 事件流（新邮件到达 / 同步状态变化即时推送）。"""
+    from apps.message_hub.services.inbox_events import build_inbox_events_response
+
+    return build_inbox_events_response(request.user)
+
+
 @router.get("/messages", response=list[InboxMessageOut])
 def list_messages(  # pragma: no cover
     request: HttpRequest,

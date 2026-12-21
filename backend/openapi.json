@@ -19022,6 +19022,27 @@
         ]
       }
     },
+    "/api/v1/inbox/events": {
+      "get": {
+        "operationId": "apps_message_hub_api_inbox_api_stream_inbox_events",
+        "summary": "Stream Inbox Events",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "description": "收件箱实时 SSE 事件流（新邮件到达 / 同步状态变化即时推送）。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/inbox/messages": {
       "get": {
         "operationId": "apps_message_hub_api_inbox_api_list_messages",
@@ -20156,6 +20177,44 @@
         ]
       }
     },
+    "/api/v1/inbox/sources/discover": {
+      "post": {
+        "operationId": "apps_message_hub_api_message_source_api_discover_mail_source",
+        "summary": "Discover Mail Source",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverMailOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "根据邮箱地址或域名自动识别推荐协议（Exchange EWS / IMAP）、服务器地址与端口。",
+        "tags": [
+          "消息来源"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverMailIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/inbox/sources/sync-all": {
       "post": {
         "operationId": "apps_message_hub_api_message_source_api_sync_all_sources",
@@ -20297,6 +20356,61 @@
         "tags": [
           "消息来源"
         ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/sources/{source_id}/test": {
+      "post": {
+        "operationId": "apps_message_hub_api_message_source_api_test_source",
+        "summary": "Test Source",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "schema": {
+              "title": "Source Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestConnectionOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "测试消息来源的邮箱连通性、耗时、能力（IDLE/EWS）与可用文件夹列表（仅来源属主可调用）。",
+        "tags": [
+          "消息来源"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TestConnectionIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "required": false
+        },
         "security": [
           {
             "JWTOrSessionAuth": []
@@ -57009,13 +57123,41 @@
             ],
             "title": "Auto Convert Since"
           },
+          "mail_protocol": {
+            "default": "imap",
+            "title": "Mail Protocol",
+            "type": "string"
+          },
           "imap_host": {
             "title": "Imap Host",
             "type": "string"
           },
+          "imap_port": {
+            "default": 993,
+            "title": "Imap Port",
+            "type": "integer"
+          },
+          "imap_use_ssl": {
+            "default": true,
+            "title": "Imap Use Ssl",
+            "type": "boolean"
+          },
           "imap_account": {
             "title": "Imap Account",
             "type": "string"
+          },
+          "ews_url": {
+            "default": "",
+            "title": "Ews Url",
+            "type": "string"
+          },
+          "watched_folders": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Watched Folders",
+            "type": "array"
           },
           "sender_whitelist": {
             "title": "Sender Whitelist",
@@ -57043,6 +57185,21 @@
           "last_sync_error": {
             "title": "Last Sync Error",
             "type": "string"
+          },
+          "last_sync_new_count": {
+            "default": 0,
+            "title": "Last Sync New Count",
+            "type": "integer"
+          },
+          "last_sync_duration_ms": {
+            "default": 0,
+            "title": "Last Sync Duration Ms",
+            "type": "integer"
+          },
+          "consecutive_failures": {
+            "default": 0,
+            "title": "Consecutive Failures",
+            "type": "integer"
           },
           "created_at": {
             "title": "Created At",
@@ -57110,15 +57267,43 @@
             ],
             "title": "Sync Since"
           },
+          "mail_protocol": {
+            "default": "imap",
+            "title": "Mail Protocol",
+            "type": "string"
+          },
           "imap_host": {
             "default": "",
             "title": "Imap Host",
             "type": "string"
           },
+          "imap_port": {
+            "default": 993,
+            "title": "Imap Port",
+            "type": "integer"
+          },
+          "imap_use_ssl": {
+            "default": true,
+            "title": "Imap Use Ssl",
+            "type": "boolean"
+          },
           "imap_account": {
             "default": "",
             "title": "Imap Account",
             "type": "string"
+          },
+          "ews_url": {
+            "default": "",
+            "title": "Ews Url",
+            "type": "string"
+          },
+          "watched_folders": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Watched Folders",
+            "type": "array"
           },
           "sender_whitelist": {
             "default": "",
@@ -57136,6 +57321,77 @@
           "credential_id"
         ],
         "title": "MessageSourceCreateIn",
+        "type": "object"
+      },
+      "DiscoverMailOut": {
+        "properties": {
+          "domain": {
+            "title": "Domain",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "mail_protocol": {
+            "title": "Mail Protocol",
+            "type": "string"
+          },
+          "imap_host": {
+            "title": "Imap Host",
+            "type": "string"
+          },
+          "imap_port": {
+            "title": "Imap Port",
+            "type": "integer"
+          },
+          "imap_use_ssl": {
+            "title": "Imap Use Ssl",
+            "type": "boolean"
+          },
+          "ews_url": {
+            "default": "",
+            "title": "Ews Url",
+            "type": "string"
+          },
+          "ews_available": {
+            "default": false,
+            "title": "Ews Available",
+            "type": "boolean"
+          },
+          "supports_idle": {
+            "default": false,
+            "title": "Supports Idle",
+            "type": "boolean"
+          },
+          "hint": {
+            "default": "",
+            "title": "Hint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "domain",
+          "provider",
+          "mail_protocol",
+          "imap_host",
+          "imap_port",
+          "imap_use_ssl"
+        ],
+        "title": "DiscoverMailOut",
+        "type": "object"
+      },
+      "DiscoverMailIn": {
+        "properties": {
+          "email_or_host": {
+            "title": "Email Or Host",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email_or_host"
+        ],
+        "title": "DiscoverMailIn",
         "type": "object"
       },
       "MessageSourceUpdateIn": {
@@ -57232,6 +57488,17 @@
             ],
             "title": "Auto Convert Since"
           },
+          "mail_protocol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mail Protocol"
+          },
           "imap_host": {
             "anyOf": [
               {
@@ -57243,6 +57510,28 @@
             ],
             "title": "Imap Host"
           },
+          "imap_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Port"
+          },
+          "imap_use_ssl": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Use Ssl"
+          },
           "imap_account": {
             "anyOf": [
               {
@@ -57253,6 +57542,31 @@
               }
             ],
             "title": "Imap Account"
+          },
+          "ews_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ews Url"
+          },
+          "watched_folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watched Folders"
           },
           "sender_whitelist": {
             "anyOf": [
@@ -57278,6 +57592,153 @@
           }
         },
         "title": "MessageSourceUpdateIn",
+        "type": "object"
+      },
+      "TestConnectionOut": {
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "protocol_used": {
+            "title": "Protocol Used",
+            "type": "string"
+          },
+          "host": {
+            "title": "Host",
+            "type": "string"
+          },
+          "latency_ms": {
+            "title": "Latency Ms",
+            "type": "integer"
+          },
+          "capabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "supports_idle": {
+            "default": false,
+            "title": "Supports Idle",
+            "type": "boolean"
+          },
+          "supports_ews": {
+            "default": false,
+            "title": "Supports Ews",
+            "type": "boolean"
+          },
+          "folders": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Folders",
+            "type": "array"
+          },
+          "inbox_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbox Count"
+          },
+          "message": {
+            "default": "",
+            "title": "Message",
+            "type": "string"
+          },
+          "hint": {
+            "default": "",
+            "title": "Hint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "protocol_used",
+          "host",
+          "latency_ms"
+        ],
+        "title": "TestConnectionOut",
+        "type": "object"
+      },
+      "TestConnectionIn": {
+        "properties": {
+          "mail_protocol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mail Protocol"
+          },
+          "imap_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Host"
+          },
+          "imap_port": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Port"
+          },
+          "imap_use_ssl": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Use Ssl"
+          },
+          "imap_account": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Imap Account"
+          },
+          "ews_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ews Url"
+          }
+        },
+        "title": "TestConnectionIn",
         "type": "object"
       },
       "UploadLinkCreatedOut": {

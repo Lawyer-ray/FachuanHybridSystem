@@ -1,33 +1,63 @@
-"""Services init — fetcher 工厂。
+"""Services init — fetcher 工厂（支持 IMAP / Exchange EWS / AUTO 协议路由）。
 
-IMAP 与通用能力由本 app 提供；「一张网」统一适配器（送达 / 通知 / 日程）
+邮件与通用能力由本 app 提供；「一张网」统一适配器（送达 / 通知 / 日程）
 由 plugins/message_hub/services/court/ 提供（懒加载）。
 """
 
 from __future__ import annotations
 
+import logging
+from typing import TYPE_CHECKING
+
 from apps.message_hub.services.base import MessageFetcher
 
+if TYPE_CHECKING:
+    from apps.message_hub.models import MessageSource
 
-def get_fetcher(source_type: str) -> MessageFetcher:
-    from apps.message_hub.models import SourceType
+logger = logging.getLogger("apps.message_hub")
+
+
+class AutoMailFetcher(MessageFetcher):
+    """自动协议路由器：若配置或探测到 Exchange EWS 则优先走 EWS，否则透明回落到 IMAP。"""
+
+    def fetch_new_messages(self, source: MessageSource, *, window_days: int | None = None) -> int:
+        from apps.message_hub.services.ews.ews_fetcher import ExchangeEwsFetcher, resolve_ews_url
+        from apps.message_hub.services.imap.imap_fetcher import ImapFetcher
+
+        if resolve_ews_url(source):
+            try:
+                return ExchangeEwsFetcher().fetch_new_messages(source, window_days=window_days)
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.info("AUTO 模式 EWS 通道不可用，自动回落 IMAP: source=%s reason=%s", source.pk, exc)
+        return ImapFetcher().fetch_new_messages(source, window_days=window_days)
+
+    def download_attachment(self, source: MessageSource, message_id: str, part_index: int) -> tuple[bytes, str, str]:
+        from apps.message_hub.services.ews.ews_fetcher import ExchangeEwsFetcher
+        from apps.message_hub.services.imap.imap_fetcher import ImapFetcher
+
+        if message_id.startswith("ews:"):
+            return ExchangeEwsFetcher().download_attachment(source, message_id, part_index)
+        return ImapFetcher().download_attachment(source, message_id, part_index)
+
+
+def get_fetcher(source_type: str, source: MessageSource | None = None) -> MessageFetcher:
+    from apps.message_hub.models import MailProtocol, SourceType
+    from apps.message_hub.services.ews.ews_fetcher import ExchangeEwsFetcher
     from apps.message_hub.services.imap.imap_fetcher import ImapFetcher
 
     if source_type == SourceType.IMAP:
+        protocol = str(getattr(source, "mail_protocol", MailProtocol.IMAP) or MailProtocol.IMAP).lower()
+        if protocol == MailProtocol.EWS:
+            return ExchangeEwsFetcher()
+        if protocol == MailProtocol.AUTO:
+            return AutoMailFetcher()
         return ImapFetcher()
 
-    # S42-01（2026-11-23 二轮审计）：原实现只给 MANUAL_UPLOAD 建了分支，客户链接上传
-    # （CLIENT_UPLOAD）落到最后的 `raise ValueError("未知来源类型")`，于是律师打开
-    # 「客户链接上传」产生的材料包、点任意附件预览/下载必 500。
-    # CLIENT_UPLOAD 与手动上传同构：附件已经由 `save_upload_files_as_metas` 落到本地
-    # media（`manual_upload_service.py`），`download_attachment` 只是按
-    # `attachments_meta[].local_path` 读回字节，没有任何 IMAP/网络拉取动作，故直接复用。
     if source_type in (SourceType.MANUAL_UPLOAD, SourceType.CLIENT_UPLOAD):
         from apps.message_hub.services.manual_upload_service import ManualUploadFetcher
 
         return ManualUploadFetcher()
 
-    # 一张网（送达 + 通知 + 庭审日程）统一由一个 fetcher 承担，位于 plugins（独立子模块）
     if source_type == SourceType.COURT:
         from plugins.message_hub.services.court.court_all_fetcher import CourtAllFetcher
 
@@ -35,4 +65,4 @@ def get_fetcher(source_type: str) -> MessageFetcher:
     raise ValueError(f"未知来源类型: {source_type}")
 
 
-__all__ = ["MessageFetcher", "get_fetcher"]
+__all__ = ["AutoMailFetcher", "MessageFetcher", "get_fetcher"]

@@ -82,7 +82,7 @@ def _download_source_attachment(msg: InboxMessage, part_index: int, filename: st
     """
     from apps.message_hub.services import get_fetcher
 
-    fetcher = get_fetcher(msg.source.source_type)
+    fetcher = get_fetcher(msg.source.source_type, msg.source)
     content, served_name, content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
     return _SourceAttachmentFile(
         content,
@@ -191,6 +191,8 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
         skip_marks: dict[int, dict[str, str]] = {}
         moved_indexes: set[int] = set()
         for index, att in enumerate(locked.attachments_meta or []):
+            if isinstance(att, dict) and att.get("is_inline"):
+                continue
             part_index = int(att.get("part_index", -1))
             filename = str(att.get("custom_filename") or att.get("original_filename") or att.get("filename") or "")
             try:
@@ -307,12 +309,16 @@ def _has_local_attachments(msg: InboxMessage) -> bool:
     metas = msg.attachments_meta
     if not isinstance(metas, list) or not metas:
         return False
+    has_any = False
     for att in metas:
         if not isinstance(att, dict):
             return False
+        if att.get("is_inline"):
+            continue
+        has_any = True
         if resolve_media_attachment_path(str(att.get("local_path") or "")) is None:
             return False
-    return True
+    return has_any
 
 
 def auto_convert_for_source(source: MessageSource) -> dict[str, int]:

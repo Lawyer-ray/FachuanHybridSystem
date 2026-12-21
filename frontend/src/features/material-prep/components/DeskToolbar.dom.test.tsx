@@ -212,6 +212,16 @@ describe('DeskToolbar：同步完成的提示', () => {
     expect(toast.info).toHaveBeenCalledWith('同步仍在后台进行，稍后刷新查看')
   })
 
+  it('syncing → idle 且有 syncError：直接弹出错误 toast（不静默吞掉）', () => {
+    syncMock.useSyncSources.mockReturnValue(syncResult({ state: 'syncing' }))
+    const { rerender } = renderToolbar('inbox')
+    syncMock.useSyncSources.mockReturnValue(syncResult({ state: 'idle', syncError: '案件邮箱：IMAP 登录失败' }))
+    act(() => {
+      rerender(<DeskToolbar stage="inbox" slots={toolbarSlotsFor('inbox')} handlers={{ source: 'all' }} />)
+    })
+    expect(toast.error).toHaveBeenCalledWith('案件邮箱：IMAP 登录失败')
+  })
+
   it('未发起过同步（idle → idle）不提示', () => {
     renderToolbar('inbox')
     expect(toast.success).not.toHaveBeenCalled()

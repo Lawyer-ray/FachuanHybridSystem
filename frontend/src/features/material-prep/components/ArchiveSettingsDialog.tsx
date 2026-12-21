@@ -14,9 +14,11 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { errMessage } from '@/lib/errors'
+import { cn } from '@/lib/utils'
 import type { components } from '@/types/api-schema'
 import { useInboxSources, useSaveArchiveSettings, type InboxSource } from '../inbox/hooks/use-archive-settings'
 import { ArchiveFolderBrowser } from './ArchiveFolderBrowser'
+import { MailConnectionPanel } from './MailConnectionPanel'
 
 /**
  * 「邮件自动归档」设置弹窗：给邮箱来源指定本地根目录 + 起始时间，以及是否自动转材料包。
@@ -82,6 +84,7 @@ function nowLocalInput(): string {
 function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
   const sources = useInboxSources()
   const [sourceId, setSourceId] = useState<number | null>(null)
+  const [panelTab, setPanelTab] = useState<'archive' | 'connection'>('archive')
 
   // 自动归档只对邮件成立（一张网送达 / 法院短信 / 材料包不走邮件那条路）
   const imapSources = (sources.data ?? []).filter((s) => s.source_type === 'imap')
@@ -104,31 +107,62 @@ function ArchiveSettingsForm({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <div className="space-y-1.5 py-2">
-        <label className="text-body font-medium" htmlFor="archive-source">
-          邮箱来源
-        </label>
-        <select
-          id="archive-source"
-          value={current.id}
-          onChange={(e) => {
-            // radix/原生 select 给的是 string：用查表收窄，不 `as` 断言
-            const picked = imapSources.find((s) => String(s.id) === e.target.value)
-            if (picked) setSourceId(picked.id)
-          }}
-          className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
-        >
-          {imapSources.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.display_name || s.imap_account || `来源 #${s.id}`}
-            </option>
-          ))}
-        </select>
+      <div className="space-y-2 py-1">
+        <div className="space-y-1.5">
+          <label className="text-body font-medium" htmlFor="archive-source">
+            邮箱来源
+          </label>
+          <select
+            id="archive-source"
+            value={current.id}
+            onChange={(e) => {
+              const picked = imapSources.find((s) => String(s.id) === e.target.value)
+              if (picked) setSourceId(picked.id)
+            }}
+            className="h-9 w-full rounded-card border border-input bg-transparent px-2 text-body"
+          >
+            {imapSources.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.display_name || s.imap_account || `来源 #${s.id}`}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="inline-flex rounded-ctl border border-border bg-secondary/40 p-0.5" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'archive'}
+            onClick={() => setPanelTab('archive')}
+            className={cn(
+              'rounded-tag px-3 py-1 text-small font-medium transition-colors',
+              panelTab === 'archive' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            归档与转包
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'connection'}
+            onClick={() => setPanelTab('connection')}
+            className={cn(
+              'rounded-tag px-3 py-1 text-small font-medium transition-colors',
+              panelTab === 'connection' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+            )}
+          >
+            邮箱连接
+          </button>
+        </div>
       </div>
 
-      {/* 换来源即重挂表单：草稿用 useState 初值回填该来源的已存配置，
-          不靠 effect 补写（那会先渲染上一份草稿、再闪一次） */}
-      <SourceArchiveFields key={current.id} source={current} onClose={onClose} />
+      {/* 换来源即重挂表单：草稿用 useState 初值回填该来源的已存配置 */}
+      {panelTab === 'archive' ? (
+        <SourceArchiveFields key={`arch-${current.id}`} source={current} onClose={onClose} />
+      ) : (
+        <MailConnectionPanel key={`conn-${current.id}`} source={current} onClose={onClose} />
+      )}
     </>
   )
 }
