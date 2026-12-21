@@ -157,7 +157,7 @@ class RenameOCRChannel:
         if getattr(concrete_service, "provider", "local") == "paddleocr_api":
             return self._do_ocr_via_api(concrete_service, processed)
 
-        # 本地 RapidOCR 引擎
+        # 本地 OCR（OCRService.provider 决定：Mac 优先 Apple Vision，否则 RapidOCR）
         result = concrete_service.recognize_raw(processed)
 
         if not result or not result.txts or not result.scores:

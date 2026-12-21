@@ -19990,7 +19990,7 @@
             }
           }
         },
-        "description": "前端框选取字：接收一张页面图片，RapidOCR 识别后返回归一化文字块坐标。",
+        "description": "前端框选取字：接收一张页面图片，本地 OCR（Mac 为 Apple Vision）识别后返回归一化文字块坐标。",
         "tags": [
           "收件箱"
         ],

@@ -1,6 +1,6 @@
 """证件信息提取服务（编排层）。
 
-使用 RapidOCR (PP-OCRv5) 提取图片文字,然后用 LLM 结构化提取信息.
+使用本地 OCR（``OCRService``：macOS 优先 Apple Vision，其他平台 RapidOCR）提取图片文字,然后用 LLM 结构化提取信息.
 
 具体实现按子域拆分在本包内：
 - ``ocr``：图片/PDF 的 OCR IO
@@ -95,7 +95,7 @@ def _has_any_extracted_field(extracted_data: dict[str, Any]) -> bool:
 
 
 class IdentityExtractionService:
-    """证件信息提取服务 - 使用 RapidOCR (PP-OCRv5) + LLM"""
+    """证件信息提取服务 - 使用本地 OCR（Apple Vision / RapidOCR）+ LLM"""
 
     def __init__(
         self,
@@ -307,7 +307,7 @@ class IdentityExtractionService:
     # ── OCR 分发（保留 self.* 调用，测试通过 patch.object 替换子步骤）──
 
     def _ocr_extract(self, image_bytes: bytes) -> str:
-        """使用 RapidOCR (PP-OCRv5) 提取图片/PDF文字。"""
+        """使用（全局 OCRService 路由的）OCR 提取图片/PDF文字。"""
         try:
             if self._recognizer is not None and hasattr(self._recognizer, "classification"):
                 try:

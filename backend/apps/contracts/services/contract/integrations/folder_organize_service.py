@@ -144,7 +144,7 @@ def _default_text_extract(path: Path) -> str:
             parsed = create_parser("local").parse_document(str(path))
             return str(parsed.text or "")[:MAX_TEXT_CHARS]
         if suffix in _IMAGE_SUFFIXES:
-            # 图片直接走 OCR 服务（RapidOCR），不绕 `LocalBackend.parse_document`：
+            # 图片直接走 OCR 服务（按 OCR_PROVIDER 路由：Mac 优先 Apple Vision，否则 RapidOCR），不绕 `LocalBackend.parse_document`：
             # 那个入口的 `file_type` 默认 "pdf"、白名单里也没有 webp/tif，
             # 传错类型会被当成 pdf 去开 → 静默返回空串。
             from apps.core.interfaces import ServiceLocator

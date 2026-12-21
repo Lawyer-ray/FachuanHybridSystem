@@ -9,11 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from apps.automation.services.ocr import ocr_service
-from apps.automation.services.ocr.ocr_service import (
-    OCRService,
-    OCRTextResult,
-    _ocr_serialize_enabled,
-)
+from apps.automation.services.ocr.ocr_service import OCRService, OCRTextResult, _ocr_serialize_enabled
 
 
 class TestOCRTextResult:
@@ -500,6 +496,7 @@ class TestWarmupOcrEngine:
 
     def test_runs_engine_only_once_across_calls(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        monkeypatch.setattr(ocr_service, "_warmup_provider", lambda: "local")
         fake_engine = MagicMock()
         monkeypatch.setattr(ocr_service, "get_ocr_engine", lambda use_v5=True: fake_engine)
 
@@ -509,6 +506,7 @@ class TestWarmupOcrEngine:
 
     def test_passes_small_image_to_engine(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        monkeypatch.setattr(ocr_service, "_warmup_provider", lambda: "local")
         engine = MagicMock()
         received: list[Any] = []
         engine.side_effect = lambda image: received.append(image)
@@ -521,6 +519,7 @@ class TestWarmupOcrEngine:
 
     def test_missing_engine_is_swallowed(self, monkeypatch: Any) -> None:
         monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        monkeypatch.setattr(ocr_service, "_warmup_provider", lambda: "local")
 
         def _missing(use_v5: bool = True) -> Any:
             raise ImportError("rapidocr 未安装")
@@ -528,6 +527,29 @@ class TestWarmupOcrEngine:
         monkeypatch.setattr(ocr_service, "get_ocr_engine", _missing)
         assert ocr_service.warmup_ocr_engine() is False
         assert ocr_service._warmup_done is True, "失败也不重试：下次调用直接返回"
+
+
+    def test_mac_vision_provider_warms_vision_not_rapidocr(self, monkeypatch: Any) -> None:
+        """provider=mac_vision 时预热走 Vision，绝不能同步加载 RapidOCR ONNX。"""
+        monkeypatch.setattr(ocr_service, "_warmup_done", False)
+        monkeypatch.setattr(ocr_service, "_warmup_provider", lambda: "mac_vision")
+        monkeypatch.setattr(
+            ocr_service,
+            "get_ocr_engine",
+            lambda use_v5=True: (_ for _ in ()).throw(AssertionError("mac_vision 不应建 RapidOCR 会话")),
+        )
+        vision_engine = MagicMock()
+        with patch("apps.automation.services.ocr.mac_vision.MacVisionOCREngine", return_value=vision_engine):
+            assert ocr_service.warmup_ocr_engine() is True
+        vision_engine.warmup.assert_called_once()
+
+    def test_provider_resolution_failure_falls_back_to_vision_on_darwin(self, monkeypatch: Any) -> None:
+        """DB/缓存未就绪时 _warmup_provider 不抛，返回平台自动档。"""
+        with patch.object(OCRService, "provider", new_callable=lambda: property(lambda self: (_ for _ in ()).throw(RuntimeError("no db")))):
+            with patch("apps.automation.services.ocr.mac_vision.is_mac_vision_available", return_value=True):
+                assert ocr_service._warmup_provider() == "mac_vision"
+            with patch("apps.automation.services.ocr.mac_vision.is_mac_vision_available", return_value=False):
+                assert ocr_service._warmup_provider() == "local"
 
 
 class TestOcrWarmupEnvGate:

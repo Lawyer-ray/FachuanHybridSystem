@@ -106,50 +106,43 @@ def test_extract_pdf_with_vlm_success_strips_spaces() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 本地 OCR 阶梯：macOS Vision 可用优先，否则 RapidOCR
+# 本地 OCR：统一走 OCRService(provider="auto")（平台感知由 OCRService 负责）
 # ---------------------------------------------------------------------------
 
+_OCR_SERVICE_CLS = "apps.automation.services.ocr.ocr_service.OCRService"
 
-def test_recognize_local_prefers_mac_vision() -> None:
-    with (
-        patch("apps.automation.services.ocr.is_mac_vision_available", return_value=True) as avail,
-        patch("apps.automation.services.ocr.MacVisionOCREngine") as engine_cls,
-    ):
-        engine_cls.return_value.recognize.return_value = "vision 文本"
+
+def test_recognize_local_uses_ocr_service_auto_provider() -> None:
+    service = MagicMock()
+    service.recognize.return_value = "本地 OCR 文本"
+    with patch(_OCR_SERVICE_CLS, return_value=service) as cls:
         text = TextExtractionService()._recognize_local("/tmp/x.png")
-    assert text == "vision 文本"
-    avail.assert_called_once()
-    engine_cls.return_value.recognize.assert_called_once_with("/tmp/x.png")
+    assert text == "本地 OCR 文本"
+    cls.assert_called_once_with(provider="auto")
+    service.recognize.assert_called_once_with("/tmp/x.png")
 
 
-def test_recognize_local_falls_back_to_rapidocr() -> None:
-    ocr_service = MagicMock()
-    ocr_service.recognize.return_value = "rapid 文本"
+def test_recognize_local_bytes_uses_ocr_service_auto_provider() -> None:
+    service = MagicMock()
+    service.recognize_bytes.return_value = "本地 OCR 字节文本"
+    with patch(_OCR_SERVICE_CLS, return_value=service) as cls:
+        text = TextExtractionService()._recognize_local_bytes(b"png-bytes")
+    assert text == "本地 OCR 字节文本"
+    cls.assert_called_once_with(provider="auto")
+    service.recognize_bytes.assert_called_once_with(b"png-bytes")
+
+
+def test_recognize_local_does_not_go_through_service_locator() -> None:
+    """显式 provider=auto 保证不打云：不能退回跟随全局 OCR_PROVIDER 的 ServiceLocator。"""
+    service = MagicMock()
+    service.recognize.return_value = "本地"
     locator = MagicMock()
-    locator.get_ocr_service.return_value = ocr_service
     with (
-        patch("apps.automation.services.ocr.is_mac_vision_available", return_value=False),
+        patch(_OCR_SERVICE_CLS, return_value=service),
         patch("apps.core.interfaces.ServiceLocator", locator),
     ):
-        text = TextExtractionService()._recognize_local("/tmp/x.png")
-    assert text == "rapid 文本"
-
-
-def test_recognize_local_falls_back_when_vision_raises() -> None:
-    ocr_service = MagicMock()
-    ocr_service.recognize.return_value = "rapid 文本"
-    locator = MagicMock()
-    locator.get_ocr_service.return_value = ocr_service
-    with (
-        patch("apps.automation.services.ocr.is_mac_vision_available", return_value=True),
-        patch(
-            "apps.automation.services.ocr.MacVisionOCREngine",
-            **{"return_value.recognize.side_effect": RuntimeError("vision boom")},
-        ),
-        patch("apps.core.interfaces.ServiceLocator", locator),
-    ):
-        text = TextExtractionService()._recognize_local("/tmp/x.png")
-    assert text == "rapid 文本"
+        TextExtractionService()._recognize_local("/tmp/x.png")
+    locator.get_ocr_service.assert_not_called()
 
 
 def test_is_mac_vision_available_returns_bool() -> None:

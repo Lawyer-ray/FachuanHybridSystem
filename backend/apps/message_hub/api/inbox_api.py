@@ -519,7 +519,7 @@ class OcrResultOut(Schema):
 
 @router.post("/ocr", response=OcrResultOut)
 def ocr_recognize(request: HttpRequest) -> OcrResultOut:  # pragma: no cover
-    """前端框选取字：接收一张页面图片，RapidOCR 识别后返回归一化文字块坐标。"""
+    """前端框选取字：接收一张页面图片，本地 OCR（Mac 为 Apple Vision）识别后返回归一化文字块坐标。"""
     up = request.FILES.get("file")
     # S42-02（2026-11-23 二轮审计）：同前两处，Django ValidationError → ValidationException。
     if not up:
@@ -541,14 +541,14 @@ def ocr_recognize(request: HttpRequest) -> OcrResultOut:  # pragma: no cover
         service = ServiceLocator.get_ocr_service()
         result = service.recognize_raw(data)
     except Exception as e:
-        logger.warning("RapidOCR 识别失败，返回空结果: %s", e)
+        logger.warning("本地 OCR 识别失败，返回空结果: %s", e)
         result = None
 
     return OcrResultOut(width=width, height=height, blocks=_normalize_ocr_blocks(result, width, height))
 
 
 def _normalize_ocr_blocks(result: Any, width: int, height: int) -> list[OcrBlockOut]:
-    """把 RapidOCR 原始结果（4 角点像素框）归一化成 0-1 相对坐标矩形。"""
+    """把原始 OCR 结果（4 角点像素框，RapidOCR 与 Vision 同为该形状）归一化成 0-1 相对坐标矩形。"""
     if result is None or getattr(result, "boxes", None) is None:
         return []
     if width <= 0 or height <= 0:

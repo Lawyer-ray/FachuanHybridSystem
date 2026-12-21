@@ -8330,7 +8330,7 @@ export interface paths {
         put?: never;
         /**
          * Ocr Recognize
-         * @description 前端框选取字：接收一张页面图片，RapidOCR 识别后返回归一化文字块坐标。
+         * @description 前端框选取字：接收一张页面图片，本地 OCR（Mac 为 Apple Vision）识别后返回归一化文字块坐标。
          */
         post: operations["apps_message_hub_api_inbox_api_ocr_recognize"];
         delete?: never;
@@ -54746,4 +54746,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 5f3cf9138b2ad09b62ed22407c69939cde665dd353062064e43453e44cdedfd8
+// openapi-json-sha256: 482a61d21a6828bcfc4cf73b364e56966f32f7d5f857f2d57b9ba1203228d440
