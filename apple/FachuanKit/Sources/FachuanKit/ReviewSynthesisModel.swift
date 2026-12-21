@@ -1994,9 +1994,20 @@ public protocol DocWorkspaceAPI: Sendable {
     func restoreSnapshot(_ request: DocRestoreRequest) async throws -> DocRestoreResponse
 }
 
+public struct MemorySnapshotResponse: Decodable, Equatable, Sendable {
+    public var content: String
+}
+
 public protocol MemoryNoteAPI: Sendable {
+    func listNotes(contractId: Int?, caseId: Int?, limit: Int, offset: Int) async throws -> [MemoryNoteWire]
+    func fetchSnapshot(sessionId: String?) async throws -> String
     func writeProjectNote(_ request: ProjectNoteRequest) async throws -> MemoryNoteWire
     func confirmProjectNote(memoryId: String, request: NoteConfirmRequest) async throws -> MemoryNoteWire
+}
+
+public extension MemoryNoteAPI {
+    func listNotes(contractId: Int? = nil, caseId: Int? = nil, limit: Int = 50, offset: Int = 0) async throws -> [MemoryNoteWire] { [] }
+    func fetchSnapshot(sessionId: String? = nil) async throws -> String { "" }
 }
 
 public struct LiveDocWorkspaceAPI: DocWorkspaceAPI {
@@ -2027,6 +2038,18 @@ public struct LiveMemoryNoteAPI: MemoryNoteAPI {
     public init(client: APIClient) { self.client = client }
     public init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared) {
         self.client = APIClient(baseURL: baseURL, tokenStore: tokenStore, session: session)
+    }
+    public func listNotes(contractId: Int? = nil, caseId: Int? = nil, limit: Int = 50, offset: Int = 0) async throws -> [MemoryNoteWire] {
+        var query = ["limit": String(max(1, min(limit, 100))), "offset": String(max(0, offset))]
+        if let contractId, contractId > 0 { query["contract_id"] = String(contractId) }
+        if let caseId, caseId > 0 { query["case_id"] = String(caseId) }
+        return try await client.get("agent/memory", query: query)
+    }
+    public func fetchSnapshot(sessionId: String? = nil) async throws -> String {
+        var query: [String: String] = [:]
+        if let sessionId, !sessionId.isEmpty { query["session_id"] = sessionId }
+        let res: MemorySnapshotResponse = try await client.get("agent/memory/snapshot", query: query)
+        return res.content
     }
     public func writeProjectNote(_ request: ProjectNoteRequest) async throws -> MemoryNoteWire {
         try await client.post("agent/memory/notes", body: request)

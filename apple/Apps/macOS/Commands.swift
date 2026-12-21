@@ -21,6 +21,11 @@ struct FachuanCommands: Commands {
                 performOpenCommandPalette()
             }
             .keyboardShortcut("k", modifiers: .command)
+
+            Button("在当前会话查找") {
+                performFindInSession()
+            }
+            .keyboardShortcut("f", modifiers: .command)
         }
     }
 
@@ -38,6 +43,14 @@ struct FachuanCommands: Commands {
             return
         }
         postFallback(.fachuanOpenCommandPalette)
+    }
+
+    private func performFindInSession() {
+        if let find = windowCommands?.findInSession {
+            find()
+            return
+        }
+        postFallback(.fachuanFindInSession)
     }
 
     /// FocusedValue 不可用（如焦点在非 SwiftUI 视图）时的兜底：只发给当前 key window 的 Bot 令牌。

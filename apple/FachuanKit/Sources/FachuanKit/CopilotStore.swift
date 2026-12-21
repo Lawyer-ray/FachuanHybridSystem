@@ -82,6 +82,10 @@ public final class CopilotStore {
     public var lastErrorDetail: [String: JSONValue]? { runtime.lastErrorDetail }
     /// 技能列表（loadSkills 回填）。
     public var skills: [SkillOut] = []
+    /// 专业 Bot 清单（loadBots 回填）。
+    public var bots: [AgentBotSummary] = []
+    /// 微信来件最近记录（loadWeChatIntake 回填）。
+    public var wechatIntakeRecords: [WeChatIntakeRecord] = []
     /// 用量汇总（loadUsage 回填）。
     public var usage: UsageSummary?
     /// 当前会话归属（selectSession / newSession 回填）。
@@ -172,6 +176,45 @@ public final class CopilotStore {
     public func loadScopeOptions() async {
         guard drafts.isActive, let rows = try? await api.fetchScopeOptions(), drafts.isActive else { return }
         scopeOptions = rows
+    }
+
+    public func loadBots() async {
+        guard drafts.isActive, let rows = try? await api.fetchBots(), drafts.isActive else { return }
+        bots = rows
+    }
+
+    public func loadWeChatIntake(limit: Int = 20) async {
+        guard drafts.isActive, let page = try? await api.fetchWeChatIntakeRecords(limit: limit, status: nil), drafts.isActive else { return }
+        wechatIntakeRecords = page.items
+    }
+
+    public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        guard drafts.isActive else { throw CancellationError() }
+        return try await api.fetchFolderFile(ownerKind: ownerKind, ownerId: ownerId, subpath: subpath)
+    }
+
+    /// 切换后端时同步校验模型与思考强度：不把不支持的档位（例如某些网关拒收的 `medium`）带到下一个后端。
+    public func selectBackend(_ kind: String) {
+        selectedBackend = kind
+        guard let backend = backends.first(where: { $0.kind == kind }) else { return }
+        selectedModel = backend.defaultModel
+        if !selectedThinkingLevel.isEmpty,
+           let levels = backend.thinkingLevels, !levels.isEmpty,
+           !levels.contains(selectedThinkingLevel) {
+            selectedThinkingLevel = ""
+        }
+    }
+
+    /// 思考强度：若当前后端已返回显式白名单，忽略不支持的档位，避免网关返回 HTTP 400。
+    public func selectThinkingLevel(_ level: String) {
+        if let backend = backends.first(where: { $0.kind == selectedBackend }),
+           !level.isEmpty,
+           let levels = backend.thinkingLevels, !levels.isEmpty,
+           !levels.contains(level) {
+            selectedThinkingLevel = ""
+            return
+        }
+        selectedThinkingLevel = level
     }
 
     public func compactContext() async {

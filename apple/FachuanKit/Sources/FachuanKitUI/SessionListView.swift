@@ -15,13 +15,16 @@ public struct FachuanWindowCommandHandler {
     public var newSession: () -> Void
     public var openCommandPalette: () -> Void
     public var focusSearch: (() -> Void)?
+    public var findInSession: (() -> Void)?
 
     public init(windowToken: UUID, newSession: @escaping () -> Void,
-                openCommandPalette: @escaping () -> Void, focusSearch: (() -> Void)? = nil) {
+                openCommandPalette: @escaping () -> Void, focusSearch: (() -> Void)? = nil,
+                findInSession: (() -> Void)? = nil) {
         self.windowToken = windowToken
         self.newSession = newSession
         self.openCommandPalette = openCommandPalette
         self.focusSearch = focusSearch
+        self.findInSession = findInSession
     }
 }
 
@@ -92,12 +95,15 @@ public struct SessionListView: View {
     public let accountKey: String?
     /// 窗口令牌：命令面板与兜底通知按窗口过滤。
     public let windowToken: UUID?
+    /// 真实用量统计（可选；展示在底部账号栏弹出卡片）。
+    public let usageSummary: UsageSummary?
 
     @Environment(\.sessionCommandContext) private var commandContext
 
     @State private var collapsed: Set<String> = []
     @State private var expandedGroups: Set<String> = []
     @State private var showScopePicker = false
+    @State private var showUsagePopover = false
     @State private var query = ""
     @State private var renamingSessionId: String?
     @State private var renameDraft = ""
@@ -135,7 +141,8 @@ public struct SessionListView: View {
         onOpenTaskCenter: (() -> Void)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
         accountKey: String? = nil,
-        windowToken: UUID? = nil
+        windowToken: UUID? = nil,
+        usageSummary: UsageSummary? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -154,6 +161,7 @@ public struct SessionListView: View {
         self.onLoadFolder = onLoadFolder
         self.accountKey = accountKey
         self.windowToken = windowToken
+        self.usageSummary = usageSummary
     }
 
     // MARK: 窗口上下文 / 本机偏好
@@ -1021,6 +1029,20 @@ public struct SessionListView: View {
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if let usageSummary {
+                    Button {
+                        showUsagePopover.toggle()
+                    } label: {
+                        Image(systemName: usageSummary.budgetWarn ? "chart.bar.fill" : "chart.bar")
+                            .font(FachuanType.meta)
+                            .foregroundStyle(usageSummary.budgetWarn ? FachuanColor.statusYellowFg : FachuanColor.mutedForeground)
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看近 30 天用量")
+                    .popover(isPresented: $showUsagePopover) {
+                        BotUsageCard(usage: usageSummary, days: 30)
+                    }
+                }
                 Button("退出", action: onLogout)
                     .font(FachuanType.meta)
                     .buttonStyle(.plain)

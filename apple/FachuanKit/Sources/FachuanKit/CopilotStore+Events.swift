@@ -135,13 +135,16 @@ extension CopilotStore {
             Task { [weak self] in
                 guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
                 let opened = supported && self.runtime === session
+                let detail = opened ? "" : "原生端暂不直接执行该页面动作，可切到 Web 标签打开"
                 try? await self.api.submitUiActionResult(
                     callId: id, outcome: opened ? "ok" : "aborted", code: opened ? "" : "unsupported",
-                    detail: opened ? "" : "原生端无法执行该页面动作", observedLocation: "native"
+                    detail: detail, observedLocation: "native"
                 )
                 guard self.runs.contains(session, run) else { return }
                 session.uiActionBanner = (action, opened ? "ok" : "error")
-                try? await Task.sleep(for: .milliseconds(1200))
+                // 保留非支持类动作更长时间，方便用户点击「在 Web 标签打开」。
+                let delay: Int = opened ? 1200 : 8000
+                try? await Task.sleep(for: .milliseconds(delay))
                 if self.runs.contains(session, run), session.uiActionBanner?.action == action { session.uiActionBanner = nil }
             }
         case "ui_snapshot_request":

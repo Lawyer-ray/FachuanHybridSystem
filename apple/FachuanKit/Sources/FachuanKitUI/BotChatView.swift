@@ -104,6 +104,27 @@ public struct BotChatView: View {
     public let onTaskCenterCancel: ((String) async -> TaskCancelOutcome)?
     /// B4：返回会话级滚动状态释放信号（切会话/退登后清理缓存）。
     public let messageCacheNamespace: String?
+    /// 单轮 Token 统计（透传给 ComposerView 底栏显示）。
+    public let turnOutputTokens: Int
+    public let turnInputTokens: Int
+    /// C3：受权原件字节加载器（供 PDFKit / QuickLook 只读预览）。
+    public let onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
+    /// D3：打开本案上下文面板（团队笔记）。
+    public let onOpenCaseContext: (() -> Void)?
+    /// Bot ↔ Web Tab 联动（传入站内相对路由，如 `/contracts/12`）。
+    public let onOpenInWeb: ((String) -> Void)?
+    /// C5：是否允许在工作区弹出写回确认（默认关闭）。
+    public let writeBackEnabled: Bool
+    public let onRequestWriteBack: ((String, SessionScope?) -> Void)?
+    /// 微信来件最近记录（展示在任务中心与空态态势卡）。
+    public let wechatIntakeRecords: [WeChatIntakeRecord]
+    public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
+    public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
+    /// 侧栏真实用量汇总（`/agent/usage`）。
+    public let usageSummary: UsageSummary?
+    /// 专业 Bot 清单（`/agent/bots`）。
+    public let bots: [AgentBotSummary]
+    public let onSelectBot: ((AgentBotSummary) -> Void)?
 
     @State private var review: SendSnapshot?
     @State private var recovering = false
@@ -127,6 +148,7 @@ public struct BotChatView: View {
     @State private var showFind = false
     @State private var findQuery = ""
     @State private var findIndex = 0
+    @State private var pendingJumpMessageID: String?
     @State private var exportNotice: String?
     @State private var measuredWidth: CGFloat = 0
     @State private var renderCache = MarkdownRenderCache()
@@ -134,6 +156,8 @@ public struct BotChatView: View {
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
     @State private var workspaceCitation: Citation?
+    /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
+    @State private var localVerificationRecords: [String: [EvidenceVerificationRecord]] = [:]
     @State private var showMultiLane = false
     @State private var multiLaneSelection = MultiLaneSelection()
     @State private var showMemoryNote = false
@@ -216,7 +240,20 @@ public struct BotChatView: View {
         taskCenterBackgroundById: [String: BackgroundOut] = [:],
         onTaskCenterResync: (() -> Void)? = nil,
         onTaskCenterCancel: ((String) async -> TaskCancelOutcome)? = nil,
-        messageCacheNamespace: String? = nil
+        messageCacheNamespace: String? = nil,
+        turnOutputTokens: Int = 0,
+        turnInputTokens: Int = 0,
+        onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
+        onOpenCaseContext: (() -> Void)? = nil,
+        onOpenInWeb: ((String) -> Void)? = nil,
+        writeBackEnabled: Bool = false,
+        onRequestWriteBack: ((String, SessionScope?) -> Void)? = nil,
+        wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
+        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
+        usageSummary: UsageSummary? = nil,
+        bots: [AgentBotSummary] = [],
+        onSelectBot: ((AgentBotSummary) -> Void)? = nil
     ) {
         self.messages = messages; self.sessions = sessions
         self.currentSessionId = currentSessionId; self.isStreaming = isStreaming
@@ -299,6 +336,19 @@ public struct BotChatView: View {
         self.onTaskCenterResync = onTaskCenterResync
         self.onTaskCenterCancel = onTaskCenterCancel
         self.messageCacheNamespace = messageCacheNamespace
+        self.turnOutputTokens = turnOutputTokens
+        self.turnInputTokens = turnInputTokens
+        self.onLoadFolderFile = onLoadFolderFile
+        self.onOpenCaseContext = onOpenCaseContext
+        self.onOpenInWeb = onOpenInWeb
+        self.writeBackEnabled = writeBackEnabled
+        self.onRequestWriteBack = onRequestWriteBack
+        self.wechatIntakeRecords = wechatIntakeRecords
+        self.onAskAboutIntake = onAskAboutIntake
+        self.onOpenIntakeInWeb = onOpenIntakeInWeb
+        self.usageSummary = usageSummary
+        self.bots = bots
+        self.onSelectBot = onSelectBot
     }
 
     public var body: some View {
@@ -319,12 +369,26 @@ public struct BotChatView: View {
                         onSelectSession(id)
                     },
                     onResync: { onTaskCenterResync?() },
-                    onCancelTask: onTaskCenterCancel
+                    onCancelTask: onTaskCenterCancel,
+                    wechatIntakeRecords: wechatIntakeRecords,
+                    onAskAboutIntake: onAskAboutIntake.map { handler in
+                        { record in showTaskCenter = false; handler(record) }
+                    },
+                    onOpenIntakeInWeb: onOpenIntakeInWeb.map { handler in
+                        { record in showTaskCenter = false; handler(record) }
+                    }
                 )
-                .frame(minWidth: 420, minHeight: 420)
+                .frame(minWidth: 460, minHeight: 460)
             }
             .sheet(isPresented: $showFind) {
-                SessionFindSheet(messages: messages, query: $findQuery, index: $findIndex)
+                SessionFindSheet(
+                    messages: messages,
+                    query: $findQuery,
+                    index: $findIndex,
+                    onJumpToMessage: { messageID in
+                        pendingJumpMessageID = messageID
+                    }
+                )
             }
             .onChange(of: selectedAgents) { _, specs in
                 let lanes = specs.map {
@@ -400,28 +464,12 @@ public struct BotChatView: View {
                 }
             }
             .sheet(isPresented: Binding(
-                get: { workspace.isOpen },
+                get: { workspace.isOpen && !showsDockedInspector },
                 set: { if !$0 { workspace.close() } }
             )) {
-                if workspace.isOpen {
-                    WorkspaceView(
-                        state: workspace,
-                        bodyState: workspaceBodyState,
-                        onSelectTab: { tab in workspace.selectTab(tab) },
-                        onClose: { workspace.close() },
-                        onEditDraft: { text in workspace.editDraft(text) },
-                        evidenceScope: currentScope ?? selectedScope,
-                        onQuoteEvidence: { quote in
-                            workspace.close()
-                            onQuoteEvidence?(quote)
-                        },
-                        onInsertExcerpt: { text in
-                            workspace.close()
-                            onInsertExcerpt?(text)
-                        },
-                        sourceCitation: workspaceCitation
-                    )
-                    .frame(minWidth: 380, minHeight: 460)
+                if workspace.isOpen && !showsDockedInspector {
+                    workspaceInspectorView
+                        .frame(minWidth: 380, minHeight: 460)
                 }
             }
             .onChange(of: currentSessionId) { _, id in
@@ -459,7 +507,10 @@ public struct BotChatView: View {
                 reading = reading.filter { visible.contains($0.key.sessionID ?? "") }
             }
             #if os(macOS)
-            .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
                 showFind = true
             }
             #endif
@@ -484,7 +535,84 @@ public struct BotChatView: View {
     }
 
     private var layoutDecision: ChatLayoutDecision {
-        ChatLayout.decide(width: layoutWidth ?? measuredWidth, sidebarPreferred: true, inspectorOpen: false)
+        ChatLayout.decide(width: layoutWidth ?? measuredWidth, sidebarPreferred: true, inspectorOpen: workspace.isOpen)
+    }
+
+    private var showsDockedInspector: Bool {
+        #if os(macOS)
+        return workspace.isOpen && layoutDecision.canShowInspector
+        #else
+        return false
+        #endif
+    }
+
+    private var currentVerificationKey: String {
+        let session = currentSessionId ?? "local"
+        let target: String
+        switch workspace.selection?.target {
+        case .citation(let key): target = "cite:\(key.stableMessageID):\(key.citeNo)"
+        case .document(let key): target = "doc:\(key.ownerKind.rawValue):\(key.ownerID):\(key.subpath)"
+        case nil: target = "none"
+        }
+        return "\(workspaceAccount.identifier):\(session):\(target)"
+    }
+
+    private var scopeWebPath: String? {
+        guard let scope = currentScope, let refId = scope.refId, refId > 0 else { return nil }
+        switch scope.kind {
+        case .caseGroup: return "/cases/\(refId)"
+        case .contract: return "/contracts/\(refId)"
+        case .chat: return nil
+        }
+    }
+
+    private var workspaceInspectorView: some View {
+        let recordKey = currentVerificationKey
+        let openWebAction: (() -> Void)? = {
+            guard let path = scopeWebPath, let onOpenInWeb else { return nil }
+            return { onOpenInWeb(path) }
+        }()
+        return WorkspaceView(
+            state: workspace,
+            bodyState: workspaceBodyState,
+            onSelectTab: { tab in workspace.selectTab(tab) },
+            onClose: { workspace.close() },
+            onEditDraft: { text in workspace.editDraft(text) },
+            evidenceScope: currentScope ?? selectedScope,
+            onQuoteEvidence: { quote in
+                if !showsDockedInspector { workspace.close() }
+                onQuoteEvidence?(quote)
+            },
+            onInsertExcerpt: { text in
+                if !showsDockedInspector { workspace.close() }
+                onInsertExcerpt?(text)
+            },
+            sourceCitation: workspaceCitation,
+            onLoadFolderFile: onLoadFolderFile,
+            verificationRecords: localVerificationRecords[recordKey] ?? [],
+            onRecordVerification: { decision, note in
+                let record = EvidenceVerificationRecord(
+                    layer: .citationSnapshot,
+                    sourceKey: recordKey,
+                    version: "unverified",
+                    scope: currentScope?.title ?? "当前会话",
+                    time: Date(),
+                    user: userName ?? "当前用户",
+                    decision: decision,
+                    note: note,
+                    isLocalOnly: true
+                )
+                localVerificationRecords[recordKey, default: []].append(record)
+            },
+            writeBackEnabled: writeBackEnabled,
+            onRequestWriteBack: onRequestWriteBack.map { handler in
+                {
+                    let draftText = workspace.currentDraft?.text ?? ""
+                    handler(draftText, currentScope ?? selectedScope)
+                }
+            },
+            onOpenInWeb: openWebAction
+        )
     }
 
     private var sessionListView: some View {
@@ -503,7 +631,8 @@ public struct BotChatView: View {
             onOpenTaskCenter: { showSessions = false; showTaskCenter = true },
             onLoadFolder: onLoadFolder,
             accountKey: accountKey,
-            windowToken: windowToken
+            windowToken: windowToken,
+            usageSummary: usageSummary
         )
     }
 
@@ -546,7 +675,17 @@ public struct BotChatView: View {
                         // 900 pt 最小窗口仍为正文留出 520 pt 和系统侧栏边距。
                         .navigationSplitViewColumnWidth(min: 272, ideal: 304, max: 368)
                 } detail: {
-                    chatContent.frame(minWidth: 520)
+                    HStack(spacing: 0) {
+                        chatContent.frame(minWidth: 520, maxWidth: .infinity)
+                        if showsDockedInspector {
+                            Rectangle()
+                                .fill(FachuanColor.border)
+                                .frame(width: 1)
+                            workspaceInspectorView
+                                .frame(minWidth: 340, idealWidth: 390, maxWidth: 460)
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
                 }
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
@@ -754,6 +893,7 @@ public struct BotChatView: View {
             onMentionQuery: onMentionQuery, onPickMention: input.pickMention,
             skills: skills, hasSession: hasSession, onCompact: onCompact,
             onManageSkills: { handleManageSkills() },
+            outputTokens: turnOutputTokens, inputTokens: turnInputTokens,
             contextUsage: contextUsage, isCompacting: isCompacting,
             onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction,
             backends: backends, selectedBackend: selectedBackend,
@@ -847,10 +987,57 @@ public struct BotChatView: View {
                         .foregroundStyle(FachuanColor.statusBlueFg)
                 }
             }
+            if !messages.isEmpty {
+                Button {
+                    showFind = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("在当前会话查找（⌘F）")
+                .accessibilityLabel("在当前会话查找")
+            }
+            if let onOpenCaseContext, currentScope?.refId != nil {
+                Button {
+                    onOpenCaseContext()
+                } label: {
+                    Image(systemName: "note.text")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("本案上下文与团队笔记")
+                .accessibilityLabel("本案上下文")
+            }
+            if let path = scopeWebPath, let onOpenInWeb {
+                Button {
+                    onOpenInWeb(path)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("在 Web 标签打开当前业务页面")
+                .accessibilityLabel("在 Web 标签打开")
+            }
             Menu {
+                if !bots.isEmpty, let onSelectBot {
+                    Menu("专业 Bot") {
+                        ForEach(bots) { bot in
+                            Button(bot.name) { onSelectBot(bot) }
+                        }
+                    }
+                    Divider()
+                }
                 Button("参与者 / 多答…") { showMultiLane = true }
                 if reviewSynthesis != nil {
                     Button("评审与综合…") { showReviewSynthesis = true }
+                }
+                if let onOpenCaseContext {
+                    Button("本案上下文 / 团队笔记…") { onOpenCaseContext() }
                 }
                 Button("保存为案件笔记…") {
                     memoryDraft = MemoryNoteDraft(
@@ -970,6 +1157,14 @@ public struct BotChatView: View {
                 .font(FachuanType.meta)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if banner.state == "error", let onOpenInWeb {
+                Button("在 Web 标签打开") {
+                    onOpenInWeb(scopeWebPath ?? "/")
+                }
+                .font(FachuanType.micro.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
         }
         .foregroundStyle(tone.fg)
         .padding(.horizontal, FachuanSpacing.lg)
@@ -1139,6 +1334,16 @@ public struct BotChatView: View {
             .onChange(of: messages.last?.id) { _, _ in
                 if anchor.atBottom { scrollToLast(proxy) }
             }
+            .onChange(of: pendingJumpMessageID) { _, targetID in
+                guard let targetID else { return }
+                if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
+                    reading[key, default: ReadingAnchor()].atBottom = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(group.id, anchor: .center)
+                    }
+                }
+                pendingJumpMessageID = nil
+            }
             // B4：向上分页头插更早历史时保持当前可见消息不跳底。
             .onChange(of: messages.first?.id) { old, new in
                 guard old != nil, new != nil, old != new, let top = reading[key]?.topID,
@@ -1286,6 +1491,29 @@ public struct BotChatView: View {
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .multilineTextAlignment(.center)
+            if let scope = currentScope, scope.kind != .chat {
+                let scopePending = sessions.filter { s in
+                    pendingSessionIds.contains(s.sessionId)
+                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                            || (scope.kind == .contract && s.contractId == scope.refId))
+                }.count
+                let scopeRunning = sessions.filter { s in
+                    runningSessionIds.contains(s.sessionId)
+                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                            || (scope.kind == .contract && s.contractId == scope.refId))
+                }.count
+                let scopeIntake = scope.kind == .contract
+                    ? wechatIntakeRecords.filter { $0.contractId == scope.refId }.count
+                    : 0
+                CaseSituationCard(
+                    scope: scope,
+                    pendingCount: scopePending,
+                    runningCount: scopeRunning,
+                    recentIntakeCount: scopeIntake,
+                    onOpenInWeb: scopeWebPath.flatMap { path in onOpenInWeb.map { handler in { handler(path) } } },
+                    onOpenContext: onOpenCaseContext
+                )
+            }
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 150), spacing: FachuanSpacing.sm)],
                 spacing: FachuanSpacing.sm
@@ -1667,12 +1895,19 @@ public struct SessionFindSheet: View {
     public let messages: [CopilotMessage]
     @Binding public var query: String
     @Binding public var index: Int
+    public let onJumpToMessage: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
-    public init(messages: [CopilotMessage], query: Binding<String>, index: Binding<Int>) {
+    public init(
+        messages: [CopilotMessage],
+        query: Binding<String>,
+        index: Binding<Int>,
+        onJumpToMessage: ((String) -> Void)? = nil
+    ) {
         self.messages = messages
         self._query = query
         self._index = index
+        self.onJumpToMessage = onJumpToMessage
     }
 
     private var hits: [(id: String, snippet: String)] {
@@ -1713,21 +1948,35 @@ public struct SessionFindSheet: View {
                     Text("找到 \(list.count) 处")
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
-                    Button("上一个") { index = max(0, index - 1) }.disabled(index <= 0)
-                    Button("下一个") { index = min(list.count - 1, index + 1) }.disabled(index >= list.count - 1)
+                    Button("上一个") {
+                        index = max(0, index - 1)
+                        if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
+                    }.disabled(index <= 0)
+                    Button("下一个") {
+                        index = min(list.count - 1, index + 1)
+                        if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
+                    }.disabled(index >= list.count - 1)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                         ForEach(Array(list.enumerated()), id: \.offset) { offset, hit in
-                            Text((offset == index ? "▸ " : "  ") + hit.snippet)
-                                .font(FachuanType.meta)
-                                .foregroundStyle(offset == index ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                                .lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, FachuanSpacing.sm)
-                                .padding(.vertical, 4)
-                                .background(offset == index ? FachuanColor.muted : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                            Button {
+                                index = offset
+                                onJumpToMessage?(hit.id)
+                                dismiss()
+                            } label: {
+                                Text((offset == index ? "▸ " : "  ") + hit.snippet)
+                                    .font(FachuanType.meta)
+                                    .foregroundStyle(offset == index ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, FachuanSpacing.sm)
+                                    .padding(.vertical, 4)
+                                    .background(offset == index ? FachuanColor.muted : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1742,8 +1991,4 @@ public struct SessionFindSheet: View {
         #endif
         .onChange(of: query) { _, _ in index = 0 }
     }
-}
-
-private extension Notification.Name {
-    static let fachuanFindInSession = Notification.Name("fachuanFindInSession")
 }

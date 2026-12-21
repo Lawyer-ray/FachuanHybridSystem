@@ -312,6 +312,13 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 - 原生 Text 选区无法编程获取 → 没有「选中即引用到输入框」浮条；`replace` 走 `@` 引用 / `FolderTreeSheet`。
 - `ui_action` / `ui_snapshot_request` 不在断线回放中重做回执。多栏缺 `agent` 的工具或正文帧不猜栏位。现有回放不是正文续流，多栏断线可能按截断收尾。
-- `/agent/bots`（收件人 / BotWizard）、`/review` 评审、`/synthesis` 综合结论、`/memory` 记忆抽屉未接原生 UI。
+- `/agent/bots` 已有只读清单拉取与快捷切换入口；新建/编辑 BotWizard 与完整 Skill 编辑器仍在 Web 标签完成。
 - iOS 17 的 WebView `<input type="file">` 上传未实现（需 iOS 18.4+ `runOpenPanelWith` 或完整 `UIDocumentPicker` 委托）。
-- 逐件回执、可复用的请求正文与当前订阅只在本次登录内有效。重启不静默重试，不假设上传回执有未声明的有效期，也不按用户文本猜测重复键命中了哪一行。当前轮询只覆盖选中会话；全局任务监控、通知点击路由及正式来源、工具交互另行验收。
+- 逐件回执、可复用的请求正文与当前订阅只在本次登录内有效。重启不静默重试，不假设上传回执有未声明的有效期，也不按用户文本猜测重复键命中了哪一行。
+
+## 2026-12-21 macOS 工作台增强与 C/D 接线
+
+- **桌面三栏与原生原件预览**：macOS 宽屏打开引用或文档时，`BotChatView` 按 `ChatLayout.decide(..., inspectorOpen: workspace.isOpen)` 在右侧常驻展示 `WorkspaceView`（340–460pt），中/窄屏与 iOS 回退为 `.sheet`。`LiveCopilotAPI.fetchFolderFile` 拉取 `GET /cases|contracts/{id}/folder-file`（校验 `DocumentKey.trustedSubpath`、上限 50MB、HTML/SVG 禁内联）；`NativeFilePreviewView` 使用 `PDFKit`（支持节选关键词查找高亮，不拿解析段号当物理页码）与 `QuickLook`（`QLPreviewView`/`QLPreviewController`，临时文件退出即删）。
+- **macOS 壳层修复**：补齐 `⌘F` 菜单命令与窗口令牌过滤，`SessionFindSheet` 支持跳转到目标消息；通知点击自动切回 Bot Tab；注册 `fachuan://` `.onOpenURL`（`session` / `task-center` / `wechat-intake` / `case` / `contract` / `web`）；macOS 隐私遮罩改为跟随系统锁屏（`com.apple.screenIsLocked`）与可选设置 `lockOnInactive`（默认关，不挡双屏对照）；`ComposerNSTextView.paste(_:)` 支持 Finder/微信复制的文件与 JPEG/PNG/TIFF 位图直贴；透传单轮 `turnOutputTokens`/`turnInputTokens`；切换后端/思考强度按服务端 `thinking_levels` 白名单校验防 HTTP 400。
+- **C/D 与跨 Tab 联动接线**：`AppModel` 挂载同源 `LoginCredentials` 驱动的 `LiveMemoryNoteAPI`（含 `GET /agent/memory`、`GET /agent/memory/snapshot`、`POST /agent/memory/notes`、`POST /agent/memory/{id}/confirm`）、`LiveReviewSynthesisAPI` 与 `LiveDocWorkspaceAPI`；`CaseContextSheet` 展示本案团队笔记与快照；`WriteConfirmView` 严格受 `SettingsStore.docWriteBackEnabled`（默认关闭）门禁；`BotChatView` 支持 `CaseSituationCard`（空态态势卡）、侧栏 `BotUsageCard`（`/agent/usage`）、`TaskCenterView` 微信来件自动入卷分区（`/wechat-intake/records`）、专业 Bot 切换（`/agent/bots`）、`WorkspaceView` 本机核验记录（仅本机未同步标记）。
+- **多窗口与菜单栏**：`AppModel.makeSecondaryWindowStore()` 为 macOS 独立办案窗口（`WindowGroup(id: "secondary-bot")`）提供独立 `CopilotStore`（会话选择与草稿互不抢占）；新增 `MenuBarExtra` 菜单栏待办计数与剪贴板速问带入。`WebTabView` 支持 `navigationRequest` 同源 SPA 路由跳转，Bot 顶栏与 `ui_action` 失败横幅提供「在 Web 标签打开」。

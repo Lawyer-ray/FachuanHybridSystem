@@ -1090,3 +1090,149 @@ public struct GlobalSearchResult: Codable, Equatable, Sendable {
         self.contacts = contacts
     }
 }
+
+// MARK: - 原件下载（folder-file）与微信来件（wechat-intake）
+
+public struct DownloadedFolderFile: Equatable, Sendable {
+    public var data: Data
+    public var filename: String
+    public var mimeType: String
+    public var lastModified: String?
+    public var isDangerousInline: Bool
+
+    public init(
+        data: Data,
+        filename: String,
+        mimeType: String,
+        lastModified: String? = nil,
+        isDangerousInline: Bool = false
+    ) {
+        self.data = data
+        self.filename = filename
+        self.mimeType = mimeType
+        self.lastModified = lastModified
+        self.isDangerousInline = isDangerousInline
+    }
+}
+
+public struct WeChatIntakeRecord: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int
+    public var messageKey: String
+    public var username: String
+    public var localId: Int
+    public var fileTitle: String
+    public var filePath: String
+    public var fileExt: String
+    public var messageTimestamp: Int
+    public var status: String
+    public var clientId: Int?
+    public var clientName: String
+    public var contractId: Int?
+    public var contractName: String
+    public var contractLogId: Int?
+    public var reviewTaskId: String?
+    public var folderSubpath: String
+    public var errorMessage: String
+    public var createdAt: String
+
+    public init(
+        id: Int,
+        messageKey: String = "",
+        username: String = "",
+        localId: Int = 0,
+        fileTitle: String = "",
+        filePath: String = "",
+        fileExt: String = "",
+        messageTimestamp: Int = 0,
+        status: String = "",
+        clientId: Int? = nil,
+        clientName: String = "",
+        contractId: Int? = nil,
+        contractName: String = "",
+        contractLogId: Int? = nil,
+        reviewTaskId: String? = nil,
+        folderSubpath: String = "",
+        errorMessage: String = "",
+        createdAt: String = ""
+    ) {
+        self.id = id
+        self.messageKey = messageKey
+        self.username = username
+        self.localId = localId
+        self.fileTitle = fileTitle
+        self.filePath = filePath
+        self.fileExt = fileExt
+        self.messageTimestamp = messageTimestamp
+        self.status = status
+        self.clientId = clientId
+        self.clientName = clientName
+        self.contractId = contractId
+        self.contractName = contractName
+        self.contractLogId = contractLogId
+        self.reviewTaskId = reviewTaskId
+        self.folderSubpath = folderSubpath
+        self.errorMessage = errorMessage
+        self.createdAt = createdAt
+    }
+}
+
+public struct WeChatIntakeRecordsPage: Codable, Equatable, Sendable {
+    public var total: Int
+    public var items: [WeChatIntakeRecord]
+
+    public init(total: Int = 0, items: [WeChatIntakeRecord] = []) {
+        self.total = total
+        self.items = items
+    }
+}
+
+public struct AgentBotSummary: Codable, Equatable, Sendable, Identifiable {
+    public var botId: String
+    public var name: String
+    public var agentKind: String
+    public var model: String
+    public var scopeOrigin: String
+    public var scopeRefId: Int?
+    public var scopeTitle: String
+    public var approvalTier: String
+    public var skills: [String]
+    public var instructions: String
+    public var isBuiltin: Bool
+    public var ownerId: Int?
+    public var createdAt: String
+    public var updatedAt: String
+
+    public var id: String { botId }
+
+    public init(
+        botId: String,
+        name: String,
+        agentKind: String = "pi",
+        model: String = "",
+        scopeOrigin: String = "",
+        scopeRefId: Int? = nil,
+        scopeTitle: String = "",
+        approvalTier: String = "",
+        skills: [String] = [],
+        instructions: String = "",
+        isBuiltin: Bool = false,
+        ownerId: Int? = nil,
+        createdAt: String = "",
+        updatedAt: String = ""
+    ) {
+        self.botId = botId
+        self.name = name
+        self.agentKind = agentKind
+        self.model = model
+        self.scopeOrigin = scopeOrigin
+        self.scopeRefId = scopeRefId
+        self.scopeTitle = scopeTitle
+        self.approvalTier = approvalTier
+        self.skills = skills
+        self.instructions = instructions
+        self.isBuiltin = isBuiltin
+        self.ownerId = ownerId
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}

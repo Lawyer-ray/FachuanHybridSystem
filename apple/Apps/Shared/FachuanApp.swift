@@ -21,7 +21,20 @@ struct FachuanApp: App {
         mainWindow
             .commands { FachuanCommands() }
 
+        WindowGroup("独立办案窗口", id: "secondary-bot") {
+            AppRootView(settings: settings, model: model, isSecondaryWindow: true)
+                .frame(minWidth: 900, minHeight: 600)
+        }
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+
         Settings { SettingsView(settings: settings, onNotificationsChanged: { model.notificationsSettingChanged($0) }) }
+
+        MenuBarExtra {
+            FachuanMenuBarView(model: model)
+        } label: {
+            MenuBarIconLabel(model: model)
+        }
+        .menuBarExtraStyle(.window)
         #else
         WindowGroup {
             AppRootView(settings: settings, model: model)
@@ -66,6 +79,7 @@ private enum AppTab: Hashable {
 private struct AppRootView: View {
     @ObservedObject var settings: SettingsStore
     let model: AppModel
+    var isSecondaryWindow: Bool = false
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
 
@@ -83,6 +97,21 @@ private struct AppRootView: View {
             iOSTabs
                 .preferredColorScheme(Self.preferredScheme(settings.appearance))
             #endif
+        }
+        .onOpenURL { url in
+            model.handleOpenURL(url)
+        }
+        .onChange(of: model.requestedTab?.id) { _, _ in
+            guard let req = model.requestedTab else { return }
+            selectedTab = req.isBot ? .bot : .web
+            #if os(macOS)
+            if !req.isBot { hasOpenedWeb = true }
+            #endif
+        }
+        .onChange(of: model.requestedOpenTaskCenter) { _, id in
+            guard id != nil, !isSecondaryWindow else { return }
+            selectedTab = .bot
+            NotificationCenter.default.post(name: .fachuanOpenTaskCenter, object: nil)
         }
         .task {
             model.applyAppearance()
@@ -115,7 +144,7 @@ private struct AppRootView: View {
         BotTabView(model: model, onWebLogin: {
             returnToLogin = model.needsAccessVerification
             selectedTab = .web
-        }, isActive: selectedTab == .bot)
+        }, isActive: selectedTab == .bot, isSecondaryWindow: isSecondaryWindow)
     }
 
     @ViewBuilder
@@ -155,7 +184,8 @@ private struct AppRootView: View {
             },
             refreshHandler: {
                 await model.refreshTokensForWeb()
-            }
+            },
+            navigationRequest: model.requestedWebPath
         )
     }
 
@@ -214,3 +244,127 @@ private struct AppRootView: View {
     }
     #endif
 }
+
+#if os(macOS)
+private struct MenuBarIconLabel: View {
+    @Bindable var model: AppModel
+
+    private var badgeCount: Int {
+        guard let monitor = model.taskMonitor else { return 0 }
+        let pending = monitor.pending.entries.values.filter(\.isActionable).count
+        let running = monitor.tasks.filter { $0.state == .running && $0.verification == .verifiedTask }.count
+        return pending + running
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: badgeCount > 0 ? "bubble.left.and.exclamationmark.bubble.right.fill" : "bubble.left.and.bubble.right")
+            if badgeCount > 0 {
+                Text("\(badgeCount)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            }
+        }
+    }
+}
+
+/// macOS 菜单栏常驻与悬浮速问窗：关掉主窗口也不中断后台监控，可一键读取剪贴板发起提问。
+private struct FachuanMenuBarView: View {
+    @Bindable var model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @State private var quickText = ""
+
+    private var pendingCount: Int {
+        model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0
+    }
+
+    private var runningCount: Int {
+        model.taskMonitor?.tasks.filter { $0.state == .running && $0.verification == .verifiedTask }.count ?? 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("法穿SI Copilot")
+                    .font(.headline)
+                Spacer()
+                if pendingCount > 0 {
+                    Text("\(pendingCount) 待批")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if runningCount > 0 {
+                    Text("\(runningCount) 运行中")
+                        .font(.caption)
+                        .foregroundStyle(.blue)
+                }
+            }
+
+            if model.user == nil {
+                Text("尚未登录，请先打开主窗口登录。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                TextField("速问或粘贴要审查的条款…", text: $quickText, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(2...4)
+
+                HStack(spacing: 8) {
+                    Button("粘贴剪贴板") {
+                        if let clip = NSPasteboard.general.string(forType: .string) {
+                            let trimmed = clip.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty { quickText = trimmed }
+                        }
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button("带入草稿") {
+                        guard let store = model.store else { return }
+                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        store.setDraftText(trimmed, for: store.draftOwner)
+                        quickText = ""
+                        model.requestedTab = (UUID(), true)
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                Divider()
+
+                Button("打开任务中心") {
+                    model.requestedTab = (UUID(), true)
+                    model.requestedOpenTaskCenter = UUID()
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .buttonStyle(.plain)
+
+                Button("新建独立办案窗口") {
+                    openWindow(id: "secondary-bot")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+
+            HStack {
+                Button("显示主窗口") {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .controlSize(.small)
+                Spacer()
+                Button("退出") {
+                    NSApp.terminate(nil)
+                }
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: 300)
+    }
+}
+#endif

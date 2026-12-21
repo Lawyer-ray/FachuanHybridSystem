@@ -58,8 +58,8 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 ```bash
 export DB_NAME=test_fachuan_dev
 work="$(mktemp -d "${TMPDIR:-/tmp}/bot-check.XXXXXX")"
-swift test --package-path apple/FachuanKit --scratch-path "$work/kit" -j 4 \
-  --filter 'StateCopilotStoreTests|StateRunTests|StateDraftBookTests|StateTranscriptTests|StateTranscriptReconcilerTests|StateControlsTests|StateRecoveryTests|StateStreamAccumulatorTests|NetRegressionTests|NetAPIClientTests|NetLiveCopilotAPITests|NetAuthManagerTests|NetSSEClientTests|DomainFuncTests.testBuild'
+# 全量 FachuanKit 包测试（含 A/B/C/D 所有 Suite，当前 476+ 项）
+swift test --package-path apple/FachuanKit --scratch-path "$work/kit" -j 4
 xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   -destination 'platform=macOS' -derivedDataPath "$work/bot-tests" CODE_SIGNING_ALLOWED=NO test
 ```
@@ -138,7 +138,11 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   - 消息行：实时和历史都展示引用、选段及上传文件名；行内 `[Kn]` 与底部来源共用 `CitationPopover`，工具行使用 `ToolRowView`（脱敏入参/输出、RewriteOutcome 尝试修改/写回判定、停止与失败/取消态）。
   - 输入区：`@` 引用菜单（Mention.detectToken / MentionMenuView，含案件/合同/文件夹/文书）、`/` 技能 + 内置命令菜单（SlashMenuView）、QuotedBar / MentionChips、BackgroundRunsBar、FolderTreeSheet、SkillDrawerSheet、草稿按会话持久化、粘贴图片、附件拒绝提示、后台模式、审批/提问倒计时与 waiterDead 提示。
   - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
-- **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；Bot 收件人/BotWizard 未接（`/agent/bots` 接口在但原生 UI 未做）；`/review` 评审与 `/synthesis` 综合结论未接；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
+- **2026-12-21 macOS 桌面增强与 C/D 接线**（详见 `CONTRACT.md` 末尾）：
+  - 三栏工作台：宽屏 `WorkspaceView` 右侧常驻（340–460pt），集成 `NativeFilePreviewView`（`PDFKit` 节选词高亮 + `QuickLook` 安全预览）、`DraftPreviewView`、`WriteConfirmView`（默认关闭，`SettingsView` 显式开关）及本机核验记录标记。
+  - macOS 壳层与快捷键：`⌘F` 会话查找与滚屏定位、通知点击自动切回 Bot Tab、`fachuan://` 深链、系统锁屏感知遮罩（默认不因失焦遮挡）、`⌘V` 粘贴 Finder 文件与图片、`MenuBarExtra` 菜单栏待办与速问、独立办案副窗口（独立 `CopilotStore`）。
+  - 业务接线：本案上下文/团队笔记（`CaseContextSheet` + `LiveMemoryNoteAPI`）、评审与综合（`LiveReviewSynthesisAPI`，缺权威轮次显式阻断）、微信来件（`TaskCenterView` 分区）、专业 Bot 切换、近 30 天用量卡片（`BotUsageCard`）、Bot↔Web 同源 SPA 联动跳转。
+- **未做**：Web Tab 的 `<input type="file">` 上传在 iOS 17 未实现（`runOpenPanelWith` 需 iOS 18.4+ 或 UIDocumentPicker 委托，macOS 已完整）；passkey / 社交登录（走 Web Tab）；原生 Text 选区不可编程获取 → 未做「选中即引用到输入框」的浮条；BotWizard 新建/编辑与完整 Skill 编辑器仍在 Web Tab 完成；原生附件选择用 `fileImporter` 限 `.pdf/.docx/.doc/.png/.jpg/.jpeg/.tif/.tiff/.txt` 且 ≤20MB（与后端白名单一致），上传时带真实文件名与 MIME。
 - **Token 单点**：`AuthManager` 是唯一刷新方；Bot Tab 的 `APIClient`/SSE 与 Web Tab 的 `fetch('/token/refresh')` 拦截都走它（`setTokenChangeHandler` 把新 pair 推给 `AppModel` → `WebTabView.applyTokens` 写 cookie + localStorage）。
 
 ## 目录（本 lane 维护的范围）

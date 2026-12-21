@@ -139,6 +139,7 @@ final class WebViewCoordinator: NSObject,
     private var allowedOrigins: Set<String>
     private var lastLoadedURL: URL?
     private var currentTokens: (access: String, refresh: String)?
+    private var lastHandledNavID: UUID?
     private let onAccessRequired: () -> Void
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
@@ -208,7 +209,13 @@ final class WebViewCoordinator: NSObject,
         self.webView = webView
     }
 
-    func update(webURL: URL, apiBaseURL: URL, tokens: (access: String, refresh: String)?, webView: WKWebView) {
+    func update(
+        webURL: URL,
+        apiBaseURL: URL,
+        tokens: (access: String, refresh: String)?,
+        navigationRequest: (id: UUID, path: String)? = nil,
+        webView: WKWebView
+    ) {
         self.webView = webView
         self.apiBaseURL = apiBaseURL
         if self.webURL != webURL {
@@ -233,6 +240,28 @@ final class WebViewCoordinator: NSObject,
             }
         }
         loadIfNeeded(force: false)
+        if let nav = navigationRequest, nav.id != lastHandledNavID,
+           nav.path.hasPrefix("/"), !nav.path.hasPrefix("//"),
+           let target = URL(string: nav.path, relativeTo: webURL)?.absoluteURL,
+           isAllowed(url: target) {
+            lastHandledNavID = nav.id
+            let pathLiteral = WebBridge.jsStringLiteral(nav.path)
+            let js = """
+            (function() {
+              try {
+                if (window.location.pathname + window.location.search === \(pathLiteral)) return;
+                window.history.pushState({}, '', \(pathLiteral));
+                window.dispatchEvent(new PopStateEvent('popstate'));
+              } catch (e) {}
+            })();
+            """
+            if webView.url != nil {
+                webView.evaluateJavaScript(js, completionHandler: nil)
+            } else {
+                lastLoadedURL = target
+                webView.load(URLRequest(url: target))
+            }
+        }
     }
 
     func loadIfNeeded(force: Bool) {
@@ -529,6 +558,7 @@ struct WebTabView {
     let onTokenReceived: (String, String) -> Void
     let onLogout: () -> Void
     let refreshHandler: () async -> (access: String, refresh: String)?
+    var navigationRequest: (id: UUID, path: String)? = nil
 
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
@@ -555,7 +585,7 @@ extension WebTabView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, webView: webView)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
@@ -574,7 +604,7 @@ extension WebTabView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, webView: webView)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {

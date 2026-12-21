@@ -180,8 +180,10 @@ public struct ComposerView: View {
             mentionQueryTask?.cancel()
             queryGate.invalidate()
         }
+        .background { EmptyView() }
         #if os(macOS)
-        .onPasteCommand(of: [.png, .tiff, .image]) { providers in
+        // 保留 SwiftUI 级粘贴兜底（如编辑器外聚焦时），主路径已由 ComposerNSTextView.paste(_:) 拦截。
+        .onPasteCommand(of: [.fileURL, .png, .tiff, .jpeg, .image]) { providers in
             handlePaste(providers)
         }
         #endif
@@ -549,6 +551,10 @@ public struct ComposerView: View {
                 onHeightChange: { height in
                     let clamped = min(max(height, 22), 134)
                     if abs(clamped - editorHeight) > 0.5 { editorHeight = clamped }
+                },
+                onPasteAttachments: { attachments in
+                    guard let onPasteAttachment else { return }
+                    for item in attachments { onPasteAttachment(item) }
                 }
             )
             .frame(height: editorHeight)
@@ -854,13 +860,35 @@ public struct ComposerView: View {
     // MARK: - 粘贴图片
 
     #if os(macOS)
-    /// 剪贴板里的图片直接成附件（不落盘、再选一次文件）。只认 png / tiff 两种有把握的位图。
+    /// 剪贴板里的图片或 Finder 文件直接成附件（兜底入口）。
     private func handlePaste(_ providers: [NSItemProvider]) {
         guard let onPasteAttachment else { return }
         for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let url: URL?
+                    if let data = item as? Data {
+                        url = URL(dataRepresentation: data, relativeTo: nil)
+                    } else {
+                        url = item as? URL
+                    }
+                    guard let url, url.isFileURL else { return }
+                    let ext = url.pathExtension.lowercased()
+                    guard DraftAttachment.allowedExtensions.contains(ext) else { return }
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                          data.count <= DraftAttachment.maxBytes else { return }
+                    let payload = OutgoingAttachment(filename: url.lastPathComponent, mime: Self.mime(for: ext), data: data)
+                    Task { @MainActor in onPasteAttachment(payload) }
+                }
+                continue
+            }
             let kind: (identifier: String, ext: String, mime: String)
             if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
                 kind = (UTType.png.identifier, "png", "image/png")
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) {
+                kind = (UTType.jpeg.identifier, "jpg", "image/jpeg")
             } else if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
                 kind = (UTType.tiff.identifier, "tiff", "image/tiff")
             } else {
@@ -868,12 +896,25 @@ public struct ComposerView: View {
             }
             let filename = "paste-\(Int(Date().timeIntervalSince1970)).\(kind.ext)"
             provider.loadDataRepresentation(forTypeIdentifier: kind.identifier) { data, _ in
-                guard let data, !data.isEmpty else { return }
+                guard let data, !data.isEmpty, data.count <= DraftAttachment.maxBytes else { return }
                 let payload = OutgoingAttachment(filename: filename, mime: kind.mime, data: data)
                 Task { @MainActor in
                     onPasteAttachment(payload)
                 }
             }
+        }
+    }
+
+    nonisolated private static func mime(for ext: String) -> String {
+        switch ext {
+        case "pdf": return "application/pdf"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "doc": return "application/msword"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "tif", "tiff": return "image/tiff"
+        case "txt": return "text/plain"
+        default: return "application/octet-stream"
         }
     }
     #endif
@@ -1027,10 +1068,66 @@ private extension ComposerKey {
 
 private final class ComposerNSTextView: NSTextView {
     var onKey: ((ComposerKey) -> Bool)?
+    var onPasteAttachments: (([OutgoingAttachment]) -> Void)?
 
     override func keyDown(with event: NSEvent) {
         if let onKey, onKey(.from(event: event)) { return }
         super.keyDown(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        let pb = NSPasteboard.general
+        // 1) Finder / 微信里 ⌘C 复制的本地文件直贴为附件
+        if let onPasteAttachments,
+           let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            var loaded: [OutgoingAttachment] = []
+            for url in urls where url.isFileURL {
+                let ext = url.pathExtension.lowercased()
+                guard DraftAttachment.allowedExtensions.contains(ext) else { continue }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize),
+                   size > DraftAttachment.maxBytes { continue }
+                guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                      data.count <= DraftAttachment.maxBytes else { continue }
+                loaded.append(OutgoingAttachment(filename: url.lastPathComponent, mime: Self.mime(for: ext), data: data))
+            }
+            if !loaded.isEmpty {
+                onPasteAttachments(loaded)
+                return
+            }
+        }
+        // 2) 剪贴板位图（截图：PNG / TIFF / JPEG）；有纯文本时优先让系统粘贴文本
+        let hasText = pb.string(forType: .string)?.isEmpty == false
+        if !hasText, let onPasteAttachments {
+            let candidates: [(NSPasteboard.PasteboardType, String, String)] = [
+                (.png, "png", "image/png"),
+                (.tiff, "tiff", "image/tiff"),
+                (NSPasteboard.PasteboardType("public.jpeg"), "jpg", "image/jpeg"),
+            ]
+            for (type, ext, mime) in candidates {
+                if let data = pb.data(forType: type), !data.isEmpty, data.count <= DraftAttachment.maxBytes {
+                    let filename = "paste-\(Int(Date().timeIntervalSince1970)).\(ext)"
+                    onPasteAttachments([OutgoingAttachment(filename: filename, mime: mime, data: data)])
+                    return
+                }
+            }
+        }
+        super.paste(sender)
+    }
+
+    nonisolated private static func mime(for ext: String) -> String {
+        switch ext {
+        case "pdf": return "application/pdf"
+        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        case "doc": return "application/msword"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "tif", "tiff": return "image/tiff"
+        case "txt": return "text/plain"
+        default: return "application/octet-stream"
+        }
     }
 }
 
@@ -1054,6 +1151,7 @@ private struct ComposerNativeEditor: NSViewRepresentable {
     let onSelectionChange: (ComposerSelection) -> Void
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
+    var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1089,6 +1187,9 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         bridge.textView = tv
         tv.onKey = { [weak coordinator = context.coordinator] key in
             coordinator?.handleKey(key) ?? false
+        }
+        tv.onPasteAttachments = { [weak coordinator = context.coordinator] items in
+            coordinator?.parent.onPasteAttachments?(items)
         }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
@@ -1208,6 +1309,7 @@ private struct ComposerNativeEditor: UIViewRepresentable {
     let onSelectionChange: (ComposerSelection) -> Void
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
+    var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

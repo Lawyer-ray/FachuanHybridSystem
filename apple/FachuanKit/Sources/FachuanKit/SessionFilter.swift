@@ -482,6 +482,8 @@ public extension Notification.Name {
     static let fachuanOpenCommandPalette = Notification.Name("fachuanOpenCommandPalette")
     /// 打开任务中心；`object` 为目标 windowToken。
     static let fachuanOpenTaskCenter = Notification.Name("fachuanOpenTaskCenter")
+    /// 当前窗口打开会话内查找（⌘F）；`object` 为目标 windowToken。
+    static let fachuanFindInSession = Notification.Name("fachuanFindInSession")
 }
 
 /// 窗口级通知路由：兜底通知必须携带目标窗口令牌（object 与 userInfo 都带），
