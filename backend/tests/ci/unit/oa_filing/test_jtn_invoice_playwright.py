@@ -36,6 +36,8 @@ class _PageFactory:
         self.page.goto = AsyncMock()
         self.page.evaluate = AsyncMock()
         self.page.wait_for_url = AsyncMock()
+        self.page.wait_for_selector = AsyncMock()
+        self.page.wait_for_load_state = AsyncMock()
 
         def locator(selector: str) -> MagicMock:
             cached = self.locators.get(selector)
@@ -98,8 +100,8 @@ class TestOpenPageLoginBranches:
         script._inject_mock.assert_awaited_once_with(factory.context, [{"name": "sid"}])
         auth.perform_sso_login.assert_not_awaited()
         closes["close"].assert_not_awaited()
-        # 登录预检 + 正式导航各一次
-        assert factory.page.goto.await_count == 2
+        # 登录验活已落到发票页，正式导航不应再白打一次 goto（WP-03 去双次加载）
+        assert factory.page.goto.await_count == 1
         factory.page.goto.assert_any_await(pi_mod._INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
         factory.page.wait_for_url.assert_not_awaited()
 
@@ -194,7 +196,7 @@ class TestOpenPageCaseNumberInput:
 
         session = await script._open_page("OA-MISSING")
 
-        # 重试 10 次仍未出现目标行 → 不点申请入口，浏览器保持打开
+        # 轮询多轮仍未出现目标行 → 不点申请入口，浏览器保持打开
         assert no_sleep.await_count >= 10
         factory.page.locator(apply_selector).first.click.assert_not_awaited()
         assert session is not None

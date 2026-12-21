@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -204,6 +205,8 @@ class CaseImportService:
     def preview_cases(self, case_nos: list[str]) -> list[CasePreviewResult]:
         """预览案件，查找哪些已存在，哪些需要从OA导入。
 
+        先一次性按案号批量查出合同并预取当事人/客户，避免逐个案号 N+1 查询。
+
         Args:
             case_nos: 案件编号列表
 
@@ -211,15 +214,23 @@ class CaseImportService:
             预览结果列表
         """
         results: list[CasePreviewResult] = []
+        contracts_by_no: dict[str, list[Contract]] = defaultdict(list)
+
+        try:
+            if case_nos:
+                contracts = Contract.objects.filter(law_firm_oa_case_number__in=case_nos).prefetch_related(
+                    "contract_parties__client"
+                )
+                for contract in contracts:
+                    contracts_by_no[str(contract.law_firm_oa_case_number or "")].append(contract)
+        except Exception as exc:
+            logger.warning("预览案件批量查询异常: %s", exc)
+            return [CasePreviewResult(case_no=case_no, status="error", error_message=str(exc)) for case_no in case_nos]
 
         for case_no in case_nos:
             try:
-                # 在Backend中查找已存在的合同
-                existing_contracts = Contract.objects.filter(law_firm_oa_case_number=case_no).prefetch_related(
-                    "contract_parties__client"
-                )
-
-                if existing_contracts.exists():
+                existing_contracts = contracts_by_no.get(str(case_no), [])
+                if existing_contracts:
                     # 已存在，获取客户名称
                     customer_names: list[str] = []
                     for contract in existing_contracts:
@@ -231,7 +242,7 @@ class CaseImportService:
                         CasePreviewResult(
                             case_no=case_no,
                             status="matched",
-                            existing_contract_id=getattr(existing_contracts.first(), "id", None),
+                            existing_contract_id=getattr(existing_contracts[0], "id", None),
                             customer_names=list(set(customer_names)),
                         )
                     )
@@ -244,7 +255,7 @@ class CaseImportService:
                         )
                     )
 
-            except Exception as exc:
+            except (TypeError, ValueError, AttributeError) as exc:
                 logger.warning("预览案件异常 %s: %s", case_no, exc)
                 results.append(
                     CasePreviewResult(
@@ -406,12 +417,12 @@ class CaseImportService:
         """解析OA查询并发数。"""
         if total_cases <= 1:
             return 1
-        raw = os.environ.get("OA_CASE_IMPORT_SEARCH_WORKERS", "2")
+        raw = os.environ.get("OA_CASE_IMPORT_SEARCH_WORKERS", "4")
         try:
             configured = int(raw)
         except ValueError:
-            logger.warning("OA_CASE_IMPORT_SEARCH_WORKERS 非法值: %s，回退为 2", raw)
-            configured = 2
+            logger.warning("OA_CASE_IMPORT_SEARCH_WORKERS 非法值: %s，回退为 4", raw)
+            configured = 4
         return max(1, min(configured, total_cases))
 
     def _fetch_oa_results(  # pragma: no cover

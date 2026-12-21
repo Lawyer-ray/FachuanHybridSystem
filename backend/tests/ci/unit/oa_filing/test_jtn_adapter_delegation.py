@@ -49,6 +49,45 @@ def _make_session_handle(connected: bool = True) -> MagicMock:
 # ──────────── _cleanup_stale_sessions ────────────
 
 
+class TestProCategoryCache:
+    """WP-03：ProCategoryGetList 业务子类字典非空结果缓存 24h，二次调用不发 HTTP。"""
+
+    @pytest.mark.asyncio
+    async def test_second_call_hits_cache_without_http(self, monkeypatch: pytest.MonkeyPatch):
+        from django.core.cache import cache
+
+        from apps.oa_filing.services.oa_scripts.jtn import adapter as adapter_mod
+        from apps.oa_filing.services.oa_scripts.jtn import http_session as hs_mod
+        from apps.oa_filing.services.oa_scripts.jtn import session_manager as sm_mod
+
+        cache_key = "jtn:pro_category:l2:KindType03_06"
+        cache.delete(cache_key)
+
+        class _FakeResp:
+            url = "https://ims.jtn.com/Handle/ProjectAppHandler.ashx/ProCategoryGetList"
+
+            def json(self):
+                return {"data": [{"id": "KindType03_0601", "sc_name": "劳动争议"}]}
+
+        fake_client = MagicMock()
+        fake_client.post = AsyncMock(return_value=_FakeResp())
+        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client.__aexit__ = AsyncMock(return_value=None)
+
+        monkeypatch.setattr(sm_mod.JtnSessionManager, "resolve_http_cookies", AsyncMock(return_value={"sid": "v"}))
+        monkeypatch.setattr(hs_mod, "build_client", MagicMock(return_value=fake_client))
+
+        adapter = JTNAdapter("acc", "p")
+        try:
+            first = await adapter._fetch_kindtype_sed_options("KindType03_06")
+            second = await adapter._fetch_kindtype_sed_options("KindType03_06")
+            assert first == second == [{"id": "KindType03_0601", "sc_name": "劳动争议"}]
+            assert fake_client.post.await_count == 1
+            assert adapter_mod.cache.get(cache_key) == first
+        finally:
+            cache.delete(cache_key)
+
+
 class TestCleanupStaleSessions:
     @pytest.mark.asyncio
     async def test_removes_disconnected_only(self, monkeypatch: pytest.MonkeyPatch):

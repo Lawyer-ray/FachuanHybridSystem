@@ -66,11 +66,30 @@ final class AppModel {
     private var pendingRoute: (accountID: String, sessionId: String)?
     private var monitorPresence: [UUID: TaskPresence] = [:]
 
+    private final class WeakStoreBox {
+        weak var value: CopilotStore?
+        init(_ value: CopilotStore) { self.value = value }
+    }
+
     private(set) var user: LawyerUser?
     private(set) var store: CopilotStore?
+    private var secondaryStores: [WeakStoreBox] = []
     private(set) var taskMonitor: TaskMonitor?
+    private(set) var memoryNoteAPI: (any MemoryNoteAPI)?
+    private(set) var reviewSynthesisAPI: (any ReviewSynthesisAPI)?
+    private(set) var docWorkspaceAPI: (any DocWorkspaceAPI)?
     private(set) var isRestoring = true
     private(set) var tokens: (access: String, refresh: String)?
+    /// 跨 Tab / 深链导航信号（由 AppRootView 消费并清零）。
+    var requestedTab: (id: UUID, isBot: Bool)?
+    var requestedWebPath: (id: UUID, path: String)?
+    var requestedOpenTaskCenter: UUID?
+    /// macOS 系统屏幕锁定状态（替代失焦即遮罩，避免双屏对照被误挡）。
+    private(set) var isMacScreenLocked = false
+    #if os(macOS)
+    private var screenLockObservers: [NSObjectProtocol] = []
+    #endif
+    private var currentAccount: AccountNamespace?
     var isLoggingIn = false
     var loginError: String?
 
@@ -87,6 +106,15 @@ final class AppModel {
             ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
         authManager = auth ?? AuthManager(store: KeychainStore(account: account), baseURL: apiURL, session: session)
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
+        #if os(macOS)
+        let center = DistributedNotificationCenter.default()
+        screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isMacScreenLocked = true }
+        })
+        screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isMacScreenLocked = false }
+        })
+        #endif
     }
 
     // MARK: - Session lifecycle
@@ -145,8 +173,19 @@ final class AppModel {
         monitorAccountID = nil
         pendingRoute = nil
         monitorPresence = [:]
+        for box in secondaryStores {
+            box.value?.invalidate()
+        }
+        secondaryStores.removeAll()
         store?.invalidate()
         store = nil
+        memoryNoteAPI = nil
+        reviewSynthesisAPI = nil
+        docWorkspaceAPI = nil
+        currentAccount = nil
+        requestedTab = nil
+        requestedWebPath = nil
+        requestedOpenTaskCenter = nil
         user = nil
         tokens = nil
         isLoggingIn = false
@@ -224,8 +263,80 @@ final class AppModel {
             let known = store.sessions.contains { $0.sessionId == sessionId }
                 || self.taskMonitor?.tasks.contains { $0.sessionId == sessionId && $0.verification == .verifiedTask } == true
             guard known else { return }
+            self.requestedTab = (UUID(), true)
             await store.selectSession(sessionId)
         }
+    }
+
+    /// Bot ↔ Web Tab 安全跳转：仅接受站内相对路径（以 `/` 开头且非 `//`）。
+    func openInWeb(path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"), !trimmed.contains("\\") else { return }
+        requestedWebPath = (UUID(), trimmed)
+        requestedTab = (UUID(), false)
+    }
+
+    /// `fachuan://` URL 深链入口：只做导航，不直接审批、删除或写回。
+    func handleOpenURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "fachuan" else { return }
+        let host = (url.host ?? "").lowercased()
+        let parts = url.pathComponents.filter { $0 != "/" }
+        switch host {
+        case "task-center", "tasks":
+            requestedTab = (UUID(), true)
+            requestedOpenTaskCenter = UUID()
+        case "session":
+            guard let sessionId = parts.first, !sessionId.isEmpty,
+                  let store, let accountID = monitorAccountID else { return }
+            _ = store
+            handleNotificationTap(userInfo: ["sessionId": sessionId, "accountID": accountID])
+        case "case":
+            guard let id = parts.first.flatMap(Int.init), id > 0 else { return }
+            openInWeb(path: "/cases/\(id)")
+        case "contract":
+            guard let id = parts.first.flatMap(Int.init), id > 0 else { return }
+            openInWeb(path: "/contracts/\(id)")
+        case "web":
+            let rel = "/" + parts.joined(separator: "/")
+            openInWeb(path: rel)
+        case "wechat-intake":
+            requestedTab = (UUID(), true)
+            requestedOpenTaskCenter = UUID()
+        default:
+            break
+        }
+    }
+
+    /// 校验某个 Store 是否仍归属当前有效登录代次（主窗口 Store 或当前账号派生的辅助窗口 Store）。
+    func isOwnedStore(_ candidate: CopilotStore) -> Bool {
+        if store === candidate { return true }
+        secondaryStores.removeAll { $0.value == nil }
+        return secondaryStores.contains { $0.value === candidate }
+    }
+
+    /// D4 多窗口支持：为额外窗口创建独立的 `CopilotStore`（独立会话选择/草稿代次），
+    /// 共享同一账号命名空间、`LoginCredentials` 与应用级 `TaskMonitor`。
+    /// 持久化遵循单写者原则：主窗口 `store` 独占 `ProtectedDraftStorage`，辅助窗口草稿仅驻留内存，
+    /// 杜绝两窗口各自 flush 覆盖磁盘加密草稿档案。
+    func makeSecondaryWindowStore() -> CopilotStore? {
+        guard let credentials, let currentAccount else { return nil }
+        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session)
+        let secondary = CopilotStore(
+            api: api,
+            account: currentAccount,
+            storage: nil
+        )
+        secondaryStores.removeAll { $0.value == nil }
+        secondaryStores.append(WeakStoreBox(secondary))
+        if let monitor = taskMonitor {
+            wire(store: secondary, monitor: monitor, account: currentAccount, epoch: loginEpoch)
+        }
+        Task { @MainActor in
+            await secondary.loadBackends()
+            await secondary.loadSessions()
+            await secondary.loadScopeOptions()
+        }
+        return secondary
     }
 
     func applyAppearance() {
@@ -264,6 +375,10 @@ final class AppModel {
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
         let created = CopilotStore(api: api, account: account, storage: account.isPersistent ? makeDraftStorage() : nil)
         let monitor = TaskMonitor(api: api, account: account)
+        currentAccount = account
+        memoryNoteAPI = LiveMemoryNoteAPI(baseURL: apiURL, tokenStore: source, session: session)
+        reviewSynthesisAPI = LiveReviewSynthesisAPI(baseURL: apiURL, tokenStore: source, session: session)
+        docWorkspaceAPI = LiveDocWorkspaceAPI(baseURL: apiURL, tokenStore: source, session: session)
         store = created
         taskMonitor = monitor
         monitorAccountID = account.identifier

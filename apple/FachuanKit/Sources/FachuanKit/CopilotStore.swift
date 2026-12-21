@@ -35,6 +35,10 @@ public final class CopilotStore {
         set { runtime.questions = newValue }
     }
     public var isStreaming: Bool { runtime.turn?.isStreaming == true }
+    /// 当前账号在飞的并发会话 ID（不含空白未建会话），供侧栏「运行中」筛选与状态指示。
+    public var activeStreamingSessionIDs: Set<String> { runs.activeSessionIDs }
+    /// 是否仍有任一会话处于活跃流式/上传/停止中，供 `TaskMonitor` 保持活跃轮询节奏。
+    public var hasActiveRuns: Bool { runs.activeCount > 0 }
     public var isLoadingHistory = false
     public var errorMessage: String? {
         get { runtime.errorMessage }
@@ -82,6 +86,10 @@ public final class CopilotStore {
     public var lastErrorDetail: [String: JSONValue]? { runtime.lastErrorDetail }
     /// 技能列表（loadSkills 回填）。
     public var skills: [SkillOut] = []
+    /// 专业 Bot 清单（loadBots 回填）。
+    public var bots: [AgentBotSummary] = []
+    /// 微信来件最近记录（loadWeChatIntake 回填）。
+    public var wechatIntakeRecords: [WeChatIntakeRecord] = []
     /// 用量汇总（loadUsage 回填）。
     public var usage: UsageSummary?
     /// 当前会话归属（selectSession / newSession 回填）。
@@ -98,8 +106,10 @@ public final class CopilotStore {
     }
     public var pendingQuote: SelectionQuote? { draft.quote }
     public var pendingMentions: [MentionCandidate] { draft.mentions }
-    /// UI 动作帧的当前横幅（action + running/ok/error），1.2s 后自清。
+    /// UI 动作帧的当前横幅（action + running/ok/error），完成 1.2s 或非支持类 8s 后自清。
     public var uiActionBanner: (action: String, state: String)? { runtime.uiActionBanner }
+    /// 当前 UI 动作对应的站内目标路径（可用于「在 Web 标签打开」精准落页）。
+    public var uiActionPath: String? { runtime.uiActionPath }
 
     /// 应用级监控器钩子：待办来自 SSE 或恢复快照时同步到全局索引，不在视图层另存一份。
     public var onPendingEvent: ((PendingEvent) -> Void)?
@@ -172,6 +182,45 @@ public final class CopilotStore {
     public func loadScopeOptions() async {
         guard drafts.isActive, let rows = try? await api.fetchScopeOptions(), drafts.isActive else { return }
         scopeOptions = rows
+    }
+
+    public func loadBots() async {
+        guard drafts.isActive, let rows = try? await api.fetchBots(), drafts.isActive else { return }
+        bots = rows
+    }
+
+    public func loadWeChatIntake(limit: Int = 20) async {
+        guard drafts.isActive, let page = try? await api.fetchWeChatIntakeRecords(limit: limit, status: nil), drafts.isActive else { return }
+        wechatIntakeRecords = page.items
+    }
+
+    public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        guard drafts.isActive else { throw CancellationError() }
+        return try await api.fetchFolderFile(ownerKind: ownerKind, ownerId: ownerId, subpath: subpath)
+    }
+
+    /// 切换后端时同步校验模型与思考强度：不把不支持的档位（例如某些网关拒收的 `medium`）带到下一个后端。
+    public func selectBackend(_ kind: String) {
+        selectedBackend = kind
+        guard let backend = backends.first(where: { $0.kind == kind }) else { return }
+        selectedModel = backend.defaultModel
+        if !selectedThinkingLevel.isEmpty,
+           let levels = backend.thinkingLevels, !levels.isEmpty,
+           !levels.contains(selectedThinkingLevel) {
+            selectedThinkingLevel = ""
+        }
+    }
+
+    /// 思考强度：若当前后端已返回显式白名单，忽略不支持的档位，避免网关返回 HTTP 400。
+    public func selectThinkingLevel(_ level: String) {
+        if let backend = backends.first(where: { $0.kind == selectedBackend }),
+           !level.isEmpty,
+           let levels = backend.thinkingLevels, !levels.isEmpty,
+           !levels.contains(level) {
+            selectedThinkingLevel = ""
+            return
+        }
+        selectedThinkingLevel = level
     }
 
     public func compactContext() async {
@@ -330,7 +379,7 @@ public final class CopilotStore {
     public func deleteSession(_ sessionId: String) async {
         guard drafts.isActive, !deleting.contains(sessionId) else { return }
         let state = sessions.first { $0.sessionId == sessionId }?.taskState
-        guard runs.active?.key.sessionID != sessionId, state != "queued", state != "running",
+        guard !runs.hasActiveRun(sessionID: sessionId), state != "queued", state != "running",
               !drafts.hasSubmission(sessionID: sessionId) else {
             errorMessage = "该会话正在运行，请先明确停止或等待完成后再删除。"
             return

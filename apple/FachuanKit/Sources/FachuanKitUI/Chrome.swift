@@ -1,6 +1,10 @@
 // 品牌小件：orb、头像、流式三点动画、时间格式。
+import Foundation
 import SwiftUI
 import FachuanKit
+#if os(iOS)
+import UIKit
+#endif
 
 /// 原生登录与 Bot 头像共用透明松鼠标记；桌面图标的深紫底不带入界面。
 public struct FachuanOrb: View {
@@ -126,4 +130,54 @@ public func fachuanCopy(_ text: String) {
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
     #endif
+}
+
+/// 另存文本（候选稿/导出）：macOS 用 NSSavePanel；iOS 写临时文件后走系统分享，结束后清理。
+/// 返回用户实际选定的文件名（macOS）或临时文件名（iOS）；取消时返回 nil。
+@MainActor
+public func fachuanSaveText(_ text: String, suggestedName: String, temporaryPrefix: String = "法穿候选稿-") -> String? {
+    #if os(macOS)
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = suggestedName
+    panel.canCreateDirectories = true
+    guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    do {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+        return url.lastPathComponent
+    } catch {
+        return nil
+    }
+    #elseif os(iOS)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(suggestedName)
+    guard (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil else { return nil }
+    let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    activity.completionWithItemsHandler = { _, _, _, _ in
+        guard url.lastPathComponent.hasPrefix(temporaryPrefix) else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+    if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+       let root = scene.windows.first?.rootViewController {
+        root.present(activity, animated: true)
+    }
+    return suggestedName
+    #else
+    _ = text
+    _ = suggestedName
+    return nil
+    #endif
+}
+
+/// 候选稿另存时的建议文件名：把 `subpath` 末段和候选版本拼在一起，避免直接覆盖原文件。
+public func fachuanDraftSaveName(documentKey: String?, draftRevision: Int) -> String {
+    let ext = "md"
+    let base: String
+    if let key = documentKey, !key.isEmpty {
+        let segment = key.split(separator: "/").last.map(String.init) ?? key
+        let stem = (segment as NSString).deletingPathExtension
+        let originalExt = (segment as NSString).pathExtension.lowercased()
+        base = "\(stem.isEmpty ? "候选稿" : stem)-候选v\(max(1, draftRevision)).\(originalExt.isEmpty ? ext : originalExt).md"
+    } else {
+        base = "候选稿-v\(max(1, draftRevision)).\(ext)"
+    }
+    return base
 }

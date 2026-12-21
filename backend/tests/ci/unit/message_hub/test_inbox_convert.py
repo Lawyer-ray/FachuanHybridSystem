@@ -48,7 +48,7 @@ class _StubFetcher:
 
 def _make_source() -> MessageSource:
     return MessageSource.objects.create(
-        source_type=SourceType.COURT_INBOX,
+        source_type=SourceType.COURT,
         display_name="一张网收件箱（测试）",
         credential=None,
         is_enabled=True,
@@ -98,7 +98,7 @@ def test_convert_copies_bytes_into_manual_pack(monkeypatch: pytest.MonkeyPatch) 
     msg = _make_court_message()
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 first", 1: b"%PDF-1.4 second"}),
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 first", 1: b"%PDF-1.4 second"}),
     )
 
     pack = convert_to_material_pack(msg)
@@ -121,7 +121,7 @@ def test_convert_copies_bytes_into_manual_pack(monkeypatch: pytest.MonkeyPatch) 
         msg.refresh_from_db()
         assert msg.converted_message_id == pack.pk
         # 原消息本身没被改动归属
-        assert msg.source.source_type == SourceType.COURT_INBOX
+        assert msg.source.source_type == SourceType.COURT
     finally:
         _cleanup(pack, msg)
 
@@ -138,7 +138,7 @@ def test_convert_is_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
         return original_download(source, message_id, part_index)
 
     stub.download_attachment = _counting_download  # type: ignore[method-assign]
-    monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: stub)
+    monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t, _s=None: stub)
 
     first = convert_to_material_pack(msg)
     after_first = downloads["n"]
@@ -190,7 +190,7 @@ def test_convert_skips_failed_attachment_but_keeps_others(monkeypatch: pytest.Mo
     msg = _make_court_message()
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 first"}),  # part_index=1 故意缺失
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 first"}),  # part_index=1 故意缺失
     )
 
     pack = convert_to_material_pack(msg)
@@ -207,7 +207,7 @@ def test_convert_fails_when_every_attachment_unavailable(monkeypatch: pytest.Mon
     msg = _make_court_message()
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({}),
+        lambda _t, _s=None: _StubFetcher({}),
     )
 
     try:
@@ -294,9 +294,9 @@ class TestAutoConvertGate:
 
     def test_non_imap_source_never_auto_converts(self) -> None:
         """一张网送达 / 材料包本身已经是终点：自动再生成一条材料包只是重复。"""
-        assert auto_convert_ready(_source_stub(timezone.now(), source_type="court_inbox")) is False
+        assert auto_convert_ready(_source_stub(timezone.now(), source_type="court")) is False
 
-    @pytest.mark.parametrize(("since", "source_type"), [(None, "imap"), (timezone.now(), "court_inbox")])
+    @pytest.mark.parametrize(("since", "source_type"), [(None, "imap"), (timezone.now(), "court")])
     def test_disabled_source_is_zero_query(self, since: datetime | None, source_type: str) -> None:
         """没开自动转材料包 → 直接全 0。
 
@@ -316,7 +316,7 @@ def test_auto_convert_turns_local_imap_attachment_into_pack(monkeypatch: pytest.
     msg = _make_imap_message(source, received_at=timezone.now())
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 local"}),
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 local"}),
     )
 
     stats = auto_convert_for_source(source)
@@ -339,7 +339,7 @@ def test_auto_convert_skips_attachment_not_on_disk(monkeypatch: pytest.MonkeyPat
     msg = _make_imap_message(source, received_at=timezone.now(), attachment_on_disk=False)
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 local"}),
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 local"}),
     )
 
     try:
@@ -364,7 +364,7 @@ def test_auto_convert_pack_visible_to_credential_owner(monkeypatch: pytest.Monke
     msg = _make_imap_message(source, received_at=timezone.now())
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 local"}),
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 local"}),
     )
 
     auto_convert_for_source(source)
@@ -387,7 +387,7 @@ def test_convert_backfills_owner_of_existing_pack(monkeypatch: pytest.MonkeyPatc
     msg = _make_imap_message(source, received_at=timezone.now())
     monkeypatch.setattr(
         "apps.message_hub.services.get_fetcher",
-        lambda _t: _StubFetcher({0: b"%PDF-1.4 local"}),
+        lambda _t, _s=None: _StubFetcher({0: b"%PDF-1.4 local"}),
     )
 
     # 先按早期的样子转一次（不带上传人）——此时律师看不见这个包

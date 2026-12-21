@@ -647,6 +647,109 @@ class ScriptExecutorService:
         self._spawn_open_page_thread("open_conflict_check_page", site_name, credential, keyword)
 
     # ------------------------------------------------------------------
+    # OA 会话无感刷新（纯 HTTP，供跨 app 调用，不直接 import jtn）
+    # ------------------------------------------------------------------
+
+    def refresh_oa_cookies(self, user: Any, site_name: str = "金诚同达OA") -> bool:  # privacy-allow 站点注册表 key
+        """纯 HTTP 尝试无感刷新当前用户 OA 登录态并写盘（飞连一键登录 + 账密）；成功返回 True。
+
+        供 contracts 利冲等跨 app 场景在遇到 cookie 缺失/网关重定向时先续期一次再重查，
+        避免直接弹窗扫码。无凭证返回 False（不抛错）；飞连不可用也返回 False。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return False
+        try:
+            adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+            refresh = getattr(adapter, "refresh_oa_cookies", None)
+            if refresh is None:
+                return False
+            return bool(
+                run_coro_sync(
+                    refresh(),
+                    timeout=60,
+                    thread_name_prefix="oa-cookie-refresh",
+                )
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            logger.info("OA 会话无感刷新失败（保持原登录态）: %s", exc)
+            return False
+
+    def check_oa_session_health(
+        self,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        *,
+        probe: bool = False,
+    ) -> dict[str, Any]:
+        """只读检查当前用户的 OA 会话健康（不启动浏览器；probe=True 时额外探测本机飞连 ≤2s）。
+
+        只查 ``lawyer=user`` 自己的凭证与 cookie 文件，不读他人会话。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return {
+                "has_credential": False,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        try:
+            # 健康检查只读 cookie 文件，不需要解密密码
+            adapter = create_adapter(site_name, str(credential.account), "")
+            check = getattr(adapter, "check_oa_session_health", None)
+            if check is None:
+                return {
+                    "has_credential": True,
+                    "cookie_status": "missing",
+                    "cookie_updated_at": None,
+                    "feilian_local_ready": None,
+                }
+            result = check(probe=probe)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            logger.info("OA 会话健康检查失败: %s", exc)
+            return {
+                "has_credential": True,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        if not isinstance(result, dict):
+            return {
+                "has_credential": True,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        return {
+            "has_credential": True,
+            "cookie_status": str(result.get("cookie_status") or "missing"),
+            "cookie_updated_at": result.get("cookie_updated_at"),
+            "feilian_local_ready": result.get("feilian_local_ready"),
+        }
+
+    def refresh_oa_session(
+        self,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    ) -> dict[str, Any]:
+        """无感刷新当前用户 OA 会话；飞连不可用/无凭证时返回 need_qr=True 让前端拉起扫码。"""
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return {
+                "ok": False,
+                "need_qr": True,
+                "message": "未找到当前用户的 OA 凭证，请先在账号密码中配置后再试",
+            }
+        if self.refresh_oa_cookies(user, site_name):
+            return {"ok": True, "need_qr": False, "message": "OA 会话已通过飞连一键续期"}
+        return {
+            "ok": False,
+            "need_qr": True,
+            "message": "飞连一键续期不可用，请使用企业微信扫码登录 OA",
+        }
+
+    # ------------------------------------------------------------------
     # 案号查 GUID（纯 HTTP 只读）
     # ------------------------------------------------------------------
 
@@ -665,6 +768,43 @@ class ScriptExecutorService:
             )
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
+
+    def lookup_and_fetch_oa_project(
+        self,
+        case_no: str,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    ) -> dict[str, Any]:
+        """按案号一键查 GUID 并在同一 OA 会话内拉案件详情（新建合同「一键同步」）。
+
+        返回结构：
+        - 唯一命中且有详情：{"matched": 1, "guid": ..., "oa_data": OACaseData}
+        - 多命中：{"matched": N, "guids": [...]}
+        - 0 命中：{"matched": 0}
+        唯一命中但详情页拿不到（GUID 不可见/非详情结构）按业务错误抛 RuntimeError。
+        不在此层拼合同同步载荷（build_sync_payload 属 contracts，由 admin 层调用）。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            raise RuntimeError(f"未找到匹配凭证: 站点名称={site_name}")
+
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        try:
+            guids, detail = run_coro_sync(
+                adapter.lookup_and_fetch_project(str(case_no).strip(), credential),
+                timeout=120,
+                thread_name_prefix="oa-case-lookup-fetch",
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            raise RuntimeError(_friendly_error_message(exc)) from exc
+
+        if not guids:
+            return {"matched": 0}
+        if len(guids) > 1:
+            return {"matched": len(guids), "guids": list(guids)}
+        if detail is None:
+            raise RuntimeError("未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件")
+        return {"matched": 1, "guid": guids[0], "oa_data": detail}
 
     def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
         """按案名查询 OA 案件 GUID（同一对话框入口 project_name，纯 HTTP 只读）。"""

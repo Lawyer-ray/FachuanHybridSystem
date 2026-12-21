@@ -139,6 +139,10 @@ class CaseGuidLookupAdapter(Protocol):
         """按案号查询案件 GUID（keyid），返回命中列表（仅当前账号可见的案件）。"""
         ...
 
+    async def lookup_and_fetch_project(self, case_no: str, credential: Any) -> tuple[list[str], Any]:
+        """按案号查 GUID；唯一命中时在同一会话内立即拉取案件详情，返回 (guids, OACaseData | None)。"""
+        ...
+
     async def lookup_case_guid_by_name(self, case_name: str, credential: Any) -> list[str]:
         """按案名查询案件 GUID，返回命中列表（仅当前账号可见的案件）。"""
         ...
@@ -149,6 +153,23 @@ class CaseGuidLookupAdapter(Protocol):
 
     async def fetch_project_detail(self, keyid: str, credential: Any) -> Any:
         """按 GUID（keyid）拉取案件详情，返回 OACaseData 或 None（客户 / 案件信息 / 利冲一次 GET 全量；不可见或非法为 None）。"""
+        ...
+
+
+@runtime_checkable
+class SessionRefreshAdapter(Protocol):
+    """OA 会话健康检查与无感刷新协议（可选，纯 HTTP，不弹浏览器）。"""
+
+    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
+        """只读检查当前账号 cookie 健康（绝不启动浏览器）；probe=True 时额外探测本机飞连（≤2s）。
+
+        返回 ``cookie_status``（valid / missing / expired）、``cookie_updated_at``
+        （cookie 文件 mtime，epoch 秒或 None）、``feilian_local_ready``（bool 或 None）。
+        """
+        ...
+
+    async def refresh_oa_cookies(self) -> bool:
+        """尝试纯 HTTP 刷新当前账号 cookie 并写盘；成功返回 True，飞连不可用/失败返回 False。"""
         ...
 
 

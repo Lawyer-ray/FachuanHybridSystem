@@ -99,10 +99,18 @@ vi.mock('@tanstack/react-query', () => ({
 
 /* ---- 展示层全部 stub：本文件测接线，不测呈现 ---- */
 vi.mock('./DetailHeader', () => ({
-  DetailHeader: (props: { deal: { client: string } }) => {
+  DetailHeader: (props: { deal: { client: string }; extraActions?: React.ReactNode }) => {
     h.header(props)
-    return <div>HEADER:{props.deal.client}</div>
+    return (
+      <div>
+        HEADER:{props.deal.client}
+        <div>HEADER_EXTRA:{(props.extraActions as React.ReactNode) ?? null}</div>
+      </div>
+    )
   },
+}))
+vi.mock('./ClientUploadAction', () => ({
+  ClientUploadAction: ({ deal }: { deal: { id: number } }) => <div>CLIENT_UPLOAD_ACTION:{deal.id}</div>,
 }))
 vi.mock('./TermBar', () => ({
   TermBar: (props: Record<string, unknown>) => {
@@ -277,6 +285,16 @@ describe('NonLitDetailPage · 工作台分流', () => {
     expect(screen.getByText('SERVICE_STREAM')).toBeTruthy()
     expect(screen.queryByText('PHASE_LIST')).toBeNull()
     expect(h.rail.mock.calls[0]![0]).toMatchObject({ showFolder: true })
+  })
+
+  it('客户上传只出现在页头动作区（一行按钮），不在左栏另占一张大卡', () => {
+    renderPage()
+    expect(screen.getByText('CLIENT_UPLOAD_ACTION:318')).toBeTruthy()
+    // 它挂在页头的 extraActions 上（页头 stub 把它渲染在 HEADER_EXTRA 之下）
+    const headerProps = h.header.mock.calls[0]![0] as { extraActions?: unknown }
+    expect(headerProps.extraActions).toBeTruthy()
+    // 左栏工作台栈里不再有这张卡
+    expect(screen.queryByText('生成客户上传链接')).toBeNull()
   })
 
   it('顾问工作台的入参全是真实来源：合同 + 扫描到的事项 + 今天（不再自带演示数据）', () => {

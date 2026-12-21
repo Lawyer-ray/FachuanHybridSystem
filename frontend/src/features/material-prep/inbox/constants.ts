@@ -25,7 +25,7 @@ import type { InboxRow, InboxSourceFilter, InboxSourceTab } from './types'
  */
 export const INBOX_SOURCE_TABS: InboxSourceTab[] = [
   { key: 'all', label: '全部' },
-  { key: 'court_inbox', label: '一张网' },
+  { key: 'court', label: '一张网' },
   { key: 'imap', label: '邮箱' },
   { key: 'court_sms', label: '法院短信', selectable: false },
 ]
@@ -47,19 +47,17 @@ export function inboxSourceLabel(source: InboxSourceFilter): string {
 
 /** source_type → 中文来源标签（行内小徽章用；未知来源回原位展示原值） */
 export const SOURCE_LABEL: Record<string, string> = {
-  court_inbox: '一张网',
+  court: '一张网',
   imap: '邮箱',
   court_sms: '法院短信',
-  court_schedule: '开庭排期',
   manual_upload: '材料包',
   client_upload: '客户上传',
 }
 
 /** source_type → 徽章配色（法院类用醒目色，其余中性） */
 export const SOURCE_BADGE: Record<string, string> = {
-  court_inbox: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
+  court: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   court_sms: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
-  court_schedule: 'border-status-blue/30 bg-status-blue-bg text-status-blue',
   manual_upload: 'border-border bg-secondary text-secondary-foreground',
   client_upload: 'border-border bg-secondary text-secondary-foreground',
   imap: 'border-border bg-secondary text-secondary-foreground',
@@ -102,9 +100,6 @@ export function rowSubtitle(row: InboxRow): string {
 // 按钮**只显示图标**（不再写「同步一张网」）：当前档位已经由来源菜单的标题表达了，
 // 再写一遍就是同一事实两处编码。可访问名仍带档位（`aria-label="同步一张网"`），
 // 鼠标悬停也有完整文案——看得见的人不缺信息，读屏的人也不缺。
-//
-// court_schedule（开庭排期）不出现在任何具体档位的同步目标里：日程没有
-// 「拉一封新消息」的语义，继续靠后台定时跑。只有「全部」会连带带上它。
 
 /** 同步目标：'all' 走 sync-all 接口，字符串数组走逐个来源接口，null 表示该档位不可同步 */
 export type SyncTarget = 'all' | readonly string[] | null
@@ -135,7 +130,7 @@ export interface SyncSpec {
  */
 export const INBOX_SYNC_SPEC: { [K in InboxSourceFilter]: SyncSpec } = {
   all: { target: 'all' },
-  court_inbox: { target: ['court_inbox'] },
+  court: { target: ['court'] },
   imap: { target: ['imap'] },
   // 法院短信没有 MessageSource：它是短信转发/admin 录入进 CourtSMS 表的，
   // 不存在「拉取」动作，因此这个档位不可同步（按钮置灰 + 说明原因）。

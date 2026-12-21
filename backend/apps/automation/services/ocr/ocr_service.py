@@ -49,8 +49,34 @@ _DET_PARAM_ENV: tuple[tuple[str, str], ...] = (
 _warmup_done = False
 _warmup_lock = threading.Lock()
 
-#: provider 解析锁：见 ``OCRService.provider``（并发首访时只读一次 SystemConfig）。
+#: provider 解析锁：并发首访时只读一次 SystemConfig（见 ``OCRService.provider``）。
 _provider_resolve_lock = threading.Lock()
+
+
+def _config_generation() -> int:
+    """跨进程配置代次（缓存不可用时返回 0 = 只靠实例级失效）。"""
+    try:
+        from apps.core.llm.key_health import config_generation
+
+        return config_generation()
+    except (ImportError, AttributeError, OSError):  # pragma: no cover
+        return 0
+
+
+def invalidate_ocr_provider_cache() -> None:
+    """递增跨进程配置代次（后台保存 OCR_PROVIDER 后调用）。
+
+    常驻进程的 ``OCRService`` 实例按代次比对，代次变了下一次访问自动重读 SystemConfig，
+    不需要重启 gunicorn/qcluster/uvicorn。缓存不可用时退化为进程内已实例的旧值
+    （短期进程通常单次识别即销毁实例，影响有限）。
+    """
+    try:
+        from apps.core.llm.key_health import bump_config_generation
+
+        bump_config_generation()
+    except (ImportError, AttributeError, OSError):  # pragma: no cover
+        logger.debug("递增配置代次失败", exc_info=True)
+
 
 #: 本地引擎推理串行锁。全进程共用一个 RapidOCR 实例（``get_ocr_engine`` 单例），
 #: 而 pdf_splitting / image_rotation / 图片分类都用线程池并发喂页。onnxruntime 的会话
@@ -161,8 +187,10 @@ def _warmup_image() -> Any:
 def warmup_ocr_engine(use_v5: bool = True) -> bool:
     """预热本地 OCR 引擎，把模型加载/首次推理的代价从第一个真实请求里挪到启动期。
 
-    进程内只真正预热一次（双检 + 模块标志 ``_warmup_done``）：预热本身在主线程
-    里跑一次推理，重复预热只是白付一次启动延迟。
+    按当前解析出的 provider 分流：``mac_vision`` 调 ``MacVisionOCREngine().warmup()``，
+    不加载 RapidOCR ONNX；``local`` 才预热 RapidOCR。进程内只真正预热一次（双检 +
+    模块标志 ``_warmup_done``）：预热本身在主线程里跑一次推理，重复预热只是白付一次
+    启动延迟。
 
     失败按具体异常吞掉并记日志：预热只是加速，引擎缺失/加载报错要由后续真实
     识别路径去暴露，不能让预热把服务启动打挂。
@@ -183,6 +211,16 @@ def warmup_ocr_engine(use_v5: bool = True) -> bool:
         # 比根本不预热还慢。
         _warmup_done = True
         try:
+            provider = _warmup_provider()
+            if provider is None:
+                # provider 判不出来（DB/缓存未就绪）：不盲预热点错引擎，跳过。
+                logger.debug("本地 OCR 预热跳过：无法判定 provider")
+                return False
+            if provider == "mac_vision":
+                from apps.automation.services.ocr.mac_vision import MacVisionOCREngine
+
+                MacVisionOCREngine().warmup()
+                return True
             engine = get_ocr_engine(use_v5)
             image = _warmup_image()
             if _ocr_serialize_enabled():
@@ -194,6 +232,17 @@ def warmup_ocr_engine(use_v5: bool = True) -> bool:
             logger.warning("本地 OCR 引擎预热失败（不影响后续识别）: %s", e)
             return False
     return True
+
+
+def _warmup_provider() -> str | None:
+    """预热时解析当前 OCR provider；配置读不到时按平台自动档（Mac→mac_vision，其余 local）。"""
+    try:
+        return OCRService().provider
+    except (ImportError, AttributeError, OSError, RuntimeError, ValueError):
+        from apps.automation.services.ocr.mac_vision import is_mac_vision_available
+
+        logger.debug("预热解析 OCR provider 失败，按平台自动档处理", exc_info=True)
+        return "mac_vision" if is_mac_vision_available() else "local"
 
 
 def _build_ocr_engine(use_v5: bool) -> Any:
@@ -275,23 +324,38 @@ class OCRService:
         """
         self.use_v5 = use_v5
         self._provider = provider
+        self._resolved_provider: tuple[str, int] | None = None
         self._ocr: Any | None = None
         self._paddleocr_engine: Any | None = None
 
     @property
     def provider(self) -> str:
-        """获取当前 OCR 提供者（归一并将 auto/空值解析为 mac_vision 或 local；首次解析后缓存在实例上，显式传入优先）。
+        """获取当前 OCR 提供者（显式传入优先；否则按 SystemConfig 代次缓存解析）。
 
-        缓存不只是省一次 SystemConfig 查询：``image_rotation.job_service.arun_ocr``
-        用线程池并发识别多页，多线程会同时读本属性；双检锁保证配置只解析一次，
-        各线程看到同一个结果（口径同 ``get_ocr_engine`` 的引擎缓存锁）。
+        ``_provider`` 只保存**显式传入**的值；未传入时取 ``_get_ocr_provider()`` 并按
+        跨进程代次缓存原始取值（同一代次内不重复查库/Redis，并发首访只解析一次）。
+        后台保存 ``OCR_PROVIDER`` 会把代次 +1，常驻的 gunicorn/qcluster/uvicorn 进程
+        下一次识别就用上新值，无需重启。
+
+        ``auto``/空值按本机实际能力解析为 ``mac_vision`` 或 ``local``（每次现判，不缓存
+        平台结论——同一进程内 Vision 可用性是稳定的，但这样测试/降级行为可预期）。
         """
-        provider = self._provider
-        if not provider:
-            with _provider_resolve_lock:
-                provider = self._provider or _get_ocr_provider()
-                self._provider = provider
-        normalized = str(provider or "").strip().lower()
+        if self._provider:
+            raw = self._provider
+        else:
+            generation = _config_generation()
+            cached = getattr(self, "_resolved_provider", None)
+            if cached is not None and cached[1] == generation:
+                raw = cached[0]
+            else:
+                with _provider_resolve_lock:
+                    cached = getattr(self, "_resolved_provider", None)
+                    if cached is not None and cached[1] == generation:
+                        raw = cached[0]
+                    else:
+                        raw = _get_ocr_provider()
+                        self._resolved_provider = (raw, generation)
+        normalized = str(raw or "").strip().lower()
         if normalized in ("", "auto"):
             from apps.automation.services.ocr.mac_vision import is_mac_vision_available
 
@@ -419,14 +483,21 @@ class OCRService:
             if mac_text is not None:
                 return mac_text
 
-        return self.recognize_bytes_local(image_bytes)
+        result = self._run_local_engine(image_bytes)
+        if result and result.txts:
+            return "\n".join(result.txts)
+        return ""
 
     def recognize_bytes_local(self, image_bytes: bytes) -> str:
-        """**只用本地 RapidOCR** 识图，一次云端调用都不发。
+        """**只用本地引擎**识图，一次云端调用都不发（平台感知：Vision 优先，RapidOCR 兜底）。
 
         专供「云端版面调用刚刚失败过」的调用方（``ocr_handler._recognize_page``）：那里
         已经付过一次云端代价（超时最坏 600s），再调 ``recognize_bytes`` 会**为同一页
         第二次打云端**，等于把失效时的墙钟翻倍。走本方法只付一次云端代价就落到本地。
+
+        与 ``recognize_bytes`` 的区别只在「不碰 paddleocr_api」：provider 是云端时，
+        这里仍按本机能力用 Vision / RapidOCR；provider 是 mac_vision 时同样走 Vision；
+        只有显式 ``provider=local`` 才严格只用 RapidOCR（用户主动钉死本地 RapidOCR）。
 
         Args:
             image_bytes: 图片字节数据
@@ -434,6 +505,16 @@ class OCRService:
         Returns:
             识别出的文字内容（本地无结果时为空串）
         """
+        if self.provider == "local":
+            # 显式钉死 local 的调用方（如 doc_verify 的本地分支）：严格只用 RapidOCR，
+            # 不偷偷换 Vision——否则用户以为改的是 RapidOCR 档却拿到另一引擎的结果。
+            result = self._run_local_engine(image_bytes)
+            if result and result.txts:
+                return "\n".join(result.txts)
+            return ""
+        mac_text = self._recognize_via_mac_vision_bytes(image_bytes)
+        if mac_text is not None:
+            return mac_text
         result = self._run_local_engine(image_bytes)
         if result and result.txts:
             return "\n".join(result.txts)

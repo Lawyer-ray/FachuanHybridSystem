@@ -791,3 +791,149 @@ class TestFetchOaProjectDetailExecutor:
     def test_error_mapped_to_friendly_message(self):
         with pytest.raises(RuntimeError, match="VPN"):
             self._run(_GUID_A, RuntimeError("Read timed out"))
+
+
+# ──────────── 按案号查并拉详情（同一 httpx client） ────────────
+
+
+class TestLookupAndFetchProject:
+    @pytest.mark.asyncio
+    async def test_empty_case_no_skips_network(self):
+        server = _SelfHealServer()
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return server.handler(request)
+
+        script, _ = _make_script(handler)
+        assert await script.lookup_and_fetch_project("   ") == ([], None)
+        assert calls["n"] == 0
+
+    @pytest.mark.asyncio
+    async def test_single_hit_fetches_detail_in_same_client(self):
+        """唯一命中：同一 client 内 POST 搜索后立刻 GET 详情，只建一次客户端。"""
+        server = _SelfHealServer()
+        script, _ = _make_script(server.handler, cached_cookies=_fresh_cached_session())
+        builds = {"n": 0}
+        original_build = script._build_client
+
+        def counting_build(*, cookies: dict[str, str] | None) -> httpx.AsyncClient:
+            builds["n"] += 1
+            return original_build(cookies=cookies)
+
+        script._build_client = counting_build  # type: ignore[assignment, method-assign]
+
+        guids, data = await script.lookup_and_fetch_project(_CASE_NO)
+
+        assert guids == [_GUID_A]
+        assert data is not None and data.keyid == _GUID_A
+        assert data.case_no == _CASE_NO
+        assert [c.name for c in data.customers] == ["甲公司", "丙某"]
+        assert server.detail_requests == [_GUID_A]
+        assert len(server.search_posts) == 1
+        assert builds["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_multi_hit_skips_detail_fetch(self):
+        server = _SelfHealServer(result_guids=(_GUID_B, _GUID_A))
+        script, _ = _make_script(server.handler, cached_cookies=_fresh_cached_session())
+
+        guids, data = await script.lookup_and_fetch_project(_CASE_NO)
+
+        assert guids == [_GUID_B, _GUID_A]
+        assert data is None
+        assert server.detail_requests == []
+
+    @pytest.mark.asyncio
+    async def test_zero_hit_returns_empty_and_none(self):
+        server = _SelfHealServer(result_guids=())
+        script, _ = _make_script(server.handler, cached_cookies=_fresh_cached_session())
+
+        assert await script.lookup_and_fetch_project(_CASE_NO) == ([], None)
+        assert server.detail_requests == []
+
+    @pytest.mark.asyncio
+    async def test_single_hit_but_empty_shell_returns_guid_and_none(self):
+        server = _SelfHealServer(detail_html="<html><body><div>无权限或案件不存在</div></body></html>")
+        script, _ = _make_script(server.handler, cached_cookies=_fresh_cached_session())
+
+        guids, data = await script.lookup_and_fetch_project(_CASE_NO)
+
+        assert guids == [_GUID_A]
+        assert data is None
+
+    @pytest.mark.asyncio
+    async def test_self_heals_from_stale_cookie(self):
+        server = _SelfHealServer()
+        cached = [{"name": "ASP.NET_SessionId", "value": "stale", "domain": "ims.jtn.com", "path": "/"}]
+        script, _ = _make_script(server.handler, cached_cookies=cached)
+        with patch(_LOCAL_TOKEN_STUB_PATH, _stub_local_token(_SelfHealServer._GOOD_TOKEN)):
+            guids, data = await script.lookup_and_fetch_project(_CASE_NO)
+
+        assert guids == [_GUID_A]
+        assert data is not None and data.case_no == _CASE_NO
+        assert len(server.quick_login_calls) == 1
+
+
+# ──────────── 调度器：案号一键查并拉详情 ────────────
+
+
+class TestLookupAndFetchOaProjectExecutor:
+    def _make_user(self) -> MagicMock:
+        return MagicMock(id=1)
+
+    def _run(self, case_no: str, adapter_result: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        import asyncio
+
+        from apps.oa_filing.services import script_executor_service as mod
+
+        adapter = MagicMock()
+        captured: dict[str, Any] = {}
+
+        async def fake_lookup_and_fetch(case_no_arg: str, cred: Any) -> Any:
+            captured["case_no"] = case_no_arg
+            captured["credential"] = cred
+            if isinstance(adapter_result, Exception):
+                raise adapter_result
+            return adapter_result
+
+        adapter.lookup_and_fetch_project = fake_lookup_and_fetch
+        credential = MagicMock(account="acc", password="p")
+        with (
+            patch.object(mod, "_find_credential", return_value=credential),
+            patch.object(mod, "create_adapter", return_value=adapter) as mock_create,
+            patch.object(mod, "run_coro_sync", side_effect=lambda coro, **kw: asyncio.run(coro)),
+        ):
+            result = mod.ScriptExecutorService().lookup_and_fetch_oa_project(case_no, user=self._make_user())
+        assert mock_create.call_args[0] == ("金诚同达OA", "acc", "p")  # privacy-allow 站点注册表 key
+        assert captured["credential"] is credential
+        return result, captured
+
+    def test_empty_guids_returns_zero_match(self):
+        result, captured = self._run(f"  {_CASE_NO}  ", ([], None))
+        assert result == {"matched": 0}
+        assert captured["case_no"] == _CASE_NO  # strip 生效
+
+    def test_multi_guids_returns_guids(self):
+        result, _ = self._run(_CASE_NO, ([_GUID_B, _GUID_A], None))
+        assert result == {"matched": 2, "guids": [_GUID_B, _GUID_A]}
+
+    def test_single_hit_returns_guid_and_oa_data(self):
+        result, _ = self._run(_CASE_NO, ([_GUID_A], "oa-data"))
+        assert result == {"matched": 1, "guid": _GUID_A, "oa_data": "oa-data"}
+
+    def test_single_hit_without_detail_raises(self):
+        with pytest.raises(RuntimeError, match="律所ID 无效，或当前 OA 账号无权查看"):
+            self._run(_CASE_NO, ([_GUID_A], None))
+
+    def test_error_mapped_to_friendly_message(self):
+        with pytest.raises(RuntimeError, match="VPN"):
+            self._run(_CASE_NO, RuntimeError("Read timed out"))
+
+    def test_missing_credential_raises(self):
+        from apps.oa_filing.services import script_executor_service as mod
+
+        with patch.object(mod, "_find_credential", return_value=None):
+            with pytest.raises(RuntimeError, match="未找到匹配凭证"):
+                mod.ScriptExecutorService().lookup_and_fetch_oa_project(_CASE_NO, user=self._make_user())

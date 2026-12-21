@@ -254,7 +254,7 @@ class TestCourtScheduleFetcher:
         )
         self.source = MessageSource.objects.create(
             credential=self.credential,
-            source_type=SourceType.COURT_SCHEDULE,
+            source_type=SourceType.COURT,
             display_name="测试庭审日程",
             is_enabled=True,
             poll_interval_minutes=30,
@@ -512,7 +512,7 @@ class TestCourtScheduleFetcher:
         self.fetcher.fetch_new_messages(self.source)
         reminder = Reminder.objects.get(metadata__source_id="strategy-test-id")
         assert reminder.metadata["match_strategy"] == "none"
-        assert reminder.metadata["source_type"] == "court_schedule"
+        assert reminder.metadata["source_type"] == "court"
         assert reminder.metadata["lawyer_name"] == "测试律师"
 
     @patch("plugins.message_hub.services.court.court_schedule_fetcher._api_post")
@@ -565,7 +565,7 @@ class TestCourtScheduleFetcher:
         )
         source2 = MessageSource.objects.create(
             credential=credential2,
-            source_type=SourceType.COURT_SCHEDULE,
+            source_type=SourceType.COURT,
             display_name="律师二庭审日程",
             is_enabled=True,
             poll_interval_minutes=30,

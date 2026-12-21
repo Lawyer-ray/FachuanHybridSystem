@@ -101,7 +101,7 @@ def _attachment_meta(*, message_id: int, part_index: int, message: Any) -> dict[
 def _fetch_bytes(message: Any, part_index: int) -> tuple[bytes, str, str]:
     """走 message_hub 的 fetcher 取字节；异常族与缩略图共用一份（见模块 docstring）。"""
     try:
-        fetcher = get_fetcher(message.source.source_type)
+        fetcher = get_fetcher(message.source.source_type, message.source)
         content, filename, content_type = fetcher.download_attachment(message.source, message.message_id, part_index)
     except _fetch_errors() as exc:
         logger.warning("取收件箱附件字节失败 message=%s part=%s: %s", message.pk, part_index, exc)

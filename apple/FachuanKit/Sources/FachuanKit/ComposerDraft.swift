@@ -121,7 +121,7 @@ public struct ComposerDraft: Codable, Equatable, Sendable {
 
 extension AgentSession {
     /// 案件可以同时带父合同 ID。任务是来源，不是业务归属；缺失或冲突的锚点不降成通用聊天。
-    var businessScope: SessionScope? {
+    public var businessScope: SessionScope? {
         guard !sessionId.isEmpty else { return nil }
         if let caseId {
             guard caseId > 0, origin == "case" || origin == "task" else { return nil }

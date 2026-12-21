@@ -25,11 +25,21 @@ struct SettingsView: View {
                 }
                 .pickerStyle(.segmented)
             }
-            Section("通知") {
+            Section("通知与隐私") {
                 Toggle("任务完成时发送系统通知", isOn: $settings.notificationsEnabled)
                     .onChange(of: settings.notificationsEnabled) { _, enabled in
                         onNotificationsChanged?(enabled)
                     }
+                Toggle("切出窗口时自动遮挡内容", isOn: $settings.lockOnInactive)
+                Text("关闭后便于双屏对照 Word / PDF；系统锁屏时仍会自动遮挡。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("文书工作区") {
+                Toggle("允许候选稿经确认后写回原 DOCX", isOn: $settings.docWriteBackEnabled)
+                Text("默认关闭。开启后仍须通过文件锚、base_mtime 乐观锁与冲突检查，并逐次人工确认。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

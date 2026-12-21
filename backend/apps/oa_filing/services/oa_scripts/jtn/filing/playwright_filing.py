@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from typing import Any
 
 from playwright.async_api import Frame, Page
@@ -12,8 +11,8 @@ from playwright.async_api import Frame, Page
 from apps.core.services.browser import BrowserProfile, create_browser_async
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
+from ..case_dialog import poll_until, wait_for_frame, wait_for_save_feedback
 from .constants import (
-    _AJAX_WAIT,
     _FILING_URL,
     _MEDIUM_WAIT,
     _SHORT_WAIT,
@@ -23,6 +22,7 @@ from .constants import (
     _XPATH_SEARCH_BTN,
 )
 from .filing_models import CaseInfo, ClientInfo, ConflictPartyInfo, ContractInfo
+from .submit_result import is_submit_success_text
 
 logger = logging.getLogger("apps.oa_filing.jtn")
 
@@ -64,10 +64,8 @@ class PlaywrightFilingMixin:  # pragma: no cover
             await self._navigate_to_filing()
 
             # ── Tab 0: 客户信息 ──
-            for i, client in enumerate(clients):
+            for client in clients:
                 await self._add_client(client)
-                if i < len(clients) - 1:
-                    await asyncio.sleep(_MEDIUM_WAIT)
 
             # ── Tab 1: 案件信息 ──
             if case_info is not None:
@@ -105,7 +103,6 @@ class PlaywrightFilingMixin:  # pragma: no cover
             await inject_to_context(self._context, cached)
             # 验证 cookies 是否有效
             await self._page.goto(_FILING_URL, wait_until="domcontentloaded", timeout=60_000)
-            await asyncio.sleep(_MEDIUM_WAIT)
             if "login" not in self._page.url.lower():
                 logger.info("Playwright 登录成功（使用缓存 cookies）")
                 return
@@ -133,7 +130,8 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
         logger.info("导航到立案页: %s", _FILING_URL)
         await page.goto(_FILING_URL, wait_until="domcontentloaded")
-        await asyncio.sleep(_MEDIUM_WAIT)
+        # 等主页面框架渲染完成（替代固定 sleep(_MEDIUM_WAIT)）
+        await page.wait_for_selector("#wrap a", timeout=30_000)
         logger.info("已进入立案页面")
 
     # ------------------------------------------------------------------
@@ -174,12 +172,16 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
         if is_natural:
             await iframe.locator(f"xpath={_XPATH_PERSONAL_TAB}").click()
-            await asyncio.sleep(_SHORT_WAIT)
 
         await iframe.locator(f"xpath={_XPATH_NAME_INPUT}").fill(client.name)
 
         await iframe.locator(f"xpath={_XPATH_SEARCH_BTN}").click()
-        await asyncio.sleep(_AJAX_WAIT)
+        # 轮询等搜索结果表格渲染（上限 3s，与原 _AJAX_WAIT=2.5s 同量级；出现即停）
+        await poll_until(
+            lambda: iframe.locator('xpath=//*[@id="form1"]/div[5]/div[2]/div[2]/table/tbody/tr/td[4]/div').count(),
+            timeout=3.0,
+            interval=0.25,
+        )
 
         # S21-b-34（2026-11-23 二轮审计）：必须把 client 传下去，由 _try_select_client
         # 按名称精确匹配结果行，而不是无差则取第一条
@@ -233,7 +235,11 @@ class PlaywrightFilingMixin:  # pragma: no cover
                 }
             }"""
             )
-            await asyncio.sleep(_SHORT_WAIT)
+            await poll_until(
+                lambda: page.locator('#divLinker input[name*="pro_pl_name"]').count(),
+                timeout=3.0,
+                interval=0.25,
+            )
 
         result = await page.evaluate(
             """(vals) => {
@@ -267,32 +273,33 @@ class PlaywrightFilingMixin:  # pragma: no cover
         # 案件负责人（触发 category 加载）
         # 优先按 empid 匹配，匹配不到按名字匹配
         if info.manager_id:
-            await self._set_select(page, f"{_p}manager_id", info.manager_id)
+            await self._settle_project_ajax(page, lambda: self._set_select(page, f"{_p}manager_id", info.manager_id))
         else:
-            await page.evaluate(
-                f"""(name) => {{
-                const sel = document.getElementById('{_p}manager_id');
-                if (!sel) return;
-                for (let i = 0; i < sel.options.length; i++) {{
-                    if (sel.options[i].text.trim() === name) {{
-                        sel.value = sel.options[i].value;
-                        sel.dispatchEvent(new Event('change', {{bubbles: true}}));
-                        break;
+
+            async def _set_manager_by_name() -> None:
+                await page.evaluate(
+                    f"""(name) => {{
+                    const sel = document.getElementById('{_p}manager_id');
+                    if (!sel) return;
+                    for (let i = 0; i < sel.options.length; i++) {{
+                        if (sel.options[i].text.trim() === name) {{
+                            sel.value = sel.options[i].value;
+                            sel.dispatchEvent(new Event('change', {{bubbles: true}}));
+                            break;
+                        }}
                     }}
-                }}
-            }}""",
-                info.manager_name,
-            )
-        await asyncio.sleep(_AJAX_WAIT)
+                }}""",
+                    info.manager_name,
+                )
+
+            await self._settle_project_ajax(page, _set_manager_by_name)
 
         # 案件类型（触发 stage + kindtype 加载）
-        await self._set_select_chosen(page, f"{_p}category_id", info.category)
-        await asyncio.sleep(_AJAX_WAIT)
+        await self._settle_project_ajax(page, lambda: self._set_select_chosen(page, f"{_p}category_id", info.category))
 
         # 案件阶段（触发 which_side 加载）— 非诉类型无阶段
         if info.stage:
-            await self._set_select_chosen(page, f"{_p}stage_id", info.stage)
-            await asyncio.sleep(_AJAX_WAIT)
+            await self._settle_project_ajax(page, lambda: self._set_select_chosen(page, f"{_p}stage_id", info.stage))
 
         # 代理何方 — 非诉类型无此字段
         if info.stage:
@@ -300,11 +307,13 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
         # 业务类型三级级联
         if info.kindtype:
-            await self._set_select_chosen(page, f"{_p}kindtype_id", info.kindtype)
-            await asyncio.sleep(_AJAX_WAIT)
+            await self._settle_project_ajax(
+                page, lambda: self._set_select_chosen(page, f"{_p}kindtype_id", info.kindtype)
+            )
         if info.kindtype_sed:
-            await self._set_select_chosen(page, f"{_p}kindtypeSed_id", info.kindtype_sed)
-            await asyncio.sleep(_AJAX_WAIT)
+            await self._settle_project_ajax(
+                page, lambda: self._set_select_chosen(page, f"{_p}kindtypeSed_id", info.kindtype_sed)
+            )
         if info.kindtype_thr:
             await self._set_select_chosen(page, f"{_p}kindtypeThr_id", info.kindtype_thr)
 
@@ -323,7 +332,6 @@ class PlaywrightFilingMixin:  # pragma: no cover
         # 不加急时理由强制留空。
         is_emergency = info.is_emergency or "0"
         await self._set_select(page, f"{_p}is_emergency", is_emergency)
-        await asyncio.sleep(_SHORT_WAIT)
         await self._set_field(page, f"{_p}urgentmemo", info.urgentmemo if is_emergency == "1" else "")
         await self._set_select(page, f"{_p}isunion", info.isunion)
         await self._set_select(page, f"{_p}isforeigncoop", info.isforeigncoop)
@@ -365,9 +373,14 @@ class PlaywrightFilingMixin:  # pragma: no cover
 
         for idx, party in enumerate(parties):
             if idx > 0:
-                # 点击"添加"按钮新增一条
+                # 点击"添加"按钮新增一条，轮询等新行渲染（出现即继续）
                 await page.click('a.legal_btn[data-type="addConfict"]')
-                await asyncio.sleep(_MEDIUM_WAIT)
+
+                async def _conflict_row_added() -> bool:
+                    row_count: int = await page.locator('#divConfict table[id^="table_confilct_"]').count()
+                    return row_count > idx
+
+                await poll_until(_conflict_row_added, timeout=5.0, interval=0.25)
 
             # 获取第 idx 个利冲条目的 GUID
             guid: str = (
@@ -452,14 +465,17 @@ class PlaywrightFilingMixin:  # pragma: no cover
         if await upload_btn.count() == 0:
             raise RuntimeError("未找到合同附件「上传附件」按钮（upFile_contract）")
         await upload_btn.first.click()
-        await asyncio.sleep(_MEDIUM_WAIT)
 
-        upload_frame = next(
-            (frame for frame in page.frames if "legalup" in frame.url.lower() and "attachment" in frame.url.lower()),
-            None,
+        upload_frame = await wait_for_frame(
+            page,
+            lambda frame: "legalup" in frame.url.lower() and "attachment" in frame.url.lower(),
+            timeout=10.0,
+            interval=0.15,
         )
         if upload_frame is None:
-            upload_frame = next((frame for frame in page.frames if "layui-layer-iframe" in (frame.name or "")), None)
+            upload_frame = await wait_for_frame(
+                page, lambda frame: "layui-layer-iframe" in (frame.name or ""), timeout=2.0, interval=0.15
+            )
         if upload_frame is None:
             raise RuntimeError("未找到合同附件上传弹窗 iframe")
 
@@ -468,7 +484,8 @@ class PlaywrightFilingMixin:  # pragma: no cover
             raise RuntimeError("上传弹窗内未找到文件选择控件")
         # webuploader 支持多选：一次性设置全部附件
         await file_input.first.set_input_files(file_paths)
-        await asyncio.sleep(_MEDIUM_WAIT)
+        # 给 webuploader 附件入队留短抖动容错
+        await asyncio.sleep(_SHORT_WAIT)
 
         # 开始上传（webuploader 的 .uploadBtn 可能带 disabled，先移除再点，与盖章上传同款兜底）
         await upload_frame.evaluate(
@@ -493,8 +510,12 @@ class PlaywrightFilingMixin:  # pragma: no cover
             "  }"
             "}"
         )
-        await asyncio.sleep(_MEDIUM_WAIT)
 
+        # 轮询等附件行渲染出来（上限 10s，够数即继续）
+        async def _attachment_rows_ready() -> bool:
+            return await page.locator("tr.temprow_contract").count() >= len(file_paths)
+
+        await poll_until(_attachment_rows_ready, timeout=10.0, interval=0.25)
         rows = await page.locator("tr.temprow_contract").count()
         if rows < len(file_paths):
             raise RuntimeError(f"合同附件上传后表格行数不足: 期望 {len(file_paths)} 实际 {rows}")
@@ -528,18 +549,16 @@ class PlaywrightFilingMixin:  # pragma: no cover
             # 覆盖 confirm，自动返回 true
             await page.evaluate("window.confirm = () => true")
 
+            initial_url = page.url
             await page.click("#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_btnSave")
-            await asyncio.sleep(_MEDIUM_WAIT)
+            await wait_for_save_feedback(page, dialog_messages, initial_url)
 
             await page.wait_for_load_state("domcontentloaded", timeout=15_000)
         finally:
             page.remove_listener("dialog", _record_dialog)
 
         for message in dialog_messages:
-            is_success = "失败" not in message and (
-                "案件保存未提交" in message or "保存并提交成功" in message or "成功" in message
-            )
-            if is_success:
+            if is_submit_success_text(message, allow_generic_success=True):
                 logger.info("存草稿完成（OA 提示: %s），当前URL: %s", message, page.url)
                 return
             raise RuntimeError(f"OA 存草稿失败: {message}")

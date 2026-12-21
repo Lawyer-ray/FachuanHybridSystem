@@ -9,6 +9,7 @@ from ninja import File, Router, UploadedFile
 
 from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
+from apps.core.security.admin_access import get_request_user
 from apps.oa_filing.schemas.filing_schemas import ExecuteFilingIn, FilingAttachmentOut, FilingSessionOut, OAConfigOut
 from apps.oa_filing.services.oa_firm_registry import SUPPORTED_SITES
 
@@ -39,6 +40,35 @@ async def list_configs(request: HttpRequest) -> Any:  # pragma: no cover
         set(await sync_to_async(org_service.list_sites_for_lawyer)(int(lawyer_id))) if lawyer_id is not None else set()
     )
     return [{"id": name, "oa_system_name": name, "has_credential": name in user_sites} for name in SUPPORTED_SITES]
+
+
+@router.get("/session-health", response=dict[str, Any])
+async def get_session_health(
+    request: HttpRequest,
+    site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    probe: bool = False,
+) -> Any:
+    """只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。"""
+    user = get_request_user(request)
+    if user is None:
+        return {
+            "has_credential": False,
+            "cookie_status": "missing",
+            "cookie_updated_at": None,
+            "feilian_local_ready": None,
+        }
+    service = _get_executor_service()
+    return await sync_to_async(service.check_oa_session_health)(user, site_name, probe=probe)
+
+
+@router.post("/session-refresh", response=dict[str, Any])
+async def refresh_session(request: HttpRequest, site_name: str = "金诚同达OA") -> Any:  # privacy-allow 站点注册表 key
+    """无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。"""
+    user = get_request_user(request)
+    if user is None:
+        return {"ok": False, "need_qr": True, "message": "请先登录后再刷新 OA 会话"}
+    service = _get_executor_service()
+    return await sync_to_async(service.refresh_oa_session)(user, site_name)
 
 
 @router.post("/execute", response=FilingSessionOut)

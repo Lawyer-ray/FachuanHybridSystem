@@ -258,6 +258,8 @@ public enum MessageActions {
         case retrieveToDraft
         case editAndResend
         case copyToNewSession
+        case openCandidateDraft
+        case saveAsMemoryNote
         case copyMarkdown
         case copyPlainText
         case regenerate
@@ -270,6 +272,8 @@ public enum MessageActions {
             case .retrieveToDraft: return "取回到草稿"
             case .editAndResend: return "编辑后另发"
             case .copyToNewSession: return MessageActions.newSessionActionTitle
+            case .openCandidateDraft: return "生成候选稿"
+            case .saveAsMemoryNote: return "保存为案件笔记"
             case .copyMarkdown: return "复制"
             case .copyPlainText: return "复制纯文本"
             case .regenerate: return "重生成"
@@ -284,6 +288,8 @@ public enum MessageActions {
             case .retrieveToDraft: return "arrow.down.doc"
             case .editAndResend: return "square.and.pencil"
             case .copyToNewSession: return "plus.bubble"
+            case .openCandidateDraft: return "doc.badge.plus"
+            case .saveAsMemoryNote: return "note.text.badge.plus"
             case .copyMarkdown: return "doc.on.doc"
             case .copyPlainText: return "textformat"
             case .regenerate: return "arrow.clockwise"
@@ -298,6 +304,8 @@ public enum MessageActions {
             case .retrieveToDraft: return "取回到草稿"
             case .editAndResend: return "编辑后另发"
             case .copyToNewSession: return "复制到新会话（仅本条，不继承完整上下文）"
+            case .openCandidateDraft: return "生成候选稿并在成果区审阅"
+            case .saveAsMemoryNote: return "保存本条回复为案件笔记"
             case .copyMarkdown: return "复制回答（Markdown）"
             case .copyPlainText: return "复制纯文本"
             case .regenerate: return "重新生成回答"
@@ -367,7 +375,9 @@ public enum MessageActions {
         for message: CopilotMessage,
         hasInsertToDraft: Bool,
         hasEditAndResend: Bool,
-        hasCopyToNewSession: Bool
+        hasCopyToNewSession: Bool,
+        hasOpenCandidateDraft: Bool = false,
+        hasSaveAsMemoryNote: Bool = false
     ) -> [MessageActionItem] {
         let hasBody = retrieveDraft(from: message) != nil
         let isAssistant = message.role == .assistant
@@ -383,7 +393,7 @@ public enum MessageActions {
             }
             return MessageActionItem(action: action, disposition: .available)
         }
-        return [
+        var items: [MessageActionItem] = [
             item(.retrieveToDraft, hasHandler: hasInsertToDraft,
                  missingHandler: "当前界面未提供取回到草稿回调", emptyReason: "这条回复没有可取回的正文"),
             item(.editAndResend, hasHandler: hasEditAndResend,
@@ -391,6 +401,21 @@ public enum MessageActions {
             item(.copyToNewSession, hasHandler: hasCopyToNewSession,
                  missingHandler: "当前界面未提供复制到新会话回调", emptyReason: "这条回复没有可复制到新会话的正文"),
         ]
+        let candidateDisposition: MessageActionDisposition = {
+            guard isAssistant else { return .hidden(reason: "只有助手回答支持生成候选稿") }
+            guard hasOpenCandidateDraft else { return .hidden(reason: "当前界面未提供生成候选稿回调") }
+            guard hasBody else { return .disabled(reason: "这条回复没有可生成候选稿的正文") }
+            return .available
+        }()
+        items.append(MessageActionItem(action: .openCandidateDraft, disposition: candidateDisposition))
+        let noteDisposition: MessageActionDisposition = {
+            guard isAssistant else { return .hidden(reason: "只有助手回答支持保存为案件笔记") }
+            guard hasSaveAsMemoryNote else { return .hidden(reason: "当前界面未提供保存为案件笔记回调") }
+            guard hasBody else { return .disabled(reason: "这条回复没有可保存为案件笔记的正文") }
+            return .available
+        }()
+        items.append(MessageActionItem(action: .saveAsMemoryNote, disposition: noteDisposition))
+        return items
     }
 
     // MARK: - 导出范围模型

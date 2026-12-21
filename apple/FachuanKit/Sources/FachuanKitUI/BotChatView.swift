@@ -49,6 +49,8 @@ public struct BotChatView: View {
     public let onToggleSkill: ((String, Bool) -> Void)?
     public let background: BackgroundOut?
     public let uiActionBanner: (action: String, state: String)?
+    /// `ui_action` 指向的站内路径（`ui_navigate.path` 或 `ui_copilot_open` 业务归属）。
+    public let uiActionPath: String?
     public let errorMessage: String?
     public let lastErrorDetail: String?
     public let onDismissError: (() -> Void)?
@@ -81,11 +83,21 @@ public struct BotChatView: View {
     public let memoryTargets: [MemoryNoteTarget]
     public let onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)?
     public let onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
+    public let onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)?
+    public let onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)?
     /// D2：评审/综合模型由壳层创建并传入值驱动视图。
     public let reviewSynthesis: ReviewSynthesisView?
     /// D5：跨设备同步横幅模型（可选，nil 不显示）。
     public let crossDeviceBanner: CrossDeviceBannerModel?
     public let onCrossDeviceRecheck: (() -> Void)?
+    public let onCrossDeviceDismiss: (() -> Void)?
+    /// C6：成果区文件快照时间线状态与回调（nil = 未绑定时不显示）。
+    public let snapshotTimeline: SnapshotTimelineState?
+    public let onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)?
+    public let onTimelineRefresh: (() -> Void)?
+    public let onTimelineSelect: ((Int?) -> Void)?
+    public let onTimelineCompare: ((Int) -> Void)?
+    public let onTimelineRestore: ((Int) -> Void)?
     /// B5：审批/提问卡片的归属与提交状态；nil 时保持旧行为（仅 waiterDead/倒计时）。
     public let approvalEntries: [String: PendingEntry]
     public let questionEntries: [String: PendingEntry]
@@ -100,10 +112,38 @@ public struct BotChatView: View {
     /// A5：应用级任务中心数据（由 TaskMonitor/TabView 投影成值，FachuanKitUI 不依赖 Store）。
     public let taskCenterTasks: [TaskItem]
     public let taskCenterBackgroundById: [String: BackgroundOut]
+    /// 当前会话综合结论 job 的客户端投影响（`SynthesisJobModel.taskCenterRegistration`）。
+    public let taskCenterSynthesisJobs: [SynthesisTaskCenterRegistration]
+    /// 会话 ID → 已核验业务归属（来自会话列表，供任务中心范围标签 / 按案件筛选）。
+    public let taskCenterSessionScopes: [String: SessionScope]
     public let onTaskCenterResync: (() -> Void)?
     public let onTaskCenterCancel: ((String) async -> TaskCancelOutcome)?
     /// B4：返回会话级滚动状态释放信号（切会话/退登后清理缓存）。
     public let messageCacheNamespace: String?
+    /// 单轮 Token 统计（透传给 ComposerView 底栏显示）。
+    public let turnOutputTokens: Int
+    public let turnInputTokens: Int
+    /// C3：受权原件字节加载器（供 PDFKit / QuickLook 只读预览）。
+    public let onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
+    /// D3：打开本案上下文面板（团队笔记）。
+    public let onOpenCaseContext: (() -> Void)?
+    /// Bot ↔ Web Tab 联动（传入站内相对路由，如 `/contracts/12`）。
+    public let onOpenInWeb: ((String) -> Void)?
+    /// C5：是否允许在工作区弹出写回确认（默认关闭）。
+    public let writeBackEnabled: Bool
+    public let onRequestWriteBack: ((String, SessionScope?) -> Void)?
+    public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
+    /// 应用级触发打开任务中心的单调令牌（解决菜单栏 / URL 深链无焦点窗口令牌问题）。
+    public let openTaskCenterTrigger: UUID?
+    /// 微信来件最近记录（展示在任务中心与空态态势卡）。
+    public let wechatIntakeRecords: [WeChatIntakeRecord]
+    public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
+    public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
+    /// 侧栏真实用量汇总（`/agent/usage`）。
+    public let usageSummary: UsageSummary?
+    /// 专业 Bot 清单（`/agent/bots`）。
+    public let bots: [AgentBotSummary]
+    public let onSelectBot: ((AgentBotSummary) -> Void)?
 
     @State private var review: SendSnapshot?
     @State private var recovering = false
@@ -127,6 +167,7 @@ public struct BotChatView: View {
     @State private var showFind = false
     @State private var findQuery = ""
     @State private var findIndex = 0
+    @State private var pendingJumpMessageID: String?
     @State private var exportNotice: String?
     @State private var measuredWidth: CGFloat = 0
     @State private var renderCache = MarkdownRenderCache()
@@ -134,12 +175,19 @@ public struct BotChatView: View {
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
     @State private var workspaceCitation: Citation?
+    @State private var lastClosedSelection: WorkspaceSelection?
+    /// C4：按 `DraftArtifactID` 隔离的候选稿与逐条修订历史（支持采纳/保留/撤回/重做）。
+    @State private var draftArtifacts: [DraftArtifactID: DraftArtifact] = [:]
+    /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
+    @State private var localVerificationRecords: [String: [EvidenceVerificationRecord]] = [:]
     @State private var showMultiLane = false
     @State private var multiLaneSelection = MultiLaneSelection()
     @State private var showMemoryNote = false
     @State private var memoryDraft = MemoryNoteDraft()
     @State private var memoryRetainReason: MemoryNoteRetainReason?
+    @State private var isSubmittingMemoryNote = false
     @State private var showReviewSynthesis = false
+    @State private var lastHandledTaskCenterTrigger: UUID?
 
 
     public init(
@@ -176,6 +224,7 @@ public struct BotChatView: View {
         onToggleSkill: ((String, Bool) -> Void)? = nil,
         background: BackgroundOut? = nil,
         uiActionBanner: (action: String, state: String)? = nil,
+        uiActionPath: String? = nil,
         errorMessage: String? = nil,
         lastErrorDetail: String? = nil,
         onDismissError: (() -> Void)? = nil,
@@ -201,9 +250,18 @@ public struct BotChatView: View {
         memoryTargets: [MemoryNoteTarget] = [],
         onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
         onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
+        onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)? = nil,
+        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil,
         reviewSynthesis: ReviewSynthesisView? = nil,
         crossDeviceBanner: CrossDeviceBannerModel? = nil,
         onCrossDeviceRecheck: (() -> Void)? = nil,
+        onCrossDeviceDismiss: (() -> Void)? = nil,
+        snapshotTimeline: SnapshotTimelineState? = nil,
+        onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)? = nil,
+        onTimelineRefresh: (() -> Void)? = nil,
+        onTimelineSelect: ((Int?) -> Void)? = nil,
+        onTimelineCompare: ((Int) -> Void)? = nil,
+        onTimelineRestore: ((Int) -> Void)? = nil,
         approvalEntries: [String: PendingEntry] = [:],
         questionEntries: [String: PendingEntry] = [:],
         layoutWidth: CGFloat? = nil,
@@ -214,9 +272,26 @@ public struct BotChatView: View {
         onOpenTaskCenter: (() -> Void)? = nil,
         taskCenterTasks: [TaskItem] = [],
         taskCenterBackgroundById: [String: BackgroundOut] = [:],
+        taskCenterSynthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        taskCenterSessionScopes: [String: SessionScope] = [:],
         onTaskCenterResync: (() -> Void)? = nil,
         onTaskCenterCancel: ((String) async -> TaskCancelOutcome)? = nil,
-        messageCacheNamespace: String? = nil
+        messageCacheNamespace: String? = nil,
+        turnOutputTokens: Int = 0,
+        turnInputTokens: Int = 0,
+        onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
+        onOpenCaseContext: (() -> Void)? = nil,
+        onOpenInWeb: ((String) -> Void)? = nil,
+        writeBackEnabled: Bool = false,
+        onRequestWriteBack: ((String, SessionScope?) -> Void)? = nil,
+        onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
+        openTaskCenterTrigger: UUID? = nil,
+        wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
+        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
+        usageSummary: UsageSummary? = nil,
+        bots: [AgentBotSummary] = [],
+        onSelectBot: ((AgentBotSummary) -> Void)? = nil
     ) {
         self.messages = messages; self.sessions = sessions
         self.currentSessionId = currentSessionId; self.isStreaming = isStreaming
@@ -254,6 +329,7 @@ public struct BotChatView: View {
         self.onToggleSkill = onToggleSkill
         self.background = background
         self.uiActionBanner = uiActionBanner
+        self.uiActionPath = uiActionPath
         self.errorMessage = errorMessage
         self.lastErrorDetail = lastErrorDetail
         self.onDismissError = onDismissError
@@ -283,9 +359,18 @@ public struct BotChatView: View {
         self.memoryTargets = memoryTargets
         self.onPublishMemory = onPublishMemory
         self.onConfirmMemoryFact = onConfirmMemoryFact
+        self.onPublishMemoryAsync = onPublishMemoryAsync
+        self.onConfirmMemoryFactAsync = onConfirmMemoryFactAsync
         self.reviewSynthesis = reviewSynthesis
         self.crossDeviceBanner = crossDeviceBanner
         self.onCrossDeviceRecheck = onCrossDeviceRecheck
+        self.onCrossDeviceDismiss = onCrossDeviceDismiss
+        self.snapshotTimeline = snapshotTimeline
+        self.onSnapshotAnchorChange = onSnapshotAnchorChange
+        self.onTimelineRefresh = onTimelineRefresh
+        self.onTimelineSelect = onTimelineSelect
+        self.onTimelineCompare = onTimelineCompare
+        self.onTimelineRestore = onTimelineRestore
         self.approvalEntries = approvalEntries
         self.questionEntries = questionEntries
         self.layoutWidth = layoutWidth
@@ -296,9 +381,26 @@ public struct BotChatView: View {
         self.onOpenTaskCenter = onOpenTaskCenter
         self.taskCenterTasks = taskCenterTasks
         self.taskCenterBackgroundById = taskCenterBackgroundById
+        self.taskCenterSynthesisJobs = taskCenterSynthesisJobs
+        self.taskCenterSessionScopes = taskCenterSessionScopes
         self.onTaskCenterResync = onTaskCenterResync
         self.onTaskCenterCancel = onTaskCenterCancel
         self.messageCacheNamespace = messageCacheNamespace
+        self.turnOutputTokens = turnOutputTokens
+        self.turnInputTokens = turnInputTokens
+        self.onLoadFolderFile = onLoadFolderFile
+        self.onOpenCaseContext = onOpenCaseContext
+        self.onOpenInWeb = onOpenInWeb
+        self.writeBackEnabled = writeBackEnabled
+        self.onRequestWriteBack = onRequestWriteBack
+        self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
+        self.openTaskCenterTrigger = openTaskCenterTrigger
+        self.wechatIntakeRecords = wechatIntakeRecords
+        self.onAskAboutIntake = onAskAboutIntake
+        self.onOpenIntakeInWeb = onOpenIntakeInWeb
+        self.usageSummary = usageSummary
+        self.bots = bots
+        self.onSelectBot = onSelectBot
     }
 
     public var body: some View {
@@ -314,17 +416,33 @@ public struct BotChatView: View {
                     tasks: taskCenterTasks,
                     pendingEntries: Array(approvalEntries.values) + Array(questionEntries.values),
                     backgroundById: taskCenterBackgroundById,
+                    synthesisJobs: taskCenterSynthesisJobs,
+                    sessionScopes: taskCenterSessionScopes,
                     onOpenSession: { id in
                         showTaskCenter = false
                         onSelectSession(id)
                     },
                     onResync: { onTaskCenterResync?() },
-                    onCancelTask: onTaskCenterCancel
+                    onCancelTask: onTaskCenterCancel,
+                    wechatIntakeRecords: wechatIntakeRecords,
+                    onAskAboutIntake: onAskAboutIntake.map { handler in
+                        { record in showTaskCenter = false; handler(record) }
+                    },
+                    onOpenIntakeInWeb: onOpenIntakeInWeb.map { handler in
+                        { record in showTaskCenter = false; handler(record) }
+                    }
                 )
-                .frame(minWidth: 420, minHeight: 420)
+                .frame(minWidth: 460, minHeight: 460)
             }
             .sheet(isPresented: $showFind) {
-                SessionFindSheet(messages: messages, query: $findQuery, index: $findIndex)
+                SessionFindSheet(
+                    messages: messages,
+                    query: $findQuery,
+                    index: $findIndex,
+                    onJumpToMessage: { messageID in
+                        pendingJumpMessageID = messageID
+                    }
+                )
             }
             .onChange(of: selectedAgents) { _, specs in
                 let lanes = specs.map {
@@ -367,8 +485,22 @@ public struct BotChatView: View {
                     draft: $memoryDraft,
                     availableTargets: memoryTargets,
                     retainReason: memoryRetainReason,
-                    onPublish: { draft in
-                        if let outcome = onPublishMemory?(draft) {
+                    onPublish: (onPublishMemoryAsync != nil || onPublishMemory != nil) ? { draft in
+                        if let asyncHandler = onPublishMemoryAsync {
+                            guard !isSubmittingMemoryNote else { return }
+                            isSubmittingMemoryNote = true
+                            Task { @MainActor in
+                                let outcome = await asyncHandler(draft)
+                                isSubmittingMemoryNote = false
+                                switch outcome {
+                                case .published:
+                                    memoryRetainReason = nil
+                                    showMemoryNote = false
+                                case .retained(_, let reason):
+                                    memoryRetainReason = reason
+                                }
+                            }
+                        } else if let outcome = onPublishMemory?(draft) {
                             switch outcome {
                             case .published:
                                 memoryRetainReason = nil
@@ -377,9 +509,23 @@ public struct BotChatView: View {
                                 memoryRetainReason = reason
                             }
                         }
-                    },
-                    onConfirmFact: { draft in
-                        if let outcome = onConfirmMemoryFact?(draft) {
+                    } : nil,
+                    onConfirmFact: (onConfirmMemoryFactAsync != nil || onConfirmMemoryFact != nil) ? { draft in
+                        if let asyncHandler = onConfirmMemoryFactAsync {
+                            guard !isSubmittingMemoryNote else { return }
+                            isSubmittingMemoryNote = true
+                            Task { @MainActor in
+                                let outcome = await asyncHandler(draft)
+                                isSubmittingMemoryNote = false
+                                switch outcome {
+                                case .confirmed:
+                                    memoryRetainReason = nil
+                                    showMemoryNote = false
+                                case .retained(_, let reason):
+                                    memoryRetainReason = reason
+                                }
+                            }
+                        } else if let outcome = onConfirmMemoryFact?(draft) {
                             switch outcome {
                             case .confirmed:
                                 memoryRetainReason = nil
@@ -388,7 +534,7 @@ public struct BotChatView: View {
                                 memoryRetainReason = reason
                             }
                         }
-                    },
+                    } : nil,
                     onCancel: { showMemoryNote = false }
                 )
                 .frame(minWidth: 420, minHeight: 480)
@@ -400,41 +546,36 @@ public struct BotChatView: View {
                 }
             }
             .sheet(isPresented: Binding(
-                get: { workspace.isOpen },
+                get: { workspace.isOpen && !showsDockedInspector },
                 set: { if !$0 { workspace.close() } }
             )) {
-                if workspace.isOpen {
-                    WorkspaceView(
-                        state: workspace,
-                        bodyState: workspaceBodyState,
-                        onSelectTab: { tab in workspace.selectTab(tab) },
-                        onClose: { workspace.close() },
-                        onEditDraft: { text in workspace.editDraft(text) },
-                        evidenceScope: currentScope ?? selectedScope,
-                        onQuoteEvidence: { quote in
-                            workspace.close()
-                            onQuoteEvidence?(quote)
-                        },
-                        onInsertExcerpt: { text in
-                            workspace.close()
-                            onInsertExcerpt?(text)
-                        },
-                        sourceCitation: workspaceCitation
-                    )
-                    .frame(minWidth: 380, minHeight: 460)
+                if workspace.isOpen && !showsDockedInspector {
+                    workspaceInspectorView
+                        .frame(minWidth: 380, minHeight: 460)
                 }
             }
             .onChange(of: currentSessionId) { _, id in
                 workspace.switchSession(id ?? "local")
                 workspaceBodyState = .missing
                 workspaceCitation = nil
+                lastClosedSelection = nil
+                onSnapshotAnchorChange?(nil)
             }
             .onChange(of: workspaceAccount) { _, account in
                 if workspace.account != account {
                     workspace = WindowWorkspaceState(account: account, session: currentSessionId ?? "local")
                     workspaceBodyState = .missing
                     workspaceCitation = nil
+                    lastClosedSelection = nil
+                    draftArtifacts.removeAll()
+                    onSnapshotAnchorChange?(nil)
                 }
+            }
+            .onAppear {
+                consumeTaskCenterTrigger(openTaskCenterTrigger)
+            }
+            .onChange(of: openTaskCenterTrigger) { _, next in
+                consumeTaskCenterTrigger(next)
             }
             .sheet(item: pendingQuestionBinding) { pending in
                 QuestionSheet(
@@ -459,8 +600,23 @@ public struct BotChatView: View {
                 reading = reading.filter { visible.contains($0.key.sessionID ?? "") }
             }
             #if os(macOS)
-            .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
                 showFind = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanStopStreaming)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
+                if isStreaming { onStop() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanToggleInspector)) { note in
+                guard windowToken == nil || SessionWindowNotification.matches(
+                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
+                ) else { return }
+                toggleWorkspaceInspector()
             }
             #endif
             .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
@@ -484,7 +640,131 @@ public struct BotChatView: View {
     }
 
     private var layoutDecision: ChatLayoutDecision {
-        ChatLayout.decide(width: layoutWidth ?? measuredWidth, sidebarPreferred: true, inspectorOpen: false)
+        ChatLayout.decide(width: layoutWidth ?? measuredWidth, sidebarPreferred: true, inspectorOpen: workspace.isOpen)
+    }
+
+    private var showsDockedInspector: Bool {
+        #if os(macOS)
+        return workspace.isOpen && layoutDecision.canShowInspector
+        #else
+        return false
+        #endif
+    }
+
+    private var currentVerificationKey: String {
+        let session = currentSessionId ?? "local"
+        let target: String
+        switch workspace.selection?.target {
+        case .citation(let key): target = "cite:\(key.stableMessageID):\(key.citeNo)"
+        case .document(let key): target = "doc:\(key.ownerKind.rawValue):\(key.ownerID):\(key.subpath)"
+        case nil: target = "none"
+        }
+        return "\(workspaceAccount.identifier):\(session):\(target)"
+    }
+
+    private var scopeWebPath: String? {
+        guard let scope = currentScope, let refId = scope.refId, refId > 0 else { return nil }
+        switch scope.kind {
+        case .caseGroup: return "/cases/\(refId)"
+        case .contract: return "/contracts/\(refId)"
+        case .chat: return nil
+        }
+    }
+
+    private func consumeTaskCenterTrigger(_ trigger: UUID?) {
+        guard let trigger, trigger != lastHandledTaskCenterTrigger else { return }
+        lastHandledTaskCenterTrigger = trigger
+        showTaskCenter = true
+    }
+
+    private var workspaceInspectorView: some View {
+        let recordKey = currentVerificationKey
+        let currentArtifactID = workspace.currentArtifactID
+        let currentDraftArtifact = currentArtifactID.flatMap { draftArtifacts[$0] }
+        let openWebAction: (() -> Void)? = {
+            guard let path = scopeWebPath, let onOpenInWeb else { return nil }
+            return { onOpenInWeb(path) }
+        }()
+        return WorkspaceView(
+            state: workspace,
+            bodyState: workspaceBodyState,
+            onSelectTab: { tab in workspace.selectTab(tab) },
+            onClose: {
+                lastClosedSelection = workspace.selection
+                workspace.close()
+            },
+            onEditDraft: { text in
+                workspace.editDraft(text)
+                if let id = currentArtifactID, var art = draftArtifacts[id] {
+                    art.editCandidate(to: text)
+                    draftArtifacts[id] = art
+                }
+            },
+            evidenceScope: currentScope ?? selectedScope,
+            onQuoteEvidence: { quote in
+                if !showsDockedInspector { workspace.close() }
+                onQuoteEvidence?(quote)
+            },
+            onInsertExcerpt: { text in
+                if !showsDockedInspector { workspace.close() }
+                onInsertExcerpt?(text)
+            },
+            sourceCitation: workspaceCitation,
+            onLoadFolderFile: onLoadFolderFile,
+            verificationRecords: localVerificationRecords[recordKey] ?? [],
+            onRecordVerification: { decision, note in
+                let record = EvidenceVerificationRecord(
+                    layer: .citationSnapshot,
+                    sourceKey: recordKey,
+                    version: "unverified",
+                    scope: currentScope?.title ?? "当前会话",
+                    time: Date(),
+                    user: userName ?? "当前用户",
+                    decision: decision,
+                    note: note,
+                    isLocalOnly: true
+                )
+                localVerificationRecords[recordKey, default: []].append(record)
+            },
+            draftPreview: currentDraftArtifact?.mergedPreview(),
+            onDraftDecide: currentArtifactID.map { id in
+                { proposalID, decision in
+                    guard var art = draftArtifacts[id] else { return }
+                    art.decide(proposalID, decision)
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
+            onDraftUndo: currentArtifactID.map { id in
+                {
+                    guard var art = draftArtifacts[id], art.undoDecision() else { return }
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
+            onDraftRedo: currentArtifactID.map { id in
+                {
+                    guard var art = draftArtifacts[id], art.redoDecision() else { return }
+                    draftArtifacts[id] = art
+                    workspace.editDraft(art.mergedPreview().candidate)
+                }
+            },
+            writeBackEnabled: writeBackEnabled,
+            onRequestWriteBack: onRequestWriteBack.map { handler in
+                {
+                    let draftText = workspace.currentDraft?.text ?? ""
+                    handler(draftText, currentScope ?? selectedScope)
+                }
+            },
+            onRequestStructuredWriteBack: onRequestStructuredWriteBack,
+            onOpenInWeb: openWebAction,
+            snapshotTimeline: snapshotTimeline,
+            onSnapshotAnchorChange: onSnapshotAnchorChange,
+            onTimelineRefresh: onTimelineRefresh,
+            onTimelineSelect: onTimelineSelect,
+            onTimelineCompare: onTimelineCompare,
+            onTimelineRestore: onTimelineRestore
+        )
     }
 
     private var sessionListView: some View {
@@ -503,7 +783,8 @@ public struct BotChatView: View {
             onOpenTaskCenter: { showSessions = false; showTaskCenter = true },
             onLoadFolder: onLoadFolder,
             accountKey: accountKey,
-            windowToken: windowToken
+            windowToken: windowToken,
+            usageSummary: usageSummary
         )
     }
 
@@ -546,7 +827,17 @@ public struct BotChatView: View {
                         // 900 pt 最小窗口仍为正文留出 520 pt 和系统侧栏边距。
                         .navigationSplitViewColumnWidth(min: 272, ideal: 304, max: 368)
                 } detail: {
-                    chatContent.frame(minWidth: 520)
+                    HStack(spacing: 0) {
+                        chatContent.frame(minWidth: 520, maxWidth: .infinity)
+                        if showsDockedInspector {
+                            Rectangle()
+                                .fill(FachuanColor.border)
+                                .frame(width: 1)
+                            workspaceInspectorView
+                                .frame(minWidth: 340, idealWidth: 390, maxWidth: 460)
+                                .transition(.move(edge: .trailing))
+                        }
+                    }
                 }
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
@@ -568,7 +859,11 @@ public struct BotChatView: View {
     private var chatContent: some View {
         VStack(spacing: 0) {
             if let crossDeviceBanner {
-                CrossDeviceBannerView(model: crossDeviceBanner, onRecheck: onCrossDeviceRecheck)
+                CrossDeviceBannerView(
+                    model: crossDeviceBanner,
+                    onRecheck: onCrossDeviceRecheck,
+                    onDismiss: onCrossDeviceDismiss
+                )
                     .frame(maxWidth: 780)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
@@ -601,7 +896,8 @@ public struct BotChatView: View {
                 .padding(.vertical, 4)
             }
             if let status = input.status {
-                RunStatusView(status: status, input: input, select: onSelectSession)
+                let titles = Dictionary(sessions.map { ($0.sessionId, $0.title) }, uniquingKeysWith: { first, _ in first })
+                RunStatusView(status: status, input: input, sessionTitles: titles, select: onSelectSession)
                     .id(status.id)
             }
             draftStatus
@@ -754,8 +1050,14 @@ public struct BotChatView: View {
             onMentionQuery: onMentionQuery, onPickMention: input.pickMention,
             skills: skills, hasSession: hasSession, onCompact: onCompact,
             onManageSkills: { handleManageSkills() },
+            outputTokens: turnOutputTokens, inputTokens: turnInputTokens,
             contextUsage: contextUsage, isCompacting: isCompacting,
-            onPasteAttachment: { addPastedAttachment($0) }, onPickFolder: folderPickAction,
+            onPasteAttachment: { addPastedAttachment($0) },
+            onPasteFileURLs: { urls in
+                guard input.isCurrent() else { return }
+                addAttachments(from: urls)
+            },
+            onPickFolder: folderPickAction,
             backends: backends, selectedBackend: selectedBackend,
             selectedModel: selectedModel, selectedThinkingLevel: selectedThinkingLevel,
             onSelectBackend: onSelectBackend, onSelectModel: onSelectModel,
@@ -847,10 +1149,57 @@ public struct BotChatView: View {
                         .foregroundStyle(FachuanColor.statusBlueFg)
                 }
             }
+            if !messages.isEmpty {
+                Button {
+                    showFind = true
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("在当前会话查找（⌘F）")
+                .accessibilityLabel("在当前会话查找")
+            }
+            if let onOpenCaseContext, currentScope?.refId != nil {
+                Button {
+                    onOpenCaseContext()
+                } label: {
+                    Image(systemName: "note.text")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("本案上下文与团队笔记")
+                .accessibilityLabel("本案上下文")
+            }
+            if let path = scopeWebPath, let onOpenInWeb {
+                Button {
+                    onOpenInWeb(path)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                .buttonStyle(.plain)
+                .help("在 Web 标签打开当前业务页面")
+                .accessibilityLabel("在 Web 标签打开")
+            }
             Menu {
+                if !bots.isEmpty, let onSelectBot {
+                    Menu("专业 Bot") {
+                        ForEach(bots) { bot in
+                            Button(bot.name) { onSelectBot(bot) }
+                        }
+                    }
+                    Divider()
+                }
                 Button("参与者 / 多答…") { showMultiLane = true }
                 if reviewSynthesis != nil {
                     Button("评审与综合…") { showReviewSynthesis = true }
+                }
+                if let onOpenCaseContext {
+                    Button("本案上下文 / 团队笔记…") { onOpenCaseContext() }
                 }
                 Button("保存为案件笔记…") {
                     memoryDraft = MemoryNoteDraft(
@@ -970,6 +1319,14 @@ public struct BotChatView: View {
                 .font(FachuanType.meta)
                 .lineLimit(1)
             Spacer(minLength: 0)
+            if banner.state == "error", let onOpenInWeb {
+                Button("在 Web 标签打开") {
+                    onOpenInWeb(uiActionPath ?? scopeWebPath ?? "/")
+                }
+                .font(FachuanType.micro.weight(.medium))
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
         }
         .foregroundStyle(tone.fg)
         .padding(.horizontal, FachuanSpacing.lg)
@@ -1134,10 +1491,20 @@ public struct BotChatView: View {
                 }
             }
             .onChange(of: messages.last?.content.count) { _, _ in
-                if anchor.atBottom { scrollToLast(proxy) }
+                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
             }
             .onChange(of: messages.last?.id) { _, _ in
-                if anchor.atBottom { scrollToLast(proxy) }
+                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
+            }
+            .onChange(of: pendingJumpMessageID) { _, targetID in
+                guard let targetID else { return }
+                if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
+                    reading[key, default: ReadingAnchor()].atBottom = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(group.id, anchor: .center)
+                    }
+                }
+                pendingJumpMessageID = nil
             }
             // B4：向上分页头插更早历史时保持当前可见消息不跳底。
             .onChange(of: messages.first?.id) { old, new in
@@ -1213,23 +1580,206 @@ public struct BotChatView: View {
         workspaceBodyState = workspace.currentBody ?? .missing
     }
 
+    /// C4：从助手回复或同轮改写工具构建候选稿，并在成果区打开「修订」或「草稿」页。
+    private func openCandidateDraft(for message: CopilotMessage, in groupRows: [CopilotMessage]) {
+        let session = currentSessionId ?? "local"
+        if workspace.session != session || workspace.account != workspaceAccount {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
+        }
+        let rewrites: [RewriteArgs] = groupRows.compactMap { row in
+            guard row.role == .tool else { return nil }
+            let st = ToolView.state(of: row)
+            guard (st == .ok || st == .error), DiffModel.isRewriteTool(row.toolName) else { return nil }
+            return DiffModel.rewriteArgs(from: row.toolArgs)
+        }
+        let scope = currentScope ?? selectedScope
+        let candidateSubpath = DocumentKey.trustedSubpath(rewrites.first?.subpath)
+            ?? message.citations.compactMap({ DocumentKey.trustedSubpath($0.name) }).first(where: { $0.contains(".") })
+        if scope.kind != .chat, let refId = scope.refId, refId > 0, let subpath = candidateSubpath {
+            let docKey = DocumentKey(
+                account: workspaceAccount,
+                ownerKind: scope.kind == .caseGroup ? .caseGroup : .contract,
+                ownerID: refId,
+                subpath: subpath
+            )
+            workspaceCitation = message.citations.first
+            _ = workspace.openDocument(docKey)
+        } else {
+            let firstCite = message.citations.first
+            let key = SourceKey(
+                account: workspaceAccount,
+                session: session,
+                stableMessageID: message.id,
+                lane: message.agentKind,
+                citeNo: max(1, firstCite?.citeNo ?? 1)
+            )
+            workspaceCitation = firstCite
+            _ = workspace.openCitation(key)
+        }
+        guard let artID = workspace.currentArtifactID else { return }
+        if !rewrites.isEmpty {
+            var uniqueOriginals: [String] = []
+            for rw in rewrites where !uniqueOriginals.contains(rw.original) {
+                uniqueOriginals.append(rw.original)
+            }
+            let baseOriginal = uniqueOriginals.joined(separator: "\n\n")
+            let proposals = rewrites.enumerated().map { idx, rw in
+                RevisionProposal(
+                    stableID: "\(message.id)-rev-\(idx)",
+                    documentVersion: 1,
+                    anchor: .snippet(rw.original),
+                    original: rw.original,
+                    candidate: rw.replacement,
+                    reason: rw.filename ?? "工具改写建议 #\(idx + 1)"
+                )
+            }
+            let artifact = DraftArtifact(
+                artifactID: "\(session):\(message.id)",
+                sourceMessageID: message.id,
+                documentKey: candidateSubpath,
+                original: baseOriginal,
+                revisions: proposals
+            )
+            draftArtifacts[artID] = artifact
+            _ = workspace.setRevision(rewrites.first)
+            _ = workspace.editDraft(artifact.mergedPreview().candidate)
+            _ = workspace.selectTab(.revision)
+        } else if let retrieved = MessageActions.retrieveDraft(from: message) {
+            let artifact = DraftArtifact(
+                artifactID: "\(session):\(message.id)",
+                sourceMessageID: message.id,
+                documentKey: candidateSubpath,
+                original: retrieved.markdown,
+                revisions: []
+            )
+            draftArtifacts[artID] = artifact
+            _ = workspace.editDraft(retrieved.markdown)
+            _ = workspace.selectTab(.draft)
+        }
+        workspaceBodyState = workspace.currentBody ?? .missing
+    }
+
+    /// C4：点击工具改写行「审阅修订」直接打开成果区修订对比。
+    private func openRewriteInWorkspace(stepID: String, rewrite: RewriteArgs) {
+        let session = currentSessionId ?? "local"
+        if workspace.session != session || workspace.account != workspaceAccount {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: session)
+        }
+        let scope = currentScope ?? selectedScope
+        let subpath = DocumentKey.trustedSubpath(rewrite.subpath)
+            ?? DocumentKey.trustedSubpath(rewrite.filename)
+        if scope.kind != .chat, let refId = scope.refId, refId > 0, let subpath {
+            let docKey = DocumentKey(
+                account: workspaceAccount,
+                ownerKind: scope.kind == .caseGroup ? .caseGroup : .contract,
+                ownerID: refId,
+                subpath: subpath
+            )
+            workspaceCitation = nil
+            _ = workspace.openDocument(docKey)
+        } else {
+            let key = SourceKey(
+                account: workspaceAccount,
+                session: session,
+                stableMessageID: stepID,
+                lane: nil,
+                citeNo: 1
+            )
+            workspaceCitation = nil
+            _ = workspace.openCitation(key)
+        }
+        guard let artID = workspace.currentArtifactID else { return }
+        let proposal = RevisionProposal(
+            stableID: "\(stepID)-rev-0",
+            documentVersion: 1,
+            anchor: .snippet(rewrite.original),
+            original: rewrite.original,
+            candidate: rewrite.replacement,
+            reason: rewrite.filename ?? "工具改写建议"
+        )
+        let artifact = DraftArtifact(
+            artifactID: "\(session):\(stepID)",
+            sourceMessageID: stepID,
+            documentKey: subpath,
+            original: rewrite.original,
+            revisions: [proposal]
+        )
+        draftArtifacts[artID] = artifact
+        _ = workspace.setRevision(rewrite)
+        _ = workspace.editDraft(artifact.mergedPreview().candidate)
+        _ = workspace.selectTab(.revision)
+        workspaceBodyState = workspace.currentBody ?? .missing
+    }
+
+    /// D3：从单条助手回复预填案件笔记（去除隐藏协议块，绝不截断超长文本，也不自动保存）。
+    private func openMemoryNote(from message: CopilotMessage) {
+        let content = MessageActions.retrieveDraft(from: message)?.plainText ?? ""
+        memoryDraft = MemoryNoteDraft(
+            content: content,
+            target: memoryTargets.first(where: \.isValid),
+            sessionID: currentSessionId,
+            kind: .inference,
+            classification: .teamCaseNote
+        )
+        memoryRetainReason = nil
+        showMemoryNote = true
+    }
+
+    /// 快捷键 ⌘\ 切换成果区显示/隐藏：已打开时收起并记住上次选中，关闭时恢复上次选中或定位最近一条带引用的回复。
+    private func toggleWorkspaceInspector() {
+        if workspace.isOpen {
+            lastClosedSelection = workspace.selection
+            workspace.close()
+            return
+        }
+        if let prev = lastClosedSelection {
+            switch prev.target {
+            case .citation(let key):
+                if workspace.openCitation(key) {
+                    _ = workspace.selectTab(prev.tab)
+                    workspaceBodyState = workspace.currentBody ?? .missing
+                    return
+                }
+            case .document(let key):
+                if workspace.openDocument(key) {
+                    _ = workspace.selectTab(prev.tab)
+                    workspaceBodyState = workspace.currentBody ?? .missing
+                    return
+                }
+            }
+        }
+        if let msg = messages.last(where: { $0.role == .assistant && !$0.citations.isEmpty }),
+           let cite = msg.citations.first {
+            openWorkspaceSource(stableMessageID: msg.id, citeNo: cite.citeNo, citation: cite)
+        }
+    }
+
     @ViewBuilder
     private func messageGroup(_ group: MessageGroup) -> some View {
         let rendered = renderRows(group.rows)
+        let openDraft: (CopilotMessage) -> Void = { msg in openCandidateDraft(for: msg, in: group.rows) }
+        let saveNote: (CopilotMessage) -> Void = { msg in openMemoryNote(from: msg) }
+        let openRewrite: (String, RewriteArgs) -> Void = { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) }
         if group.rows.count == 1, rendered.count == 1, case .message(let message) = rendered[0] {
             MessageRow(message: message, userName: userName, onRate: onRate,
                        onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                        onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                        onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                        onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                       onOpenCandidateDraft: openDraft,
+                       onSaveAsMemoryNote: saveNote,
+                       onOpenRewrite: openRewrite)
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
                             onRegenerate: onRegenerate, onCancelTool: onCancelTool,
                             onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                             onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                             onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                            onOpenCandidateDraft: openDraft,
+                            onSaveAsMemoryNote: saveNote,
+                            onOpenRewrite: openRewrite)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in
@@ -1240,9 +1790,12 @@ public struct BotChatView: View {
                                    onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
                                    onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
                                    onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) })
+                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                                   onOpenCandidateDraft: openDraft,
+                                   onSaveAsMemoryNote: saveNote,
+                                   onOpenRewrite: openRewrite)
                     case .toolGroup(_, let summary):
-                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool)
+                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: openRewrite)
                     }
                 }
             }
@@ -1286,6 +1839,29 @@ public struct BotChatView: View {
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .multilineTextAlignment(.center)
+            if let scope = currentScope, scope.kind != .chat {
+                let scopePending = sessions.filter { s in
+                    pendingSessionIds.contains(s.sessionId)
+                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                            || (scope.kind == .contract && s.contractId == scope.refId))
+                }.count
+                let scopeRunning = sessions.filter { s in
+                    runningSessionIds.contains(s.sessionId)
+                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                            || (scope.kind == .contract && s.contractId == scope.refId))
+                }.count
+                let scopeIntake = scope.kind == .contract
+                    ? wechatIntakeRecords.filter { $0.contractId == scope.refId }.count
+                    : 0
+                CaseSituationCard(
+                    scope: scope,
+                    pendingCount: scopePending,
+                    runningCount: scopeRunning,
+                    recentIntakeCount: scopeIntake,
+                    onOpenInWeb: scopeWebPath.flatMap { path in onOpenInWeb.map { handler in { handler(path) } } },
+                    onOpenContext: onOpenCaseContext
+                )
+            }
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 150), spacing: FachuanSpacing.sm)],
                 spacing: FachuanSpacing.sm
@@ -1667,12 +2243,19 @@ public struct SessionFindSheet: View {
     public let messages: [CopilotMessage]
     @Binding public var query: String
     @Binding public var index: Int
+    public let onJumpToMessage: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
-    public init(messages: [CopilotMessage], query: Binding<String>, index: Binding<Int>) {
+    public init(
+        messages: [CopilotMessage],
+        query: Binding<String>,
+        index: Binding<Int>,
+        onJumpToMessage: ((String) -> Void)? = nil
+    ) {
         self.messages = messages
         self._query = query
         self._index = index
+        self.onJumpToMessage = onJumpToMessage
     }
 
     private var hits: [(id: String, snippet: String)] {
@@ -1713,21 +2296,35 @@ public struct SessionFindSheet: View {
                     Text("找到 \(list.count) 处")
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
-                    Button("上一个") { index = max(0, index - 1) }.disabled(index <= 0)
-                    Button("下一个") { index = min(list.count - 1, index + 1) }.disabled(index >= list.count - 1)
+                    Button("上一个") {
+                        index = max(0, index - 1)
+                        if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
+                    }.disabled(index <= 0)
+                    Button("下一个") {
+                        index = min(list.count - 1, index + 1)
+                        if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
+                    }.disabled(index >= list.count - 1)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                         ForEach(Array(list.enumerated()), id: \.offset) { offset, hit in
-                            Text((offset == index ? "▸ " : "  ") + hit.snippet)
-                                .font(FachuanType.meta)
-                                .foregroundStyle(offset == index ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                                .lineLimit(2)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, FachuanSpacing.sm)
-                                .padding(.vertical, 4)
-                                .background(offset == index ? FachuanColor.muted : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                            Button {
+                                index = offset
+                                onJumpToMessage?(hit.id)
+                                dismiss()
+                            } label: {
+                                Text((offset == index ? "▸ " : "  ") + hit.snippet)
+                                    .font(FachuanType.meta)
+                                    .foregroundStyle(offset == index ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, FachuanSpacing.sm)
+                                    .padding(.vertical, 4)
+                                    .background(offset == index ? FachuanColor.muted : Color.clear,
+                                                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -1742,8 +2339,4 @@ public struct SessionFindSheet: View {
         #endif
         .onChange(of: query) { _, _ in index = 0 }
     }
-}
-
-private extension Notification.Name {
-    static let fachuanFindInSession = Notification.Name("fachuanFindInSession")
 }

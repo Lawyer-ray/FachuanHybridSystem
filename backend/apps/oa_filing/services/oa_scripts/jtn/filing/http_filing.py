@@ -24,6 +24,7 @@ from .constants import (
     _PROJECT_HANDLER_BASE,
 )
 from .filing_models import CaseInfo, ClientInfo, ConflictPartyInfo, ContractInfo, FilingFormState, ResolvedCustomer
+from .submit_result import extract_alert_message, is_submit_success_text
 
 logger = logging.getLogger("apps.oa_filing.jtn")
 
@@ -123,8 +124,13 @@ class HttpFilingMixin:  # pragma: no cover
             timeout=_DEFAULT_HTTP_TIMEOUT,
             trust_env=False,
         ) as client:
-            await self._http_login(client)
-            form_state = await self._load_filing_form_state(client)
+            login_response = await self._http_login(client)
+            if login_response is not None:
+                form_state = self._extract_filing_form_state(
+                    html_text=login_response.text, base_url=str(login_response.url)
+                )
+            else:
+                form_state = await self._load_filing_form_state(client)
             payload = dict(form_state.payload)
 
             resolved_customers = await self._resolve_customers_via_http(client=client, clients=clients)
@@ -148,29 +154,58 @@ class HttpFilingMixin:  # pragma: no cover
     # 登录
     # ------------------------------------------------------------------
 
-    async def _http_login(self: Any, client: httpx.AsyncClient) -> None:  # pragma: no cover
-        """HTTP 登录：优先使用缓存 cookies，过期则走 SSO 扫码流程。"""
-        # 优先尝试缓存 cookies
+    async def _http_login(self: Any, client: httpx.AsyncClient) -> httpx.Response | None:  # pragma: no cover
+        """HTTP 登录：缓存可用直接用；失效先纯 HTTP 无感自愈，仍失败才回落 SSO 扫码。
+
+        验活拿到的 `_FILING_URL` 响应直接返回给调用方复用，避免再白打一次整页 GET；
+        仅 SSO 扫码后没有可复用响应时返回 None（由调用方补一次表单页 GET）。
+        """
         cached = self._auth.load_cookies()
         if cached is not None:
             inject_to_httpx(client, cached)
-            # 验证 cookies 是否有效
             probe = await client.get(_FILING_URL)
             if "login" not in str(probe.url).lower() and "aspnetForm" in probe.text:
                 logger.info("HTTP 登录成功（使用缓存 cookies）")
-                return
-            logger.info("缓存 cookies 已失效，重新登录")
+                return probe
+            logger.info("缓存 cookies 已失效，尝试纯 HTTP 会话自愈")
             client.cookies.clear()
+        else:
+            logger.info("无缓存 cookies，尝试纯 HTTP 会话自愈")
 
-        # 走 SSO 扫码 + 凭证登录
+        healed: httpx.Response | None = await self._try_headless_session_self_heal(client)
+        if healed is not None:
+            logger.info("HTTP 登录成功（飞连一键登录/账密自愈）")
+            return healed
+
+        # 无感自愈失败：走 SSO 扫码 + 凭证登录
         logger.info("SSO 登录 OA（需要扫码）")
+        client.cookies.clear()
         await self._auth.sso_login()
-        # 将新 cookies 注入 httpx client
         new_cookies = self._auth.load_cookies()
         if new_cookies is None:
             raise RuntimeError("SSO 登录后未获取到 cookies")
         inject_to_httpx(client, new_cookies)
         logger.info("HTTP 登录成功（SSO 扫码完成）")
+        return None
+
+    async def _try_headless_session_self_heal(self: Any, client: httpx.AsyncClient) -> httpx.Response | None:
+        """在同一个 client 内跑 session_manager 三层自愈；失败返回 None 交调用方回落扫码。"""
+        from ..session_manager import JtnSessionManager
+
+        manager = JtnSessionManager(
+            self._auth,
+            account=getattr(self, "_account", ""),
+            password=getattr(self, "_password", ""),
+        )
+
+        def _ready(resp: httpx.Response) -> bool:
+            return "login" not in str(resp.url).lower() and "aspnetForm" in str(resp.text)
+
+        try:
+            return await manager.ensure_client_session(client, probe_url=_FILING_URL, is_ready=_ready)
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.info("OA 纯 HTTP 会话自愈失败，准备回落 SSO 扫码: %s", exc)
+            return None
 
     # ------------------------------------------------------------------
     # 表单加载 / 解析
@@ -442,13 +477,17 @@ class HttpFilingMixin:  # pragma: no cover
         self._assert_http_submit_success(response.text)
 
     def _assert_http_submit_success(self: Any, response_text: str) -> None:
-        if "案件保存未提交" in response_text or "保存并提交成功" in response_text:
-            return
+        # OA 实际响应形如：
+        # <script>alert('案件已保存未提交，您可至【我的申请列表】中编辑后重新提交！');</script>
+        # 先解析 alert 文案（失败时把 OA 真正的原因抛出来），再判断保存成功。
+        alert_message = extract_alert_message(response_text)
+        if alert_message is not None:
+            if is_submit_success_text(alert_message):
+                return
+            raise RuntimeError(f"HTTP 立案失败: {alert_message}")
 
-        alert_match = re.search(r"alert\\('([^']*)'\\)", response_text)
-        if alert_match:
-            message = alert_match.group(1).strip()
-            raise RuntimeError(f"HTTP 立案失败: {message}")
+        if is_submit_success_text(response_text):
+            return
 
         raise RuntimeError("HTTP 立案失败：未检测到成功标记")
 

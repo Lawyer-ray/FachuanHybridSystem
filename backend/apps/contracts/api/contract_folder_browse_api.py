@@ -13,6 +13,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.http import FileResponse, HttpRequest
+from django.utils.http import http_date
 from ninja import Router
 
 from apps.contracts.schemas.folder_browse_schemas import (
@@ -74,6 +75,8 @@ async def open_contract_folder_file(request: HttpRequest, contract_id: int, subp
     )
     response = FileResponse(open(abs_path, "rb"), content_type=content_type)
     response["Content-Disposition"] = content_disposition(abs_path.name, inline=not force_download)
+    # 写回乐观锁需要原文件真实 mtime；HTTP 日期头是秒级 RFC-1123。
+    response["Last-Modified"] = http_date(abs_path.stat().st_mtime)
     return response
 
 

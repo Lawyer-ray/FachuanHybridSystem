@@ -21,13 +21,71 @@ public struct RunStatus: Equatable, Sendable {
     public let needsCreationDecision: Bool
     public let blocksSend: Bool
     public let otherSessionID: String?
+    public let otherSessionIDs: [String]
+
+    public init(
+        id: UUID,
+        title: String,
+        files: [UploadProgress],
+        canSync: Bool,
+        canRetry: Bool,
+        retryAfter: Date?,
+        needsCreationDecision: Bool,
+        blocksSend: Bool,
+        otherSessionID: String?,
+        otherSessionIDs: [String]? = nil
+    ) {
+        self.id = id
+        self.title = title
+        self.files = files
+        self.canSync = canSync
+        self.canRetry = canRetry
+        self.retryAfter = retryAfter
+        self.needsCreationDecision = needsCreationDecision
+        self.blocksSend = blocksSend
+        self.otherSessionID = otherSessionID
+        if let otherSessionIDs {
+            self.otherSessionIDs = otherSessionIDs
+        } else if let otherSessionID {
+            self.otherSessionIDs = [otherSessionID]
+        } else {
+            self.otherSessionIDs = []
+        }
+    }
 }
 
-/// 一个登录实例一个注册表。选择只换投影；单活槽归订阅所有，不归窗口当前选中的会话所有。
+/// 一个登录实例一个注册表。选择只换投影；运行槽归订阅所有，不归窗口当前选中的会话所有。
+///
+/// A4 后续：不同会话可有上限地并发回答（同一会话仍单活）。达到上限时新发送被明确阻断，
+/// 不能靠取消旧流来模拟并行；旧流的结果留在各自 `SessionRuntime`，切会话只换投影。
 @MainActor @Observable
 final class RunRegistry {
+    /// 同时活跃的会话流上限（同一会话本身仍只允许一轮）。
+    static let maxConcurrent = 3
+    /// 满槽提示条的稳定视图 ID：避免每次读取计算属性生成新 UUID 导致 SwiftUI 每帧重建。
+    static let fullSlotStatusID = UUID(uuidString: "00000000-0000-4000-8000-00000000A403")!
+
     private var sessions: [DraftKey: SessionRuntime] = [:]
-    private(set) var active: SessionRuntime?
+    private var activeRuns: [DraftKey: SessionRun] = [:]
+    /// 按启动顺序保序记录活跃会话键，保证 `activeSessions` / 返回会话跳转稳定不跳变。
+    private var activeOrder: [DraftKey] = []
+
+    var activeCount: Int { activeRuns.count }
+
+    var activeSessions: [SessionRuntime] {
+        activeOrder.compactMap { key in
+            guard let session = sessions[key], let run = activeRuns[key], session.turn === run else { return nil }
+            return session
+        }
+    }
+
+    /// 当前所有在飞会话的真实 sessionID 集合（供侧栏「运行中」筛选与状态指示）。
+    var activeSessionIDs: Set<String> {
+        Set(activeOrder.compactMap(\.sessionID).filter { !$0.isEmpty })
+    }
+
+    /// 任一活跃会话（非 nil 即至少有一个在跑）；主要供测试与诊断，不用于容量判定。
+    var active: SessionRuntime? { activeSessions.first }
 
     func project(_ key: DraftKey) -> SessionRuntime {
         if let cached = sessions[key] { return cached }
@@ -37,39 +95,80 @@ final class RunRegistry {
         return session
     }
 
+    func hasActiveRun(sessionID: String) -> Bool {
+        activeRuns.keys.contains { $0.sessionID == sessionID }
+    }
+
+    func activeOtherSession(excluding session: SessionRuntime) -> String? {
+        activeOtherSessionIDs(excluding: session).first
+    }
+
+    func activeOtherSessionIDs(excluding session: SessionRuntime) -> [String] {
+        activeSessions.compactMap { candidate in
+            guard candidate.key != session.key, let id = candidate.key.sessionID, !id.isEmpty else { return nil }
+            return id
+        }
+    }
+
     func begin(_ run: SessionRun, in session: SessionRuntime) {
-        precondition(active == nil)
+        precondition(activeRuns[session.key] == nil, "同一会话只允许一轮活动流")
+        precondition(activeRuns.count < Self.maxConcurrent, "并发会话槽已满，调用方应先经 checkRunSlot 阻断")
         sessions[session.key] = session
-        active = session
+        activeRuns[session.key] = run
+        activeOrder.removeAll { $0 == session.key }
+        activeOrder.append(session.key)
         session.turn?.task?.cancel()
         session.turn = run
         session.historyRequest = UUID()
         session.queuedSteers = []
         session.uiActionBanner = nil
+        session.uiActionPath = nil
     }
 
     func bind(_ session: SessionRuntime, to key: DraftKey) {
-        sessions[session.key] = nil
+        let oldKey = session.key
+        if oldKey == key { return }
+        let activeRun = activeRuns.removeValue(forKey: oldKey)
+        sessions[oldKey] = nil
         session.key = key
         sessions[key] = session
+        if let activeRun {
+            activeRuns[key] = activeRun
+            if let idx = activeOrder.firstIndex(of: oldKey) {
+                activeOrder[idx] = key
+            } else {
+                activeOrder.append(key)
+            }
+        }
     }
 
     func contains(_ session: SessionRuntime, _ run: SessionRun) -> Bool {
         sessions[session.key] === session && session.turn === run
     }
 
+    /// 仍持有活动槽且就是该轮：任务循环与停止/对账入口用它，替代旧的全局单活判断。
+    func isActive(_ session: SessionRuntime, _ run: SessionRun) -> Bool {
+        activeRuns[session.key] === run && contains(session, run)
+    }
+
     func release(_ session: SessionRuntime, _ run: SessionRun) {
-        if active === session, session.turn === run { active = nil }
+        if activeRuns[session.key] === run {
+            activeRuns.removeValue(forKey: session.key)
+            activeOrder.removeAll { $0 == session.key }
+        }
     }
 
     /// 失权、删除和登出不请求服务器停止。把旧结果留在原账号的待核对区。
     func remove(where predicate: (DraftKey) -> Bool, drafts: DraftBook) {
         for (key, session) in sessions where predicate(key) {
             if let run = session.turn {
+                run.deltaFlushTask?.cancel()
+                run.deltaFlushTask = nil
                 run.task?.cancel()
                 if let id = run.sendID { drafts.hold(id) }
             }
-            if active === session { active = nil }
+            activeRuns.removeValue(forKey: key)
+            activeOrder.removeAll { $0 == key }
             sessions[key] = nil
         }
     }
@@ -89,6 +188,9 @@ final class SessionRuntime {
     var queuedSteers: [String] = []
     var contextUsage = ContextUsage()
     var uiActionBanner: (action: String, state: String)?
+    /// 该动作用到的站内路径（如 `ui_navigate` 的 path / `ui_copilot_open` 的业务归属），
+    /// 让原生横幅的「在 Web 标签打开」落到目标页而不是当前业务首页。
+    var uiActionPath: String?
     var errorMessage: String?
     var lastErrorCode: String?
     var lastErrorScope: String?
@@ -143,6 +245,11 @@ final class SessionRun {
     var outputTokens = 0
     var cacheReadTokens = 0
     var cacheWriteTokens = 0
+    /// B4：33ms 微批节流缓冲（仅合并同一气泡内的高频 delta/thinking，控制帧与终帧前同步刷空）。
+    @ObservationIgnored var pendingDeltas: [String: String] = [:]
+    @ObservationIgnored var pendingThinking: [String: String] = [:]
+    @ObservationIgnored var lastTextFlush: ContinuousClock.Instant?
+    @ObservationIgnored var deltaFlushTask: Task<Void, Never>?
 
     init(snapshot: SendSnapshot, previous: SessionRun?, supportsSteering: Bool) {
         sendID = snapshot.id

@@ -7,17 +7,117 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from django.apps import apps as django_apps
+from django.core.cache import cache
 
 from apps.core.services.browser import BrowserSessionHandle, close_browser_session
 
 # 保持"打开并留给用户操作"的浏览器会话存活，防止 GC 回收。
 # 每个元素是浏览器工厂返回的 BrowserSessionHandle（长生命周期会话句柄）。
 _active_browser_sessions: list[BrowserSessionHandle] = []
+
+# 半自动浏览器开着时，framenavigated 事件轻量防抖回写 cookies 的最小间隔（秒）
+_SESSION_COOKIE_SAVE_DEBOUNCE_SECONDS = 30.0
+
+# OA 业务子类字典（ProCategoryGetList level=2）缓存 TTL：24 小时。
+# 仅缓存非空结果，避免短暂网络抖动把空列表钉满一天。
+_PRO_CATEGORY_CACHE_TTL_SECONDS = 86400
+_PRO_CATEGORY_CACHE_KEY_TEMPLATE = "jtn:pro_category:l2:{kindtype}"
+
+
+async def _export_context_cookies(context: Any) -> list[dict[str, Any]]:
+    """从 Playwright BrowserContext 捕获 cookies（保留 domain/path/expires）；失败返回 []。"""
+    try:
+        raw_cookies = await context.cookies()
+    except (AttributeError, TypeError, RuntimeError, OSError):
+        return []
+    if not isinstance(raw_cookies, list):
+        return []
+    exported: list[dict[str, Any]] = []
+    for cookie in raw_cookies:
+        if not isinstance(cookie, dict):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        if not name:
+            continue
+        exported.append(
+            {
+                "name": name,
+                "value": str(cookie.get("value") or ""),
+                "domain": str(cookie.get("domain") or ""),
+                "path": str(cookie.get("path") or "/"),
+                "expires": cookie.get("expires", -1),
+            }
+        )
+    return exported
+
+
+def _save_cookies_safely(auth: Any, cookies: list[dict[str, Any]]) -> None:
+    """把捕获到的 cookies 写回磁盘；写盘失败只记警告，不打断关窗回收。"""
+    try:
+        auth.save_cookies(cookies)
+    except (OSError, TypeError, ValueError, AttributeError) as exc:
+        logger.warning("半自动浏览器关闭前写回 OA cookies 失败: %s", exc)
+
+
+def _inspect_cookie_file_health(account: str) -> tuple[str, float | None]:
+    """只读检查账号 cookie 文件健康：返回 (cookie_status, mtime 或 None)。
+
+    不读取也不输出任何 cookie 值：文件不存在 → missing；存在但解析失败/无未过期条目 → expired；
+    存在至少一个未过期条目（含 `expires=-1` 的会话 cookie）→ valid。
+    """
+    from apps.oa_filing.services.oa_scripts.jtn.auth.constants import cookie_path
+
+    path = cookie_path(account)
+    try:
+        updated_at = float(path.stat().st_mtime)
+    except OSError:
+        return "missing", None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return "expired", updated_at
+    if not isinstance(raw, list):
+        return "expired", updated_at
+    now = time.time()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        expires = item.get("expires", -1)
+        if expires is None:
+            expires = -1
+        try:
+            expires_at = float(expires)
+        except (TypeError, ValueError):
+            continue
+        if expires_at == -1 or expires_at > now:
+            return "valid", updated_at
+    return "expired", updated_at
+
+
+def _probe_feilian_local_ready() -> bool:
+    """探测本机飞连客户端一键登录端点是否可用（短超时、绕过系统代理）。"""
+    from apps.oa_filing.services.oa_scripts.jtn.session_manager import _LOCAL_QUICK_LOGIN_ORIGIN, _LOCAL_QUICK_LOGIN_URL
+
+    try:
+        with httpx.Client(trust_env=False, timeout=2.0) as client:
+            resp = client.get(
+                _LOCAL_QUICK_LOGIN_URL,
+                headers={"Origin": _LOCAL_QUICK_LOGIN_ORIGIN, "Referer": _LOCAL_QUICK_LOGIN_ORIGIN + "/"},
+            )
+        if resp.status_code >= 400:
+            return False
+        payload = resp.json()
+        return isinstance(payload, dict) and bool(payload.get("data"))
+    except (httpx.HTTPError, OSError, ValueError, TypeError):
+        return False
 
 
 async def _cleanup_stale_sessions() -> None:
@@ -41,6 +141,7 @@ from apps.oa_filing.services.base_firm_adapter import (
     ClientImportAdapter,
     ConflictCheckAdapter,
     FilingAdapter,
+    SessionRefreshAdapter,
     StampAdapter,
 )
 from apps.oa_filing.services.exceptions import ScriptExecutionError
@@ -316,6 +417,7 @@ class JTNAdapter(
     CaseImportAdapter,
     CaseGuidLookupAdapter,
     ClientImportAdapter,
+    SessionRefreshAdapter,
 ):
     """金诚同达 OA 适配器。"""
 
@@ -604,14 +706,58 @@ class JTNAdapter(
         open_* 返回后调用本方法压住循环，直到浏览器关闭、资源回收完毕。
         会话回收统一走工厂的 close_browser_session（CloakBrowser 的
         browser.close() 已内嵌 Playwright driver 的停止）。
+
+        页面关闭前把用户扫码/续期后的 context cookies 回写磁盘（防抖 30s + 关页
+        事件 + 等窗结束各拍一次），否则用户手工完成的登录态无法反哺 HTTP 链路。
         """
         sessions, self._opened_sessions = self._opened_sessions, []
 
         async def _drain_one(session: BrowserSessionHandle) -> None:
+            last_saved = {"at": 0.0}
+
+            async def _capture(*, force: bool = False) -> None:
+                import time as _time
+
+                now = _time.monotonic()
+                if not force and now - last_saved["at"] < _SESSION_COOKIE_SAVE_DEBOUNCE_SECONDS:
+                    return
+                cookies = await _export_context_cookies(session.context)
+                if not cookies:
+                    return
+                _save_cookies_safely(self._auth, cookies)
+                last_saved["at"] = now
+
+            def _on_navigated(_frame: Any) -> None:
+                try:
+                    asyncio.get_running_loop().create_task(_capture())
+                except RuntimeError:  # pragma: no cover - loop 已关闭
+                    logger.debug("OA 浏览器已关闭，跳过 cookie 回写", exc_info=True)
+
+            def _on_page_closed(*_args: Any) -> None:
+                try:
+                    asyncio.get_running_loop().create_task(_capture(force=True))
+                except RuntimeError:  # pragma: no cover
+                    logger.debug("OA 浏览器已关闭，跳过 cookie 回写", exc_info=True)
+
+            def _attach_page(page: Any) -> None:
+                for event, handler in (("framenavigated", _on_navigated), ("close", _on_page_closed)):
+                    try:
+                        page.on(event, handler)
+                    except (AttributeError, TypeError, RuntimeError):  # pragma: no cover - 测试替身
+                        pass
+
+            try:
+                for open_page in list(getattr(session.context, "pages", []) or []):
+                    _attach_page(open_page)
+                session.context.on("page", _attach_page)
+            except (AttributeError, TypeError, RuntimeError):  # pragma: no cover - 测试替身
+                pass
+
             try:
                 await session.wait_user_closed()
             except Exception:
                 logger.debug("等待 OA 浏览器关闭时出错（继续回收会话）", exc_info=True)
+            await _capture(force=True)
             await close_browser_session(session)
 
         await asyncio.gather(*(_drain_one(s) for s in sessions))
@@ -620,6 +766,34 @@ class JTNAdapter(
                 _active_browser_sessions.remove(session)
             except ValueError:
                 pass
+
+    # ==================================================================
+    # 会话健康 / 刷新协议（跨 app 经 ScriptExecutorService 调用）
+    # ==================================================================
+
+    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
+        """只读检查当前账号 OA cookie 健康（绝不启动浏览器）；probe=True 时探测本机飞连（≤2s）。"""
+        cookie_status, cookie_updated_at = _inspect_cookie_file_health(self._account)
+        return {
+            "cookie_status": cookie_status,
+            "cookie_updated_at": cookie_updated_at,
+            "feilian_local_ready": _probe_feilian_local_ready() if probe else None,
+        }
+
+    async def refresh_oa_cookies(self) -> bool:
+        """纯 HTTP 尝试无感刷新 OA cookies 并写盘（不弹浏览器）；成功返回 True。"""
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import JtnSessionManager
+
+        manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
+        cookies = await manager.refresh_cookies_headless()
+        return bool(cookies)
+
+    async def fetch_refreshed_oa_cookies(self) -> list[dict[str, Any]] | None:
+        """纯 HTTP 无感刷新并返回新 cookies（带 domain/path）；失败返回 None。"""
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import JtnSessionManager
+
+        manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
+        return await manager.refresh_cookies_headless()
 
     # ==================================================================
     # CaseImportAdapter
@@ -678,6 +852,13 @@ class JTNAdapter(
 
         script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
         return await script.lookup_case_guids(case_no)
+
+    async def lookup_and_fetch_project(self, case_no: str, credential: Any) -> tuple[list[str], Any]:
+        """按案号查 GUID；唯一命中时在同一个 httpx client 内立刻拉案件详情（纯 HTTP 只读）。"""
+        from apps.oa_filing.services.oa_scripts.jtn.case_guid import JtnCaseGuidScript
+
+        script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
+        return await script.lookup_and_fetch_project(case_no)
 
     async def lookup_case_guid_by_name(self, case_name: str, credential: Any) -> list[str]:
         """按案名查询案件 GUID（同一对话框入口，project_name）。"""
@@ -923,45 +1104,60 @@ class JTNAdapter(
         return ""
 
     async def _fetch_kindtype_sed_options(self, kindtype: str) -> list[dict[str, Any]]:
-        """拉取业务子类选项；网关回调轮次自愈（单 client 内吃 Set-Cookie 重试）。"""
+        """拉取业务子类选项；会话经 JtnSessionManager 统一无感自愈（含飞连一键登录）。
+
+        非空结果缓存 24h（同一 kindtype 的字典随 OA 数据极少变动），避免每次立案
+        都重复拉取 ProCategoryGetList；空结果不缓存，防止短暂抖动把空列表钉一天。
+        """
+        cache_key = _PRO_CATEGORY_CACHE_KEY_TEMPLATE.format(kindtype=kindtype)
+        cached = cache.get(cache_key)
+        if isinstance(cached, list) and cached:
+            return [item for item in cached if isinstance(item, dict)]
+
+        import httpx
+
         from apps.oa_filing.services.oa_scripts.jtn.filing.constants import _PRO_CATEGORY_LIST_URL
-        from apps.oa_filing.services.oa_scripts.jtn.http_session import (
-            build_client,
-            cached_cookies,
-            http_login_cookies,
-            is_login_url,
-            is_sso_gateway_url,
+        from apps.oa_filing.services.oa_scripts.jtn.http_session import build_client, is_login_url, is_sso_gateway_url
+        from apps.oa_filing.services.oa_scripts.jtn.session_manager import (
+            _DEFAULT_PROBE_URL,
+            JtnSessionManager,
+            default_session_is_ready,
         )
 
-        cookies = cached_cookies(self._auth)
-        if cookies is None:
-            try:
-                cookies = await http_login_cookies(self._auth)
-            except Exception:
-                return []
+        manager = JtnSessionManager(self._auth, account=self._account, password=self._password)
+        try:
+            cookies = await manager.resolve_http_cookies()
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.warning("业务子类选项拉取失败（会话不可用，留空由用户手选）: kindtype=%s err=%s", kindtype, exc)
+            return []
+        if not cookies:
+            return []
         try:
             async with build_client(cookies=cookies, timeout=15) as client:
-                # 缓存里可能残留已被网关侧失效的 corplink_at/it（同名共存压过新值
-                # 致回调死循环，case_guid 前置清理先例），先清再请求
-                jar = client.cookies.jar
-                for cookie in [c for c in jar if c.name in ("corplink_at", "corplink_it")]:
-                    jar.clear(cookie.domain, cookie.path, cookie.name)
-                for _round in range(3):
+                for _round in range(2):
                     try:
                         response = await client.post(_PRO_CATEGORY_LIST_URL, data={"level": "2", "pid": kindtype})
-                    except Exception:
+                    except (httpx.HTTPError, OSError, ValueError, TypeError):
                         return []
                     if is_sso_gateway_url(response.url) or is_login_url(response.url):
-                        await asyncio.sleep(1)
+                        try:
+                            await manager.ensure_client_session(
+                                client, probe_url=_DEFAULT_PROBE_URL, is_ready=default_session_is_ready
+                            )
+                        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError):
+                            return []
                         continue
                     try:
                         payload = response.json()
                     except ValueError:
                         continue
                     if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-                        return [item for item in payload["data"] if isinstance(item, dict)]
+                        options = [item for item in payload["data"] if isinstance(item, dict)]
+                        if options:
+                            cache.set(cache_key, options, timeout=_PRO_CATEGORY_CACHE_TTL_SECONDS)
+                        return options
                     return []
-        except Exception:
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             logger.warning("业务子类选项拉取失败（留空由用户手选）: kindtype=%s", kindtype, exc_info=True)
         return []
 

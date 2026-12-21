@@ -27,7 +27,7 @@ import { canConvert, isPackSource, packIdOf, type InboxAttachment, type InboxRow
 function row(over: Partial<InboxRow> & { id: number; received_at: string }): InboxRow {
   return {
     source_name: '来源',
-    source_type: 'court_inbox',
+    source_type: 'court',
     subject: `主题 ${over.id}`,
     sender: '法院',
     recipient: '',

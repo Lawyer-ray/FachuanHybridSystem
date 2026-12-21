@@ -143,7 +143,9 @@ actor MockCopilotAPI: CopilotAPI {
         var subpath: String
     }
 
-    private var continuation: AsyncThrowingStream<SSEFrame, Error>.Continuation?
+    /// 每个会话独立的流句柄：并发会话问答（RunRegistry 多槽）需要同时存在多条活流。
+    private var continuations: [String: AsyncThrowingStream<SSEFrame, Error>.Continuation] = [:]
+    private var latestStreamSession: String?
 
     init(
         sessions: [AgentSession],
@@ -332,7 +334,8 @@ actor MockCopilotAPI: CopilotAPI {
     ) async throws -> AsyncThrowingStream<SSEFrame, Error> {
         regenerated.append((sessionId, fromMessageId, mode, agent))
         let (stream, continuation) = AsyncThrowingStream<SSEFrame, Error>.makeStream()
-        self.continuation = continuation
+        self.continuations[sessionId] = continuation
+        self.latestStreamSession = sessionId
         return stream
     }
 
@@ -351,7 +354,8 @@ actor MockCopilotAPI: CopilotAPI {
             idempotencyKey: idempotencyKey
         ))
         let (stream, continuation) = AsyncThrowingStream<SSEFrame, Error>.makeStream()
-        self.continuation = continuation
+        self.continuations[sessionId] = continuation
+        self.latestStreamSession = sessionId
         return stream
     }
 
@@ -422,13 +426,19 @@ actor MockCopilotAPI: CopilotAPI {
 
     // MARK: - Test controls
 
-    func yield(_ event: AgentStreamEvent, id: Int? = nil) {
-        continuation?.yield(SSEFrame(id: id, event: event))
+    func yield(_ event: AgentStreamEvent, id: Int? = nil, session: String? = nil) {
+        let target = session ?? latestStreamSession
+        guard let target else { return }
+        continuations[target]?.yield(SSEFrame(id: id, event: event))
     }
 
-    func finishStream(throwing error: FachuanAPIError? = nil) {
-        continuation?.finish(throwing: error)
-        continuation = nil
+    func finishStream(throwing error: FachuanAPIError? = nil, session: String? = nil) {
+        let target = session ?? latestStreamSession
+        guard let target else { return }
+        continuations.removeValue(forKey: target)?.finish(throwing: error)
+        if latestStreamSession == target {
+            latestStreamSession = continuations.keys.sorted().last
+        }
     }
 
     // MARK: - 域补充方法

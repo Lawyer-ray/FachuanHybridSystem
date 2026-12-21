@@ -74,6 +74,28 @@ public struct WriteConfirmView: View {
             Text("正在提交写回…")
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
+        } else if model.requiresReopen {
+            Text("本次提交结果尚未确认落盘；请关闭后重新打开成果区核对，再发起新的写回。")
+                .font(FachuanType.small)
+                .foregroundStyle(FachuanColor.statusYellowFg)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("writeConfirm.requiresReopen")
+        }
+        if let notice = model.outcomeNotice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
+            HStack(alignment: .top, spacing: FachuanSpacing.xs) {
+                Image(systemName: "info.circle")
+                    .font(FachuanType.small)
+                Text(notice)
+                    .font(FachuanType.small)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(FachuanColor.statusBlueFg)
+            .padding(FachuanSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FachuanColor.statusBlueBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+            .accessibilityIdentifier("writeConfirm.outcomeNotice")
         }
     }
 

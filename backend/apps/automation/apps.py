@@ -12,6 +12,24 @@ def ocr_warmup_requested() -> bool:
     return (os.environ.get("FACHUAN_OCR_WARMUP", "") or "").strip() == "1"
 
 
+def _invalidate_ocr_provider_on_system_config_save(sender: object, instance: object, **kwargs: object) -> None:
+    """OCR_PROVIDER 保存后递增跨进程配置代次，让常驻进程下一次识别即用新值。
+
+    不依赖进程重启：``OCRService.provider`` 按代次缓存解析结果，代次变了就重读。
+    放在 transaction.on_commit：提交前换代会让并发读把旧值写回缓存。
+    """
+    if str(getattr(instance, "key", "") or "").strip().upper() != "OCR_PROVIDER":
+        return
+    from django.db import transaction
+
+    def _bump() -> None:
+        from apps.automation.services.ocr.ocr_service import invalidate_ocr_provider_cache
+
+        invalidate_ocr_provider_cache()
+
+    transaction.on_commit(_bump)
+
+
 class AutomationConfig(AppConfig):
     default_auto_field = "django.db.models.BigAutoField"
     name = "apps.automation"
@@ -25,7 +43,17 @@ class AutomationConfig(AppConfig):
 
         customize_admin_index(admin.site)
 
+        from django.db.models.signals import post_save
+
+        from apps.core.models.system_config import SystemConfig
+
         from . import signals
+
+        post_save.connect(
+            _invalidate_ocr_provider_on_system_config_save,
+            sender=SystemConfig,
+            dispatch_uid="ocr_provider_invalidate_on_system_config_save",
+        )
 
         if ocr_warmup_requested():
             # 放 ready() 而不是首次识别：首次识别在请求线程里，预热代价会落到

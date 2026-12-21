@@ -8,33 +8,58 @@ public struct TaskCenterView: View {
     public let tasks: [TaskItem]
     public let pendingEntries: [PendingEntry]
     public let backgroundById: [String: BackgroundOut]
+    /// 当前会话综合结论 job 的客户端投影（后端 `/background` 未列综合 job，由 `SynthesisJobModel` 提供）。
+    public let synthesisJobs: [SynthesisTaskCenterRegistration]
+    /// 会话 ID → 已核验业务归属（来自会话列表，供范围标签 / 按案件筛选）。
+    public let sessionScopes: [String: SessionScope]
     public let onOpenSession: (String) -> Void
     public let onResync: () -> Void
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
+    /// 可选：微信来件自动入卷记录（`GET /api/v1/wechat-intake/records`）。
+    public let wechatIntakeRecords: [WeChatIntakeRecord]
+    public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
+    public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
 
     @State private var category: TaskCenterCategory = .pending
     @State private var selectedCaseId: Int?
     @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
     @State private var cancelling: Set<String> = []
+    @State private var showIntake = true
 
     public init(
         tasks: [TaskItem],
         pendingEntries: [PendingEntry],
         backgroundById: [String: BackgroundOut],
+        synthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        sessionScopes: [String: SessionScope] = [:],
         onOpenSession: @escaping (String) -> Void,
         onResync: @escaping () -> Void = {},
-        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil
+        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
+        wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
+        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
     ) {
         self.tasks = tasks
         self.pendingEntries = pendingEntries
         self.backgroundById = backgroundById
+        self.synthesisJobs = synthesisJobs
+        self.sessionScopes = sessionScopes
         self.onOpenSession = onOpenSession
         self.onResync = onResync
         self.onCancelTask = onCancelTask
+        self.wechatIntakeRecords = wechatIntakeRecords
+        self.onAskAboutIntake = onAskAboutIntake
+        self.onOpenIntakeInWeb = onOpenIntakeInWeb
     }
 
     private var model: TaskCenterModel {
-        TaskCenterModel(tasks: tasks, pendingEntries: pendingEntries, backgroundById: backgroundById)
+        TaskCenterModel(
+            tasks: tasks,
+            pendingEntries: pendingEntries,
+            backgroundById: backgroundById,
+            synthesisJobs: synthesisJobs,
+            sessionScopes: sessionScopes
+        )
     }
 
     public var body: some View {
@@ -44,15 +69,23 @@ public struct TaskCenterView: View {
             header(model)
             Divider().overlay(FachuanColor.border)
             ScrollView {
-                if entries.isEmpty {
-                    emptyState(model.emptyStateText(for: category, caseId: selectedCaseId))
-                } else {
-                    LazyVStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                        ForEach(entries) { entry in
-                            row(entry)
+                VStack(alignment: .leading, spacing: FachuanSpacing.md) {
+                    if entries.isEmpty {
+                        emptyState(model.emptyStateText(for: category, caseId: selectedCaseId))
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+                            ForEach(entries) { entry in
+                                row(entry)
+                            }
                         }
+                        .padding(.horizontal, FachuanSpacing.lg)
+                        .padding(.top, FachuanSpacing.lg)
                     }
-                    .padding(FachuanSpacing.lg)
+                    if !wechatIntakeRecords.isEmpty {
+                        wechatIntakeSection
+                            .padding(.horizontal, FachuanSpacing.lg)
+                            .padding(.bottom, FachuanSpacing.lg)
+                    }
                 }
             }
         }
@@ -96,6 +129,45 @@ public struct TaskCenterView: View {
             }
         }
         .padding(FachuanSpacing.lg)
+    }
+
+    private var wechatIntakeSection: some View {
+        DisclosureGroup("微信来件自动入卷（最近 \(wechatIntakeRecords.count) 条）", isExpanded: $showIntake) {
+            VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+                ForEach(wechatIntakeRecords.prefix(12)) { record in
+                    HStack(alignment: .center, spacing: FachuanSpacing.sm) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(record.fileTitle.isEmpty ? "未命名来件" : record.fileTitle)
+                                .font(FachuanType.small.weight(.medium))
+                                .foregroundStyle(FachuanColor.foreground)
+                                .lineLimit(1)
+                            Text([record.contractName.isEmpty ? nil : record.contractName,
+                                  record.status.isEmpty ? nil : record.status].compactMap { $0 }.joined(separator: " · "))
+                                .font(FachuanType.micro)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        if record.contractId != nil, let onAskAboutIntake {
+                            Button("追问") { onAskAboutIntake(record) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                        if record.contractId != nil, let onOpenIntakeInWeb {
+                            Button("Web") { onOpenIntakeInWeb(record) }
+                                .buttonStyle(.borderless)
+                                .controlSize(.mini)
+                        }
+                    }
+                    .padding(FachuanSpacing.sm)
+                    .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+                    .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border.opacity(0.7), lineWidth: 1))
+                }
+            }
+            .padding(.top, FachuanSpacing.xs)
+        }
+        .font(FachuanType.meta.weight(.semibold))
+        .foregroundStyle(FachuanColor.foreground)
     }
 
     private func caseMenu(_ model: TaskCenterModel) -> some View {

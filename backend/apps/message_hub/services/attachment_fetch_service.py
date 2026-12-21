@@ -64,7 +64,7 @@ def load_attachment(message: Any, part_index: int) -> tuple[bytes, str, str]:
     from apps.message_hub.services import get_fetcher
 
     try:
-        fetcher = get_fetcher(message.source.source_type)
+        fetcher = get_fetcher(message.source.source_type, message.source)
         content, filename, content_type = fetcher.download_attachment(
             message.source,
             message.message_id,

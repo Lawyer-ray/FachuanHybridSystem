@@ -216,6 +216,32 @@ export async function syncSource(
   return inboxApi.post(`sources/${id}/sync`, { searchParams: { days: String(days) } }).json<{ success: boolean; message: string }>()
 }
 
+/** 邮箱自动发现结果（协议 / 主机 / 端口 / EWS 可用性 / 提示） */
+export type DiscoverMailResult = components['schemas']['DiscoverMailOut']
+
+/** 邮箱连接测试入参（可选覆盖当前表单草稿，未保存前即可测连） */
+export type TestConnectionPayload = components['schemas']['TestConnectionIn']
+
+/** 邮箱连接测试结果（连通性 / 延迟 / 能力 / 文件夹列表） */
+export type TestConnectionResult = components['schemas']['TestConnectionOut']
+
+/** POST /inbox/sources/discover —— 根据邮箱地址或域名自动识别协议与服务器参数 */
+export async function discoverMailSource(emailOrHost: string): Promise<DiscoverMailResult> {
+  return inboxApi
+    .post('sources/discover', { json: { email_or_host: emailOrHost }, timeout: 15_000 })
+    .json<DiscoverMailResult>()
+}
+
+/** POST /inbox/sources/{id}/test —— 测试邮箱来源连通性与服务端能力（不修改任何邮件状态） */
+export async function testMailSourceConnection(
+  id: number,
+  body?: TestConnectionPayload,
+): Promise<TestConnectionResult> {
+  return inboxApi
+    .post(`sources/${id}/test`, { json: body ?? {}, timeout: 25_000 })
+    .json<TestConnectionResult>()
+}
+
 // ── 邮件自动归档 ──────────────────────────────────────────
 //
 // 三个接口同属 /api/v1/inbox 域：来源上的 auto_archive_* 配置（PUT sources/{id}）、

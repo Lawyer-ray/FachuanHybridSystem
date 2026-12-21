@@ -770,7 +770,9 @@ class InboxArchiveService:
                 summary=existing.summary,
             )
 
-        attachments = [att for att in (msg.attachments_meta or []) if isinstance(att, dict)]
+        attachments = [
+            att for att in (msg.attachments_meta or []) if isinstance(att, dict) and not att.get("is_inline")
+        ]
         received_date = timezone.localdate(msg.received_at)
         # 根目录不存在就让人去改配置，**不自动建**：注册表里的根目录是律师自己定的坐标系，
         # 静默 mkdir 出一个空目录只会让下次归档落到一个谁也没预期的位置。
@@ -849,7 +851,9 @@ class InboxArchiveService:
                 code="NO_ARCHIVE_ROOT",
                 errors={"auto_archive_root": "留空=不自动归档"},
             )
-        attachments = [att for att in (msg.attachments_meta or []) if isinstance(att, dict)]
+        attachments = [
+            att for att in (msg.attachments_meta or []) if isinstance(att, dict) and not att.get("is_inline")
+        ]
         if not msg.has_attachments or not attachments:
             raise ValidationException(
                 "这条消息没有附件，无法归档",
@@ -868,7 +872,7 @@ class InboxArchiveService:
         """
         from apps.message_hub.services import get_fetcher
 
-        fetcher: MessageFetcher = get_fetcher(msg.source.source_type)
+        fetcher: MessageFetcher = get_fetcher(msg.source.source_type, msg.source)
         source_files: list[_SourceFile] = []
         for att in attachments:
             part_index = _safe_int(att.get("part_index", -1))

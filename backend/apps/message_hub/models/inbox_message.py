@@ -112,7 +112,7 @@ class InboxMessage(models.Model):
             return public_items
 
         for item in self.attachments_meta:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or item.get("is_inline"):
                 continue
 
             filename = str(item.get("filename") or item.get("original_filename") or "").strip()

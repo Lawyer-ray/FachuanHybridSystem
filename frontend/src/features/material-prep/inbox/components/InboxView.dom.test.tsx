@@ -69,7 +69,7 @@ function row(over: Partial<InboxRow> & { id: number }): InboxRow {
   const now = new Date()
   return {
     source_name: '一张网收件箱',
-    source_type: 'court_inbox',
+    source_type: 'court',
     subject: '（20XX）粤0606执保XXXX号 - 告知书',
     sender: '某某人民法院',
     recipient: '',
@@ -401,7 +401,9 @@ describe('InboxView', () => {
   })
 
   it('无附件的通知类消息不给转材料包按钮，并说明原因', async () => {
-    apiMock.listInbox.mockResolvedValue([row({ id: 1, has_attachments: false, attachment_count: 0 })])
+    apiMock.listInbox.mockResolvedValue([
+      row({ id: 1, source_type: 'imap', has_attachments: false, attachment_count: 0 }),
+    ])
     wrap()
     await clickRow(/执保XXXX号/)
     await screen.findByRole('dialog', { name: '消息详情' })

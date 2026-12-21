@@ -354,6 +354,48 @@ public struct LiveCopilotAPI: CopilotAPI {
         return try await client.get(path, query: query)
     }
 
+    public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        let normalizedKind = ownerKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let path: String
+        switch normalizedKind {
+        case "case":
+            path = "cases/\(ownerId)/folder-file"
+        case "contract":
+            path = "contracts/\(ownerId)/folder-file"
+        default:
+            throw FachuanAPIError.network("不支持的文件归属类型")
+        }
+        guard ownerId > 0, let trusted = DocumentKey.trustedSubpath(subpath), trusted == subpath else {
+            throw FachuanAPIError.network("文件路径不可信，已阻止打开")
+        }
+        let (data, http) = try await client.getRaw(path, query: ["subpath": trusted])
+        let rawMime = http.value(forHTTPHeaderField: "Content-Type")?
+            .split(separator: ";").first
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() } ?? "application/octet-stream"
+        let lastModified = http.value(forHTTPHeaderField: "Last-Modified")
+        let filename = trusted.split(separator: "/").last.map(String.init) ?? "file"
+        let ext = (filename as NSString).pathExtension.lowercased()
+        let dangerousExts: Set<String> = ["html", "htm", "svg", "xhtml", "xml", "js", "mjs", "xsl", "xslt"]
+        let isDangerous = dangerousExts.contains(ext) || rawMime.hasPrefix("text/html") || rawMime.contains("svg")
+        return DownloadedFolderFile(
+            data: data,
+            filename: filename,
+            mimeType: isDangerous ? "application/octet-stream" : rawMime,
+            lastModified: lastModified,
+            isDangerousInline: isDangerous
+        )
+    }
+
+    public func fetchWeChatIntakeRecords(limit: Int = 20, status: String? = nil) async throws -> WeChatIntakeRecordsPage {
+        var query = ["limit": String(max(1, min(limit, 100)))]
+        if let status, !status.isEmpty { query["status"] = status }
+        return try await client.get("wechat-intake/records", query: query)
+    }
+
+    public func fetchBots() async throws -> [AgentBotSummary] {
+        try await client.get("agent/bots")
+    }
+
     public func createFolderRef(
         sessionId: String,
         kind: String,

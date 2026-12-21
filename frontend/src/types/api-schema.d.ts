@@ -7929,6 +7929,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inbox/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Inbox Events
+         * @description 收件箱实时 SSE 事件流（新邮件到达 / 同步状态变化即时推送）。
+         */
+        get: operations["apps_message_hub_api_inbox_api_stream_inbox_events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inbox/messages": {
         parameters: {
             query?: never;
@@ -8330,7 +8350,7 @@ export interface paths {
         put?: never;
         /**
          * Ocr Recognize
-         * @description 前端框选取字：接收一张页面图片，RapidOCR 识别后返回归一化文字块坐标。
+         * @description 前端框选取字：接收一张页面图片，本地 OCR（Mac 为 Apple Vision）识别后返回归一化文字块坐标。
          */
         post: operations["apps_message_hub_api_inbox_api_ocr_recognize"];
         delete?: never;
@@ -8403,6 +8423,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/inbox/sources/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discover Mail Source
+         * @description 根据邮箱地址或域名自动识别推荐协议（Exchange EWS / IMAP）、服务器地址与端口。
+         */
+        post: operations["apps_message_hub_api_message_source_api_discover_mail_source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inbox/sources/sync-all": {
         parameters: {
             query?: never;
@@ -8441,6 +8481,26 @@ export interface paths {
         post?: never;
         /** Delete Source */
         delete: operations["apps_message_hub_api_message_source_api_delete_source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/sources/{source_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Source
+         * @description 测试消息来源的邮箱连通性、耗时、能力（IDLE/EWS）与可用文件夹列表（仅来源属主可调用）。
+         */
+        post: operations["apps_message_hub_api_message_source_api_test_source"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -12214,6 +12274,46 @@ export interface paths {
         get: operations["apps_oa_filing_api_filing_api_list_configs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oa-filing/session-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Health
+         * @description 只读查询当前登录用户的 OA 会话健康（不启动浏览器；probe=1 时额外探测本机飞连 ≤2s）。
+         */
+        get: operations["apps_oa_filing_api_filing_api_get_session_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oa-filing/session-refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh Session
+         * @description 无感刷新当前登录用户的 OA 会话（纯 HTTP）；失败时返回 need_qr=True 由前端拉起扫码。
+         */
+        post: operations["apps_oa_filing_api_filing_api_refresh_session"];
         delete?: never;
         options?: never;
         head?: never;
@@ -25795,10 +25895,35 @@ export interface components {
             auto_case_file_since: string | null;
             /** Auto Convert Since */
             auto_convert_since: string | null;
+            /**
+             * Mail Protocol
+             * @default imap
+             */
+            mail_protocol: string;
             /** Imap Host */
             imap_host: string;
+            /**
+             * Imap Port
+             * @default 993
+             */
+            imap_port: number;
+            /**
+             * Imap Use Ssl
+             * @default true
+             */
+            imap_use_ssl: boolean;
             /** Imap Account */
             imap_account: string;
+            /**
+             * Ews Url
+             * @default
+             */
+            ews_url: string;
+            /**
+             * Watched Folders
+             * @default []
+             */
+            watched_folders: string[];
             /** Sender Whitelist */
             sender_whitelist: string;
             /** Sender Blacklist */
@@ -25809,6 +25934,21 @@ export interface components {
             last_sync_status: string;
             /** Last Sync Error */
             last_sync_error: string;
+            /**
+             * Last Sync New Count
+             * @default 0
+             */
+            last_sync_new_count: number;
+            /**
+             * Last Sync Duration Ms
+             * @default 0
+             */
+            last_sync_duration_ms: number;
+            /**
+             * Consecutive Failures
+             * @default 0
+             */
+            consecutive_failures: number;
             /** Created At */
             created_at: string;
         };
@@ -25836,15 +25976,40 @@ export interface components {
             /** Sync Since */
             sync_since?: string | null;
             /**
+             * Mail Protocol
+             * @default imap
+             */
+            mail_protocol: string;
+            /**
              * Imap Host
              * @default
              */
             imap_host: string;
             /**
+             * Imap Port
+             * @default 993
+             */
+            imap_port: number;
+            /**
+             * Imap Use Ssl
+             * @default true
+             */
+            imap_use_ssl: boolean;
+            /**
              * Imap Account
              * @default
              */
             imap_account: string;
+            /**
+             * Ews Url
+             * @default
+             */
+            ews_url: string;
+            /**
+             * Watched Folders
+             * @default []
+             */
+            watched_folders: string[];
             /**
              * Sender Whitelist
              * @default
@@ -25855,6 +26020,46 @@ export interface components {
              * @default
              */
             sender_blacklist: string;
+        };
+        /** DiscoverMailOut */
+        DiscoverMailOut: {
+            /** Domain */
+            domain: string;
+            /** Provider */
+            provider: string;
+            /** Mail Protocol */
+            mail_protocol: string;
+            /** Imap Host */
+            imap_host: string;
+            /** Imap Port */
+            imap_port: number;
+            /** Imap Use Ssl */
+            imap_use_ssl: boolean;
+            /**
+             * Ews Url
+             * @default
+             */
+            ews_url: string;
+            /**
+             * Ews Available
+             * @default false
+             */
+            ews_available: boolean;
+            /**
+             * Supports Idle
+             * @default false
+             */
+            supports_idle: boolean;
+            /**
+             * Hint
+             * @default
+             */
+            hint: string;
+        };
+        /** DiscoverMailIn */
+        DiscoverMailIn: {
+            /** Email Or Host */
+            email_or_host: string;
         };
         /** MessageSourceUpdateIn */
         MessageSourceUpdateIn: {
@@ -25874,14 +26079,82 @@ export interface components {
             auto_case_file_since?: string | null;
             /** Auto Convert Since */
             auto_convert_since?: string | null;
+            /** Mail Protocol */
+            mail_protocol?: string | null;
             /** Imap Host */
             imap_host?: string | null;
+            /** Imap Port */
+            imap_port?: number | null;
+            /** Imap Use Ssl */
+            imap_use_ssl?: boolean | null;
             /** Imap Account */
             imap_account?: string | null;
+            /** Ews Url */
+            ews_url?: string | null;
+            /** Watched Folders */
+            watched_folders?: string[] | null;
             /** Sender Whitelist */
             sender_whitelist?: string | null;
             /** Sender Blacklist */
             sender_blacklist?: string | null;
+        };
+        /** TestConnectionOut */
+        TestConnectionOut: {
+            /** Ok */
+            ok: boolean;
+            /** Protocol Used */
+            protocol_used: string;
+            /** Host */
+            host: string;
+            /** Latency Ms */
+            latency_ms: number;
+            /**
+             * Capabilities
+             * @default []
+             */
+            capabilities: string[];
+            /**
+             * Supports Idle
+             * @default false
+             */
+            supports_idle: boolean;
+            /**
+             * Supports Ews
+             * @default false
+             */
+            supports_ews: boolean;
+            /**
+             * Folders
+             * @default []
+             */
+            folders: string[];
+            /** Inbox Count */
+            inbox_count?: number | null;
+            /**
+             * Message
+             * @default
+             */
+            message: string;
+            /**
+             * Hint
+             * @default
+             */
+            hint: string;
+        };
+        /** TestConnectionIn */
+        TestConnectionIn: {
+            /** Mail Protocol */
+            mail_protocol?: string | null;
+            /** Imap Host */
+            imap_host?: string | null;
+            /** Imap Port */
+            imap_port?: number | null;
+            /** Imap Use Ssl */
+            imap_use_ssl?: boolean | null;
+            /** Imap Account */
+            imap_account?: string | null;
+            /** Ews Url */
+            ews_url?: string | null;
         };
         /**
          * UploadLinkCreatedOut
@@ -44935,6 +45208,24 @@ export interface operations {
             };
         };
     };
+    apps_message_hub_api_inbox_api_stream_inbox_events: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     apps_message_hub_api_inbox_api_list_messages: {
         parameters: {
             query?: {
@@ -45509,6 +45800,30 @@ export interface operations {
             };
         };
     };
+    apps_message_hub_api_message_source_api_discover_mail_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverMailIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverMailOut"];
+                };
+            };
+        };
+    };
     apps_message_hub_api_message_source_api_sync_all_sources: {
         parameters: {
             query?: {
@@ -45594,6 +45909,32 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    apps_message_hub_api_message_source_api_test_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                source_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestConnectionIn"] | null;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestConnectionOut"];
+                };
             };
         };
     };
@@ -50472,6 +50813,55 @@ export interface operations {
             };
         };
     };
+    apps_oa_filing_api_filing_api_get_session_health: {
+        parameters: {
+            query?: {
+                site_name?: string;
+                probe?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    apps_oa_filing_api_filing_api_refresh_session: {
+        parameters: {
+            query?: {
+                site_name?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
     apps_oa_filing_api_filing_api_execute_filing: {
         parameters: {
             query?: never;
@@ -54746,4 +55136,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 5f3cf9138b2ad09b62ed22407c69939cde665dd353062064e43453e44cdedfd8
+// openapi-json-sha256: 67840e039e8e7561775c7b6d9ab4bf6ab18f1f21f60177a749c4d7b2efa640ac

@@ -10,15 +10,21 @@ from django.db import models
 class SourceType(models.TextChoices):
     IMAP = "imap", "IMAP 邮箱"
     MANUAL_UPLOAD = "manual_upload", "前端手动上传"
-    COURT_INBOX = "court_inbox", "一张网收件箱"
-    COURT_SCHEDULE = "court_schedule", "一张网庭审日程"
+    COURT = "court", "一张网"
     CLIENT_UPLOAD = "client_upload", "客户链接上传"
 
 
 class SyncStatus(models.TextChoices):
     PENDING = "pending", "待同步"
+    RUNNING = "running", "同步中"
     SUCCESS = "success", "同步成功"
     FAILED = "failed", "同步失败"
+
+
+class MailProtocol(models.TextChoices):
+    AUTO = "auto", "自动选择（EWS / IMAP）"
+    IMAP = "imap", "IMAP"
+    EWS = "ews", "Exchange EWS"
 
 
 class MessageSource(models.Model):
@@ -79,18 +85,59 @@ class MessageSource(models.Model):
         help_text="收到时间不早于该时刻、附件已在本地的邮箱邮件会自动转成材料包；留空=不自动",
     )
 
-    # IMAP 专用：主机名（覆盖从 credential.url 推断的值）和最后同步 UID
+    # 邮件协议与连接参数（IMAP / Exchange EWS）
+    mail_protocol = models.CharField(
+        max_length=16,
+        choices=MailProtocol.choices,
+        default=MailProtocol.IMAP,
+        verbose_name="邮件协议",
+    )
     imap_host = models.CharField(
         max_length=255,
         blank=True,
         verbose_name="IMAP 主机",
+    )
+    imap_port = models.PositiveIntegerField(
+        default=993,
+        verbose_name="IMAP 端口",
+    )
+    imap_use_ssl = models.BooleanField(
+        default=True,
+        verbose_name="使用 SSL/TLS",
+        help_text="关闭时使用 STARTTLS（如 143 端口）",
     )
     imap_account = models.CharField(
         max_length=255,
         blank=True,
         verbose_name="IMAP 账号",
     )
+    ews_url = models.CharField(
+        max_length=512,
+        blank=True,
+        default="",
+        verbose_name="Exchange EWS 地址",
+        help_text="留空按主机自动推断 https://<host>/EWS/Exchange.asmx",
+    )
+    watched_folders = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name="监听文件夹",
+        help_text="留空默认仅 INBOX，如 ['INBOX', '法院通知']",
+    )
     last_synced_uid = models.PositiveIntegerField(null=True, blank=True, verbose_name="最后同步 UID")
+    imap_uid_validity = models.PositiveIntegerField(null=True, blank=True, verbose_name="IMAP UIDVALIDITY")
+    sync_cursor = models.JSONField(
+        default=dict,
+        blank=True,
+        verbose_name="协议增量游标",
+        help_text="按文件夹存 UID 水位 / UIDVALIDITY / EWS SyncState",
+    )
+    failed_uids = models.JSONField(
+        default=list,
+        blank=True,
+        verbose_name="待重试失败消息",
+        help_text="记录单封偶发失败的 UID/ItemId 及重试次数，不因推进水位永久丢信",
+    )
 
     # 发件人过滤（邮箱或名称，每行一个，大小写不敏感）
     sender_whitelist = models.TextField(
@@ -110,6 +157,9 @@ class MessageSource(models.Model):
         verbose_name="同步状态",
     )
     last_sync_error = models.TextField(blank=True, verbose_name="同步错误信息")
+    last_sync_new_count = models.PositiveIntegerField(default=0, verbose_name="最近同步新增数")
+    last_sync_duration_ms = models.PositiveIntegerField(default=0, verbose_name="最近同步耗时（毫秒）")
+    consecutive_failures = models.PositiveIntegerField(default=0, verbose_name="连续失败次数")
     created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
 
     class Meta:

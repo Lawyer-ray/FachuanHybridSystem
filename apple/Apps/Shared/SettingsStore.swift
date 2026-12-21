@@ -28,6 +28,8 @@ final class SettingsStore: ObservableObject {
         static let appearance = "fachuan.appearance"
         static let notificationsEnabled = "fachuan.notificationsEnabled"
         static let defaultBackend = "fachuan.defaultBackend"
+        static let lockOnInactive = "fachuan.lockOnInactive"
+        static let docWriteBackEnabled = "fachuan.docWriteBackEnabled"
     }
 
     @Published var apiBaseURL: String {
@@ -53,6 +55,16 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(defaultBackend, forKey: DefaultsKey.defaultBackend) }
     }
 
+    /// 窗口非活跃时是否自动遮挡内容（iOS 默认开防后台截图；macOS 默认关避免双屏对照被误遮）。
+    @Published var lockOnInactive: Bool {
+        didSet { defaults.set(lockOnInactive, forKey: DefaultsKey.lockOnInactive) }
+    }
+
+    /// 文档受控写回开关（C5 硬门禁：默认关闭，必须由律师显式开启）。
+    @Published var docWriteBackEnabled: Bool {
+        didSet { defaults.set(docWriteBackEnabled, forKey: DefaultsKey.docWriteBackEnabled) }
+    }
+
     private let defaults: UserDefaults
 
     init(
@@ -76,6 +88,13 @@ final class SettingsStore: ObservableObject {
         // `bool(forKey:)` 在键不存在时返回 false，所以用 object(forKey:) 区分「未设置」与「关了」。
         self.notificationsEnabled = (defaults.object(forKey: DefaultsKey.notificationsEnabled) as? Bool) ?? true
         self.defaultBackend = storedDefaultBackend ?? ""
+        #if os(macOS)
+        let defaultLockOnInactive = false
+        #else
+        let defaultLockOnInactive = true
+        #endif
+        self.lockOnInactive = (defaults.object(forKey: DefaultsKey.lockOnInactive) as? Bool) ?? defaultLockOnInactive
+        self.docWriteBackEnabled = (defaults.object(forKey: DefaultsKey.docWriteBackEnabled) as? Bool) ?? false
     }
 
     /// 供 WebView / 网络层直接使用的 URL（配置非法时回退到默认值）。

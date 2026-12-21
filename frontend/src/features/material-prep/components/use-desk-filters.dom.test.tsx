@@ -52,9 +52,9 @@ describe('useDeskFilters：收件箱档位', () => {
 
   it('用户点档位：状态与偏好一起更新（离开再回来仍在那一档）', () => {
     const { result, unmount } = renderHook(() => useDeskFilters(), { wrapper })
-    act(() => result.current.setSource('court_inbox'))
-    expect(result.current.source).toBe('court_inbox')
-    expect(resolveInitialInboxSource()).toBe('court_inbox')
+    act(() => result.current.setSource('court'))
+    expect(result.current.source).toBe('court')
+    expect(resolveInitialInboxSource()).toBe('court')
     unmount()
   })
 

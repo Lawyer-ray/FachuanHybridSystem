@@ -65,12 +65,14 @@ export function DeskToolbar({
   useEffect(() => {
     const prev = prevSyncState.current
     prevSyncState.current = sync.state
-    if (prev === 'syncing' && sync.state === 'idle' && sync.newCount) {
+    if (prev === 'syncing' && sync.state === 'idle' && sync.syncError) {
+      toast.error(sync.syncError)
+    } else if (prev === 'syncing' && sync.state === 'idle' && sync.newCount) {
       toast.success(`同步完成，新增 ${sync.newCount} 条消息`)
     } else if (prev === 'syncing' && sync.state === 'background') {
       toast.info('同步仍在后台进行，稍后刷新查看')
     }
-  }, [sync.state, sync.newCount])
+  }, [sync.state, sync.newCount, sync.syncError])
 
   const hasLeft = slots.sources || slots.unread
   const hasRight = slots.search || slots.archiveSettings || slots.sync || slots.viewToggle

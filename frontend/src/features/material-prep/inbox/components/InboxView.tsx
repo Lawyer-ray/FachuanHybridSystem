@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router'
 
 import { materialPrepDetail } from '@/app/paths'
 import { useInboxList, useSetReadState } from '../hooks/use-inbox'
+import { useInboxEvents } from '../hooks/use-inbox-events'
 import { useDeepLinkMessage } from '../hooks/use-deep-link-message'
 import { InboxList } from './InboxList'
 import { MessageDrawer } from './MessageDrawer'
@@ -90,6 +91,8 @@ export function InboxView({
 
   const list = useInboxList({ source, unreadOnly, search })
   const setRead = useSetReadState()
+  // 订阅后端 SSE 事件流：IMAP IDLE / EWS 新邮件落库时秒级自动刷新列表
+  useInboxEvents(true)
 
   const rows = useMemo(() => list.data ?? [], [list.data])
 

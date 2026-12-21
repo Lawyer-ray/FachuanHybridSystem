@@ -357,7 +357,9 @@ class InboxMessageOut(SchemaMixin, Schema):
 
     @staticmethod
     def resolve_attachment_count(obj: InboxMessage) -> int:
-        return len(obj.attachments_meta) if obj.attachments_meta else 0
+        if not obj.attachments_meta:
+            return 0
+        return sum(1 for item in obj.attachments_meta if isinstance(item, dict) and not item.get("is_inline"))
 
     @staticmethod
     def resolve_attachments(obj: InboxMessage) -> list[dict[str, Any]]:
@@ -469,6 +471,12 @@ class InboxMessageDetailOut(InboxMessageOut):
     body_text: str
     body_html: str
     draft_state: dict = {}
+
+    @staticmethod
+    def resolve_body_html(obj: InboxMessage) -> str:
+        from apps.message_hub.services.mail_common import rewrite_cid_html
+
+        return rewrite_cid_html(obj.body_html or "", obj.attachments_meta)
 
     @staticmethod
     def resolve_draft_state(obj: InboxMessage) -> dict[str, Any]:

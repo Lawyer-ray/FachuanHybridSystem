@@ -169,7 +169,7 @@ class _StubFetcher:
 
 def _stub_fetcher(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
     stub = _StubFetcher(**kwargs)
-    monkeypatch.setattr(from_material_service, "get_fetcher", lambda source_type: stub)
+    monkeypatch.setattr(from_material_service, "get_fetcher", lambda source_type, _source=None: stub)
 
 
 @pytest.mark.django_db

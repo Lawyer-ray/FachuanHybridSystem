@@ -884,7 +884,7 @@ class ReturnedScanService:
 
         from apps.message_hub.services import get_fetcher
 
-        fetcher = get_fetcher(msg.source.source_type)
+        fetcher = get_fetcher(msg.source.source_type, msg.source)
         content, _served_name, _content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
         target.write_bytes(content)
         return target

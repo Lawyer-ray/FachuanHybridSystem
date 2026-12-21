@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("apps.message_hub")
 
 #: 允许提交进短信流程的来源类型（材料包类来源本身就是终点，不再回灌）。
-BRIDGE_SOURCE_TYPES: frozenset[str] = frozenset({"court_inbox", "court_schedule", "imap"})
+BRIDGE_SOURCE_TYPES: frozenset[str] = frozenset({"court", "imap"})
 
 #: 自动通道单轮最多提交多少条，避免一次同步把历史存量全灌进队列。
 AUTO_SUBMIT_BATCH_LIMIT = 50
@@ -271,7 +271,7 @@ class InboxSmsBridgeService:
         """
         from apps.message_hub.services import get_fetcher
 
-        fetcher = get_fetcher(msg.source.source_type)
+        fetcher = get_fetcher(msg.source.source_type, msg.source)
         error_types = _bridge_error_types()
         abs_paths: list[str] = []
         skipped: list[dict[str, str]] = []

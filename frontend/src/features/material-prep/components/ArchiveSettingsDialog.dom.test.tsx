@@ -60,14 +60,14 @@ describe('ArchiveSettingsDialog', () => {
     expect(screen.getByText(/boom/)).toBeTruthy()
     second.unmount()
 
-    hooksMock.useInboxSources.mockReturnValue(sourcesState({ data: [{ ...source, source_type: 'court_inbox' }] }))
+    hooksMock.useInboxSources.mockReturnValue(sourcesState({ data: [{ ...source, source_type: 'court' }] }))
     render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
     expect(screen.getByText(/没有可配置自动归档的邮箱来源/)).toBeTruthy()
   })
 
   it('只列 imap 来源（一张网送达不走邮件那条路）', () => {
     hooksMock.useInboxSources.mockReturnValue(
-      sourcesState({ data: [source, { ...source, id: 4, source_type: 'court_inbox', display_name: '送达' }] }),
+      sourcesState({ data: [source, { ...source, id: 4, source_type: 'court', display_name: '送达' }] }),
     )
     render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
 
@@ -157,6 +157,14 @@ describe('ArchiveSettingsDialog', () => {
     expect(screen.getByText(/越界/)).toBeTruthy()
     // 根层不出现「回到根目录」（已经在根上了）
     expect(screen.queryByText('回到根目录')).toBeNull()
+  })
+
+  it('切换到「邮箱连接」页签可展示协议选择、自动识别与测试连接按钮', () => {
+    render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole('tab', { name: '邮箱连接' }))
+    expect(screen.getByLabelText('连接协议')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /自动识别/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /测试连接/ })).toBeTruthy()
   })
 
   it('有已存根目录时可一键清除', () => {

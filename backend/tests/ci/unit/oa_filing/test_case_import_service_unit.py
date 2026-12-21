@@ -178,7 +178,35 @@ class TestCaseImportServiceResolveSearchWorkers:
     @patch.dict("os.environ", {"OA_CASE_IMPORT_SEARCH_WORKERS": "invalid"})
     def test_invalid_env_var_fallback(self):
         svc = self._make_service()
+        assert svc._resolve_search_workers(10) == 4
+
+    @patch.dict("os.environ", {"OA_CASE_IMPORT_SEARCH_WORKERS": "2"})
+    def test_default_and_env_override(self):
+        svc = self._make_service()
         assert svc._resolve_search_workers(10) == 2
+
+
+class TestPreviewCasesQueryBudget:
+    @pytest.mark.django_db
+    def test_50_case_numbers_constant_queries(self, django_assert_num_queries):
+        from apps.client.models import Client
+        from apps.contracts.models import Contract, ContractParty
+        from apps.oa_filing.services.case_import_service import CaseImportService
+
+        client = Client.objects.create(name="预览客户", client_type="natural")
+        for idx in range(2):
+            contract = Contract.objects.create(name=f"预览合同{idx}", case_type="civil", law_firm_oa_case_number=f"PRE-{idx}")
+            ContractParty.objects.create(contract=contract, client=client, role="PRINCIPAL")
+
+        svc = CaseImportService(MagicMock())
+        case_nos = [f"PRE-{i}" for i in range(50)]
+        with django_assert_num_queries(3):
+            results = svc.preview_cases(case_nos)
+
+        assert len(results) == 50
+        assert results[0].status == "matched"
+        assert results[1].status == "matched"
+        assert results[2].status == "unmatched"
 
 
 class TestCaseImportResult:

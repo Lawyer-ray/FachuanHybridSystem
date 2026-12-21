@@ -71,3 +71,50 @@ def test_concurrent_first_access_resolves_provider_once() -> None:
 
     assert resolved == ["local"] * 8
     assert calls == 1
+
+
+def test_config_generation_change_invalidates_cached_provider() -> None:
+    """后台保存 OCR_PROVIDER 后跨进程代次 +1：下一次访问必须重读，不能等进程重启。"""
+    svc = OCRService(use_v5=False)
+    values = iter(["paddleocr_api", "local"])
+    generation = {"value": 1}
+
+    with (
+        patch(_GET_PROVIDER, side_effect=lambda: next(values)) as mock_get,
+        patch("apps.automation.services.ocr.ocr_service._config_generation", lambda: generation["value"]),
+    ):
+        assert svc.provider == "paddleocr_api"
+        assert svc.provider == "paddleocr_api"
+        mock_get.assert_called_once()
+
+        # 模拟另一个进程（Admin）保存配置递增跨进程代次
+        generation["value"] = 2
+        assert svc.provider == "local"
+        assert mock_get.call_count == 2
+
+
+def test_system_config_save_ocr_provider_bumps_generation(monkeypatch: object) -> None:
+    """post_save 回调只对 OCR_PROVIDER 触发跨进程代次递增（其它 key 不误触）。"""
+    from apps.automation.apps import _invalidate_ocr_provider_on_system_config_save
+
+    called: list[bool] = []
+    monkeypatch.setattr(
+        "apps.automation.services.ocr.ocr_service.invalidate_ocr_provider_cache",
+        lambda: called.append(True),
+    )  # type: ignore[attr-defined]
+
+    class _INSTANCE:
+        key = "OTHER_KEY"
+
+    _invalidate_ocr_provider_on_system_config_save(None, _INSTANCE())
+    assert called == []
+
+    class _PROVIDER_INSTANCE:
+        key = "OCR_PROVIDER"
+
+    # on_commit 在没有事务时立即执行（TransactionManagementError 之外的 happy path）
+    import django.db
+
+    with patch.object(django.db.transaction, "on_commit", lambda fn, using=None: fn()):
+        _invalidate_ocr_provider_on_system_config_save(None, _PROVIDER_INSTANCE())
+    assert called == [True]

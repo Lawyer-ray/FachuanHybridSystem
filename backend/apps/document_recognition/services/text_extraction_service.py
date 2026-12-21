@@ -5,7 +5,7 @@
 任务不会因某一引擎挂掉而失败）：
 1. 文本 PDF：直接提取（pdf_direct）；
 2. 扫描 PDF / 图片：VLM 视觉转写（vlm，AI 平台配置 vision_model 时启用）；
-3. 本地 OCR（ocr）：macOS Vision（darwin）→ RapidOCR（跨平台兜底）。
+3. 本地 OCR（ocr）：统一走 ``OCRService(provider="auto")``（macOS 优先 Apple Vision，其它平台 RapidOCR；绝不打云）。
 
 Requirements: 3.1, 3.2, 3.3, 3.4, 3.5
 """
@@ -370,42 +370,26 @@ class TextExtractionService:
             return TextExtractionResult(text="", extraction_method="vlm", success=False)
 
     def _recognize_local(self, image_path: str) -> str:  # pragma: no cover -- 引擎阶梯路由
-        """本地 OCR 阶梯：darwin 优先 macOS Vision，失败/不可用回退 RapidOCR。"""
-        try:
-            from apps.automation.services.ocr import MacVisionOCREngine, is_mac_vision_available
+        """本地 OCR：统一走 ``OCRService(provider="auto")``。
 
-            if is_mac_vision_available():
-                return MacVisionOCREngine().recognize(image_path)
-        except Exception as e:
-            logger.warning("macOS Vision OCR 失败，回退 RapidOCR: %s", e)
+        平台感知由 OCRService 负责：macOS 优先 Apple Vision，失败/不可用回落 RapidOCR；
+        显式 ``provider="auto"`` 保证这里是**本地**（不会跟随全局 OCR_PROVIDER 打云）。
+        """
+        from apps.automation.services.ocr.ocr_service import OCRService
 
-        from apps.core.interfaces import ServiceLocator
-
-        return ServiceLocator.get_ocr_service().recognize(image_path)
+        return OCRService(provider="auto").recognize(image_path)
 
     def _recognize_local_bytes(self, image_bytes: bytes) -> str:  # pragma: no cover -- 引擎阶梯路由
-        """本地 OCR 阶梯（字节版）：优先 macOS Vision，失败/不可用回退 RapidOCR。
+        """本地 OCR（字节版）：统一走 ``OCRService(provider="auto")``，不落盘临时图片。"""
+        from apps.automation.services.ocr.ocr_service import OCRService
 
-        不落盘临时图片；异常集按引擎已知失败族收窄（不新增宽 except），
-        未知异常由上层 ``_extract_pdf_with_ocr`` 的兜底捕获。
-        """
-        try:
-            from apps.automation.services.ocr import MacVisionOCREngine, is_mac_vision_available
-
-            if is_mac_vision_available():
-                return MacVisionOCREngine().recognize_bytes(image_bytes)
-        except (RuntimeError, OSError, ValueError, ImportError, AttributeError) as e:
-            logger.warning("macOS Vision OCR 失败，回退 RapidOCR: %s", e)
-
-        from apps.core.interfaces import ServiceLocator
-
-        return ServiceLocator.get_ocr_service().recognize_bytes(image_bytes)
+        return OCRService(provider="auto").recognize_bytes(image_bytes)
 
     def _extract_pdf_with_ocr(self, file_path: str, max_pages: int | None = None) -> TextExtractionResult:
         """
         使用 OCR 从 PDF 提取文字
 
-        将 PDF 页面渲染为图片，然后使用 RapidOCR 识别。
+        将 PDF 页面渲染为图片，然后交给本地 OCR（macOS Vision / RapidOCR）。
 
         Args:
             file_path: PDF 文件路径
@@ -475,7 +459,7 @@ class TextExtractionService:
                 page_text = _read_ocr_cache_page(cache_dir, page_num) if cache_dir else None
                 if page_text is None:
                     # 200dpi 与 pdf_splitting 的 balanced 档对齐；PyMuPDF 默认 72dpi 下
-                    # RapidOCR 检测召回明显下降。渲染进内存直接传字节，不再把临时 PNG
+                    # 本地 OCR 检测召回明显下降。渲染进内存直接传字节，不再把临时 PNG
                     # 写进 MEDIA_ROOT 再删（减少磁盘 IO 与并发临时文件残留风险）。
                     page = doc.load_page(page_num)
                     pix = page.get_pixmap(dpi=TEXT_EXTRACTION_OCR_DPI)
@@ -497,7 +481,7 @@ class TextExtractionService:
         从图片文件提取文本
 
         提取阶梯：VLM 视觉转写（vision_model 已配置时）→ 本地 OCR
-        （macOS Vision → RapidOCR）。
+        （OCRService(provider="auto")：macOS 优先 Apple Vision，否则 RapidOCR）。
 
         Args:
             file_path: 图片文件路径
@@ -528,7 +512,7 @@ class TextExtractionService:
             except Exception as e:
                 logger.warning("图片 VLM 视觉转写异常，降级本地 OCR: %s", e)
 
-        # 2. 本地 OCR（macOS Vision → RapidOCR）
+        # 2. 本地 OCR（OCRService(provider=auto)：macOS 优先 Apple Vision）
         try:
             text = self._recognize_local(file_path)
 

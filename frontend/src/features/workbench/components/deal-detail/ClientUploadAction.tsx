@@ -1,16 +1,18 @@
 /**
- * 项目页的「客户上传」卡：给客户法务/对方生成一条**项目文件夹**上传链接。
+ * 项目页的「客户上传」行内动作（放在页头动作区，不再独占一张大卡）：
+ * 给客户法务/对方生成一条**项目文件夹**上传链接。
  *
  * 与材料预处理页的链接不同：`folder_mode=true`，客户上传的文件直接写进本项目的
  * 合同文件夹，不生成收件箱材料包。
  *
  * **落点由后端定死**：`<绑定根>/客户资料/<YYYY.MM.DD>-<客户备注|客户上传材料>`。
- * 这里不再提供「上传到哪个子目录」——外部客户没有判断该放哪一栏的上下文，
+ * 这里不提供「上传到哪个子目录」——外部客户没有判断该放哪一栏的上下文，
  * 让他选只会把同一批材料散落到根目录、办案、律师资料各处。日期子目录由后端在
- * 上传那一刻建，一批一批分开放。
+ * 上传那一刻建，一批一批分开放；所以合同文件夹树里会自动多出这些目录，
+ * 页面不再另摆一张卡解释一遍。
  *
  * **没绑定文件夹就发不出链接**：客户上传无处落地。后端会拒（`LINK_FOLDER_REQUIRED`），
- * 前端在这里就先拦住并把话说明白，别让人填完整个弹窗才被拒。
+ * 前端在这里就先拦住：按钮仍渲染但禁用，并把原因写进 tooltip；弹窗里也一样拦住。
  *
  * 客户是临时用户：不需要登录；上传页展示的是律师放进 ``律师回复/`` 的结果
  * 文件（不是客户自己的上传），有项目账号的人可以走正常登录进项目与律师协作。
@@ -33,7 +35,7 @@ import { errMessage } from '@/lib/errors'
 import { getContractFolderBinding } from '../../api'
 import { buildUploadShareUrl, createProjectUploadLink, listProjectUploadLinks, revokeProjectUploadLink, type UploadLinkRow } from '../../api/upload-links'
 import type { WorkbenchDeal } from '../../types'
-import { ActionButton, Card, Pill } from './ui'
+import { ActionButton } from './ui'
 
 const EXPIRES = [
   { days: 7, label: '7 天' },
@@ -41,7 +43,14 @@ const EXPIRES = [
   { days: 90, label: '90 天' },
 ]
 
-export function ClientUploadCard({ deal }: { deal: WorkbenchDeal }) {
+/**
+ * 页头动作区里的「客户上传」：与「项目办理 / 编辑 / AI 上下文」同一排按钮。
+ *
+ * 之前它是一张通栏大卡（标题 + 两行说明 + 主按钮），把左栏最重要的服务事项流
+ * 往下推了一屏；而它真正需要用户做的一件事只是「生成链接」。说明细节已经
+ * 在弹窗里各说一次，这里只留按钮（未绑定文件夹时禁用 + tooltip 说明原因）。
+ */
+export function ClientUploadAction({ deal }: { deal: WorkbenchDeal }) {
   const [open, setOpen] = useState(false)
   /** 是否已绑定文件夹：null = 还在查（此时先不禁用，避免闪一下灰按钮） */
   const [bound, setBound] = useState<boolean | null>(null)
@@ -64,31 +73,21 @@ export function ClientUploadCard({ deal }: { deal: WorkbenchDeal }) {
   const blocked = bound === false
 
   return (
-    /* 一行的尺寸：标题+标签 / 一句说明 / 右侧主按钮。细则（只显示一次、落到哪个日期目录）
-       全部下沉到弹窗——卡片只是入口，站在这儿的人不需要先读两段说明。 */
-    <Card>
-      <div className="flex items-center gap-3 px-[18px] py-3">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h4 className="text-small font-[620]">客户上传</h4>
-            <Pill>外部链接</Pill>
-          </div>
-          <p className="mt-1 text-meta leading-[1.55] text-muted-foreground">
-            对方免登录上传，一律落进「客户资料」，并按上传日期自动建子目录（如 2026.12.01-客户上传材料）；
-            定稿放「律师回复/」，客户在原链接即可下载。
-          </p>
-          {blocked && (
-            <p className="mt-1 text-meta leading-[1.55] text-status-red-fg">
-              本项目还没绑定文件夹，客户上传无处落地——先在右栏「合同文件夹」绑定目录，再来生成链接。
-            </p>
-          )}
-        </div>
-        <ActionButton dark disabled={blocked} title={blocked ? '先绑定合同文件夹' : undefined} onClick={() => setOpen(true)}>
-          生成客户上传链接
+    <>
+      <span
+        className="inline-flex"
+        title={
+          blocked
+            ? '本项目还没绑定文件夹，客户上传无处落地——先在右栏「合同文件夹」绑定目录，再来生成链接'
+            : '生成免登录的客户上传链接：文件直接落进本项目合同文件夹的「客户资料」'
+        }
+      >
+        <ActionButton disabled={blocked} onClick={() => setOpen(true)}>
+          客户上传
         </ActionButton>
-      </div>
+      </span>
       {open && <ProjectUploadLinkDialog deal={deal} onClose={() => setOpen(false)} />}
-    </Card>
+    </>
   )
 }
 

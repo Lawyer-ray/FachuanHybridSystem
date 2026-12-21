@@ -288,10 +288,198 @@ document.addEventListener('DOMContentLoaded', function() {
         padding: 0;
     }
 
+    /* Django 6.1: 带 use_fieldset=True 的控件（AdminSplitDateTime / RadioSelect /
+       CheckboxSelectMultiple / FilteredSelectMultiple / ClearableFileInput 等）
+       会被字段集模板包进嵌套 <fieldset><legend>，默认 legend 独占一行、控件缩到
+       左列，与普通字段「label 170px 左列 + 控件右列」的横向布局错位。
+       Chrome 的 <fieldset> 不能按 display:flex 排 legend，沿用上游 legend float：
+       legend 占 170px 左列，内容容器左移 176px 与普通字段的控件列对齐 */
+    .aligned .form-row > fieldset {
+        display: flow-root;
+        width: 100%;
+    }
+    .aligned .form-row > fieldset > legend {
+        float: left;
+        width: 170px;
+        min-width: 170px;
+        box-sizing: border-box;
+        padding: 0;
+        margin: 0;
+    }
+    .aligned .form-row > fieldset > .flex-container {
+        margin-left: 176px;
+        width: auto;
+        min-width: 0;
+    }
+    /* Django 6.1: datetime 控件在 ≤1024 响应式里 input 被限制到 120px/75% 宽，
+       会把「今天/现在 | 图标」整组挤到下一行；保持行内不折行、input 用自然宽度 */
+    .aligned p.datetime {
+        white-space: nowrap;
+    }
+    @media (max-width: 1024px) {
+        .aligned p.datetime input.vDateField,
+        .aligned p.datetime input.vTimeField {
+            width: auto;
+            max-width: none;
+        }
+    }
+    @media (max-width: 480px) {
+        .aligned .form-row > fieldset > legend {
+            float: none;
+            width: auto;
+        }
+        .aligned .form-row > fieldset > .flex-container {
+            margin-left: 0;
+        }
+    }
+
     /* Django 6.1: 隐藏空 content-title 且不包含 object-tools 的容器
        自定义页面通常覆盖 content_title 为空，但 .titles-and-tools flex 容器仍会占位 */
     .titles-and-tools:has(.content-title:empty):not(:has(.object-tools)) {
         display: none;
+    }
+
+    /* ── OA 会话状态灯胶囊（页头）+ 网页内扫码/一键刷新弹窗 ── */
+    #user-tools .fc-oa-lamp {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        vertical-align: middle;
+        margin-right: 8px;
+        padding: 1px 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: rgba(255, 255, 255, 0.12);
+        color: var(--header-link-color, #81d4fa);
+        font: inherit;
+        font-size: 12px;
+        line-height: 18px;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+    #user-tools .fc-oa-lamp:hover { background: rgba(255, 255, 255, 0.22); }
+    #user-tools .fc-oa-lamp:focus-visible { outline: 2px solid var(--header-link-color, #81d4fa); outline-offset: 2px; }
+    .fc-oa-lamp .fc-oa-dot {
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #9ca3af;
+        flex-shrink: 0;
+    }
+    .fc-oa-lamp.is-valid .fc-oa-dot { background: #22c55e; }
+    .fc-oa-lamp.is-expired .fc-oa-dot { background: #f59e0b; }
+    .fc-oa-lamp.is-missing .fc-oa-dot { background: #f87171; }
+
+    body.fc-oa-modal-open { overflow: hidden; }
+    .fc-oa-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 10000;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(15, 23, 42, 0.45);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    .fc-oa-modal-panel {
+        width: min(420px, 100%);
+        max-height: calc(100vh - 32px);
+        overflow-y: auto;
+        box-sizing: border-box;
+        padding: 18px 20px 16px;
+        border-radius: 12px;
+        border: 1px solid var(--fc-border, #e2e8f0);
+        background: var(--fc-bg-card, #ffffff);
+        color: var(--fc-text-primary, #1e293b);
+        box-shadow: 0 18px 50px rgba(15, 23, 42, 0.25);
+    }
+    .fc-oa-modal-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+    }
+    .fc-oa-modal-head h2 {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+        color: inherit;
+    }
+    .fc-oa-modal-close {
+        padding: 0 2px;
+        border: none;
+        background: none;
+        color: var(--fc-text-muted, #64748b);
+        font-size: 22px;
+        line-height: 1;
+        cursor: pointer;
+    }
+    .fc-oa-health-detail {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 12px;
+        font-size: 13px;
+    }
+    .fc-oa-detail-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 12px;
+    }
+    .fc-oa-detail-label { color: var(--fc-text-muted, #64748b); }
+    .fc-oa-detail-value { font-weight: 500; }
+    .fc-oa-modal-message {
+        min-height: 18px;
+        margin-bottom: 10px;
+        color: var(--fc-text-muted, #64748b);
+        font-size: 13px;
+        word-break: break-word;
+    }
+    .fc-oa-modal-message.is-success { color: #15803d; }
+    .fc-oa-modal-message.is-warn { color: #b45309; }
+    .fc-oa-modal-message.is-error { color: #b91c1c; }
+    .fc-oa-qr-wrap {
+        display: none;
+        margin: 4px 0 12px;
+        text-align: center;
+    }
+    .fc-oa-qr {
+        width: 200px;
+        height: 200px;
+        object-fit: contain;
+        border-radius: 8px;
+        border: 1px solid var(--fc-border, #e2e8f0);
+        background: #ffffff;
+    }
+    .fc-oa-qr-hint {
+        margin: 6px 0 0;
+        color: var(--fc-text-muted, #64748b);
+        font-size: 12px;
+    }
+    .fc-oa-modal-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 8px;
+    }
+    .fc-oa-btn {
+        padding: 6px 14px;
+        border-radius: 8px;
+        border: 1px solid var(--fc-border-input, #cbd5e1);
+        background: var(--fc-bg-card, #ffffff);
+        color: var(--fc-text-primary, #1e293b);
+        font: inherit;
+        font-size: 13px;
+        cursor: pointer;
+    }
+    .fc-oa-btn:hover { border-color: var(--fc-border-strong, #94a3b8); }
+    .fc-oa-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .fc-oa-btn-primary {
+        border-color: transparent;
+        background: var(--fc-accent, #667eea);
+        color: #ffffff;
     }
 </style>
 <!-- 移动端抽屉侧边栏：须在原生 nav_sidebar.css 之后引入以覆盖其隐藏规则 -->
@@ -325,6 +513,15 @@ document.addEventListener('DOMContentLoaded', function() {
 {% endblock %}
 
 {% block userlinks %}
+<button
+    type="button"
+    id="fc-oa-lamp"
+    class="fc-oa-lamp is-unknown"
+    title="OA 会话状态（点击查看 / 刷新）"
+    aria-haspopup="dialog"
+>
+    <span>OA</span><span class="fc-oa-dot" aria-hidden="true"></span>
+</button>
 <a href="{% url 'admin:message_hub_inboxmessage_changelist' %}">收件箱</a> /
 <a href="{% url 'admin:message_hub_messagesource_changelist' %}">消息来源</a> /
 <a href="{% url 'admin:cases_caselog_changelist' %}">日志</a> /
@@ -341,4 +538,353 @@ document.addEventListener('DOMContentLoaded', function() {
     </button>
 </form>
 {% include "admin/color_theme_toggle.html" %}
+{% endblock %}
+
+{% block footer %}
+{{ block.super }}
+<script>
+(function () {
+  'use strict';
+  var SITE_NAME = '金诚同达OA'; // privacy-allow 站点注册表 key
+  var HEALTH_URL = '/api/v1/oa-filing/session-health';
+  var REFRESH_URL = '/api/v1/oa-filing/session-refresh';
+  var OA_LOGIN_URL = '/api/v1/contracts/conflicts/oa-login';
+  var CACHE_KEY = 'fc.oaSessionHealth.v1';
+  var CACHE_TTL_MS = 60000;
+  var POLL_MS = 1500;
+  var state = { health: null, pollTimer: null, closeTimer: null, busy: false };
+
+  function getCSRFToken() {
+    var tokenEl = document.querySelector('[name=csrfmiddlewaretoken]');
+    if (tokenEl && tokenEl.value) return tokenEl.value;
+    var cookies = document.cookie ? document.cookie.split(';') : [];
+    for (var i = 0; i < cookies.length; i++) {
+      var item = cookies[i].trim();
+      if (item.indexOf('csrftoken=') === 0) {
+        return decodeURIComponent(item.substring('csrftoken='.length));
+      }
+    }
+    return '';
+  }
+
+  function requestJSON(url, options) {
+    var opts = options || {};
+    var method = String(opts.method || 'GET').toUpperCase();
+    var headers = { 'Accept': 'application/json' };
+    var extra = opts.headers || {};
+    for (var key in extra) {
+      if (Object.prototype.hasOwnProperty.call(extra, key)) headers[key] = extra[key];
+    }
+    if (method !== 'GET' && method !== 'HEAD') headers['X-CSRFToken'] = getCSRFToken();
+    return fetch(url, {
+      method: method,
+      credentials: 'same-origin',
+      headers: headers,
+      body: opts.body
+    }).then(function (resp) {
+      return resp.text().then(function (text) {
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = null; }
+        if (!resp.ok) {
+          var msg = (data && (data.detail || data.message)) || ('请求失败（HTTP ' + resp.status + '）');
+          var err = new Error(msg);
+          err.status = resp.status;
+          err.data = data;
+          throw err;
+        }
+        return data || {};
+      });
+    });
+  }
+
+  function lampEl() { return document.getElementById('fc-oa-lamp'); }
+  function isModalOpen() {
+    var modal = document.getElementById('fc-oa-modal');
+    return !!modal && modal.style.display !== 'none';
+  }
+
+  function healthStatusOf(data) {
+    if (!data) return 'unknown';
+    if (data.cookie_status === 'valid') return 'valid';
+    if (data.cookie_status === 'expired') return 'expired';
+    if (data.cookie_status === 'missing') return 'missing';
+    return 'unknown';
+  }
+
+  function statusText(data) {
+    if (!data) return '检测中…';
+    if (!data.has_credential) return '未配置凭证';
+    if (data.cookie_status === 'valid') return '登录态有效';
+    if (data.cookie_status === 'expired') return '登录态已过期';
+    if (data.cookie_status === 'missing') return '尚无登录态';
+    return '状态未知';
+  }
+
+  function formatTime(ts) {
+    if (typeof ts !== 'number' || !isFinite(ts)) return '—';
+    try { return new Date(ts * 1000).toLocaleString(); } catch (e) { return String(ts); }
+  }
+
+  function renderHealthDetail(data) {
+    var box = document.getElementById('fc-oa-health-detail');
+    if (!box) return;
+    if (!data) {
+      box.innerHTML = '<div class="fc-oa-detail-row"><span class="fc-oa-detail-label">正在检查会话状态…</span></div>';
+      return;
+    }
+    var feilian = (data.feilian_local_ready === null || typeof data.feilian_local_ready === 'undefined')
+      ? '未检测'
+      : (data.feilian_local_ready ? '可用' : '不可用');
+    var rows = [
+      ['账号凭证', data.has_credential ? '已配置' : '未配置'],
+      ['Cookie 状态', statusText(data)],
+      ['Cookie 更新时间', formatTime(data.cookie_updated_at)],
+      ['飞连本机', feilian]
+    ];
+    var html = '';
+    for (var i = 0; i < rows.length; i++) {
+      html += '<div class="fc-oa-detail-row"><span class="fc-oa-detail-label">' + rows[i][0] +
+        '</span><span class="fc-oa-detail-value">' + rows[i][1] + '</span></div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function applyHealth(data) {
+    state.health = data;
+    var lamp = lampEl();
+    if (lamp) {
+      lamp.className = 'fc-oa-lamp is-' + healthStatusOf(data);
+      lamp.title = 'OA 会话状态：' + statusText(data) + '（点击查看 / 刷新）';
+    }
+    if (isModalOpen()) renderHealthDetail(data);
+  }
+
+  function setMessage(text, kind) {
+    var el = document.getElementById('fc-oa-modal-message');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'fc-oa-modal-message' + (kind ? ' is-' + kind : '');
+  }
+
+  function readCache() {
+    try {
+      var raw = window.sessionStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed.t !== 'number' || !parsed.d) return null;
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function writeCache(data) {
+    try {
+      window.sessionStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), d: data }));
+    } catch (e) { /* 隐私模式不可写时忽略 */ }
+  }
+
+  function fetchHealth(probe) {
+    var url = HEALTH_URL + '?site_name=' + encodeURIComponent(SITE_NAME) + (probe ? '&probe=1' : '');
+    return requestJSON(url, { method: 'GET' }).then(function (data) {
+      applyHealth(data);
+      writeCache(data);
+      return data;
+    });
+  }
+
+  function ensureModal() {
+    var existing = document.getElementById('fc-oa-modal');
+    if (existing) return existing;
+    var overlay = document.createElement('div');
+    overlay.id = 'fc-oa-modal';
+    overlay.className = 'fc-oa-modal';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'fc-oa-modal-title');
+    overlay.innerHTML = [
+      '<div class="fc-oa-modal-panel">',
+      '  <div class="fc-oa-modal-head">',
+      '    <h2 id="fc-oa-modal-title">OA 会话状态</h2>',
+      '    <button type="button" class="fc-oa-modal-close" aria-label="关闭">×</button>',
+      '  </div>',
+      '  <div id="fc-oa-health-detail" class="fc-oa-health-detail"></div>',
+      '  <div id="fc-oa-modal-message" class="fc-oa-modal-message" role="status"></div>',
+      '  <div id="fc-oa-qr-wrap" class="fc-oa-qr-wrap">',
+      '    <img id="fc-oa-qr" class="fc-oa-qr" alt="企业微信扫码登录二维码">',
+      '    <p class="fc-oa-qr-hint">请使用企业微信扫一扫</p>',
+      '  </div>',
+      '  <div class="fc-oa-modal-actions">',
+      '    <button type="button" id="fc-oa-btn-refresh" class="fc-oa-btn fc-oa-btn-primary">一键刷新（飞连）</button>',
+      '    <button type="button" id="fc-oa-btn-qr" class="fc-oa-btn">企业微信扫码</button>',
+      '    <button type="button" id="fc-oa-btn-close" class="fc-oa-btn">关闭</button>',
+      '  </div>',
+      '</div>'
+    ].join('');
+    document.body.appendChild(overlay);
+    overlay.addEventListener('click', function (ev) { if (ev.target === overlay) closeModal(); });
+    overlay.querySelector('.fc-oa-modal-close').addEventListener('click', closeModal);
+    document.getElementById('fc-oa-btn-close').addEventListener('click', closeModal);
+    document.getElementById('fc-oa-btn-refresh').addEventListener('click', onRefreshClick);
+    document.getElementById('fc-oa-btn-qr').addEventListener('click', function () { startQrLogin(); });
+    return overlay;
+  }
+
+  function openModal() {
+    var overlay = ensureModal();
+    overlay.style.display = 'flex';
+    document.body.classList.add('fc-oa-modal-open');
+  }
+
+  function stopPolling() {
+    if (state.pollTimer) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+    }
+  }
+
+  function closeModal() {
+    stopPolling();
+    if (state.closeTimer) {
+      clearTimeout(state.closeTimer);
+      state.closeTimer = null;
+    }
+    var overlay = document.getElementById('fc-oa-modal');
+    if (overlay) overlay.style.display = 'none';
+    document.body.classList.remove('fc-oa-modal-open');
+  }
+
+  function setBusy(busy) {
+    state.busy = busy;
+    var btn = document.getElementById('fc-oa-btn-refresh');
+    if (!btn) return;
+    btn.disabled = busy;
+    btn.textContent = busy ? '正在续期…' : '一键刷新（飞连）';
+  }
+
+  function showQr(qrPng) {
+    var wrap = document.getElementById('fc-oa-qr-wrap');
+    var img = document.getElementById('fc-oa-qr');
+    if (!wrap || !img) return;
+    if (qrPng) {
+      img.src = qrPng.indexOf('data:') === 0 ? qrPng : 'data:image/png;base64,' + qrPng;
+      wrap.style.display = 'block';
+    } else {
+      wrap.style.display = 'none';
+      img.removeAttribute('src');
+    }
+  }
+
+  function markHealthyOptimistic() {
+    var valid = {
+      has_credential: true,
+      cookie_status: 'valid',
+      cookie_updated_at: Date.now() / 1000,
+      feilian_local_ready: null
+    };
+    applyHealth(valid);
+    writeCache(valid);
+  }
+
+  function scheduleSuccessClose() {
+    state.closeTimer = setTimeout(function () {
+      closeModal();
+      fetchHealth(false).catch(function () {});
+    }, 700);
+  }
+
+  function applyLoginStatus(status) {
+    if (!status) return;
+    if (status.qr_png) showQr(status.qr_png);
+    var msg = status.message || '';
+    if (status.state === 'success') {
+      stopPolling();
+      showQr(null);
+      setMessage(msg || '扫码登录成功', 'success');
+      markHealthyOptimistic();
+      scheduleSuccessClose();
+    } else if (status.state === 'failed') {
+      stopPolling();
+      showQr(null);
+      setMessage(msg || '扫码登录失败，请重试', 'error');
+    } else if (msg) {
+      setMessage(msg, '');
+    }
+  }
+
+  function startQrLogin() {
+    stopPolling();
+    showQr(null);
+    setMessage('正在拉起企业微信扫码登录…', '');
+    var btnQr = document.getElementById('fc-oa-btn-qr');
+    if (btnQr) btnQr.disabled = true;
+    requestJSON(OA_LOGIN_URL, { method: 'POST' }).then(function (status) {
+      if (btnQr) btnQr.disabled = false;
+      applyLoginStatus(status);
+      if (status && (status.state === 'running' || status.state === 'idle')) {
+        state.pollTimer = setInterval(function () {
+          requestJSON(OA_LOGIN_URL, { method: 'GET' }).then(applyLoginStatus).catch(function (err) {
+            stopPolling();
+            setMessage('查询扫码状态失败：' + (err && err.message ? err.message : '网络错误'), 'error');
+          });
+        }, POLL_MS);
+      }
+    }).catch(function (err) {
+      if (btnQr) btnQr.disabled = false;
+      setMessage('拉起扫码登录失败：' + (err && err.message ? err.message : '网络错误'), 'error');
+    });
+  }
+
+  function onRefreshClick() {
+    if (state.busy) return;
+    stopPolling();
+    setBusy(true);
+    setMessage('正在尝试飞连一键续期…', '');
+    var url = REFRESH_URL + '?site_name=' + encodeURIComponent(SITE_NAME);
+    requestJSON(url, { method: 'POST' }).then(function (data) {
+      setBusy(false);
+      if (data && data.ok) {
+        setMessage(data.message || 'OA 会话已续期', 'success');
+        markHealthyOptimistic();
+        scheduleSuccessClose();
+        return;
+      }
+      setMessage((data && data.message) || '飞连一键续期不可用', 'warn');
+      if (data && data.need_qr) startQrLogin();
+    }).catch(function (err) {
+      setBusy(false);
+      setMessage('刷新失败：' + (err && err.message ? err.message : '网络错误'), 'error');
+    });
+  }
+
+  function onLampClick() {
+    openModal();
+    setMessage('', '');
+    showQr(null);
+    renderHealthDetail(null);
+    // 点击状态灯：绕过 60s 缓存并探测本机飞连（≤2s）
+    fetchHealth(true).catch(function (err) {
+      if (isModalOpen()) setMessage('状态检查失败：' + (err && err.message ? err.message : '网络错误'), 'error');
+    });
+  }
+
+  function init() {
+    var lamp = lampEl();
+    if (!lamp) return;
+    lamp.addEventListener('click', onLampClick);
+    document.addEventListener('keydown', function (ev) {
+      if ((ev.key === 'Escape' || ev.keyCode === 27) && isModalOpen()) closeModal();
+    });
+    var cached = readCache();
+    if (cached) {
+      applyHealth(cached.d);
+      if (Date.now() - cached.t < CACHE_TTL_MS) return;
+    }
+    fetchHealth(false).catch(function () {});
+  }
+
+  // 脚本位于页脚：页头状态灯已在 DOM 中，立即应用缓存/探测，避免首帧后再变色闪烁
+  init();
+})();
+</script>
 {% endblock %}

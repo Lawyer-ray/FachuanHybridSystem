@@ -108,6 +108,14 @@ extension CopilotStore {
             session.lastErrorScope = event.scope
             session.lastErrorDetail = event.detail
         }
+        let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
+        if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
+            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
+            return
+        }
+        if !run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty {
+            flushPendingStreamText(in: session, run: run)
+        }
         StreamAccumulator.apply(event, turnID: run.id, bubbleID: bubbleID, to: &session.messages,
                                 approvals: &session.approvals, questions: &session.questions)
         if let usage = StreamAccumulator.usageFrom(event) {
@@ -125,24 +133,65 @@ extension CopilotStore {
         }
     }
 
+    /// 从 `ui_action` 参数里取站内目标路径：`ui_navigate` 的 `path`，或
+    /// `ui_copilot_open` 的完整业务上下文（`origin` + `refId` + `title`）。
+    /// 只接受单斜杠开头的相对路径；其他值一律丢弃，横幅回退到当前业务页面。
+    nonisolated static func uiActionTargetPath(action: String, arguments: JSONValue?) -> String? {
+        let fields = arguments?.objectValue ?? [:]
+        switch action {
+        case "ui_navigate":
+            guard let raw = fields["path"]?.stringValue else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trustedRelativePath(trimmed)
+        case "ui_copilot_open":
+            guard let origin = fields["origin"]?.stringValue,
+                  let refId = fields["refId"]?.intValue ?? fields["ref_id"]?.intValue,
+                  let title = fields["title"]?.stringValue,
+                  refId > 0, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            switch origin {
+            case "case": return "/cases/\(refId)"
+            case "contract": return "/contracts/\(refId)"
+            default: return nil
+            }
+        default:
+            return nil
+        }
+    }
+
+    nonisolated static func trustedRelativePath(_ raw: String) -> String? {
+        guard raw.hasPrefix("/"), !raw.hasPrefix("//"), !raw.contains("\\"),
+              !raw.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else { return nil }
+        return raw
+    }
+
     private func handleUIFrame(_ event: AgentStreamEvent, session: SessionRuntime, run: SessionRun) {
         switch event.type {
         case "ui_action":
             guard let id = event.callId, !id.isEmpty, run.handled.insert("action:\(id)").inserted else { return }
             let action = event.action ?? ""
             let supported = action == "ui_copilot_open" && session === runtime
+            let targetPath = Self.uiActionTargetPath(action: action, arguments: event.arguments)
             session.uiActionBanner = (action, "running")
+            session.uiActionPath = targetPath
             Task { [weak self] in
                 guard let self, self.runs.contains(session, run), !run.stopRequested else { return }
                 let opened = supported && self.runtime === session
+                let detail = opened ? "" : "原生端暂不直接执行该页面动作，可切到 Web 标签打开"
                 try? await self.api.submitUiActionResult(
                     callId: id, outcome: opened ? "ok" : "aborted", code: opened ? "" : "unsupported",
-                    detail: opened ? "" : "原生端无法执行该页面动作", observedLocation: "native"
+                    detail: detail, observedLocation: "native"
                 )
                 guard self.runs.contains(session, run) else { return }
                 session.uiActionBanner = (action, opened ? "ok" : "error")
-                try? await Task.sleep(for: .milliseconds(1200))
-                if self.runs.contains(session, run), session.uiActionBanner?.action == action { session.uiActionBanner = nil }
+                // 保留非支持类动作更长时间，方便用户点击「在 Web 标签打开」。
+                let delay: Int = opened ? 1200 : 8000
+                try? await Task.sleep(for: .milliseconds(delay))
+                if self.runs.contains(session, run), session.uiActionBanner?.action == action {
+                    session.uiActionBanner = nil
+                    session.uiActionPath = nil
+                }
             }
         case "ui_snapshot_request":
             guard let id = event.requestId, !id.isEmpty, run.handled.insert("snapshot:\(id)").inserted else { return }
@@ -152,6 +201,51 @@ extension CopilotStore {
                                                      availableActions: [], blockedActions: [], privateState: [:])
             }
         default: break
+        }
+    }
+
+    // MARK: - B4 33ms 流式微批合并（首帧立刷，后续 33ms 内合并，控制帧/终帧前同步冲刷）
+
+    private static let streamCoalesceInterval: Duration = .milliseconds(33)
+
+    private func enqueueStreamText(type: String, chunk: String, bubbleID: String, in session: SessionRuntime, run: SessionRun) {
+        if type == "delta" {
+            run.pendingDeltas[bubbleID, default: ""] += chunk
+        } else {
+            run.pendingThinking[bubbleID, default: ""] += chunk
+        }
+        let now = ContinuousClock.now
+        if let last = run.lastTextFlush, now - last < Self.streamCoalesceInterval {
+            guard run.deltaFlushTask == nil else { return }
+            let remaining = Self.streamCoalesceInterval - (now - last)
+            run.deltaFlushTask = Task { [weak self] in
+                try? await Task.sleep(for: remaining)
+                guard let self, !Task.isCancelled, self.runs.contains(session, run) else { return }
+                self.flushPendingStreamText(in: session, run: run)
+            }
+            return
+        }
+        flushPendingStreamText(in: session, run: run)
+    }
+
+    func flushPendingStreamText(in session: SessionRuntime, run: SessionRun) {
+        run.deltaFlushTask?.cancel()
+        run.deltaFlushTask = nil
+        guard !run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty else { return }
+        let thinking = run.pendingThinking
+        let deltas = run.pendingDeltas
+        run.pendingThinking.removeAll(keepingCapacity: true)
+        run.pendingDeltas.removeAll(keepingCapacity: true)
+        run.lastTextFlush = ContinuousClock.now
+        for (bubbleID, chunk) in thinking {
+            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
+            session.messages[index].thinking += chunk
+            session.messages[index].thinkingDone = false
+        }
+        for (bubbleID, chunk) in deltas {
+            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
+            session.messages[index].content += chunk
+            session.messages[index].thinkingDone = true
         }
     }
 }

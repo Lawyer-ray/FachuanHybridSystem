@@ -115,6 +115,19 @@ public enum MemoryNoteKind: String, CaseIterable, Codable, Sendable, Identifiabl
         case .correction: return "对旧结论的纠正；旧结论保留在历史里。"
         }
     }
+
+    /// 服务端 `AgentMemory.Kind` 只接受 fact/preference/procedure/correction/playbook，
+    /// 没有 `inference`。不映射直接发 `"inference"` 会被后端 400 `未知的记忆类型`。
+    /// 「推论」在服务端最接近「尚未确认的事实线索」，是否成事实仍靠独立的 confirm 动作。
+    public var wireKind: String {
+        switch self {
+        case .inference: return "fact"
+        case .fact: return "fact"
+        case .preference: return "preference"
+        case .procedure: return "procedure"
+        case .correction: return "correction"
+        }
+    }
 }
 
 // MARK: - 会话归属锚点
@@ -825,12 +838,14 @@ public struct MemoryNoteService: Equatable, Sendable {
 public extension MemoryNoteWire {
     /// 服务端回执映射回客户端纯模型；缺失字段保持 nil，不虚构时间/确认人。
     func makeMemoryNote(fallbackClassification: MemoryNoteClassification = .teamCaseNote) -> MemoryNote {
+        // 后端 `create_note` 只给 case_id 时会顺手补上所属项目的 contract_id，
+        // 案件笔记回执两者都有；必须优先认 case_id，否则会被误当成合同笔记丢回案件面板。
         let target: MemoryNoteTarget? = {
-            if let contractId, contractId > 0 {
-                return MemoryNoteTarget(scope: .contract, id: contractId, isTrusted: true)
-            }
             if let caseId, caseId > 0 {
                 return MemoryNoteTarget(scope: .caseFile, id: caseId, isTrusted: true)
+            }
+            if let contractId, contractId > 0 {
+                return MemoryNoteTarget(scope: .contract, id: contractId, isTrusted: true)
             }
             return nil
         }()

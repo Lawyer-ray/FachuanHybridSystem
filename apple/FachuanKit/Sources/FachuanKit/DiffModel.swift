@@ -7,11 +7,15 @@ public struct RewriteArgs: Equatable, Sendable {
     public var original: String
     public var replacement: String
     public var filename: String?
+    /// 工具参数里的完整绑定文件夹相对路径（如 `1-合同/采购合同.docx`）。
+    /// `filename` 只是末段显示名，不能当 subpath 去拉原件或写回。
+    public var subpath: String?
 
-    public init(original: String, replacement: String, filename: String? = nil) {
+    public init(original: String, replacement: String, filename: String? = nil, subpath: String? = nil) {
         self.original = original
         self.replacement = replacement
         self.filename = filename
+        self.subpath = subpath
     }
 }
 
@@ -52,13 +56,19 @@ public enum DiffModel {
             return nil
         }
         var filename: String?
+        var trustedSubpath: String?
         if case let .string(subpath)? = fields["subpath"] {
-            let base = subpath.split(separator: "/", omittingEmptySubsequences: false)
+            let trimmed = subpath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = trimmed.split(separator: "/", omittingEmptySubsequences: false)
                 .last
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
             if !base.isEmpty { filename = base }
+            // 与 Workspace 的路径安全口径一致：不信任 `..`、绝对路径、反斜杠或控制字符。
+            if let trusted = DocumentKey.trustedSubpath(trimmed), trusted == trimmed {
+                trustedSubpath = trusted
+            }
         }
-        return RewriteArgs(original: original, replacement: replacement, filename: filename)
+        return RewriteArgs(original: original, replacement: replacement, filename: filename, subpath: trustedSubpath)
     }
 
     /// 行级 LCS diff：每行带 `equal` / `insert` / `delete`。

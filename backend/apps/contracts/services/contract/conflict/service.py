@@ -58,9 +58,17 @@ class ContractConflictCheckService:
         *,
         client_factory: Callable[[Mapping[str, str]], ConflictQueryClient] | None = None,
         cookie_loader: Callable[[int], dict[str, str]] | None = None,
+        cookie_refresher: Callable[[int], bool] | None = None,
     ) -> None:
         self._client_factory: Callable[[Mapping[str, str]], ConflictQueryClient] = client_factory or JtnConflictClient
         self._cookie_loader: Callable[[int], dict[str, str]] = cookie_loader or self._load_lawyer_cookies
+        # 未显式注入 cookie_loader 时才启用默认的飞连无感续期（单测常注入假 loader，不应触发 DB/网络）
+        if cookie_refresher is not None:
+            self._cookie_refresher: Callable[[int], bool] | None = cookie_refresher
+        elif cookie_loader is None:
+            self._cookie_refresher = self._refresh_lawyer_cookies
+        else:
+            self._cookie_refresher = None
 
     def check(
         self,
@@ -88,15 +96,14 @@ class ContractConflictCheckService:
         if not query_names:
             return degraded_result("未提供当事人名称，未进行利冲检索")
 
-        cookies = self._cookie_loader(lawyer_id)
-        client = self._client_factory(cookies)
+        cookies = self._load_cookies_with_refresh(lawyer_id)
         try:
-            hits = self._collect_hits(client=client, names=query_names, side=side, viewer_name=viewer_name)
+            hits = self._collect_hits_with_retry(
+                lawyer_id=lawyer_id, cookies=cookies, query_names=query_names, side=side, viewer_name=viewer_name
+            )
         except JtnConflictRequestError as exc:
             logger.warning("合同利冲检索失败，已降级为 unknown: %s", str(exc.message))
             return degraded_result(str(exc.message))
-        finally:
-            client.close()
 
         result = decide(side=side, names=query_names, hits=hits)
         logger.info(
@@ -141,6 +148,53 @@ class ContractConflictCheckService:
         if credential is None:
             raise JtnCookieMissingError("该律师尚未在「账号密码」里登记律所 OA 账号，无法检索利冲")
         return load_jtn_cookies(credential.account)
+
+    def _load_cookies_with_refresh(self, lawyer_id: int) -> dict[str, str]:
+        """加载 cookie；缺失时先尝试一次无感飞连续期，成功后再读盘。"""
+        try:
+            return self._cookie_loader(lawyer_id)
+        except JtnCookieMissingError:
+            if self._cookie_refresher is None or not self._cookie_refresher(lawyer_id):
+                raise
+            return self._cookie_loader(lawyer_id)
+
+    def _refresh_lawyer_cookies(self, lawyer_id: int) -> bool:
+        """通过 ScriptExecutorService 协议出口尝试纯 HTTP 无感刷新（不直接 import jtn）。"""
+        from apps.oa_filing.services.script_executor_service import ScriptExecutorService
+
+        credential = (
+            AccountCredential.objects.filter(lawyer_id=lawyer_id, site_name=JTN_OA_SITE_NAME)
+            .order_by("-last_login_success_at", "-id")
+            .select_related("lawyer")
+            .first()
+        )
+        if credential is None or credential.lawyer is None:
+            return False
+        return ScriptExecutorService().refresh_oa_cookies(user=credential.lawyer, site_name=JTN_OA_SITE_NAME)
+
+    def _collect_hits_with_retry(
+        self,
+        *,
+        lawyer_id: int,
+        cookies: dict[str, str],
+        query_names: Sequence[str],
+        side: str,
+        viewer_name: str | None,
+    ) -> list[ConflictHit]:
+        """查一遍；被网关甩回 SSO 门户（cookie 刚失效）时无感续期一次再重查。"""
+        client = self._client_factory(cookies)
+        try:
+            try:
+                return self._collect_hits(client=client, names=query_names, side=side, viewer_name=viewer_name)
+            except JtnCookieMissingError:
+                if self._cookie_refresher is None or not self._cookie_refresher(lawyer_id):
+                    raise
+                client.close()
+                refreshed = self._cookie_loader(lawyer_id)
+                client = self._client_factory(refreshed)
+                return self._collect_hits(client=client, names=query_names, side=side, viewer_name=viewer_name)
+        finally:
+            client.close()
 
 
 def _dedupe_names(names: Iterable[str]) -> list[str]:

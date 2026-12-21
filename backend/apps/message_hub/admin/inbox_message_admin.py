@@ -269,7 +269,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
         msg = InboxMessage.objects.select_related("source__credential").filter(pk=pk).first()
         if msg is None:
             raise Http404("消息不存在")
-        fetcher = get_fetcher(msg.source.source_type)
+        fetcher = get_fetcher(msg.source.source_type, msg.source)
         content, filename, content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
         download_filename = self._resolve_download_filename(msg, part_index, filename)
         # 安全审计（2026-10-19）：内联预览与 API 侧同口径——附件自报 Content-Type 不可信，
@@ -326,7 +326,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.display(description="来源")
     def source_badge(self, obj: InboxMessage) -> SafeString:  # pragma: no cover
-        colors = {"imap": "#0d6efd", "court_inbox": "#6f42c1"}
+        colors = {"imap": "#0d6efd", "court": "#6f42c1"}
         st = obj.source.source_type
         color = colors.get(st, "#6c757d")
         # display_name 用户可控，必须转义（format_html 占位符传参）

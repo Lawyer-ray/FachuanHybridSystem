@@ -209,36 +209,44 @@ public struct PendingIndex: Equatable, Sendable {
         upsertQuestion(row, verified: verifiedSessionIDs, source: .sse)
     }
 
+    @discardableResult
     public mutating func mergeApprovalsSnapshot(_ rows: [PendingApproval], verifiedSessionIDs: Set<String>,
-                                                startedAt: UInt64, complete: Bool, now: Date = Date()) {
+                                                startedAt: UInt64, complete: Bool, now: Date = Date()) -> Int {
         var seen = Set<PendingKey>()
         for row in rows {
             let sid = PendingKey.normalize(row.sessionId)
             seen.insert(makeKey(row.approvalId, sessionID: sid, kind: .approval))
             upsertApproval(row, verified: verifiedSessionIDs, source: .snapshot, now: now)
         }
-        guard complete else { return }
+        guard complete else { return 0 }
+        var removed = 0
         for (key, entry) in entries where key.accountID == accountID && key.kind == .approval {
             if !seen.contains(key), entry.arrivedSeq <= startedAt {
                 entries[key] = nil
+                if !handled.contains(key) { removed += 1 }
             }
         }
+        return removed
     }
 
+    @discardableResult
     public mutating func mergeQuestionsSnapshot(_ rows: [PendingQuestion], verifiedSessionIDs: Set<String>,
-                                                startedAt: UInt64, complete: Bool) {
+                                                startedAt: UInt64, complete: Bool) -> Int {
         var seen = Set<PendingKey>()
         for row in rows {
             let sid = PendingKey.normalize(row.sessionId)
             seen.insert(makeKey(row.questionId, sessionID: sid, kind: .question))
             upsertQuestion(row, verified: verifiedSessionIDs, source: .snapshot)
         }
-        guard complete else { return }
+        guard complete else { return 0 }
+        var removed = 0
         for (key, entry) in entries where key.accountID == accountID && key.kind == .question {
             if !seen.contains(key), entry.arrivedSeq <= startedAt {
                 entries[key] = nil
+                if !handled.contains(key) { removed += 1 }
             }
         }
+        return removed
     }
 
     /// 非完整观察（例如恢复流程顺手拉到的当前会话待办）只合并不删除。
@@ -464,6 +472,7 @@ public final class TaskMonitor {
     public private(set) var pendingState: TaskSyncState = .initial
     public private(set) var backgroundState: TaskSyncState = .initial
     public private(set) var actionMessage: String?
+    public private(set) var peerHandledNoticeCount = 0
     public private(set) var isRunning = false
     public private(set) var selectedSessionID: String?
 
@@ -526,6 +535,7 @@ public final class TaskMonitor {
         pendingState = .initial
         backgroundState = .initial
         actionMessage = nil
+        peerHandledNoticeCount = 0
         lastListedSessionIDs = []
         verifiedSessions = []
         knownTaskIDs = [:]
@@ -579,6 +589,10 @@ public final class TaskMonitor {
 
     public func clearActionMessage() {
         actionMessage = nil
+    }
+
+    public func clearPeerHandledNotices() {
+        peerHandledNoticeCount = 0
     }
 
     // MARK: Hooks from CopilotStore
@@ -986,8 +1000,9 @@ public final class TaskMonitor {
         do {
             let approvals = try await api.pendingApprovals()
             guard isRunning, gen == generation, !Task.isCancelled else { return failed }
-            pending.mergeApprovalsSnapshot(approvals, verifiedSessionIDs: verifiedSessions,
+            let removedApprovals = pending.mergeApprovalsSnapshot(approvals, verifiedSessionIDs: verifiedSessions,
                                            startedAt: startedApprovals, complete: true, now: clock.now())
+            if removedApprovals > 0 { peerHandledNoticeCount += removedApprovals }
             if pendingState != .unauthorized { pendingState = .fresh }
         } catch {
             guard isRunning, gen == generation else { return failed }
@@ -999,8 +1014,9 @@ public final class TaskMonitor {
             let questions = try await api.pendingQuestions()
             guard isRunning, gen == generation, !Task.isCancelled else { return failed }
             // 后端 /questions/pending 固定 limit=20：满 20 条不能当作完整快照删缺席项。
-            pending.mergeQuestionsSnapshot(questions, verifiedSessionIDs: verifiedSessions,
+            let removedQuestions = pending.mergeQuestionsSnapshot(questions, verifiedSessionIDs: verifiedSessions,
                                            startedAt: startedQuestions, complete: questions.count < 20)
+            if removedQuestions > 0 { peerHandledNoticeCount += removedQuestions }
             if pendingState != .unauthorized { pendingState = .fresh }
         } catch {
             guard isRunning, gen == generation else { return failed }

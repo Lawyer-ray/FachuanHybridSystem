@@ -301,7 +301,8 @@ public enum WriteReceiptInterpreter {
 // MARK: - 快照与恢复
 
 /// 时间线只保存元数据，不保存正文；正文按需另取。
-public struct SnapshotMetadata: Equatable, Sendable, Decodable {
+public struct SnapshotMetadata: Identifiable, Equatable, Sendable, Decodable {
+    public var id: Int { seq }
     public var seq: Int
     public var sha256: String
     public var size: Int
@@ -694,6 +695,11 @@ public struct WriteConfirmModel: Equatable, Sendable {
     public var canRestore: Bool
     public var restoreNote: String?
     public var isSubmitting: Bool
+    /// 最近一次提交的回执结论（如「已写入磁盘」「等待编辑器处理」或失败原因）；
+    /// 非 `.written` 时不关闭确认面板，让律师看到真实结果再决定。
+    public var outcomeNotice: String?
+    /// 已提交过但未确认落盘，或结果未知：锁住确认键，避免对同一批修订盲重发。
+    public var requiresReopen: Bool
 
     public init(
         preflight: WritePreflight,
@@ -703,7 +709,9 @@ public struct WriteConfirmModel: Equatable, Sendable {
         diffSummary: String = "",
         canRestore: Bool = false,
         restoreNote: String? = nil,
-        isSubmitting: Bool = false
+        isSubmitting: Bool = false,
+        outcomeNotice: String? = nil,
+        requiresReopen: Bool = false
     ) {
         self.preflight = preflight
         self.settings = settings
@@ -713,6 +721,8 @@ public struct WriteConfirmModel: Equatable, Sendable {
         self.canRestore = canRestore
         self.restoreNote = restoreNote
         self.isSubmitting = isSubmitting
+        self.outcomeNotice = outcomeNotice
+        self.requiresReopen = requiresReopen
     }
 
     private static func defaultOriginalVersion(_ baseMtime: Double?) -> String {
@@ -724,10 +734,11 @@ public struct WriteConfirmModel: Equatable, Sendable {
     public var isWriteBackEnabled: Bool { settings.writeBackEnabled }
     public var blockReasons: [WriteGateBlockReason] { decision.blockReasons }
     public var blockMessage: String? { decision.message }
-    public var canConfirm: Bool { decision.isAllowed && !isSubmitting }
+    public var canConfirm: Bool { decision.isAllowed && !isSubmitting && !requiresReopen }
 
     public var gateStatusText: String {
         if !isWriteBackEnabled { return "写回关闭" }
+        if requiresReopen { return isSubmitting ? "写回中…" : "需重新核对" }
         if decision.isAllowed { return isSubmitting ? "写回中…" : "门禁通过" }
         return "门禁阻断"
     }
@@ -781,5 +792,94 @@ public struct WriteConfirmModel: Equatable, Sendable {
 
     public var confirmButtonTitle: String {
         isSubmitting ? "写回中…" : "确认写回"
+    }
+}
+
+// MARK: - 成果区结构化写回请求与服务端基准时间解析
+
+public struct WorkspaceWriteBackRequest: Equatable, Sendable {
+    public var ownerKind: String
+    public var ownerID: Int
+    public var subpath: String
+    public var baseMtime: Double?
+    public var candidateVersion: Int?
+    public var adoptedCount: Int
+    public var unadoptedCount: Int
+    public var conflictCount: Int
+    public var diffSummary: String
+    public var patches: [DocApplyBatchRequest.Patch]
+    public var draftText: String
+
+    public init(
+        ownerKind: String,
+        ownerID: Int,
+        subpath: String,
+        baseMtime: Double? = nil,
+        candidateVersion: Int? = nil,
+        adoptedCount: Int = 0,
+        unadoptedCount: Int = 0,
+        conflictCount: Int = 0,
+        diffSummary: String = "",
+        patches: [DocApplyBatchRequest.Patch] = [],
+        draftText: String = ""
+    ) {
+        self.ownerKind = ownerKind
+        self.ownerID = ownerID
+        self.subpath = subpath
+        self.baseMtime = baseMtime
+        self.candidateVersion = candidateVersion
+        self.adoptedCount = adoptedCount
+        self.unadoptedCount = unadoptedCount
+        self.conflictCount = conflictCount
+        self.diffSummary = diffSummary
+        self.patches = patches
+        self.draftText = draftText
+    }
+
+    public var isDocx: Bool {
+        subpath.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(".docx")
+    }
+}
+
+public enum DocWriteTimestampParser {
+    /// 解析服务端 `FolderFileEntry.modifiedAt`（ISO-8601，可能无时区）或 `Last-Modified`（RFC-1123）为 Unix 秒；
+    /// 无法可靠解析时返回 `nil`，绝不伪造当前时间或 `0`。
+    public static func parseEpochSeconds(_ raw: String?) -> Double? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        if let numeric = Double(trimmed), numeric.isFinite, numeric > 0 {
+            return numeric
+        }
+        let isoFractional = ISO8601DateFormatter()
+        isoFractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = isoFractional.date(from: trimmed) {
+            return date.timeIntervalSince1970
+        }
+        let isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+        if let date = isoPlain.date(from: trimmed) {
+            return date.timeIntervalSince1970
+        }
+        // 后端 `bound_folder_browse.list_entries` 目前返回无时区 ISO 串
+        // （`datetime.fromtimestamp(mtime).isoformat(timespec="seconds")`）。
+        // 与 Web 端 `new Date(modified_at)` 的口径一致：按本机本地时区解释。
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ss"] {
+            let naive = DateFormatter()
+            naive.locale = Locale(identifier: "en_US_POSIX")
+            naive.timeZone = .current
+            naive.dateFormat = format
+            if let date = naive.date(from: trimmed) {
+                return date.timeIntervalSince1970
+            }
+        }
+        let httpFormatter = DateFormatter()
+        httpFormatter.locale = Locale(identifier: "en_US_POSIX")
+        httpFormatter.timeZone = TimeZone(secondsFromGMT: 0)
+        httpFormatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        if let date = httpFormatter.date(from: trimmed) {
+            return date.timeIntervalSince1970
+        }
+        return nil
     }
 }

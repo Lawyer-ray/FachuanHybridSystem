@@ -66,6 +66,57 @@ class TestHttpFilingMixinNormalizeText:
         assert "　" not in result
 
 
+class TestHttpFilingSingleGet:
+    """WP-03：缓存 Cookie 有效时只对立案页发 1 次 GET（验活响应直接复用）。"""
+
+    @pytest.mark.asyncio
+    async def test_run_via_http_reuses_login_probe_response(self, monkeypatch: pytest.MonkeyPatch):
+        from unittest.mock import AsyncMock
+
+        from apps.oa_filing.services.oa_scripts.jtn.filing import http_filing as hf_mod
+        from apps.oa_filing.services.oa_scripts.jtn.filing.constants import _FILING_URL
+        from apps.oa_filing.services.oa_scripts.jtn.filing.filing_models import ClientInfo
+
+        html = '<html><form id="aspnetForm" action="/submit"><input name="field1" value="v" /></form></html>'
+
+        class _FakeResponse:
+            def __init__(self) -> None:
+                self.url = _FILING_URL
+                self.text = html
+                self.status_code = 200
+
+            def raise_for_status(self) -> None:
+                return None
+
+        fake_response = _FakeResponse()
+        fake_client = MagicMock()
+        fake_client.get = AsyncMock(return_value=fake_response)
+        fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+        fake_client.__aexit__ = AsyncMock(return_value=None)
+
+        svc = HttpFilingMixin()
+        svc._account = "acc"
+        svc._password = "p"
+        svc._auth = MagicMock()
+        svc._auth.load_cookies.return_value = [{"name": "sid", "value": "v", "domain": ".jtn.com"}]
+        svc._resolve_customers_via_http = AsyncMock(  # type: ignore[method-assign]
+            return_value=[ResolvedCustomer(customer_id="C1", customer_name="客户")]
+        )
+        svc._submit_filing_form_http = AsyncMock()  # type: ignore[method-assign]
+
+        monkeypatch.setattr(hf_mod.httpx, "AsyncClient", MagicMock(return_value=fake_client))
+        await svc._run_via_http(
+            clients=[ClientInfo(name="客户", client_type="legal")],
+            case_info=None,
+            conflict_parties=None,
+            contract_info=None,
+        )
+
+        assert fake_client.get.await_count == 1
+        assert fake_client.get.await_args.args[0] == _FILING_URL
+        svc._submit_filing_form_http.assert_awaited_once()
+
+
 class TestHttpFilingMixinExtractFilingFormState:
     def test_simple_form(self):
         html = """
@@ -113,6 +164,26 @@ class TestHttpFilingMixinAssertSubmitSuccess:
         svc = HttpFilingMixin()
         with pytest.raises(RuntimeError, match="未检测到成功标记"):
             svc._assert_http_submit_success("<html>nothing here</html>")
+
+    def test_actual_oa_draft_alert_success(self):
+        """2026-12-21 OA 实测响应：案件已保存未提交（旧代码找的是少一个「已」字的文案）。"""
+        svc = HttpFilingMixin()
+        response = (
+            "<script language=javascript>alert('案件已保存未提交，您可至【我的申请列表】中编辑后重新提交！');"
+            "location.href='../projflw/index.aspx?&FirstModel=PROJECT&SecondModel=PROJECT003';</script>"
+        )
+        assert svc._assert_http_submit_success(response) is None
+
+    def test_failure_alert_message_is_surfaced(self):
+        svc = HttpFilingMixin()
+        with pytest.raises(RuntimeError, match="案件编号已存在"):
+            svc._assert_http_submit_success("<script>alert('案件编号已存在');</script>")
+
+    def test_failure_alert_inside_full_page(self):
+        svc = HttpFilingMixin()
+        response = "<html><script language=javascript>alert('请选择案件类型！');</script></html>"
+        with pytest.raises(RuntimeError, match="请选择案件类型"):
+            svc._assert_http_submit_success(response)
 
 
 class TestHttpFilingMixinApplyClientPayload:

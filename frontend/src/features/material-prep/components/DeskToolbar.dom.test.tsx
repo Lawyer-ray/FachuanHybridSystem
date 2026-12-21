@@ -141,7 +141,7 @@ describe('DeskToolbar：收件箱槽位', () => {
     expect(within(menu).getByRole('menuitemradio', { name: '全部' }).getAttribute('aria-checked')).toBe('false')
 
     fireEvent.click(within(menu).getByRole('menuitemradio', { name: '一张网' }))
-    expect(onSourceChange).toHaveBeenCalledWith('court_inbox')
+    expect(onSourceChange).toHaveBeenCalledWith('court')
   })
 
   it('当前档位是不可选的历史值（court_sms）时，标题仍写得出来', () => {
@@ -180,7 +180,7 @@ describe('DeskToolbar：收件箱槽位', () => {
   it('同步按钮：按下触发当前档位的同步', () => {
     const run = vi.fn()
     syncMock.useSyncSources.mockReturnValue(syncResult({ run }))
-    renderToolbar('inbox', { source: 'court_inbox' })
+    renderToolbar('inbox', { source: 'court' })
     fireEvent.click(screen.getByRole('button', { name: /同步一张网/ }))
     expect(run).toHaveBeenCalled()
   })
@@ -210,6 +210,16 @@ describe('DeskToolbar：同步完成的提示', () => {
       rerender(<DeskToolbar stage="inbox" slots={toolbarSlotsFor('inbox')} handlers={{ source: 'all' }} />)
     })
     expect(toast.info).toHaveBeenCalledWith('同步仍在后台进行，稍后刷新查看')
+  })
+
+  it('syncing → idle 且有 syncError：直接弹出错误 toast（不静默吞掉）', () => {
+    syncMock.useSyncSources.mockReturnValue(syncResult({ state: 'syncing' }))
+    const { rerender } = renderToolbar('inbox')
+    syncMock.useSyncSources.mockReturnValue(syncResult({ state: 'idle', syncError: '案件邮箱：IMAP 登录失败' }))
+    act(() => {
+      rerender(<DeskToolbar stage="inbox" slots={toolbarSlotsFor('inbox')} handlers={{ source: 'all' }} />)
+    })
+    expect(toast.error).toHaveBeenCalledWith('案件邮箱：IMAP 登录失败')
   })
 
   it('未发起过同步（idle → idle）不提示', () => {

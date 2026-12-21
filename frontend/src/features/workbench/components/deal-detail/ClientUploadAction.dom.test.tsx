@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 /**
- * 「客户上传」卡与生成链接弹窗。
+ * 「客户上传」行内动作与生成链接弹窗（现已并入页头动作区）。
  *
  * 这张卡的全部风险都在弹窗里：链接**只显示一次**、标题空着要拦住、作废要就地更新
  * 那一行。另外两条是落点规则带来的：
  * - 客户上传统一进「客户资料」（日期子目录由后端建），所以前端**不再传**
  *   `target_subpath`——传了反而会让人以为还能挑栏；
- * - 项目没绑定文件夹 → 客户上传无处落地，按钮直接禁用并把原因写在卡上。
+ * - 项目没绑定文件夹 → 客户上传无处落地，按钮直接禁用并把原因写在 tooltip 上。
  */
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +30,7 @@ vi.mock('@/lib/clipboard', () => clipboardMock)
 
 import type { WorkbenchDeal } from '../../types'
 
-import { ClientUploadCard } from './ClientUploadCard'
+import { ClientUploadAction } from './ClientUploadAction'
 
 const deal = {
   id: 42,
@@ -48,32 +48,32 @@ beforeEach(() => {
   clipboardMock.copyText.mockReset()
 })
 
-describe('ClientUploadCard', () => {
+describe('ClientUploadAction', () => {
   it('默认只显示入口，弹窗按需挂载', async () => {
-    render(<ClientUploadCard deal={deal} />)
+    render(<ClientUploadAction deal={deal} />)
 
     expect(screen.getByText('客户上传')).toBeTruthy()
     expect(screen.queryByText('客户上传链接')).toBeNull()
 
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    fireEvent.click(screen.getByText('客户上传'))
 
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
     // 落点不给选：弹窗只说明「会落到 客户资料/<日期>-…」
     expect(screen.getByText(/客户资料\//)).toBeTruthy()
   })
 
-  it('没绑定文件夹：按钮禁用 + 卡上写出原因（不让人填完弹窗才被拒）', async () => {
+  it('没绑定文件夹：按钮禁用 + tooltip 写出原因（不让人填完弹窗才被拒）', async () => {
     apiMock.getContractFolderBinding.mockResolvedValue(null)
-    render(<ClientUploadCard deal={deal} />)
+    render(<ClientUploadAction deal={deal} />)
 
-    await waitFor(() => expect(screen.getByText(/本项目还没绑定文件夹/)).toBeTruthy())
-    const btn = screen.getByText('生成客户上传链接').closest('button') as HTMLButtonElement
-    expect(btn.disabled).toBe(true)
+    const btn = screen.getByText('客户上传').closest('button') as HTMLButtonElement
+    await waitFor(() => expect(btn.disabled).toBe(true))
+    expect(btn.parentElement?.getAttribute('title')).toContain('本项目还没绑定文件夹')
   })
 
   it('标题为空时拦住，不调后端', async () => {
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
 
     const title = await screen.findByDisplayValue('示例委托人')
     fireEvent.change(title, { target: { value: '   ' } })
@@ -87,8 +87,8 @@ describe('ClientUploadCard', () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 1, token: 'tk', status: 'active' })
     clipboardMock.copyText.mockResolvedValue(true)
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
     await screen.findByText('客户上传链接')
 
     fireEvent.click(screen.getByText('生成链接'))
@@ -107,8 +107,8 @@ describe('ClientUploadCard', () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 1, token: 'tk', status: 'active' })
     clipboardMock.copyText.mockResolvedValue(false)
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
     await screen.findByText('客户上传链接')
     fireEvent.click(screen.getByText('生成链接'))
     await screen.findByDisplayValue('https://share/tk')
@@ -121,8 +121,8 @@ describe('ClientUploadCard', () => {
   it('不再传 target_subpath：落点由后端定（客户资料 + 日期子目录）', async () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 2, token: 'x', status: 'active' })
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
     await screen.findByText('客户上传链接')
     fireEvent.click(screen.getByText('生成链接'))
 
@@ -134,8 +134,8 @@ describe('ClientUploadCard', () => {
   it('生成失败贴后端原话', async () => {
     linksMock.createProjectUploadLink.mockRejectedValue(new Error('文件夹未绑定'))
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
     await screen.findByText('客户上传链接')
     fireEvent.click(screen.getByText('生成链接'))
 
@@ -146,8 +146,8 @@ describe('ClientUploadCard', () => {
     apiMock.getContractFolderBinding.mockRejectedValue(new Error('未绑定'))
     linksMock.listProjectUploadLinks.mockRejectedValue(new Error('boom'))
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
 
     expect(await screen.findByText('客户上传链接')).toBeTruthy()
   })
@@ -157,8 +157,8 @@ describe('ClientUploadCard', () => {
       .mockRejectedValueOnce(new Error('500'))
       .mockResolvedValue([{ id: 9, title: '示例已发链接', target_subpath: '', state: 'open' }])
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
 
     const alert = await screen.findByRole('alert')
     expect(alert.textContent).toContain('500')
@@ -173,8 +173,8 @@ describe('ClientUploadCard', () => {
   it('把每个输入都改一遍：标题/说明/有效期都能动（onChange 不能是死回路）', async () => {
     linksMock.createProjectUploadLink.mockResolvedValue({ id: 3, token: 'z', status: 'active' })
 
-    render(<ClientUploadCard deal={deal} />)
-    fireEvent.click(screen.getByText('生成客户上传链接'))
+    render(<ClientUploadAction deal={deal} />)
+    fireEvent.click(screen.getByText('客户上传'))
     await screen.findByText('客户上传链接')
 
     fireEvent.change(screen.getByDisplayValue('示例委托人'), { target: { value: '新标题' } })

@@ -8,8 +8,11 @@ from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db.models import Exists, OuterRef, Q, QuerySet
 from django.forms import ModelForm
-from django.http import Http404, HttpRequest, HttpResponseNotAllowed, JsonResponse
-from django.utils.html import format_html
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllowed, JsonResponse
+from django.middleware.csrf import get_token
+from django.templatetags.static import static
+from django.urls import reverse
+from django.utils.html import format_html, json_script
 from simple_history.admin import SimpleHistoryAdmin
 
 from apps.client.models import Client, ClientIdentityDoc, PropertyClue, PropertyClueAttachment
@@ -20,6 +23,10 @@ from apps.core.admin.mixins import AdminImportExportMixin
 from apps.core.exceptions import ValidationException
 
 logger = logging.getLogger("apps.client")
+
+#: 批量利冲单次上限，与 ``POST /api/v1/contracts/conflicts/check`` 的 MAX_NAMES 对齐。
+#: 超过时提示后返回列表，不静默截断（没查过的当事人被丢掉会被当成「已查过、没冲突」）。
+BATCH_CONFLICT_MAX_NAMES = 20
 
 
 def _get_admin_service() -> Any:
@@ -242,7 +249,7 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
     inlines: list[type[Any]] = []  # type: ignore[misc]
     export_model_name = "client"
     import_required_fields = ("name",)
-    actions = ["export_selected_as_json", "export_all_as_json"]
+    actions = ["export_selected_as_json", "export_all_as_json", "batch_conflict_http_check"]
 
     def get_urls(self) -> list[Any]:  # pragma: no cover
         from django.urls import path
@@ -425,6 +432,84 @@ class ClientAdmin(SimpleHistoryAdmin, AdminImportExportMixin, admin.ModelAdmin):
             messages.SUCCESS,
         )
         return redirect(f"../../{client_id}/change/")
+
+    @admin.action(description="🚨 批量 HTTP 利冲预检（最多 20 名当事人）")
+    def batch_conflict_http_check(self, request: HttpRequest, queryset: QuerySet[Client]) -> Any:
+        """客户列表页批量利冲：返回内联页，由前端一次 POST 调用毫秒级 HTTP 利冲端点。
+
+        只负责“把选中名称交给页面”（Admin 层不直接 new Service）；真正的检索由
+        ``client/client_conflict_modal.js`` 调 ``POST /api/v1/contracts/conflicts/check``。
+        超过上限时不静默截断：提示后返回列表让用户分批重选。
+        """
+        total = queryset.count()
+        if total > BATCH_CONFLICT_MAX_NAMES:
+            self.message_user(
+                request,
+                f"已勾选 {total} 名当事人，超过单次批量利冲上限 {BATCH_CONFLICT_MAX_NAMES} 名；"
+                f"请分批重新选择（每批不超过 {BATCH_CONFLICT_MAX_NAMES} 名）。",
+                messages.ERROR,
+            )
+            return None
+
+        # 不 strip 名称：服务层保留原文作为 OA 精确检索变体（与 conflict_api 口径一致）。
+        names = [name for name in queryset.order_by("pk").values_list("name", flat=True) if name and name.strip()]
+        if not names:
+            self.message_user(request, "所选当事人没有可查询的名称，未进行利冲预检。", messages.WARNING)
+            return None
+
+        changelist_url = reverse("admin:client_client_changelist")
+        return HttpResponse(
+            format_html(
+                """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{}">
+<title>批量利冲预检</title>
+<link rel="stylesheet" href="{}">
+</head>
+<body class="fc-conflict-standalone">
+<div class="fc-conflict-overlay">
+  <div class="fc-conflict-dialog" role="dialog" aria-modal="true" aria-labelledby="batch-conflict-title">
+    <div class="fc-conflict-header">
+      <h2 id="batch-conflict-title">🚨 批量利益冲突预检</h2>
+      <a class="fc-conflict-close" href="{}" aria-label="返回当事人列表">×</a>
+    </div>
+    <div class="fc-conflict-body">
+      <div class="fc-conflict-toolbar">
+        <span>已选当事人：<strong>{}</strong> 名</span>
+        <label>立场：
+          <select id="batch-conflict-side">
+            <option value="PRINCIPAL" selected>我方（委托人）</option>
+            <option value="OPPOSING">对方（对方当事人）</option>
+          </select>
+        </label>
+        <button type="button" id="batch-conflict-requery" class="button">重新查询</button>
+      </div>
+      <div id="batch-conflict-result" class="fc-conflict-result"></div>
+      <div id="batch-conflict-oa-login" class="fc-conflict-oa-login" hidden></div>
+    </div>
+    <div class="fc-conflict-footer">
+      <a class="button" href="{}">返回当事人列表</a>
+    </div>
+  </div>
+</div>
+{}
+<script src="{}?v=1"></script>
+<script>window.FachuanConflictModal.mountBatchFromPage();</script>
+</body>
+</html>""",
+                get_token(request),
+                static("client/admin.css"),
+                changelist_url,
+                len(names),
+                changelist_url,
+                json_script(names, "batch-conflict-names"),
+                static("client/client_conflict_modal.js"),
+            ),
+            content_type="text/html; charset=utf-8",
+        )
 
     @admin.display(description="证件", ordering=None)
     def id_doc_status(self, obj: Client) -> str:

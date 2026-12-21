@@ -44,8 +44,8 @@ class TestMessageSourceModel:
     def test_source_type_choices(self) -> None:
         """来源类型选项"""
         assert SourceType.IMAP == "imap"
-        assert SourceType.COURT_INBOX == "court_inbox"
-        assert SourceType.COURT_SCHEDULE == "court_schedule"
+        assert SourceType.COURT == "court"
+        assert set(SourceType.values) == {"imap", "manual_upload", "court", "client_upload"}
 
     def test_sync_status_choices(self) -> None:
         """同步状态选项"""

@@ -4,7 +4,7 @@ extension CopilotStore {
     /// 唯一会请求 abort 的入口。保留单活槽直到这次会话级请求返回，避免误杀下一轮。
     public func stop() {
         let session = runtime
-        guard let run = session.turn, run.isStreaming, !run.stopRequested, runs.active === session else { return }
+        guard let run = session.turn, run.isStreaming, !run.stopRequested, runs.isActive(session, run) else { return }
         guard run.submitted, let id = session.key.sessionID else {
             cancelBeforeSubmission(session, run)
             return
@@ -53,6 +53,7 @@ extension CopilotStore {
     }
 
     private func settleBubbles(_ session: SessionRuntime, run: SessionRun) {
+        flushPendingStreamText(in: session, run: run)
         session.queuedSteers = []
         for i in session.messages.indices where session.messages[i].localTurn == run.id {
             switch session.messages[i].role {
@@ -107,6 +108,9 @@ extension CopilotStore {
         // 仍在订阅的本轮交给 SSE；取回焦点时不能先插入同一回答的第二个气泡。
         let run = session.turn
         if run?.isStreaming == true { return }
+        // 先把服务端真实的用户消息主键绑回本地提问气泡，避免刚发完一轮的会话在
+        // 刷新历史后仍把提问当成「未落库」，让评审/综合一直卡在缺权威轮次映射。
+        session.messages = TranscriptReconciler.adoptUserServerIDs(session.messages, rows: rows)
         session.messages = TranscriptReconciler.merge(session.messages, rows: rows, superseded: session.superseded)
         guard let run, !run.missingBodies.isEmpty else { return }
         for row in rows where run.missingBodies.contains(row.messageId) && row.role == "assistant" {

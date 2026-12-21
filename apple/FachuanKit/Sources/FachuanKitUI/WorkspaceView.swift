@@ -16,6 +16,35 @@ public struct WorkspaceView: View {
     public let onInsertExcerpt: ((String) -> Void)?
     /// 当前选中的引用载荷；用于在成果区内继续「引用此段 / 作为文字摘录插入」。
     public let sourceCitation: Citation?
+    /// C3：按可信 `(ownerKind, ownerId, subpath)` 拉取原件字节供 PDFKit / QuickLook 预览。
+    public let onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
+    /// C3：本机核验记录（支持 / 不支持 / 需补证），明确标记「仅本机未同步」。
+    public let verificationRecords: [EvidenceVerificationRecord]
+    public let onRecordVerification: ((VerificationDecision, String) -> Void)?
+    /// C4：候选稿预览（逐条采纳 / 保留原文 / 撤回 / 重做）。
+    public let draftPreview: DraftPreview?
+    public let onDraftDecide: ((String, RevisionProposal.Decision) -> Void)?
+    public let onDraftUndo: (() -> Void)?
+    public let onDraftRedo: (() -> Void)?
+    /// C5：显式触发受控写回确认面板（写回默认关闭）。
+    public let writeBackEnabled: Bool
+    public let onRequestWriteBack: (() -> Void)?
+    public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
+    /// 在 Web 标签打开对应合同/案件页面。
+    public let onOpenInWeb: (() -> Void)?
+    /// C6：当前选中文件的版本时间线状态（nil = 还没绑定时不显示面板）。
+    public let snapshotTimeline: SnapshotTimelineState?
+    public let onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)?
+    public let onTimelineRefresh: (() -> Void)?
+    public let onTimelineSelect: ((Int?) -> Void)?
+    public let onTimelineCompare: ((Int) -> Void)?
+    public let onTimelineRestore: ((Int) -> Void)?
+
+    @State private var loadedFile: DownloadedFolderFile?
+    @State private var isLoadingFile = false
+    @State private var fileLoadError: String?
+    @State private var loadedFileKey: String?
+    @State private var draftSaveNotice: String?
 
     public init(
         state: WindowWorkspaceState,
@@ -26,7 +55,24 @@ public struct WorkspaceView: View {
         evidenceScope: SessionScope? = nil,
         onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
         onInsertExcerpt: ((String) -> Void)? = nil,
-        sourceCitation: Citation? = nil
+        sourceCitation: Citation? = nil,
+        onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
+        verificationRecords: [EvidenceVerificationRecord] = [],
+        onRecordVerification: ((VerificationDecision, String) -> Void)? = nil,
+        draftPreview: DraftPreview? = nil,
+        onDraftDecide: ((String, RevisionProposal.Decision) -> Void)? = nil,
+        onDraftUndo: (() -> Void)? = nil,
+        onDraftRedo: (() -> Void)? = nil,
+        writeBackEnabled: Bool = false,
+        onRequestWriteBack: (() -> Void)? = nil,
+        onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
+        onOpenInWeb: (() -> Void)? = nil,
+        snapshotTimeline: SnapshotTimelineState? = nil,
+        onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)? = nil,
+        onTimelineRefresh: (() -> Void)? = nil,
+        onTimelineSelect: ((Int?) -> Void)? = nil,
+        onTimelineCompare: ((Int) -> Void)? = nil,
+        onTimelineRestore: ((Int) -> Void)? = nil
     ) {
         self.state = state
         self.bodyState = bodyState
@@ -37,10 +83,29 @@ public struct WorkspaceView: View {
         self.onQuoteEvidence = onQuoteEvidence
         self.onInsertExcerpt = onInsertExcerpt
         self.sourceCitation = sourceCitation
+        self.onLoadFolderFile = onLoadFolderFile
+        self.verificationRecords = verificationRecords
+        self.onRecordVerification = onRecordVerification
+        self.draftPreview = draftPreview
+        self.onDraftDecide = onDraftDecide
+        self.onDraftUndo = onDraftUndo
+        self.onDraftRedo = onDraftRedo
+        self.writeBackEnabled = writeBackEnabled
+        self.onRequestWriteBack = onRequestWriteBack
+        self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
+        self.onOpenInWeb = onOpenInWeb
+        self.snapshotTimeline = snapshotTimeline
+        self.onSnapshotAnchorChange = onSnapshotAnchorChange
+        self.onTimelineRefresh = onTimelineRefresh
+        self.onTimelineSelect = onTimelineSelect
+        self.onTimelineCompare = onTimelineCompare
+        self.onTimelineRestore = onTimelineRestore
     }
 
     public var body: some View {
         if state.isOpen, let selection = state.selection {
+            let anchor = trustedFileAnchor
+            let anchorKey = anchor.map(fileAnchorKey)
             VStack(alignment: .leading, spacing: 0) {
                 header(selection)
                 Divider().overlay(FachuanColor.border)
@@ -50,6 +115,9 @@ public struct WorkspaceView: View {
             }
             .background(FachuanColor.card)
             .accessibilityIdentifier("workspace.inspector")
+            .task(id: anchorKey) {
+                onSnapshotAnchorChange?(anchor)
+            }
         }
     }
 
@@ -132,34 +200,126 @@ public struct WorkspaceView: View {
         }
     }
 
+    private var trustedFileAnchor: (ownerKind: String, ownerId: Int, subpath: String)? {
+        if case .document(let key) = state.selection?.target, key.isValid {
+            return (key.ownerKind == .caseGroup ? "case" : "contract", key.ownerID, key.subpath)
+        }
+        guard let scope = evidenceScope, scope.kind != .chat, let refId = scope.refId, refId > 0 else {
+            return nil
+        }
+        let candidateSubpath = DocumentKey.trustedSubpath(draftPreview?.documentKey)
+            ?? DocumentKey.trustedSubpath(state.currentRevision?.subpath)
+            ?? DocumentKey.trustedSubpath(state.currentRevision?.filename)
+            ?? DocumentKey.trustedSubpath(sourceCitation?.name)
+        guard let subpath = candidateSubpath, subpath.contains(".") else {
+            return nil
+        }
+        return (scope.kind == .caseGroup ? "case" : "contract", refId, subpath)
+    }
+
+    private func fileAnchorKey(_ anchor: (ownerKind: String, ownerId: Int, subpath: String)) -> String {
+        "\(anchor.ownerKind):\(anchor.ownerId):\(anchor.subpath)"
+    }
+
     @ViewBuilder
     private func originalTab(_ selection: WorkspaceSelection) -> some View {
-        if case .citation = selection.target {
+        let anchor = trustedFileAnchor
+        let currentKey = anchor.map(fileAnchorKey)
+        ScrollView {
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                EvidencePreviewView(
-                    layer: .citationSnapshot,
-                    state: bodyState.isMissing ? .noExcerpt : .excerptOnly,
-                    sourceName: targetTitle,
-                    excerpt: bodyState.text,
-                    anchor: nil
-                )
-                citationActions
-            }
-            .padding(FachuanSpacing.sm)
-        } else {
-            VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                Text(bodyState.isMissing ? "原件尚未打开，先显示本轮节选。" : "已打开原件（只读）")
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                if let text = bodyState.text {
-                    ScrollView { Text(text).font(FachuanType.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                if case .citation = selection.target {
+                    EvidencePreviewView(
+                        layer: loadedFile != nil && loadedFileKey == currentKey ? .authorizedFolderFile : .citationSnapshot,
+                        state: loadedFile != nil && loadedFileKey == currentKey
+                            ? .currentFileUnverifiedVersion
+                            : (bodyState.isMissing ? .noExcerpt : .excerptOnly),
+                        sourceName: targetTitle,
+                        excerpt: bodyState.text,
+                        anchor: nil,
+                        records: verificationRecords,
+                        onRecord: onRecordVerification
+                    )
+                    citationActions
                 } else {
-                    Text("暂无正文，可重试打开原件。")
+                    Text(loadedFile != nil && loadedFileKey == currentKey ? "已打开原件（只读；未确认与引用版本一致）" : "原件尚未打开，可点击下方按钮读取。")
                         .font(FachuanType.small)
                         .foregroundStyle(FachuanColor.mutedForeground)
+                    if let text = bodyState.text {
+                        Text(text).font(FachuanType.body).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+
+                if let anchor, let onLoadFolderFile {
+                    HStack(spacing: FachuanSpacing.sm) {
+                        Button(isLoadingFile ? "正在读取原件…" : (loadedFileKey == currentKey && loadedFile != nil ? "重新读取原件" : "打开原件（PDF / Quick Look）")) {
+                            loadOriginalFile(anchor: anchor, loader: onLoadFolderFile)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isLoadingFile)
+                        if let onOpenInWeb {
+                            Button("在 Web 打开") { onOpenInWeb() }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+
+                if let fileLoadError {
+                    Text(fileLoadError)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.statusRedFg)
+                }
+
+                if let loadedFile, loadedFileKey == currentKey {
+                    NativeFilePreviewView(
+                        file: loadedFile,
+                        searchQuery: bodyState.text ?? sourceCitation?.text
+                    )
+                    .frame(minHeight: 340)
+                }
+
+                if let snapshotTimeline, anchor != nil {
+                    SnapshotTimelineView(
+                        state: snapshotTimeline,
+                        onRefresh: onTimelineRefresh,
+                        onSelect: onTimelineSelect,
+                        onCompare: onTimelineCompare,
+                        onRestore: onTimelineRestore,
+                        onOpenInWeb: onOpenInWeb
+                    )
                 }
             }
-            .padding(FachuanSpacing.md)
+            .padding(FachuanSpacing.sm)
+        }
+        .onChange(of: currentKey) { _, next in
+            if loadedFileKey != next {
+                loadedFile = nil
+                fileLoadError = nil
+                loadedFileKey = nil
+            }
+        }
+    }
+
+    private func loadOriginalFile(
+        anchor: (ownerKind: String, ownerId: Int, subpath: String),
+        loader: @escaping (String, Int, String) async throws -> DownloadedFolderFile
+    ) {
+        let key = fileAnchorKey(anchor)
+        isLoadingFile = true
+        fileLoadError = nil
+        Task { @MainActor in
+            do {
+                let file = try await loader(anchor.ownerKind, anchor.ownerId, anchor.subpath)
+                guard trustedFileAnchor.map(fileAnchorKey) == key else { return }
+                loadedFile = file
+                loadedFileKey = key
+                isLoadingFile = false
+            } catch {
+                guard trustedFileAnchor.map(fileAnchorKey) == key else { return }
+                fileLoadError = "读取原件失败：\(error.localizedDescription)"
+                isLoadingFile = false
+            }
         }
     }
 
@@ -212,23 +372,159 @@ public struct WorkspaceView: View {
         return item
     }
 
-    private var revisionTab: some View {
-        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-            Text(state.currentRevision == nil ? "当前没有待审修订。" : "修订来自工具调用参数，仅作解释，不自动写回。")
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.mutedForeground)
-            if let rewrite = state.currentRevision {
-                DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
-            }
+    private var hasWriteBackHandler: Bool {
+        onRequestStructuredWriteBack != nil || onRequestWriteBack != nil
+    }
+
+    private func triggerWriteBackReview() {
+        if let onRequestStructuredWriteBack {
+            onRequestStructuredWriteBack(buildWriteBackRequest())
+        } else {
+            onRequestWriteBack?()
         }
-        .padding(FachuanSpacing.md)
+    }
+
+    private func buildWriteBackRequest() -> WorkspaceWriteBackRequest {
+        let anchor = trustedFileAnchor
+        let currentKey = anchor.map(fileAnchorKey)
+        let loadedMtime: Double? = {
+            if let loadedFile, loadedFileKey == currentKey {
+                return DocWriteTimestampParser.parseEpochSeconds(loadedFile.lastModified)
+            }
+            if case .document(let key) = state.selection?.target {
+                return DocWriteTimestampParser.parseEpochSeconds(key.baseVersion)
+            }
+            return DocWriteTimestampParser.parseEpochSeconds(draftPreview?.baseVersion)
+        }()
+        let draftText = state.currentDraft?.text ?? draftPreview?.candidate ?? ""
+        if let preview = draftPreview {
+            let patches: [DocApplyBatchRequest.Patch] = preview.items.compactMap { item in
+                guard item.isApplied else { return nil }
+                let orig = item.proposal.original.trimmingCharacters(in: .whitespacesAndNewlines)
+                let cand = item.proposal.candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !orig.isEmpty, !cand.isEmpty else { return nil }
+                return DocApplyBatchRequest.Patch(selection: item.proposal.original, suggested: item.proposal.candidate)
+            }
+            return WorkspaceWriteBackRequest(
+                ownerKind: anchor?.ownerKind ?? "",
+                ownerID: anchor?.ownerId ?? 0,
+                subpath: anchor?.subpath ?? "",
+                baseMtime: loadedMtime,
+                candidateVersion: patches.isEmpty ? nil : preview.draftRevision,
+                adoptedCount: patches.count,
+                unadoptedCount: preview.pendingCount + preview.keptCount,
+                conflictCount: preview.conflictCount,
+                diffSummary: patches.isEmpty
+                    ? "尚未采纳任何可定位修订（请先在「修订」页逐条点采纳；独立新稿请直接复制或另存）"
+                    : preview.comparison.summaryText,
+                patches: patches,
+                draftText: draftText
+            )
+        }
+        if let rewrite = state.currentRevision,
+           !rewrite.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           !rewrite.replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return WorkspaceWriteBackRequest(
+                ownerKind: anchor?.ownerKind ?? "",
+                ownerID: anchor?.ownerId ?? 0,
+                subpath: anchor?.subpath ?? "",
+                baseMtime: loadedMtime,
+                candidateVersion: 1,
+                adoptedCount: 1,
+                unadoptedCount: 0,
+                conflictCount: 0,
+                diffSummary: "单段工具改写候选（原片段 → 改写建议）",
+                patches: [DocApplyBatchRequest.Patch(selection: rewrite.original, suggested: rewrite.replacement)],
+                draftText: draftText
+            )
+        }
+        return WorkspaceWriteBackRequest(
+            ownerKind: anchor?.ownerKind ?? "",
+            ownerID: anchor?.ownerId ?? 0,
+            subpath: anchor?.subpath ?? "",
+            baseMtime: loadedMtime,
+            candidateVersion: nil,
+            adoptedCount: 0,
+            unadoptedCount: 0,
+            conflictCount: 0,
+            diffSummary: "当前草稿无原文定位锚点，仅支持预览/复制/另存，不能直接覆写原 DOCX。",
+            patches: [],
+            draftText: draftText
+        )
+    }
+
+    private var revisionTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+                if let draftPreview {
+                    if hasWriteBackHandler {
+                        HStack {
+                            Spacer(minLength: 0)
+                            Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
+                                triggerWriteBackReview()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    DraftPreviewView(
+                        preview: draftPreview,
+                        onDecide: onDraftDecide,
+                        onUndo: onDraftUndo,
+                        onRedo: onDraftRedo,
+                        onCopy: { fachuanCopy($0) },
+                        onSaveAs: { text in
+                            let name = fachuanDraftSaveName(documentKey: draftPreview.documentKey, draftRevision: draftPreview.draftRevision)
+                            draftSaveNotice = fachuanSaveText(text, suggestedName: name).map { "已另存为 \($0)（不覆盖原文件）" } ?? "已取消另存"
+                        }
+                    )
+                    if let draftSaveNotice {
+                        Text(draftSaveNotice)
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .accessibilityIdentifier("workspace.draft.saveNotice")
+                    }
+                } else if let rewrite = state.currentRevision {
+                    HStack {
+                        Text("修订来自工具调用参数，仅作解释，不自动写回。")
+                            .font(FachuanType.small)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                        Spacer(minLength: 0)
+                        if hasWriteBackHandler {
+                            Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
+                                triggerWriteBackReview()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    DiffView(original: rewrite.original, replacement: rewrite.replacement, filename: rewrite.filename)
+                } else {
+                    Text("当前没有待审修订。可在助手回复的「…」菜单选择「生成候选稿」，或点击工具改写行的修订差异。")
+                        .font(FachuanType.small)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+            }
+            .padding(FachuanSpacing.md)
+        }
     }
 
     private var draftTab: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-            Text("候选稿（本地草稿，仅预览 / 复制 / 另存）")
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
+            HStack {
+                Text("候选稿（本地草稿，仅预览 / 复制 / 另存）")
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                Spacer(minLength: 0)
+                if hasWriteBackHandler {
+                    Button(writeBackEnabled ? "审阅并写回原 DOCX…" : "写回已关闭（设置中开启）") {
+                        triggerWriteBackReview()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(state.currentDraft?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                }
+            }
             if let edit = onEditDraft, let draft = state.currentDraft {
                 TextEditor(text: Binding(get: { draft.text }, set: { edit($0) }))
                     .font(FachuanType.body)
@@ -237,9 +533,29 @@ public struct WorkspaceView: View {
             } else if let draft = state.currentDraft {
                 ScrollView { Text(draft.text).font(FachuanType.body).textSelection(.enabled) }
             } else {
-                Text("暂无草稿正文。")
+                Text("暂无草稿正文。可在助手回复的「…」菜单选择「生成候选稿」。")
                     .font(FachuanType.small)
                     .foregroundStyle(FachuanColor.mutedForeground)
+            }
+            if let draft = state.currentDraft, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                HStack(spacing: FachuanSpacing.sm) {
+                    Button("复制") { fachuanCopy(draft.text) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    Button("另存…") {
+                        let name = fachuanDraftSaveName(documentKey: draftPreview?.documentKey, draftRevision: Int(draft.revision))
+                        draftSaveNotice = fachuanSaveText(draft.text, suggestedName: name).map { "已另存为 \($0)" } ?? "已取消另存"
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Spacer(minLength: 0)
+                }
+                if let draftSaveNotice {
+                    Text(draftSaveNotice)
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("workspace.draft.saveNotice")
+                }
             }
         }
         .padding(FachuanSpacing.md)

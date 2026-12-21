@@ -33,7 +33,7 @@ logger = logging.getLogger("apps.message_hub")
 
 # 转换只搬运文件，不搬运 draft_state：拆分草稿是拆包会话的一部分，
 # 新包应从「未拆」开始（draft_state={} 即 isEmptyDraft）。
-CONVERTIBLE_SOURCE_TYPES = frozenset({"imap", "court_inbox", "court_sms", "court_schedule"})
+CONVERTIBLE_SOURCE_TYPES = frozenset({"imap", "court", "court_sms"})
 
 #: 允许**自动**转材料包的来源类型。只有 IMAP：一张网送达 / 庭审日程的附件会走认案与
 #: 短信流程，材料包与客户上传本身就是终点，它们再自动生成一条材料包只是重复。
@@ -82,7 +82,7 @@ def _download_source_attachment(msg: InboxMessage, part_index: int, filename: st
     """
     from apps.message_hub.services import get_fetcher
 
-    fetcher = get_fetcher(msg.source.source_type)
+    fetcher = get_fetcher(msg.source.source_type, msg.source)
     content, served_name, content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
     return _SourceAttachmentFile(
         content,
@@ -191,6 +191,8 @@ def convert_to_material_pack(msg: InboxMessage, *, uploaded_by: Any = None) -> I
         skip_marks: dict[int, dict[str, str]] = {}
         moved_indexes: set[int] = set()
         for index, att in enumerate(locked.attachments_meta or []):
+            if isinstance(att, dict) and att.get("is_inline"):
+                continue
             part_index = int(att.get("part_index", -1))
             filename = str(att.get("custom_filename") or att.get("original_filename") or att.get("filename") or "")
             try:
@@ -307,12 +309,16 @@ def _has_local_attachments(msg: InboxMessage) -> bool:
     metas = msg.attachments_meta
     if not isinstance(metas, list) or not metas:
         return False
+    has_any = False
     for att in metas:
         if not isinstance(att, dict):
             return False
+        if att.get("is_inline"):
+            continue
+        has_any = True
         if resolve_media_attachment_path(str(att.get("local_path") or "")) is None:
             return False
-    return True
+    return has_any
 
 
 def auto_convert_for_source(source: MessageSource) -> dict[str, int]:

@@ -34,6 +34,37 @@ public struct APIClient: Sendable {
         return try await execute(request)
     }
 
+    /// 原始字节下载（用于受权原件预览，如 `folder-file`）：同样走 401 单飞刷新，并限制最大体量。
+    public func getRaw(
+        _ path: String,
+        query: [String: String] = [:],
+        maxBytes: Int = 50 * 1024 * 1024
+    ) async throws -> (Data, HTTPURLResponse) {
+        let request = makeRequest(method: "GET", path: path, query: query, accept: "*/*")
+        var attempt = try await authorizedRequest(request)
+        var (data, http) = try await perform(attempt)
+
+        if http.statusCode == 401 {
+            let refreshed = try await tokenStore.refreshTokens()
+            attempt = authorizedRequest(request, accessToken: refreshed.access)
+            (data, http) = try await perform(attempt)
+            if http.statusCode == 401 {
+                throw FachuanAPIError.unauthorized
+            }
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            throw FachuanAPIError.http(
+                status: http.statusCode,
+                body: String(decoding: data.prefix(2000), as: UTF8.self)
+            )
+        }
+        guard data.count <= maxBytes else {
+            throw FachuanAPIError.network("文件过大（超过 \(maxBytes / (1024 * 1024))MB），请使用系统浏览器或访达打开")
+        }
+        return (data, http)
+    }
+
     public func post<T: Decodable, B: Encodable>(_ path: String, body: B) async throws -> T {
         let data = try encodeBody(body)
         let request = makeRequest(method: "POST", path: path, body: data)

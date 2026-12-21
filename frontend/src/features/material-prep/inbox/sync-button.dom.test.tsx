@@ -53,9 +53,8 @@ function Harness({ source }: { source: InboxSourceFilter }) {
 
 const SOURCES = [
   { id: 1, source_type: 'imap', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
-  { id: 2, source_type: 'court_inbox', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
-  { id: 3, source_type: 'court_inbox', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
-  { id: 4, source_type: 'court_schedule', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
+  { id: 2, source_type: 'court', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
+  { id: 3, source_type: 'court', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
 ]
 
 beforeEach(() => {
@@ -69,7 +68,7 @@ beforeEach(() => {
 describe('同步按钮可访问名跟随档位', () => {
   it.each([
     ['all', '同步全部'],
-    ['court_inbox', '同步一张网'],
+    ['court', '同步一张网'],
     ['imap', '同步邮箱'],
   ] as const)('%s 档位的可访问名是「%s」', (source, expected) => {
     render(wrap(<Harness source={source} />))
@@ -86,8 +85,8 @@ describe('同步按钮可访问名跟随档位', () => {
 })
 
 describe('同步按钮的调用目标', () => {
-  it('一张网档位只同步 court_inbox 来源', async () => {
-    render(wrap(<Harness source="court_inbox" />))
+  it('一张网档位只同步 court 来源', async () => {
+    render(wrap(<Harness source="court" />))
     fireEvent.click(screen.getByRole('button', { name: /同步一张网/ }))
 
     await waitFor(() => {
@@ -166,14 +165,6 @@ describe('卸载后停止轮询', () => {
 })
 
 describe('档位 → 同步目标映射表', () => {
-  it('日历（court_schedule）不出现在任何具体档位的同步目标里', () => {
-    for (const spec of Object.values(INBOX_SYNC_SPEC)) {
-      if (Array.isArray(spec.target)) {
-        expect(spec.target).not.toContain('court_schedule')
-      }
-    }
-  })
-
   it('全部档位使用 sync-all 通道', () => {
     expect(INBOX_SYNC_SPEC.all.target).toBe('all')
   })

@@ -160,3 +160,56 @@ def to_context_cookie_list(cookies: dict[str, str]) -> list[dict[str, str]]:
     return [
         {"name": name, "value": value, "domain": _DEFAULT_COOKIE_DOMAIN, "path": "/"} for name, value in cookies.items()
     ]
+
+
+def export_client_cookies(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """把 httpx client cookie jar 导出为 Playwright 可写盘格式（保留 domain/path）。
+
+    同名 cookie 可能按不同 domain/path 共存（例如缓存扁平值与域 scoped 值），
+    导出时去重键为 (name, domain, path)。expires 为 None 的会话 cookie 落盘为 -1，
+    供 JtnAuthService.load_cookies 按「永不过期」保留。
+    """
+    exported: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    cookies = getattr(client, "cookies", None)
+    jar = getattr(cookies, "jar", None)
+    if jar is None:
+        return exported
+    for cookie in jar:
+        name = str(getattr(cookie, "name", "") or "").strip()
+        if not name:
+            continue
+        domain = str(getattr(cookie, "domain", "") or "")
+        path = str(getattr(cookie, "path", "/") or "/")
+        key = (name, domain, path)
+        if key in seen:
+            continue
+        seen.add(key)
+        raw_expires = getattr(cookie, "expires", None)
+        expires = -1 if raw_expires is None else raw_expires
+        exported.append(
+            {
+                "name": name,
+                "value": str(getattr(cookie, "value", "") or ""),
+                "domain": domain,
+                "path": path,
+                "expires": expires,
+            }
+        )
+    return exported
+
+
+def flatten_ims_cookies(cookies: list[dict[str, Any]]) -> dict[str, str]:
+    """从 Playwright 格式 cookies 提取 ims.jtn.com 域的 name→value（无域过滤结果为空）。"""
+    flat: dict[str, str] = {}
+    for cookie in cookies:
+        if not isinstance(cookie, dict):
+            continue
+        domain = str(cookie.get("domain") or "").lstrip(".").lower()
+        if domain != _DEFAULT_COOKIE_DOMAIN and not domain.endswith("." + _DEFAULT_COOKIE_DOMAIN):
+            continue
+        name = str(cookie.get("name") or "").strip()
+        if not name:
+            continue
+        flat[name] = str(cookie.get("value") or "")
+    return flat

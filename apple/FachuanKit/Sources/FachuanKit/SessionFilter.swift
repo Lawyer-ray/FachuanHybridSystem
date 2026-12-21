@@ -482,6 +482,14 @@ public extension Notification.Name {
     static let fachuanOpenCommandPalette = Notification.Name("fachuanOpenCommandPalette")
     /// 打开任务中心；`object` 为目标 windowToken。
     static let fachuanOpenTaskCenter = Notification.Name("fachuanOpenTaskCenter")
+    /// 当前窗口打开会话内查找（⌘F）；`object` 为目标 windowToken。
+    static let fachuanFindInSession = Notification.Name("fachuanFindInSession")
+    /// 当前窗口停止正在进行的流式生成（⌘.）；`object` 为目标 windowToken。
+    static let fachuanStopStreaming = Notification.Name("fachuanStopStreaming")
+    /// 当前窗口显示/隐藏成果区检查器（⌘\）；`object` 为目标 windowToken。
+    static let fachuanToggleInspector = Notification.Name("fachuanToggleInspector")
+    /// 切换顶层标签（⌘1 Bot / ⌘2 Web）；`userInfo["tab"]` 为 `"bot"` 或 `"web"`。
+    static let fachuanSwitchTab = Notification.Name("fachuanSwitchTab")
 }
 
 /// 窗口级通知路由：兜底通知必须携带目标窗口令牌（object 与 userInfo 都带），

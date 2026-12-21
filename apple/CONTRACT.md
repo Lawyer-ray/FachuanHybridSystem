@@ -158,7 +158,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 #### 运行、停止与对账（A4）
 
-- `RunRegistry` 属于一次登录，每个已验证 `DraftKey` 投影一个 `SessionRuntime`，`SessionRun` 保存本轮订阅、游标、各栏占位、服务端 `run_id` 映射、用量与回执。首版一个普通订阅槽；可以浏览别的会话，不用取消原订阅模拟并发。
+- `RunRegistry` 属于一次登录，每个已验证 `DraftKey` 投影一个 `SessionRuntime`，`SessionRun` 保存本轮订阅、游标、各栏占位、服务端 `run_id` 映射、用量与回执。支持最多 **3 个不同会话并发流式**（`RunRegistry.maxConcurrent = 3`，同会话不重入）；切去其它会话时不取消原订阅，满槽时展示稳定 ID 的运行态条并提供全部运行中会话切换菜单。流式 `delta`/`thinking` 文本帧采用首帧直出 + 33ms 批合刷写（遇到 `tool_call`/`citations`/`done`/`error`/收尾立即同步冲刷），避免高频重排。
 - 离开已提交的会话不请求中止。用户点 `stop()` 时冻结原会话，上传阶段只取消本地工作；已提交只请求一次 `abort`，返回前锁住发送。`409/not_running` 与超时都查历史，结果未知且没有终帧时不在该会话开启下一轮。
 - `synchronize` 不发业务写请求。仅在有游标时补控制帧，回放不执行 UI 动作、工具、计费或追加 delta；待办按会话和业务 ID 去重。即使没有回放，仍拉历史和待办。已有终帧但正文未到时最多再补查两次，再交给用户手动检查。
 - `TranscriptReconciler` 按服务器 ID 合并已展示消息、最新页和更早页。保留原 SwiftUI ID、旧页、未确认轮及半截正文。不用相同文字匹配用户提问，保留可展开的本地副本。重生成成功且拿到对应正文才替换目标、排除已替代编号；失败仍保留原答。
@@ -312,6 +312,28 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 
 - 原生 Text 选区无法编程获取 → 没有「选中即引用到输入框」浮条；`replace` 走 `@` 引用 / `FolderTreeSheet`。
 - `ui_action` / `ui_snapshot_request` 不在断线回放中重做回执。多栏缺 `agent` 的工具或正文帧不猜栏位。现有回放不是正文续流，多栏断线可能按截断收尾。
-- `/agent/bots`（收件人 / BotWizard）、`/review` 评审、`/synthesis` 综合结论、`/memory` 记忆抽屉未接原生 UI。
+- `/agent/bots` 已有只读清单拉取与快捷切换入口；新建/编辑 BotWizard 与完整 Skill 编辑器仍在 Web 标签完成。
 - iOS 17 的 WebView `<input type="file">` 上传未实现（需 iOS 18.4+ `runOpenPanelWith` 或完整 `UIDocumentPicker` 委托）。
-- 逐件回执、可复用的请求正文与当前订阅只在本次登录内有效。重启不静默重试，不假设上传回执有未声明的有效期，也不按用户文本猜测重复键命中了哪一行。当前轮询只覆盖选中会话；全局任务监控、通知点击路由及正式来源、工具交互另行验收。
+- 逐件回执、可复用的请求正文与当前订阅只在本次登录内有效。重启不静默重试，不假设上传回执有未声明的有效期，也不按用户文本猜测重复键命中了哪一行。
+
+## 2026-12-21 macOS 工作台增强与 C/D 接线
+
+- **桌面三栏与原生原件预览**：macOS 宽屏打开引用或文档时，`BotChatView` 按 `ChatLayout.decide(..., inspectorOpen: workspace.isOpen)` 在右侧常驻展示 `WorkspaceView`（340–460pt），中/窄屏与 iOS 回退为 `.sheet`。`LiveCopilotAPI.fetchFolderFile` 拉取 `GET /cases|contracts/{id}/folder-file`（校验 `DocumentKey.trustedSubpath`、上限 50MB、HTML/SVG 禁内联）；`NativeFilePreviewView` 使用 `PDFKit`（支持节选关键词查找高亮，不拿解析段号当物理页码）与 `QuickLook`（`QLPreviewView`/`QLPreviewController`，临时文件退出即删）。
+- **macOS 壳层修复**：补齐 `⌘F` 菜单命令与窗口令牌过滤，`SessionFindSheet` 支持跳转到目标消息；通知点击自动切回 Bot Tab；注册 `fachuan://` `.onOpenURL`（`session` / `task-center` / `wechat-intake` / `case` / `contract` / `web`）；macOS 隐私遮罩改为跟随系统锁屏（`com.apple.screenIsLocked`）与可选设置 `lockOnInactive`（默认关，不挡双屏对照）；`ComposerNSTextView.paste(_:)` 支持 Finder/微信复制的文件与 JPEG/PNG/TIFF 位图直贴；透传单轮 `turnOutputTokens`/`turnInputTokens`；切换后端/思考强度按服务端 `thinking_levels` 白名单校验防 HTTP 400。
+- **C/D 与跨 Tab 联动接线**：`AppModel` 挂载同源 `LoginCredentials` 驱动的 `LiveMemoryNoteAPI`（含 `GET /agent/memory`、`GET /agent/memory/snapshot`、`POST /agent/memory/notes`、`POST /agent/memory/{id}/confirm`，顶栏与上下文抽屉均走真实异步回执与错误映射）、`LiveReviewSynthesisAPI`（`ReviewTurnMapping.fromCompleteTranscript` 与 Web `fusion.ts` `reviewTurnOf` 同口径：仅完整历史窗口 `noMoreHistory == true` 映射权威轮次，分页未到顶显式阻断；打通 `loadOptions`、已落库评审/综合回读与采纳留痕）与 `LiveDocWorkspaceAPI`；助手消息 `…` 菜单支持「生成候选稿」、工具改写行支持「审阅修订」进入 `DraftPreviewView`（逐条采纳/保留/撤回/重做），`WriteConfirmView` 严格受 `SettingsStore.docWriteBackEnabled`（默认关闭）、可信文件锚、服务端 `base_mtime` 乐观锁与 `WriteReceiptInterpreter` 磁盘写回回执门禁；`BotChatView` 支持 `CaseSituationCard`、侧栏 `BotUsageCard`（`/agent/usage`）、`TaskCenterView` 微信来件自动入卷分区（`/wechat-intake/records`）、专业 Bot 切换（`/agent/bots`）、`WorkspaceView` 本机核验记录（仅本机未同步标记）。
+- **多窗口与菜单栏**：`AppModel.makeSecondaryWindowStore()` 为 macOS 独立办案窗口（`WindowGroup(id: "secondary-bot")`）提供独立 `CopilotStore`（持久化遵循单写者原则：主窗口独占加密 `ProtectedDraftStorage`，辅助窗口草稿仅驻留内存，退登统一吊销）；新增 `MenuBarExtra` 菜单栏待办计数、任务中心触发令牌与剪贴板速问带入。`WebTabView` 支持 `navigationRequest` 同源 SPA 路由跳转，Bot 顶栏与 `ui_action` 失败横幅提供「在 Web 标签打开」。
+- **明确留作后续分期的边界**：OnlyOffice 画布实时 ack、macOS 系统级 `NSServices`/Finder Share Extension 与独立桌宠 `PetApp`。
+- **2026-12-21 晚间补齐（并发流、C6/D5 壳层、体验与细节修复）**：
+  - **A4 多会话并发流（最多 3 槽）与 33ms 流式合帧**：`RunRegistry.maxConcurrent = 3`（同会话互斥、最多 3 个不同会话同时流式），`RunStatus.otherSessionIDs` 与稳定 `RunRegistry.fullSlotStatusID` 驱动 `RunStatusView` 多会话切换菜单；`CopilotStore.activeStreamingSessionIDs` / `hasActiveRuns` 汇入侧栏「运行中」筛选、`MenuBarExtra` 运行计数及 `TaskMonitor` 8s 活跃节奏。流式文本帧 33ms 首帧直出+尾部合帧（控制帧/终帧同步冲刷），流式滚底关闭 `withAnimation`。
+  - **C6 快照时间线与恢复接线**：`SnapshotTimelineController` 标为 `@Observable`，`WorkspaceView` 侦测可信文件锚变化自动绑定 `LiveDocWorkspaceAPI`（`fetchSnapshots`/`compare`/`restoreSnapshot`），在「原文」页渲染 `SnapshotTimelineView`（仅元数据、段落级对照、独立确认恢复、`previous_seq` 撤销），受控写回成功后自动刷新时间线。
+  - **D5 跨设备横幅壳层接线**：`TaskMonitor` 在完整待办快照中统计被其他端处理移除的条目（`peerHandledNoticeCount`），`BotTabView` 在离线/待补查或存在他端已处理提示时投影 `CrossDeviceBannerModel` 给 `BotChatView` 展示 `CrossDeviceBannerView`（支持「立即补查」与「知道了」）。
+  - **单条消息存案件笔记、桌面快捷键与菜单栏直发**：`MessageActions.MessageRowAction` 新增 `.saveAsMemoryNote`，助手消息 `…` 菜单支持预填 `MemoryNoteEditorView`（不截断超长正文、不自动保存）；`FachuanCommands` 补齐 `⌘.` 停止生成、`⌘\` 显示/隐藏成果区、`⌘⇧T` 任务中心、`⌘1`/`⌘2` 切换 Bot/Web；`FachuanMenuBarView` 新增「直接发送」与「带入草稿」。
+  - **6 项细节与竞态修复**：`ComposerNSTextView` 补 macOS IME `hasMarkedText()` 防护与 `textViewDidChangeSelection` 异步上报（消除 `Modifying state during view update` 运行期告警），Finder 文件粘贴全量走 `addAttachments(from:)` 保留被拒提示；`WebViewCoordinator` 修复首次深链打开 Web 标签被 `applyTokens` 冲回 `/` 的竞态；`BotTabView` 修复辅助窗口换号时 `secondaryStore` 未重建问题；`DownloadedFolderFile.loadID` 修复同名文件切换或写回重载后 PDFKit/QuickLook 不刷新的问题；`CaseContextSheet` 明确标注未确认 `fact` 为「待确认判断 / 事实线索」并为确认按钮加防连点状态。
+- **接线复核补丁（2026-12-21 下午）**：
+  - `RewriteArgs` 区分 `subpath`（完整绑定相对路径，经 `DocumentKey.trustedSubpath` 校验）与 `filename`（末段显示名）；候选稿/成果区按 `subpath` 拉原件与定位锚，不再把 `1-合同/采购合同.docx` 退化成 `采购合同.docx` 去请求。
+  - 写回受控链路：`WorkspaceWriteBackRequest` 解析无时区 ISO（本机时区）、`Last-Modified`（RFC-1123）与服务端 `base_mtime`；`folder-file` 响应补 `Last-Modified`；`WriteConfirmModel.requiresReopen` 在回执未确认落盘或请求结果未知时锁住确认键，`WriteConfirmView` 展示回执原文，避免盲重发或虚报成功。
+  - 评审/综合权威轮次：完整窗口（`noMoreHistory == true` 或已加载 `< 200` 条）用 `ReviewTurnMapping.completeTranscriptTurn` 按第几条 user 消息补出服务端轮次（与 Web `fusion.ts` `reviewTurnOf` 同口径），刚发完一轮且本地 user 气泡尚无 serverId 时不再误阻断；`lanesForLastTurn` 取实际参与者。历史刷新会通过 `TranscriptReconciler.adoptUserServerIDs` 回填服务端用户消息主键（保留稳定气泡 ID、不插重复行）。
+  - 任务中心：`TaskCenterModel` 增加 `synthesisJobs`（`SynthesisJobModel.taskCenterRegistration`）与 `sessionScopes` 两个值来源，综合 job 以 `followUpJob` 进入运行中/已结束列表，并按会话归属显示范围与参与案件筛选；`BotTabView` 在 `onDisappear` 摘除 presence、切到 Web 时把 `botVisible` 置 false。
+  - `ui_action`：`CopilotStore.uiActionTargetPath` 解析 `ui_navigate.path` 与 `ui_copilot_open` 业务上下文（三要素齐全才认），失败横幅「在 Web 标签打开」优先落到该目标路径。
+  - 团队案件笔记：`MemoryNoteWire.toMemoryNote()` 复用 `MemoryNoteModel.makeMemoryNote()`（单一映射、案件优先认 case_id）；`MemoryNoteKind.wireKind` 把客户端 `inference` 映射为服务端 `fact`（后端 `AgentMemory.Kind` 没有 `inference`），避免发布 400。
+  - 候选稿另存：`WorkspaceView` 修订/草稿页统一接 `fachuanSaveText`（macOS `NSSavePanel`、iOS 临时文件+分享并清理），不再让 `DraftPreviewView` 的「另存…」永久禁用。

@@ -49,6 +49,34 @@ enum TranscriptReconciler {
         return result
     }
 
+    /// 把服务端最新一页里的 user 消息主键回填到本会话刚发送的本地气泡上。
+    ///
+    /// 正常完成的流只会通过 `done.message_id` 给助手消息带上 serverId；用户消息在落库后
+    /// 没有回执帧，不回填的话当前会话的 `turn` 映射永远停留在「未落库」上，评审/综合会被
+    /// 误阻断到用户重新切会话为止。这里只补 `serverId`，不改气泡稳定 ID、不插入重复行，
+    /// 避免把本人都已经看到的提问折叠成「本地提问副本」。
+    static func adoptUserServerIDs(_ shown: [CopilotMessage], rows: [AgentHistoryMessage]) -> [CopilotMessage] {
+        let serverUsers = rows
+            .filter { $0.messageId > 0 && $0.role.lowercased() == "user" }
+            .sorted { $0.messageId < $1.messageId }
+            .map { (id: $0.messageId, body: Transcript.userBubble(id: "db-\($0.messageId)", content: $0.content).content) }
+        guard !serverUsers.isEmpty else { return shown }
+        var used = Set<Int>()
+        for message in shown where message.role == .user {
+            if let id = message.serverId { used.insert(id) }
+        }
+        var out = shown
+        for index in out.indices where out[index].role == .user && !out[index].isLocalCopy && out[index].serverId == nil {
+            let body = out[index].content.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let hit = serverUsers.first(where: {
+                !used.contains($0.id) && $0.body.trimmingCharacters(in: .whitespacesAndNewlines) == body
+            }) else { continue }
+            out[index].serverId = hit.id
+            used.insert(hit.id)
+        }
+        return out
+    }
+
     private static func updating(_ old: CopilotMessage, with fresh: CopilotMessage) -> CopilotMessage {
         // 流式占位、空落库行、落后的截断快照都不是替换当前内容的证据。
         guard !old.streaming, !fresh.content.isEmpty || old.content.isEmpty else { return old }

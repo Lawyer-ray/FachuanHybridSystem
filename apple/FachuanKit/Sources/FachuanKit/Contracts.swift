@@ -121,8 +121,11 @@ public protocol CopilotAPI: Sendable {
     func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt
     func fetchUsage(days: Int) async throws -> UsageSummary
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries
+    func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile
     func createFolderRef(sessionId: String, kind: String, ownerId: Int, subpath: String) async throws -> AttachmentReceipt
     func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult
+    func fetchWeChatIntakeRecords(limit: Int, status: String?) async throws -> WeChatIntakeRecordsPage
+    func fetchBots() async throws -> [AgentBotSummary]
     func submitUiActionResult(callId: String, outcome: String, code: String, detail: String, observedLocation: String) async throws
     func submitUiSnapshot(
         requestId: String,
@@ -176,11 +179,23 @@ public extension CopilotAPI {
         throw FachuanAPIError.network("未实现")
     }
 
+    func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        throw FachuanAPIError.network("未实现")
+    }
+
     func createFolderRef(sessionId: String, kind: String, ownerId: Int, subpath: String) async throws -> AttachmentReceipt {
         throw FachuanAPIError.network("未实现")
     }
 
     func globalSearch(query: String, limit: Int) async throws -> GlobalSearchResult {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchWeChatIntakeRecords(limit: Int = 20, status: String? = nil) async throws -> WeChatIntakeRecordsPage {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func fetchBots() async throws -> [AgentBotSummary] {
         throw FachuanAPIError.network("未实现")
     }
 

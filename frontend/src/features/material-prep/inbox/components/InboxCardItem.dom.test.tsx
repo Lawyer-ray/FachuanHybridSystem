@@ -25,7 +25,7 @@ function row(over: Partial<InboxRow> = {}): InboxRow {
     id: 1,
     subject: '应诉通知书',
     sender: '北京市朝阳区人民法院',
-    source_type: 'court_inbox',
+    source_type: 'court',
     source_name: '一张网',
     is_read: false,
     received_at: '2026-11-26T09:12:00+08:00',

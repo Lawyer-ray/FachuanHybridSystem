@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -116,10 +116,29 @@ class TestSearchCasesByName:
 
 class TestEnsureNameSearchReady:
     @pytest.mark.asyncio
-    async def test_sets_flag(self, script: JtnCaseImportScript) -> None:
-        with patch.object(script, "_ensure_name_search_playwright_session"):
+    async def test_prewarms_http_without_force_playwright(self, script: JtnCaseImportScript) -> None:
+        with (
+            patch.object(script, "_ensure_name_search_http_session", new=AsyncMock()) as mock_http,
+            patch.object(script, "_ensure_name_search_playwright_session", new=AsyncMock()) as mock_pw,
+        ):
             await script.ensure_name_search_ready()
-            assert script._force_playwright_name_search is True
+
+        mock_http.assert_awaited_once()
+        mock_pw.assert_not_awaited()
+        assert script._force_playwright_name_search is False
+
+    @pytest.mark.asyncio
+    async def test_sso_blocking_error_falls_back_to_playwright(self, script: JtnCaseImportScript) -> None:
+        with (
+            patch.object(
+                script, "_ensure_name_search_http_session", side_effect=RuntimeError("飞连/企微单点登录（二维码）")
+            ),
+            patch.object(script, "_ensure_name_search_playwright_session", new=AsyncMock()) as mock_pw,
+        ):
+            await script.ensure_name_search_ready()
+
+        mock_pw.assert_awaited_once()
+        assert script._force_playwright_name_search is True
 
 
 # ── _emit_progress ────────────────────────────────────────────────────

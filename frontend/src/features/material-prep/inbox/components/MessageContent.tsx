@@ -179,7 +179,7 @@ export function MessageContent({
         )}
         {/* 一张网送达 → 法院短信流程：与「转材料包」并列的第二条去处。
             只在有附件时给：短信流程要靠附件做文书识别，没附件进去只会建一条空记录。 */}
-        {row.source_type === 'court_inbox' && row.has_attachments && (
+        {row.source_type === 'court' && row.has_attachments && (
           <button
             type="button"
             onClick={() => submitToSms.mutate(row.id, { onSuccess: () => onSubmittedToSms?.() })}
@@ -204,7 +204,9 @@ export function MessageContent({
           </button>
         )}
         {packId == null && !canConvert(row) && (
-          <p className="text-meta text-muted-foreground">这条消息没有附件，无可拆分材料。</p>
+          <p className="text-meta text-muted-foreground">
+            {row.source_type === 'court' ? '这是一条法院通知，无附件。' : '这条消息没有附件，无可拆分材料。'}
+          </p>
         )}
       </div>
 

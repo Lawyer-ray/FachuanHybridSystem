@@ -54,7 +54,7 @@ function row(over: Partial<InboxRow> & { id: number }): InboxRow {
   const now = new Date().toISOString()
   return {
     source_name: '一张网收件箱',
-    source_type: 'court_inbox',
+    source_type: 'court',
     subject: '（20XX）粤0606执保XXXX号 - 送达回证',
     sender: '某某人民法院',
     recipient: '',
