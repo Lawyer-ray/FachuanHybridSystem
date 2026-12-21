@@ -1,0 +1,181 @@
+using Fachuan.Core;
+using Xunit;
+
+namespace Fachuan.Core.Tests;
+
+public class CopilotStoreTests
+{
+    private static (CopilotStore Store, FakeCopilotApi Api, AuthManager Auth) Make()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(), new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var store = new CopilotStore(api, auth);
+        return (store, api, auth);
+    }
+
+    private static SseFrame Frame(string type, Action<AgentStreamEvent>? configure = null)
+    {
+        var evt = new AgentStreamEvent { EventType = type };
+        configure?.Invoke(evt);
+        return new SseFrame { Event = evt };
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, int timeoutMs = 3000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        Assert.True(condition(), "condition not met in time");
+    }
+
+    [Fact]
+    public async Task LoadSessionsPopulatesList()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "会话一" });
+        await store.LoadSessionsAsync();
+        Assert.Single(store.Sessions);
+        Assert.Equal("会话一", store.Sessions[0].Title);
+    }
+
+    [Fact]
+    public async Task SelectSessionLoadsHistoryAsBubbles()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "会话一" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 1, Role = "user", Content = "问题" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 2, Role = "assistant", Content = "回答" });
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        Assert.Equal("s-1", store.ActiveSessionId);
+        Assert.Equal(2, store.Messages.Count);
+        Assert.Equal(MessageRole.User, store.Messages[0].Role);
+        Assert.Equal(MessageRole.Assistant, store.Messages[1].Role);
+        Assert.Equal("回答", store.Messages[1].Content);
+    }
+
+    [Fact]
+    public async Task SendStreamsDeltasIntoAssistantBubbleAndCloses()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "会话一" });
+        api.Stream.Add(Frame("delta", e => e.Content = "你"));
+        api.Stream.Add(Frame("delta", e => e.Content = "好"));
+        api.Stream.Add(Frame("usage", e => { e.OutputTokens = 5; e.InputTokens = 10; }));
+        api.Stream.Add(Frame("done", e => { e.MessageId = 77; e.FinishReason = "ok"; e.ContextUsedTokens = 12; e.ContextTotalTokens = 100; }));
+
+        await store.SelectSessionAsync("s-1");
+        var sent = await store.SendAsync("问一下");
+        Assert.True(sent);
+        await WaitUntil(() => !store.IsStreaming && store.Messages.Any(m => m.ServerId == 77));
+
+        var user = store.Messages.First(m => m.Role == MessageRole.User);
+        var assistant = store.Messages.Last(m => m.Role == MessageRole.Assistant);
+        Assert.Equal("问一下", user.Content);
+        Assert.Equal("你好", assistant.Content);
+        Assert.Equal(77, assistant.ServerId);
+        Assert.Equal("ok", assistant.FinishReason);
+        Assert.Equal(12, store.ContextUsedTokens);
+        Assert.Equal(100, store.ContextTotalTokens);
+        Assert.Equal(5, store.TurnUsage.Output);
+        Assert.Equal(10, store.TurnUsage.Input);
+        Assert.Equal("问一下", api.LastSentMessage);
+        Assert.NotNull(api.LastIdempotencyKey);
+    }
+
+    [Fact]
+    public async Task SendCreatesSessionWhenNoneActive()
+    {
+        var (store, api, _) = Make();
+        api.Stream.Add(Frame("done", e => e.MessageId = 5));
+        var sent = await store.SendAsync("你好");
+        Assert.True(sent);
+        Assert.True(api.CreateSessionCalled);
+        Assert.Equal("s-new", store.ActiveSessionId);
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task ApprovalRequestRaisesPendingCardAndApproveClearsIt()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("approval_request", e =>
+        {
+            e.ApprovalId = "ap-1";
+            e.SessionId = "s-1";
+            e.ToolName = "rewrite";
+            e.RiskLevel = "high";
+        }));
+        api.Stream.Add(Frame("done", e => e.MessageId = 9));
+        await store.SelectSessionAsync("s-1");
+        await store.SendAsync("写回");
+        await WaitUntil(() => store.Approvals.Count == 1);
+        Assert.Equal("ap-1", store.Approvals[0].ApprovalId);
+
+        await store.ApproveAsync("ap-1", true, null);
+        Assert.Empty(store.Approvals);
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task StopRequestsServerAbortAndCancelsStream()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.StreamGate = new TaskCompletionSource();
+        await store.SelectSessionAsync("s-1");
+        await store.SendAsync("long");
+        await Task.Delay(50);
+        await store.StopAsync();
+        Assert.True(api.AbortCalled);
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task StreamErrorSetsLastError()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.StreamError = FachuanException.Http(500);
+        await store.SelectSessionAsync("s-1");
+        await store.SendAsync("x");
+        await WaitUntil(() => !store.IsStreaming && store.LastError != null);
+        Assert.Contains("500", store.LastError);
+        Assert.DoesNotContain("secret", store.LastError);
+    }
+
+    [Fact]
+    public async Task EmptySendIsIgnored()
+    {
+        var (store, _, _) = Make();
+        Assert.False(await store.SendAsync("   "));
+    }
+
+    [Fact]
+    public async Task DeleteSessionRemovesItAndSwitchesActive()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "一" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2", Title = "二" });
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        await store.DeleteSessionAsync("s-1");
+        Assert.Single(store.Sessions);
+        Assert.Equal("s-2", store.ActiveSessionId);
+    }
+
+    [Fact]
+    public async Task RateUpdatesMessageRating()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 5, Role = "assistant", Content = "答" });
+        await store.SelectSessionAsync("s-1");
+        await store.RateAsync(5, "up");
+        Assert.Equal("up", store.Messages[0].Rating);
+    }
+}

@@ -1,0 +1,31 @@
+<Application
+    x:Class="Fachuan.Shell.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <controls:XamlControlsResources />
+            </ResourceDictionary.MergedDictionaries>
+            <!-- Design tokens mapped from frontend/src/index.css (light theme). -->
+            <SolidColorBrush x:Key="FachuanBackground" Color="#FAFAFA" />
+            <SolidColorBrush x:Key="FachuanForeground" Color="#18181B" />
+            <SolidColorBrush x:Key="FachuanCard" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanMuted" Color="#F4F4F5" />
+            <SolidColorBrush x:Key="FachuanMutedForeground" Color="#71717A" />
+            <SolidColorBrush x:Key="FachuanBorder" Color="#E4E4E7" />
+            <SolidColorBrush x:Key="FachuanPrimary" Color="#18181B" />
+            <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanDestructive" Color="#EF4444" />
+            <SolidColorBrush x:Key="FachuanUserBubble" Color="#E8E8EC" />
+            <SolidColorBrush x:Key="FachuanAssistantBubble" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanToolBubble" Color="#F4F4F5" />
+            <SolidColorBrush x:Key="FachuanSidebar" Color="#F4F4F5" />
+            <SolidColorBrush x:Key="FachuanSidebarActive" Color="#E4E4E7" />
+            <SolidColorBrush x:Key="FachuanSuccess" Color="#16A34A" />
+            <SolidColorBrush x:Key="FachuanWarning" Color="#D97706" />
+            <FontFamily x:Key="FachuanMono">Cascadia Mono,Consolas,monospace</FontFamily>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
