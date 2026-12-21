@@ -60,7 +60,7 @@ export function CaseDetailPage() {
     today,
   } = d
 
-  const [tab, setTab] = useState<CaseDetailTab>('logs')
+  const [tab, setTab] = useState<CaseDetailTab>('overview')
   const [logOpen, setLogOpen] = useState(false)
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   const [caseActionsOpen, setCaseActionsOpen] = useState(false)
@@ -124,7 +124,7 @@ export function CaseDetailPage() {
 
   // 同路由切案件（/cases/1 → /cases/2）：页签与旧画布状态不带到新案件上
   useEffect(() => {
-    setTab('logs')
+    setTab('overview')
     setLogOpen(false)
     setImmersive(false)
     setPicked(null)
@@ -157,6 +157,7 @@ export function CaseDetailPage() {
         rawName={raw.name}
         contractId={contractId}
         contractName={contractName}
+        siblings={siblingCases}
         onDraft={() => draft.openFor(caseId)}
         onOpenActions={contractId != null ? () => setCaseActionsOpen(true) : undefined}
         onLinkPrevious={() => setLinkOpen(true)}
@@ -195,10 +196,12 @@ export function CaseDetailPage() {
           tab={tab}
           onTab={setTab}
           caseId={caseId}
+          raw={raw}
+          contract={d.contract ?? null}
+          onChanged={onScheduleChanged}
           logOpen={logOpen}
           onToggleLog={() => setLogOpen((v) => !v)}
           onLogClose={() => setLogOpen(false)}
-          onScheduleChanged={onScheduleChanged}
           entries={entries}
           onOpenAttachment={openAttachment}
           onOpenFile={openCaseFile}

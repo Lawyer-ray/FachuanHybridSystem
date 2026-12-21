@@ -24,6 +24,23 @@ const api = vi.hoisted(() => ({
   createCaseLog: vi.fn(),
   parseScheduleText: vi.fn(),
   listCaseRuns: vi.fn(),
+  getCaseReadiness: vi.fn(),
+  getCaseMaterialStatus: vi.fn(),
+  checkCaseConflict: vi.fn(),
+  listCaseTemplateBindings: vi.fn(),
+  listAvailableCaseTemplates: vi.fn(),
+  bindCaseTemplate: vi.fn(),
+  unbindCaseTemplate: vi.fn(),
+  generateCaseTemplateDoc: vi.fn(),
+  updateCase: vi.fn(),
+  createCaseNumber: vi.fn(),
+  deleteCaseNumber: vi.fn(),
+  createCaseParty: vi.fn(),
+  updateCaseParty: vi.fn(),
+  deleteCaseParty: vi.fn(),
+  deleteCaseAssignment: vi.fn(),
+  updateCaseLog: vi.fn(),
+  deleteCaseLog: vi.fn(),
 }))
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -229,6 +246,33 @@ beforeEach(() => {
     files: [{ name: '起诉状.pdf', subpath: '起诉状.pdf', size: 2048, modified_at: '2025-03-18T10:00:00' }],
   })
   api.listReminderTypes.mockResolvedValue([{ value: 'other', label: '其他' }])
+  api.getCaseReadiness.mockResolvedValue({
+    case_id: 11,
+    stage: '一审',
+    mode: 'filing',
+    passed: 1,
+    total: 2,
+    ready: false,
+    checks: [
+      { key: 'party', label: '主体适格', ok: true, detail: '已填当事人', field: 'parties' },
+      { key: 'jurisdiction', label: '管辖条件', ok: false, detail: '需确认管辖法院', field: 'supervising_authorities' },
+    ],
+  })
+  api.getCaseMaterialStatus.mockResolvedValue({
+    case_id: 11,
+    ok_count: 1,
+    need_count: 2,
+    missing_count: 1,
+    stale_count: 0,
+    ready: false,
+    slots: [
+      { key: 'contract', label: '借款/主合同', status: 'ok', file_names: ['借款合同.pdf'], reason: '' },
+      { key: 'iou', label: '借据或放款凭证', status: 'miss', file_names: [], reason: '未找到含「借据/放款凭证」字样的材料' },
+    ],
+  })
+  api.listCaseTemplateBindings.mockResolvedValue({ categories: [], total_count: 0 })
+  api.listAvailableCaseTemplates.mockResolvedValue([])
+  api.checkCaseConflict.mockResolvedValue({ case_id: 11, checked_parties: 2, hits: [], blocked: false })
 })
 
 afterEach(() => {
@@ -271,18 +315,38 @@ describe('CaseDetailPage 加载与页头', () => {
   })
 })
 
-describe('CaseDetailPage 页签', () => {
-  it('默认展示日志时间轴（含日志正文）与页签条', async () => {
+describe('CaseDetailPage 概览与页签', () => {
+  it('默认展示概览页签：就绪度 / 材料齐备度 / 利冲 / 基本信息 / 案号 / 当事人 / 律师都在，页签条有六个页签', async () => {
     setupUi()
-    expect(await screen.findByText('收到法院送达的开庭传票')).toBeTruthy()
-    for (const label of ['日志', '卷宗', '证据', '回传核对']) {
+    expect(await screen.findByText('案件就绪度')).toBeTruthy()
+    expect(screen.getByText('材料齐备度')).toBeTruthy()
+    expect(screen.getByText('利益冲突预检')).toBeTruthy()
+    expect(screen.getByText('基本信息')).toBeTruthy()
+    expect(screen.getByText(/案号 · 1/)).toBeTruthy()
+    expect(screen.getAllByText(/当事人 · 2/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/办案律师 · 1/).length).toBeGreaterThan(0)
+    for (const label of ['概览', '日志', '卷宗', '证据', '回传核对', '文书模板']) {
       expect(screen.getByRole('button', { name: label })).toBeTruthy()
     }
   })
 
-  it('切到「卷宗」展示文件夹内容；切到「证据」挂证据面板；切到「回传核对」挂核对卡', async () => {
+  it('就绪度卡展示校验项与「有缺口 / 就绪」徽标；材料齐备度卡展示槽位状态', async () => {
     setupUi()
-    await screen.findByText('收到法院送达的开庭传票')
+    expect(await screen.findByText('有缺口')).toBeTruthy()
+    expect(screen.getByText(/起诉条件 · 1 项未通过（已过 1\/2）/)).toBeTruthy()
+    expect(screen.getByText('管辖条件')).toBeTruthy()
+    expect(await screen.findByText('缺 1 项')).toBeTruthy()
+    expect(screen.getByText('齐全')).toBeTruthy()
+    expect(screen.getByText('缺件')).toBeTruthy()
+  })
+
+  it('切到「日志」展示时间轴与日志编辑/删除入口；「卷宗」「证据」「回传核对」「文书模板」各自挂对应面板', async () => {
+    setupUi()
+    await screen.findByText('案件就绪度')
+
+    fireEvent.click(screen.getByRole('button', { name: '日志' }))
+    expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
+    expect(screen.getByTitle('编辑这条日志')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: '卷宗' }))
     expect(await screen.findByText('起诉状.pdf')).toBeTruthy()
@@ -292,11 +356,14 @@ describe('CaseDetailPage 页签', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '回传核对' }))
     expect(await screen.findByTestId('verify-card')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '文书模板' }))
+    expect(await screen.findByText('案件文书模板 · 0')).toBeTruthy()
   })
 
   it('「＋ 记日志」展开 QuickCapture，Esc/收起后消失', async () => {
     setupUi()
-    await screen.findByText('收到法院送达的开庭传票')
+    await screen.findByText('案件就绪度')
     expect(screen.queryByTestId('quick-capture')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /记日志/ }))
     expect(screen.getByTestId('quick-capture')).toBeTruthy()
@@ -306,7 +373,7 @@ describe('CaseDetailPage 页签', () => {
 
   it('点卷宗文件在右栏文档栏打开 OnlyOffice（kind=case 通道，URL 落 /cases/11）', async () => {
     setupUi()
-    await screen.findByText('收到法院送达的开庭传票')
+    await screen.findByText('案件就绪度')
     fireEvent.click(screen.getByRole('button', { name: '卷宗' }))
     fireEvent.click(await screen.findByText('起诉状.pdf'))
     const office = await screen.findByTestId('office-view')
@@ -324,7 +391,7 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     expect(siblingLinks[0]!.getAttribute('href')).toBe('/cases/12')
     expect(screen.getByText('办案律师')).toBeTruthy()
     expect(screen.getAllByText('某银行').length).toBeGreaterThan(0)
-    expect(screen.getByText('我方')).toBeTruthy()
-    expect(screen.getByText('对方')).toBeTruthy()
+    expect(screen.getAllByText('我方').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('对方').length).toBeGreaterThan(0)
   })
 })

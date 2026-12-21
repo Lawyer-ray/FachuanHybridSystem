@@ -76,6 +76,7 @@ export function useCaseDetail(rawId: string | undefined) {
     dealCase,
     siblings,
     deal,
+    contract: contractQ.data ?? null,
     contractId,
     contractName: deal?.client || contractQ.data?.name || (contractId != null ? `项目 #${contractId}` : ''),
     reminders,

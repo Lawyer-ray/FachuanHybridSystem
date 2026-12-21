@@ -1,6 +1,6 @@
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 
-import { projectDetail, projectEdit } from '@/app/paths'
+import { caseDetail, projectDetail, projectEdit } from '@/app/paths'
 import { caseMetaParts, crumbName } from '../deal-detail/detail-domain'
 import { ActionButton, CaseNo, MetaLine } from '../deal-detail/ui'
 import type { DealCase } from '../../types'
@@ -18,6 +18,7 @@ export function CaseDetailHeader({
   rawName,
   contractId,
   contractName,
+  siblings = [],
   onDraft,
   onOpenActions,
   onLinkPrevious,
@@ -26,10 +27,13 @@ export function CaseDetailHeader({
   rawName: string
   contractId: number | null
   contractName: string
+  /** 同项目其他案件（可选）：页头给一个下拉直接切换，不必回右栏卡片再点 */
+  siblings?: Array<{ id: number; name: string; proc: string; done: boolean }>
   onDraft: () => void
   onOpenActions?: () => void
   onLinkPrevious: () => void
 }) {
+  const navigate = useNavigate()
   const metaParts = caseMetaParts(c)
   return (
     <header className="mb-4">
@@ -61,7 +65,25 @@ export function CaseDetailHeader({
             {rawName}
           </h1>
         </div>
-        <div className="ml-auto flex flex-wrap gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
+        <div className="ml-auto flex flex-wrap items-center gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
+          {siblings.length > 0 && (
+            <select
+              aria-label="切换到同项目其他案件"
+              title="同项目其他案件：切换后直接打开那一案的独立页"
+              value=""
+              onChange={(e) => {
+                if (e.target.value) void navigate(caseDetail(Number(e.target.value)))
+              }}
+              className="h-[27px] max-w-[220px] rounded-card border border-border bg-card px-2 text-meta text-secondary-foreground outline-none focus-visible:border-ring"
+            >
+              <option value="">同项目其他案件（{siblings.length}）</option>
+              {siblings.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.proc} · {s.name}
+                </option>
+              ))}
+            </select>
+          )}
           <ActionButton dark sm title="按文书类型起草一份新文书，落进本案文件夹" onClick={onDraft}>
             ＋ 生成文书
           </ActionButton>
