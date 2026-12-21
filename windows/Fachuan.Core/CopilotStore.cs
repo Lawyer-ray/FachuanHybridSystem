@@ -1,0 +1,572 @@
+namespace Fachuan.Core;
+
+public enum StoreEvent
+{
+    Sessions,
+    Messages,
+    Approvals,
+    Questions,
+    StreamStarted,
+    StreamFinished,
+    Error,
+}
+
+/// <summary>
+/// Session / message / send / stop / approval state. UI subscribes to
+/// <see cref="Changed"/> and reads the snapshot properties on the UI thread.
+/// All mutations happen under <see cref="_lock"/>; async work hops back to the
+/// captured synchronization context when present.
+/// </summary>
+public sealed class CopilotStore : IDisposable
+{
+    private readonly ICopilotApi _api;
+    private readonly AuthManager _auth;
+    private readonly object _lock = new();
+    private readonly SynchronizationContext? _sync;
+    private CancellationTokenSource? _streamCts;
+    private long _streamGeneration;
+    private long _sessionsRequest;
+    private long _historyRequest;
+
+    public event Action<StoreEvent>? Changed;
+
+    public CopilotStore(ICopilotApi api, AuthManager auth)
+    {
+        _api = api;
+        _auth = auth;
+        _sync = SynchronizationContext.Current;
+    }
+
+    // MARK: - Snapshot state
+
+    public List<AgentSession> Sessions { get; private set; } = new();
+    public List<CopilotMessage> Messages { get; private set; } = new();
+    public List<PendingApproval> Approvals { get; private set; } = new();
+    public List<PendingQuestion> Questions { get; private set; } = new();
+    public List<BackendOption> Backends { get; private set; } = new();
+    public string? ActiveSessionId { get; private set; }
+    public bool IsStreaming { get; private set; }
+    public bool IsLoadingHistory { get; private set; }
+    public bool IsSubmitting { get; private set; }
+    public string? LastError { get; private set; }
+    public string? ErrorMessage { get; private set; }
+    public long? ContextUsedTokens { get; private set; }
+    public long? ContextTotalTokens { get; private set; }
+    public string DraftText { get; private set; } = "";
+    public bool HasMoreHistory { get; private set; } = true;
+
+    /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>
+    public (long Output, long Input, long CacheRead, long CacheWrite) TurnUsage { get; private set; }
+
+    // MARK: - Sync helpers
+
+    private void Raise(StoreEvent evt)
+    {
+        if (_sync != null) _sync.Post(_ => Changed?.Invoke(evt), null);
+        else Changed?.Invoke(evt);
+    }
+
+    private void SetError(string? message, string? code = null)
+    {
+        LastError = message;
+        if (message != null) ErrorMessage = message;
+        _ = code;
+    }
+
+    public void DismissError()
+    {
+        LastError = null;
+        ErrorMessage = null;
+    }
+
+    public void SetDraftText(string text) => DraftText = text;
+
+    // MARK: - Sessions
+
+    public async Task LoadSessionsAsync(CancellationToken ct = default)
+    {
+        var request = Interlocked.Increment(ref _sessionsRequest);
+        try
+        {
+            var sessions = await _api.ListSessionsAsync(null, ct);
+            if (request != Interlocked.Read(ref _sessionsRequest)) return;
+            lock (_lock)
+            {
+                Sessions = sessions;
+            }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task SelectSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(sessionId)) return;
+        var previous = ActiveSessionId;
+        if (previous != sessionId && IsStreaming)
+        {
+            // Leaving a committed session does not abort the run; the stream
+            // keeps targeting the old session and its events are discarded
+            // when they no longer match.
+            _streamGeneration++;
+        }
+        ActiveSessionId = sessionId;
+        Messages = new List<CopilotMessage>();
+        Approvals = new List<PendingApproval>();
+        Questions = new List<PendingQuestion>();
+        ContextUsedTokens = null;
+        ContextTotalTokens = null;
+        HasMoreHistory = true;
+        IsLoadingHistory = true;
+        Raise(StoreEvent.Messages);
+
+        var request = Interlocked.Increment(ref _historyRequest);
+        try
+        {
+            var rows = await _api.FetchHistoryAsync(sessionId, 200, null, ct);
+            if (request != Interlocked.Read(ref _historyRequest)) return;
+            lock (_lock)
+            {
+                Messages = Transcript.HistoryToMessages(rows);
+                HasMoreHistory = rows.Count >= 200;
+                if (Messages.Count > 0)
+                {
+                    var last = Messages.LastOrDefault(m => m.Role == MessageRole.Assistant);
+                    if (last != null)
+                    {
+                        ContextUsedTokens = last.ContextUsedTokens;
+                        ContextTotalTokens = last.ContextTotalTokens;
+                    }
+                }
+            }
+            IsLoadingHistory = false;
+            Raise(StoreEvent.Messages);
+        }
+        catch (FachuanException e)
+        {
+            IsLoadingHistory = false;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task LoadOlderHistoryAsync(CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (string.IsNullOrEmpty(sessionId) || !HasMoreHistory || IsLoadingHistory) return;
+        var firstId = Messages.FirstOrDefault(m => m.ServerId != null)?.ServerId;
+        if (firstId == null)
+        {
+            HasMoreHistory = false;
+            return;
+        }
+        IsLoadingHistory = true;
+        Raise(StoreEvent.Messages);
+        try
+        {
+            var rows = await _api.FetchHistoryAsync(sessionId, 200, firstId, ct);
+            if (ActiveSessionId != sessionId) return;
+            lock (_lock)
+            {
+                var older = Transcript.HistoryToMessages(rows);
+                var existingIds = Messages.Where(m => m.ServerId != null).Select(m => m.ServerId!.Value).ToHashSet();
+                var merged = older.Where(m => m.ServerId == null || !existingIds.Contains(m.ServerId.Value)).ToList();
+                merged.AddRange(Messages);
+                Messages = merged;
+                HasMoreHistory = rows.Count >= 200;
+            }
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+        finally
+        {
+            IsLoadingHistory = false;
+            Raise(StoreEvent.Messages);
+        }
+    }
+
+    public async Task<AgentSession?> CreateSessionAsync(string? title = null, string? agentKind = null,
+        SessionScope? scope = null, CancellationToken ct = default)
+    {
+        try
+        {
+            var session = await _api.CreateSessionAsync(title ?? "", agentKind, scope ?? SessionScope.Chat(), ct);
+            await LoadSessionsAsync(ct);
+            if (!string.IsNullOrEmpty(session.SessionId))
+            {
+                await SelectSessionAsync(session.SessionId, ct);
+            }
+            return session;
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return null;
+        }
+    }
+
+    public async Task RenameSessionAsync(string sessionId, string title, CancellationToken ct = default)
+    {
+        try
+        {
+            var updated = await _api.RenameSessionAsync(sessionId, title, ct);
+            lock (_lock)
+            {
+                for (var i = 0; i < Sessions.Count; i++)
+                {
+                    if (Sessions[i].SessionId == sessionId)
+                    {
+                        Sessions[i] = updated;
+                        break;
+                    }
+                }
+            }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task DeleteSessionAsync(string sessionId, CancellationToken ct = default)
+    {
+        try
+        {
+            await _api.DeleteSessionAsync(sessionId, ct);
+            lock (_lock)
+            {
+                Sessions = Sessions.Where(s => s.SessionId != sessionId).ToList();
+            }
+            if (ActiveSessionId == sessionId)
+            {
+                ActiveSessionId = Sessions.FirstOrDefault()?.SessionId;
+                Messages = ActiveSessionId == null ? new List<CopilotMessage>() : new List<CopilotMessage>();
+                if (ActiveSessionId != null) await SelectSessionAsync(ActiveSessionId, ct);
+            }
+            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.Messages);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task LoadBackendsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var backends = await _api.FetchBackendsAsync(ct);
+            lock (_lock)
+            {
+                Backends = backends;
+            }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (FachuanException)
+        {
+            // Backend list failure is non-fatal; sending still uses defaults.
+        }
+    }
+
+    // MARK: - Pending approvals / questions
+
+    public async Task LoadPendingAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var approvals = await _api.PendingApprovalsAsync(ct);
+            var questions = await _api.PendingQuestionsAsync(ct);
+            var active = ActiveSessionId;
+            lock (_lock)
+            {
+                Approvals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
+                Questions = questions.Where(q => active == null || q.SessionId == active).ToList();
+            }
+            Raise(StoreEvent.Approvals);
+            Raise(StoreEvent.Questions);
+        }
+        catch (FachuanException)
+        {
+            // Pending pull is best-effort; the stream still delivers live cards.
+        }
+    }
+
+    public async Task ApproveAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await _api.DecideApprovalAsync(approvalId, approved, reason, ct);
+            if (!result.Success)
+            {
+                SetError(result.Error ?? "审批失败");
+                Raise(StoreEvent.Error);
+                return;
+            }
+            lock (_lock)
+            {
+                Approvals = Approvals.Where(a => a.ApprovalId != approvalId).ToList();
+            }
+            Raise(StoreEvent.Approvals);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task AnswerAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await _api.AnswerQuestionAsync(questionId, answers, skipped, ct);
+            if (!result.Success)
+            {
+                SetError(result.Error ?? "提交失败");
+                Raise(StoreEvent.Error);
+                return;
+            }
+            lock (_lock)
+            {
+                Questions = Questions.Where(q => q.QuestionId != questionId).ToList();
+            }
+            Raise(StoreEvent.Questions);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    public async Task RateAsync(long messageId, string rating, CancellationToken ct = default)
+    {
+        try
+        {
+            await _api.RateMessageAsync(messageId, rating, ct);
+            lock (_lock)
+            {
+                var msg = Messages.FirstOrDefault(m => m.ServerId == messageId);
+                if (msg != null) msg.Rating = rating == "none" ? null : rating;
+            }
+            Raise(StoreEvent.Messages);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+    }
+
+    // MARK: - Send / stream / stop
+
+    public async Task<bool> SendAsync(string text, IReadOnlyList<AgentSpec>? agents = null, CancellationToken ct = default)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length == 0 || IsStreaming || IsSubmitting) return false;
+
+        IsSubmitting = true;
+        SetError(null);
+        try
+        {
+            var sessionId = ActiveSessionId;
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
+                sessionId = created.SessionId;
+                ActiveSessionId = sessionId;
+                await LoadSessionsAsync(ct);
+                Raise(StoreEvent.Sessions);
+            }
+            if (string.IsNullOrEmpty(sessionId)) return false;
+
+            var userMessage = Transcript.UserBubble(Guid.NewGuid().ToString(), trimmed);
+            userMessage.Streaming = false;
+            var assistantPlaceholder = new CopilotMessage
+            {
+                Id = Guid.NewGuid().ToString(),
+                Role = MessageRole.Assistant,
+                Streaming = true,
+            };
+            lock (_lock)
+            {
+                Messages.Add(userMessage);
+                Messages.Add(assistantPlaceholder);
+            }
+            DraftText = "";
+            IsSubmitting = false;
+            IsStreaming = true;
+            TurnUsage = default;
+            Raise(StoreEvent.Messages);
+            Raise(StoreEvent.StreamStarted);
+
+            var generation = Interlocked.Increment(ref _streamGeneration);
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _streamCts = cts;
+            var sendSessionId = sessionId;
+            var idempotencyKey = Guid.NewGuid().ToString();
+
+            _ = Task.Run(async () =>
+            {
+                await PumpStreamAsync(sendSessionId, trimmed, agents, idempotencyKey, assistantPlaceholder.Id, generation, cts);
+            }, CancellationToken.None);
+            return true;
+        }
+        catch (FachuanException e)
+        {
+            IsSubmitting = false;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return false;
+        }
+    }
+
+    private async Task PumpStreamAsync(string sessionId, string text, IReadOnlyList<AgentSpec>? agents,
+        string idempotencyKey, string bubbleId, long generation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await foreach (var frame in _api.SendMessageAsync(sessionId, text, agents, idempotencyKey, cts.Token))
+            {
+                if (generation != Interlocked.Read(ref _streamGeneration)) return;
+                ApplyFrame(frame, sessionId, bubbleId);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // User stopped or navigated: settle the bubble without an error.
+        }
+        catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
+        {
+            // cancelled
+        }
+        catch (FachuanException e)
+        {
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+        }
+        finally
+        {
+            cts.Dispose();
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                var streaming = Messages.Where(m => m.Streaming).ToList();
+                foreach (var msg in streaming) msg.Streaming = false;
+                IsStreaming = false;
+                _streamCts = null;
+                Raise(StoreEvent.Messages);
+                Raise(StoreEvent.StreamFinished);
+            }
+        }
+    }
+
+    private void ApplyFrame(SseFrame frame, string sessionId, string bubbleId)
+    {
+        var evt = frame.Event;
+        var needsReload = false;
+        switch (evt.EventType)
+        {
+            case "usage":
+                var usage = StreamAccumulator.UsageFrom(evt);
+                if (usage is { } u)
+                {
+                    TurnUsage = (TurnUsage.Output + u.Output, TurnUsage.Input + u.Input,
+                        TurnUsage.CacheRead + u.CacheRead, TurnUsage.CacheWrite + u.CacheWrite);
+                }
+                return;
+            case "approval_request":
+            case "question_request":
+            case "done":
+            case "error":
+                needsReload = true;
+                break;
+        }
+
+        lock (_lock)
+        {
+            if (evt.EventType == "approval_request" && ActiveSessionId != sessionId) return;
+            if (evt.EventType == "question_request" && ActiveSessionId != sessionId) return;
+            StreamAccumulator.ApplyToBubble(evt, Messages, bubbleId, null, Approvals, Questions);
+        }
+
+        if (evt.EventType == "done")
+        {
+            if (evt.ContextUsedTokens is { } used) ContextUsedTokens = used;
+            if (evt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+        }
+        if (evt.EventType == "done" || evt.EventType == "error")
+        {
+            IsStreaming = false;
+        }
+        Raise(evt.EventType switch
+        {
+            "approval_request" => StoreEvent.Approvals,
+            "question_request" => StoreEvent.Questions,
+            "done" => StoreEvent.Messages,
+            "error" => StoreEvent.Error,
+            _ => StoreEvent.Messages,
+        });
+        _ = needsReload;
+    }
+
+    public async Task StopAsync(CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (string.IsNullOrEmpty(sessionId)) return;
+        var cts = _streamCts;
+        // Cancelling the local SSE read stops UI updates; a server-side abort
+        // is still requested so the turn does not keep running.
+        try
+        {
+            await _api.AbortAsync(sessionId, ct);
+        }
+        catch (FachuanException e)
+        {
+            if (e.Kind != ErrorKind.Http || e.Status != 409)
+            {
+                // 409 not_running is expected when the turn already finished.
+            }
+            else
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+        }
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // already settled
+        }
+    }
+
+    public void Dispose()
+    {
+        Interlocked.Increment(ref _streamGeneration);
+        try
+        {
+            _streamCts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        _streamCts?.Dispose();
+    }
+}

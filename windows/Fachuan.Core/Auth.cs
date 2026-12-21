@@ -1,0 +1,536 @@
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace Fachuan.Core;
+
+/// <summary>
+/// What <see cref="ApiClient"/> needs from the auth layer.
+/// </summary>
+public interface ITokenStore
+{
+    Task<string?> AccessTokenAsync(CancellationToken ct = default);
+    Task<TokenPair> RefreshTokensAsync(CancellationToken ct = default);
+}
+
+/// <summary>
+/// Persistent credential storage. Production: DPAPI-encrypted file; tests: memory.
+/// </summary>
+public interface ICredentialStore
+{
+    TokenPair? Load();
+    void Save(TokenPair tokens);
+    void Clear();
+}
+
+/// <summary>
+/// DPAPI-protected file store (Windows) with an in-process memory cache.
+/// Non-Windows or when protection fails, degrades to memory only.
+/// </summary>
+public sealed class FileCredentialStore : ICredentialStore
+{
+    private const string DefaultService = "top.xlaw.fachuan";
+    public const string ProductionBaseUrl = "https://app.xlaw.top/api/v1";
+
+    private readonly string _account;
+    private readonly string? _filePath;
+    private readonly object _lock = new();
+    private TokenPair? _memory;
+
+    public FileCredentialStore(string baseUrl, string? rootDir = null)
+    {
+        _account = AccountFor(baseUrl);
+        try
+        {
+            var root = rootDir ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                DefaultService, "credentials");
+            if (OperatingSystem.IsWindows() && !string.IsNullOrEmpty(root))
+            {
+                Directory.CreateDirectory(root);
+                _filePath = Path.Combine(root, FileNameFor(_account));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            _filePath = null;
+        }
+    }
+
+    public string Account => _account;
+
+    public static string AccountFor(string baseUrl) =>
+        baseUrl == ProductionBaseUrl ? "tokens" : $"tokens:{baseUrl}";
+
+    private static string FileNameFor(string account)
+    {
+        // Base URLs contain ':' and '/', not valid on Windows file names.
+        var bytes = Encoding.UTF8.GetBytes(account);
+        var hash = SHA256.HashData(bytes);
+        return "tokens-" + Convert.ToHexString(hash).ToLowerInvariant() + ".bin";
+    }
+
+    public TokenPair? Load()
+    {
+        lock (_lock)
+        {
+            if (_memory != null) return Clone(_memory);
+            if (_filePath == null || !File.Exists(_filePath)) return null;
+            try
+            {
+                var raw = File.ReadAllBytes(_filePath);
+                var json = OperatingSystem.IsWindows()
+                    ? ProtectedData.Unprotect(raw, null, DataProtectionScope.CurrentUser)
+                    : raw;
+                var pair = JsonSerializer.Deserialize<TokenPair>(json, FachuanJson.Options);
+                if (pair == null) return null;
+                _memory = pair;
+                return Clone(pair);
+            }
+            catch (Exception e) when (e is IOException or CryptographicException or JsonException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
+    public void Save(TokenPair tokens)
+    {
+        lock (_lock)
+        {
+            _memory = Clone(tokens);
+            if (_filePath == null) return;
+            try
+            {
+                var json = JsonSerializer.SerializeToUtf8Bytes(tokens, FachuanJson.Options);
+                var data = OperatingSystem.IsWindows()
+                    ? ProtectedData.Protect(json, null, DataProtectionScope.CurrentUser)
+                    : json;
+                var tmp = _filePath + ".tmp";
+                File.WriteAllBytes(tmp, data);
+                File.Move(tmp, _filePath, overwrite: true);
+            }
+            catch (Exception e) when (e is IOException or CryptographicException or UnauthorizedAccessException)
+            {
+                // Keep the in-memory copy; persistence failure must not break the app.
+            }
+        }
+    }
+
+    public void Clear()
+    {
+        lock (_lock)
+        {
+            _memory = null;
+            if (_filePath == null) return;
+            try
+            {
+                if (File.Exists(_filePath)) File.Delete(_filePath);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // ignore
+            }
+        }
+    }
+
+    private static TokenPair Clone(TokenPair pair) => new() { Access = pair.Access, Refresh = pair.Refresh };
+}
+
+/// <summary>
+/// The single token source and single flight refresh authority.
+/// </summary>
+public sealed class AuthManager : ITokenStore
+{
+    private readonly string _baseUrl;
+    private readonly ICredentialStore _store;
+    private readonly HttpClient _http;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private readonly object _stateLock = new();
+
+    private long _epoch;
+    private long _refreshAttempt;
+    private FachuanException? _lastRefreshError;
+
+    public event Action<TokenPair?>? TokenChanged;
+
+    public AuthManager(string baseUrl, ICredentialStore? store = null, HttpClient? http = null)
+    {
+        _baseUrl = baseUrl.TrimEnd('/');
+        _store = store ?? new FileCredentialStore(_baseUrl);
+        _http = http ?? CreateHttp();
+    }
+
+    private static HttpClient CreateHttp()
+    {
+        var handler = new HttpClientHandler { UseProxy = false };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
+    }
+
+    public string BaseUrl => _baseUrl;
+
+    public ITokenStore TokenStore => this;
+
+    // MARK: - Session lifecycle
+
+    public async Task<LawyerUser> LoginAsync(string username, string password, CancellationToken ct = default)
+    {
+        using var body = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/token/pair")
+        {
+            Content = JsonContent(new { username, password }),
+        };
+        using var resp = await SendAsync(body, ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            throw FachuanException.Unauthorized();
+        }
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw FachuanException.Http((int)resp.StatusCode);
+        }
+        var pair = await ReadJsonAsync<TokenPair>(resp, ct) ?? throw FachuanException.InvalidResponse("token/pair 响应为空");
+        if (string.IsNullOrEmpty(pair.Access))
+        {
+            throw FachuanException.InvalidResponse("token/pair 缺少 access");
+        }
+        pair.Refresh ??= "";
+        SaveAndNotify(pair);
+
+        LawyerUser? user = null;
+        try
+        {
+            user = await FetchMeAsync(ct);
+        }
+        catch (FachuanException)
+        {
+            // Profile lookup failure does not block login.
+        }
+        return user ?? new LawyerUser { Username = username };
+    }
+
+    public async Task<LawyerUser?> RestoreSessionAsync(CancellationToken ct = default)
+    {
+        var tokens = _store.Load();
+        if (tokens == null) return null;
+        if (string.IsNullOrEmpty(tokens.Access) && string.IsNullOrEmpty(tokens.Refresh)) return null;
+        if (string.IsNullOrEmpty(tokens.Access) || IsTokenExpired(tokens.Access))
+        {
+            try
+            {
+                tokens = await RefreshTokensAsync(ct);
+            }
+            catch (FachuanException)
+            {
+                return null;
+            }
+        }
+        try
+        {
+            return await FetchMeAsync(ct);
+        }
+        catch (FachuanException e) when (e.Kind == ErrorKind.Unauthorized)
+        {
+            try
+            {
+                await RefreshTokensAsync(ct);
+                return await FetchMeAsync(ct);
+            }
+            catch (FachuanException)
+            {
+                return null;
+            }
+        }
+        catch (FachuanException)
+        {
+            return null;
+        }
+    }
+
+    public Task LogoutAsync()
+    {
+        BumpEpoch();
+        _store.Clear();
+        Notify(null);
+        return Task.CompletedTask;
+    }
+
+    public Task SaveTokensAsync(TokenPair tokens)
+    {
+        SaveAndNotify(tokens);
+        return Task.CompletedTask;
+    }
+
+    public Task<TokenPair?> CurrentTokensAsync() => Task.FromResult(_store.Load());
+
+    /// <summary>The stored refresh token, if any, without touching the network.</summary>
+    public string? RefreshToken()
+    {
+        var pair = _store.Load();
+        return string.IsNullOrEmpty(pair?.Refresh) ? null : pair!.Refresh;
+    }
+
+    public async Task<string?> AccessTokenAsync(CancellationToken ct = default)
+    {
+        var tokens = _store.Load();
+        if (tokens == null) return null;
+        if (IsTokenExpired(tokens.Access))
+        {
+            try
+            {
+                var refreshed = await RefreshTokensAsync(ct);
+                return refreshed.Access;
+            }
+            catch (FachuanException)
+            {
+                return null;
+            }
+        }
+        return tokens.Access;
+    }
+
+    // MARK: - Single-flight refresh
+
+    public async Task<TokenPair> RefreshTokensAsync(CancellationToken ct = default)
+    {
+        var joinEpoch = Epoch();
+        var joinAttempt = RefreshAttempt();
+        var observed = _store.Load() ?? throw FachuanException.Unauthorized();
+        if (string.IsNullOrEmpty(observed.Refresh)) throw FachuanException.Unauthorized();
+
+        await _refreshGate.WaitAsync(ct);
+        try
+        {
+            if (Epoch() != joinEpoch) throw FachuanException.Cancelled();
+            var current = _store.Load() ?? throw FachuanException.Unauthorized();
+            if (string.IsNullOrEmpty(current.Refresh)) throw FachuanException.Unauthorized();
+            if (current.Refresh != observed.Refresh)
+            {
+                // Another caller rotated the pair while we waited.
+                if (string.IsNullOrEmpty(current.Access)) throw FachuanException.Unauthorized();
+                return current;
+            }
+            if (RefreshAttempt() != joinAttempt)
+            {
+                var last = LastRefreshError();
+                if (last != null) throw last;
+            }
+
+            var startEpoch = Epoch();
+            TokenPair? refreshed;
+            try
+            {
+                refreshed = await RequestRefreshAsync(current.Refresh, ct);
+            }
+            catch (FachuanException e)
+            {
+                RecordRefreshResult(e);
+                if (Epoch() == startEpoch && e.Kind == ErrorKind.Unauthorized)
+                {
+                    var stillSame = _store.Load() is { } now && now.Refresh == observed.Refresh;
+                    if (stillSame)
+                    {
+                        _store.Clear();
+                        Notify(null);
+                    }
+                }
+                throw;
+            }
+
+            if (Epoch() != startEpoch)
+            {
+                throw FachuanException.Cancelled();
+            }
+            var pair = refreshed ?? throw FachuanException.InvalidResponse("token/refresh 响应为空");
+            if (string.IsNullOrEmpty(pair.Access))
+            {
+                RecordRefreshResult(FachuanException.InvalidResponse("token/refresh 缺少 access"));
+                throw FachuanException.InvalidResponse("token/refresh 缺少 access");
+            }
+            if (string.IsNullOrEmpty(pair.Refresh)) pair.Refresh = current.Refresh;
+            _store.Save(pair);
+            RecordRefreshResult(null);
+            Notify(pair);
+            return pair;
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
+    }
+
+    private async Task<TokenPair?> RequestRefreshAsync(string refresh, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, _baseUrl + "/token/refresh")
+        {
+            Content = JsonContent(new { refresh }),
+        };
+        using var resp = await SendAsync(req, ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            throw FachuanException.Unauthorized();
+        }
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw FachuanException.Http((int)resp.StatusCode);
+        }
+        return await ReadJsonAsync<TokenPair>(resp, ct);
+    }
+
+    private async Task<LawyerUser?> FetchMeAsync(CancellationToken ct)
+    {
+        var access = await AccessTokenAsync(ct);
+        using var req = new HttpRequestMessage(HttpMethod.Get, _baseUrl + "/organization/me");
+        if (!string.IsNullOrEmpty(access))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
+        }
+        using var resp = await SendAsync(req, ct);
+        if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            throw FachuanException.Unauthorized();
+        }
+        if (!resp.IsSuccessStatusCode)
+        {
+            throw FachuanException.Http((int)resp.StatusCode);
+        }
+        return await ReadJsonAsync<LawyerUser>(resp, ct);
+    }
+
+    // MARK: - Internals
+
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
+    {
+        try
+        {
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            throw FachuanException.Network(e.Message);
+        }
+    }
+
+    private static StringContent JsonContent(object body)
+    {
+        var json = JsonSerializer.Serialize(body, FachuanJson.Options);
+        return new StringContent(json, Encoding.UTF8, "application/json");
+    }
+
+    private static async Task<T?> ReadJsonAsync<T>(HttpResponseMessage resp, CancellationToken ct) where T : class
+    {
+        var text = await resp.Content.ReadAsStringAsync(ct);
+        try
+        {
+            return JsonSerializer.Deserialize<T>(text, FachuanJson.Options);
+        }
+        catch (JsonException)
+        {
+            throw FachuanException.InvalidResponse("响应不是合法 JSON");
+        }
+    }
+
+    private void SaveAndNotify(TokenPair pair)
+    {
+        BumpEpoch();
+        _store.Save(pair);
+        Notify(pair);
+    }
+
+    private void Notify(TokenPair? pair)
+    {
+        var handlers = TokenChanged;
+        if (handlers == null) return;
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                ((Action<TokenPair?>)handler)(pair == null ? null : new TokenPair { Access = pair.Access, Refresh = pair.Refresh });
+            }
+            catch (Exception)
+            {
+                // Listener failures must not break auth.
+            }
+        }
+    }
+
+    private long Epoch()
+    {
+        lock (_stateLock) return _epoch;
+    }
+
+    private long BumpEpoch()
+    {
+        lock (_stateLock)
+        {
+            _epoch = unchecked(_epoch + 1);
+            return _epoch;
+        }
+    }
+
+    private long RefreshAttempt()
+    {
+        lock (_stateLock) return _refreshAttempt;
+    }
+
+    private FachuanException? LastRefreshError()
+    {
+        lock (_stateLock) return _lastRefreshError;
+    }
+
+    private void RecordRefreshResult(FachuanException? error)
+    {
+        lock (_stateLock)
+        {
+            _refreshAttempt = unchecked(_refreshAttempt + 1);
+            _lastRefreshError = error;
+        }
+    }
+
+    // MARK: - JWT expiry (unsigned base64url peek)
+
+    public static double? TokenExpiration(string token)
+    {
+        try
+        {
+            var parts = token.Split('.');
+            if (parts.Length < 2) return null;
+            var payload = Base64UrlDecode(parts[1]);
+            using var doc = JsonDocument.Parse(payload);
+            if (doc.RootElement.TryGetProperty("exp", out var exp) && exp.ValueKind == JsonValueKind.Number)
+            {
+                return exp.GetDouble();
+            }
+            return null;
+        }
+        catch (Exception e) when (e is FormatException or JsonException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    public static bool IsTokenExpiredAt(string token, double nowSecs)
+    {
+        var exp = TokenExpiration(token);
+        if (exp == null) return true;
+        return nowSecs >= (exp.Value - 30);
+    }
+
+    public static bool IsTokenExpired(string token) =>
+        IsTokenExpiredAt(token, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+
+    private static byte[] Base64UrlDecode(string input)
+    {
+        var s = input.Replace('-', '+').Replace('_', '/');
+        switch (s.Length % 4)
+        {
+            case 2: s += "=="; break;
+            case 3: s += "="; break;
+        }
+        return Convert.FromBase64String(s);
+    }
+}

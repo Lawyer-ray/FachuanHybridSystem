@@ -1,0 +1,224 @@
+using System.Text.Json;
+using Fachuan.Core;
+using Xunit;
+
+namespace Fachuan.Core.Tests;
+
+public class StreamAccumulatorTests
+{
+    private static List<CopilotMessage> StreamingAssistant() => new()
+    {
+        new CopilotMessage { Id = "assistant-1", Role = MessageRole.Assistant, Streaming = true },
+    };
+
+    private static AgentStreamEvent Ev(string type) => new() { EventType = type };
+
+    private static AgentStreamEvent Ev(string type, Action<AgentStreamEvent> configure)
+    {
+        var e = new AgentStreamEvent { EventType = type };
+        configure(e);
+        return e;
+    }
+
+    private static JsonElement Json(string raw) => JsonDocument.Parse(raw).RootElement.Clone();
+
+    [Fact]
+    public void DeltaAndThinkingAccumulateIntoStreamingAssistant()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+
+        StreamAccumulator.Apply(Ev("thinking", e => e.Content = "想"), messages, approvals, questions);
+        Assert.Equal("想", messages[0].Thinking);
+        Assert.False(messages[0].ThinkingDone);
+
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "你"), messages, approvals, questions);
+        Assert.Equal("你", messages[0].Content);
+        Assert.True(messages[0].ThinkingDone);
+
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "好"), messages, approvals, questions);
+        Assert.Equal("你好", messages[0].Content);
+    }
+
+    [Fact]
+    public void EmptyDeltaDoesNotTouchThinkingDone()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("thinking", e => e.Content = "想"), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = ""), messages, approvals, questions);
+        Assert.False(messages[0].ThinkingDone);
+        Assert.Equal("", messages[0].Content);
+    }
+
+    [Fact]
+    public void ToolCallAndResultFillTheToolRow()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+
+        StreamAccumulator.Apply(Ev("tool_call", e =>
+        {
+            e.ToolCallId = "call-1";
+            e.Name = "rewrite";
+            e.Arguments = Json("{\"path\":\"a.txt\"}");
+        }), messages, approvals, questions);
+
+        Assert.Equal(2, messages.Count);
+        var tool = messages[1];
+        Assert.Equal(MessageRole.Tool, tool.Role);
+        Assert.Equal(ToolState.Running, tool.ToolState);
+        Assert.True(tool.Streaming);
+        Assert.Equal("rewrite", tool.ToolName);
+
+        StreamAccumulator.Apply(Ev("tool_result", e =>
+        {
+            e.ToolCallId = "call-1";
+            e.Result = "done";
+            e.IsError = false;
+        }), messages, approvals, questions);
+
+        Assert.Equal("done", tool.Content);
+        Assert.Equal(ToolState.Ok, tool.ToolState);
+        Assert.False(tool.Streaming);
+        Assert.NotNull(tool.ToolEndedAt);
+    }
+
+    [Fact]
+    public void DuplicateToolResultAfterTerminalIsIgnored()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("tool_call", e => { e.ToolCallId = "call-1"; e.Name = "t"; }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("tool_result", e => { e.ToolCallId = "call-1"; e.Result = "first"; }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("tool_result", e => { e.ToolCallId = "call-1"; e.Result = "second"; }), messages, approvals, questions);
+        Assert.Equal("first", messages[1].Content);
+    }
+
+    [Fact]
+    public void ToolCancelledMarksStopped()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("tool_call", e => { e.ToolCallId = "c"; e.Name = "t"; }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("tool_cancelled", e => e.ToolCallId = "c"), messages, approvals, questions);
+        Assert.Equal(ToolState.Stopped, messages[1].ToolState);
+        Assert.False(messages[1].Streaming);
+    }
+
+    [Fact]
+    public void ApprovalAndQuestionRequestsAppendPendingCardsDeduplicated()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("approval_request", e =>
+        {
+            e.ApprovalId = "ap-1";
+            e.SessionId = "s-1";
+            e.ToolName = "rewrite";
+            e.ToolArgs = Json("{\"x\":1}");
+            e.RiskLevel = "high";
+        }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("approval_request", e => e.ApprovalId = "ap-1"), messages, approvals, questions);
+        Assert.Single(approvals);
+        Assert.Equal("rewrite", approvals[0].ToolName);
+        Assert.Equal("s-1", approvals[0].SessionId);
+
+        var spec = new QuestionSpec { Id = "q1", Question = "选一个？", Options = new List<QuestionOption> { new() { Label = "A" } } };
+        StreamAccumulator.Apply(Ev("question_request", e =>
+        {
+            e.QuestionId = "qq-1";
+            e.SessionId = "s-1";
+            e.Questions = new List<QuestionSpec> { spec };
+        }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("question_request", e =>
+        {
+            e.QuestionId = "qq-1";
+            e.Questions = new List<QuestionSpec> { spec };
+        }), messages, approvals, questions);
+        Assert.Single(questions);
+        Assert.Equal("qq-1", questions[0].QuestionId);
+        Assert.Single(questions[0].Questions);
+    }
+
+    [Fact]
+    public void CitationsMergeByNumber()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("citations", e =>
+        {
+            e.Citations = new List<Citation> { new() { CiteNo = 1, Kind = "file", Name = "一" } };
+        }), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("citations", e =>
+        {
+            e.Citations = new List<Citation>
+            {
+                new() { CiteNo = 1, Kind = "file", Name = "一新" },
+                new() { CiteNo = 2, Kind = "file", Name = "二" },
+            };
+        }), messages, approvals, questions);
+        Assert.Equal(2, messages[0].Citations.Count);
+        Assert.Equal("一新", messages[0].Citations[0].Name);
+    }
+
+    [Fact]
+    public void ErrorMarksFailedAndDoneClosesWithMetadata()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("error", e => e.Message = "boom"), messages, approvals, questions);
+        Assert.True(messages[0].Failed);
+
+        StreamAccumulator.Apply(Ev("done", e =>
+        {
+            e.MessageId = 99;
+            e.FinishReason = "ok";
+            e.ContextUsedTokens = 10;
+            e.ContextTotalTokens = 100;
+        }), messages, approvals, questions);
+        Assert.False(messages[0].Streaming);
+        Assert.Equal(99, messages[0].ServerId);
+        Assert.Equal("ok", messages[0].FinishReason);
+        Assert.Equal(10, messages[0].ContextUsedTokens);
+        Assert.Equal(100, messages[0].ContextTotalTokens);
+    }
+
+    [Fact]
+    public void UsageFromExtractsFourTokenCounters()
+    {
+        var evt = Ev("usage", e =>
+        {
+            e.OutputTokens = 1;
+            e.InputTokens = 2;
+            e.CacheReadTokens = 3;
+            e.CacheWriteTokens = 4;
+        });
+        Assert.Equal((1L, 2L, 3L, 4L), StreamAccumulator.UsageFrom(evt));
+        Assert.Null(StreamAccumulator.UsageFrom(Ev("usage")));
+        Assert.Null(StreamAccumulator.UsageFrom(Ev("delta")));
+    }
+
+    [Fact]
+    public void ApplyToBubbleTargetsTheGivenPlaceholder()
+    {
+        var messages = new List<CopilotMessage>
+        {
+            new() { Id = "a1", Role = MessageRole.Assistant, Streaming = false },
+            new() { Id = "a2", Role = MessageRole.Assistant, Streaming = true },
+        };
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.ApplyToBubble(Ev("delta", e => e.Content = "x"), messages, "a1", null, approvals, questions);
+        Assert.Equal("x", messages[0].Content);
+        Assert.Equal("", messages[1].Content);
+    }
+}
