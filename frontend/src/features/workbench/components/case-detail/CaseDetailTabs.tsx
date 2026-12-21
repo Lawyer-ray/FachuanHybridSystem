@@ -12,16 +12,7 @@ import { CaseLogsPanel } from './CaseLogsPanel'
 import { CaseOverviewTab } from './CaseOverviewTab'
 import { CaseTemplatesCard } from './CaseTemplatesCard'
 
-export type CaseDetailTab = 'overview' | 'logs' | 'folder' | 'evidence' | 'verify' | 'templates'
-
-const TABS: ReadonlyArray<{ key: CaseDetailTab; label: string }> = [
-  { key: 'overview', label: '概览' },
-  { key: 'logs', label: '日志' },
-  { key: 'folder', label: '卷宗' },
-  { key: 'evidence', label: '证据' },
-  { key: 'verify', label: '回传核对' },
-  { key: 'templates', label: '文书模板' },
-]
+import { CASE_DETAIL_TABS as TABS, type CaseDetailTab } from './tabs'
 
 /**
  * 案件独立页的六个页签：概览 / 日志 / 卷宗 / 证据 / 回传核对 / 文书模板。

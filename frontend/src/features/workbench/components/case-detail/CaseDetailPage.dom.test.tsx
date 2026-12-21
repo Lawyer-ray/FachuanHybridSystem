@@ -316,6 +316,13 @@ describe('CaseDetailPage 加载与页头', () => {
 })
 
 describe('CaseDetailPage 概览与页签', () => {
+  it('深链 ?tab=logs 直接打开日志页签；脏值回落概览', async () => {
+    setupUi('/cases/11?tab=logs')
+    expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
+    setupUi('/cases/11?tab=bogus')
+    expect(await screen.findAllByText('案件就绪度')).toBeTruthy()
+  })
+
   it('默认展示概览页签：就绪度 / 材料齐备度 / 利冲 / 基本信息 / 案号 / 当事人 / 律师都在，页签条有六个页签', async () => {
     setupUi()
     expect(await screen.findByText('案件就绪度')).toBeTruthy()

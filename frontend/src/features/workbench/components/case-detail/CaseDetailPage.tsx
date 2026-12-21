@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Navigate, useParams } from 'react-router'
+import { Navigate, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
@@ -22,7 +22,8 @@ import { timelineEntries } from '../deal-detail/detail-domain'
 
 import { CaseDetailHeader } from './CaseDetailHeader'
 import { CaseDetailRail } from './CaseDetailRail'
-import { CaseDetailTabs, type CaseDetailTab } from './CaseDetailTabs'
+import { CaseDetailTabs } from './CaseDetailTabs'
+import { isCaseDetailTab, type CaseDetailTab } from './tabs'
 import { caseLawyers, linkedPartyGroups } from './domain'
 import { useCaseCopilotContext, useCaseDetail } from './use-case-detail'
 
@@ -60,7 +61,24 @@ export function CaseDetailPage() {
     today,
   } = d
 
-  const [tab, setTab] = useState<CaseDetailTab>('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get('tab')
+  const tab: CaseDetailTab = isCaseDetailTab(tabParam) ? tabParam : 'overview'
+  /** 页签进 URL（`?tab=logs` 等）：刷新/分享/后退保留当前页签；脏值回落概览 */
+  const setTab = useCallback(
+    (next: CaseDetailTab) => {
+      setSearchParams(
+        (prev) => {
+          const params = new URLSearchParams(prev)
+          if (next === 'overview') params.delete('tab')
+          else params.set('tab', next)
+          return params
+        },
+        { replace: true },
+      )
+    },
+    [setSearchParams],
+  )
   const [logOpen, setLogOpen] = useState(false)
   const [deadlineOpen, setDeadlineOpen] = useState(false)
   const [caseActionsOpen, setCaseActionsOpen] = useState(false)
@@ -122,9 +140,9 @@ export function CaseDetailPage() {
     }
   }, [contractId, d, qc])
 
-  // 同路由切案件（/cases/1 → /cases/2）：页签与旧画布状态不带到新案件上
+  // 同路由切案件（/cases/1 → /cases/2）：旧画布状态不带到新案件上；页签由 URL 驱动，
+  // 切案走 Link 不带 query 时自然回落概览
   useEffect(() => {
-    setTab('overview')
     setLogOpen(false)
     setImmersive(false)
     setPicked(null)
