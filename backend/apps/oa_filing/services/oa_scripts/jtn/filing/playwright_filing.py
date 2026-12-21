@@ -23,6 +23,7 @@ from .constants import (
     _XPATH_SEARCH_BTN,
 )
 from .filing_models import CaseInfo, ClientInfo, ConflictPartyInfo, ContractInfo
+from .submit_result import is_submit_success_text
 
 logger = logging.getLogger("apps.oa_filing.jtn")
 
@@ -536,10 +537,7 @@ class PlaywrightFilingMixin:  # pragma: no cover
             page.remove_listener("dialog", _record_dialog)
 
         for message in dialog_messages:
-            is_success = "失败" not in message and (
-                "案件保存未提交" in message or "保存并提交成功" in message or "成功" in message
-            )
-            if is_success:
+            if is_submit_success_text(message, allow_generic_success=True):
                 logger.info("存草稿完成（OA 提示: %s），当前URL: %s", message, page.url)
                 return
             raise RuntimeError(f"OA 存草稿失败: {message}")

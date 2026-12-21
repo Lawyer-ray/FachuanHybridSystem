@@ -24,6 +24,7 @@ from .constants import (
     _PROJECT_HANDLER_BASE,
 )
 from .filing_models import CaseInfo, ClientInfo, ConflictPartyInfo, ContractInfo, FilingFormState, ResolvedCustomer
+from .submit_result import extract_alert_message, is_submit_success_text
 
 logger = logging.getLogger("apps.oa_filing.jtn")
 
@@ -442,13 +443,17 @@ class HttpFilingMixin:  # pragma: no cover
         self._assert_http_submit_success(response.text)
 
     def _assert_http_submit_success(self: Any, response_text: str) -> None:
-        if "案件保存未提交" in response_text or "保存并提交成功" in response_text:
-            return
+        # OA 实际响应形如：
+        # <script>alert('案件已保存未提交，您可至【我的申请列表】中编辑后重新提交！');</script>
+        # 先解析 alert 文案（失败时把 OA 真正的原因抛出来），再判断保存成功。
+        alert_message = extract_alert_message(response_text)
+        if alert_message is not None:
+            if is_submit_success_text(alert_message):
+                return
+            raise RuntimeError(f"HTTP 立案失败: {alert_message}")
 
-        alert_match = re.search(r"alert\\('([^']*)'\\)", response_text)
-        if alert_match:
-            message = alert_match.group(1).strip()
-            raise RuntimeError(f"HTTP 立案失败: {message}")
+        if is_submit_success_text(response_text):
+            return
 
         raise RuntimeError("HTTP 立案失败：未检测到成功标记")
 

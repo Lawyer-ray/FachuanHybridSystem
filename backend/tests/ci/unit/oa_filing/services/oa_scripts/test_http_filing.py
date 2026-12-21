@@ -114,6 +114,26 @@ class TestHttpFilingMixinAssertSubmitSuccess:
         with pytest.raises(RuntimeError, match="未检测到成功标记"):
             svc._assert_http_submit_success("<html>nothing here</html>")
 
+    def test_actual_oa_draft_alert_success(self):
+        """2026-12-21 OA 实测响应：案件已保存未提交（旧代码找的是少一个「已」字的文案）。"""
+        svc = HttpFilingMixin()
+        response = (
+            "<script language=javascript>alert('案件已保存未提交，您可至【我的申请列表】中编辑后重新提交！');"
+            "location.href='../projflw/index.aspx?&FirstModel=PROJECT&SecondModel=PROJECT003';</script>"
+        )
+        assert svc._assert_http_submit_success(response) is None
+
+    def test_failure_alert_message_is_surfaced(self):
+        svc = HttpFilingMixin()
+        with pytest.raises(RuntimeError, match="案件编号已存在"):
+            svc._assert_http_submit_success("<script>alert('案件编号已存在');</script>")
+
+    def test_failure_alert_inside_full_page(self):
+        svc = HttpFilingMixin()
+        response = "<html><script language=javascript>alert('请选择案件类型！');</script></html>"
+        with pytest.raises(RuntimeError, match="请选择案件类型"):
+            svc._assert_http_submit_success(response)
+
 
 class TestHttpFilingMixinApplyClientPayload:
     def test_apply_single_customer(self):
