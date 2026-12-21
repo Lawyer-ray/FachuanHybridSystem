@@ -139,6 +139,10 @@ class CaseGuidLookupAdapter(Protocol):
         """按案号查询案件 GUID（keyid），返回命中列表（仅当前账号可见的案件）。"""
         ...
 
+    async def lookup_and_fetch_project(self, case_no: str, credential: Any) -> tuple[list[str], Any]:
+        """按案号查 GUID；唯一命中时在同一会话内立即拉取案件详情，返回 (guids, OACaseData | None)。"""
+        ...
+
     async def lookup_case_guid_by_name(self, case_name: str, credential: Any) -> list[str]:
         """按案名查询案件 GUID，返回命中列表（仅当前账号可见的案件）。"""
         ...

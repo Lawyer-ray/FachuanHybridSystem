@@ -21,8 +21,9 @@ _INVOICE_URL = (
 _CASE_NO_INPUT = "#ctl00_ctl00_mainContentPlaceHolder_projmainPlaceHolder_project_no"
 _SEARCH_BTN_XP = '//*[@id="wrap"]/div[1]/div[2]/div/div[4]/div[2]/table/tbody/tr[5]/td[3]/div/a'
 
-_SHORT_WAIT = 0.5
-_MEDIUM_WAIT = 2
+# 查找后轮询目标案件行的步数与次数（0.25s × 48 ≈ 12s，行出现即停）
+_ROW_POLL_INTERVAL = 0.25
+_ROW_POLL_ATTEMPTS = 48
 
 
 class PlaywrightInvoiceMixin:
@@ -57,7 +58,6 @@ class PlaywrightInvoiceMixin:
                 logger.info("使用缓存 cookies 登录发票页面")
                 await inject_to_context(context, cached)
                 await page.goto(_INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
-                await asyncio.sleep(_MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("Cookies 有效，已进入发票页面")
                     already_on_target = True
@@ -69,7 +69,6 @@ class PlaywrightInvoiceMixin:
                     if refreshed:
                         await inject_to_context(context, refreshed)
                         await page.goto(_INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
-                        await asyncio.sleep(_MEDIUM_WAIT)
                     if "login" in page.url.lower():
                         logger.warning("无感续期失败，执行 SSO 扫码登录")
                         cookies = await self._auth.perform_sso_login(page, context)
@@ -85,18 +84,17 @@ class PlaywrightInvoiceMixin:
             # ── 导航到发票页面（登录验活已到达目标页则跳过二次 goto） ──
             if not already_on_target:
                 await page.goto(_INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
-                await asyncio.sleep(_MEDIUM_WAIT)
 
             if "login" in page.url.lower():
                 logger.warning("当前在登录页，等待 SSO 扫码...")
                 await page.wait_for_url("**/ims.jtn.com/invoice/**", timeout=180_000)
-                await asyncio.sleep(_MEDIUM_WAIT)
 
             logger.info("已进入发票管理页面: %s", page.url)
 
             # ── 输入案件编号 ──
             if oa_case_number:
                 logger.info("输入案件编号: %s", oa_case_number)
+                await page.wait_for_selector(_CASE_NO_INPUT, state="attached", timeout=30_000)
                 case_input_id = _CASE_NO_INPUT.lstrip("#")
                 await page.evaluate(
                     """({ inputId, value }) => {
@@ -111,7 +109,6 @@ class PlaywrightInvoiceMixin:
                     }""",
                     {"inputId": case_input_id, "value": oa_case_number},
                 )
-                await asyncio.sleep(_SHORT_WAIT)
 
                 # ── 点击查找 ──
                 logger.info("点击查找按钮")
@@ -121,7 +118,6 @@ class PlaywrightInvoiceMixin:
                     await search_btn.click(timeout=10_000)
                 else:
                     logger.warning("XPath 未找到查找按钮，跳过")
-                await asyncio.sleep(3)
 
                 # ── 点击申请对外开票 ──
                 # 必须命中目标案件所在行：查找静默失败时点首行会打开别的案件的
@@ -130,11 +126,11 @@ class PlaywrightInvoiceMixin:
                 row_xpath = f'//tr[contains(., "{oa_case_number}")]'
                 row = page.locator(f"xpath={row_xpath}")
                 row_found = False
-                for _ in range(10):
+                for _ in range(_ROW_POLL_ATTEMPTS):
                     if await row.count() > 0:
                         row_found = True
                         break
-                    await asyncio.sleep(1)
+                    await asyncio.sleep(_ROW_POLL_INTERVAL)
 
                 if not row_found:
                     logger.warning(
@@ -147,7 +143,8 @@ class PlaywrightInvoiceMixin:
                         logger.warning("案件 %s 行内未找到申请入口，请人工在已打开页面操作", oa_case_number)
                     else:
                         await apply_link.first.click(timeout=10_000)
-                        await asyncio.sleep(_MEDIUM_WAIT)
+                        # 等开票申请页加载完成（替代固定 sleep(2)）
+                        await page.wait_for_load_state("domcontentloaded", timeout=15_000)
                         logger.info("已跳转到开票页面: %s", page.url)
 
             logger.info("开票页面已打开")

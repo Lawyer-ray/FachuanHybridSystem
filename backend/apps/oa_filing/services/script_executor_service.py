@@ -769,6 +769,43 @@ class ScriptExecutorService:
         except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
             raise RuntimeError(_friendly_error_message(exc)) from exc
 
+    def lookup_and_fetch_oa_project(
+        self,
+        case_no: str,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    ) -> dict[str, Any]:
+        """按案号一键查 GUID 并在同一 OA 会话内拉案件详情（新建合同「一键同步」）。
+
+        返回结构：
+        - 唯一命中且有详情：{"matched": 1, "guid": ..., "oa_data": OACaseData}
+        - 多命中：{"matched": N, "guids": [...]}
+        - 0 命中：{"matched": 0}
+        唯一命中但详情页拿不到（GUID 不可见/非详情结构）按业务错误抛 RuntimeError。
+        不在此层拼合同同步载荷（build_sync_payload 属 contracts，由 admin 层调用）。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            raise RuntimeError(f"未找到匹配凭证: 站点名称={site_name}")
+
+        adapter = create_adapter(site_name, str(credential.account), str(credential.password))
+        try:
+            guids, detail = run_coro_sync(
+                adapter.lookup_and_fetch_project(str(case_no).strip(), credential),
+                timeout=120,
+                thread_name_prefix="oa-case-lookup-fetch",
+            )
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            raise RuntimeError(_friendly_error_message(exc)) from exc
+
+        if not guids:
+            return {"matched": 0}
+        if len(guids) > 1:
+            return {"matched": len(guids), "guids": list(guids)}
+        if detail is None:
+            raise RuntimeError("未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件")
+        return {"matched": 1, "guid": guids[0], "oa_data": detail}
+
     def lookup_oa_case_guid_by_name(self, case_name: str, user: Any, site_name: str = "金诚同达OA") -> list[str]:
         """按案名查询 OA 案件 GUID（同一对话框入口 project_name，纯 HTTP 只读）。"""
         credential = _find_credential(user, site_name)

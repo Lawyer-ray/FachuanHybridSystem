@@ -36,6 +36,8 @@ class _PageFactory:
         self.page.goto = AsyncMock()
         self.page.evaluate = AsyncMock()
         self.page.wait_for_url = AsyncMock()
+        self.page.wait_for_selector = AsyncMock()
+        self.page.wait_for_load_state = AsyncMock()
 
         def locator(selector: str) -> MagicMock:
             cached = self.locators.get(selector)
@@ -194,7 +196,7 @@ class TestOpenPageCaseNumberInput:
 
         session = await script._open_page("OA-MISSING")
 
-        # 重试 10 次仍未出现目标行 → 不点申请入口，浏览器保持打开
+        # 轮询多轮仍未出现目标行 → 不点申请入口，浏览器保持打开
         assert no_sleep.await_count >= 10
         factory.page.locator(apply_selector).first.click.assert_not_awaited()
         assert session is not None

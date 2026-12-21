@@ -136,27 +136,33 @@ class JtnAuthService:  # pragma: no cover
         # 1. 确保在当前页面操作
         logger.info("SSO 登录: 打开 %s", _LOGIN_URL)
         await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
-        await asyncio.sleep(3)
+        # 登录页 JS 异步渲染：等扫码图标或账密表单任一出现（替代固定 sleep(3)）
+        await _wait_first(page, (*_QR_SELECTORS, 'input[name="userid"]'), 10_000)
 
         # 2. 尝试点击扫码图标（失败不阻塞，用户可手动点击）
         try:
             await _click_qr_icon(page)
-            await asyncio.sleep(2)
+            # 等二维码元素真正渲染出来（替代固定 sleep(2)）
+            await _wait_first(page, _QR_SELECTORS, 5_000)
         except RuntimeError:
             logger.warning("未自动找到扫码图标，请在浏览器中手动点击扫码")
         logger.info("SSO 登录: 请用企业微信扫码（等待 %d 秒）", SSO_SCAN_TIMEOUT_MS // 1000)
 
         # 3. 等待扫码完成，跳转回 OA 登录页
         await page.wait_for_url("**/ims.jtn.com/**", timeout=SSO_SCAN_TIMEOUT_MS)
-        await asyncio.sleep(3)
+        # 等账密表单渲染完成（替代固定 sleep(3)）
+        await page.wait_for_selector('input[name="userid"]', timeout=15_000)
         logger.info("SSO 登录: 扫码完成，回到 OA 登录页")
 
         # 4. 填写账号密码并登录
         await page.fill('input[name="userid"]', self._account)
         await page.fill('input[name="password"]', self._password)
-        await asyncio.sleep(0.5)
         await page.click("button.input_btn")
-        await asyncio.sleep(5)
+        # 等跳离登录页（替代固定 sleep(5)）；超时仍停在登录页由下方统一报错
+        try:
+            await page.wait_for_url(lambda url: "login" not in url.lower(), timeout=15_000)
+        except _PW_TIMEOUT:
+            pass
 
         # 5. 验证登录结果
         if "login" in page.url.lower():
@@ -215,13 +221,15 @@ class JtnAuthService:  # pragma: no cover
             on_qr(*await _capture_qr(page))
             await _wait_scan_refreshing_qr(page, context, on_qr, refresh_event, abort_event)
 
-            await asyncio.sleep(2)
             target = page
+            await target.wait_for_selector('input[name="userid"]', timeout=15_000)
             await target.fill('input[name="userid"]', self._account)
             await target.fill('input[name="password"]', self._password)
-            await asyncio.sleep(0.5)
             await target.click("button.input_btn")
-            await asyncio.sleep(5)
+            try:
+                await target.wait_for_url(lambda url: "login" not in url.lower(), timeout=15_000)
+            except _PW_TIMEOUT:
+                pass
             if "login" in target.url.lower():
                 raise RuntimeError("OA 登录失败，请检查账号密码")
 
@@ -378,20 +386,25 @@ async def _agree_and_click_login(page: Any, context: Any) -> None:
             logger.warning("SSO 登录: 扫码图标也没找到，按当前页面继续")
 
     # 协议与告知说明：**点完哪个入口都可能弹**，必须等到并点同意，否则页面不会跳二维码
-    for _ in range(30):
-        await asyncio.sleep(0.5)
-        if await _click_agree_dialog(page):
-            await asyncio.sleep(1.5)
-            break
-    else:
+    try:
+        await page.wait_for_selector(
+            'button:has-text("同意"), div[role="button"]:has-text("同意")',
+            timeout=15_000,
+        )
+        await _click_agree_dialog(page)
+        logger.info("SSO 登录: 已点「协议与告知说明」里的同意")
+    except _PW_TIMEOUT:
         logger.info("SSO 登录: 没有出现协议弹窗（可能已勾选过同意）")
 
     # 等可能弹出的新标签页（最多 5 秒）；没有新标签就继续用当前页
-    for _ in range(10):
-        if len(context.pages) > 1:
-            logger.info("SSO 登录: 已打开新标签页（共 %d 个）", len(context.pages))
-            return
-        await asyncio.sleep(0.5)
+    if len(context.pages) > 1:
+        logger.info("SSO 登录: 已打开新标签页（共 %d 个）", len(context.pages))
+        return
+    try:
+        await context.wait_for_event("page", timeout=5_000)
+        logger.info("SSO 登录: 已打开新标签页（共 %d 个）", len(context.pages))
+    except _PW_TIMEOUT:
+        pass
 
 
 async def _check_agreement(page: Any) -> None:
@@ -459,6 +472,7 @@ async def _open_qr_page(page: Any) -> None:
     拿不到响应时才退回老的点击路径（一键登录 → 同意），保留作为兜底。
     """
     holder: dict[str, str] = {}
+    login_url_ready = asyncio.Event()
 
     async def on_response(resp: Any) -> None:
         if "/api/tpslogin/link" not in resp.url or holder.get("login_url"):
@@ -470,14 +484,16 @@ async def _open_qr_page(page: Any) -> None:
         data = payload.get("data") or []
         if data and data[0].get("login_url"):
             holder["login_url"] = data[0]["login_url"]
+            login_url_ready.set()
 
     page.on("response", lambda resp: asyncio.create_task(on_response(resp)))
     await page.goto(_LOGIN_URL, wait_until="domcontentloaded", timeout=60_000)
 
-    for _ in range(60):
-        if holder.get("login_url"):
-            break
-        await asyncio.sleep(0.3)
+    # 等页面自己那次 XHR 回包（事件驱动，最长 18s）；超时再退回点击路径
+    try:
+        await asyncio.wait_for(login_url_ready.wait(), timeout=18.0)
+    except TimeoutError:
+        pass
 
     if holder.get("login_url"):
         logger.info("SSO 登录: 已从页面 XHR 拿到二维码页地址，直接打开")

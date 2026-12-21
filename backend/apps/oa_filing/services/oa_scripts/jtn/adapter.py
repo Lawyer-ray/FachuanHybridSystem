@@ -853,6 +853,13 @@ class JTNAdapter(
         script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
         return await script.lookup_case_guids(case_no)
 
+    async def lookup_and_fetch_project(self, case_no: str, credential: Any) -> tuple[list[str], Any]:
+        """按案号查 GUID；唯一命中时在同一个 httpx client 内立刻拉案件详情（纯 HTTP 只读）。"""
+        from apps.oa_filing.services.oa_scripts.jtn.case_guid import JtnCaseGuidScript
+
+        script = JtnCaseGuidScript(account=str(credential.account), password=str(credential.password))
+        return await script.lookup_and_fetch_project(case_no)
+
     async def lookup_case_guid_by_name(self, case_name: str, credential: Any) -> list[str]:
         """按案名查询案件 GUID（同一对话框入口，project_name）。"""
         from apps.oa_filing.services.oa_scripts.jtn.case_guid import JtnCaseGuidScript

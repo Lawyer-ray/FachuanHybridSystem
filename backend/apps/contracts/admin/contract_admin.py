@@ -306,6 +306,12 @@ class ContractAdmin(
                 self.admin_site.admin_view(self.sync_oa_project_view),
                 name="contracts_contract_sync_oa_project_add",
             ),
+            # 新建页「一键同步 OA」：按案号在同一 OA 会话内查 GUID + 拉详情回填表单
+            urlpath(
+                "sync-oa-by-case-no/",
+                self.admin_site.admin_view(self.sync_oa_by_case_no_view),
+                name="contracts_contract_sync_oa_by_case_no_add",
+            ),
             urlpath(
                 "batch-folder-binding/",
                 self.admin_site.admin_view(self.batch_folder_binding_view),
@@ -476,6 +482,51 @@ class ContractAdmin(
         payload = get_oa_party_resolution_service().resolve_payload(payload, allow_create=allow_create)
         payload["auto_create_allowed"] = allow_create
         return JsonResponse({"ok": True, "data": payload})
+
+    def sync_oa_by_case_no_view(self, request: HttpRequest) -> JsonResponse:  # pragma: no cover
+        """按案号一键同步：同一 OA 会话内查 GUID 并拉详情，整形成新建合同表单回填数据。
+
+        仅新建页使用（无行级对象可校验），权限门槛与「查询ID」「同步」一致。
+        唯一命中返回 matched=1 + 可回填 payload；多命中返回 GUID 列表供前端选择；
+        0 命中返回 ok=true/matched=0；OA 业务错误返回 ok=false + error 文案。
+        """
+        if request.method != "POST":
+            return JsonResponse({"ok": False, "error": "Method not allowed"}, status=405)
+        if not self.has_change_permission(request):
+            return JsonResponse({"ok": False, "error": "Permission denied"}, status=403)
+
+        try:
+            data = json.loads(request.body or "{}")
+        except json.JSONDecodeError:
+            return JsonResponse({"ok": False, "error": "请求体不是合法 JSON"}, status=400)
+
+        case_no = str(data.get("case_no") or "").strip()
+        if not case_no:
+            return JsonResponse({"ok": False, "error": "请先填写律所OA案件编号"}, status=400)
+
+        from apps.contracts.admin.wiring_admin import get_oa_party_resolution_service, get_script_executor_service
+        from apps.contracts.services.contract.integrations.oa_project_sync_service import build_sync_payload
+
+        try:
+            result = get_script_executor_service().lookup_and_fetch_oa_project(case_no=case_no, user=request.user)
+        except RuntimeError as e:
+            return JsonResponse({"ok": False, "error": str(e)})
+
+        matched = int(result.get("matched") or 0)
+        if matched == 0:
+            return JsonResponse({"ok": True, "matched": 0})
+        if matched > 1:
+            return JsonResponse({"ok": True, "matched": matched, "guids": list(result.get("guids") or [])})
+
+        guid = str(result.get("guid") or "")
+        oa_data = result.get("oa_data")
+        if oa_data is None:
+            return JsonResponse({"ok": False, "error": "未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件"})
+        payload = build_sync_payload(oa_data)
+        allow_create = request.user.has_perm("client.add_client")
+        payload = get_oa_party_resolution_service().resolve_payload(payload, allow_create=allow_create)
+        payload["auto_create_allowed"] = allow_create
+        return JsonResponse({"ok": True, "matched": 1, "guid": guid, "data": payload})
 
     # ── 拖拽导入合同（LLM 自动分析填充） ──────────────────────────────────
 

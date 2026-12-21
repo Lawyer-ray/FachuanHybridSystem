@@ -16,6 +16,8 @@
 <script>
 // 仅新建页：律所ID「同步」按钮的后端端点（oa_project_sync.js 检测到该变量才注入按钮）
 window.CONTRACT_OA_SYNC_URL = '{% url "admin:contracts_contract_sync_oa_project_add" %}';
+// 仅新建页：「⚡ 一键同步 OA」端点（按案号在同一 OA 会话内查 GUID + 拉详情）
+window.CONTRACT_OA_SYNC_BY_CASE_NO_URL = '{% url "admin:contracts_contract_sync_oa_by_case_no_add" %}';
 </script>
 {% endif %}
 <script src="{% static 'contracts/js/oa_project_sync.js' %}"></script>
@@ -495,6 +497,123 @@ window.CONTRACTS_I18N = Object.assign(window.CONTRACTS_I18N || {}, {
         .catch(function() {
             setBusy(false);
             renderError('查询请求失败，请检查网络后重试');
+        });
+    });
+})();
+</script>
+
+<script>
+// 律所OA「⚡ 一键同步 OA」按钮：按案号在同一个 OA 会话内查 GUID + 拉详情并自动回填（仅新建页）
+(function() {
+    var caseNoField = document.getElementById('id_law_firm_oa_case_number');
+    var guidField = document.getElementById('id_law_firm_oa_guid');
+    var syncByCaseNoUrl = window.CONTRACT_OA_SYNC_BY_CASE_NO_URL;
+    if (!caseNoField || !guidField || !syncByCaseNoUrl) return;
+
+    var oneClickBtn = document.createElement('button');
+    oneClickBtn.type = 'button';
+    oneClickBtn.textContent = '⚡ 一键同步 OA';
+    oneClickBtn.title = '按案号在律所OA中查询案件并在同一次连接内拉取详情，自动回填本表单';
+    oneClickBtn.style.cssText = 'margin-left:8px;padding:4px 12px;font-size:13px;cursor:pointer;border:1px solid var(--fc-border-input);border-radius:4px;background:var(--fc-bg-muted-light);color:var(--fc-text-secondary);vertical-align:middle;';
+    caseNoField.parentNode.appendChild(oneClickBtn);
+
+    var resultBox = document.createElement('div');
+    resultBox.style.cssText = 'margin-top:6px;font-size:12px;line-height:1.8;';
+    caseNoField.parentNode.appendChild(resultBox);
+
+    function setBusy(busy) {
+        oneClickBtn.disabled = busy;
+        oneClickBtn.textContent = busy ? '同步中…' : '⚡ 一键同步 OA';
+    }
+
+    function renderNote(message, tone) {
+        resultBox.innerHTML = '';
+        var el = document.createElement('span');
+        el.style.color = tone === 'error' ? 'var(--fc-danger, #ba2121)'
+            : (tone === 'success' ? 'var(--fc-success, #2e7d32)' : 'var(--fc-text-muted, #666)');
+        el.textContent = message;
+        resultBox.appendChild(el);
+    }
+
+    function fillGuid(guid) {
+        guidField.value = guid;
+        guidField.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+
+    // 复用 oa_project_sync.js 注入的「同步」按钮（它负责按 GUID 拉详情并回填表单）
+    function triggerSync() {
+        var parent = guidField.parentNode;
+        if (!parent) return false;
+        var buttons = parent.querySelectorAll('button');
+        for (var i = 0; i < buttons.length; i++) {
+            if (buttons[i].textContent === '同步') { buttons[i].click(); return true; }
+        }
+        return false;
+    }
+
+    function renderGuids(guids) {
+        resultBox.innerHTML = '';
+        var hint = document.createElement('div');
+        hint.style.color = 'var(--fc-text-muted, #666)';
+        hint.textContent = '命中 ' + guids.length + ' 个案件，请点击填入对应的律所ID后点「同步」：';
+        resultBox.appendChild(hint);
+        guids.forEach(function(guid) {
+            var chip = document.createElement('button');
+            chip.type = 'button';
+            chip.textContent = guid;
+            chip.style.cssText = 'margin:2px 6px 2px 0;padding:2px 8px;font-size:12px;cursor:pointer;border:1px solid var(--fc-border-input);border-radius:4px;background:var(--fc-bg-muted-light);color:var(--fc-text-secondary);';
+            chip.addEventListener('click', function() {
+                fillGuid(guid);
+                renderNote('✓ 已填入律所ID：' + guid + '，请点击「同步」回填表单', 'success');
+            });
+            resultBox.appendChild(chip);
+        });
+    }
+
+    oneClickBtn.addEventListener('click', function() {
+        var caseNo = caseNoField.value.trim();
+        if (!caseNo) { renderNote('请先填写律所OA案件编号', 'error'); return; }
+        var form = document.querySelector('#content-main form');
+        var csrfInput = form ? form.querySelector('input[name="csrfmiddlewaretoken"]') : null;
+        if (!csrfInput) { renderNote('未找到 CSRF 令牌，请刷新页面重试', 'error'); return; }
+
+        setBusy(true);
+        renderNote('正在查询律所OA并读取案件详情…', 'muted');
+        fetch(syncByCaseNoUrl, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfInput.value},
+            body: JSON.stringify({case_no: caseNo})
+        })
+        .then(function(resp) { return resp.json().then(function(data) { return {status: resp.status, data: data}; }); })
+        .then(function(payload) {
+            setBusy(false);
+            var body = payload.data || {};
+            if (!body.ok) {
+                renderNote(body.error || ('同步失败（HTTP ' + payload.status + '）'), 'error');
+                return;
+            }
+            if (body.matched === 0) {
+                renderNote('未找到对应案件（注意：仅能查询当前 OA 账号可见的案件）', 'muted');
+                return;
+            }
+            if (body.matched > 1) {
+                renderGuids(body.guids || []);
+                return;
+            }
+            fillGuid(body.guid || guidField.value);
+            if (body.data && body.data.case_number) {
+                caseNoField.value = body.data.case_number;
+                caseNoField.dispatchEvent(new Event('change', {bubbles: true}));
+            }
+            renderNote('✓ 已定位案件，正在自动同步回填…', 'success');
+            if (!triggerSync()) {
+                renderNote('✓ 已定位案件并填入律所ID，请点击「同步」回填表单', 'success');
+            }
+        })
+        .catch(function() {
+            setBusy(false);
+            renderNote('同步请求失败，请检查网络后重试', 'error');
         });
     });
 })();

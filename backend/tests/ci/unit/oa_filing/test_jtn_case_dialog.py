@@ -8,6 +8,7 @@ mock frame/page 的 evaluate 返回值序列，断言：
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -122,6 +123,46 @@ class TestConfirmCaseSelection:
             await confirm_case_selection(page, "OA-5", find_frame=AsyncMock(), wait_after_click=0.1)
 
         assert no_sleep.await_count == 3
+
+
+class TestPollUntilAndWaitForFrame:
+    @pytest.mark.asyncio
+    async def test_poll_until_returns_first_truthy(self):
+        calls = {"n": 0}
+
+        async def check() -> str | None:
+            calls["n"] += 1
+            return "hit" if calls["n"] >= 3 else None
+
+        assert await cd_mod.poll_until(check, timeout=1.0, interval=0.01) == "hit"
+        assert calls["n"] == 3
+
+    @pytest.mark.asyncio
+    async def test_poll_until_timeout_returns_none(self):
+        async def check() -> None:
+            return None
+
+        assert await cd_mod.poll_until(check, timeout=0.03, interval=0.01) is None
+
+    @pytest.mark.asyncio
+    async def test_wait_for_frame_finds_late_popup_iframe(self):
+        target = SimpleNamespace(url="https://ims.jtn.com/projdoc/searchProject.aspx")
+        page = SimpleNamespace(frames=[])
+
+        async def add_frame() -> None:
+            await asyncio.sleep(0.02)
+            page.frames.append(target)
+
+        adder = asyncio.create_task(add_frame())
+        frame = await cd_mod.wait_for_frame(page, lambda f: "searchProject" in f.url, timeout=1.0, interval=0.01)
+        await adder
+        assert frame is target
+
+    @pytest.mark.asyncio
+    async def test_wait_for_frame_returns_none_on_timeout(self):
+        page = SimpleNamespace(frames=[SimpleNamespace(url="https://ims.jtn.com/other")])
+        frame = await cd_mod.wait_for_frame(page, lambda f: "searchProject" in f.url, timeout=0.03, interval=0.01)
+        assert frame is None
 
 
 # ──────────── 小工具 ────────────

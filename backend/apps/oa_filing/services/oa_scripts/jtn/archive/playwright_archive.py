@@ -20,7 +20,13 @@ from apps.core.services.browser import (
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
 from ..auth.service import JtnAuthService
-from ..case_dialog import confirm_case_selection, select_case_radio_in_frame
+from ..case_dialog import (
+    confirm_case_selection,
+    poll_until,
+    select_case_radio_in_frame,
+    wait_for_frame,
+    wait_for_save_feedback,
+)
 from .archive_models import ArchiveFormData
 from .constants import (
     _POPUP_IFRAME_KEYWORD,
@@ -32,7 +38,6 @@ from .constants import (
     POPUP_WAIT,
     PROJCLOSE_APP_URL_TEMPLATE,
     SAVE_BTN_ID,
-    SHORT_WAIT,
 )
 
 logger = logging.getLogger("apps.oa_filing.jtn_archive")
@@ -102,7 +107,6 @@ class PlaywrightArchiveMixin:  # pragma: no cover
             logger.info("使用缓存 cookies 登录归档页面")
             await inject_to_context(context, cached)
             await page.goto(probe_url, wait_until="domcontentloaded", timeout=60_000)
-            await asyncio.sleep(MEDIUM_WAIT)
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入归档页面")
                 return True
@@ -113,7 +117,6 @@ class PlaywrightArchiveMixin:  # pragma: no cover
             if refreshed:
                 await inject_to_context(context, refreshed)
                 await page.goto(probe_url, wait_until="domcontentloaded", timeout=60_000)
-                await asyncio.sleep(MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("无感续期成功，已进入归档页面")
                     return True
@@ -133,12 +136,10 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         target_url = PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id) if project_id else ARCHIVE_PAGE_URL
         logger.info("导航到归档页面: %s", target_url)
         await page.goto(target_url, wait_until="domcontentloaded", timeout=60_000)
-        await asyncio.sleep(MEDIUM_WAIT)
 
         if "login" in page.url.lower():
             logger.warning("当前在登录页，等待 SSO 扫码...")
             await page.wait_for_url("**/ims.jtn.com/projclose/**", timeout=180_000)
-            await asyncio.sleep(MEDIUM_WAIT)
 
         logger.info("已进入归档页面: %s", page.url)
 
@@ -156,10 +157,11 @@ class PlaywrightArchiveMixin:  # pragma: no cover
                 }
             }
         }""")
-        await asyncio.sleep(POPUP_WAIT)
 
-        # 2. 找到弹窗 iframe
-        popup_frame = await self._find_popup_frame(page)
+        # 2. 轮询 page.frames 找到弹窗 iframe（步长 0.15s、上限 10s）
+        popup_frame = await wait_for_frame(
+            page, lambda frame: _POPUP_IFRAME_KEYWORD in frame.url, timeout=10.0, interval=0.15
+        )
         if popup_frame is None:
             raise RuntimeError("未找到案件搜索弹窗 iframe")
 
@@ -181,21 +183,17 @@ class PlaywrightArchiveMixin:  # pragma: no cover
                 }""",
                 case_no,
             )
-            await asyncio.sleep(SHORT_WAIT)
             await popup_frame.evaluate(IFRAME_SEARCH_FN)
 
             # 4. 轮询等待搜索结果中出现目标案件编号，校验后选择匹配行
-            import time as _time
+            found = await poll_until(
+                lambda: self._select_case_in_current_list(popup_frame, case_no),
+                timeout=30.0,
+                interval=0.25,
+            )
+            if not found:
+                raise RuntimeError(f"搜索结果中未找到案件: {case_no}")
 
-            deadline = _time.monotonic() + 30
-            while True:
-                if await self._select_case_in_current_list(popup_frame, case_no):
-                    break
-                if _time.monotonic() > deadline:
-                    raise RuntimeError(f"搜索结果中未找到案件: {case_no}")
-                await asyncio.sleep(1)
-
-        await asyncio.sleep(SHORT_WAIT)
         logger.info("已选择案件: %s", case_no)
 
         # 5. 点「选择」回填并验证弹窗真正关闭。行未勾上时 OA 弹「请选择对应的
@@ -258,7 +256,6 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         )
         if result != "ok":
             raise RuntimeError(f"填写案件小结失败: {result}")
-        await asyncio.sleep(SHORT_WAIT)
 
     async def _upload_files(self: Any, page: Page, file_paths: list[str]) -> None:  # pragma: no cover
         """上传归档文件到归档文件区域。
@@ -312,8 +309,9 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         page.on("dialog", _handle_dialog)
         try:
             save_btn = page.locator(f"#{SAVE_BTN_ID}")
+            initial_url = page.url
             await save_btn.first.click()
-            await asyncio.sleep(MEDIUM_WAIT)
+            await wait_for_save_feedback(page, dialog_messages, initial_url)
             layer_text = await page.evaluate(
                 "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
                 "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"

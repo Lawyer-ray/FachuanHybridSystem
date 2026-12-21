@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from playwright.async_api import Frame, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from ..case_dialog import poll_until
 from .constants import (
     _AJAX_WAIT,
     _CUSTOMER_TYPE_MAP,
@@ -35,6 +37,20 @@ class PlaywrightHelpersMixin:  # pragma: no cover
     # ------------------------------------------------------------------
     # 主页面 select / input
     # ------------------------------------------------------------------
+
+    async def _settle_project_ajax(
+        self: Any, page: Page, action: Callable[[], Awaitable[Any]], *, timeout_ms: int = 10_000
+    ) -> None:
+        """执行触发 OA 级联 AJAX 的 DOM 动作，等 ProjectAppHandler.ashx 真实回包后继续。
+
+        回包超时只告警不抛错：非级联字段或页面结构变化时保持原有「继续填写」行为，
+        真实回包到达即返回（替代固定 sleep(_AJAX_WAIT)）。
+        """
+        try:
+            async with page.expect_response(lambda resp: "ProjectAppHandler.ashx" in resp.url, timeout=timeout_ms):
+                await action()
+        except PlaywrightTimeoutError:
+            logger.warning("等待 ProjectAppHandler.ashx 回包超时（%dms），继续后续填写", timeout_ms)
 
     async def _set_select(self: Any, page: Page, element_id: str, value: str) -> None:  # pragma: no cover
         """设置主页面 select 的值并触发 change 事件（非 Chosen.js）。"""
@@ -168,9 +184,9 @@ class PlaywrightHelpersMixin:  # pragma: no cover
         就绪而误判为"页面结构变了"。等待超时返回 None，并打印真实 iframe
         列表；由调用方决定是否重试点击。
         """
-        deadline = time.monotonic() + _MEDIUM_WAIT * 6  # 约 12s 等待弹窗 iframe 就绪
-        while True:
-            iframe_id: str = (
+
+        async def _latest_iframe_id() -> str:
+            return str(
                 await page.evaluate(
                     """() => {
                 const iframes = document.querySelectorAll('iframe[id^="layui-layer-iframe"]');
@@ -189,12 +205,12 @@ class PlaywrightHelpersMixin:  # pragma: no cover
                 )
                 or ""
             )
-            if iframe_id:
-                logger.info("使用 iframe: %s", iframe_id)
-                return f'//*[@id="{iframe_id}"]'
-            if time.monotonic() >= deadline:
-                break
-            await asyncio.sleep(_SHORT_WAIT)
+
+        # 轮询等待弹窗 iframe 挂载（上限约 12s，出现即返回）
+        iframe_id = await poll_until(_latest_iframe_id, timeout=_MEDIUM_WAIT * 6, interval=_SHORT_WAIT)
+        if iframe_id:
+            logger.info("使用 iframe: %s", iframe_id)
+            return f'//*[@id="{iframe_id}"]'
 
         # 超时：收集页面当前 iframe 的 id/src，便于判断是时序还是结构变更
         iframes = await page.evaluate(
@@ -314,16 +330,16 @@ class PlaywrightHelpersMixin:  # pragma: no cover
         if status != "ok":
             raise RuntimeError(f"客户选择失败（status={status}），无法选中客户「{client.name}」，请人工核对后再立案")
 
-        # 弹窗必须真正关闭：layer.close 后 iframe 应被移除，短暂等待其消失
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
+        # 弹窗必须真正关闭：layer.close 后 iframe 应被移除，轮询等待其消失
+        async def _no_iframes() -> bool:
             remaining = await page.evaluate(
                 "() => document.querySelectorAll('iframe[id^=\"layui-layer-iframe\"]').length"
             )
-            if not remaining:
-                logger.info("已选中已有客户: %s", row_names[row_index])
-                return True
-            await asyncio.sleep(_SHORT_WAIT)
+            return not remaining
+
+        if await poll_until(_no_iframes, timeout=5.0, interval=_SHORT_WAIT):
+            logger.info("已选中已有客户: %s", row_names[row_index])
+            return True
         raise RuntimeError(f"已选中客户「{client.name}」但弹窗未关闭，请人工核对后再立案")
 
     async def _create_new_client(  # pragma: no cover
@@ -338,7 +354,6 @@ class PlaywrightHelpersMixin:  # pragma: no cover
         所有 Chosen.js 下拉框统一通过 jQuery 操作。
         """
         await iframe.locator(f"xpath={_XPATH_CREATE_NEW_BTN}").click()
-        await asyncio.sleep(_MEDIUM_WAIT)
 
         assert self._page is not None
         page = self._page
@@ -451,7 +466,6 @@ class PlaywrightHelpersMixin:  # pragma: no cover
             $('#customer_PersonCard', doc).trigger('blur');
         }""",
         )
-        await asyncio.sleep(_SHORT_WAIT)
 
         # 如果出生日期仍为空，手动从身份证号提取
         await self._eval_create_iframe(

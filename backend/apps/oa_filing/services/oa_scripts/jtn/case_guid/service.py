@@ -121,6 +121,22 @@ def _has_detail_content(data: OACaseData) -> bool:
     return has_info or bool(data.customers)
 
 
+def _parse_detail_page(html_text: str, *, keyid: str) -> OACaseData | None:
+    """解析 projectView 详情页 HTML（三 tab）；空壳/非详情结构返回 None。
+
+    parse 的 case_no 参数只是兜底值；详情页自身的「案件编号」才是权威，回填到顶层。
+    """
+    # 局部导入：case_import 包 __init__ 会连带加载 Playwright mixin，避免本纯 httpx 模块导入期变重
+    from ..case_import.html_parser import parse_case_detail_html
+
+    data = parse_case_detail_html(html_text=html_text, case_no="", keyid=keyid)
+    if data is None or not _has_detail_content(data):
+        return None
+    if data.case_info is not None and data.case_info.case_no:
+        data.case_no = data.case_info.case_no
+    return data
+
+
 class JtnCaseGuidScript:
     """OA 案号查 GUID / 按 GUID 拉详情门面（纯 HTTP，案件管理页）。"""
 
@@ -146,6 +162,74 @@ class JtnCaseGuidScript:
         """按客户名称查询 OA 案件 GUID 列表（project_cust_name）。"""
         return await self._lookup_with_retry(field=_SEARCH_CUST_NAME_FIELD, keyword=customer_name)
 
+    async def lookup_and_fetch_project(self, case_no: str) -> tuple[list[str], OACaseData | None]:
+        """按案号查 GUID；唯一命中时在**同一个 httpx client** 内立刻 GET 详情。
+
+        免去「查询ID → 同步」两次点击各自的冷建连与会话自愈。返回 (guids, detail)：
+        0 命中 / 多命中时 detail 为 None；唯一命中但详情页拿不到（不可见 / 非详情
+        结构）返回 ([guid], None) 交调用方按「未读到详情」报错。会话中途失效整体
+        重试一次（与 lookup_case_guids / fetch_project_detail 同口径）。
+        """
+        value = str(case_no or "").strip()
+        if not value:
+            return [], None
+        try:
+            return await self._lookup_and_fetch_via_session(cookies=cached_cookies(self._auth), keyword=value)
+        except _SessionExpiredError:
+            logger.info("OA 会话中途失效，重建会话后重试查案号并拉详情: keyword=%s", value)
+            return await self._lookup_and_fetch_via_session(cookies=cached_cookies(self._auth), keyword=value)
+
+    async def _lookup_and_fetch_via_session(
+        self, *, cookies: dict[str, str] | None, keyword: str
+    ) -> tuple[list[str], OACaseData | None]:
+        """单次完整流程：同一 client 内 建立会话 → POST 搜索 → 唯一命中即 GET 详情。"""
+        async with self._build_client(cookies=cookies) as client:
+            list_resp = await self._ensure_list_session(client)
+            viewstate = extract_viewstate_fields(list_resp.text)
+            if _VIEWSTATE_FIELD not in viewstate:
+                raise RuntimeError("OA 案件列表页缺少 __VIEWSTATE，无法执行案号查询（请确认已登录 OA）")
+
+            search_resp = await self._post_search(
+                client=client, viewstate=viewstate, field=_SEARCH_CASE_NO_FIELD, keyword=keyword
+            )
+            guids = extract_case_guids(search_resp.text, keyword)
+            logger.info("案号查 GUID 完成: field=%s keyword=%s hits=%d", _SEARCH_CASE_NO_FIELD, keyword, len(guids))
+            if len(guids) != 1:
+                return guids, None
+
+            guid = _normalize_guid(guids[0])
+            if guid is None:
+                logger.warning("按案号查并拉详情：GUID 非法，跳过详情请求: %r", str(guids[0])[:48])
+                return guids, None
+
+            url = _CASE_DETAIL_URL_TEMPLATE.format(keyid=guid)
+            detail_resp = await client.get(url)
+            detail_resp.raise_for_status()
+            if _needs_session_recovery(detail_resp):
+                await self._ensure_list_session(client)
+                detail_resp = await client.get(url)
+                detail_resp.raise_for_status()
+                if _needs_session_recovery(detail_resp):
+                    raise _SessionExpiredError("OA 会话无效（详情页跳转登录）")
+
+            data = _parse_detail_page(detail_resp.text, keyid=guid)
+            if data is None:
+                logger.warning(
+                    "按案号查并拉详情：未解析到详情内容: keyword=%s keyid=%s url=%s",
+                    keyword,
+                    guid,
+                    str(detail_resp.url)[:80],
+                )
+                return guids, None
+            logger.info(
+                "按案号查并拉详情完成: keyword=%s keyid=%s customers=%d conflicts=%d",
+                keyword,
+                guid,
+                len(data.customers),
+                len(data.conflicts),
+            )
+            return guids, data
+
     async def fetch_project_detail(self, keyid: str) -> OACaseData | None:
         """按 GUID（keyid）拉取案件详情：客户信息 + 案件信息 + 利冲（纯 HTTP 只读）。
 
@@ -167,9 +251,6 @@ class JtnCaseGuidScript:
 
     async def _fetch_detail_via_session(self, *, cookies: dict[str, str] | None, keyid: str) -> OACaseData | None:
         """单次完整流程：GET 详情页 →（会话无效则走列表页自愈后重取）→ 解析三 tab。"""
-        # 局部导入：case_import 包 __init__ 会连带加载 Playwright mixin，避免本纯 httpx 模块导入期变重
-        from ..case_import.html_parser import parse_case_detail_html
-
         url = _CASE_DETAIL_URL_TEMPLATE.format(keyid=keyid)
         async with self._build_client(cookies=cookies) as client:
             resp = await client.get(url)
@@ -181,13 +262,10 @@ class JtnCaseGuidScript:
                 if _needs_session_recovery(resp):
                     raise _SessionExpiredError("OA 会话无效（详情页跳转登录）")
 
-            data = parse_case_detail_html(html_text=resp.text, case_no="", keyid=keyid)
-            if data is None or not _has_detail_content(data):
+            data = _parse_detail_page(resp.text, keyid=keyid)
+            if data is None:
                 logger.warning("按 GUID 拉案件详情：未解析到详情内容: keyid=%s url=%s", keyid, str(resp.url)[:80])
                 return None
-            # parse 的 case_no 参数只是兜底值；详情页自身的「案件编号」才是权威，回填到顶层
-            if data.case_info is not None and data.case_info.case_no:
-                data.case_no = data.case_info.case_no
             logger.info(
                 "按 GUID 拉案件详情完成: keyid=%s customers=%d conflicts=%d",
                 keyid,

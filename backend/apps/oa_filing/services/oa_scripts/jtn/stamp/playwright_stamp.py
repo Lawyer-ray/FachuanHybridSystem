@@ -19,20 +19,24 @@ from apps.core.services.browser import (
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
 
 from ..auth.service import JtnAuthService
-from ..case_dialog import confirm_case_selection, select_case_radio_in_frame
+from ..case_dialog import (
+    confirm_case_selection,
+    poll_until,
+    select_case_radio_in_frame,
+    wait_for_frame,
+    wait_for_save_feedback,
+)
 from .constants import (
     _POPUP_IFRAME_KEYWORD,
     DEFAULT_STAMP_COPIES,
     FILE_TYPE_SOUHAN,
     IFRAME_PROJECT_NO_SELECTOR,
     IFRAME_SEARCH_FN,
-    MEDIUM_WAIT,
     POPUP_WAIT,
     SHORT_WAIT,
     STAMP_PAGE_URL,
     STAMP_TYPE_INDEX_DIANZI,
     STAMP_TYPE_INDEX_GONGZHANG,
-    UPLOAD_WAIT,
     XPATH_FILE_TYPE,
     XPATH_SAVE_BTN,
     XPATH_SEARCH_CASE_BTN,
@@ -41,6 +45,28 @@ from .constants import (
 from .stamp_models import StampFormData
 
 logger = logging.getLogger("apps.oa_filing.jtn_stamp")
+
+# 上传弹窗失败文案（出现即视为上传失败，不再按固定秒数盲等）
+_UPLOAD_FAILURE_TOKENS = ("上传失败", "上传错误", "格式不正确", "超过限制")
+
+
+async def _wait_upload_result(upload_frame: Any, filename: str, *, timeout: float = 30.0) -> str:
+    """轮询上传 iframe 直到出现失败文案或文件名（步长 0.25s，上限 30s）。
+
+    传完即过；超时返回当前文本，由调用方按失败文案/文件名缺失给出明确报错。
+    """
+
+    async def _settled() -> str | None:
+        text = str(await upload_frame.evaluate("() => document.body ? document.body.innerText : ''") or "")
+        if any(token in text for token in _UPLOAD_FAILURE_TOKENS) or filename in text:
+            return text
+        return None
+
+    settled = await poll_until(_settled, timeout=timeout, interval=0.25)
+    if settled is not None:
+        return settled
+    return str(await upload_frame.evaluate("() => document.body ? document.body.innerText : ''") or "")
+
 
 # 有头浏览器 Profile（盖章需要用户扫码）
 _HEADED_PROFILE = BrowserProfile(
@@ -110,9 +136,8 @@ class PlaywrightStampMixin:  # pragma: no cover
         if cached:
             logger.info("使用缓存 cookies 登录盖章页面")
             await inject_to_context(context, cached)
-            # 验证 cookies 有效性
+            # 验证 cookies 有效性（goto 已跟随重定向，落点 URL 即最终状态）
             await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
-            await asyncio.sleep(MEDIUM_WAIT)
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入盖章页面")
                 return True
@@ -123,7 +148,6 @@ class PlaywrightStampMixin:  # pragma: no cover
             if refreshed:
                 await inject_to_context(context, refreshed)
                 await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
-                await asyncio.sleep(MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("无感续期成功，已进入盖章页面")
                     return True
@@ -142,13 +166,13 @@ class PlaywrightStampMixin:  # pragma: no cover
         """导航到盖章文书管理页面。"""
         logger.info("导航到盖章页面: %s", STAMP_PAGE_URL)
         await page.goto(STAMP_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
-        await asyncio.sleep(MEDIUM_WAIT)
 
         if "login" in page.url.lower():
             logger.warning("当前在登录页，等待 SSO 扫码...")
             await page.wait_for_url("**/ims.jtn.com/projdoc/**", timeout=180_000)
-            await asyncio.sleep(MEDIUM_WAIT)
 
+        # 等盖章页主控件渲染完成（替代固定 sleep）
+        await page.wait_for_selector(f"xpath={XPATH_SEARCH_CASE_BTN}", timeout=15_000)
         logger.info("已进入盖章页面: %s", page.url)
 
     # ------------------------------------------------------------------
@@ -162,10 +186,11 @@ class PlaywrightStampMixin:  # pragma: no cover
         # 1. 点击搜索按钮打开弹窗
         search_btn = page.locator(XPATH_SEARCH_CASE_BTN)
         await search_btn.first.click()
-        await asyncio.sleep(POPUP_WAIT)
 
-        # 2. 找到弹窗 iframe
-        popup_frame = await self._find_popup_frame(page)
+        # 2. 轮询 page.frames 找到弹窗 iframe（步长 0.15s、上限 10s）
+        popup_frame = await wait_for_frame(
+            page, lambda frame: _POPUP_IFRAME_KEYWORD in frame.url, timeout=10.0, interval=0.15
+        )
         if popup_frame is None:
             raise RuntimeError("未找到案件搜索弹窗 iframe")
 
@@ -179,23 +204,19 @@ class PlaywrightStampMixin:  # pragma: no cover
             }""",
             case_no,
         )
-        await asyncio.sleep(SHORT_WAIT)
 
         await popup_frame.evaluate(IFRAME_SEARCH_FN)
 
         # 4. 轮询等待搜索结果中出现目标案件编号并勾选（勾选校验与强制置位见
         #    case_dialog.select_case_radio_in_frame——查询异步重渲染会清选中态）
-        import time as _time
+        found = await poll_until(
+            lambda: select_case_radio_in_frame(popup_frame, case_no),
+            timeout=30.0,
+            interval=0.25,
+        )
+        if not found:
+            raise RuntimeError(f"搜索结果中未找到案件: {case_no}")
 
-        deadline = _time.monotonic() + 30
-        while True:
-            if await select_case_radio_in_frame(popup_frame, case_no):
-                break
-            if _time.monotonic() > deadline:
-                raise RuntimeError(f"搜索结果中未找到案件: {case_no}")
-            await asyncio.sleep(1)
-
-        await asyncio.sleep(SHORT_WAIT)
         logger.info("已选择案件: %s", case_no)
 
         # 5. 点「选择」回填并验证弹窗真正关闭。行未勾上时 OA 弹「请选择对应的
@@ -223,7 +244,6 @@ class PlaywrightStampMixin:  # pragma: no cover
             await file_type.first.select_option(value=FILE_TYPE_SOUHAN)
         else:
             await file_type.first.select_option(label=form_data.file_type)
-        await asyncio.sleep(SHORT_WAIT)
         logger.info("文档类型: %s", form_data.file_type)
 
         # 勾选盖章类型：未知类型不能静默忽略（否则日志声称已勾选但实际未勾）
@@ -239,14 +259,12 @@ class PlaywrightStampMixin:  # pragma: no cover
         for idx in stamp_type_indices:
             label = page.locator(f'//*[@id="table_file_1"]/tbody/tr/td[2]/ul/li[{idx}]/label')
             await label.first.click()
-            await asyncio.sleep(SHORT_WAIT)
 
         logger.info("盖章类型: %s", ", ".join(form_data.stamp_types))
 
         # 填写盖章份数
         copies_input = page.locator(XPATH_STAMP_COPIES)
         await copies_input.first.fill(str(form_data.stamp_copies))
-        await asyncio.sleep(SHORT_WAIT)
         logger.info("盖章份数: %d", form_data.stamp_copies)
 
     # ------------------------------------------------------------------
@@ -260,22 +278,18 @@ class PlaywrightStampMixin:  # pragma: no cover
         # 1. 点击"上传文件"按钮
         upload_btn = page.locator('//*[@id="table_file_1"]/tbody/tr/td[5]/button')
         await upload_btn.first.click()
-        await asyncio.sleep(POPUP_WAIT)
 
-        # 2. 找到上传 iframe（URL 含 legalup/attachment 或 uptype=uploadfile）
-        upload_frame = None
-        for frame in page.frames:
-            url = frame.url.lower()
-            if "legalup" in url or "uploadfile" in url:
-                upload_frame = frame
-                break
-
+        # 2. 轮询 page.frames 找到上传 iframe（URL 含 legalup/uploadfile，回退 layui 层）
+        upload_frame = await wait_for_frame(
+            page,
+            lambda frame: "legalup" in frame.url.lower() or "uploadfile" in frame.url.lower(),
+            timeout=10.0,
+            interval=0.15,
+        )
         if upload_frame is None:
-            # 回退：按 iframe name 匹配 layui 层弹窗
-            for frame in page.frames:
-                if "layui-layer-iframe" in (frame.name or ""):
-                    upload_frame = frame
-                    break
+            upload_frame = await wait_for_frame(
+                page, lambda frame: "layui-layer-iframe" in (frame.name or ""), timeout=2.0, interval=0.15
+            )
 
         if upload_frame is None:
             raise RuntimeError("未找到文件上传弹窗 iframe")
@@ -285,7 +299,8 @@ class PlaywrightStampMixin:  # pragma: no cover
         # 3. 设置文件
         file_input = upload_frame.locator('input[type="file"]')
         await file_input.first.set_input_files(file_path)
-        await asyncio.sleep(MEDIUM_WAIT)
+        # 给 webuploader 文件入队留短抖动容错（之后点击上传按钮）
+        await asyncio.sleep(SHORT_WAIT)
         logger.info("文件已选择")
 
         # 4. 点击"开始上传"
@@ -302,7 +317,6 @@ class PlaywrightStampMixin:  # pragma: no cover
                 "  }"
                 "}"
             )
-            await asyncio.sleep(UPLOAD_WAIT)
             logger.info("文件上传中...")
         else:
             # 极端回退：在 layui 层找
@@ -316,12 +330,11 @@ class PlaywrightStampMixin:  # pragma: no cover
                 "  }"
                 "}"
             )
-            await asyncio.sleep(UPLOAD_WAIT)
             logger.info("文件上传中...（通过 layui 层）")
 
-        # 4.1 上传结果校验：上传弹窗文本出现失败提示或列表里看不到文件名时不能继续
-        upload_text = await upload_frame.evaluate("() => document.body ? document.body.innerText : ''")
-        if any(token in upload_text for token in ("上传失败", "上传错误", "格式不正确", "超过限制")):
+        # 4.1 轮询上传结果（步长 0.25s、上限 30s）：出现失败文案或文件名即返回
+        upload_text = await _wait_upload_result(upload_frame, Path(file_path).name)
+        if any(token in upload_text for token in _UPLOAD_FAILURE_TOKENS):
             raise RuntimeError(f"文件上传失败: {upload_text.strip()[:200]}")
         if Path(file_path).name not in upload_text:
             raise RuntimeError(f"文件未出现在上传列表中，疑似未上传成功: {Path(file_path).name}")
@@ -349,7 +362,6 @@ class PlaywrightStampMixin:  # pragma: no cover
             )
         if not clicked:
             raise RuntimeError("未找到上传弹窗「确定」按钮，上传未确认")
-        await asyncio.sleep(POPUP_WAIT)
         logger.info("文件上传完成")
 
     # ------------------------------------------------------------------
@@ -368,8 +380,9 @@ class PlaywrightStampMixin:  # pragma: no cover
         page.on("dialog", _handle_dialog)
         try:
             save_btn = page.locator(XPATH_SAVE_BTN)
+            initial_url = page.url
             await save_btn.first.click()
-            await asyncio.sleep(MEDIUM_WAIT)
+            await wait_for_save_feedback(page, dialog_messages, initial_url)
             layer_text = await page.evaluate(
                 "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
                 "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"

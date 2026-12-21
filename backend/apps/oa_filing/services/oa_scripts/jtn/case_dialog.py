@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger("apps.oa_filing.case_dialog")
@@ -76,6 +77,73 @@ _CLICK_CHOOSE_FN = """() => {
     }
     return false;
 }"""
+
+
+async def poll_until(
+    check: Callable[[], Awaitable[Any]],
+    *,
+    timeout: float,
+    interval: float = 0.2,
+) -> Any:
+    """按短步长轮询异步检查函数，返回首个真值；超时返回 None（不抛错）。
+
+    固定长 sleep 的事件化替代：条件一满足立即返回，避免白等整段固定秒数。
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        result = await check()
+        if result:
+            return result
+        if time.monotonic() >= deadline:
+            return None
+        await asyncio.sleep(interval)
+
+
+async def wait_for_frame(
+    page: Any,
+    predicate: Callable[[Any], bool],
+    *,
+    timeout: float = 10.0,
+    interval: float = 0.15,
+) -> Any | None:
+    """轮询 page.frames（步长 0.15s、上限 timeout）直到出现满足 predicate 的 iframe。
+
+    layui 弹窗 iframe 是点击后异步挂载的，固定 sleep(POPUP_WAIT) 既慢又不可靠。
+    """
+
+    async def _find() -> Any | None:
+        for frame in page.frames:
+            if predicate(frame):
+                return frame
+        return None
+
+    return await poll_until(_find, timeout=timeout, interval=interval)
+
+
+async def wait_for_save_feedback(
+    page: Any,
+    dialog_messages: list[str],
+    initial_url: str,
+    *,
+    timeout: float = 3.0,
+    interval: float = 0.25,
+) -> bool:
+    """点击保存后等 OA 给出 dialog / layui 提示 / 跳页任一反馈；超时返回 False。
+
+    OA 保存成功时通常弹 confirm/alert 或跳离表单页，失败时弹 layui 层；事件化
+    等待让成功路径立刻返回，超时仍由调用方读层文案判成败。
+    """
+
+    async def _has_feedback() -> bool:
+        if dialog_messages or page.url != initial_url:
+            return True
+        layer_text = await page.evaluate(
+            "() => { const nodes = document.querySelectorAll('.layui-layer-content');"
+            "  return Array.from(nodes).map(n => n.innerText || '').join('\\n'); }"
+        )
+        return bool(str(layer_text or "").strip())
+
+    return bool(await poll_until(_has_feedback, timeout=timeout, interval=interval))
 
 
 async def select_case_radio_in_frame(frame: Any, case_no: str) -> bool:
