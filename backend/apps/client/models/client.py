@@ -86,10 +86,12 @@ class Client(models.Model):
             models.Index(fields=["phone"]),
             models.Index(fields=["is_our_client"]),
             GinIndex(fields=["name"], name="client_client_name_trgm", opclasses=["gin_trgm_ops"]),
-            # 当事人列表按三个 icontains 取并集，裸列索引不匹配 UPPER(列::text)。
+            # 当事人列表按四个 icontains 取并集（name/phone/wechat_alias/id_number），
+            # 裸列索引不匹配 UPPER(列::text)。
             GinIndex(
                 OpClass(Upper("name"), name="gin_trgm_ops"),
                 OpClass(Upper("phone"), name="gin_trgm_ops"),
+                OpClass(Upper("wechat_alias"), name="gin_trgm_ops"),
                 OpClass(Upper("id_number"), name="gin_trgm_ops"),
                 name="cases_client_upper_trgm",
             ),

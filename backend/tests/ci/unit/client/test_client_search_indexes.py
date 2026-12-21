@@ -15,7 +15,7 @@ def test_client_search_index_matches_party_filters() -> None:
     ddl = str(index.create_sql(Client, connection.schema_editor(collect_sql=True)))
 
     assert "USING gin" in ddl
-    assert params == ("%example%",) * 3
-    for field in ("name", "phone", "id_number"):
+    assert params == ("%example%",) * 4
+    for field in ("name", "phone", "wechat_alias", "id_number"):
         assert f'UPPER("{Client._meta.db_table}"."{field}"::text) LIKE UPPER(%s)' in sql
         assert f'(UPPER("{field}")) gin_trgm_ops' in ddl
