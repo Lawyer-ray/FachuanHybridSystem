@@ -185,10 +185,18 @@ class TestEmitProgress:
 
 class TestEnsureNameSearchReady:
     @pytest.mark.asyncio
-    async def test_sets_flag(self):
+    async def test_prewarms_http_without_force_playwright(self):
+        from unittest.mock import AsyncMock
+
         from apps.oa_filing.services.oa_scripts.jtn.case_import.service import JtnCaseImportScript
 
         svc = JtnCaseImportScript(account="a", password="p")
-        with patch.object(svc, "_ensure_name_search_playwright_session"):
+        with (
+            patch.object(svc, "_ensure_name_search_http_session", new=AsyncMock()) as mock_http,
+            patch.object(svc, "_ensure_name_search_playwright_session", new=AsyncMock()) as mock_pw,
+        ):
             await svc.ensure_name_search_ready()
-            assert svc._force_playwright_name_search is True
+
+        mock_http.assert_awaited_once()
+        mock_pw.assert_not_awaited()
+        assert svc._force_playwright_name_search is False

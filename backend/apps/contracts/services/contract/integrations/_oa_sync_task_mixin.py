@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import TYPE_CHECKING, Any
 
 from ._oa_service_contract import _OAServiceContract
@@ -22,10 +23,28 @@ if TYPE_CHECKING:
     from apps.oa_filing.services.oa_scripts.jtn.case_import import OAListCaseCandidate
 
 from apps.contracts.models import Contract, ContractOASyncSession
-from apps.core.infrastructure.db_workers import parallel_db
 from apps.oa_filing.services.oa_scripts.jtn.case_import import JtnCaseImportScript
 
 logger = logging.getLogger(__name__)
+
+# 「合同 OA 同步」并发合同 worker 数：默认 4，上限 8，可用 OA_SYNC_HTTP_CONCURRENCY 覆盖
+_DEFAULT_SYNC_CONCURRENCY = 4
+_MAX_SYNC_CONCURRENCY = 8
+
+
+def _resolve_sync_concurrency(total: int) -> int:
+    """解析同步任务并发 worker 数（与 HTTP 按名称检索共用 OA_SYNC_HTTP_CONCURRENCY）。"""
+    raw = os.environ.get("OA_SYNC_HTTP_CONCURRENCY")
+    if raw is None or not str(raw).strip():
+        configured = _DEFAULT_SYNC_CONCURRENCY
+    else:
+        try:
+            configured = int(str(raw).strip())
+        except (TypeError, ValueError):
+            logger.warning("OA_SYNC_HTTP_CONCURRENCY 非法值: %s，回退为 %d", raw, _DEFAULT_SYNC_CONCURRENCY)
+            configured = _DEFAULT_SYNC_CONCURRENCY
+    bounded = max(1, min(configured, _MAX_SYNC_CONCURRENCY))
+    return min(bounded, max(1, int(total)))
 
 
 def _counts_summary(
@@ -209,7 +228,15 @@ class _OASyncTaskMixin(_OAServiceContract):
                 },
             )
 
-            for index, contract in enumerate(contracts, start=1):
+            # 并发按名称检索：每个合同独立协程，内部共享 script 的 HTTP worker 池；
+            # 结果按原 contracts 顺序落 items（并发完成顺序会乱，不能直接 append）。
+            workers = _resolve_sync_concurrency(len(contracts))
+            ordered_items: list[dict[str, Any] | None] = [None] * len(contracts)
+            completed_count = 0
+            started_by = getattr(session, "started_by", None)
+
+            async def _process_one(index: int, contract: Contract) -> None:
+                nonlocal completed_count, matched_count, multiple_count, not_found_count, error_count, filled_count
                 contract_name = str(contract.name or "").strip()
                 status = "not_found"
                 message = ""
@@ -218,7 +245,6 @@ class _OASyncTaskMixin(_OAServiceContract):
                 try:
                     if not contract_name:
                         status = "error"
-                        error_count += 1
                         message = "合同名称为空，无法查询"
                     else:
                         candidates = await self._search_candidates_with_fallback_keywords(
@@ -226,7 +252,7 @@ class _OASyncTaskMixin(_OAServiceContract):
                             contract_id=int(contract.id),
                             contract_name=contract_name,
                             limit=6,
-                            user=getattr(session, "started_by", None),
+                            user=started_by,
                         )
                         candidates_payload = [
                             {
@@ -241,7 +267,6 @@ class _OASyncTaskMixin(_OAServiceContract):
                         if len(candidates) == 1:
                             if bot is None:
                                 status = "matched"
-                                matched_count += 1
                                 message = "已命中唯一候选，请人工确认后手动保存"
                             else:
                                 # 计数与 status 一一对应：filled 归 filled_count，
@@ -252,49 +277,58 @@ class _OASyncTaskMixin(_OAServiceContract):
                                 )
                                 if filled:
                                     status = "filled"
-                                    filled_count += 1
                                 else:
                                     status = "matched"
-                                    matched_count += 1
                         elif len(candidates) > 1:
                             status = "multiple"
-                            multiple_count += 1
                             message = "命中多个结果，请人工确认"
                         else:
                             status = "not_found"
-                            not_found_count += 1
                             message = "未找到匹配的OA案件"
                 except Exception as exc:
                     logger.exception("contract_oa_sync_item_failed", extra={"contract_id": contract.id})
                     status = "error"
-                    error_count += 1
                     message = str(exc)
 
-                item = {
+                # 计数器在事件循环内串行累加（无 await 间隙，不会交错）
+                if status == "error":
+                    error_count += 1
+                elif status == "filled":
+                    filled_count += 1
+                elif status == "matched":
+                    matched_count += 1
+                elif status == "multiple":
+                    multiple_count += 1
+                elif status == "not_found":
+                    not_found_count += 1
+
+                ordered_items[index] = {
                     "contract_id": int(contract.id),
                     "contract_name": str(contract.name or ""),
                     "status": status,
                     "message": message,
                     "candidates": candidates_payload,
                 }
-                items.append(item)
+                completed_count += 1
+                current = completed_count
 
                 logger.info(
                     "contract_oa_sync_progress",
                     extra={
                         "session_id": session.id,
-                        "current": index,
+                        "current": current,
                         "total": total_count,
                         "contract_id": int(contract.id),
-                        "contract_name": str(contract.name or ""),
+                        "contract_name": contract_name,
                         "status": status,
                         "candidates_count": len(candidates_payload),
                     },
                 )
 
+                # 每完成 1 条被阻塞地同步更新进度（前端 2s 轮询看到平滑递增）
                 self._update_session(
                     session,
-                    processed_count=index,
+                    processed_count=current,
                     matched_count=matched_count,
                     multiple_count=multiple_count,
                     not_found_count=not_found_count,
@@ -302,12 +336,21 @@ class _OASyncTaskMixin(_OAServiceContract):
                     progress_message=str(
                         "正在同步 (%(current)s/%(total)s): %(name)s"
                         % {
-                            "current": index,
+                            "current": current,
                             "total": total_count,
                             "name": contract_name or "-",
                         }
                     ),
                 )
+
+            semaphore = asyncio.Semaphore(workers)
+
+            async def _guarded_process(index: int, contract: Contract) -> None:
+                async with semaphore:
+                    await _process_one(index, contract)
+
+            await asyncio.gather(*[_guarded_process(idx, c) for idx, c in enumerate(contracts)])
+            items = [item for item in ordered_items if item is not None]
         finally:
             try:
                 await script.close()
@@ -446,12 +489,14 @@ class _OASyncTaskMixin(_OAServiceContract):
         # B 路（case_import 按名称搜）在部分账号下恒返回 0 条（2026-11-30 实测绘长波凭证：
         # 按案号 20XXGZM0001 能唯一命中，按名称却 0 条；同一关键词走 case_guid 却返回 8 个 GUID）。
         # 所以 B 空手而归时走 A 路：名称 → GUID → 详情，把“OA 真的没有”和“搜索链路坏了”区分开。
-        if user is not None and getattr(user, "pk", None):
+        # A 路复用 script 内部同一个 JtnCaseGuidScript 实例（共享 WP-01 会话与磁盘 cookie），
+        # 不再每个关键词新建执行器/重走登录；如脚本未提供该能力（旧替身对象）则直接视为未命中。
+        if callable(getattr(script, "search_case_candidates_via_case_guid", None)):
             try:
                 fallback = await asyncio.wait_for(
-                    parallel_db(self._search_candidates_via_case_guid)(
+                    self._search_candidates_via_case_guid(
+                        script=script,
                         keywords=keywords,
-                        user=user,
                         contract_name=contract_name,
                         limit=effective_limit,
                     ),
@@ -464,15 +509,15 @@ class _OASyncTaskMixin(_OAServiceContract):
                 return fallback
         return []
 
-    def _search_candidates_via_case_guid(
+    async def _search_candidates_via_case_guid(
         self,
         *,
+        script: JtnCaseImportScript,
         keywords: list[str],
-        user: Any,
         contract_name: str,
         limit: int,
     ) -> list[OAListCaseCandidate]:
-        """A 路兜底：走 `case_guid` 那条实测可用的会话，按名称拿**带案号的候选**。
+        """A 路兜底：复用同一 `JtnCaseGuidScript` 实例按名称拿**带案号的候选**。
 
         为什么必须兜底：B 路（`case_import` 按名称搜）在实测绘长波账号下对任何关键词
         都返回 0 条；同一关键词走 `case_guid` 却返回 8 个候选（含案号 `20XXGZM0001`）。
@@ -483,14 +528,12 @@ class _OASyncTaskMixin(_OAServiceContract):
         （`OACaseData.case_no` 恒为空，2026-11-30 实测），而**搜索结果行里就带着案号**。
         """
         from apps.oa_filing.services.oa_scripts.jtn.case_import.models import OAListCaseCandidate
-        from apps.oa_filing.services.script_executor_service import ScriptExecutorService
 
-        executor = ScriptExecutorService()
         collected: list[OAListCaseCandidate] = []
         seen_keyids: set[str] = set()
         for keyword in keywords[:2]:
             try:
-                candidates = executor.search_oa_case_candidates_by_name(keyword, user)
+                candidates = await script.search_case_candidates_via_case_guid(keyword)
             except Exception:
                 logger.exception("contract_oa_sync_guid_name_lookup_failed", extra={"keyword": keyword})
                 continue

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, AsyncGenerator, Callable
 
@@ -46,6 +47,19 @@ class JtnCaseImportScript(
         self._name_search_form_state: CaseListFormState | None = None
         self._name_search_cm: Any = None  # async context manager
         self._force_playwright_name_search = False
+        # 按名称并发检索 worker 池（每 worker 独立 client + form_state，首轮由 ensure_name_search_ready 预热产生）
+        self._name_search_workers: list[Any] = []
+        self._name_search_pool_cond: Any = None
+        self._name_search_pool_loop: Any = None
+        self._name_search_worker_creating = False
+        # 首次解析/自愈 HTTP cookie 的单飞锁（按事件循环隔离，同 session_manager 的锁策略）
+        self._http_cookie_lock: Any = None
+        self._http_cookie_lock_loop: Any = None
+        # Playwright 兜底串行锁（并发 HTTP worker 共享同一脚本实例，共享页面不可并发驱动）
+        self._name_search_playwright_lock: Any = None
+        self._name_search_playwright_lock_loop: Any = None
+        # A 路兜底复用的同一个 JtnCaseGuidScript 实例（共享其账号会话/磁盘缓存，避免每关键词重登）
+        self._case_guid_script: Any = None
 
     # ------------------------------------------------------------------
     # 公共 API
@@ -75,7 +89,7 @@ class JtnCaseImportScript(
         effective_limit = max(1, int(limit))
 
         if self._force_playwright_name_search:
-            return await self._search_cases_by_name_via_playwright(keyword=keyword, limit=effective_limit)
+            return await self._run_name_search_playwright_fallback(keyword=keyword, limit=effective_limit)
 
         last_http_error: Exception | None = None
         for attempt in range(1, 2 + 1):
@@ -101,7 +115,7 @@ class JtnCaseImportScript(
 
         logger.warning("HTTP 按名称查询异常，准备回退 Playwright: keyword=%s err=%s", keyword, last_http_error)
 
-        playwright_candidates = await self._search_cases_by_name_via_playwright(keyword=keyword, limit=effective_limit)
+        playwright_candidates = await self._run_name_search_playwright_fallback(keyword=keyword, limit=effective_limit)
         if playwright_candidates:
             logger.info(
                 "按名称查询启用 Playwright 兜底成功: keyword=%s playwright_count=%d",
@@ -110,10 +124,52 @@ class JtnCaseImportScript(
             )
         return playwright_candidates
 
+    async def _run_name_search_playwright_fallback(
+        self,
+        *,
+        keyword: str,
+        limit: int,
+    ) -> list[OAListCaseCandidate]:
+        """Playwright 兜底串行化：并发 HTTP worker 同一时刻只允许一个任务驱动共享浏览器页。"""
+        loop = asyncio.get_running_loop()
+        lock = getattr(self, "_name_search_playwright_lock", None)
+        if lock is None or getattr(self, "_name_search_playwright_lock_loop", None) is not loop:
+            lock = asyncio.Lock()
+            self._name_search_playwright_lock = lock
+            self._name_search_playwright_lock_loop = loop
+        async with lock:
+            return await self._search_cases_by_name_via_playwright(keyword=keyword, limit=limit)
+
+    async def search_case_candidates_via_case_guid(self, keyword: str) -> list[OAListCaseCandidate]:
+        """A 路兜底：复用同一个 JtnCaseGuidScript 实例按名称查带案号候选（与 case_import 同会话）。
+
+        该实例在本脚本生命周期内只创建一次：WP-01 的 JtnSessionManager 负责缓存 cookie
+        单飞自愈并落盘，因此多个关键词连续查询不会每次都重走登录链。
+        """
+        normalized = str(keyword or "").strip()
+        if not normalized:
+            return []
+        if self._case_guid_script is None:
+            from ..case_guid import JtnCaseGuidScript
+
+            self._case_guid_script = JtnCaseGuidScript(self._account, self._password)
+        return await self._case_guid_script.search_case_candidates_by_name(normalized)  # type: ignore[no-any-return]
+
     async def ensure_name_search_ready(self) -> None:
-        """预检查 OA 案件列表可访问性（纯 Playwright 链路）。"""
-        self._force_playwright_name_search = True
-        await self._ensure_name_search_playwright_session()
+        """预热 OA 案件列表 HTTP 会话（飞连一键自愈 + 获取初始 __VIEWSTATE）。
+
+        不再强制置位 ``_force_playwright_name_search``、不再预先拉起 Playwright 浏览器：
+        按名称检索默认走纯 HTTP 并发 worker 池（每 worker 一个 keepalive 连接），
+        只有 HTTP 链路明确遭遇不可自愈的 SSO 阻塞时才由既有兜底逻辑回落 Playwright。
+        """
+        try:
+            await self._ensure_name_search_http_session()
+        except RuntimeError as exc:
+            if not self._is_sso_blocking_error(exc):
+                raise
+            logger.warning("HTTP 预热遭遇不可自愈的 SSO 阻塞，回落 Playwright 会话: %s", exc)
+            self._force_playwright_name_search = True
+            await self._ensure_name_search_playwright_session()
 
     async def search_cases(
         self,

@@ -1,4 +1,8 @@
-"""合同 OA 信息同步服务。"""
+"""合同 OA 信息同步服务。
+
+同步任务按 HTTP 并发 worker 执行（默认 4 路，OA_SYNC_HTTP_CONCURRENCY 可配，上限 8）；
+B 路按名称检索为纯 HTTP，仅当 HTTP 预热再次遭遇不可自愈的 SSO 阻塞时才回落 Playwright。
+"""
 
 from __future__ import annotations
 
