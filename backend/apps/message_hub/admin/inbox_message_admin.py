@@ -269,7 +269,7 @@ class InboxMessageAdmin(admin.ModelAdmin):  # pragma: no cover
         msg = InboxMessage.objects.select_related("source__credential").filter(pk=pk).first()
         if msg is None:
             raise Http404("消息不存在")
-        fetcher = get_fetcher(msg.source.source_type)
+        fetcher = get_fetcher(msg.source.source_type, msg.source)
         content, filename, content_type = fetcher.download_attachment(msg.source, msg.message_id, part_index)
         download_filename = self._resolve_download_filename(msg, part_index, filename)
         # 安全审计（2026-10-19）：内联预览与 API 侧同口径——附件自报 Content-Type 不可信，

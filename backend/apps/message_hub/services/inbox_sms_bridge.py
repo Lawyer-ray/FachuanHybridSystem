@@ -271,7 +271,7 @@ class InboxSmsBridgeService:
         """
         from apps.message_hub.services import get_fetcher
 
-        fetcher = get_fetcher(msg.source.source_type)
+        fetcher = get_fetcher(msg.source.source_type, msg.source)
         error_types = _bridge_error_types()
         abs_paths: list[str] = []
         skipped: list[dict[str, str]] = []

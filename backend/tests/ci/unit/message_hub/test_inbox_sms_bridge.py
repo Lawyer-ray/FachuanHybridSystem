@@ -152,7 +152,7 @@ def use_fetcher(monkeypatch: pytest.MonkeyPatch) -> Any:
     """把来源 fetcher 换成替身（真实插件未装在测试环境，且不希望触网）。"""
 
     def _install(fetcher: Any) -> Any:
-        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _source_type: fetcher)
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _source_type, _source=None: fetcher)
         return fetcher
 
     return _install

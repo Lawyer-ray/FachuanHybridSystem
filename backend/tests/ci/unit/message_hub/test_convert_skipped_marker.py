@@ -82,7 +82,7 @@ def _make_message() -> InboxMessage:
 
 
 def _patch_fetcher(monkeypatch: pytest.MonkeyPatch, payloads: dict[int, bytes]) -> None:
-    monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _StubFetcher(payloads))
+    monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t, _s=None: _StubFetcher(payloads))
 
 
 @pytest.mark.django_db

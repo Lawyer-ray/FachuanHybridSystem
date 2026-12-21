@@ -510,7 +510,10 @@ class ContractAdmin(
         try:
             result = get_script_executor_service().lookup_and_fetch_oa_project(case_no=case_no, user=request.user)
         except RuntimeError as e:
-            return JsonResponse({"ok": False, "error": str(e)})
+            # 不回显异常原文（CodeQL py/stack-trace-exposure）：异常详情只进服务端日志，
+            # 客户端拿到固定可操作提示（与 archive_mixin 同口径）。
+            logger.warning("一键同步 OA 失败: %s", e)
+            return JsonResponse({"ok": False, "error": "同步失败，请检查 OA 会话是否有效后重试"})
 
         matched = int(result.get("matched") or 0)
         if matched == 0:

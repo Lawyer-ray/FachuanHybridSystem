@@ -145,10 +145,12 @@ class TestSyncOaByCaseNoView:
         assert payload == {"ok": False, "error": "未读到 OA 案件详情：律所ID 无效，或当前 OA 账号无权查看该案件"}
 
     def test_runtime_error_returned_as_business_failure(self):
+        """异常原文不回显（CodeQL py/stack-trace-exposure），只回固定可操作提示。"""
         request = _post_request(_make_superuser(), {"case_no": _CASE_NO})
         with patch(_EXECUTOR_PATH, side_effect=RuntimeError("连接 OA 系统超时，请检查 VPN 是否已连接后重试")):
             resp = self._view().sync_oa_by_case_no_view(request)
 
         payload = json.loads(resp.content)
         assert payload["ok"] is False
-        assert "VPN" in payload["error"]
+        assert "OA" in payload["error"]
+        assert "VPN" not in payload["error"]

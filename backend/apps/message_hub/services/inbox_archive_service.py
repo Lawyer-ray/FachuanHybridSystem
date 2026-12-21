@@ -872,7 +872,7 @@ class InboxArchiveService:
         """
         from apps.message_hub.services import get_fetcher
 
-        fetcher: MessageFetcher = get_fetcher(msg.source.source_type)
+        fetcher: MessageFetcher = get_fetcher(msg.source.source_type, msg.source)
         source_files: list[_SourceFile] = []
         for att in attachments:
             part_index = _safe_int(att.get("part_index", -1))

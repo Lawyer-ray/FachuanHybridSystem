@@ -172,7 +172,7 @@ class TestFetchFailureBecomesReadable:
             def download_attachment(self, *_args: object, **_kwargs: object) -> object:
                 raise _httpx.ConnectError("[Errno 61] Connection refused")
 
-        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _BoomFetcher())
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t, _s=None: _BoomFetcher())
 
         msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
         try:
@@ -193,7 +193,7 @@ class TestFetchFailureBecomesReadable:
             def download_attachment(self, *_args: object, **_kwargs: object) -> object:
                 raise ValueError("附件不存在: source=1, message=m, part=9")
 
-        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _MissingFetcher())
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t, _s=None: _MissingFetcher())
 
         msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
         try:
@@ -214,7 +214,7 @@ class TestFetchFailureBecomesReadable:
             def download_attachment(self, *_args: object, **_kwargs: object) -> object:
                 raise _httpx.ReadTimeout("timed out")
 
-        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t: _BoomFetcher())
+        monkeypatch.setattr("apps.message_hub.services.get_fetcher", lambda _t, _s=None: _BoomFetcher())
 
         msg = _make_message_with_attachment("application/pdf", filename="att.pdf")
         try:
