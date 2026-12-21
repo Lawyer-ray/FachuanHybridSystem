@@ -204,7 +204,9 @@ export function MessageContent({
           </button>
         )}
         {packId == null && !canConvert(row) && (
-          <p className="text-meta text-muted-foreground">这条消息没有附件，无可拆分材料。</p>
+          <p className="text-meta text-muted-foreground">
+            {row.source_type === 'court_message' ? '这是一条法院通知，无附件。' : '这条消息没有附件，无可拆分材料。'}
+          </p>
         )}
       </div>
 

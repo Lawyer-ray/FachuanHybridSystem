@@ -336,4 +336,13 @@ describe('MessageContent：附件清单', () => {
 
     expect(await screen.findByText('这条消息没有附件，无可拆分材料。')).toBeTruthy()
   })
+
+  it('一张网通知（court_message）：说明是法院通知无附件，不套「无可拆分材料」', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(detail({ id: 93, body_text: '立案审核通过', attachments: [] }))
+
+    renderContent(row({ id: 93, source_type: 'court_message', has_attachments: false }))
+
+    expect(await screen.findByText('这是一条法院通知，无附件。')).toBeTruthy()
+    expect(screen.queryByText('这条消息没有附件，无可拆分材料。')).toBeNull()
+  })
 })
