@@ -82,13 +82,7 @@ class MessageSourceAdmin(admin.ModelAdmin):  # pragma: no cover
 
     @admin.display(description="来源类型")
     def source_type_badge(self, obj: MessageSource) -> SafeString:  # pragma: no cover
-        colors = {
-            "imap": "#007bff",
-            "court_inbox": "#6f42c1",
-            "court_schedule": "#e85d04",
-            "court_message": "#17a2b8",
-            "court": "#6f42c1",
-        }
+        colors = {"imap": "#007bff", "court": "#6f42c1"}
         color = colors.get(obj.source_type, "#6c757d")
         return format_html(
             '<span style="background:{};color:#fff;padding:2px 8px;border-radius:4px;font-size:12px">{}</span>',

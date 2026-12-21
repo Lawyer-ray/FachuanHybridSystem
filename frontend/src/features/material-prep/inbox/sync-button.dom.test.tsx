@@ -55,7 +55,6 @@ const SOURCES = [
   { id: 1, source_type: 'imap', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
   { id: 2, source_type: 'court', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
   { id: 3, source_type: 'court', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
-  { id: 4, source_type: 'court_schedule', last_sync_at: '2026-11-04T10:00:00+08:00', last_sync_status: 'success' },
 ]
 
 beforeEach(() => {
@@ -166,14 +165,6 @@ describe('卸载后停止轮询', () => {
 })
 
 describe('档位 → 同步目标映射表', () => {
-  it('日历（court_schedule）不出现在任何具体档位的同步目标里', () => {
-    for (const spec of Object.values(INBOX_SYNC_SPEC)) {
-      if (Array.isArray(spec.target)) {
-        expect(spec.target).not.toContain('court_schedule')
-      }
-    }
-  })
-
   it('全部档位使用 sync-all 通道', () => {
     expect(INBOX_SYNC_SPEC.all.target).toBe('all')
   })

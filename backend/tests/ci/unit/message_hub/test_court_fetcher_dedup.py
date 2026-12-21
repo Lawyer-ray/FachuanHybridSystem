@@ -59,7 +59,7 @@ class TestCourtFetcherDedup:
 
         self.source1 = MessageSource.objects.create(
             credential=self.credential1,
-            source_type=SourceType.COURT_INBOX,
+            source_type=SourceType.COURT,
             display_name="律师甲收件箱",
             is_enabled=True,
             poll_interval_minutes=30,
@@ -67,7 +67,7 @@ class TestCourtFetcherDedup:
         )
         self.source2 = MessageSource.objects.create(
             credential=self.credential2,
-            source_type=SourceType.COURT_INBOX,
+            source_type=SourceType.COURT,
             display_name="律师乙收件箱",
             is_enabled=True,
             poll_interval_minutes=30,

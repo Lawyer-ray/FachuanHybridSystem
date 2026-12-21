@@ -61,7 +61,7 @@ import type { InboxAttachment, ReturnedFiling } from '../types'
 /** 列表行投影（判定三件套 + id）：按钮只看这几个字段 */
 function row(over: Partial<MessageContentRow> & { id: number }): MessageContentRow {
   return {
-    source_type: 'court_inbox',
+    source_type: 'court',
     has_attachments: true,
     converted_message_id: null,
     is_read: true,
@@ -332,15 +332,15 @@ describe('MessageContent：附件清单', () => {
   it('没有附件也没有材料包：直说「无可拆分材料」，不留一排空按钮', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 92, body_text: '通知正文', attachments: [] }))
 
-    renderContent(row({ id: 92, has_attachments: false }))
+    renderContent(row({ id: 92, source_type: 'imap', has_attachments: false }))
 
     expect(await screen.findByText('这条消息没有附件，无可拆分材料。')).toBeTruthy()
   })
 
-  it('一张网通知（court_message）：说明是法院通知无附件，不套「无可拆分材料」', async () => {
+  it('一张网无附件通知：说明是法院通知无附件，不套「无可拆分材料」', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 93, body_text: '立案审核通过', attachments: [] }))
 
-    renderContent(row({ id: 93, source_type: 'court_message', has_attachments: false }))
+    renderContent(row({ id: 93, source_type: 'court', has_attachments: false }))
 
     expect(await screen.findByText('这是一条法院通知，无附件。')).toBeTruthy()
     expect(screen.queryByText('这条消息没有附件，无可拆分材料。')).toBeNull()

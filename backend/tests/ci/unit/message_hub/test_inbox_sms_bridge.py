@@ -94,7 +94,7 @@ class _LocalPathFetcher:
 
 def _make_source(
     *,
-    source_type: str = SourceType.COURT_INBOX,
+    source_type: str = SourceType.COURT,
     display_name: str = "一张网收件箱（测试）",
     auto_sms_since: datetime | None = None,
 ) -> MessageSource:

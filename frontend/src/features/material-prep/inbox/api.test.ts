@@ -52,7 +52,7 @@ describe('listInbox', () => {
     const { listInbox: fresh } = await import('./api')
     await fresh()
     const params = paramsOf()
-    expect(params.source_type).toBe('court,court_inbox,court_message,imap,court_sms,court_schedule')
+    expect(params.source_type).toBe('court,imap,court_sms')
     expect(params.source_type).not.toContain('manual_upload')
     expect(params.source_type).not.toContain('client_upload')
     // 默认仍要带 limit（后端默认 500，前端显式传更小值）
@@ -69,8 +69,6 @@ describe('listInbox', () => {
     const { listInbox: fresh } = await import('./api')
     await fresh({ source: 'court' })
     expect(paramsOf().source_type).toBe('court')
-    await fresh({ source: 'court_inbox' })
-    expect(paramsOf(1).source_type).toBe('court_inbox')
   })
 
   it('unreadOnly 拼成字符串 true；false 时不传', async () => {

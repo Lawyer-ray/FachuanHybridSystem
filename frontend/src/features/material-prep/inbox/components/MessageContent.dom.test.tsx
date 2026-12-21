@@ -67,7 +67,7 @@ const BODY = '请于本通知送达后三日内提交材料。'
 /** 列表行投影（判定三件套 + id）。按钮只看这三个字段，不必造整条 InboxRow */
 function row(over: Partial<MessageContentRow> & { id: number }): MessageContentRow {
   return {
-    source_type: 'court_inbox',
+    source_type: 'court',
     has_attachments: true,
     converted_message_id: null,
     is_read: false,
@@ -210,7 +210,7 @@ describe('MessageContent：归档到文件夹按钮的出现条件', () => {
     expect(await screen.findByRole('button', { name: /归档到文件夹/ })).toBeTruthy()
   })
 
-  it('一张网送达（court_inbox）即使有附件也不出现', async () => {
+  it('一张网即使有附件也不出现「归档到文件夹」', async () => {
     renderContent(row({ id: 22 }))
     await waitForBody()
     expect(screen.queryByRole('button', { name: /归档到文件夹/ })).toBeNull()

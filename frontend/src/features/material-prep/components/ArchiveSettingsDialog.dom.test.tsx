@@ -60,14 +60,14 @@ describe('ArchiveSettingsDialog', () => {
     expect(screen.getByText(/boom/)).toBeTruthy()
     second.unmount()
 
-    hooksMock.useInboxSources.mockReturnValue(sourcesState({ data: [{ ...source, source_type: 'court_inbox' }] }))
+    hooksMock.useInboxSources.mockReturnValue(sourcesState({ data: [{ ...source, source_type: 'court' }] }))
     render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
     expect(screen.getByText(/没有可配置自动归档的邮箱来源/)).toBeTruthy()
   })
 
   it('只列 imap 来源（一张网送达不走邮件那条路）', () => {
     hooksMock.useInboxSources.mockReturnValue(
-      sourcesState({ data: [source, { ...source, id: 4, source_type: 'court_inbox', display_name: '送达' }] }),
+      sourcesState({ data: [source, { ...source, id: 4, source_type: 'court', display_name: '送达' }] }),
     )
     render(<ArchiveSettingsDialog open onOpenChange={vi.fn()} />)
 

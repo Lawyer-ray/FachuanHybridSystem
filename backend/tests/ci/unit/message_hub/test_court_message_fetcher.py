@@ -187,7 +187,7 @@ class TestCourtMessageFetcher:
         )
         self.source = MessageSource.objects.create(
             credential=self.credential,
-            source_type=SourceType.COURT_MESSAGE,
+            source_type=SourceType.COURT,
             display_name="测试一张网通知",
             is_enabled=True,
             poll_interval_minutes=30,
@@ -376,11 +376,11 @@ class TestCourtMessageFetcher:
 
 
 class TestGetFetcherDispatch:
-    def test_court_message_returns_new_fetcher(self) -> None:
+    def test_court_returns_all_fetcher(self) -> None:
         from apps.message_hub.services import get_fetcher
 
-        fetcher = get_fetcher(SourceType.COURT_MESSAGE)
+        fetcher = get_fetcher(SourceType.COURT)
         if _HAS_MH:
-            from plugins.message_hub.services.court.court_message_fetcher import CourtMessageFetcher
+            from plugins.message_hub.services.court.court_all_fetcher import CourtAllFetcher
 
-            assert isinstance(fetcher, CourtMessageFetcher)
+            assert isinstance(fetcher, CourtAllFetcher)

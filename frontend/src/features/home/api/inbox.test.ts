@@ -77,12 +77,12 @@ afterEach(() => {
 })
 
 describe('listInbox（最近流入投影）', () => {
-  it('source_type 映射 kind：court_sms→sms(hot)、court_inbox/email→mail、manual_upload/未知→mat', async () => {
+  it('source_type 映射 kind：court_sms→sms(hot)、court/email→mail、manual_upload/未知→mat', async () => {
     const api = inboxClient()
     api.get.mockReturnValueOnce(
       respond([
         msg(1, 'court_sms', '法院短信', '2026-10-15T08:30:00'),
-        msg(2, 'court_inbox', '法院专递', '2026-10-15T08:00:00'),
+        msg(2, 'court', '法院专递', '2026-10-15T08:00:00'),
         msg(3, 'email', '邮件', '2026-10-15T07:00:00'),
         msg(4, 'manual_upload', '手动上传', '2026-10-15T06:00:00'),
         msg(5, 'anything_else', '其他来源', '2026-10-15T05:00:00'),

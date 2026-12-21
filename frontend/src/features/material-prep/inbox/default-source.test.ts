@@ -31,18 +31,18 @@ describe('收件箱默认档位', () => {
   })
 
   it('用户选过的档位在会话内记住', () => {
-    rememberInboxSource('court_inbox')
-    expect(resolveInitialInboxSource()).toBe('court_inbox')
+    rememberInboxSource('court')
+    expect(resolveInitialInboxSource()).toBe('court')
   })
 
   it('再次选择会覆盖上一次', () => {
-    rememberInboxSource('court_inbox')
+    rememberInboxSource('court')
     rememberInboxSource('imap')
     expect(resolveInitialInboxSource()).toBe('imap')
   })
 
   it('清空记忆后回到默认值（登出/换账号）', () => {
-    rememberInboxSource('court_inbox')
+    rememberInboxSource('court')
     resetInboxSourcePreference()
     expect(resolveInitialInboxSource()).toBe('imap')
   })

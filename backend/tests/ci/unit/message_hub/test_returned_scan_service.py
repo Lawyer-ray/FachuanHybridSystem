@@ -227,7 +227,7 @@ class TestAutoCaseFileGate:
     def test_non_imap_source_never_auto_files(self) -> None:
         """非 IMAP 来源配了起始时间也没有回传件可归位：若放行，每轮同步都会重试同一批
         消息并各写一条 failed 台账（它们永远成功不了）。"""
-        assert auto_case_file_ready(_source(date(2026, 12, 1), source_type="court_inbox")) is False
+        assert auto_case_file_ready(_source(date(2026, 12, 1), source_type="court")) is False
 
     @pytest.mark.parametrize(
         ("since", "source_type"),

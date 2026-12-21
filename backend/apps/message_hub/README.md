@@ -4,7 +4,7 @@
 
 ## 功能概述
 
-- `MessageSource` 四种来源（imap / manual_upload / court_inbox / court_schedule）；IMAP 与手动上传在本 app，一张网适配器懒加载自 `plugins/message_hub/services/court/`
+- `MessageSource` 四种来源（imap / manual_upload / court / client_upload）；IMAP 与手动上传在本 app，一张网统一适配器（送达 + 通知 + 庭审日程）懒加载自 `plugins/message_hub/services/court/`
 - IMAP 增量拉取：UID 水位增量 + SINCE 日期、发件人白/黑名单过滤（大小写不敏感子串）、附件落盘 `message_hub/imap/...`、正文截断 2000 字、IMAP 主机候选自动推断与回退（mail. / imap. 前缀互换）
 - 前端材料预处理：多文件上传打包成「材料包」消息、追加附件、拆分草稿 `draft_state`（纯 UI 状态，语义由前端定义、后端仅存储）、重命名、硬删并清理物理文件
 - 附件按需下载 + 预览（inline）、自定义下载名（custom_filename，自动补原扩展名，超长截断）

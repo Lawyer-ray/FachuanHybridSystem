@@ -232,8 +232,8 @@ class TestSyncAllSources:
         now = timezone.now()
         rows = [
             (1, "imap", 60, now - timedelta(minutes=90)),  # 到点
-            (2, "court_inbox", 720, now - timedelta(minutes=30)),  # 未到点
-            (3, "court_schedule", 720, None),  # 从未同步 -> 到点
+            (2, "court", 720, now - timedelta(minutes=30)),  # 未到点
+            (3, "imap", 720, None),  # 从未同步 -> 到点
         ]
         mock_submit_task, _ = self._run(rows)
 
@@ -254,30 +254,12 @@ class TestSyncAllSources:
         )
 
     def test_court_source_gets_long_timeout(self, db):
-        """一张网 Playwright 源：取件 1800s + 归位预算 1800s = 3600s。"""
-        rows = [(2, "court_inbox", 720, None)]
+        """一张网统一源：取件 1800s + 归位预算 1800s = 3600s。"""
+        rows = [(2, "court", 720, None)]
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
             "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=3600, cluster=None
-        )
-
-    def test_court_message_source_gets_long_timeout(self, db):
-        """一张网站内消息源同样享受一张网超时预算（可能触发 Playwright 登录）。"""
-        rows = [(9, "court_message", 30, None)]
-        mock_submit_task, _ = self._run(rows)
-
-        mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 9, group="message_hub", timeout=3600, cluster=None
-        )
-
-    def test_court_unified_source_gets_long_timeout(self, db):
-        """合并后的 court 来源同样享受一张网超时预算。"""
-        rows = [(11, "court", 720, None)]
-        mock_submit_task, _ = self._run(rows)
-
-        mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 11, group="message_hub", timeout=3600, cluster=None
         )
 
     def test_zero_interval_source_never_auto_synced(self, db):
@@ -309,7 +291,7 @@ class TestSyncAllSources:
         now = timezone.now()
         rows = [
             (1, "imap", 60, now - timedelta(minutes=10)),
-            (2, "court_inbox", 720, now - timedelta(minutes=10)),
+            (2, "court", 720, now - timedelta(minutes=10)),
         ]
         mock_submit_task, _ = self._run(rows)
 

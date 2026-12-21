@@ -48,7 +48,7 @@ class _StubFetcher:
 
 def _make_source() -> MessageSource:
     return MessageSource.objects.create(
-        source_type=SourceType.COURT_INBOX,
+        source_type=SourceType.COURT,
         display_name="一张网收件箱（测试）",
         credential=None,
         is_enabled=True,
@@ -121,7 +121,7 @@ def test_convert_copies_bytes_into_manual_pack(monkeypatch: pytest.MonkeyPatch) 
         msg.refresh_from_db()
         assert msg.converted_message_id == pack.pk
         # 原消息本身没被改动归属
-        assert msg.source.source_type == SourceType.COURT_INBOX
+        assert msg.source.source_type == SourceType.COURT
     finally:
         _cleanup(pack, msg)
 
@@ -294,9 +294,9 @@ class TestAutoConvertGate:
 
     def test_non_imap_source_never_auto_converts(self) -> None:
         """一张网送达 / 材料包本身已经是终点：自动再生成一条材料包只是重复。"""
-        assert auto_convert_ready(_source_stub(timezone.now(), source_type="court_inbox")) is False
+        assert auto_convert_ready(_source_stub(timezone.now(), source_type="court")) is False
 
-    @pytest.mark.parametrize(("since", "source_type"), [(None, "imap"), (timezone.now(), "court_inbox")])
+    @pytest.mark.parametrize(("since", "source_type"), [(None, "imap"), (timezone.now(), "court")])
     def test_disabled_source_is_zero_query(self, since: datetime | None, source_type: str) -> None:
         """没开自动转材料包 → 直接全 0。
 

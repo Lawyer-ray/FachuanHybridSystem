@@ -49,7 +49,7 @@ def _isolated_media_root(tmp_path: Path, settings: Any) -> None:
 
 def _make_message() -> InboxMessage:
     source = MessageSource.objects.create(
-        source_type=SourceType.COURT_INBOX,
+        source_type=SourceType.COURT,
         display_name="一张网收件箱（跳过留痕测试）",
         credential=None,
         is_enabled=True,

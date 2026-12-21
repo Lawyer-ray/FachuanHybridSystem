@@ -33,7 +33,7 @@ logger = logging.getLogger("apps.message_hub")
 
 # 转换只搬运文件，不搬运 draft_state：拆分草稿是拆包会话的一部分，
 # 新包应从「未拆」开始（draft_state={} 即 isEmptyDraft）。
-CONVERTIBLE_SOURCE_TYPES = frozenset({"imap", "court", "court_inbox", "court_sms", "court_schedule"})
+CONVERTIBLE_SOURCE_TYPES = frozenset({"imap", "court", "court_sms"})
 
 #: 允许**自动**转材料包的来源类型。只有 IMAP：一张网送达 / 庭审日程的附件会走认案与
 #: 短信流程，材料包与客户上传本身就是终点，它们再自动生成一条材料包只是重复。
