@@ -38,10 +38,11 @@ class PlaywrightConflictCheckMixin:
 
         try:
             # ── 登录（优先复用缓存 cookies，失效则 SSO 扫码） ──
-            await self._login(page, context)
+            already_on_target = await self._login(page, context)
 
-            # ── 导航到利冲预检页面 ──
-            await self._navigate(page)
+            # ── 导航到利冲预检页面（验活已到达目标页时跳过二次 goto） ──
+            if not already_on_target:
+                await self._navigate(page)
 
             # ── 填入当事人名称并搜索 ──
             await self._search_by_name(page, keyword)
@@ -53,8 +54,11 @@ class PlaywrightConflictCheckMixin:
             await close_browser_session(session)
             raise
 
-    async def _login(self: Any, page: Page, context: Any) -> None:  # pragma: no cover
-        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。"""
+    async def _login(self: Any, page: Page, context: Any) -> bool:  # pragma: no cover
+        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。
+
+        返回是否已停留在利冲预检目标页（True 时调用方跳过 _navigate 的二次 goto）。
+        """
         from ..session_manager import fetch_headless_cookies
 
         cached = self._auth.load_cookies()
@@ -72,7 +76,7 @@ class PlaywrightConflictCheckMixin:
             await asyncio.sleep(MEDIUM_WAIT)
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入利冲检查页面")
-                return
+                return True
             logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
             refreshed = await fetch_headless_cookies(
                 self._auth, account=self._account, password=self._password, probe_url=CONFLICT_CHECK_URL
@@ -83,11 +87,12 @@ class PlaywrightConflictCheckMixin:
                 await asyncio.sleep(MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("无感续期成功，已进入利冲检查页面")
-                    return
+                    return True
             logger.warning("无感续期失败，执行 SSO 扫码登录")
 
         cookies = await self._auth.perform_sso_login(page, context)
         await inject_to_context(context, cookies)
+        return False
 
     async def _navigate(self: Any, page: Page) -> None:  # pragma: no cover
         """导航到利冲信息预检页面。"""

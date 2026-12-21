@@ -98,8 +98,8 @@ class TestOpenPageLoginBranches:
         script._inject_mock.assert_awaited_once_with(factory.context, [{"name": "sid"}])
         auth.perform_sso_login.assert_not_awaited()
         closes["close"].assert_not_awaited()
-        # 登录预检 + 正式导航各一次
-        assert factory.page.goto.await_count == 2
+        # 登录验活已落到发票页，正式导航不应再白打一次 goto（WP-03 去双次加载）
+        assert factory.page.goto.await_count == 1
         factory.page.goto.assert_any_await(pi_mod._INVOICE_URL, wait_until="domcontentloaded", timeout=60_000)
         factory.page.wait_for_url.assert_not_awaited()
 

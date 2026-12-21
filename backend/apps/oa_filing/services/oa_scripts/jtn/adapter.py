@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from django.apps import apps as django_apps
+from django.core.cache import cache
 
 from apps.core.services.browser import BrowserSessionHandle, close_browser_session
 
@@ -21,6 +22,11 @@ _active_browser_sessions: list[BrowserSessionHandle] = []
 
 # 半自动浏览器开着时，framenavigated 事件轻量防抖回写 cookies 的最小间隔（秒）
 _SESSION_COOKIE_SAVE_DEBOUNCE_SECONDS = 30.0
+
+# OA 业务子类字典（ProCategoryGetList level=2）缓存 TTL：24 小时。
+# 仅缓存非空结果，避免短暂网络抖动把空列表钉满一天。
+_PRO_CATEGORY_CACHE_TTL_SECONDS = 86400
+_PRO_CATEGORY_CACHE_KEY_TEMPLATE = "jtn:pro_category:l2:{kindtype}"
 
 
 async def _export_context_cookies(context: Any) -> list[dict[str, Any]]:
@@ -1024,7 +1030,16 @@ class JTNAdapter(
         return ""
 
     async def _fetch_kindtype_sed_options(self, kindtype: str) -> list[dict[str, Any]]:
-        """拉取业务子类选项；会话经 JtnSessionManager 统一无感自愈（含飞连一键登录）。"""
+        """拉取业务子类选项；会话经 JtnSessionManager 统一无感自愈（含飞连一键登录）。
+
+        非空结果缓存 24h（同一 kindtype 的字典随 OA 数据极少变动），避免每次立案
+        都重复拉取 ProCategoryGetList；空结果不缓存，防止短暂抖动把空列表钉一天。
+        """
+        cache_key = _PRO_CATEGORY_CACHE_KEY_TEMPLATE.format(kindtype=kindtype)
+        cached = cache.get(cache_key)
+        if isinstance(cached, list) and cached:
+            return [item for item in cached if isinstance(item, dict)]
+
         import httpx
 
         from apps.oa_filing.services.oa_scripts.jtn.filing.constants import _PRO_CATEGORY_LIST_URL
@@ -1063,7 +1078,10 @@ class JTNAdapter(
                     except ValueError:
                         continue
                     if isinstance(payload, dict) and isinstance(payload.get("data"), list):
-                        return [item for item in payload["data"] if isinstance(item, dict)]
+                        options = [item for item in payload["data"] if isinstance(item, dict)]
+                        if options:
+                            cache.set(cache_key, options, timeout=_PRO_CATEGORY_CACHE_TTL_SECONDS)
+                        return options
                     return []
         except (httpx.HTTPError, OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
             logger.warning("业务子类选项拉取失败（留空由用户手选）: kindtype=%s", kindtype, exc_info=True)

@@ -55,13 +55,16 @@ class PlaywrightArchiveMixin:  # pragma: no cover
 
     async def _run_archive_submission(self: Any, form_data: ArchiveFormData) -> None:
         """归档材料提交 Playwright 全流程。"""
+        # 案号先经纯 HTTP 预解析 GUID，唯一命中则登录验活直接落到带 keyid 的申请页
+        project_id = await self._resolve_project_id(form_data.oa_case_number)
+        target_url = PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id) if project_id else ARCHIVE_PAGE_URL
         async with create_browser_async(_HEADED_PROFILE) as (page, context):
-            # 1. 登录
-            await self._login(page, context)
+            # 1. 登录（验活直接访问最终目标页，已到达时免二次 goto）
+            already_on_target = await self._login(page, context, target_url=target_url)
 
-            # 2. 导航到归档页面（案号先经纯 HTTP 预解析 GUID，唯一命中即直达申请页）
-            project_id = await self._resolve_project_id(form_data.oa_case_number)
-            await self._navigate(page, project_id=project_id)
+            # 2. 导航到归档页面
+            if not already_on_target:
+                await self._navigate(page, project_id=project_id)
 
             # 3. 搜索并选择案件（预解析失败/不唯一时回退弹窗搜案）
             if not project_id:
@@ -78,14 +81,19 @@ class PlaywrightArchiveMixin:  # pragma: no cover
 
             logger.info("归档材料提交完成")
 
-    async def _login(self: Any, page: Page, context: Any) -> None:  # pragma: no cover
-        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。"""
+    async def _login(self: Any, page: Page, context: Any, target_url: str | None = None) -> bool:  # pragma: no cover
+        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。
+
+        target_url 为本次最终目标页（列表页或带 keyid 的归档申请页），验活直接访问
+        它，避免先白跑一次列表页再二次 goto。返回是否已停留在目标页。
+        """
         from ..session_manager import fetch_headless_cookies
 
+        probe_url = target_url or ARCHIVE_PAGE_URL
         cached = self._auth.load_cookies()
         if not cached:
             refreshed = await fetch_headless_cookies(
-                self._auth, account=self._account, password=self._password, probe_url=ARCHIVE_PAGE_URL
+                self._auth, account=self._account, password=self._password, probe_url=probe_url
             )
             if refreshed:
                 cached = refreshed
@@ -93,27 +101,28 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         if cached:
             logger.info("使用缓存 cookies 登录归档页面")
             await inject_to_context(context, cached)
-            await page.goto(ARCHIVE_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
+            await page.goto(probe_url, wait_until="domcontentloaded", timeout=60_000)
             await asyncio.sleep(MEDIUM_WAIT)
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入归档页面")
-                return
+                return True
             logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
             refreshed = await fetch_headless_cookies(
-                self._auth, account=self._account, password=self._password, probe_url=ARCHIVE_PAGE_URL
+                self._auth, account=self._account, password=self._password, probe_url=probe_url
             )
             if refreshed:
                 await inject_to_context(context, refreshed)
-                await page.goto(ARCHIVE_PAGE_URL, wait_until="domcontentloaded", timeout=60_000)
+                await page.goto(probe_url, wait_until="domcontentloaded", timeout=60_000)
                 await asyncio.sleep(MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("无感续期成功，已进入归档页面")
-                    return
+                    return True
             logger.warning("无感续期失败，执行 SSO 扫码登录")
 
         # 在当前页面执行 SSO 扫码登录（复用现有浏览器窗口）
         cookies = await self._auth.perform_sso_login(page, context)
         await inject_to_context(context, cookies)
+        return False
 
     async def _navigate(self: Any, page: Page, project_id: str | None = None) -> None:  # pragma: no cover
         """导航到结案归档页面。
@@ -349,13 +358,14 @@ class PlaywrightArchiveMixin:  # pragma: no cover
         # 通过工厂的 close_browser_session 显式回收。
 
         try:
-            await self._login(page, session.context)
-
             if not project_id and oa_case_number:
                 # 纯 HTTP 预解析案号 → GUID，唯一命中即与显式传入 project_id 同路直达
                 project_id = await self._resolve_project_id(oa_case_number)
 
-            await self._navigate(page, project_id=project_id)
+            target_url = PROJCLOSE_APP_URL_TEMPLATE.format(project_id=project_id) if project_id else ARCHIVE_PAGE_URL
+            already_on_target = await self._login(page, session.context, target_url=target_url)
+            if not already_on_target:
+                await self._navigate(page, project_id=project_id)
 
             if not project_id and oa_case_number:
                 await self._search_and_select_case(page, oa_case_number)

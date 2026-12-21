@@ -286,7 +286,7 @@ class TestResolveSearchWorkers:
         svc = _make_service()
         with patch.dict("os.environ", {"OA_CASE_IMPORT_SEARCH_WORKERS": "invalid"}):
             result = svc._resolve_search_workers(10)
-            assert result == 2
+            assert result == 4
 
     def test_clamped_to_total(self) -> None:
         svc = _make_service()
@@ -512,12 +512,12 @@ class TestAssignLawyer:
 class TestPreviewCases:
     def test_matched(self) -> None:
         svc = _make_service()
+        mock_contract = MagicMock()
+        mock_contract.id = 42
+        mock_contract.law_firm_oa_case_number = "c1"
+        mock_contract.contract_parties.all.return_value = []
         with patch("apps.oa_filing.services.case_import_service.Contract") as MockContract:
-            MockContract.objects.filter.return_value.prefetch_related.return_value.exists.return_value = True
-            mock_contract = MagicMock()
-            mock_contract.id = 42
-            mock_contract.contract_parties.select_related.return_value.all.return_value = []
-            MockContract.objects.filter.return_value.prefetch_related.return_value.first.return_value = mock_contract
+            MockContract.objects.filter.return_value.prefetch_related.return_value = [mock_contract]
             results = svc.preview_cases(["c1"])
             assert len(results) == 1
             assert results[0].status == "matched"
@@ -526,7 +526,7 @@ class TestPreviewCases:
     def test_unmatched(self) -> None:
         svc = _make_service()
         with patch("apps.oa_filing.services.case_import_service.Contract") as MockContract:
-            MockContract.objects.filter.return_value.prefetch_related.return_value.exists.return_value = False
+            MockContract.objects.filter.return_value.prefetch_related.return_value = []
             results = svc.preview_cases(["c1"])
             assert len(results) == 1
             assert results[0].status == "unmatched"
@@ -534,16 +534,14 @@ class TestPreviewCases:
     def test_exception_returns_error(self) -> None:
         svc = _make_service()
         with patch("apps.oa_filing.services.case_import_service.Contract") as MockContract:
-            MockContract.objects.filter.return_value.prefetch_related.return_value.exists.side_effect = RuntimeError(
-                "db error"
-            )
+            MockContract.objects.filter.side_effect = RuntimeError("db error")
             results = svc.preview_cases(["c1"])
             assert results[0].status == "error"
 
     def test_multiple_cases(self) -> None:
         svc = _make_service()
         with patch("apps.oa_filing.services.case_import_service.Contract") as MockContract:
-            MockContract.objects.filter.return_value.prefetch_related.return_value.exists.return_value = False
+            MockContract.objects.filter.return_value.prefetch_related.return_value = []
             results = svc.preview_cases(["c1", "c2", "c3"])
             assert len(results) == 3
 

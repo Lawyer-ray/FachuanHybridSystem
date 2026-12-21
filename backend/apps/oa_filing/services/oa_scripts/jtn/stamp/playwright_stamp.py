@@ -66,11 +66,12 @@ class PlaywrightStampMixin:  # pragma: no cover
     async def _run_stamp_application(self: Any, form_data: StampFormData) -> None:
         """盖章申请 Playwright 全流程。"""
         async with create_browser_async(_HEADED_PROFILE) as (page, context):
-            # 1. 登录
-            await self._login_to_stamp(page, context)
+            # 1. 登录（验活已落到盖章页时跳过二次 goto）
+            already_on_target = await self._login_to_stamp(page, context)
 
             # 2. 导航到盖章页面
-            await self._navigate_to_stamp_page(page)
+            if not already_on_target:
+                await self._navigate_to_stamp_page(page)
 
             # 3. 搜索并选择案件
             await self._search_and_select_case(page, form_data.oa_case_number)
@@ -90,8 +91,11 @@ class PlaywrightStampMixin:  # pragma: no cover
     # 登录
     # ------------------------------------------------------------------
 
-    async def _login_to_stamp(self: Any, page: Page, context: Any) -> None:  # pragma: no cover
-        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。"""
+    async def _login_to_stamp(self: Any, page: Page, context: Any) -> bool:  # pragma: no cover
+        """登录 OA：优先缓存/纯 HTTP 无感续期，失败才在当前页面 SSO 扫码。
+
+        返回是否已停留在盖章目标页（True 时调用方跳过 _navigate_to_stamp_page 的二次 goto）。
+        """
         from ..session_manager import fetch_headless_cookies
 
         cached = self._auth.load_cookies()
@@ -111,7 +115,7 @@ class PlaywrightStampMixin:  # pragma: no cover
             await asyncio.sleep(MEDIUM_WAIT)
             if "login" not in page.url.lower():
                 logger.info("Cookies 有效，已进入盖章页面")
-                return
+                return True
             logger.warning("缓存 cookies 已失效，尝试纯 HTTP 无感续期")
             refreshed = await fetch_headless_cookies(
                 self._auth, account=self._account, password=self._password, probe_url=STAMP_PAGE_URL
@@ -122,12 +126,13 @@ class PlaywrightStampMixin:  # pragma: no cover
                 await asyncio.sleep(MEDIUM_WAIT)
                 if "login" not in page.url.lower():
                     logger.info("无感续期成功，已进入盖章页面")
-                    return
+                    return True
             logger.warning("无感续期失败，执行 SSO 扫码登录")
 
         # 在当前页面执行 SSO 扫码登录（复用现有浏览器窗口）
         cookies = await self._auth.perform_sso_login(page, context)
         await inject_to_context(context, cookies)
+        return False
 
     # ------------------------------------------------------------------
     # 导航
@@ -391,8 +396,9 @@ class PlaywrightStampMixin:  # pragma: no cover
         # 通过工厂的 close_browser_session 显式回收。
 
         try:
-            await self._login_to_stamp(page, session.context)
-            await self._navigate_to_stamp_page(page)
+            already_on_target = await self._login_to_stamp(page, session.context)
+            if not already_on_target:
+                await self._navigate_to_stamp_page(page)
 
             if oa_case_number:
                 await self._search_and_select_case(page, oa_case_number)
