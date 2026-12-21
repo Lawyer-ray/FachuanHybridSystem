@@ -7,10 +7,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import time
 from decimal import Decimal
 from typing import Any
 
+import httpx
 from django.apps import apps as django_apps
 from django.core.cache import cache
 
@@ -64,6 +67,59 @@ def _save_cookies_safely(auth: Any, cookies: list[dict[str, Any]]) -> None:
         logger.warning("半自动浏览器关闭前写回 OA cookies 失败: %s", exc)
 
 
+def _inspect_cookie_file_health(account: str) -> tuple[str, float | None]:
+    """只读检查账号 cookie 文件健康：返回 (cookie_status, mtime 或 None)。
+
+    不读取也不输出任何 cookie 值：文件不存在 → missing；存在但解析失败/无未过期条目 → expired；
+    存在至少一个未过期条目（含 `expires=-1` 的会话 cookie）→ valid。
+    """
+    from apps.oa_filing.services.oa_scripts.jtn.auth.constants import cookie_path
+
+    path = cookie_path(account)
+    try:
+        updated_at = float(path.stat().st_mtime)
+    except OSError:
+        return "missing", None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+        return "expired", updated_at
+    if not isinstance(raw, list):
+        return "expired", updated_at
+    now = time.time()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        expires = item.get("expires", -1)
+        if expires is None:
+            expires = -1
+        try:
+            expires_at = float(expires)
+        except (TypeError, ValueError):
+            continue
+        if expires_at == -1 or expires_at > now:
+            return "valid", updated_at
+    return "expired", updated_at
+
+
+def _probe_feilian_local_ready() -> bool:
+    """探测本机飞连客户端一键登录端点是否可用（短超时、绕过系统代理）。"""
+    from apps.oa_filing.services.oa_scripts.jtn.session_manager import _LOCAL_QUICK_LOGIN_ORIGIN, _LOCAL_QUICK_LOGIN_URL
+
+    try:
+        with httpx.Client(trust_env=False, timeout=2.0) as client:
+            resp = client.get(
+                _LOCAL_QUICK_LOGIN_URL,
+                headers={"Origin": _LOCAL_QUICK_LOGIN_ORIGIN, "Referer": _LOCAL_QUICK_LOGIN_ORIGIN + "/"},
+            )
+        if resp.status_code >= 400:
+            return False
+        payload = resp.json()
+        return isinstance(payload, dict) and bool(payload.get("data"))
+    except (httpx.HTTPError, OSError, ValueError, TypeError):
+        return False
+
+
 async def _cleanup_stale_sessions() -> None:
     """剔除断连或窗口已被用户关闭的浏览器会话，并回收残留进程。
 
@@ -85,6 +141,7 @@ from apps.oa_filing.services.base_firm_adapter import (
     ClientImportAdapter,
     ConflictCheckAdapter,
     FilingAdapter,
+    SessionRefreshAdapter,
     StampAdapter,
 )
 from apps.oa_filing.services.exceptions import ScriptExecutionError
@@ -360,6 +417,7 @@ class JTNAdapter(
     CaseImportAdapter,
     CaseGuidLookupAdapter,
     ClientImportAdapter,
+    SessionRefreshAdapter,
 ):
     """金诚同达 OA 适配器。"""
 
@@ -710,8 +768,17 @@ class JTNAdapter(
                 pass
 
     # ==================================================================
-    # 会话刷新协议（跨 app 经 ScriptExecutorService 调用）
+    # 会话健康 / 刷新协议（跨 app 经 ScriptExecutorService 调用）
     # ==================================================================
+
+    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
+        """只读检查当前账号 OA cookie 健康（绝不启动浏览器）；probe=True 时探测本机飞连（≤2s）。"""
+        cookie_status, cookie_updated_at = _inspect_cookie_file_health(self._account)
+        return {
+            "cookie_status": cookie_status,
+            "cookie_updated_at": cookie_updated_at,
+            "feilian_local_ready": _probe_feilian_local_ready() if probe else None,
+        }
 
     async def refresh_oa_cookies(self) -> bool:
         """纯 HTTP 尝试无感刷新 OA cookies 并写盘（不弹浏览器）；成功返回 True。"""

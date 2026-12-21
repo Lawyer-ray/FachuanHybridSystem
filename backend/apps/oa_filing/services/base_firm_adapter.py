@@ -154,7 +154,15 @@ class CaseGuidLookupAdapter(Protocol):
 
 @runtime_checkable
 class SessionRefreshAdapter(Protocol):
-    """OA 会话无感刷新协议（可选，纯 HTTP，不弹浏览器）。"""
+    """OA 会话健康检查与无感刷新协议（可选，纯 HTTP，不弹浏览器）。"""
+
+    def check_oa_session_health(self, *, probe: bool = False) -> dict[str, Any]:
+        """只读检查当前账号 cookie 健康（绝不启动浏览器）；probe=True 时额外探测本机飞连（≤2s）。
+
+        返回 ``cookie_status``（valid / missing / expired）、``cookie_updated_at``
+        （cookie 文件 mtime，epoch 秒或 None）、``feilian_local_ready``（bool 或 None）。
+        """
+        ...
 
     async def refresh_oa_cookies(self) -> bool:
         """尝试纯 HTTP 刷新当前账号 cookie 并写盘；成功返回 True，飞连不可用/失败返回 False。"""

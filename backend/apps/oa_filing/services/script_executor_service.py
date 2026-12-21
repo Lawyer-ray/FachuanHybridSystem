@@ -675,6 +675,80 @@ class ScriptExecutorService:
             logger.info("OA 会话无感刷新失败（保持原登录态）: %s", exc)
             return False
 
+    def check_oa_session_health(
+        self,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+        *,
+        probe: bool = False,
+    ) -> dict[str, Any]:
+        """只读检查当前用户的 OA 会话健康（不启动浏览器；probe=True 时额外探测本机飞连 ≤2s）。
+
+        只查 ``lawyer=user`` 自己的凭证与 cookie 文件，不读他人会话。
+        """
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return {
+                "has_credential": False,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        try:
+            # 健康检查只读 cookie 文件，不需要解密密码
+            adapter = create_adapter(site_name, str(credential.account), "")
+            check = getattr(adapter, "check_oa_session_health", None)
+            if check is None:
+                return {
+                    "has_credential": True,
+                    "cookie_status": "missing",
+                    "cookie_updated_at": None,
+                    "feilian_local_ready": None,
+                }
+            result = check(probe=probe)
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, httpx.HTTPError) as exc:
+            logger.info("OA 会话健康检查失败: %s", exc)
+            return {
+                "has_credential": True,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        if not isinstance(result, dict):
+            return {
+                "has_credential": True,
+                "cookie_status": "missing",
+                "cookie_updated_at": None,
+                "feilian_local_ready": None,
+            }
+        return {
+            "has_credential": True,
+            "cookie_status": str(result.get("cookie_status") or "missing"),
+            "cookie_updated_at": result.get("cookie_updated_at"),
+            "feilian_local_ready": result.get("feilian_local_ready"),
+        }
+
+    def refresh_oa_session(
+        self,
+        user: Any,
+        site_name: str = "金诚同达OA",  # privacy-allow 站点注册表 key
+    ) -> dict[str, Any]:
+        """无感刷新当前用户 OA 会话；飞连不可用/无凭证时返回 need_qr=True 让前端拉起扫码。"""
+        credential = _find_credential(user, site_name)
+        if credential is None:
+            return {
+                "ok": False,
+                "need_qr": True,
+                "message": "未找到当前用户的 OA 凭证，请先在账号密码中配置后再试",
+            }
+        if self.refresh_oa_cookies(user, site_name):
+            return {"ok": True, "need_qr": False, "message": "OA 会话已通过飞连一键续期"}
+        return {
+            "ok": False,
+            "need_qr": True,
+            "message": "飞连一键续期不可用，请使用企业微信扫码登录 OA",
+        }
+
     # ------------------------------------------------------------------
     # 案号查 GUID（纯 HTTP 只读）
     # ------------------------------------------------------------------
