@@ -243,13 +243,13 @@ class TestSyncAllSources:
             "apps.message_hub.tasks.sync_source_by_id", 1, group="message_hub", timeout=300, cluster=None
         )
 
-    def test_court_source_gets_long_timeout(self, db):
-        """一张网统一源：取件 1800s（尾部自动化由 sync_source_by_id 独立扇出）。"""
+    def test_court_source_gets_fast_http_timeout(self, db):
+        """一张网统一源：已切纯 HTTP 并发，取件 600s 走默认快池（尾部自动化独立扇出）。"""
         rows = [(2, "court", 720, None)]
         mock_submit_task, _ = self._run(rows)
 
         mock_submit_task.assert_called_once_with(
-            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=1800, cluster=None
+            "apps.message_hub.tasks.sync_source_by_id", 2, group="message_hub", timeout=600, cluster=None
         )
 
     def test_zero_interval_source_never_auto_synced(self, db):

@@ -34,9 +34,9 @@ _SYNC_LOCK_TTL_SECONDS = 60
 # 单源并发互斥锁（防手动双击与定时心跳同时拉同一邮箱）
 _SOURCE_LOCK_TTL_SECONDS = 300
 
-# 快车道单源取件超时
+# 快车道单源取件超时（一张网已切换为纯 HTTP + 连接池并发，不再是分钟级 Playwright 流程）
 _IMAP_FETCH_TIMEOUT_SECONDS = 300
-_COURT_FETCH_TIMEOUT_SECONDS = 1800
+_COURT_FETCH_TIMEOUT_SECONDS = 600
 
 # 慢车道默认超时基数
 _DEFAULT_TASK_TIMEOUT_SECONDS = 600
@@ -114,7 +114,7 @@ def sync_source_by_id(source_id: int, window_days: int | None = None) -> None:
             logger.info("消息来源 #%s 已不存在，跳过同步", source_id)
             return
 
-        if source.source_type == SourceType.IMAP:
+        if source.source_type in (SourceType.IMAP, SourceType.COURT):
             try:
                 mark_running(source)
             except DatabaseError:
@@ -212,8 +212,8 @@ def _is_source_due(*, poll_interval_minutes: int, last_sync_at: datetime | None,
 def sync_all_sources(*_args: object) -> None:
     """按各来源自己的轮询周期，为本轮到点的来源提交独立同步任务。
 
-    邮箱源（秒级拉信）走默认快池（timeout=300s），不再与分钟级 Playwright 法院任务抢长池 worker；
-    一张网源继续走 ``long_cluster``（timeout=1800s）。
+    邮箱源（秒级拉信）与一张网源（已升级为纯 HTTP 并发 + 增量水位，亚秒级增量）均走默认快池，
+    尾部重活由 ``sync_source_by_id`` 异步扇出到 ``long_cluster``，互不阻塞。
     """
     if not cache.add(_SYNC_LOCK_KEY, "1", timeout=_SYNC_LOCK_TTL_SECONDS):
         logger.info("上一轮消息同步调度仍在锁周期内，跳过本轮: key=%s", _SYNC_LOCK_KEY)
@@ -240,10 +240,8 @@ def sync_all_sources(*_args: object) -> None:
         return
 
     from apps.core.tasking import submit_task
-    from apps.core.tasking.submission import long_cluster_name
 
     court_types = {SourceType.COURT}
-    long_cluster = long_cluster_name()
     for source_id, source_type in due:
         is_court = source_type in court_types
         submit_task(
@@ -251,7 +249,7 @@ def sync_all_sources(*_args: object) -> None:
             source_id,
             group="message_hub",
             timeout=_COURT_FETCH_TIMEOUT_SECONDS if is_court else _IMAP_FETCH_TIMEOUT_SECONDS,
-            cluster=long_cluster if is_court else None,
+            cluster=None,
         )
     logger.info("已为 %d/%d 个到点来源提交同步任务", len(due), len(rows))
 
