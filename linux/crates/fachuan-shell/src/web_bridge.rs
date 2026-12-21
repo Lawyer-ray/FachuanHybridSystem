@@ -1,0 +1,179 @@
+//! WebView ↔ native bridge constants and the document-start bootstrap script.
+
+use std::collections::HashSet;
+
+use url::Url;
+
+pub const MESSAGE_HANDLER_NAME: &str = "nativeAuth";
+pub const API_BASE_URL_KEY: &str = "api_base_url";
+pub const ACCESS_TOKEN_KEY: &str = "access_token";
+pub const REFRESH_TOKEN_KEY: &str = "refresh_token";
+pub const ACCESS_COOKIE_NAME: &str = "fachuan_access";
+pub const REFRESH_COOKIE_NAME: &str = "fachuan_refresh";
+
+/// JSON string literal (with surrounding quotes) safe to embed in JavaScript.
+pub fn js_string_literal(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
+}
+
+/// `documentStart` bootstrap script:
+/// 1) write `api_base_url`;
+/// 2) restore `access_token` / `refresh_token` in `localStorage` from the
+///    same-origin cookies the native shell keeps up to date;
+/// 3) intercept frontend `POST .../token/refresh` fetches and delegate them to
+///    the native `AuthManager` single-flight refresh via the `nativeAuth` bridge.
+pub fn bootstrap_script(api_base: &str) -> String {
+    let template = r#"(function () {
+  try { localStorage.setItem('api_base_url', __API_BASE_LITERAL__); } catch (e) {}
+  try {
+    var cookies = document.cookie.split('; ');
+    var found = {};
+    for (var i = 0; i < cookies.length; i++) {
+      var kv = cookies[i].split('=');
+      var k = kv.shift();
+      if (k === 'fachuan_access' || k === 'fachuan_refresh') {
+        try { found[k] = decodeURIComponent(kv.join('=')); } catch (e) {}
+      }
+    }
+    if (found['fachuan_access']) {
+      localStorage.setItem('access_token', found['fachuan_access']);
+    }
+    if (found['fachuan_refresh']) {
+      localStorage.setItem('refresh_token', found['fachuan_refresh']);
+    }
+  } catch (e) {}
+  if (window.__fachuanFetchPatched) return;
+  window.__fachuanFetchPatched = true;
+  var pending = {};
+  var seq = 0;
+  window.__fachuanResolveRefresh = function (id, payload) {
+    var resolve = pending[id];
+    if (!resolve) return;
+    delete pending[id];
+    resolve(payload);
+  };
+  var origFetch = window.fetch ? window.fetch.bind(window) : null;
+  if (!origFetch) return;
+  window.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    var method = (init && init.method) || (input && input.method) || 'GET';
+    var sameOrigin = false;
+    var isRefresh = false;
+    try {
+      var parsed = new URL(url, location.href);
+      // The dev frontend talks to the backend either same-origin (Vite proxy)
+      // or cross-origin (api_base_url points at :8002 with CORS enabled). Both
+      // must route `/token/refresh` through the native single-flight AuthManager.
+      var apiBaseOrigin = '';
+      try { apiBaseOrigin = new URL(__API_BASE_LITERAL__).origin; } catch (e) {}
+      sameOrigin = parsed.origin === location.origin || (apiBaseOrigin && parsed.origin === apiBaseOrigin);
+      isRefresh = parsed.pathname.replace(/\/$/, '').endsWith('/token/refresh');
+    } catch (e) { sameOrigin = false; isRefresh = false; }
+    if (isRefresh && sameOrigin && String(method).toUpperCase() === 'POST') {
+      return new Promise(function (resolve, reject) {
+        var id = ++seq;
+        var done = false;
+        function finish(v) { if (done) return; done = true; delete pending[id]; resolve(v); }
+        function abort() {
+          if (done) return; done = true; delete pending[id];
+          reject(new DOMException('Aborted', 'AbortError'));
+        }
+        pending[id] = finish;
+        var signal = init && init.signal;
+        if (signal) {
+          if (signal.aborted) { abort(); return; }
+          signal.addEventListener('abort', abort, { once: true });
+        }
+        try {
+          window.webkit.messageHandlers.nativeAuth.postMessage({ type: 'refresh', id: id });
+        } catch (e) {
+          finish(null);
+        }
+      }).then(function (payload) {
+        if (payload && payload.access) {
+          return new Response(JSON.stringify({ access: payload.access, refresh: payload.refresh }), {
+            status: 200, headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({ detail: 'refresh failed' }), {
+          status: 401, headers: { 'Content-Type': 'application/json' }
+        });
+      });
+    }
+    return origFetch(input, init);
+  };
+})();"#;
+    template.replace("__API_BASE_LITERAL__", &js_string_literal(api_base))
+}
+
+/// Normalize a port: default ports (80/443) and `0` collapse to `None`.
+pub fn normalized_port(scheme: &str, port: Option<u16>) -> Option<u16> {
+    match port {
+        Some(0) | None => None,
+        Some(80) if scheme == "http" => None,
+        Some(443) if scheme == "https" => None,
+        Some(port) => Some(port),
+    }
+}
+
+/// Origin key: `scheme://host[:port]` with normalized scheme/host/port.
+pub fn origin_key(scheme: Option<&str>, host: Option<&str>, port: Option<u16>) -> Option<String> {
+    let scheme = scheme?.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let host = host?.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    match normalized_port(&scheme, port) {
+        Some(port) => Some(format!("{scheme}://{host}:{port}")),
+        None => Some(format!("{scheme}://{host}")),
+    }
+}
+
+pub fn origin_key_of(url: &Url) -> Option<String> {
+    origin_key(Some(url.scheme()), url.host_str(), url.port())
+}
+
+pub fn is_loopback(url: &Url) -> bool {
+    matches!(
+        url.host_str().map(|host| host.to_ascii_lowercase()).as_deref(),
+        Some("127.0.0.1") | Some("localhost") | Some("::1") | Some("[::1]")
+    )
+}
+
+/// Allowed navigation origins: the Web entry origin itself; when it is a
+/// loopback address also `127.0.0.1` and `localhost` on the same scheme/port.
+pub fn allowed_origins(web_url: &Url) -> HashSet<String> {
+    let mut allowed = HashSet::new();
+    if let Some(own) = origin_key_of(web_url) {
+        allowed.insert(own);
+    }
+    if is_loopback(web_url) {
+        let scheme = web_url.scheme().to_ascii_lowercase();
+        let port = web_url.port().or_else(|| {
+            if scheme == "https" {
+                Some(443)
+            } else {
+                Some(80)
+            }
+        });
+        for host in ["127.0.0.1", "localhost"] {
+            if let Some(alias) = origin_key(Some(&scheme), Some(host), port) {
+                allowed.insert(alias);
+            }
+        }
+    }
+    allowed
+}
+
+pub fn is_allowed(url: &Url, allowed: &HashSet<String>) -> bool {
+    origin_key_of(url)
+        .map(|key| allowed.contains(&key))
+        .unwrap_or(false)
+}
+
+pub fn is_http_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}

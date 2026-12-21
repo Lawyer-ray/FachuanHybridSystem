@@ -1,0 +1,16 @@
+[package]
+name = "fachuan-shell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fachuan-core = { path = "../fachuan-core" }
+gtk4 = { version = "0.11", features = ["v4_22"] }
+webkit6 = { version = "0.6", features = ["v2_52", "gtk_v4_18"] }
+libadwaita = { version = "0.9", features = ["gtk_v4_22", "v1_9"] }
+glib = "0.22"
+async-channel.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+url.workspace = true
+percent-encoding = "2"
