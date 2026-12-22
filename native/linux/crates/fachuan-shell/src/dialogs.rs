@@ -292,6 +292,94 @@ pub fn confirm_dialog(
     dialog.present(parent.as_ref());
 }
 
+/// 详情文本最多展示的字符数：避免把整段 JSON 塞进对话框。
+const ERROR_DETAIL_MAX_CHARS: usize = 400;
+
+/// 命中任一敏感字段名（小写比较）时，整段详情一律省略。
+const SENSITIVE_DETAIL_MARKERS: [&str; 4] = ["token", "authorization", "cookie", "password"];
+
+/// 清洗要展示给用户的错误细节：截断到 `ERROR_DETAIL_MAX_CHARS`，
+/// 命中敏感字段名则整段替换为「（已省略敏感字段）」。
+pub fn sanitize_error_detail(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if SENSITIVE_DETAIL_MARKERS
+        .iter()
+        .any(|marker| lowered.contains(marker))
+    {
+        return "（已省略敏感字段）".to_string();
+    }
+    if trimmed.chars().count() <= ERROR_DETAIL_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let mut cut: String = trimmed.chars().take(ERROR_DETAIL_MAX_CHARS).collect();
+    cut.push('…');
+    cut
+}
+
+/// 错误详情对话框：只放人话错误文案与脱敏后的结构化字段，可一键复制；
+/// 「关闭」同时调 `on_dismiss`（banner 按钮已改成「详情」，此处是唯一的关闭入口）。
+pub fn error_details_dialog(
+    parent: Option<gtk4::Widget>,
+    summary: &str,
+    code: Option<&str>,
+    scope: Option<&str>,
+    detail: Option<&str>,
+    logs_dir: Option<&str>,
+    on_dismiss: impl Fn() + 'static,
+) {
+    // 结构化字段按「非空才显示」拼装，顺序固定便于用户对口。
+    let mut lines: Vec<String> = Vec::new();
+    for (label, value) in [
+        ("错误代码", code),
+        ("范围", scope),
+        ("详情", detail),
+        ("日志目录", logs_dir),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            lines.push(format!("{label}：{value}"));
+        }
+    }
+    let metadata = lines.join("\n");
+
+    let dialog = libadwaita::AlertDialog::new(Some("错误详情"), Some(summary));
+    // 详情可能很长：用可选中的 Label 放进 extra_child，方便用户局部拷贝。
+    if !metadata.is_empty() {
+        let label = gtk4::Label::new(Some(metadata.as_str()));
+        label.set_selectable(true);
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.add_css_class("dim-label");
+        dialog.set_extra_child(Some(&label));
+    }
+
+    dialog.add_response("copy", "复制详情");
+    dialog.add_response("close", "关闭");
+    dialog.set_close_response("close");
+    dialog.set_default_response(Some("close"));
+
+    // 复制内容 = 人话文案 + 结构化字段，不含任何未脱敏的原始响应体。
+    let full_text = Rc::new(if metadata.is_empty() {
+        summary.to_string()
+    } else {
+        format!("{summary}\n\n{metadata}")
+    });
+    let on_dismiss = Rc::new(on_dismiss);
+    dialog.connect_response(None, move |_, response| match response {
+        "copy" => {
+            if let Some(display) = gtk4::gdk::Display::default() {
+                display.clipboard().set_text(&full_text);
+            }
+        }
+        _ => on_dismiss(),
+    });
+
+    dialog.present(parent.as_ref());
+}
+
 /// Rename dialog (`AdwDialog`): pre-filled entry, Enter or 保存 confirms.
 pub fn rename_dialog(
     window: &libadwaita::ApplicationWindow,
@@ -425,4 +513,30 @@ pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
     toolbar.set_content(Some(&page));
     dialog.set_child(Some(&toolbar));
     dialog.present(Some(window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 详情脱敏：命中 token/cookie 等字段整段省略；超长文本按字符截断不劈中文。
+    #[test]
+    fn sanitize_error_detail_omits_sensitive_and_truncates_long_text() {
+        assert_eq!(sanitize_error_detail("   "), "");
+        assert_eq!(sanitize_error_detail("scope=chat"), "scope=chat");
+        assert_eq!(
+            sanitize_error_detail("{\"authorization\":\"Bearer x\"}"),
+            "（已省略敏感字段）"
+        );
+        assert_eq!(
+            sanitize_error_detail("{\"Access_Token\":\"x\"}"),
+            "（已省略敏感字段）"
+        );
+        assert_eq!(sanitize_error_detail("Cookie: a=b"), "（已省略敏感字段）");
+        let long = "案".repeat(ERROR_DETAIL_MAX_CHARS + 20);
+        let cleaned = sanitize_error_detail(&long);
+        // 截断后恰好 400 字符 + 省略号。
+        assert_eq!(cleaned.chars().count(), ERROR_DETAIL_MAX_CHARS + 1);
+        assert!(cleaned.ends_with('…'));
+    }
 }

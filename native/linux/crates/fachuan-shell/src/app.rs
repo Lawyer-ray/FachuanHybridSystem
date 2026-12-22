@@ -14,6 +14,7 @@ use fachuan_core::{
     FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption, StoreEvent,
     TokenPair,
 };
+use gio::prelude::NetworkMonitorExt;
 use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
@@ -397,6 +398,8 @@ struct UiRefs {
     web_holder: gtk4::Box,
     user_label: gtk4::Label,
     error_banner: libadwaita::Banner,
+    /// 出错时 banner 按钮当前是「详情」还是「关闭」（有结构化错误码/细节时走详情）。
+    error_banner_shows_details: Cell<bool>,
     dismissed_error: RefCell<Option<String>>,
     /// 上一次已播报的错误文案，用于「banner 已显示但换成新错误」时仍能播报。
     last_announced_error: RefCell<Option<String>>,
@@ -592,6 +595,14 @@ impl UiRefs {
     fn refresh_error_banner(&self) {
         let error = self.ctx.store.last_error().filter(|value| !value.is_empty());
         let dismissed = self.dismissed_error.borrow().clone();
+        // 有结构化错误码/细节时，banner 按钮改成「详情」（弹窗里再关闭）；否则一键关闭。
+        let has_details = self.ctx.store.last_error_code().is_some()
+            || self.ctx.store.last_error_detail().is_some();
+        // 每次 store 事件都会 refresh，只在模式变化时改按钮文案，避免无意义的属性通知。
+        if self.error_banner_shows_details.replace(has_details) != has_details {
+            self.error_banner
+                .set_button_label(Some(if has_details { "详情" } else { "关闭" }));
+        }
         match error {
             Some(message) if Some(&message) != dismissed.as_ref() => {
                 let was_revealed = self.error_banner.is_revealed();
@@ -625,6 +636,41 @@ impl UiRefs {
         }
         self.error_banner.set_revealed(false);
         self.bot_tab.clear_action_message();
+    }
+
+    /// 打开错误详情对话框：展示结构化错误码/范围/脱敏细节与日志目录，可复制；
+    /// 对话框的「关闭」回调需要回到 `UiRefs` 上关掉 banner，因此收 `&Rc<Self>`。
+    fn open_error_details(self: &Rc<Self>) {
+        let summary = self
+            .ctx
+            .store
+            .last_error()
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "请求失败".to_string());
+        let code = self.ctx.store.last_error_code();
+        let scope = self.ctx.store.last_error_scope();
+        // 细节可能是原始 JSON：进 UI 前先截断并剔除敏感字段。
+        let detail = self
+            .ctx
+            .store
+            .last_error_detail()
+            .map(|value| dialogs::sanitize_error_detail(&value.to_string()))
+            .filter(|value| !value.is_empty());
+        let logs_dir = crate::logging::state_dir().map(|path| path.to_string_lossy().into_owned());
+        let weak = Rc::downgrade(self);
+        dialogs::error_details_dialog(
+            Some(self.window.clone().upcast::<gtk4::Widget>()),
+            &summary,
+            code.as_deref(),
+            scope.as_deref(),
+            detail.as_deref(),
+            logs_dir.as_deref(),
+            move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.dismiss_error();
+                }
+            },
+        );
     }
 
     /// Notify when a background task reaches a terminal state. Notifications use
@@ -865,6 +911,18 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     error_banner.set_button_label(Some("关闭"));
     error_banner.set_revealed(false);
 
+    // 离线提示条：纯展示不阻断发送；无按钮，恢复联网后自动收起。
+    let offline_banner = libadwaita::Banner::new("网络不可用：已输入的内容不会丢失，恢复后会自动重连");
+    offline_banner.set_revealed(false);
+    {
+        let monitor = gio::NetworkMonitor::default();
+        offline_banner.set_revealed(!monitor.is_network_available());
+        let banner = offline_banner.clone();
+        monitor.connect_network_changed(move |_, available| {
+            banner.set_revealed(!available);
+        });
+    }
+
     header.pack_end(&logout_button);
     header.pack_end(&user_label);
     header.set_title_widget(Some(&switcher));
@@ -932,6 +990,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let toolbar_view = libadwaita::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
     toolbar_view.add_top_bar(&error_banner);
+    toolbar_view.add_top_bar(&offline_banner);
     toolbar_view.set_content(Some(&gate_stack));
 
     let toast_overlay = libadwaita::ToastOverlay::new();
@@ -954,6 +1013,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         web_holder,
         user_label,
         error_banner: error_banner.clone(),
+        error_banner_shows_details: Cell::new(false),
         dismissed_error: RefCell::new(None),
         last_announced_error: RefCell::new(None),
         latest_tokens: RefCell::new(None),
@@ -1015,7 +1075,12 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         let weak = Rc::downgrade(&ui);
         error_banner.connect_button_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.dismiss_error();
+                // 有结构化错误码/细节时先去详情弹窗（里面再关闭），否则一键关闭。
+                if ui.error_banner_shows_details.get() {
+                    ui.open_error_details();
+                } else {
+                    ui.dismiss_error();
+                }
             }
         });
     }
