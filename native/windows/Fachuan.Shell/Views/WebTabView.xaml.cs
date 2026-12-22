@@ -127,7 +127,9 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Release the WebView2 controller when the owning window is closing.</summary>
     public void Close()
     {
+        _ready = false;
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
+        _webRefreshCts = null;
         try { WebView.Close(); } catch (Exception) { }
     }
 
@@ -220,9 +222,11 @@ public sealed partial class WebTabView : UserControl
                 try
                 {
                     core.CookieManager.DeleteAllCookies();
+                    // Cookies are gone: clear the flag before the script so a script failure cannot
+                    // make a later browser-process reinit wipe a freshly logged-in session.
+                    _needsClearCookiesOnInit = false;
                     await core.ExecuteScriptAsync(
                         "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
-                    _needsClearCookiesOnInit = false;
                 }
                 catch (Exception ex)
                 {
@@ -301,8 +305,8 @@ public sealed partial class WebTabView : UserControl
     {
         if (_ready && WebView.CoreWebView2 != null)
         {
-            var source = WebView.CoreWebView2.Source;
-            if (!_needsNavigate && !string.IsNullOrEmpty(source) && source != "about:blank")
+            var currentSource = WebView.CoreWebView2.Source;
+            if (!_needsNavigate && !string.IsNullOrEmpty(currentSource) && currentSource != "about:blank")
             {
                 // Reload the current route instead of dropping the user back to the web home page.
                 try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
@@ -312,8 +316,8 @@ public sealed partial class WebTabView : UserControl
             if (_needsNavigate)
             {
                 // No tokens yet: keep _needsNavigate so the next login/Activate navigates home.
-                var source = WebView.CoreWebView2.Source;
-                if (!string.IsNullOrEmpty(source) && source != "about:blank")
+                var pendingSource = WebView.CoreWebView2.Source;
+                if (!string.IsNullOrEmpty(pendingSource) && pendingSource != "about:blank")
                 {
                     try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
                 }
@@ -550,6 +554,7 @@ public sealed partial class WebTabView : UserControl
                     {
                         tokens = await auth.RefreshTokensAsync(cts.Token);
                         if (ReferenceEquals(_auth, auth)) await PushTokensAsync();
+                        else tokens = null; // auth replaced mid-refresh: never hand old tokens to the new page
                     }
                 }
                 catch (OperationCanceledException)

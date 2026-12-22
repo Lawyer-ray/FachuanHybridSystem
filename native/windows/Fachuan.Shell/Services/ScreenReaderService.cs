@@ -63,9 +63,14 @@ public static class ScreenReaderService
 
         var now = Environment.TickCount64;
         if (text == _lastText && now - _lastAtMs < DedupWindowMs) return;
-        _lastText = text;
-        _lastAtMs = now;
-        if (_pendingUrgent == null) _pending = text;
+        // Only record the de-dup entry for text that will actually be flushed; an error pending
+        // in this frame suppresses the status, so the same status may be announced again later.
+        if (_pendingUrgent == null)
+        {
+            _lastText = text;
+            _lastAtMs = now;
+            _pending = text;
+        }
         ScheduleFlush(DispatcherQueuePriority.Low);
     }
 
@@ -103,11 +108,16 @@ public static class ScreenReaderService
     {
         _flushScheduled = false;
         var text = _pendingUrgent ?? _pending;
-        _pendingUrgent = null;
-        _pending = null;
         var region = _region;
         if (region == null || string.IsNullOrEmpty(text)) return;
-        if (!region.IsLoaded || region.XamlRoot == null) return;
+        if (!region.IsLoaded || region.XamlRoot == null)
+        {
+            // Region not in the tree yet (e.g. window still loading): keep the message for retry.
+            ScheduleFlush(DispatcherQueuePriority.Normal);
+            return;
+        }
+        _pendingUrgent = null;
+        _pending = null;
 
         try
         {

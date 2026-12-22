@@ -224,6 +224,7 @@ public sealed partial class MainWindow : Window
     {
         // Let the window paint its first frame before any backend client / credential disk work.
         await WaitForFirstFrameAsync();
+        if (_closed) return;
 
         try
         {
@@ -294,14 +295,18 @@ public sealed partial class MainWindow : Window
         var queue = DispatcherQueue;
         _ = Task.Delay(1500).ContinueWith(_ =>
         {
-            queue.TryEnqueue(() =>
+            if (!queue.TryEnqueue(() =>
             {
                 if (done) return;
                 done = true;
                 AppLogger.Checkpoint("first_frame", Program.ElapsedMs, "frame=timeout");
                 Cleanup();
                 tcs.TrySetResult();
-            });
+            }))
+            {
+                // Queue already shut down: complete anyway so startup never hangs.
+                tcs.TrySetResult();
+            }
         }, TaskScheduler.Default);
         return tcs.Task;
     }
@@ -484,13 +489,15 @@ public sealed partial class MainWindow : Window
 
             if (evt == StoreEvent.StreamFinished)
             {
-                _notifications.Show("法穿 SI Copilot", "本轮回答已生成完成。", _windowActive,
-                    kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
                 var msgs = _store.GetMessagesSnapshot();
                 var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
-                var failed = last?.Failed == true || _store.LastTurnOutcome == "error" || _store.LastError is { Length: > 0 };
+                var failed = last?.Failed == true || _store.LastTurnOutcome == "error";
                 var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
-                ScreenReaderService.Announce(failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成");
+                var outcome = failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成";
+                _notifications.Show("法穿 SI Copilot",
+                    failed ? "本轮回答未完成。" : interrupted ? "本轮回答已中断。" : "本轮回答已生成完成。",
+                    _windowActive, kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
+                ScreenReaderService.Announce(outcome);
             }
             else if (evt == StoreEvent.Approvals)
             {
@@ -534,22 +541,27 @@ public sealed partial class MainWindow : Window
         ApplyNotificationActivation(activation);
     }
 
-    /// <summary>Cold-start path: called right after the window is created in App.OnLaunched.</summary>
+    /// <summary>
+    /// Cold-start / redirected activation with a notification payload. Routes through the same
+    /// path as NotificationInvoked so an already-logged-in window handles it immediately.
+    /// </summary>
     public void HandleLaunchNotification(NotificationActivation activation)
     {
-        _pendingNotification = activation;
+        HandleNotificationActivation(activation);
     }
 
     private void ApplyNotificationActivation(NotificationActivation activation)
     {
         _pendingNotification = null;
-        if (activation.Kind == "approval" && activation.Action == "open-approval"
-            && !string.IsNullOrEmpty(activation.SessionId)
-            && _store != null && activation.SessionId != _store.ActiveSessionId)
+        if (activation.Kind == "approval" && activation.Action == "open-approval" && _store != null)
         {
+            // The approval dialog lives in the Bot panel; bring it back even if the session already matches.
             if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
-            var sessionId = activation.SessionId;
-            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+            if (!string.IsNullOrEmpty(activation.SessionId) && activation.SessionId != _store.ActiveSessionId)
+            {
+                var sessionId = activation.SessionId;
+                AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+            }
         }
         App.ActivateExistingWindow();
     }
