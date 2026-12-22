@@ -100,6 +100,8 @@ pub struct BotTabInner {
     streaming_box: gtk4::Box,
     /// 「未确认发送 / 上次退出不完整」恢复条（见 refresh_recovery_banner）。
     recovery_banner: libadwaita::Banner,
+    /// 上一次已播报的恢复条文案，用于「已显示但条数变了」时仍能播报。
+    last_announced_recovery: RefCell<Option<String>>,
     approval_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     question_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     cached_title: RefCell<String>,
@@ -357,6 +359,7 @@ impl BotTab {
             title_label,
             streaming_box,
             recovery_banner,
+            last_announced_recovery: RefCell::new(None),
             approval_dialog: RefCell::new(None),
             question_dialog: RefCell::new(None),
             cached_title: RefCell::new(String::new()),
@@ -631,15 +634,29 @@ impl BotTab {
     /// 刷新恢复条：当前稿位有可恢复的「未确认发送」快照就展开，否则收起。
     ///
     /// 只看可恢复快照是否非空（崩溃 / 强杀都可能留下快照），因此文案保持中性、不提退出原因。
+    /// 展开或条数变化时通过 a11y 播报一次；`refresh_ui` 每次事件都会调到这里，靠文案比较去重。
     pub fn refresh_recovery_banner(&self) {
         let count = self.ctx.store.recoverable_sends().len();
         if count == 0 {
             self.recovery_banner.set_revealed(false);
+            // 清掉已播报记录，便于下次重新出现时再播一次。
+            self.last_announced_recovery.replace(None);
             return;
         }
-        self.recovery_banner
-            .set_title(&format!("有 {count} 条消息可能未发出，是否恢复？"));
+        let title = format!("有 {count} 条消息可能未发出，是否恢复？");
+        let was_revealed = self.recovery_banner.is_revealed();
+        self.recovery_banner.set_title(&title);
         self.recovery_banner.set_revealed(true);
+        // banner 由隐藏变显示，或显示中但条数（文案）变了，都要播报；重复 refresh 不打扰。
+        let announced = self.last_announced_recovery.borrow().clone();
+        if !was_revealed || announced.as_deref() != Some(title.as_str()) {
+            crate::a11y::announce_status(
+                &self.recovery_banner,
+                &format!("{title}，按「恢复上一稿」可恢复"),
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+            self.last_announced_recovery.replace(Some(title));
+        }
     }
 
     /// 把最近一条可恢复快照回填到输入框。

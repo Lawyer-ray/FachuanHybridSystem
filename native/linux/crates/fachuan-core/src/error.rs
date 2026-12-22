@@ -24,7 +24,7 @@ pub enum FachuanError {
 }
 
 impl FachuanError {
-    /// 是否值得让用户点「重试」：仅网络类与 408/429/5xx（限可重试的网关与限流码）视为可重试。
+    /// 是否值得让用户点「重试」：仅网络类与 408/429/500/502/503/504（限可重试的网关与限流码）视为可重试。
     pub fn is_retryable(&self) -> bool {
         match self {
             FachuanError::Network(_) => true,
@@ -49,7 +49,7 @@ pub(crate) fn truncate_utf8_bytes(bytes: &[u8], max: usize) -> String {
 mod tests {
     use super::*;
 
-    /// 5xx/408/429 与网络错误可重试，鉴权/解码/取消类不可重试。
+    /// 408/429/500/502/503/504 与网络错误可重试，其余（包括 501）与鉴权/解码/取消类不可重试。
     #[test]
     fn is_retryable_classifies_transient_errors_only() {
         let http = |status: u16| FachuanError::Http {
@@ -63,6 +63,8 @@ mod tests {
         assert!(http(408).is_retryable());
         assert!(http(429).is_retryable());
         assert!(!http(400).is_retryable());
+        // 501 Not Implemented 不会因为重试就变好，不能归入可重试集。
+        assert!(!http(501).is_retryable());
         assert!(!http(401).is_retryable());
         assert!(!http(404).is_retryable());
         assert!(!FachuanError::Unauthorized.is_retryable());

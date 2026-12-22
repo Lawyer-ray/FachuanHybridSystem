@@ -1,4 +1,4 @@
-//! 无障碍状态播报：GTK4 `announce` 的统一入口，带同文案短时去重。
+//! 无障碍状态播报：GTK4 `announce` 的统一入口，带「(文案, 优先级)」短时去重。
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 use gtk4::prelude::{AccessibleExt, IsA};
 use gtk4::{AccessibleAnnouncementPriority, Widget};
 
-/// 同文案去重窗口：短时间内重复播报同一句文案时静默，避免读屏刷屏。
+/// 去重窗口：300ms 内重复播报同一组「(文案, 优先级)」时静默，避免读屏刷屏。
+/// 文案相同但优先级不同（如 High 错误与 Medium toast）不算重复。
 const DEDUP_WINDOW: Duration = Duration::from_millis(300);
 
 thread_local! {

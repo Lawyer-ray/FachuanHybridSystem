@@ -14,8 +14,7 @@ use fachuan_core::{
     EncryptedDraftStorage, FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption,
     StoreEvent, TokenPair,
 };
-use gio::prelude::NetworkMonitorExt;
-use gtk4::gio;
+use gtk4::gio::{self, prelude::NetworkMonitorExt};
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
@@ -616,9 +615,16 @@ impl UiRefs {
                 // 同一条错误重复 refresh 不重复打扰。
                 let announced = self.last_announced_error.borrow().clone();
                 if !was_revealed || announced.as_deref() != Some(message.as_str()) {
+                    // 带「详情」按钮时把入口一并念出，读屏用户才知道 Tab 一次就能进详情；
+                    // 去重仍按原始文案比对。
+                    let spoken = if has_details {
+                        format!("{message}，按「详情」查看错误详情")
+                    } else {
+                        message.clone()
+                    };
                     crate::a11y::announce_status(
                         &self.error_banner,
-                        &message,
+                        &spoken,
                         gtk4::AccessibleAnnouncementPriority::High,
                     );
                     self.last_announced_error.replace(Some(message));
@@ -651,8 +657,19 @@ impl UiRefs {
             .last_error()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "请求失败".to_string());
-        let code = self.ctx.store.last_error_code();
-        let scope = self.ctx.store.last_error_scope();
+        // 错误码/范围同样来自服务端 error frame：与细节走同一套脱敏与长度上限。
+        let code = self
+            .ctx
+            .store
+            .last_error_code()
+            .map(|value| dialogs::sanitize_error_detail(&value))
+            .filter(|value| !value.is_empty());
+        let scope = self
+            .ctx
+            .store
+            .last_error_scope()
+            .map(|value| dialogs::sanitize_error_detail(&value))
+            .filter(|value| !value.is_empty());
         // 细节可能是原始 JSON：进 UI 前先截断并剔除敏感字段。
         let detail = self
             .ctx
@@ -870,6 +887,10 @@ fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
     }
 }
 
+/// 离线提示条文案：标题与 a11y 播报复用同一句，保证读屏听到的与看到的一致。
+/// 仓内没有自动重连，故不说「恢复后会自动重连」，只说已输入内容不丢。
+const OFFLINE_NOTICE: &str = "网络不可用：已输入的内容不会丢失，恢复后可重新发送";
+
 fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let window = libadwaita::ApplicationWindow::new(app);
     window.set_title(Some("法穿SI Copilot"));
@@ -916,14 +937,27 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     error_banner.set_revealed(false);
 
     // 离线提示条：纯展示不阻断发送；无按钮，恢复联网后自动收起。
-    let offline_banner = libadwaita::Banner::new("网络不可用：已输入的内容不会丢失，恢复后会自动重连");
+    let offline_banner = libadwaita::Banner::new(OFFLINE_NOTICE);
     offline_banner.set_revealed(false);
     {
         let monitor = gio::NetworkMonitor::default();
         offline_banner.set_revealed(!monitor.is_network_available());
-        let banner = offline_banner.clone();
+        // 回调只持弱引用：网络变化信号不该把 banner 拖过窗口的生命周期。
+        let weak_banner = offline_banner.downgrade();
         monitor.connect_network_changed(move |_, available| {
+            let Some(banner) = weak_banner.upgrade() else {
+                return;
+            };
             banner.set_revealed(!available);
+            crate::a11y::announce_status(
+                &banner,
+                if available {
+                    "网络已恢复"
+                } else {
+                    OFFLINE_NOTICE
+                },
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
         });
     }
 

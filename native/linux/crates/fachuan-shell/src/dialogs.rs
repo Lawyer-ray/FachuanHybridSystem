@@ -295,8 +295,22 @@ pub fn confirm_dialog(
 /// 详情文本最多展示的字符数：避免把整段 JSON 塞进对话框。
 const ERROR_DETAIL_MAX_CHARS: usize = 400;
 
-/// 命中任一敏感字段名（小写比较）时，整段详情一律省略。
-const SENSITIVE_DETAIL_MARKERS: [&str; 4] = ["token", "authorization", "cookie", "password"];
+/// 命中任一敏感字段名或凭据前缀（小写比较）时，整段详情一律省略。
+/// 宁可多遮：漏遮会把凭据送进弹窗与剪贴板，多遮只是一句话不显示。
+const SENSITIVE_DETAIL_MARKERS: [&str; 12] = [
+    "token",
+    "authorization",
+    "cookie",
+    "password",
+    "api_key",
+    "apikey",
+    "secret",
+    "bearer",
+    "session",
+    "credential",
+    "signature",
+    "sk-",
+];
 
 /// 清洗要展示给用户的错误细节：截断到 `ERROR_DETAIL_MAX_CHARS`，
 /// 命中敏感字段名则整段替换为「（已省略敏感字段）」。
@@ -533,6 +547,14 @@ mod tests {
             "（已省略敏感字段）"
         );
         assert_eq!(sanitize_error_detail("Cookie: a=b"), "（已省略敏感字段）");
+        assert_eq!(
+            sanitize_error_detail("{\"api_key\":\"x\"}"),
+            "（已省略敏感字段）"
+        );
+        assert_eq!(
+            sanitize_error_detail("key=sk-abc123"),
+            "（已省略敏感字段）"
+        );
         let long = "案".repeat(ERROR_DETAIL_MAX_CHARS + 20);
         let cleaned = sanitize_error_detail(&long);
         // 截断后恰好 400 字符 + 省略号。
