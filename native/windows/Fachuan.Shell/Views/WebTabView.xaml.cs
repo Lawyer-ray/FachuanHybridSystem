@@ -23,6 +23,7 @@ public sealed partial class WebTabView : UserControl
     private string _webUrl = "";
     private bool _ready;
     private bool _eventsAttached;
+    private long _sessionEpoch;
     private CoreWebView2Environment? _envWithVersionHook;
     private bool _needsNavigate;
     private bool _autoReloadedAfterCrash;
@@ -147,6 +148,9 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Clear cookies and localStorage so switching accounts never leaks the prior lawyer's session.</summary>
     public async Task ClearSessionAsync()
     {
+        // Bump the session epoch: any bridge message queued before this logout is discarded when it
+        // reaches the gate (a late tokenUpdate must never resurrect the session).
+        Interlocked.Increment(ref _sessionEpoch);
         // Cancel any in-flight bridge refresh so it cannot resolve after logout / land stale tokens.
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         // Mark first: even if the script/cookie calls throw, the next login must navigate home.
@@ -155,8 +159,10 @@ public sealed partial class WebTabView : UserControl
         {
             if (WebView.CoreWebView2 == null)
             {
-                // Core is gone after a browser-process crash; clear stored cookies before the next init.
+                // Core is gone after a browser-process crash; clear stored cookies + origin storage
+                // before the next init.
                 _needsClearCookiesOnInit = true;
+                _needsClearLocalStorageOnInit = true;
                 return;
             }
             // Prefer ClearBrowsingData (cookies + all DOM storage incl. IndexedDB/CacheStorage/
@@ -165,7 +171,8 @@ public sealed partial class WebTabView : UserControl
             try
             {
                 await WebView.CoreWebView2.Profile.ClearBrowsingDataAsync(
-                    CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.AllDomStorage);
+                    CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.AllDomStorage
+                    | CoreWebView2BrowsingDataKinds.DiskCache);
                 cleared = true;
             }
             catch (Exception ex)
@@ -264,6 +271,22 @@ public sealed partial class WebTabView : UserControl
     {
         var core = WebView.CoreWebView2;
         if (core == null) return;
+        if (!_needsClearCookiesOnInit && !_needsClearLocalStorageOnInit) return;
+        // Prefer ClearBrowsingData: unlike ExecuteScriptAsync it works regardless of the current
+        // document (about:blank/opaque origin) and covers IndexedDB/CacheStorage/service workers.
+        try
+        {
+            await core.Profile.ClearBrowsingDataAsync(
+                CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.AllDomStorage
+                | CoreWebView2BrowsingDataKinds.DiskCache);
+            _needsClearCookiesOnInit = false;
+            _needsClearLocalStorageOnInit = false;
+            return;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"Deferred ClearBrowsingData unavailable: {ex.GetType().Name}");
+        }
         if (_needsClearCookiesOnInit)
         {
             try
@@ -283,6 +306,10 @@ public sealed partial class WebTabView : UserControl
         {
             try
             {
+                // ExecuteScriptAsync only touches the current document's origin: only clear the
+                // flag when that document is actually the app origin (else keep retrying).
+                var src = core.Source;
+                if (string.IsNullOrEmpty(src) || !IsAllowedWebUrl(src)) return;
                 await core.ExecuteScriptAsync(
                     "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
                 _needsClearLocalStorageOnInit = false;
@@ -558,7 +585,8 @@ public sealed partial class WebTabView : UserControl
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
         // 4xx/5xx come back as IsSuccess=false with a plain "Unknown" WebErrorStatus; show the
         // real HTTP status instead of masking the server's response as "未知错误".
-        var status = args.HttpStatusCode;
+        var status = 0;
+        try { status = args.HttpStatusCode; } catch (Exception ex) { AppLogger.Warn("web", $"HttpStatusCode unavailable: {ex.GetType().Name}"); }
         if (status >= 400)
         {
             AppLogger.Warn("web", $"Navigation failed: HTTP {status}");
@@ -572,7 +600,10 @@ public sealed partial class WebTabView : UserControl
     private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
     {
         var kind = args.ProcessFailedKind;
-        AppLogger.Warn("web", $"WebView2 process failed: kind={kind} reason={args.Reason} exit={args.ExitCode}");
+        string reason = "", exitCode = "";
+        try { reason = args.Reason.ToString(); } catch (Exception) { }
+        try { exitCode = args.ExitCode.ToString(); } catch (Exception) { }
+        AppLogger.Warn("web", $"WebView2 process failed: kind={kind} reason={reason} exit={exitCode}");
         // Read the event args now, while the callback is active (don't touch them after returning).
         var appFrame = kind != CoreWebView2ProcessFailedKind.FrameRenderProcessExited || FailedFrameIsAppOrigin(args);
         DispatcherQueue?.SafeEnqueue(() =>
@@ -803,11 +834,18 @@ public sealed partial class WebTabView : UserControl
             AppLogger.Warn("web", "Ignored web message from untrusted origin");
             return;
         }
-        AppLogger.RunSafe(() => HandleWebMessageSerializedAsync(raw), "web");
+        // Bound the message size: the protocol only carries small auth payloads.
+        if (raw.Length > 64 * 1024)
+        {
+            AppLogger.Warn("web", "Ignored oversized web message");
+            return;
+        }
+        var epoch = Interlocked.Read(ref _sessionEpoch);
+        AppLogger.RunSafe(() => HandleWebMessageSerializedAsync(raw, epoch), "web");
     }
 
     /// <summary>Process bridge messages in arrival order (WebView2 guarantees order per page).</summary>
-    private async Task HandleWebMessageSerializedAsync(string rawJson)
+    private async Task HandleWebMessageSerializedAsync(string rawJson, long epoch)
     {
         // Logout cancels any in-flight refresh first (so it doesn't wait out a 60s timeout), then
         // all auth messages (refresh / tokenUpdate / logout) stay serialized on the gate.
@@ -818,6 +856,9 @@ public sealed partial class WebTabView : UserControl
         await _messageGate.WaitAsync();
         try
         {
+            // A logout (ClearSessionAsync) may have run while this message waited on the gate: drop
+            // it so a late tokenUpdate/refresh cannot write tokens back after logout started.
+            if (_closed || epoch != Interlocked.Read(ref _sessionEpoch)) return;
             await HandleWebMessageAsync(rawJson);
         }
         finally
@@ -828,6 +869,7 @@ public sealed partial class WebTabView : UserControl
 
     private async Task HandleWebMessageAsync(string rawJson)
     {
+        if (_closed || _needsNavigate) return; // logout/clear in progress: never accept auth messages
         var message = WebBridgeProtocol.Parse(rawJson);
         switch (message.Kind)
         {
@@ -888,11 +930,13 @@ public sealed partial class WebTabView : UserControl
 
     private void ResolveRefresh(string idLiteral, TokenPair? tokens)
     {
-        if (_closed) return;
+        if (_closed || _needsNavigate) return;
         try
         {
             var core = WebView.CoreWebView2;
             if (core == null) return;
+            var src = core.Source;
+            if (!string.IsNullOrEmpty(src) && !IsAllowedWebUrl(src)) return;
             // Post a structured message instead of ExecuteScriptAsync calling a global function:
             // page scripts can no longer forge refresh results by calling a known window function.
             core.PostWebMessageAsJson(WebBridgeProtocol.RefreshResultMessageJson(idLiteral, tokens));

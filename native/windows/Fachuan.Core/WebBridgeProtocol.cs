@@ -25,6 +25,14 @@ public sealed record WebBridgeMessage(
 /// </summary>
 public static class WebBridgeProtocol
 {
+    public const int MaxTokenLength = 8192;
+    public const int MaxIdLength = 256;
+
+    /// <summary>JWT-ish token sanity: bounded length, visible ASCII without cookie separators.</summary>
+    private static bool ValidToken(string? s) =>
+        s is { Length: > 0 and <= MaxTokenLength }
+        && s.All(c => c > 0x20 && c < 0x7F && c != ';' && c != ',');
+
     public static string? MessageType(string? rawJson)
     {
         if (string.IsNullOrEmpty(rawJson)) return null;
@@ -75,7 +83,7 @@ public static class WebBridgeProtocol
                 {
                     var access = root.TryGetProperty("access", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
                     var refresh = root.TryGetProperty("refresh", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
-                    if (string.IsNullOrEmpty(access) || string.IsNullOrEmpty(refresh))
+                    if (!ValidToken(access) || !ValidToken(refresh))
                     {
                         return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
                     }
@@ -118,7 +126,7 @@ public static class WebBridgeProtocol
         if (idEl.ValueKind == JsonValueKind.String)
         {
             var s = idEl.GetString();
-            if (!string.IsNullOrEmpty(s)) return WebBridge.JsStringLiteral(s!);
+            if (s is { Length: > 0 and <= MaxIdLength }) return WebBridge.JsStringLiteral(s);
         }
         return null;
     }

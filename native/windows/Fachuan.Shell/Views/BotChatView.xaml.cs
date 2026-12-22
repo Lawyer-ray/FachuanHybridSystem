@@ -231,12 +231,12 @@ public sealed partial class BotChatView : UserControl
     public void EnsureTailVisible()
     {
         if (Visibility != Visibility.Visible || !IsLoaded) return;
+        MessageScroller.UpdateLayout();
         if (!_stickToBottom)
         {
             UpdateScrollChrome();
             return;
         }
-        MessageScroller.UpdateLayout();
         ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
     }
 
@@ -1404,6 +1404,7 @@ public sealed partial class BotChatView : UserControl
                         if (_store?.IsStreaming == true || _store?.IsUploadingAttachment == true)
                         {
                             ShowTransientStatus("正在生成或上传附件，完成后再添加");
+                            if (!clip.Contains(StandardDataFormats.Text)) e.Handled = true;
                         }
                         else if (DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
                         {
@@ -1533,8 +1534,15 @@ public sealed partial class BotChatView : UserControl
         if (store.IsStreaming)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
+            var steerSession = store.ActiveSessionId;
             var (ok, disposition) = await store.SteerAsync(text);
             if (!ReferenceEquals(_store, store)) return;
+            if (store.ActiveSessionId != steerSession)
+            {
+                // Session switched while the steer POST was in flight: don't clear the new session's
+                // composer/draft or claim the steer landed here.
+                return;
+            }
             if (ok)
             {
                 // success covers queued/follow_up (queued for next segment) and handled (the model

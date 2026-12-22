@@ -68,11 +68,15 @@ public static class WebBridge
       // refresh results by calling a well-known window function.
       try {
         window.chrome.webview.addEventListener('message', function (event) {
+          // Defense in depth: ignore page-synthesized events (dispatchEvent) and stop propagation
+          // once a real host result matched so later page listeners can't observe tokens.
+          if (event && event.isTrusted === false) return;
           var data = event && event.data;
           if (!data || data.type !== 'refreshResult') return;
           var id = data.id;
           if (id === undefined || id === null) return;
           if (!Object.prototype.hasOwnProperty.call(pending, id)) return;
+          if (event.stopImmediatePropagation) event.stopImmediatePropagation();
           var resolve = pending[id];
           delete pending[id];
           resolve(data.payload === undefined ? null : data.payload);
@@ -93,7 +97,11 @@ public static class WebBridge
         } catch (e) { isRefresh = false; }
         if (isRefresh && String(method).toUpperCase() === 'POST') {
           return new Promise(function (resolve, reject) {
-            var id = ++seq;
+            // Prefer an unguessable id (hex from crypto) so a stale/forged result can't collide with
+            // a new document's pending promise; fall back to the counter when crypto is unavailable.
+            var id = (window.crypto && crypto.getRandomValues)
+              ? Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('')
+              : ++seq;
             var done = false;
             var timer = 0;
             function finish(v) { if (done) return; done = true; delete pending[id]; if (timer) clearTimeout(timer); resolve(v); }

@@ -1054,16 +1054,21 @@ public sealed class CopilotStore : IDisposable
         lock (_lock)
         {
             if (!IsCurrentStreamLocked(generation, sessionId)) return false;
-            if (LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
+            // An error frame (Failed=true) without a trailing done leaves LastTurnOutcome empty;
+            // don't misreport it as "cancelled".
+            if (LastTurnOutcome.Length == 0)
+            {
+                var hasFailed = Messages.Any(m => m.Role == MessageRole.Assistant && m.Failed);
+                LastTurnOutcome = hasFailed ? "error" : "cancelled";
+            }
             foreach (var msg in Messages)
             {
                 if (msg.Streaming)
                 {
                     msg.Streaming = false;
-                    if (LastTurnOutcome is "cancelled" or "error")
+                    // Only the assistant answer bubble carries a terminal badge: never tag tool rows.
+                    if (msg.Role == MessageRole.Assistant && LastTurnOutcome is "cancelled" or "error")
                     {
-                        // Surface the terminal state on the bubble like the server's cancelled/error
-                        // frames do (otherwise a user-stopped turn shows no badge).
                         msg.FinishReason ??= LastTurnOutcome;
                         if (LastTurnOutcome == "error") msg.Failed = true;
                     }

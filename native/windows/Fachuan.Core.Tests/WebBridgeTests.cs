@@ -26,6 +26,8 @@ public class WebBridgeTests
         Assert.Contains("'api_base_url'", script);
         Assert.Contains("window.top !== window", script);
         Assert.Contains("refreshResult", script);
+        Assert.Contains("isTrusted", script);
+        Assert.Contains("crypto.getRandomValues", script);
         Assert.DoesNotContain("__fachuanResolveRefresh", script);
         Assert.Contains("type: 'refresh'", script);
         Assert.Contains("15000", script);
@@ -98,6 +100,23 @@ public class WebBridgeTests
         using var doc2 = JsonDocument.Parse(none);
         Assert.Equal(JsonValueKind.Null, doc2.RootElement.GetProperty("payload").ValueKind);
         Assert.Equal("x", doc2.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public void TokenAndIdLengthAndCharsAreValidated()
+    {
+        var big = new string('a', WebBridgeProtocol.MaxTokenLength + 1);
+        Assert.Equal(WebBridgeMessageKind.Invalid,
+            WebBridgeProtocol.Parse($"{{\"type\":\"tokenUpdate\",\"access\":\"{big}\",\"refresh\":\"r\"}}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid,
+            WebBridgeProtocol.Parse("{\"type\":\"tokenUpdate\",\"access\":\"a;b\",\"refresh\":\"r\"}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid,
+            WebBridgeProtocol.Parse("{\"type\":\"tokenUpdate\",\"access\":\"a\b\",\"refresh\":\"r\"}").Kind);
+        var longId = new string('x', WebBridgeProtocol.MaxIdLength + 1);
+        Assert.Equal(WebBridgeMessageKind.Invalid,
+            WebBridgeProtocol.Parse($"{{\"type\":\"refresh\",\"id\":\"{longId}\"}}").Kind);
+        Assert.Equal(WebBridgeMessageKind.TokenUpdate,
+            WebBridgeProtocol.Parse("{\"type\":\"tokenUpdate\",\"access\":\"eyJ.a-b_c\",\"refresh\":\"r1\"}").Kind);
     }
 
     [Fact]

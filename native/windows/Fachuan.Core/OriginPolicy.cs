@@ -32,6 +32,8 @@ public static class OriginPolicy
         && a.Port == b.Port;
 
     /// <summary>Host name as returned by <see cref="Uri.Host"/> (IPv6 keeps its brackets).</summary>
+    public static bool IsLoopbackHost(string? host) => !string.IsNullOrEmpty(host) && IsLoopback(host!);
+
     private static bool IsLoopback(string host) =>
         host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
         || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
