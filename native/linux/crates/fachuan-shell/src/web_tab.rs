@@ -211,7 +211,7 @@ impl WebTab {
         tab.wire_policy();
         tab.wire_load_events();
         tab.wire_file_chooser(parent.clone());
-        tab.wire_downloads(parent);
+        tab.wire_downloads(parent, ui_tx);
         tab.wire_permissions_and_crash();
         tab.start_load(initial_tokens);
 
@@ -494,12 +494,18 @@ impl WebTab {
         });
     }
 
-    fn wire_downloads(&self, _parent: gtk4::Window) {
-        // Save downloads under ~/Downloads (deduplicated filename). A native
-        // save dialog would need an async round-trip inside the synchronous
-        // decide_destination hook; this keeps the download from being lost.
+    fn wire_downloads(&self, _parent: gtk4::Window, ui_tx: Sender<UiEvent>) {
+        // Save downloads under the XDG download directory (deduplicated
+        // filename). A native save dialog would need an async round-trip inside
+        // the synchronous decide_destination hook; this keeps the download from
+        // being lost.
         self.session.connect_download_started(move |_session, download| {
             let download = download.clone();
+            // 失败只提示一次：decide_destination 阶段报过的错不再重复弹 toast。
+            let reported = Rc::new(Cell::new(false));
+            let reported_by_failed = reported.clone();
+            let ui_tx_by_decide = ui_tx.clone();
+            let ui_tx_by_failed = ui_tx.clone();
             download.connect_decide_destination(move |download, suggested| {
                 let raw = if suggested.trim().is_empty() {
                     download
@@ -512,23 +518,47 @@ impl WebTab {
                     suggested.to_string()
                 };
                 let safe = raw.replace(['/', '\\'], "_");
-                let base_dir = std::env::var("XDG_DOWNLOAD_DIR")
-                    .ok()
-                    .filter(|dir| !dir.trim().is_empty())
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        std::env::var("HOME")
-                            .ok()
-                            .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-                    })
-                    .unwrap_or_else(|| std::env::temp_dir());
-                let _ = std::fs::create_dir_all(&base_dir);
+                let Some(base_dir) = download_dir() else {
+                    tracing::warn!("无法解析下载目录");
+                    reported.set(true);
+                    notify_download_failed(&ui_tx_by_decide, &safe);
+                    return false;
+                };
+                if let Err(error) = std::fs::create_dir_all(&base_dir) {
+                    // 隐私白名单：日志只记错误类型，不写完整用户目录路径。
+                    tracing::warn!("下载目录不可写（{:?}）", error.kind());
+                    reported.set(true);
+                    notify_download_failed(&ui_tx_by_decide, &safe);
+                    return false;
+                }
                 let destination = unique_destination(&base_dir, &safe);
                 download.set_allow_overwrite(false);
                 download.set_destination(&destination.to_string_lossy());
                 true
             });
-            download.connect_failed(|_, _| {});
+            download.connect_failed(move |download, _error| {
+                if reported_by_failed.get() {
+                    return;
+                }
+                reported_by_failed.set(true);
+                let filename = download
+                    .destination()
+                    .and_then(|destination| {
+                        std::path::Path::new(destination.as_str())
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .map(str::to_string)
+                    })
+                    .or_else(|| {
+                        download
+                            .response()
+                            .and_then(|response| response.suggested_filename())
+                            .map(|name| name.to_string())
+                    })
+                    .unwrap_or_else(|| "下载文件".to_string());
+                tracing::warn!("下载失败：无法写入目标文件");
+                notify_download_failed(&ui_tx_by_failed, &filename);
+            });
         });
     }
 
@@ -795,6 +825,26 @@ fn open_externally(uri: &str) {
     }
     let launcher = gtk4::UriLauncher::new(uri);
     launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+}
+
+/// 解析下载目录：优先 XDG 下载目录（`xdg-user-dirs`，中文 locale 下为
+/// `~/下载`），取不到时回退 `$HOME/Downloads`。
+fn download_dir() -> Option<std::path::PathBuf> {
+    glib::user_special_dir(glib::UserDirectory::Downloads)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .filter(|home| !home.trim().is_empty())
+                .map(|home| std::path::PathBuf::from(home).join("Downloads"))
+        })
+}
+
+/// 下载失败可见：统一走 toast 通知（文案只含文件名）。
+fn notify_download_failed(ui_tx: &Sender<UiEvent>, filename: &str) {
+    let _ = ui_tx.try_send(UiEvent::Notice(format!(
+        "下载失败：无法写入 {filename}"
+    )));
 }
 
 fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
