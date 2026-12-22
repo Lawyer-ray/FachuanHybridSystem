@@ -181,7 +181,9 @@ public static class ScreenReaderService
                     _retryScheduled = false;
                     if (_region is { IsLoaded: true, XamlRoot: not null })
                     {
-                        _retryAttempts = 0;
+                        // Do NOT reset _retryAttempts here: the region can be loaded yet still
+                        // invisible/zero-height, in which case Flush re-enters the retry branch.
+                        // Resetting would turn the bounded 3s retry into an endless 10 Hz loop.
                         ScheduleFlush(DispatcherQueuePriority.Normal);
                     }
                     else if (!string.IsNullOrEmpty(_pendingUrgent ?? _pending))
