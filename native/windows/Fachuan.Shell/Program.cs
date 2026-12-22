@@ -100,7 +100,7 @@ public static class Program
                 }
                 return false;
             }
-            mainInstance.Activated += (_, _) => App.HandleRedirectedActivation();
+            mainInstance.Activated += (_, args) => App.HandleRedirectedActivation(args);
             return true;
         }
         catch (Exception ex)

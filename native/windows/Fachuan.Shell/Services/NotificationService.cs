@@ -3,6 +3,10 @@ using Microsoft.Windows.AppNotifications.Builder;
 
 namespace Fachuan.Shell.Services;
 
+/// <summary>Activation payload parsed from a toast click (arguments + optional user input).</summary>
+public sealed record NotificationActivation(
+    string Kind, string Action, string ApprovalId, string SessionId, string Input);
+
 /// <summary>
 /// Native Windows Toast notifications via Windows App SDK <see cref="AppNotificationManager"/>.
 /// Fires only when the window is in the background and notifications are enabled in settings
@@ -11,13 +15,18 @@ namespace Fachuan.Shell.Services;
 /// </summary>
 public sealed class NotificationService : IDisposable
 {
+    private const string ApprovalTag = "approval";
+    private const string ApprovalGroup = "approvals";
+    private const string ChatTag = "chat-done";
+    private const string ChatGroup = "chat";
+
     private readonly AppSettings _settings;
-    private readonly Action _onActivated;
+    private readonly Action<NotificationActivation> _onActivated;
     private readonly object _gate = new();
     private bool _registered;
     private bool _disposed;
 
-    public NotificationService(AppSettings settings, Action onActivated)
+    public NotificationService(AppSettings settings, Action<NotificationActivation> onActivated)
     {
         _settings = settings;
         _onActivated = onActivated;
@@ -63,20 +72,42 @@ public sealed class NotificationService : IDisposable
     {
         try
         {
-            // Invoked on a background thread; the callback marshals to the UI thread itself.
-            AppLogger.Info("notify", $"Notification activated (action={GetArgument(args, "action")})");
-            _onActivated();
+            // Invoked on a background thread: read the payload here, the consumer marshals to UI.
+            var activation = ReadActivation(args);
+            AppLogger.Info("notify", $"Notification activated (kind={activation.Kind} action={activation.Action})");
+            _onActivated(activation);
         }
         catch (Exception)
         {
         }
     }
 
+    private static NotificationActivation ReadActivation(AppNotificationActivatedEventArgs args)
+    {
+        var input = "";
+        try
+        {
+            if (args.UserInput != null && args.UserInput.TryGetValue("rejectReason", out var value) && value != null)
+            {
+                input = value;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return new NotificationActivation(
+            GetArgument(args, "kind"),
+            GetArgument(args, "action"),
+            GetArgument(args, "approval_id"),
+            GetArgument(args, "session_id"),
+            input);
+    }
+
     private static string GetArgument(AppNotificationActivatedEventArgs args, string key)
     {
         try
         {
-            return args.Arguments.TryGetValue(key, out var value) ? value : "";
+            return args.Arguments.TryGetValue(key, out var value) && value != null ? value : "";
         }
         catch (Exception)
         {
@@ -84,23 +115,73 @@ public sealed class NotificationService : IDisposable
         }
     }
 
-    public void Show(string title, string body, bool windowActive)
+    public void Show(string title, string body, bool windowActive,
+        string kind = "chat", string action = "open", string approvalId = "", string sessionId = "")
     {
         if (!_registered || windowActive) return;
         try
         {
             if (!_settings.NotificationsEnabled) return;
-            var notification = new AppNotificationBuilder()
-                .AddArgument("kind", "fachuan")
+            if (AppNotificationManager.Default.Setting != AppNotificationSetting.Enabled)
+            {
+                AppLogger.Info("notify", $"Toast skipped: system setting={AppNotificationManager.Default.Setting}");
+                return;
+            }
+            var isApproval = kind == "approval";
+            var builder = new AppNotificationBuilder()
+                .AddArgument("kind", kind)
+                .AddArgument("action", action)
+                .AddArgument("approval_id", approvalId)
+                .AddArgument("session_id", sessionId)
+                .SetTag(isApproval ? ApprovalTag : ChatTag)
+                .SetGroup(isApproval ? ApprovalGroup : ChatGroup)
                 .AddText(title)
                 .AddText(body)
-                .AddButton(new AppNotificationButton("查看").AddArgument("action", "open"))
-                .BuildNotification();
+                .AddButton(new AppNotificationButton(isApproval ? "查看审批" : "查看").AddArgument("action", action));
+            var notification = builder.BuildNotification();
+            // Toasts are time-sensitive: don't leave stale approvals/replies in the notification center.
+            try
+            {
+                if (isApproval)
+                {
+                    notification.ExpiresOnReboot = true;
+                }
+                else
+                {
+                    notification.Expiration = DateTimeOffset.Now.AddMinutes(30);
+                }
+            }
+            catch (Exception)
+            {
+                // Expiration metadata is best-effort.
+            }
             AppNotificationManager.Default.Show(notification);
+            if (notification.Id == 0)
+            {
+                AppLogger.Warn("notify", "Toast not shown (Id=0; elevated session or OS notifications disabled)");
+            }
         }
         catch (Exception ex)
         {
             AppLogger.Warn("notify", $"Toast show failed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Removes the (single, tag-replaced) approval toast once the dialog is shown or resolved.</summary>
+    public void RemoveApprovalToast() => _ = SafeRemoveAsync(ApprovalTag, ApprovalGroup);
+
+    /// <summary>Removes chat completion toasts once the user is back in the window.</summary>
+    public void RemoveChatToasts() => _ = SafeRemoveAsync(ChatTag, ChatGroup);
+
+    private static async Task SafeRemoveAsync(string tag, string group)
+    {
+        try
+        {
+            await AppNotificationManager.Default.RemoveByTagAndGroupAsync(tag, group);
+        }
+        catch (Exception)
+        {
+            // Best-effort cleanup.
         }
     }
 

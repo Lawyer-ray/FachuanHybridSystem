@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private string? _lastSidebarActiveId;
     private string _sessionSubtitle = "";
     private bool _closed;
+    private NotificationActivation? _pendingNotification;
 
     public MainWindow()
     {
@@ -49,7 +50,7 @@ public sealed partial class MainWindow : Window
         _settings = settingsTask.GetAwaiter().GetResult();
         _theme = new ThemeService(this, RootGrid);
         _dialogs = new DialogService(RootGrid);
-        _notifications = new NotificationService(_settings, App.ActivateExistingWindow);
+        _notifications = new NotificationService(_settings, HandleNotificationActivation);
 
         var envApi = Environment.GetEnvironmentVariable("FACHUAN_API_BASE_URL");
         _apiBaseUrl = TrimSlash(!string.IsNullOrWhiteSpace(envApi)
@@ -84,6 +85,11 @@ public sealed partial class MainWindow : Window
         Activated += (_, args) =>
         {
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (_windowActive)
+            {
+                // The user is back in the window: don't leave stale completion toasts behind.
+                _notifications.RemoveChatToasts();
+            }
         };
 
         Closed += (_, _) =>
@@ -379,6 +385,10 @@ public sealed partial class MainWindow : Window
         ShowBotTab();
         BotView.FocusComposer();
         AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
+        if (_pendingNotification is { } pending)
+        {
+            ApplyNotificationActivation(pending);
+        }
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
 
@@ -474,22 +484,74 @@ public sealed partial class MainWindow : Window
 
             if (evt == StoreEvent.StreamFinished)
             {
-                _notifications.Show("法穿 SI Copilot", "本轮回答已生成完成。", _windowActive);
+                _notifications.Show("法穿 SI Copilot", "本轮回答已生成完成。", _windowActive,
+                    kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
                 var msgs = _store.GetMessagesSnapshot();
                 var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
                 var failed = last?.Failed == true || _store.LastTurnOutcome == "error" || _store.LastError is { Length: > 0 };
                 var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
                 ScreenReaderService.Announce(failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成");
             }
-            else if (evt == StoreEvent.Approvals && _store.GetApprovalsSnapshot().Count > 0)
+            else if (evt == StoreEvent.Approvals)
             {
-                var first = _store.GetApprovalsSnapshot()[0];
-                _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive);
+                var pendingApprovals = _store.GetApprovalsSnapshot();
+                if (pendingApprovals.Count > 0)
+                {
+                    var first = pendingApprovals[0];
+                    _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive,
+                        kind: "approval", action: "open-approval",
+                        approvalId: first.ApprovalId, sessionId: first.SessionId);
+                }
+                else
+                {
+                    // Approval resolved (or expired): clear the toast from the notification center.
+                    _notifications.RemoveApprovalToast();
+                }
             }
         }
         // Store events are usually raised on the UI thread; run inline then instead of queueing.
         if (DispatcherQueue.HasThreadAccess) Handle();
         else DispatcherQueue.TryEnqueue(Handle);
+    }
+
+    /// <summary>
+    /// Routes a toast click (background thread from NotificationInvoked, or cold start) to the UI:
+    /// opens the window and, for approval toasts, selects the originating session.
+    /// </summary>
+    private void HandleNotificationActivation(NotificationActivation activation)
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => HandleNotificationActivation(activation));
+            return;
+        }
+        if (_closed) return;
+        if (_store == null || MainRoot.Visibility != Visibility.Visible)
+        {
+            _pendingNotification = activation; // consumed after login
+            return;
+        }
+        ApplyNotificationActivation(activation);
+    }
+
+    /// <summary>Cold-start path: called right after the window is created in App.OnLaunched.</summary>
+    public void HandleLaunchNotification(NotificationActivation activation)
+    {
+        _pendingNotification = activation;
+    }
+
+    private void ApplyNotificationActivation(NotificationActivation activation)
+    {
+        _pendingNotification = null;
+        if (activation.Kind == "approval" && activation.Action == "open-approval"
+            && !string.IsNullOrEmpty(activation.SessionId)
+            && _store != null && activation.SessionId != _store.ActiveSessionId)
+        {
+            if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+            var sessionId = activation.SessionId;
+            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+        }
+        App.ActivateExistingWindow();
     }
 
     private void UpdateTaskbarProgress(bool streaming)

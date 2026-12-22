@@ -1,5 +1,7 @@
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.AppLifecycle;
+using Microsoft.Windows.AppNotifications;
 
 namespace Fachuan.Shell;
 
@@ -32,6 +34,21 @@ public partial class App : Application
                 _pendingActivation = false;
                 WindowService.BringToForeground(Window);
             }
+            // Cold start from a toast: Register() already ran in MainWindow ctor, so read the args
+            // now and hand them to the window (it consumes them after login).
+            try
+            {
+                var act = AppInstance.GetCurrent().GetActivatedEventArgs();
+                if (act?.Kind == ExtendedActivationKind.AppNotification
+                    && act.Data is AppNotificationActivatedEventArgs notificationArgs)
+                {
+                    Window.HandleLaunchNotification(NotificationFromArgs(notificationArgs));
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("notify", $"Launch activation read failed: {ex.GetType().Name}");
+            }
         }
         catch (Exception ex)
         {
@@ -48,7 +65,7 @@ public partial class App : Application
     }
 
     /// <summary>Called when another launch redirects its activation to this instance.</summary>
-    public static void HandleRedirectedActivation()
+    public static void HandleRedirectedActivation(AppActivationArguments? args = null)
     {
         if (Window == null)
         {
@@ -56,6 +73,30 @@ public partial class App : Application
             _pendingActivation = true;
             return;
         }
+        if (args?.Kind == ExtendedActivationKind.AppNotification
+            && args.Data is AppNotificationActivatedEventArgs notificationArgs)
+        {
+            Window.HandleLaunchNotification(NotificationFromArgs(notificationArgs));
+            return;
+        }
         ActivateExistingWindow();
+    }
+
+    private static NotificationActivation NotificationFromArgs(AppNotificationActivatedEventArgs args)
+    {
+        string Get(string key)
+        {
+            try { return args.Arguments.TryGetValue(key, out var v) && v != null ? v : ""; }
+            catch (Exception) { return ""; }
+        }
+        string input = "";
+        try
+        {
+            if (args.UserInput != null && args.UserInput.TryGetValue("rejectReason", out var r) && r != null) input = r;
+        }
+        catch (Exception)
+        {
+        }
+        return new NotificationActivation(Get("kind"), Get("action"), Get("approval_id"), Get("session_id"), input);
     }
 }
