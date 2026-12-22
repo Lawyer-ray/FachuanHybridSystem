@@ -1548,7 +1548,15 @@ public sealed partial class BotChatView : UserControl
             Content = new ScrollViewer { Content = panel, MaxHeight = 360 },
             CloseButtonText = "关闭",
         };
-        await _dialogs.ShowAsync(dialog);
+        await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
+    }
+
+    private void FocusComposerIfVisible()
+    {
+        if (Visibility == Visibility.Visible && IsLoaded)
+        {
+            ComposerBox.Focus(FocusState.Programmatic);
+        }
     }
 
     /// <summary>Re-opens a deferred approval/question dialog (e.g. after clicking its toast).</summary>
@@ -1634,7 +1642,7 @@ public sealed partial class BotChatView : UserControl
                 // Has a text box: never let Enter trigger the destructive/primary action by accident.
                 DefaultButton = ContentDialogButton.None,
             };
-            var result = await _dialogs.ShowAsync(dialog);
+            var result = await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
             if (result == ContentDialogResult.None)
             {
                 // Esc/close = defer, not reject: keep pending and suppress auto re-open of this id.
@@ -1762,7 +1770,7 @@ public sealed partial class BotChatView : UserControl
                 // Form dialog: Enter must not submit the whole questionnaire by accident.
                 DefaultButton = ContentDialogButton.None,
             };
-            var result = await _dialogs.ShowAsync(dialog);
+            var result = await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
             if (result == ContentDialogResult.None)
             {
                 _questionDismissedId = pending.QuestionId;
