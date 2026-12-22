@@ -153,6 +153,8 @@ struct ResilientDraftStorage {
     fallback: FileDraftStorage,
     ui_tx: Sender<UiEvent>,
     warned: std::sync::atomic::AtomicBool,
+    /// 密钥环被锁 / 缺密钥的一次性提示；与 `warned` 独立，不互相吞掉。
+    warned_locked: std::sync::atomic::AtomicBool,
 }
 
 impl ResilientDraftStorage {
@@ -162,6 +164,7 @@ impl ResilientDraftStorage {
             fallback: FileDraftStorage::new(),
             ui_tx,
             warned: std::sync::atomic::AtomicBool::new(false),
+            warned_locked: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -173,6 +176,21 @@ impl ResilientDraftStorage {
             tracing::warn!("OS keyring unavailable for draft encryption; falling back to 0600 file");
             let _ = self.ui_tx.try_send(UiEvent::Notice(
                 "系统密钥环不可用，草稿已降级为仅本用户可读的本地文件".to_string(),
+            ));
+        }
+    }
+
+    /// 密钥环被锁或缺密钥时一次性告知用户：草稿当下仅在内存里，关窗即失。
+    /// 日志不带路径与密钥，只说明状态。
+    fn notice_once_locked(&self) {
+        if !self
+            .warned_locked
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!("draft archive is memory-only: keyring locked or draft key missing");
+            let _ = self.ui_tx.try_send(UiEvent::Notice(
+                "系统密钥环已锁定或密钥缺失，草稿暂时仅保存在内存中（关闭窗口后将丢失）"
+                    .to_string(),
             ));
         }
     }
@@ -198,7 +216,19 @@ impl DraftStorage for ResilientDraftStorage {
                 match self.fallback.read(account) {
                     Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
                     Ok(None) => Ok(None),
-                    _ => Err(err),
+                    // 当前 fallback 与加密根同路径，此分支仅在两者根不同时才可能命中。
+                    _ => {
+                        // 读不到可读明文：密钥环被锁 / 缺密钥时提示一次，
+                        // 免得 `DraftBook::new` 因 `Err` 把 storage 置空后整会话静默不落盘。
+                        if matches!(
+                            err,
+                            DraftStorageError::KeyringLocked(_)
+                                | DraftStorageError::KeyringMissingKey
+                        ) {
+                            self.notice_once_locked();
+                        }
+                        Err(err)
+                    }
                 }
             }
         }
@@ -207,10 +237,18 @@ impl DraftStorage for ResilientDraftStorage {
     fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), DraftStorageError> {
         match self.encrypted.write(data, account) {
             Ok(()) => Ok(()),
-            // 密钥环被锁、密钥缺失、存档损坏都原样上报，绝不静默写明文。
+            // 密钥环不可用（无默认 store / 不支持）：降级写 0600 明文文件。
             Err(DraftStorageError::KeyringUnavailable(_)) => {
                 self.warn_once();
                 self.fallback.write(data, account)
+            }
+            // 密钥环被锁、密钥缺失、存档损坏都原样上报，绝不静默写明文；
+            // 其中 locked / missing-key 再给用户一次性提示。
+            Err(
+                err @ (DraftStorageError::KeyringLocked(_) | DraftStorageError::KeyringMissingKey),
+            ) => {
+                self.notice_once_locked();
+                Err(err)
             }
             Err(err) => Err(err),
         }
@@ -1480,15 +1518,14 @@ mod tests {
         ))
     }
 
-    /// 指向临时目录的 `ResilientDraftStorage`。
+    /// 指向临时目录的 `ResilientDraftStorage`，并把 UI 事件接收端交回给用例。
     /// 与生产一致：加密层内部存储与明文 fallback 共用同一个目录（`FileDraftStorage::new()`）。
     fn resilient_storage(
         root: &std::path::Path,
         error: Option<DraftStorageError>,
-    ) -> ResilientDraftStorage {
-        let (ui_tx, ui_rx) = async_channel::bounded::<UiEvent>(1);
-        drop(ui_rx);
-        ResilientDraftStorage {
+    ) -> (ResilientDraftStorage, Receiver<UiEvent>) {
+        let (ui_tx, ui_rx) = async_channel::bounded::<UiEvent>(4);
+        let storage = ResilientDraftStorage {
             encrypted: EncryptedDraftStorage::new(
                 FileDraftStorage::with_root(root.to_path_buf()),
                 FixedKeys::new(error),
@@ -1496,7 +1533,20 @@ mod tests {
             fallback: FileDraftStorage::with_root(root.to_path_buf()),
             ui_tx,
             warned: std::sync::atomic::AtomicBool::new(false),
+            warned_locked: std::sync::atomic::AtomicBool::new(false),
+        };
+        (storage, ui_rx)
+    }
+
+    /// 取出当前已发出的全部 `UiEvent::Notice` 文案。
+    fn drain_notices(rx: &Receiver<UiEvent>) -> Vec<String> {
+        let mut notices = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let UiEvent::Notice(text) = event {
+                notices.push(text);
+            }
         }
+        notices
     }
 
     #[test]
@@ -1505,7 +1555,7 @@ mod tests {
 
         // 1. 密文被篡改：报 `Corrupt`，不回落明文。
         let root = resilient_temp_root("corrupt");
-        let storage = resilient_storage(&root, None);
+        let (storage, _ui_rx) = resilient_storage(&root, None);
         storage
             .write(br#"{"drafts":[]}"#, &account)
             .expect("encrypted write");
@@ -1528,7 +1578,7 @@ mod tests {
 
         // 2. 密钥环被锁：写入不得静默落明文。
         let root = resilient_temp_root("locked");
-        let storage = resilient_storage(
+        let (storage, _ui_rx) = resilient_storage(
             &root,
             Some(DraftStorageError::KeyringLocked(
                 "系统密钥环已锁定或未授权：用户取消解锁".to_string(),
@@ -1549,7 +1599,7 @@ mod tests {
     fn resilient_storage_still_degrades_when_keyring_is_unavailable() {
         let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(22), None);
         let root = resilient_temp_root("unavailable");
-        let storage = resilient_storage(
+        let (storage, _ui_rx) = resilient_storage(
             &root,
             Some(DraftStorageError::KeyringUnavailable(
                 "初始化系统密钥环失败：无默认密钥环".to_string(),
@@ -1564,6 +1614,56 @@ mod tests {
         assert_eq!(
             storage.read(&account).expect("legacy plaintext read"),
             Some(br#"{"drafts":[]}"#.to_vec())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 密钥环被锁 / 缺密钥：写与读都不静默，且「草稿仅在内存」只提示一次。
+    #[test]
+    fn resilient_storage_notifies_once_when_draft_key_is_locked_or_missing() {
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(23), None);
+        const MEMORY_ONLY: &str = "草稿暂时仅保存在内存中";
+
+        // 1. 写路径：连写两次只出一条提示，且不落明文。
+        let root = resilient_temp_root("locked-notice");
+        let (storage, ui_rx) = resilient_storage(
+            &root,
+            Some(DraftStorageError::KeyringLocked(
+                "系统密钥环已锁定或未授权：用户取消解锁".to_string(),
+            )),
+        );
+        for _ in 0..2 {
+            assert!(matches!(
+                storage.write(br#"{"drafts":[]}"#, &account),
+                Err(DraftStorageError::KeyringLocked(_))
+            ));
+        }
+        let notices = drain_notices(&ui_rx);
+        assert_eq!(notices.len(), 1, "unexpected notices: {notices:?}");
+        assert!(notices[0].contains(MEMORY_ONLY), "{}", notices[0]);
+        assert!(!storage.fallback.path_for(&account).exists());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 2. 读路径：磁盘已有密文但密钥缺失（启动期），同样提示一次。
+        let root = resilient_temp_root("missing-key-notice");
+        let (writer, _writer_rx) = resilient_storage(&root, None);
+        writer
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect("encrypted write");
+        let (reader, reader_rx) =
+            resilient_storage(&root, Some(DraftStorageError::KeyringMissingKey));
+        assert!(matches!(
+            reader.read(&account),
+            Err(DraftStorageError::KeyringMissingKey)
+        ));
+        let notices = drain_notices(&reader_rx);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|text| text.contains(MEMORY_ONLY))
+                .count(),
+            1,
+            "unexpected notices: {notices:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

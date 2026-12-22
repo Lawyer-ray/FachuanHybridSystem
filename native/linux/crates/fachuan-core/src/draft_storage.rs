@@ -107,9 +107,10 @@ fn sha256_hex_32(identity: &str) -> String {
 /// 判断「能否降级到 0600 明文存档」只看变体，调用方不得再对 `Display` 文案做子串匹配。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DraftStorageError {
-    /// 密钥环不存在或无法初始化（无默认 store、平台后端失败、不支持）——允许降级到 0600 明文。
+    /// 密钥环不存在或无法初始化（无默认 store、平台不支持）——允许降级到 0600 明文。
     KeyringUnavailable(String),
-    /// 密钥环被锁或无访问权限（例如用户取消解锁）——只允许读 legacy 明文，不得静默写明文。
+    /// 密钥环被锁或无访问权限（例如用户取消解锁）、平台后端操作失败——只允许读 legacy 明文，
+    /// 不得静默写明文。
     KeyringLocked(String),
     /// 已有加密存档但密钥条目不存在（`NoEntry`）。
     KeyringMissingKey,
@@ -138,13 +139,19 @@ impl std::fmt::Display for DraftStorageError {
 impl std::error::Error for DraftStorageError {}
 
 /// 把 `keyring` 错误归类为类型化错误：
-/// 被锁（`NoStorageAccess`）绝不允许降级；密钥数据类 → `Corrupt`；
-/// 其余（无默认 store / 平台失败 / 不支持 / 未来新增变体）→ `KeyringUnavailable`。
+/// 被锁（`NoStorageAccess`）与平台操作失败（`PlatformFailure`）绝不允许降级；
+/// 密钥数据类 → `Corrupt`；
+/// 其余（无默认 store / 不支持 / 未来新增变体）→ `KeyringUnavailable`。
 /// `unavailable_prefix` 保留原有中文文案前缀（如「读取草稿密钥失败」）。
 fn map_keyring_error(error: keyring::Error, unavailable_prefix: &str) -> DraftStorageError {
     match error {
         keyring::Error::NoStorageAccess(inner) => {
             DraftStorageError::KeyringLocked(format!("系统密钥环已锁定或未授权：{inner}"))
+        }
+        // `PlatformFailure` 可能是瞬时 D-Bus 超时，并不代表「本机没有密钥环」；
+        // 归入不降级档，避免在已有加密存档上静默覆盖写 0600 明文。
+        keyring::Error::PlatformFailure(inner) => {
+            DraftStorageError::KeyringLocked(format!("系统密钥环操作失败：{inner}"))
         }
         keyring::Error::BadEncoding(_)
         | keyring::Error::BadDataFormat(..)
@@ -152,7 +159,8 @@ fn map_keyring_error(error: keyring::Error, unavailable_prefix: &str) -> DraftSt
         | keyring::Error::TooLong(..)
         | keyring::Error::Invalid(..)
         | keyring::Error::Ambiguous(_) => {
-            DraftStorageError::Corrupt(format!("草稿密钥格式损坏：{error}"))
+            // 中性前缀：这些是 store / 属性级异常，说「格式损坏」会把排障指向错误方向。
+            DraftStorageError::Corrupt(format!("草稿密钥读取异常：{error}"))
         }
         other => DraftStorageError::KeyringUnavailable(format!("{unavailable_prefix}：{other}")),
     }
@@ -760,11 +768,22 @@ mod tests {
         );
         assert!(matches!(locked, DraftStorageError::KeyringLocked(_)));
 
+        // 瞬时平台失败同样落在不降级档，避免覆盖写明文。
+        let platform = map_keyring_error(
+            keyring::Error::PlatformFailure("dbus timeout".into()),
+            "读取草稿密钥失败",
+        );
+        assert!(matches!(platform, DraftStorageError::KeyringLocked(_)));
+
         let corrupt = map_keyring_error(
             keyring::Error::BadStoreFormat("garbage".to_string()),
             "读取草稿密钥失败",
         );
         assert!(matches!(corrupt, DraftStorageError::Corrupt(_)));
+        assert!(
+            corrupt.to_string().starts_with("草稿密钥读取异常："),
+            "unexpected message: {corrupt}"
+        );
 
         let unavailable = map_keyring_error(
             keyring::Error::NoDefaultStore,
