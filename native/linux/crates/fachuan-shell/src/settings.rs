@@ -19,6 +19,14 @@ pub const MIN_WINDOW_HEIGHT: i32 = 580;
 /// 与 `app.rs` 里的 `AdwBreakpoint` 条件同源，避免两处字面量漂移。
 pub const NARROW_BREAKPOINT_WIDTH: u32 = 700;
 
+/// 侧栏开合是否需要写回 `sidebar_visible` 偏好（UX-210b）。
+///
+/// 折叠态（窄窗断点自动 collapsed）下开合侧栏是覆盖层瞬态，不写偏好；
+/// 只有并排布局且与已存偏好不同才落盘。
+pub fn sidebar_persist_needed(collapsed: bool, stored: bool, visible: bool) -> bool {
+    !collapsed && stored != visible
+}
+
 /// Root config directory for this app (`$XDG_CONFIG_HOME/top.xlaw.fachuan`).
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
@@ -336,5 +344,14 @@ mod tests {
         assert_eq!(Appearance::parse("LIGHT"), Appearance::Light);
         assert_eq!(Appearance::parse(" dark "), Appearance::Dark);
         assert_eq!(Appearance::parse("unknown"), Appearance::System);
+    }
+
+    #[test]
+    fn sidebar_persist_needed_only_in_wide_layout() {
+        assert!(sidebar_persist_needed(false, true, false));
+        assert!(sidebar_persist_needed(false, false, true));
+        assert!(!sidebar_persist_needed(false, true, true));
+        assert!(!sidebar_persist_needed(true, true, false));
+        assert!(!sidebar_persist_needed(true, false, true));
     }
 }

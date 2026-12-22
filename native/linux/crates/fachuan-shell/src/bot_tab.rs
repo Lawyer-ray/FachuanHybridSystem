@@ -414,7 +414,11 @@ impl BotTab {
                 }
                 // collapsed 时侧栏是覆盖层：开合状态不持久化，避免拖窄窗口改掉偏好。
                 let mut settings = ctx_ref.settings.borrow_mut();
-                if !root_ref.is_collapsed() && settings.sidebar_visible != visible {
+                if crate::settings::sidebar_persist_needed(
+                    root_ref.is_collapsed(),
+                    settings.sidebar_visible,
+                    visible,
+                ) {
                     settings.sidebar_visible = visible;
                     settings.save();
                 }
@@ -555,14 +559,31 @@ impl BotTab {
         self.save_current_text();
     }
 
+    /// 宽窗/并排布局下把侧栏开合写入偏好；折叠态（断点）下开合只是覆盖层瞬态，不写（UX-210b）。
+    fn persist_sidebar_if_wide(&self, visible: bool) {
+        let mut settings = self.ctx.settings.borrow_mut();
+        if crate::settings::sidebar_persist_needed(
+            self.root.is_collapsed(),
+            settings.sidebar_visible,
+            visible,
+        ) {
+            settings.sidebar_visible = visible;
+            settings.save();
+        }
+    }
+
     pub fn toggle_sidebar(&self) {
         let next = !self.root.shows_sidebar();
         self.root.set_show_sidebar(next);
+        // `show_sidebar_notify` 同步 toggle 时被 suppress_persist 包住，不会走 toggled 里的持久化；
+        // 宽窗键盘/动作开合在此显式落盘（UX-210b）。
+        self.persist_sidebar_if_wide(next);
     }
 
     pub fn focus_search(&self) {
         if !self.root.shows_sidebar() {
             self.root.set_show_sidebar(true);
+            self.persist_sidebar_if_wide(true);
         }
         self.sidebar.focus_search();
     }

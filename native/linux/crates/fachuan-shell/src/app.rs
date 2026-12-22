@@ -1118,15 +1118,18 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 
     // 窄窗自适应（UX-210）：≤ 700sp 时把 OverlaySplitView 切到 collapsed（侧栏变覆盖层），
     // 不改变 settings.sidebar_visible 偏好。AdwApplicationWindow::add_breakpoint 为 libadwaita 1.4 API
-    // （本仓 v1_5 已启用）。condition parse 失败时静默跳过（常量固定，实际不会失败）。
+    // （本仓 v1_5 已启用）。
     if let Ok(condition) = libadwaita::BreakpointCondition::parse(&format!(
         "max-width: {}sp",
         crate::settings::NARROW_BREAKPOINT_WIDTH
     )) {
         let breakpoint = libadwaita::Breakpoint::new(condition);
-        let collapsed = true.to_value();
-        breakpoint.add_setter(&bot_tab.root, "collapsed", Some(&collapsed));
+        // `add_setters` 是 libadwaita-rs 对手写 `add_setter(&obj, prop, Some(&value.to_value()))` 的便捷封装。
+        breakpoint.add_setters(&[(&bot_tab.root, "collapsed", true)]);
         window.add_breakpoint(breakpoint);
+    } else {
+        // 常量固定为 `max-width: <N>sp`，正常不会失败；将来改格式写错时在调试构建里立刻暴露。
+        debug_assert!(false, "NARROW_BREAKPOINT_WIDTH 生成的断点条件应始终可解析");
     }
     let main_stack = libadwaita::ViewStack::new();
     main_stack.add_titled_with_icon(
