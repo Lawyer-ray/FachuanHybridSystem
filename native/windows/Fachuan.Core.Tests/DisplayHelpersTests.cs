@@ -104,9 +104,14 @@ public class DisplayHelpersTests
             AppPaths.DefaultDataDirectory("/home/u/AppData/Local", "/tmp"));
         Assert.Equal(Path.Combine("/tmp", "fachuan-data", "top.xlaw.fachuan"),
             AppPaths.DefaultDataDirectory(null, "/tmp"));
+        Assert.Equal(Path.Combine("/tmp", "fachuan-data", "top.xlaw.fachuan"),
+            AppPaths.DefaultDataDirectory("   ", "/tmp"));
         Assert.Equal("", AppPaths.NormalizeOverride(null));
         Assert.Equal("", AppPaths.NormalizeOverride("   "));
         Assert.Equal(Path.GetFullPath("/tmp/x"), AppPaths.NormalizeOverride(" /tmp/x "));
+        Assert.True(Path.IsPathRooted(AppPaths.NormalizeOverride("rel/dir")));
+        // Invalid path chars make GetFullPath throw; fall back to the trimmed raw value.
+        Assert.Equal("a\0b", AppPaths.NormalizeOverride("a\0b"));
         Assert.Equal(FileCredentialStore.CredentialDirectory("/d"), Path.Combine("/d", "credentials"));
     }
 

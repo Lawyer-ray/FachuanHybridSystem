@@ -519,14 +519,24 @@ public class CopilotStoreTests
         lock (api.HistoryCalls) callsBefore = api.HistoryCalls.Count(c => c == "s-1");
         var loadOlder = store.LoadOlderHistoryAsync();
         await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Count(c => c == "s-1") > callsBefore; });
-        await store.SelectSessionAsync("s-2");
+        // Hold s-2's own history load open too so the finally guard is what keeps IsLoadingHistory
+        // true: without the `request == _historyRequest` check, the stale s-1 page would clear s-2's spinner.
+        var gate2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-2"] = gate2;
+        var select2 = store.SelectSessionAsync("s-2");
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-2"); });
         gate.SetResult();
         await loadOlder;
         Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.True(store.IsLoadingHistory); // s-2 is still loading and owns the flag
+        Assert.Null(store.LastError);        // stale s-1 error must not leak into s-2
+        Assert.Empty(store.Messages);        // s-2's page hasn't arrived yet
+        gate2.SetResult();
+        await select2;
         Assert.Equal("B1", Assert.Single(store.Messages).Content);
         Assert.False(store.IsLoadingHistory);
-        Assert.Null(store.LastError);
         api.HistoryGates.Remove("s-1");
+        api.HistoryGates.Remove("s-2");
     }
 
     [Fact]
