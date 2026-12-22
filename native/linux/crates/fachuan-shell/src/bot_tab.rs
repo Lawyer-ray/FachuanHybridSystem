@@ -107,6 +107,10 @@ pub struct BotTabInner {
     question_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     cached_title: RefCell<String>,
     outcome_tx: async_channel::Sender<BotOutcome>,
+    /// 是否有草稿落盘任务在后台线程执行（single-flight，UX-109b）。
+    draft_flush_in_flight: Cell<bool>,
+    /// 在途期间又有新编辑：完成后补刷一次（latest-wins）。
+    draft_flush_pending: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -367,6 +371,8 @@ impl BotTab {
             question_dialog: RefCell::new(None),
             cached_title: RefCell::new(String::new()),
             outcome_tx,
+            draft_flush_in_flight: Cell::new(false),
+            draft_flush_pending: Cell::new(false),
         });
         *slot.borrow_mut() = Rc::downgrade(&inner);
         let bot = Self { inner };
@@ -555,8 +561,10 @@ impl BotTab {
         }
     }
 
+    /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
     pub fn flush_drafts(&self) {
-        self.save_current_text();
+        self.save_current_text_to_store();
+        self.ctx.store.flush_drafts();
     }
 
     /// 宽窗/并排布局下把侧栏开合写入偏好；折叠态（断点）下开合只是覆盖层瞬态，不写（UX-210b）。
@@ -714,7 +722,7 @@ impl BotTab {
     ///
     /// 先把输入框现状写回 store：这样已有新稿时由 core 拒绝恢复并报错，不会覆盖刚输入的文字。
     fn restore_recoverable_send(&self) {
-        self.save_current_text();
+        self.schedule_flush_drafts();
         let owner = self.ctx.store.draft_owner();
         let Some(snapshot) = self.ctx.store.recoverable_sends().last().cloned() else {
             self.refresh_recovery_banner();
@@ -817,13 +825,43 @@ impl BotTab {
 
     // MARK: - Session actions
 
-    fn save_current_text(&self) {
+    /// 把输入框文本同步进 store（不落盘；落盘由调用方选同步或异步路径，UX-109b）。
+    fn save_current_text_to_store(&self) {
         let text = self.composer.text();
         let owner = self.ctx.store.draft_owner();
         if self.ctx.store.draft().text != text {
             self.ctx.store.set_draft_text(&text, &owner);
         }
-        self.ctx.store.flush_drafts();
+    }
+
+    /// 交互路径（切会话 / 新建草稿 / 恢复）的草稿落盘：锁外写盘放 `spawn_blocking`，
+    /// single-flight + latest-wins：在途期间再来变更只置 pending，完成后补刷一次（UX-109b）。
+    fn schedule_flush_drafts(&self) {
+        self.save_current_text_to_store();
+        if self.draft_flush_in_flight.get() {
+            self.draft_flush_pending.set(true);
+            return;
+        }
+        let Some(job) = self.ctx.store.begin_flush_drafts() else {
+            return;
+        };
+        self.draft_flush_in_flight.set(true);
+        // `tokio::runtime::Runtime` 不是 Clone：与仓内既有写法一致，用 `handle().clone()`。
+        let handle = self.ctx.runtime.handle().clone();
+        let ui_tx = self.ctx.ui_tx.clone();
+        handle.spawn_blocking(move || {
+            let ok = job.run();
+            let _ = ui_tx.try_send(crate::app::UiEvent::DraftFlushFinished { ok });
+        });
+    }
+
+    /// 后台落盘完成（主线程）：清 in-flight；若期间又有编辑则再刷一次（UX-109b）。
+    pub fn on_draft_flush_finished(&self) {
+        self.draft_flush_in_flight.set(false);
+        if self.draft_flush_pending.get() {
+            self.draft_flush_pending.set(false);
+            self.schedule_flush_drafts();
+        }
     }
 
     fn sync_composer_from_store(&self) {
@@ -835,7 +873,7 @@ impl BotTab {
     }
 
     fn select_session(&self, session_id: &str) {
-        self.save_current_text();
+        self.schedule_flush_drafts();
         {
             let mut state = self.state.borrow_mut();
             state.draft_mode = false;
@@ -866,7 +904,7 @@ impl BotTab {
     }
 
     fn new_draft(&self, scope: SessionScope) {
-        self.save_current_text();
+        self.schedule_flush_drafts();
         {
             let mut state = self.state.borrow_mut();
             state.draft_mode = true;

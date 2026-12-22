@@ -47,7 +47,11 @@
    草稿存储错误按类型区分：仅 `KeyringUnavailable` 允许降级写 `0600` 明文 fallback；
    `KeyringLocked` / `KeyringMissingKey` / `Corrupt` 绝不写明文（前两者读路径可回退读 legacy 明文、
    写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）。
-4. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
+4. **草稿落盘不得持锁做 I/O**：`DraftBook::flush` / `CopilotStore::flush_drafts` 不得在持有 Store 锁期间做磁盘
+   或 keyring I/O：锁内只取快照并记 epoch，写盘在锁外经 `flush_gate` 串行执行，按 epoch latest-wins
+   丢弃过期快照；shell 交互路径经 `tokio::task::spawn_blocking` 执行（single-flight），
+   关窗 / 重启路径保留一次同步刷盘（UX-109 / UX-109b）。
+5. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
    Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
    Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce
    并包住 `postMessage`，原生侧校验不符即丢弃（UX-208）。原生校验接受当前或上一枚 nonce

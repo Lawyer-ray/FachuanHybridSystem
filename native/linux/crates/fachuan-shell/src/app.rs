@@ -62,6 +62,8 @@ pub enum UiEvent {
     },
     FocusSession(String),
     OpenDeepLink(String),
+    /// 后台草稿落盘完成（UX-109b）：回到主线程清 in-flight 并决定是否再刷一次。
+    DraftFlushFinished { ok: bool },
 }
 
 pub struct AppContext {
@@ -1537,6 +1539,12 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
         }
         UiEvent::OpenDeepLink(uri) => {
             ui.handle_deep_link(&uri);
+        }
+        UiEvent::DraftFlushFinished { ok } => {
+            if !ok {
+                tracing::warn!("草稿后台落盘失败，将在下次变更时重试");
+            }
+            ui.bot_tab.on_draft_flush_finished();
         }
     }
 }
