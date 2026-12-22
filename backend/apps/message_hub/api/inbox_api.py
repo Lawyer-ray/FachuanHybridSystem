@@ -17,6 +17,7 @@ from apps.message_hub.schemas import (
     ContractMatchOut,
     FileToCaseOut,
     FolderBrowseOut,
+    InboxCountsOut,
     InboxMessageDetailOut,
     InboxMessageOut,
     InboxMessageSlimOut,
@@ -79,6 +80,7 @@ def list_messages(  # pragma: no cover
     search: str | None = None,
     limit: int = 500,
     offset: int = 0,
+    cursor: str | None = None,
     slim: bool = False,
 ) -> Any:
     """收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，
@@ -89,40 +91,36 @@ def list_messages(  # pragma: no cover
     （含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。
     此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。
 
+    ``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``
+    （前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，
+    offset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取
+    （同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。
+    传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。
+
     ``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不
     消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，
     不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``
     序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。
     """
+    from apps.message_hub.services.inbox_query import filter_inbox_messages, page_inbox_messages
+
     limit = max(1, min(limit, 1000))
-    bounded_offset = max(0, offset)
-    qs = _get_base_queryset(request)
-
-    if source_id is not None:
-        qs = qs.filter(source_id=source_id)
-    if source_type is not None:
-        # 逗号分隔多值（如 "manual_upload,client_upload"）：材料预处理桌面
-        # 同时收律师手动包与客户链接包；单值用法完全兼容
-        types = [s.strip() for s in source_type.split(",") if s.strip()]
-        qs = qs.filter(source__source_type__in=types)
-    if has_attachments is not None:
-        qs = qs.filter(has_attachments=has_attachments)
-    if unread_only:
-        qs = qs.filter(read_at__isnull=True)
-    if search:
-        from django.db.models import Q
-
-        qs = qs.filter(Q(subject__icontains=search) | Q(sender__icontains=search) | Q(body_text__icontains=search))
-
-    if limit > 0:
-        qs = qs[bounded_offset : bounded_offset + limit]
+    qs = filter_inbox_messages(
+        _get_base_queryset(request),
+        source_id=source_id,
+        source_type=source_type,
+        has_attachments=has_attachments,
+        unread_only=unread_only,
+        search=search,
+    )
+    page = page_inbox_messages(qs, limit=limit, offset=offset, cursor=cursor)
 
     if slim:
         # 走 JsonResponse 而不是改 response schema：声明式的 response 是编译期固定
         # 的，而「是否紧凑」是请求期参数；用 Union 会让默认路径也过一遍 pydantic
         # 联合判定，默认响应就有被选成窄形状的风险（红线：不带 slim 逐字节不变）。
         return JsonResponse(
-            [InboxMessageSlimOut.from_orm(obj).model_dump() for obj in qs],
+            [InboxMessageSlimOut.from_orm(obj).model_dump() for obj in page],
             safe=False,
             # 与站点渲染器 UTF8JSONRenderer（apiSystem/apiSystem/api.py:41）同参：
             # 中文不转义。不写这两项就会回退到 Django 默认的 \uXXXX 转义，
@@ -130,7 +128,33 @@ def list_messages(  # pragma: no cover
             json_dumps_params={"ensure_ascii": False, "default": str},
         )
 
-    return qs
+    return page
+
+
+@router.get("/messages/counts", response=InboxCountsOut)
+def count_inbox_messages(
+    request: HttpRequest,
+    source_id: int | None = None,
+    source_type: str | None = None,
+    has_attachments: bool | None = None,
+    search: str | None = None,
+) -> dict[str, int]:
+    """收件箱消息计数（总数 + 未读数）——页签角标与「未读」药丸共用。
+
+    与 ``GET /messages`` 共用同一套筛选口径（``filter_inbox_messages``），但**不**
+    接受 ``unread_only``：未读数要回答「当前筛选下有多少未读」，带上开关会自我坍缩。
+    一次聚合查询，没有行级序列化，可以用来替代「为了数数先拉 200 行列表」。
+    """
+    from apps.message_hub.services.inbox_query import count_messages, filter_inbox_messages
+
+    qs = filter_inbox_messages(
+        _get_base_queryset(request),
+        source_id=source_id,
+        source_type=source_type,
+        has_attachments=has_attachments,
+        search=search,
+    )
+    return count_messages(qs)
 
 
 class DraftIn(Schema):

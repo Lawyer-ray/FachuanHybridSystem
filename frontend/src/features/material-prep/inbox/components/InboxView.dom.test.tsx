@@ -301,12 +301,12 @@ describe('InboxView', () => {
     apiMock.listInbox.mockResolvedValue([row({ id: 1 })])
     wrap({ initial: { source: 'all' } })
     await screen.findByText(/执保XXXX号/)
-    expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'all' }))
+    expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'all' }), expect.anything())
 
     // 换一次受控值 = 工具栏里换了档位
     fireEvent.click(screen.getByRole('button', { name: '切到邮箱' }))
     await waitFor(() => {
-      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'imap' }))
+      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ source: 'imap' }), expect.anything())
     })
   })
 
@@ -434,12 +434,12 @@ describe('InboxView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '打开未读' }))
     await waitFor(() => {
-      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ unreadOnly: true }))
+      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ unreadOnly: true }), expect.anything())
     })
 
     fireEvent.click(screen.getByRole('button', { name: '搜索执行' }))
     await waitFor(() => {
-      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ search: '执行' }))
+      expect(apiMock.listInbox).toHaveBeenLastCalledWith(expect.objectContaining({ search: '执行' }), expect.anything())
     })
   })
 
@@ -578,6 +578,52 @@ describe('InboxView：抽屉进出场动画', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('加载更多：满页时给按钮，点击按游标取下一页并追加，不足页给末页计数', async () => {
+    // 第一页满 50 条（INBOX_PAGE_SIZE）→ hasNextPage；第二页不足 50 → 末页
+    const fullPage = Array.from({ length: 50 }, (_, i) =>
+      row({ id: i + 1, subject: `邮件 ${i + 1}`, received_at: new Date(2026, 0, 1, 12, 0, i).toISOString() }),
+    )
+    apiMock.listInbox.mockResolvedValueOnce(fullPage).mockResolvedValueOnce([
+      row({ id: 51, subject: '第二页的邮件', received_at: new Date(2026, 0, 1, 11, 0, 0).toISOString() }),
+    ])
+    wrap()
+
+    const more = await screen.findByRole('button', { name: '加载更多' })
+    fireEvent.click(more)
+
+    await waitFor(() => expect(apiMock.listInbox).toHaveBeenCalledTimes(2))
+    const secondCall = apiMock.listInbox.mock.calls[1]?.[0] as { cursor?: string; limit?: number }
+    expect(secondCall.limit).toBe(50)
+    // 游标 = 第一页最后一条的 received_at 原文 + id
+    const last = fullPage[fullPage.length - 1]!
+    expect(secondCall.cursor).toBe(`${last.received_at}|${last.id}`)
+
+    // 第二页追加在后面（不是替换），末页不再给按钮
+    expect(await screen.findByText('第二页的邮件')).toBeTruthy()
+    await waitFor(() => expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull())
+    expect(screen.getByText('已全部加载 51 条')).toBeTruthy()
+  })
+
+  it('加载更多失败：保留已加载内容，原地重试能接着加载', async () => {
+    const fullPage = Array.from({ length: 50 }, (_, i) =>
+      row({ id: i + 1, subject: `邮件 ${i + 1}`, received_at: new Date(2026, 0, 1, 12, 0, i).toISOString() }),
+    )
+    apiMock.listInbox
+      .mockResolvedValueOnce(fullPage)
+      .mockRejectedValueOnce(new Error('网络断开'))
+      .mockResolvedValueOnce([row({ id: 51, subject: '重试后的邮件' })])
+    wrap()
+
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多' }))
+    expect(await screen.findByText(/加载更多失败/)).toBeTruthy()
+    // 第一页内容仍在
+    expect(screen.getByText('邮件 1')).toBeTruthy()
+    expect(screen.getByText('邮件 50')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('重试后的邮件')).toBeTruthy()
   })
 
   it('退场途中又点了另一条：取消退场、直接换内容重新入场', async () => {

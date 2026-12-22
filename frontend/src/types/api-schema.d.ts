@@ -2263,6 +2263,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/materials/direct-upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Direct Upload Material
+         * @description 详情页拖拽直传：上传附件并立即绑定到指定材料分组。
+         */
+        post: operations["apps_cases_api_case_material_api_direct_upload_material"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cases/{case_id}/materials/{material_id}/replace": {
         parameters: {
             query?: never;
@@ -7966,12 +7986,42 @@ export interface paths {
          *     （含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。
          *     此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。
          *
+         *     ``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``
+         *     （前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，
+         *     offset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取
+         *     （同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。
+         *     传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。
+         *
          *     ``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不
          *     消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，
          *     不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``
          *     序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。
          */
         get: operations["apps_message_hub_api_inbox_api_list_messages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/messages/counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count Inbox Messages
+         * @description 收件箱消息计数（总数 + 未读数）——页签角标与「未读」药丸共用。
+         *
+         *     与 ``GET /messages`` 共用同一套筛选口径（``filter_inbox_messages``），但**不**
+         *     接受 ``unread_only``：未读数要回答「当前筛选下有多少未读」，带上开关会自我坍缩。
+         *     一次聚合查询，没有行级序列化，可以用来替代「为了数数先拉 200 行列表」。
+         */
+        get: operations["apps_message_hub_api_inbox_api_count_inbox_messages"];
         put?: never;
         post?: never;
         delete?: never;
@@ -16077,26 +16127,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/cases/{case_id}/materials/direct-upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Direct Upload Material
-         * @description 详情页拖拽直传：上传附件并立即绑定到指定材料分组。
-         */
-        post: operations["apps_cases_api_case_material_api_direct_upload_material"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -18354,6 +18384,20 @@ export interface components {
             log_id: number;
             /** Attachment Ids */
             attachment_ids: number[];
+        };
+        /**
+         * CaseMaterialDirectUploadOut
+         * @description 详情页拖拽直传：上传附件并立即绑定材料。
+         */
+        CaseMaterialDirectUploadOut: {
+            /** Log Id */
+            log_id: number;
+            /** Attachment Ids */
+            attachment_ids: number[];
+            /** Material Ids */
+            material_ids: number[];
+            /** Saved Count */
+            saved_count: number;
         };
         /**
          * CaseMaterialReplaceOut
@@ -25370,6 +25414,19 @@ export interface components {
              * @default []
              */
             attachments: components["schemas"]["AttachmentMeta"][];
+        };
+        /**
+         * InboxCountsOut
+         * @description 收件箱消息计数（页签角标与工具栏未读徽标用）。
+         *
+         *     与 ``GET /inbox/messages`` 共用 source_type / search 筛选口径；``unread`` 恒按
+         *     「不带 unread_only」统计，翻未读开关时数字不自我坍缩。
+         */
+        InboxCountsOut: {
+            /** Total */
+            total: number;
+            /** Unread */
+            unread: number;
         };
         /**
          * InboxMessageDetailOut
@@ -35048,20 +35105,6 @@ export interface components {
             /** Token */
             token: string;
         };
-        /**
-         * CaseMaterialDirectUploadOut
-         * @description 详情页拖拽直传：上传附件并立即绑定材料。
-         */
-        CaseMaterialDirectUploadOut: {
-            /** Log Id */
-            log_id: number;
-            /** Attachment Ids */
-            attachment_ids: number[];
-            /** Material Ids */
-            material_ids: number[];
-            /** Saved Count */
-            saved_count: number;
-        };
     };
     responses: never;
     parameters: never;
@@ -38395,6 +38438,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseMaterialUploadOut"];
+                };
+            };
+        };
+    };
+    apps_cases_api_case_material_api_direct_upload_material: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Files */
+                    files: string[];
+                    /** Category */
+                    category: string;
+                    /** Side */
+                    side?: string | null;
+                    /** Supervising Authority Id */
+                    supervising_authority_id?: number | null;
+                    /** Type Id */
+                    type_id?: number | null;
+                    /**
+                     * Type Name
+                     * @default
+                     */
+                    type_name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseMaterialDirectUploadOut"];
                 };
             };
         };
@@ -45270,6 +45355,7 @@ export interface operations {
                 search?: string | null;
                 limit?: number;
                 offset?: number;
+                cursor?: string | null;
                 slim?: boolean;
             };
             header?: never;
@@ -45285,6 +45371,31 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxMessageOut"][];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_count_inbox_messages: {
+        parameters: {
+            query?: {
+                source_id?: number | null;
+                source_type?: string | null;
+                has_attachments?: boolean | null;
+                search?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxCountsOut"];
                 };
             };
         };
@@ -55168,48 +55279,6 @@ export interface operations {
             };
         };
     };
-    apps_cases_api_case_material_api_direct_upload_material: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                case_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": {
-                    /** Files */
-                    files: string[];
-                    /** Category */
-                    category: string;
-                    /** Side */
-                    side?: string | null;
-                    /** Supervising Authority Id */
-                    supervising_authority_id?: number | null;
-                    /** Type Id */
-                    type_id?: number | null;
-                    /**
-                     * Type Name
-                     * @default
-                     */
-                    type_name?: string;
-                };
-            };
-        };
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CaseMaterialDirectUploadOut"];
-                };
-            };
-        };
-    };
 }
 
-// openapi-json-sha256: 3e0d6e43313691c79f86386c3b2ba2ff6f58b07599b89eb553cb8c791ae28c59
+// openapi-json-sha256: 196c54d00b9e08ebbab12a47c3276760792a028d7160fc6ec4435826ddc1d46e

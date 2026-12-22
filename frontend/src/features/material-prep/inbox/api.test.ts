@@ -55,8 +55,24 @@ describe('listInbox', () => {
     expect(params.source_type).toBe('court,imap,court_sms')
     expect(params.source_type).not.toContain('manual_upload')
     expect(params.source_type).not.toContain('client_upload')
-    // 默认仍要带 limit（后端默认 500，前端显式传更小值）
-    expect(params.limit).toBe('200')
+    // 默认仍要带 limit（后端默认 500，前端显式传更小的一页）
+    expect(params.limit).toBe('50')
+  })
+
+  it('cursor 原样透传（keyset 游标不在前端解析/重算）', async () => {
+    const { listInbox: fresh } = await import('./api')
+    await fresh({ cursor: '2026-12-22T10:00:00+08:00|123' })
+    expect(paramsOf().cursor).toBe('2026-12-22T10:00:00+08:00|123')
+    // 不传 cursor 时不发空字符串（后端会把空串当成非法游标或无效过滤）
+    await fresh({})
+    expect(paramsOf(1)).not.toHaveProperty('cursor')
+  })
+
+  it('inboxCursorOf：取最后一条的 received_at 原文 + id 拼游标', async () => {
+    const { inboxCursorOf } = await import('./api')
+    expect(inboxCursorOf([])).toBeUndefined()
+    expect(inboxCursorOf([{ id: 1, received_at: 'a' } as never])).toBe('a|1')
+    expect(inboxCursorOf([{ id: 1, received_at: 'a' } as never, { id: 2, received_at: 'b' } as never])).toBe('b|2')
   })
 
   it('单值档位原样透传', async () => {
@@ -91,6 +107,25 @@ describe('listInbox', () => {
     const { listInbox: fresh } = await import('./api')
     await fresh()
     expect(client().get.mock.calls[0]?.[0]).toBe('messages')
+  })
+})
+
+describe('listInboxCounts', () => {
+  it('GET messages/counts，带 source_type 与 search，不带 unread_only', async () => {
+    const { listInboxCounts: fresh } = await import('./api')
+    await fresh({ source: 'imap', search: '  判决书  ' })
+    expect(client().get.mock.calls[0]?.[0]).toBe('messages/counts')
+    const params = paramsOf()
+    expect(params.source_type).toBe('imap')
+    expect(params.search).toBe('判决书')
+    expect(params).not.toHaveProperty('unread_only')
+  })
+
+  it('inboxCountsKey：默认值与显式默认归一，source/search 变化分开缓存', async () => {
+    const { inboxCountsKey } = await import('./api')
+    expect(inboxCountsKey({})).toEqual(inboxCountsKey({ source: 'all', search: '' }))
+    expect(inboxCountsKey({ source: 'imap' })).not.toEqual(inboxCountsKey({ source: 'court' }))
+    expect(inboxCountsKey({ search: 'a' })).not.toEqual(inboxCountsKey({ search: '' }))
   })
 })
 

@@ -16,7 +16,7 @@ const hookMock = vi.hoisted(() => ({
   useCreatePack: vi.fn(),
   useJudgePack: vi.fn(),
   useDeletePack: vi.fn(),
-  useInboxCounts: vi.fn(() => 0),
+  useInboxCounts: vi.fn((_params?: { source?: string; search?: string }) => ({ total: 0, unread: 0 })),
   useInboxList: vi.fn(),
 }))
 /**
@@ -224,18 +224,20 @@ export function setup(packs: unknown[] | null, over: { create?: unknown; judge?:
   }
 }
 
-/** 收件箱行：只带 countUnread 用得着的 is_read，其余字段与断言无关 */
+/** 收件箱行：只带断言用得着的字段，其余与断言无关 */
 export function inboxRow(id: number, isRead: boolean) {
   return { id, is_read: isRead, subject: `msg-${id}` }
 }
 
 /**
- * 未读数由 DeskPage 自己派生自 useInboxList（参数只含 source + search，**不含
- * unreadOnly**）。这里给它一份固定的「当前来源档位 + 搜索词下的全量行」——
- * 注意其中可以含已读行，因为按契约后端此时不受 unread_only 过滤。
+ * 未读数已改走独立的计数接口（`useInboxCounts`），不再从列表页推导。
+ * 这里按行数模拟「当前筛选下 total / unread」（保留 setInboxRows 入口，
+ * 让原本按行数写断言的老用例只改断言值、不改调用方式）。
  */
 export function setInboxRows(rows: unknown[]) {
-  hookMock.useInboxList.mockReturnValue({ data: rows, isLoading: false, error: null, refetch: vi.fn() })
+  const unread = rows.filter((r) => !(r as { is_read?: boolean }).is_read).length
+  hookMock.useInboxCounts.mockReturnValue({ total: rows.length, unread })
+  hookMock.useInboxList.mockReturnValue({ data: { pages: [rows] }, isLoading: false, error: null, refetch: vi.fn() })
 }
 
 /**
@@ -283,8 +285,8 @@ export function resetDeskPageMocks(): void {
   vi.clearAllMocks()
   keyboardMock.useDeskKeyboard.mockClear()
   navSpy.navigate.mockClear()
-  hookMock.useInboxCounts.mockReturnValue(0)
-  hookMock.useInboxList.mockReturnValue({ data: [], isLoading: false, error: null, refetch: vi.fn() })
+  hookMock.useInboxCounts.mockReturnValue({ total: 0, unread: 0 })
+  hookMock.useInboxList.mockReturnValue({ data: { pages: [[]] }, isLoading: false, error: null, refetch: vi.fn() })
   syncMock.useSyncSources.mockReturnValue({
     state: 'idle',
     enabled: true,

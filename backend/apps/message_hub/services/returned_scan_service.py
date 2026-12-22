@@ -1560,6 +1560,11 @@ def list_returned_filings(
     权限口径只有那一份实现，这里不再抄一遍判断。
 
     ``message_ids``：收件箱徽标只按当前页的消息 id 取数（None = 不按消息过滤）。
+
+    **按消息去重**：同一条消息会留下多条历史（失败重试 / 待归位后再归位，实测一条
+    失败消息可攒 69 行）。收件箱行只需要一个结论：已归位优先于待确认，待确认优先于
+    失败；同状态取最新。不去重时 ``limit`` 会被单条消息的失败历史吃光，后面页的消息
+    静默丢徽标（前 50 条消息就有 291 条台账）。
     """
     qs = ReturnedFiling.objects.filter(inbox_message__source__in=source_qs).select_related(
         "inbox_message", "inbox_message__source"
@@ -1570,7 +1575,24 @@ def list_returned_filings(
         qs = qs.filter(case_id=case_id)
     if message_ids is not None:
         qs = qs.filter(inbox_message_id__in=message_ids)
-    return list(qs.order_by("-created_at")[: max(1, min(limit, 200))])
+    if message_ids is None:
+        return list(qs.order_by("-created_at")[: max(1, min(limit, 200))])
+
+    # 按消息去重：不依赖 PostgreSQL 的 DISTINCT ON（SQLite 测试库也能跑），
+    # 且先去重再截断 limit（limit 的单位是「消息数」，不是「历史行数」）。
+    priority: dict[str, int] = {
+        ReturnedFiling.Status.FILED.value: 0,
+        ReturnedFiling.Status.NEEDS_CONFIRM.value: 1,
+        ReturnedFiling.Status.FAILED.value: 2,
+    }
+    best: dict[int, ReturnedFiling] = {}
+    for row in qs.order_by("-created_at", "-id"):
+        prev = best.get(row.inbox_message_id)
+        if prev is None or priority.get(row.status, 9) < priority.get(prev.status, 9):
+            best[row.inbox_message_id] = row
+    ordered = sorted(best.values(), key=lambda r: (r.created_at, r.pk), reverse=True)
+    # 上限 500：收件箱分页后一次可按 10 页（50×10）消息要台账，200 会把后几页截掉。
+    return ordered[: max(1, min(limit, 500))]
 
 
 # ---------------------------------------------------------------------------

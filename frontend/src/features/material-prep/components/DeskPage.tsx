@@ -124,8 +124,8 @@ export function DeskPage() {
     return c
   }, [packs])
 
-  // 收件箱角标：一级页签上要能和眼前这批消息对上，故复用收件箱列表的取数口径
-  const inboxCount = useInboxCounts()
+  // 收件箱角标：一级页签上要能和眼前这批消息对上，故走收件箱计数接口（全来源、不随档位/搜索收窄）
+  const inboxCount = useInboxCounts().total
   const stageCounts = useMemo(
     () => ({
       inbox: inboxCount,

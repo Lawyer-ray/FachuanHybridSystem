@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   DEFAULT_SYNC_WINDOW_DAYS,
+  INBOX_COUNTS_KEY,
   INBOX_LIST_KEY,
   INBOX_SOURCES_KEY,
   listSources,
@@ -154,6 +155,7 @@ export function useSyncSources(source: InboxSourceFilter): SyncResult {
           // 4) 仅失效查询一次，从来源结果直接读取新增条数与错误信息
           await Promise.all([
             qc.invalidateQueries({ queryKey: INBOX_LIST_KEY }),
+            qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY }),
             qc.invalidateQueries({ queryKey: INBOX_SOURCES_KEY }),
             qc.invalidateQueries({ queryKey: ['home-inbox'] }),
           ])

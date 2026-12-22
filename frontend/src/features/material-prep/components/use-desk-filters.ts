@@ -1,8 +1,7 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { isPackStage, parseStage, stageToQuery, type PrepStage } from '../stages'
-import { useInboxList } from '../inbox/hooks/use-inbox'
-import { countUnread } from '../inbox/domain'
+import { useInboxCounts } from '../inbox/hooks/use-inbox'
 import type { InboxSourceFilter } from '../inbox/types'
 import { rememberInboxSource, resolveInitialInboxSource } from '../inbox/default-source'
 import type { PackStatus } from '../types'
@@ -54,16 +53,15 @@ export function useDeskFilters() {
 
   // 「未读」药丸上的数字：**当前来源档位 + 搜索词下的未读条数**，与未读开关无关。
   //
+  // 走后端计数接口（不是从列表当前页数）：分页后列表只有已加载的几页，
+  // 数 `rows.length` 只会得到当前页的未读数，翻页一到数字就变。
+  //
   // 关键：这里**不传 `unreadOnly`**。它是发给后端的查询参数（unread_only=true），
   // 传了就会只拿回未读行，数字被自己的开关坍缩——开关一翻，数字跟着抖甚至自指。
   // 语义上两者本就不同：「要不要只看未读」是筛选意图，「这里有多少未读」是事实。
   //
   // 另：不能对全库另发请求——顶栏那个数要和眼前这批消息对得上。
-  const inboxRows = useInboxList({ source, search })
-  const unreadCount = useMemo(
-    () => countUnread(inboxRows.data ?? []),
-    [inboxRows.data],
-  )
+  const unreadCount = useInboxCounts({ source, search }).unread
 
   // 「列表 / 卡片」按阶段分别记住用户的切换结果，并且**跨刷新/跨路由也记住**
   // （模块级偏好，见 view-mode-pref.ts）：从「待处理」切到「已归案」再切回来

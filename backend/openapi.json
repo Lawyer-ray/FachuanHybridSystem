@@ -6144,6 +6144,111 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/materials/direct-upload": {
+      "post": {
+        "operationId": "apps_cases_api_case_material_api_direct_upload_material",
+        "summary": "Direct Upload Material",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "schema": {
+              "title": "Case Id",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseMaterialDirectUploadOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "详情页拖拽直传：上传附件并立即绑定到指定材料分组。",
+        "tags": [
+          "案件材料"
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "files": {
+                    "items": {
+                      "format": "binary",
+                      "type": "string"
+                    },
+                    "title": "Files",
+                    "type": "array"
+                  },
+                  "category": {
+                    "title": "Category",
+                    "type": "string"
+                  },
+                  "side": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Side"
+                  },
+                  "supervising_authority_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Supervising Authority Id"
+                  },
+                  "type_id": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Type Id"
+                  },
+                  "type_name": {
+                    "default": "",
+                    "title": "Type Name",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "files",
+                  "category"
+                ],
+                "title": "MultiPartBodyParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/materials/{material_id}/replace": {
       "post": {
         "operationId": "apps_cases_api_case_material_api_replace_material_file",
@@ -19144,6 +19249,22 @@
           },
           {
             "in": "query",
+            "name": "cursor",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
             "name": "slim",
             "schema": {
               "default": false,
@@ -19169,7 +19290,100 @@
             }
           }
         },
-        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。",
+        "description": "收件箱消息列表（limit 截取前 N 条；收件箱持续增长，服务端兜底默认 500，\n需要更大结果集的消费方显式传 limit——不传即全量的旧行为会让「打开收件箱」\n随表增长恶化为全站最重请求，每行还要跑 7 个 draft_state resolver）。\n\n安全审计（2026Q4 M-6）：``limit<=0`` 时原先不做切片 → 全表序列化\n（含 N+1 的 draft_state resolver），用户上传大量材料包后可自我放大为 DoS。\n此处把 limit 收敛到 [1, 1000]。offset（默认 0）供 MCP 信封续取。\n\n``cursor``：keyset 分页游标，格式 ``<最后一条的 received_at ISO 文本>|<id>``\n（前端直接拿最后一行的两个字段拼，不解析、不回算）。收件箱顶部持续插入新消息，\noffset 翻页会让第二页重复第一页看过/漏行；cursor 按 (received_at, id) 严格向后取\n（同一时刻多条消息也有稳定次序：排序键是 ``(-received_at, -id)``）。\n传 cursor 时 offset 被忽略；是否还有下一页由前端「本页不足 limit 条即末页」判定。\n\n``slim=true``：按 ``InboxMessageSlimOut`` 只回行级摘要（剔除收件箱行不\n消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，\n不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``\n序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。",
+        "tags": [
+          "收件箱"
+        ],
+        "security": [
+          {
+            "JWTOrSessionAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/inbox/messages/counts": {
+      "get": {
+        "operationId": "apps_message_hub_api_inbox_api_count_inbox_messages",
+        "summary": "Count Inbox Messages",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "source_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Id"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "source_type",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Type"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "has_attachments",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Has Attachments"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "search",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxCountsOut"
+                }
+              }
+            }
+          }
+        },
+        "description": "收件箱消息计数（总数 + 未读数）——页签角标与「未读」药丸共用。\n\n与 ``GET /messages`` 共用同一套筛选口径（``filter_inbox_messages``），但**不**\n接受 ``unread_only``：未读数要回答「当前筛选下有多少未读」，带上开关会自我坍缩。\n一次聚合查询，没有行级序列化，可以用来替代「为了数数先拉 200 行列表」。",
         "tags": [
           "收件箱"
         ],
@@ -36495,111 +36709,6 @@
           "required": true
         }
       }
-    },
-    "/api/v1/cases/{case_id}/materials/direct-upload": {
-      "post": {
-        "operationId": "apps_cases_api_case_material_api_direct_upload_material",
-        "summary": "Direct Upload Material",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "case_id",
-            "schema": {
-              "title": "Case Id",
-              "type": "integer"
-            },
-            "required": true
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CaseMaterialDirectUploadOut"
-                }
-              }
-            }
-          }
-        },
-        "description": "详情页拖拽直传：上传附件并立即绑定到指定材料分组。",
-        "tags": [
-          "案件材料"
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "properties": {
-                  "files": {
-                    "items": {
-                      "format": "binary",
-                      "type": "string"
-                    },
-                    "title": "Files",
-                    "type": "array"
-                  },
-                  "category": {
-                    "title": "Category",
-                    "type": "string"
-                  },
-                  "side": {
-                    "anyOf": [
-                      {
-                        "type": "string"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Side"
-                  },
-                  "supervising_authority_id": {
-                    "anyOf": [
-                      {
-                        "type": "integer"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Supervising Authority Id"
-                  },
-                  "type_id": {
-                    "anyOf": [
-                      {
-                        "type": "integer"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "title": "Type Id"
-                  },
-                  "type_name": {
-                    "default": "",
-                    "title": "Type Name",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "files",
-                  "category"
-                ],
-                "title": "MultiPartBodyParams",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "security": [
-          {
-            "JWTOrSessionAuth": []
-          }
-        ]
-      }
     }
   },
   "components": {
@@ -42705,6 +42814,41 @@
           "attachment_ids"
         ],
         "title": "CaseMaterialUploadOut",
+        "type": "object"
+      },
+      "CaseMaterialDirectUploadOut": {
+        "description": "详情页拖拽直传：上传附件并立即绑定材料。",
+        "properties": {
+          "log_id": {
+            "title": "Log Id",
+            "type": "integer"
+          },
+          "attachment_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "material_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Material Ids",
+            "type": "array"
+          },
+          "saved_count": {
+            "title": "Saved Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "log_id",
+          "attachment_ids",
+          "material_ids",
+          "saved_count"
+        ],
+        "title": "CaseMaterialDirectUploadOut",
         "type": "object"
       },
       "CaseMaterialReplaceOut": {
@@ -56330,6 +56474,25 @@
           "created_at"
         ],
         "title": "InboxMessageOut",
+        "type": "object"
+      },
+      "InboxCountsOut": {
+        "description": "收件箱消息计数（页签角标与工具栏未读徽标用）。\n\n与 ``GET /inbox/messages`` 共用 source_type / search 筛选口径；``unread`` 恒按\n「不带 unread_only」统计，翻未读开关时数字不自我坍缩。",
+        "properties": {
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unread": {
+            "title": "Unread",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "unread"
+        ],
+        "title": "InboxCountsOut",
         "type": "object"
       },
       "InboxMessageDetailOut": {
@@ -75155,41 +75318,6 @@
           "token"
         ],
         "title": "TokenVerifyInputSchema",
-        "type": "object"
-      },
-      "CaseMaterialDirectUploadOut": {
-        "description": "详情页拖拽直传：上传附件并立即绑定材料。",
-        "properties": {
-          "log_id": {
-            "title": "Log Id",
-            "type": "integer"
-          },
-          "attachment_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Attachment Ids",
-            "type": "array"
-          },
-          "material_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "title": "Material Ids",
-            "type": "array"
-          },
-          "saved_count": {
-            "title": "Saved Count",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "log_id",
-          "attachment_ids",
-          "material_ids",
-          "saved_count"
-        ],
-        "title": "CaseMaterialDirectUploadOut",
         "type": "object"
       }
     },

@@ -18,8 +18,11 @@ export const inboxApi = createApiClient({ prefix: '/api/v1/inbox' })
 /** 收件箱列表 query key（收件箱页订阅；材料包上传/转换后由各自 mutation invalidate） */
 export const INBOX_LIST_KEY = ['inbox-list'] as const
 
-/** 列表默认取多少条：收件箱是持续增长的慢数据，首屏不必拉全量 */
-export const INBOX_PAGE_SIZE = 200
+/**
+ * 每页条数：收件箱是持续增长的慢数据，首屏只拉一页（50 条约 29 KB），
+ * 往下翻用「加载更多」按游标续取；不再是「一次拉 200 条」的截断窗口。
+ */
+export const INBOX_PAGE_SIZE = 50
 
 /**
  * 档位 → 后端 source_type 参数。
@@ -36,17 +39,20 @@ export interface ListInboxParams {
   unreadOnly?: boolean
   search?: string
   limit?: number
+  /** keyset 游标（上一页最后一条的 received_at|id，用 inboxCursorOf 生成） */
+  cursor?: string
 }
 
 /**
  * 列表 queryKey：把 params 归一到**唯一一种写法**再拼 key。
  *
- * 为什么必须归一：同一份列表被三处取——一级页签角标（多少条）、工具栏未读数
- * （当前来源+搜索下多少条未读）、列表本体；三处传的 params 写法各不相同：
- * `{}` / `{source, search}` / `{source, unreadOnly, search}`。react-query 按 key 的
- * **结构**判等，`{}` 与 `{source:'all',unreadOnly:false,search:''}` 是两个 key，
- * 于是进收件箱阶段会对同一份 200 行列表连发三次请求，而注释里承诺的
- * 「角标与列表天然一致」并不成立（两处各自拿到的行数可以不同步）。
+ * 为什么必须归一：同一份列表被页面多处引用（列表本体分页、材料包角标）；
+ * 各处传的 params 写法可能不同：`{}` / `{source, search}` / `{source, unreadOnly, search}`。
+ * react-query 按 key 的**结构**判等，`{}` 与 `{source:'all',unreadOnly:false,search:''}`
+ * 是两个 key，于是进收件箱阶段会对同一份列表连发多次请求。
+ *
+ * **不含 cursor**：cursor 是 infinite query 的 pageParam，由 queryFn 追加，
+ * 不能进入 key（否则每次翻页都会变成另一个缓存槽，已加载的前页会被丢掉）。
  *
  * 归一后的取值必须与 `listInbox` 实际发出的请求参数一一对应（默认 limit、
  * trim 过的 search），否则又会出现「请求相同、key 不同」的隐形重复。
@@ -64,7 +70,33 @@ export function inboxListKey(params: ListInboxParams = {}): readonly unknown[] {
 }
 
 /**
- * GET /inbox/messages —— 收件箱列表（后端已按 received_at 倒序）。
+ * 从一页列表推出下一页游标：取最后一条的 received_at 原文 + id 拼成 `received_at|id`。
+ *
+ * 不在前端解析/重算时间：JS Date 会把微秒截成毫秒，回传后可能与原行错位；
+ * 直接把后端给的字符串原样带回去，后端按同一个排序键 (received_at, id) 向后取。
+ */
+export function inboxCursorOf(rows: InboxRow[]): string | undefined {
+  const last = rows[rows.length - 1]
+  return last ? `${last.received_at}|${last.id}` : undefined
+}
+
+export interface InboxCounts {
+  total: number
+  unread: number
+}
+
+/** 收件箱计数 query key（页签角标与「未读」药丸共用；与 INBOX_LIST_KEY 分开缓存） */
+export const INBOX_COUNTS_KEY = ['inbox-counts'] as const
+
+export function inboxCountsKey(params: { source?: InboxSourceFilter; search?: string } = {}): readonly unknown[] {
+  return [
+    ...INBOX_COUNTS_KEY,
+    { source: params.source ?? 'all', search: params.search?.trim() ?? '' },
+  ]
+}
+
+/**
+ * GET /inbox/messages —— 收件箱列表（后端按 (-received_at, -id) 倒序）。
  *
  * `slim=true`：收件箱行只用 12 个字段，而 `InboxMessageOut` 还有 15 个只服务
  * 材料包桌面（`listMaterialPacks`，它**不带** slim）与「已转 / 上传凭证」类徒标。
@@ -75,7 +107,7 @@ export function inboxListKey(params: ListInboxParams = {}): readonly unknown[] {
  * is_read / converted_message_id，均在保留集内。
  * 注意：**详情**走另一个端点（`messages/{id}`，带 body_text/body_html），不受影响。
  */
-export async function listInbox(params: ListInboxParams = {}): Promise<InboxRow[]> {
+export async function listInbox(params: ListInboxParams = {}, signal?: AbortSignal): Promise<InboxRow[]> {
   const searchParams: Record<string, string> = {
     limit: String(params.limit ?? INBOX_PAGE_SIZE),
     slim: 'true',
@@ -85,7 +117,27 @@ export async function listInbox(params: ListInboxParams = {}): Promise<InboxRow[
   if (params.unreadOnly) searchParams.unread_only = 'true'
   const search = params.search?.trim()
   if (search) searchParams.search = search
-  return inboxApi.get('messages', { searchParams }).json<InboxRow[]>()
+  if (params.cursor) searchParams.cursor = params.cursor
+  return inboxApi.get('messages', { searchParams, signal }).json<InboxRow[]>()
+}
+
+/**
+ * GET /inbox/messages/counts —— 收件箱计数（总数 + 未读）。
+ *
+ * 页签角标与工具栏「未读」药丸必须显示**全量**数字，不能从分页列表的当前页
+ * 推导（分页后 `rows.length` 只是第一页 50 条）。与列表共用 source_type / search
+ * 口径；**不传 unread_only**（未读数要回答「当前筛选下有多少未读」，带上开关会自我坍缩）。
+ */
+export async function listInboxCounts(
+  params: { source?: InboxSourceFilter; search?: string } = {},
+  signal?: AbortSignal,
+): Promise<InboxCounts> {
+  const searchParams: Record<string, string> = {}
+  const sourceType = sourceTypeParam(params.source ?? 'all')
+  if (sourceType) searchParams.source_type = sourceType
+  const search = params.search?.trim()
+  if (search) searchParams.search = search
+  return inboxApi.get('messages/counts', { searchParams, signal }).json<InboxCounts>()
 }
 
 /** GET /inbox/messages/{id} —— 消息详情（含正文与附件清单） */
@@ -318,16 +370,18 @@ export const RETURNED_FILINGS_KEY = ['inbox-returned-filings'] as const
  * GET /inbox/returned-filings —— 回传件归位台账。
  *
  * 只按**当前页消息**取：收件箱行上的徽标要的就是这一页每条的结论，而全量台账会随
- * 回传邮件一直增长。limit 取后端上限 200：同一条消息可能留下多条失败台账，
- * 按消息条数取下限会把真正生效的那条（已归位）挤出窗口。
+ * 回传邮件一直增长。后端按 message_id 去重（已归位优先于待确认、再优先于失败），
+ * 所以 limit 的单位是「消息数」而非「历史行数」——直接按本次消息条数要，
+ * 加载多页后也不会被单条消息的失败历史吃光。
  */
 export async function listReturnedFilings({ messageIds }: { messageIds: number[] }): Promise<ReturnedFiling[]> {
   // 空集合 = 没有任何消息要看：不能把空 `message_ids` 发下去，后端会当「不按消息过滤」
   // 把整本台账回回来（与 hook 的 enabled 一个口径，这里是最后一道闸）。
   if (messageIds.length === 0) return []
+  const limit = String(Math.min(Math.max(messageIds.length, 1), 500))
   const res = await inboxApi
     .get('returned-filings', {
-      searchParams: { message_ids: messageIds.join(','), limit: '200' },
+      searchParams: { message_ids: messageIds.join(','), limit },
     })
     .json<components['schemas']['ReturnedFilingListOut']>()
   return res.items

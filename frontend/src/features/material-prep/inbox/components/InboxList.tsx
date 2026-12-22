@@ -59,6 +59,10 @@ export function InboxList({
   activeId,
   onSelect,
   viewMode,
+  hasMore = false,
+  isLoadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
 }: {
   rows: InboxRow[]
   isLoading: boolean
@@ -72,6 +76,14 @@ export function InboxList({
   onSelect: (row: InboxRow) => void
   /** 列表形态 / 卡片形态（由工具栏的切换器控制，DeskPage 透传） */
   viewMode: DeskViewMode
+  /** 还有下一页（游标分页）——未传或 false 时不给「加载更多」 */
+  hasMore?: boolean
+  /** 下一页请求在途 */
+  isLoadingMore?: boolean
+  /** 非空 = 上一次「加载更多」失败（首屏失败仍走整块 error） */
+  loadMoreError?: unknown
+  /** 触发下一页；不传则整块分页脚不渲染（列表单测直接渲列表时不用提供） */
+  onLoadMore?: () => void
 }) {
   const groups = groupByTime(rows)
   const isCardWall = viewMode === 'grid'
@@ -194,12 +206,71 @@ export function InboxList({
           </section>
         ))}
 
+      {onLoadMore && error == null && rows.length > 0 && (
+        <InboxPager
+          loaded={rows.length}
+          hasMore={hasMore}
+          fetching={isLoadingMore}
+          error={loadMoreError}
+          onLoadMore={onLoadMore}
+        />
+      )}
+
       {/* 卡片墙的附件预览：全层只挂这一个（理由见上面 preview 的注释） */}
       {preview.target && (
         <AttachmentPreview target={preview.target} onClose={preview.close} onSwitch={preview.select} />
       )}
     </div>
   )
+}
+
+/**
+ * 列表底部的分页脚：加载更多 / 加载更多失败可重试 / 末页计数。
+ *
+ * 加载更多失败**不清空已加载内容**——重试入口原地替换按钮，律师不会因为最后一页
+ * 超时就连带丢掉前面看过的几百条。与 `ProjectMemoryDrawer` 的 `ProjectNotesPager` 同构。
+ */
+function InboxPager({
+  loaded,
+  hasMore,
+  fetching,
+  error,
+  onLoadMore,
+}: {
+  loaded: number
+  hasMore: boolean
+  fetching: boolean
+  error: unknown
+  onLoadMore: () => void
+}) {
+  if (error != null) {
+    return (
+      <div
+        role="alert"
+        className="mx-4 my-3 flex items-center justify-between gap-3 rounded-card bg-secondary px-2.5 py-2 text-small text-destructive"
+      >
+        <span>加载更多失败：{errMessage(error, '请稍后重试')}</span>
+        <button type="button" className="flex-none underline underline-offset-2" onClick={onLoadMore}>
+          重试
+        </button>
+      </div>
+    )
+  }
+  if (hasMore) {
+    return (
+      <div className="px-4 py-3">
+        <button
+          type="button"
+          disabled={fetching}
+          onClick={onLoadMore}
+          className="w-full rounded-card border border-border px-2.5 py-2 text-small text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-60"
+        >
+          {fetching ? '加载中…' : '加载更多'}
+        </button>
+      </div>
+    )
+  }
+  return <p className="py-3 text-center text-meta text-muted-foreground">已全部加载 {loaded} 条</p>
 }
 
 /**

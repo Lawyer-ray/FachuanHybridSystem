@@ -164,6 +164,17 @@ class ReturnedFilingListOut(Schema):
     items: list[ReturnedFilingOut] = []
 
 
+class InboxCountsOut(Schema):
+    """收件箱消息计数（页签角标与工具栏未读徽标用）。
+
+    与 ``GET /inbox/messages`` 共用 source_type / search 筛选口径；``unread`` 恒按
+    「不带 unread_only」统计，翻未读开关时数字不自我坍缩。
+    """
+
+    total: int
+    unread: int
+
+
 class ReturnedFilingConfirmIn(Schema):
     """人工确认归位：指定这批回传件属于哪个案件或哪个项目（委托合同）。
 

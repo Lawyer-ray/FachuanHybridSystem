@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 
 import { getApiBaseUrl } from '@/lib/api'
 import { getAccessToken } from '@/lib/token'
-import { INBOX_LIST_KEY, INBOX_SOURCES_KEY } from '../api'
+import { INBOX_COUNTS_KEY, INBOX_LIST_KEY, INBOX_SOURCES_KEY } from '../api'
 
 interface InboxEventPayload {
   event?: string
@@ -53,6 +53,7 @@ export function useInboxEvents(enabled = true): void {
       }
       if (data.event === 'new_messages') {
         void qc.invalidateQueries({ queryKey: INBOX_LIST_KEY })
+        void qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY })
         void qc.invalidateQueries({ queryKey: INBOX_SOURCES_KEY })
         void qc.invalidateQueries({ queryKey: ['home-inbox'] })
         if ((data.new_count ?? 0) > 0) {
