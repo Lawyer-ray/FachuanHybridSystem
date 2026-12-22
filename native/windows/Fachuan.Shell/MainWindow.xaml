@@ -30,16 +30,56 @@
                 <ImageIconSource ImageSource="ms-appx:///Assets/Fachuan.ico" />
             </TitleBar.IconSource>
             <TitleBar.Content>
-                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                    <ToggleButton x:Name="BotTabButton" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Bot 标签页"
-                                  AutomationProperties.AcceleratorKey="Ctrl+1"
-                                  ToolTipService.ToolTip="Bot 标签页（Ctrl+1）" />
-                    <ToggleButton x:Name="WebTabButton" Content="Web" Click="WebTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Web 标签页"
-                                  AutomationProperties.AcceleratorKey="Ctrl+2"
-                                  ToolTipService.ToolTip="Web 标签页（Ctrl+2）" />
-                </StackPanel>
+                <Border x:Name="TabSwitchTrack" VerticalAlignment="Center" CornerRadius="10" Padding="2"
+                        Background="{ThemeResource FachuanMuted}" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
+                    <Grid x:Name="TabSwitchHost" ColumnSpacing="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="TabIndicator" Grid.ColumnSpan="2" Width="64" Margin="0,1"
+                                HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                CornerRadius="8" Background="{ThemeResource FachuanPrimary}" IsHitTestVisible="False">
+                            <Border.TranslationTransition>
+                                <Vector3Transition Duration="0:0:0.167" />
+                            </Border.TranslationTransition>
+                        </Border>
+                        <ToggleButton x:Name="BotTabButton" Grid.Column="0" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
+                                      CornerRadius="8" MinWidth="64" HorizontalAlignment="Stretch"
+                                      Background="Transparent" BorderBrush="Transparent"
+                                      AutomationProperties.Name="Bot 标签页"
+                                      AutomationProperties.AcceleratorKey="Ctrl+1"
+                                      ToolTipService.ToolTip="Bot 标签页（Ctrl+1）">
+                            <ToggleButton.Resources>
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="Transparent" />
+                            </ToggleButton.Resources>
+                        </ToggleButton>
+                        <ToggleButton x:Name="WebTabButton" Grid.Column="1" Content="Web" Click="WebTabButton_Click"
+                                      CornerRadius="8" MinWidth="64" HorizontalAlignment="Stretch"
+                                      Background="Transparent" BorderBrush="Transparent"
+                                      AutomationProperties.Name="Web 标签页"
+                                      AutomationProperties.AcceleratorKey="Ctrl+2"
+                                      ToolTipService.ToolTip="Web 标签页（Ctrl+2）">
+                            <ToggleButton.Resources>
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="Transparent" />
+                            </ToggleButton.Resources>
+                        </ToggleButton>
+                    </Grid>
+                </Border>
             </TitleBar.Content>
             <TitleBar.RightHeader>
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">

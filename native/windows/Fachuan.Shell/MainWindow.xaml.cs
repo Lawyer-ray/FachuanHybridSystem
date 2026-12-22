@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     private CopilotStore? _store;
     private LawyerUser? _user;
     private const double SidebarExpandedWidth = 272;
+    private const double TabIndicatorGap = 2; // keep in sync with TabSwitchHost ColumnSpacing
     private bool _sidebarCollapsed;
     private bool _taskbarStreaming;
     private bool _windowActive = true;
@@ -57,6 +58,8 @@ public sealed partial class MainWindow : Window
         AppLogger.Checkpoint("window_ctor_begin", Program.ElapsedMs);
         InitializeComponent();
         ScreenReaderService.Attach(LiveRegion);
+        TabSwitchHost.Loaded += (_, _) => SyncTabIndicator();
+        TabSwitchHost.SizeChanged += (_, _) => SyncTabIndicator();
         AppLogger.Checkpoint("window_xaml_loaded", Program.ElapsedMs);
         Title = "法穿SI Copilot";
 
@@ -514,6 +517,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.IsPaneToggleButtonVisible = false;
         BotTabButton.Visibility = Visibility.Collapsed;
         WebTabButton.Visibility = Visibility.Collapsed;
+        TabSwitchTrack.Visibility = Visibility.Collapsed;
         StreamingIndicator.Visibility = Visibility.Collapsed;
         UpdateTaskbarProgress(false);
         LoginView.FocusFirst();
@@ -529,6 +533,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.IsPaneToggleButtonVisible = true;
         BotTabButton.Visibility = Visibility.Visible;
         WebTabButton.Visibility = Visibility.Visible;
+        TabSwitchTrack.Visibility = Visibility.Visible;
 
         var name = string.IsNullOrWhiteSpace(user.RealName) ? user.Username : user.RealName!;
         SidebarView.SetUser(name, Initial(name));
@@ -609,6 +614,7 @@ public sealed partial class MainWindow : Window
         if (WebTabButton.IsChecked == true) wasInWeb = true;
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
+        SyncTabIndicator();
         BotPanel.Visibility = Visibility.Visible;
         BotPanel.Opacity = 1; // 0->1 tweened by OpacityTransition; instant when animations are off
         if (_webViewHost != null)
@@ -627,6 +633,7 @@ public sealed partial class MainWindow : Window
         var wasInBot = IsFocusWithin(FocusedElement(), BotPanel);
         BotTabButton.IsChecked = false;
         WebTabButton.IsChecked = true;
+        SyncTabIndicator();
         BotPanel.Opacity = 0; // reset while hidden so the next ShowBotTab fades in
         BotPanel.Visibility = Visibility.Collapsed;
         var web = EnsureWebViewHost();
@@ -636,6 +643,19 @@ public sealed partial class MainWindow : Window
         web.Activate();
         if (persist) PersistActiveTab("web");
         if (wasInBot) FocusWebTabContent();
+    }
+
+    /// <summary>Positions the segmented tab indicator under the checked tab (uses actual widths so
+    /// text scaling keeps the highlight aligned).</summary>
+    private void SyncTabIndicator()
+    {
+        var botWidth = BotTabButton.ActualWidth > 0 ? BotTabButton.ActualWidth : 64;
+        var webWidth = WebTabButton.ActualWidth > 0 ? WebTabButton.ActualWidth : 64;
+        var isWeb = WebTabButton.IsChecked == true;
+        TabIndicator.Width = isWeb ? webWidth : botWidth;
+        TabIndicator.Translation = isWeb
+            ? new System.Numerics.Vector3((float)(botWidth + TabIndicatorGap), 0, 0)
+            : System.Numerics.Vector3.Zero;
     }
 
     private void PersistActiveTab(string tab)
