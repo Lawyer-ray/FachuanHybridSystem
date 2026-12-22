@@ -5,9 +5,12 @@
 //! - Block elements: headings (`#`–`######`), fenced code blocks (` ``` ` / `~~~`),
 //!   GFM tables (including the PIT-009 streaming partial table tail), bullet
 //!   lists, numbered lists, blockquotes, horizontal dividers, and paragraphs.
-//! - Inline elements: `**bold**`, `*italic*`, `***bold+italic***`, `` `code` ``,
+//! - Inline elements: `**bold**`, `*italic*`, `` `code` ``,
 //!   `~~strike~~`, `[text](url)`, and `[Kn]` citations (only when `n` is in the
 //!   known citation set).
+//! - `***bold+italic***` / `___bold+italic___` (3-delimiter pairing): Linux and
+//!   Apple only; `native/windows` (`Markdown.cs`) has no 3-delimiter branch yet
+//!   (UX-201w).
 //! - Handles CJK punctuation adjacent to `*` delimiters (PIT-008) cleanly.
 //! - Generates XML-escaped Pango markup for GTK4 `Label`s, filtering link URLs
 //!   to safe schemes (`http`, `https`, `mailto`).
@@ -276,7 +279,9 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
             // 否则会落到下面的 2 分隔符路径，把多出的一个 `*` 当正文
             //（`***重要***` 曾产出 `<b>*重要</b>*`，UX-201）。
             if run >= 3 {
-                if let Some(close) = find_char_run(&chars, i + 3, c, 3) {
+                // 闭合分隔符从整个 run 之后找，避免命中本 run 自身（`******x******`，
+                // UX-201 低-1）；与下面的 2 连分支保持同一条不变量。
+                if let Some(close) = find_char_run(&chars, i + run, c, 3) {
                     if close > i + 3 {
                         flush(&mut buf, &mut spans);
                         let inner_src: String = chars[i + 3..close].iter().collect();
@@ -786,6 +791,22 @@ fn main() {}
             vec![
                 InlineSpan::plain("*x", InlineStyle::BoldItalic),
                 InlineSpan::plain("*", InlineStyle::Normal),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_six_delimiter_run_does_not_close_on_itself() {
+        // UX-201 低-1：3 连分支的闭合起点曾是 `i + 3`，`******x******` 会命中开分隔符自身
+        //（close = 3）又被 `close > i + 3` 否掉，退化成 2 连分支的 `Bold("****x")+Normal("****")`。
+        // 改成 `i + run` 后前后各消耗 3 个 `*`：6 连分隔符本属未定义语义，只要求不 panic/不死循环，
+        // 且不再由开分隔符自己充当闭合（剩余 3 个 `*` 仍落正文）。
+        let spans = parse_inline("******x******", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("***x", InlineStyle::BoldItalic),
+                InlineSpan::plain("***", InlineStyle::Normal),
             ]
         );
     }
