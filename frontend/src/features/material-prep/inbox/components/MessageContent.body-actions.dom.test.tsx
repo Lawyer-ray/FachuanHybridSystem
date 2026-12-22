@@ -11,9 +11,9 @@
  * 2. **详情加载失败要与「没有正文」分开**：都渲染成空白的话，律师会以为这封邮件
  *    本来就没内容，而真相是请求挂了。
  * 3. **详情没带 attachments 字段时不能崩**（老数据 / 投影差异）。
- * 4. **四个动作的入口语义**：打开已有材料包（两种文案）、转材料包失败给 toast、
- *    归位到案件文件夹说明「已开始」（后台跑分钟级）、归档回调只在成功后触发、
- *    「指定案件并归位」打开确认弹窗。
+ * 4. **动作的入口语义**：打开已有材料包（两种文案）、转材料包失败给 toast、
+ *    「存到文件夹」菜单里「拆分并存入案件卷宗」说明「已开始」（后台跑分钟级）、
+ *    「复制到本地归档文件夹」回调只在成功后触发、「选案件并存入卷宗」打开确认弹窗。
  * 5. **在途按钮必须 disabled 且转圈**：三个入队动作都是「点一下就在后台跑一遍
  *    OCR + 分段」，连点会让同一封邮件被拆两次。
  */
@@ -164,6 +164,16 @@ beforeEach(() => {
   })
 })
 
+/** Radix 下拉菜单由 pointerDown 打开（不是 click）；打开后取 portal 里的 menu */
+async function openFolderMenu() {
+  fireEvent.pointerDown(screen.getByRole('button', { name: /存到文件夹/ }), {
+    button: 0,
+    ctrlKey: false,
+    pointerType: 'mouse',
+  })
+  return await screen.findByRole('menu')
+}
+
 describe('MessageContent：正文三态', () => {
   it('有纯文本：原样放在 <pre> 里（空格对齐的表格不能被富文本搅碎）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ body_text: '  项目一    100000\n  项目二    200000' }))
@@ -238,25 +248,43 @@ describe('MessageContent：打开已有材料包', () => {
 })
 
 describe('MessageContent：三个入队动作的在途态', () => {
-  it('转材料包 / 归位到案件文件夹 / 归档到文件夹：点下后各自 disabled（防同一封邮件被拆两次）', async () => {
+  it('转材料包：点下后 disabled（防同一封邮件被拆两次）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 41, body_text: '正文', attachments: [attachment()] }))
     apiMock.convertToPack.mockImplementation(never)
-    apiMock.fileInboxMessageToCase.mockImplementation(never)
-    apiMock.archiveInboxMessage.mockImplementation(never)
 
     renderContent(row({ id: 41, source_type: 'imap' }), { onConverted: vi.fn() })
 
     const convertBtn = await screen.findByRole('button', { name: /转材料包并打开/ })
     fireEvent.click(convertBtn)
     await waitFor(() => expect((convertBtn as HTMLButtonElement).disabled).toBe(true))
+  })
 
-    const fileBtn = screen.getByRole('button', { name: /归位到案件文件夹/ })
-    fireEvent.click(fileBtn)
-    await waitFor(() => expect((fileBtn as HTMLButtonElement).disabled).toBe(true))
+  it('存到文件夹菜单：发起「拆分并存入案件卷宗」后触发器与菜单项各自 disabled', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(detail({ id: 42, body_text: '正文', attachments: [attachment()] }))
+    apiMock.fileInboxMessageToCase.mockImplementation(never)
 
-    const archiveBtn = screen.getByRole('button', { name: /归档到文件夹/ })
-    fireEvent.click(archiveBtn)
-    await waitFor(() => expect((archiveBtn as HTMLButtonElement).disabled).toBe(true))
+    renderContent(row({ id: 42, source_type: 'imap' }))
+
+    const menu = await openFolderMenu()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /拆分并存入案件卷宗/ }))
+
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: /存到文件夹/ }) as HTMLButtonElement).disabled).toBe(true),
+    )
+  })
+
+  it('存到文件夹菜单：发起「复制到本地归档文件夹」后触发器 disabled', async () => {
+    apiMock.getInboxMessage.mockResolvedValue(detail({ id: 43, body_text: '正文', attachments: [attachment()] }))
+    apiMock.archiveInboxMessage.mockImplementation(never)
+
+    renderContent(row({ id: 43, source_type: 'imap' }))
+
+    const menu = await openFolderMenu()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /复制到本地归档文件夹/ }))
+
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: /存到文件夹/ }) as HTMLButtonElement).disabled).toBe(true),
+    )
   })
 })
 
@@ -274,39 +302,43 @@ describe('MessageContent：动作结果反馈', () => {
     expect(onConverted).not.toHaveBeenCalled()
   })
 
-  it('归位到案件文件夹：成功 toast 说明「已开始」（后台跑整本 OCR，不是当场完成）', async () => {
+  it('拆分并存入案件卷宗：成功 toast 说明「已开始」（后台跑整本 OCR，不是当场完成）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 61, body_text: '正文', attachments: [attachment()] }))
 
     renderContent(row({ id: 61, source_type: 'imap' }))
 
-    fireEvent.click(await screen.findByRole('button', { name: /归位到案件文件夹/ }))
+    const menu = await openFolderMenu()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /拆分并存入案件卷宗/ }))
 
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('已开始归位：跑完在首页「机器人汇报」里看结果'))
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith('已开始拆分并存入卷宗，完成后到首页「机器人」里看结果'),
+    )
     expect(apiMock.fileInboxMessageToCase).toHaveBeenCalledWith(61)
   })
 
-  it('归档到文件夹：成功后通知外层（抽屉要关、首页展开要收起）', async () => {
+  it('复制到本地归档文件夹：成功后通知外层（抽屉要关、首页展开要收起）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 71, body_text: '正文', attachments: [attachment()] }))
     const onArchive = vi.fn()
 
     renderContent(row({ id: 71, source_type: 'imap' }), { onArchive })
 
-    fireEvent.click(await screen.findByRole('button', { name: /归档到文件夹/ }))
+    const menu = await openFolderMenu()
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /复制到本地归档文件夹/ }))
 
     await waitFor(() => expect(onArchive).toHaveBeenCalledTimes(1))
     expect(apiMock.archiveInboxMessage).toHaveBeenCalledWith(71)
   })
 
-  it('「指定案件并归位」打开确认弹窗（认不出案件的台账才有这个入口）', async () => {
+  it('「选案件并存入卷宗」打开确认弹窗（认不出案件的台账才有这个入口）', async () => {
     apiMock.getInboxMessage.mockResolvedValue(detail({ id: 81, body_text: '正文' }))
 
     renderContent(row({ id: 81, source_type: 'imap' }), {
       returnedFiling: returnedFiling({ id: 900, inbox_message_id: 81 }),
     })
 
-    fireEvent.click(await screen.findByRole('button', { name: /指定案件并归位/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /选案件并存入卷宗/ }))
 
-    expect(await screen.findByText('指定案件或项目并归位')).toBeTruthy()
+    expect(await screen.findByText('选择案件或项目并存入卷宗')).toBeTruthy()
   })
 })
 

@@ -167,7 +167,7 @@ describe('InboxRowItem：归位状态徽标', () => {
     expect(screen.getByText('某某饲料实业有限公司诉某…')).toBeTruthy()
   })
 
-  it('待归位 → 显示候选数', () => {
+  it('待选案件 → 显示候选数', () => {
     renderRow(
       row({ id: 6 }),
       filing({
@@ -179,7 +179,7 @@ describe('InboxRowItem：归位状态徽标', () => {
         ],
       }),
     )
-    expect(screen.getByText('待归位（2 个候选）')).toBeTruthy()
+    expect(screen.getByText('待选案件（2 个候选）')).toBeTruthy()
   })
 })
 

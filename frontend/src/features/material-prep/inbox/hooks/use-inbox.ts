@@ -165,11 +165,11 @@ export function useConvertToPack() {
  * 于是唯一的反馈是 toast，且必须按 `created` 分两种文案：命中幂等与新建都是 200，
  * 说成「已提交」会让人以为重复点击建了两条短信记录。
  */
-/** 手动触发回传件归位（入队；结果去首页「机器人汇报」看）。 */
+/** 手动触发回传件归位（入队；结果去首页「机器人」看）。 */
 export function useFileToCase() {
   return useMutation({
     mutationFn: (id: number) => fileInboxMessageToCase(id),
-    onError: (error) => toast.error(errMessage(error, '发起归位失败')),
+    onError: (error) => toast.error(errMessage(error, '发起存入卷宗失败')),
   })
 }
 
@@ -200,7 +200,7 @@ export function useReturnedFilings(messageIds: number[]) {
  * 成功文案带案件名：律师点的是「放进这个案子」，回显的必须是同一个案名，
  * 否则把材料塞错卷宗这件事在界面上完全看不出来。
  * 失效整片台账（前缀匹配到所有 ids）：行徽标与抽屉用的是不同 key（按页 / 按单条），
- * 只改缓存里的一条会漏掉另一处，抽屉里的「待归位」按钮就永远不会消失。
+ * 只改缓存里的一条会漏掉另一处，抽屉里的「选案件并存入卷宗」按钮就永远不会消失。
  */
 export function useConfirmReturnedFiling() {
   const qc = useQueryClient()
@@ -210,10 +210,10 @@ export function useConfirmReturnedFiling() {
     onSuccess: (filing) => {
       // 回显的是**台账里的目标名**（案件名或项目名）：律师点的是「放进这个案子 / 项目」，
       // 这里显示成别的名字，等于把「塞错卷宗」这件事在界面上抹平了。
-      toast.success(`已归位到《${filing.case_name || '所选目标'}》`)
+      toast.success(`已存入《${filing.case_name || '所选目标'}》卷宗`)
       void qc.invalidateQueries({ queryKey: RETURNED_FILINGS_KEY })
     },
-    onError: (error) => toast.error(errMessage(error, '归位失败')),
+    onError: (error) => toast.error(errMessage(error, '存入卷宗失败')),
   })
 }
 
