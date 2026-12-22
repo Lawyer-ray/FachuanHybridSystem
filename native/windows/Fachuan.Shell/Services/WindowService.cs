@@ -248,6 +248,21 @@ public static class WindowService
         return area ?? DisplayArea.Primary;
     }
 
+    /// <summary>True when the window's HWND is the current foreground window (used to reconcile
+    /// window-active state when Window.Activated does not fire after a redirected activation).</summary>
+    public static bool IsForeground(Window window)
+    {
+        try
+        {
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            return hwnd != IntPtr.Zero && GetForegroundWindow() == hwnd;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     public static void BringToForeground(Window window)
     {
         try

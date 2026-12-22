@@ -125,15 +125,7 @@ public sealed partial class MainWindow : Window
             _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
             if (_windowActive)
             {
-                // The user is back in the window: don't leave stale completion toasts behind.
-                _notifications.RemoveChatToasts();
-                if (_webViewHost is { Visibility: Visibility.Visible } && MainRoot.Visibility == Visibility.Visible)
-                {
-                    _webViewHost.SetActive(true);
-                }
-                // Taskbar progress changes made while hidden may not have reached the shell; re-apply.
-                _taskbarStreaming = false;
-                UpdateTaskbarProgress(_store?.IsStreaming == true);
+                OnWindowBecameActive();
             }
             else
             {
@@ -267,6 +259,35 @@ public sealed partial class MainWindow : Window
         _exiting = true;
         _tray.Dispose();
         Close();
+    }
+
+    private void OnWindowBecameActive()
+    {
+        if (_closed) return;
+        // The user is back in the window: don't leave stale completion toasts behind.
+        _notifications.RemoveChatToasts();
+        if (_webViewHost is { Visibility: Visibility.Visible } && MainRoot.Visibility == Visibility.Visible)
+        {
+            _webViewHost.SetActive(true);
+        }
+        // Taskbar progress changes made while hidden may not have reached the shell; re-apply.
+        _taskbarStreaming = false;
+        UpdateTaskbarProgress(_store?.IsStreaming == true);
+    }
+
+    /// <summary>
+    /// Reconciles window-active state against the real foreground window. WASDK #6579: after a
+    /// RedirectActivationToAsync the Activated/Deactivated events may not fire, leaving
+    /// <c>_windowActive</c> stale (toasts/taskbar would misbehave). Called after ActivateExistingWindow.
+    /// </summary>
+    internal void SyncActivationState()
+    {
+        if (_closed) return;
+        if (WindowService.IsForeground(this))
+        {
+            _windowActive = true;
+            OnWindowBecameActive();
+        }
     }
 
     private void OnSystemBackdropSettingChanged()

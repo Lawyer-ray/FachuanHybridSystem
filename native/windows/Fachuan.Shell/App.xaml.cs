@@ -97,7 +97,11 @@ public partial class App : Application
     {
         var window = Window;
         if (window == null) return;
-        window.DispatcherQueue?.TryEnqueue(() => WindowService.BringToForeground(window));
+        window.DispatcherQueue?.TryEnqueue(() =>
+        {
+            WindowService.BringToForeground(window);
+            window.SyncActivationState();
+        });
     }
 
     /// <summary>Called when another launch redirects its activation to this instance.</summary>
