@@ -50,6 +50,7 @@ dotnet publish $ShellProj `
     -p:AssemblyVersion=$AssemblyVersion `
     -p:DebugType=None `
     -p:DebugSymbols=false `
+    -p:PublishReadyToRun=true `
     -p:WindowsAppSDKSelfContained=true `
     -p:SelfContained=true `
     -o $StageDir `
