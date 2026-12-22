@@ -29,7 +29,6 @@ public sealed partial class MainWindow : Window
     private bool _webReady;
     private string? _pendingWebUrl;
     private string _searchQuery = "";
-    private string _selectedBackend = "";
     private bool _dialogOpen;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
@@ -876,33 +875,120 @@ public sealed partial class MainWindow : Window
             await _store.SelectSessionAsync(_store.ActiveSessionId!);
     }
 
-    // MARK: - Backend combo
+    // MARK: - Agent / model / thinking pills (macOS ComposerView parity)
+
+    private static string ThinkingLabel(string level) => level switch
+    {
+        "" => "默认",
+        "off" => "不思考",
+        "minimal" => "极简",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "极高",
+        "max" => "最大",
+        _ => level,
+    };
+
+    private BackendOption? CurrentBackend =>
+        _store?.Backends.FirstOrDefault(b => b.Kind == _store.SelectedBackend)
+        ?? _store?.Backends.FirstOrDefault(b => b.Available);
 
     private void RenderBackendCombo()
     {
-        if (BackendCombo == null) return;
-        var backends = _store.Backends.Where(b => b.Available).ToList();
-        if (backends.Count == 0) return;
-        var items = new List<string>();
-        foreach (var b in backends)
+        if (AgentDropDown == null) return;
+        var current = CurrentBackend;
+        var kind = current?.Kind ?? _store?.SelectedBackend ?? "";
+        var label = current?.Label ?? (kind.Length > 0 ? kind : "Agent");
+
+        // Agent menu: available backends, radio-selected.
+        var agentMenu = new MenuFlyout();
+        foreach (var b in _store.Backends.Where(x => x.Available))
         {
-            items.Add(b.Kind);
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = string.IsNullOrEmpty(b.Label) ? b.Kind : b.Label,
+                GroupName = "agent",
+                IsChecked = b.Kind == kind,
+            };
+            item.Click += (_, _) => _store.SelectBackend(b.Kind);
+            agentMenu.Items.Add(item);
         }
-        if (items.Count == BackendCombo.Items.Count && items.SequenceEqual(BackendCombo.Items.OfType<string>())) return;
-        BackendCombo.Items.Clear();
-        foreach (var item in items) BackendCombo.Items.Add(item);
-        if (_selectedBackend.Length > 0 && items.Contains(_selectedBackend))
-            BackendCombo.SelectedItem = _selectedBackend;
-        else if (items.Count > 0)
+        AgentDropDown.Flyout = agentMenu;
+        AgentDropDownText.Text = label;
+
+        // Model menu: "默认模型" + backend.models; hidden when the backend has no list.
+        var models = current?.Models ?? new List<string>();
+        if (models.Count == 0)
         {
-            _selectedBackend = items[0];
-            BackendCombo.SelectedIndex = 0;
+            ModelDropDown.Visibility = Visibility.Collapsed;
         }
+        else
+        {
+            ModelDropDown.Visibility = Visibility.Visible;
+            var modelMenu = new MenuFlyout();
+            var defaultItem = new RadioMenuFlyoutItem
+            {
+                Text = "默认模型",
+                GroupName = "model",
+                IsChecked = string.IsNullOrEmpty(_store.SelectedModel),
+            };
+            defaultItem.Click += (_, _) => _store.SelectModel("");
+            modelMenu.Items.Add(defaultItem);
+            foreach (var m in models)
+            {
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = m,
+                    GroupName = "model",
+                    IsChecked = _store.SelectedModel == m,
+                };
+                item.Click += (_, _) => _store.SelectModel(m);
+                modelMenu.Items.Add(item);
+            }
+            ModelDropDown.Flyout = modelMenu;
+            var shown = string.IsNullOrEmpty(_store.SelectedModel)
+                ? (string.IsNullOrEmpty(current?.DefaultModel) ? "默认模型" : current!.DefaultModel!)
+                : _store.SelectedModel;
+            ModelDropDownText.Text = shown;
+        }
+
+        // Thinking menu: backend.thinking_levels (fallback: standard five levels).
+        var levels = current?.ThinkingLevels is { Count: > 0 } tl
+            ? tl
+            : new List<string> { "off", "low", "high", "xhigh", "max" };
+        var thinkMenu = new MenuFlyout();
+        var defaultThink = new RadioMenuFlyoutItem
+        {
+            Text = "默认",
+            GroupName = "thinking",
+            IsChecked = string.IsNullOrEmpty(_store.SelectedThinkingLevel),
+        };
+        defaultThink.Click += (_, _) => _store.SelectThinkingLevel("");
+        thinkMenu.Items.Add(defaultThink);
+        thinkMenu.Items.Add(new MenuFlyoutSeparator());
+        foreach (var level in levels)
+        {
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = ThinkingLabel(level),
+                GroupName = "thinking",
+                IsChecked = _store.SelectedThinkingLevel == level,
+            };
+            item.Click += (_, _) => _store.SelectThinkingLevel(level);
+            thinkMenu.Items.Add(item);
+        }
+        ThinkingDropDown.Flyout = thinkMenu;
+        ThinkingDropDownText.Text = ThinkingLabel(_store.SelectedThinkingLevel);
+
     }
 
-    private void BackendCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void UpdateComposerControlStates()
     {
-        if (BackendCombo.SelectedItem is string kind) _selectedBackend = kind;
+        var streaming = _store.IsStreaming;
+        AgentDropDown.IsEnabled = !streaming;
+        ModelDropDown.IsEnabled = !streaming;
+        ThinkingDropDown.IsEnabled = !streaming;
     }
 
     // MARK: - Messages
@@ -2120,6 +2206,7 @@ public sealed partial class MainWindow : Window
         StreamingIndicator.Visibility = _store.IsStreaming ? Visibility.Visible : Visibility.Collapsed;
         UpdateTaskbarProgress(_store.IsStreaming);
         SendButton.Content = _store.IsStreaming ? "停止" : "发送";
+        UpdateComposerControlStates();
         CompactButton.IsEnabled = !_store.IsStreaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
     }
 
@@ -2169,11 +2256,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         ComposerBox.Text = "";
-        IReadOnlyList<AgentSpec>? agents = null;
-        if (!string.IsNullOrEmpty(_selectedBackend))
-        {
-            agents = new[] { new AgentSpec { Kind = _selectedBackend } };
-        }
+        var agents = _store.BuildAgentSpecs();
         await _store.SendAsync(text, agents);
     }
 

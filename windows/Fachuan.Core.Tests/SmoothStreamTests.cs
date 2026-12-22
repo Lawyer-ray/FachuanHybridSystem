@@ -161,7 +161,7 @@ public class SmoothStreamTests
             Assert.InRange(cut, from, full.Length);
             // Shorter prefix must be the start of the longer one (cut never retreats).
             // Ordinal: `from` may sit inside a surrogate pair; culture-aware compare dislikes lone surrogates.
-            Assert.True(full[..cut].StartsWith(full[..from], StringComparison.Ordinal));
+            Assert.StartsWith(full[..from], full[..cut], StringComparison.Ordinal);
         }
     }
 

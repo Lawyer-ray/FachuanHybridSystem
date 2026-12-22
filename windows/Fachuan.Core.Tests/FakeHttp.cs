@@ -78,8 +78,15 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<List<AgentHistoryMessage>> FetchHistoryAsync(string sessionId, int limit = 200, long? beforeId = null, CancellationToken ct = default) =>
         Task.FromResult(History.ToList());
 
+    public List<BackendOption> Backends { get; } = new()
+    {
+        new() { Kind = "pi", Label = "Pi", Available = true, DefaultModel = "kimi-2.6",
+                Models = new List<string> { "kimi-2.6", "glm53" },
+                ThinkingLevels = new List<string> { "off", "low", "high", "xhigh", "max" } },
+    };
+
     public Task<List<BackendOption>> FetchBackendsAsync(CancellationToken ct = default) =>
-        Task.FromResult(new List<BackendOption> { new() { Kind = "pi", Label = "Pi", Available = true } });
+        Task.FromResult(Backends.ToList());
 
     public async IAsyncEnumerable<SseFrame> SendMessageAsync(string sessionId, string message, IReadOnlyList<AgentSpec>? agents,
         string? idempotencyKey, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
