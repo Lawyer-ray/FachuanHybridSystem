@@ -549,6 +549,7 @@ public sealed class MarkdownRenderer
     {
         public string Original = "";
         public int Generation;
+        public int PendingGeneration;
         public Microsoft.UI.Dispatching.DispatcherQueueTimer? Timer;
     }
 
@@ -557,11 +558,11 @@ public sealed class MarkdownRenderer
     private static void ShowBriefCopyFeedback(Button button, string originalLabel)
     {
         // Rapid clicks must not stack timers or restore a stale label: only the last click's
-        // timer restores the first-seen original caption.
+        // timer restores the first-seen original caption. Compare against PendingGeneration (not
+        // the lambda-captured gen) or the second click would never restore the label.
         var state = CopyFlashes.GetOrCreateValue(button);
         if (state.Generation == 0) state.Original = originalLabel;
-        var gen = ++state.Generation;
-        button.Content = "已复制 ✓";
+        state.PendingGeneration = ++state.Generation;
         if (state.Timer == null)
         {
             state.Timer = button.DispatcherQueue?.CreateTimer();
@@ -569,9 +570,10 @@ public sealed class MarkdownRenderer
             state.Timer.IsRepeating = false;
             state.Timer.Tick += (_, _) =>
             {
-                if (state.Generation == gen) button.Content = state.Original;
+                if (state.Generation == state.PendingGeneration) button.Content = state.Original;
             };
         }
+        button.Content = "已复制 ✓";
         state.Timer.Stop();
         state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
         state.Timer.Start();

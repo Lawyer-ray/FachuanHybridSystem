@@ -139,7 +139,7 @@ public sealed partial class SessionSidebarView : UserControl
         ActualThemeChanged += (_, _) => RefreshRealizedHighlights();
         // MenuFlyoutItem accelerators only fire while the flyout is open; register F2/Delete on the
         // list so a focused row can be renamed/deleted directly from the keyboard.
-        var renameAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2 };
+        var renameAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2, ScopeOwner = SessionList };
         renameAccel.Invoked += (_, args) =>
         {
             if (ResolveMenuTarget() is { } target)
@@ -148,7 +148,7 @@ public sealed partial class SessionSidebarView : UserControl
                 RenameRequested?.Invoke(target.Session);
             }
         };
-        var deleteAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Delete };
+        var deleteAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Delete, ScopeOwner = SessionList };
         deleteAccel.Invoked += (_, args) =>
         {
             if (ResolveMenuTarget() is { } target)
@@ -159,6 +159,7 @@ public sealed partial class SessionSidebarView : UserControl
         };
         SessionList.KeyboardAccelerators.Add(renameAccel);
         SessionList.KeyboardAccelerators.Add(deleteAccel);
+        _rowMenu.Closed += (_, _) => _menuTarget = null;
     }
 
     private SessionRowVm? ResolveMenuTarget()
@@ -552,8 +553,16 @@ public sealed partial class SessionSidebarView : UserControl
             var target = SessionList.SelectedItem as SessionRowVm ?? _items.FirstOrDefault();
             if (target != null)
             {
-                SessionList.SelectedItem = target;
-                SessionSelected?.Invoke(target.SessionId);
+                if (ReferenceEquals(SessionList.SelectedItem, target))
+                {
+                    // Already selected: assigning would not raise SelectionChanged, so invoke once.
+                    SessionSelected?.Invoke(target.SessionId);
+                }
+                else
+                {
+                    // Selecting a new row raises SelectionChanged (single SessionSelected).
+                    SessionList.SelectedItem = target;
+                }
             }
             e.Handled = true;
             return;
@@ -580,7 +589,7 @@ public sealed partial class SessionSidebarView : UserControl
     {
         // Guard programmatic selection from ApplyFilter so active-session sync never re-fires a switch.
         if (_syncingSelection) return;
-        if (SessionList.SelectedItem is SessionRowVm vm)
+        if (SessionList.SelectedItem is SessionRowVm vm && vm.SessionId != _activeSessionId)
         {
             SessionSelected?.Invoke(vm.SessionId);
         }
