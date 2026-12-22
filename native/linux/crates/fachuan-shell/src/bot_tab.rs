@@ -995,7 +995,13 @@ impl BotTab {
         self.ctx.store.select_local_draft(&key);
         // 切换成功时 store 会把 current_scope 设为该草稿的 scope（非 chat 的 case/contract）：
         // 同步回 BotState，避免归属芯片/引用候选仍按旧 scope（UX-227）。
-        self.state.borrow_mut().selected_scope = self.ctx.store.selected_scope();
+        // 同时置 draft_mode = true：本地草稿必属草稿态，否则从会话视图切过来时标题/空态
+        // 会按会话模式渲染「会话」直到下一个无关 StoreEvent 自愈（UX-228，review/UX-227 M1）。
+        {
+            let mut state = self.state.borrow_mut();
+            state.draft_mode = true;
+            state.selected_scope = self.ctx.store.selected_scope();
+        }
         self.sync_composer_from_store();
         self.refresh_ui();
     }
