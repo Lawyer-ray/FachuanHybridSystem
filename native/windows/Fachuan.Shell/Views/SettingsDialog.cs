@@ -22,13 +22,13 @@ public static class SettingsDialog
         Action onThemeChanged,
         Action? focusFallback = null)
     {
-        var appearance = new RadioButtons { MaxColumns = 3 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(appearance, "外观");
+        var appearance = new RadioButtons { MaxColumns = 3, Header = "外观" };
         appearance.Items.Add("跟随系统");
         appearance.Items.Add("浅色");
         appearance.Items.Add("深色");
         appearance.SelectedIndex = theme.CurrentAppearanceIndex;
 
+        var mutedTexts = new List<TextBlock>();
         ContentDialog? dialogRef = null;
         appearance.SelectionChanged += (_, _) =>
         {
@@ -36,7 +36,9 @@ public static class SettingsDialog
             theme.ApplyAppearanceIndex(idx);
             settings.Appearance = idx;
             settings.Save();
-            if (dialogRef != null) dialogRef.RequestedTheme = theme.ActualTheme;
+            // Follow "跟随系统" (Default) instead of pinning the dialog to the resolved Light/Dark.
+            if (dialogRef != null) dialogRef.RequestedTheme = theme.RequestedTheme;
+            RefreshMutedForegrounds();
             onThemeChanged();
             ScreenReaderService.Announce($"外观已切换为{appearance.SelectedItem}");
         };
@@ -45,9 +47,10 @@ public static class SettingsDialog
         {
             Header = "后台桌面通知",
             IsOn = settings.NotificationsEnabled,
-            OnContent = "开启（回答完成或需审批时提醒）",
-            OffContent = "已关闭",
+            OnContent = "开启",
+            OffContent = "关闭",
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(notifyToggle, "回答完成或需审批时提醒");
         notifyToggle.Toggled += (_, _) =>
         {
             settings.NotificationsEnabled = notifyToggle.IsOn;
@@ -58,7 +61,7 @@ public static class SettingsDialog
         var openLogsBtn = new Button
         {
             Content = "打开日志目录",
-            CornerRadius = new CornerRadius(6),
+            HorizontalAlignment = HorizontalAlignment.Left,
         };
         openLogsBtn.Click += (_, _) =>
         {
@@ -80,34 +83,47 @@ public static class SettingsDialog
         var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
 
         var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
-        panel.Children.Add(new TextBlock { Text = "外观", FontWeight = FontWeights.SemiBold });
         panel.Children.Add(appearance);
-        panel.Children.Add(new TextBlock
+        var themeHint = new TextBlock
         {
             Text = "主题实时生效，支持跟随 Windows 11 系统主题及高对比度模式。",
-            FontSize = 11,
+            FontSize = 12,
             Foreground = theme.Brush("FachuanMutedForeground"),
             TextWrapping = TextWrapping.Wrap,
-        });
+        };
+        mutedTexts.Add(themeHint);
+        panel.Children.Add(themeHint);
         panel.Children.Add(notifyToggle);
-        panel.Children.Add(new TextBlock { Text = "连接与诊断", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0) });
-        panel.Children.Add(new TextBlock
+        panel.Children.Add(new TextBlock { Text = "连接与诊断", FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(0, 4, 0, 0) });
+        var endpoints = new TextBlock
         {
             Text = $"API：{apiBaseUrl}\nWeb：{webUrl}\n版本：v{version}",
             FontSize = 12,
             Foreground = theme.Brush("FachuanMutedForeground"),
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
-        });
+        };
+        mutedTexts.Add(endpoints);
+        panel.Children.Add(endpoints);
         panel.Children.Add(openLogsBtn);
+
+        void RefreshMutedForegrounds()
+        {
+            // Code-built TextBlocks don't re-resolve {ThemeResource}; refresh them on theme change.
+            foreach (var tb in mutedTexts)
+            {
+                tb.Foreground = theme.Brush("FachuanMutedForeground");
+            }
+        }
 
         var dialog = new ContentDialog
         {
             Title = "设置",
             Content = new ScrollViewer { Content = panel, MaxHeight = 460 },
-            PrimaryButtonText = "完成",
-            DefaultButton = ContentDialogButton.Primary,
+            CloseButtonText = "完成",
+            DefaultButton = ContentDialogButton.Close,
         };
+        dialog.ActualThemeChanged += (_, _) => RefreshMutedForegrounds();
         dialogRef = dialog;
         await dialogs.ShowAsync(dialog, focusFallback);
     }
