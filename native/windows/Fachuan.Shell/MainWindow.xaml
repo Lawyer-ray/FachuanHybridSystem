@@ -49,7 +49,10 @@
         <!-- Main shell -->
         <Grid x:Name="MainRoot" Grid.Row="1" Visibility="Collapsed">
             <!-- Bot panel: virtualized sidebar + native chat -->
-            <Grid x:Name="BotPanel" Visibility="Collapsed">
+            <Grid x:Name="BotPanel" Visibility="Collapsed" Opacity="0">
+                <Grid.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.12" />
+                </Grid.OpacityTransition>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarColumn" Width="272" />
                     <ColumnDefinition Width="*" />

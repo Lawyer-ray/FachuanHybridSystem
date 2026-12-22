@@ -437,6 +437,7 @@ public sealed partial class MainWindow : Window
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
+        BotPanel.Opacity = 1; // 0->1 tweened by OpacityTransition; instant when animations are off
         if (_webViewHost != null)
         {
             _webViewHost.Visibility = Visibility.Collapsed;
@@ -451,6 +452,7 @@ public sealed partial class MainWindow : Window
     {
         BotTabButton.IsChecked = false;
         WebTabButton.IsChecked = true;
+        BotPanel.Opacity = 0; // reset while hidden so the next ShowBotTab fades in
         BotPanel.Visibility = Visibility.Collapsed;
         var web = EnsureWebViewHost();
         web.Visibility = Visibility.Visible;

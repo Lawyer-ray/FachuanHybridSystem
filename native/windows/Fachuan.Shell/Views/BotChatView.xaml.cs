@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -50,6 +51,38 @@ public sealed partial class BotChatView : UserControl
     public BotChatView()
     {
         InitializeComponent();
+        AttachFadeIn(ScrollToBottomButton);
+        AttachFadeIn(DropOverlay);
+    }
+
+    /// <summary>
+    /// Adds a short implicit show animation (opacity + 4px rise) to transient overlays. Static
+    /// Opacity/Translation stay 1/0; WinUI skips it when system animations are disabled.
+    /// </summary>
+    private static void AttachFadeIn(UIElement element, double ms = 120, float offsetY = 4)
+    {
+        try
+        {
+            var compositor = CompositionTarget.GetCompositorForCurrentThread();
+            var opacity = compositor.CreateScalarKeyFrameAnimation();
+            opacity.InsertKeyFrame(0f, 0f);
+            opacity.InsertKeyFrame(1f, 1f);
+            opacity.Duration = TimeSpan.FromMilliseconds(ms);
+
+            var slide = compositor.CreateVector3KeyFrameAnimation();
+            slide.InsertKeyFrame(0f, new System.Numerics.Vector3(0, offsetY, 0));
+            slide.InsertKeyFrame(1f, System.Numerics.Vector3.Zero);
+            slide.Duration = TimeSpan.FromMilliseconds(ms);
+
+            var group = compositor.CreateAnimationGroup();
+            group.Add(opacity);
+            group.Add(slide);
+            ElementCompositionPreview.SetImplicitShowAnimation(element, group);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("ui", $"Implicit show animation skipped: {ex.GetType().Name}");
+        }
     }
 
     public void Initialize(
