@@ -442,6 +442,7 @@ public sealed partial class MainWindow : Window
         catch (FachuanException ex)
         {
             LoginView.SetError(ex.Kind == ErrorKind.Unauthorized ? "用户名或密码错误" : ex.Message);
+            LoginView.SetBusy(false);
             ShowLogin();
         }
         finally
@@ -494,9 +495,16 @@ public sealed partial class MainWindow : Window
         var name = string.IsNullOrWhiteSpace(user.RealName) ? user.Username : user.RealName!;
         SidebarView.SetUser(name, Initial(name));
         // Restore the last-used tab (WebView host is created lazily on demand; tokens are ready here).
-        if (_settings.ActiveTab == "web") ShowWebTab();
-        else ShowBotTab();
-        BotView.FocusComposer();
+        if (_settings.ActiveTab == "web")
+        {
+            ShowWebTab();
+            FocusWebTabContent();
+        }
+        else
+        {
+            ShowBotTab();
+            BotView.FocusComposer();
+        }
         AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
         if (_pendingNotification is { } pending)
         {
@@ -531,6 +539,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowBotTab(bool persist = false)
     {
+        var wasInWeb = _webViewHost != null && IsFocusWithin(FocusedElement(), _webViewHost);
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
@@ -543,10 +552,12 @@ public sealed partial class MainWindow : Window
         AppTitleBar.IsPaneToggleButtonVisible = true;
         try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
         if (persist) PersistActiveTab("bot");
+        if (wasInWeb) BotView.FocusComposer();
     }
 
     private void ShowWebTab(bool persist = false)
     {
+        var wasInBot = IsFocusWithin(FocusedElement(), BotPanel);
         BotTabButton.IsChecked = false;
         WebTabButton.IsChecked = true;
         BotPanel.Opacity = 0; // reset while hidden so the next ShowBotTab fades in
@@ -557,6 +568,7 @@ public sealed partial class MainWindow : Window
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         web.Activate();
         if (persist) PersistActiveTab("web");
+        if (wasInBot) FocusWebTabContent();
     }
 
     private void PersistActiveTab(string tab)
@@ -573,10 +585,33 @@ public sealed partial class MainWindow : Window
 
     private void ToggleSidebar()
     {
+        var wasInSidebar = !_sidebarCollapsed && IsFocusWithin(FocusedElement(), SidebarView);
         _sidebarCollapsed = !_sidebarCollapsed;
         SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
         _settings.SidebarCollapsed = _sidebarCollapsed;
         _settings.Save();
+        if (_sidebarCollapsed && wasInSidebar && BotPanel.Visibility == Visibility.Visible)
+        {
+            BotView.FocusComposer();
+        }
+    }
+
+    private object? FocusedElement() =>
+        RootGrid.XamlRoot is { } xr ? FocusManager.GetFocusedElement(xr) : null;
+
+    private static bool IsFocusWithin(object? focused, DependencyObject ancestor)
+    {
+        for (var cur = focused as DependencyObject; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+        }
+        return false;
+    }
+
+    private void FocusWebTabContent()
+    {
+        if (_webViewHost is { } web && web.FocusContent()) return;
+        WebTabButton.Focus(FocusState.Programmatic);
     }
 
     // MARK: - Store events & desktop integration
@@ -744,6 +779,7 @@ public sealed partial class MainWindow : Window
             focusFallback: () =>
             {
                 if (BotPanel.Visibility == Visibility.Visible) BotView.FocusComposer();
+                else if (_webViewHost != null) FocusWebTabContent();
             });
 
     // MARK: - Keyboard accelerators

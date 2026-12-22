@@ -11,7 +11,7 @@
             <StackPanel Spacing="10" MaxWidth="420">
                 <TextBlock x:Name="WebErrorLabel" Foreground="{ThemeResource FachuanForeground}" FontSize="12" TextWrapping="Wrap" />
                 <StackPanel Orientation="Horizontal" Spacing="8">
-                    <Button Content="重试加载" Click="RetryButton_Click" CornerRadius="6" />
+                    <Button x:Name="RetryButton" Content="重试加载" Click="RetryButton_Click" CornerRadius="6" />
                     <Button Content="下载运行时" Click="DownloadRuntimeButton_Click" CornerRadius="6"
                             ToolTipService.ToolTip="下载 WebView2 Runtime" AutomationProperties.Name="下载 WebView2 Runtime" />
                 </StackPanel>

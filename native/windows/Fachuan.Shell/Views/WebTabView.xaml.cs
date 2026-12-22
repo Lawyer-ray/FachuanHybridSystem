@@ -61,6 +61,17 @@ public sealed partial class WebTabView : UserControl
         AppLogger.RunSafe(EnsureInitializedAsync, "web");
     }
 
+    /// <summary>Moves keyboard focus into the Web tab: web content, or the retry button when the error panel is visible.</summary>
+    public bool FocusContent()
+    {
+        if (!IsLoaded) return false;
+        if (WebErrorPanel.Visibility == Visibility.Visible)
+        {
+            return RetryButton.Focus(FocusState.Programmatic);
+        }
+        return WebView.Focus(FocusState.Programmatic);
+    }
+
     /// <summary>
     /// Lowers the WebView2 memory target while the Web tab is hidden and restores it on return.
     /// Never combined with TrySuspendAsync (the two are mutually exclusive).
