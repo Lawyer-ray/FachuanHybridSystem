@@ -23,6 +23,7 @@ from apps.message_hub.schemas import (
     InboxMessageSlimOut,
     MessageAckOut,
     MessageRenameOut,
+    PackCountsOut,
     ReturnedFilingConfirmIn,
     ReturnedFilingListOut,
     ReturnedFilingOut,
@@ -78,6 +79,7 @@ def list_messages(  # pragma: no cover
     has_attachments: bool | None = None,
     unread_only: bool = False,
     search: str | None = None,
+    pack_status: str | None = None,
     limit: int = 500,
     offset: int = 0,
     cursor: str | None = None,
@@ -101,6 +103,9 @@ def list_messages(  # pragma: no cover
     消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，
     不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``
     序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。
+
+    ``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归
+    ``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
     """
     from apps.message_hub.services.inbox_query import filter_inbox_messages, page_inbox_messages
 
@@ -112,6 +117,7 @@ def list_messages(  # pragma: no cover
         has_attachments=has_attachments,
         unread_only=unread_only,
         search=search,
+        pack_status=pack_status,
     )
     page = page_inbox_messages(qs, limit=limit, offset=offset, cursor=cursor)
 
@@ -138,6 +144,7 @@ def count_inbox_messages(
     source_type: str | None = None,
     has_attachments: bool | None = None,
     search: str | None = None,
+    pack_status: str | None = None,
 ) -> dict[str, int]:
     """收件箱消息计数（总数 + 未读数）——页签角标与「未读」药丸共用。
 
@@ -153,8 +160,27 @@ def count_inbox_messages(
         source_type=source_type,
         has_attachments=has_attachments,
         search=search,
+        pack_status=pack_status,
     )
     return count_messages(qs)
+
+
+@router.get("/pack-counts", response=PackCountsOut)
+def get_pack_counts(request: HttpRequest) -> dict[str, int]:
+    """材料包三态计数（前端桌面三态页签角标用）。
+
+    只统计材料包（``manual_upload`` / ``client_upload`` 且带附件），口径与
+    ``GET /messages?source_type=manual_upload,client_upload&has_attachments=true``
+    共用 ``filter_inbox_messages``；一次聚合查询返回 total / todo / done / filed。
+    """
+    from apps.message_hub.services.inbox_query import count_material_packs, filter_inbox_messages
+
+    qs = filter_inbox_messages(
+        _get_base_queryset(request),
+        source_type="manual_upload,client_upload",
+        has_attachments=True,
+    )
+    return count_material_packs(qs)
 
 
 class DraftIn(Schema):

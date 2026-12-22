@@ -11,6 +11,7 @@ import { EmptyBlock } from '@/components/shared/AsyncState'
 import { StatusBadge, type Tone } from '@/components/shared/StatusBadge'
 import { cn } from '@/lib/utils'
 import { friendlyTime } from '@/lib/format'
+import { LoadMorePager } from './LoadMorePager'
 import { PackCard } from './PackCard'
 import type { InboxMessage, PackStatus } from '../types'
 import type { DeskViewMode } from './desk-toolbar-types'
@@ -42,6 +43,10 @@ export function PackGrid({
   onAccept,
   onRename,
   onDelete,
+  hasMore = false,
+  isLoadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
 }: {
   gridRef: React.RefObject<HTMLDivElement | null>
   wrapRef: React.RefObject<HTMLDivElement | null>
@@ -55,6 +60,14 @@ export function PackGrid({
   onAccept: (pack: InboxMessage) => void
   onRename: (pack: InboxMessage) => void
   onDelete: (pack: InboxMessage) => void
+  /** 是否还有下一页（游标分页）；不传 onLoadMore 时整个分页脚不渲染 */
+  hasMore?: boolean
+  /** 下一页请求在途 */
+  isLoadingMore?: boolean
+  /** 非空 = 上一次「加载更多」失败（首屏失败仍走整页 error） */
+  loadMoreError?: unknown
+  /** 触发下一页；不传则分页脚不渲染（空态也不渲染） */
+  onLoadMore?: () => void
 }) {
   return (
     <div className="relative p-4" ref={wrapRef}>
@@ -148,6 +161,17 @@ export function PackGrid({
           </EmptyBlock>
         )}
       </div>
+      {/* 网格与高亮环之间：分页脚不参与网格布局（col-span 之类），
+          空态或未接入分页（无 onLoadMore）时整块不渲染 */}
+      {onLoadMore && packs.length > 0 && (
+        <LoadMorePager
+          loaded={packs.length}
+          hasMore={hasMore}
+          fetching={isLoadingMore}
+          error={loadMoreError}
+          onLoadMore={onLoadMore}
+        />
+      )}
       <div ref={ringRef} className="mp-ring" />
     </div>
   )

@@ -47,6 +47,7 @@ import {
   getPackDetail,
   getPdfSplitJob,
   listMaterialPacks,
+  listPackCounts,
   listUploadLinks,
   ocrImage,
   renamePack,
@@ -84,13 +85,50 @@ beforeEach(() => {
 })
 
 describe('收件箱资源封装', () => {
-  it('listMaterialPacks：固定来源（手动+客户链接）+ has_attachments + limit 查询参数（收件箱里筛出材料包）', async () => {
+  it('listMaterialPacks：固定来源（手动+客户链接）+ has_attachments + pack_status + limit=50，signal 透传', async () => {
     const inbox = client('/api/v1/inbox')
     inbox.get.mockReturnValueOnce(respond([]))
-    await listMaterialPacks()
+    const ac = new AbortController()
+    await listMaterialPacks({ status: 'todo' }, ac.signal)
     expect(inbox.get).toHaveBeenCalledWith('messages', {
-      searchParams: { source_type: 'manual_upload,client_upload', has_attachments: 'true', limit: '500' },
+      searchParams: {
+        source_type: 'manual_upload,client_upload',
+        has_attachments: 'true',
+        pack_status: 'todo',
+        limit: '50',
+      },
+      signal: ac.signal,
     })
+  })
+
+  it('listMaterialPacks：有 cursor 才带上 cursor，limit 可覆盖', async () => {
+    const inbox = client('/api/v1/inbox')
+    inbox.get.mockReturnValue(respond([]))
+    const ac = new AbortController()
+    await listMaterialPacks({ status: 'done', cursor: '2026-10-01 10:00:00|7', limit: 20 }, ac.signal)
+    expect(inbox.get).toHaveBeenCalledWith('messages', {
+      searchParams: {
+        source_type: 'manual_upload,client_upload',
+        has_attachments: 'true',
+        pack_status: 'done',
+        limit: '20',
+        cursor: '2026-10-01 10:00:00|7',
+      },
+      signal: ac.signal,
+    })
+    // 无 cursor 时不发这个键（否则后端收到空游标可能拒绝/从头开始）
+    await listMaterialPacks({ status: 'filed' })
+    const [, opts] = inbox.get.mock.calls[1]! as [string, { searchParams: Record<string, string> }]
+    expect(opts.searchParams).not.toHaveProperty('cursor')
+  })
+
+  it('listPackCounts：GET pack-counts，signal 透传', async () => {
+    const inbox = client('/api/v1/inbox')
+    const counts = { total: 5, todo: 2, done: 2, filed: 1 }
+    inbox.get.mockReturnValueOnce(respond(counts))
+    const ac = new AbortController()
+    await expect(listPackCounts(ac.signal)).resolves.toEqual(counts)
+    expect(inbox.get).toHaveBeenCalledWith('pack-counts', { signal: ac.signal })
   })
 
   it('getPackDetail 走 GET、deletePack 走 DELETE，同拼 messages/:id 路径', async () => {

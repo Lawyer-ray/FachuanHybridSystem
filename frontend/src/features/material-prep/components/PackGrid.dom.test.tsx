@@ -304,3 +304,72 @@ describe('PackGrid：空态', () => {
     unmount()
   })
 })
+
+describe('PackGrid：分页脚', () => {
+  it('有 onLoadMore 且非空：渲染「加载更多」在网格与 ring 之间，点击触发回调', () => {
+    const onLoadMore = vi.fn()
+    const { container, unmount } = renderGrid({ packs: [pack(1)], hasMore: true, onLoadMore })
+    const button = screen.getByRole('button', { name: '加载更多' })
+    fireEvent.click(button)
+    expect(onLoadMore).toHaveBeenCalledTimes(1)
+
+    // 分页脚在根容器内、网格外，且在 ring 之前（不占网格列）
+    const root = container.firstElementChild as HTMLElement
+    const pager = button.parentElement!
+    expect(pager.parentElement).toBe(root)
+    expect(root.lastElementChild!.className).toContain('mp-ring')
+    expect(pager.nextElementSibling).toBe(root.lastElementChild)
+    unmount()
+  })
+
+  it('isLoadingMore：按钮显示「加载中…」且禁用', () => {
+    const { unmount } = renderGrid({
+      packs: [pack(1)],
+      hasMore: true,
+      isLoadingMore: true,
+      onLoadMore: vi.fn(),
+    })
+    const button = screen.getByRole('button', { name: '加载中…' }) as HTMLButtonElement
+    expect(button.disabled).toBe(true)
+    unmount()
+  })
+
+  it('loadMoreError：显示失败条与文案，重试按钮可继续加载', () => {
+    const onLoadMore = vi.fn()
+    const { unmount } = renderGrid({
+      packs: [pack(1)],
+      hasMore: true,
+      loadMoreError: new Error('网络断开'),
+      onLoadMore,
+    })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain('加载更多失败：网络断开')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(onLoadMore).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('hasMore=false：显示「已全部加载 N 条」', () => {
+    const { unmount } = renderGrid({
+      packs: [pack(1), pack(2)],
+      hasMore: false,
+      onLoadMore: vi.fn(),
+    })
+    expect(screen.getByText('已全部加载 2 条')).toBeTruthy()
+    unmount()
+  })
+
+  it('未传 onLoadMore（未接入分页）时不渲染分页脚', () => {
+    const { unmount } = renderGrid({ packs: [pack(1)] })
+    expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull()
+    expect(document.body.textContent).not.toContain('已全部加载')
+    unmount()
+  })
+
+  it('空态不渲染分页脚（即使传了 onLoadMore）', () => {
+    const { unmount } = renderGrid({ packs: [], hasMore: true, onLoadMore: vi.fn() })
+    expect(screen.queryByRole('button', { name: '加载更多' })).toBeNull()
+    expect(document.body.textContent).not.toContain('已全部加载')
+    unmount()
+  })
+})

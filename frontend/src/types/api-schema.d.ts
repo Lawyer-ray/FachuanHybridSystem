@@ -7996,6 +7996,9 @@ export interface paths {
          *     消费的 15 个字段，实测全量 492 行 481.1 KB → 325.3 KB，-32.4%）。响应体仍是裸数组，
          *     不带 ``slim`` 时**逐字节不变**（仍由 ``response=list[InboxMessageOut]``
          *     序列化整个 QuerySet）。正文本来就不在本接口：详情正文走 ``GET /messages/{id}``。
+         *
+         *     ``pack_status``：按材料包三态（``todo`` / ``done`` / ``filed``，缺省与未知值归
+         *     ``todo``）过滤；非法值抛 ``ValidationException(code='INBOX_BAD_PACK_STATUS')``。
          */
         get: operations["apps_message_hub_api_inbox_api_list_messages"];
         put?: never;
@@ -8022,6 +8025,30 @@ export interface paths {
          *     一次聚合查询，没有行级序列化，可以用来替代「为了数数先拉 200 行列表」。
          */
         get: operations["apps_message_hub_api_inbox_api_count_inbox_messages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inbox/pack-counts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pack Counts
+         * @description 材料包三态计数（前端桌面三态页签角标用）。
+         *
+         *     只统计材料包（``manual_upload`` / ``client_upload`` 且带附件），口径与
+         *     ``GET /messages?source_type=manual_upload,client_upload&has_attachments=true``
+         *     共用 ``filter_inbox_messages``；一次聚合查询返回 total / todo / done / filed。
+         */
+        get: operations["apps_message_hub_api_inbox_api_get_pack_counts"];
         put?: never;
         post?: never;
         delete?: never;
@@ -25427,6 +25454,35 @@ export interface components {
             total: number;
             /** Unread */
             unread: number;
+        };
+        /**
+         * PackCountsOut
+         * @description 材料包三态计数（前端桌面三态页签角标用）。
+         *
+         *     口径与 ``InboxMessageOut.resolve_status`` 一致：``draft_state.status`` 缺失 /
+         *     为 null / 未知值都归 ``todo``；三态互斥且之和等于 ``total``。
+         */
+        PackCountsOut: {
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+            /**
+             * Todo
+             * @default 0
+             */
+            todo: number;
+            /**
+             * Done
+             * @default 0
+             */
+            done: number;
+            /**
+             * Filed
+             * @default 0
+             */
+            filed: number;
         };
         /**
          * InboxMessageDetailOut
@@ -45353,6 +45409,7 @@ export interface operations {
                 has_attachments?: boolean | null;
                 unread_only?: boolean;
                 search?: string | null;
+                pack_status?: string | null;
                 limit?: number;
                 offset?: number;
                 cursor?: string | null;
@@ -45382,6 +45439,7 @@ export interface operations {
                 source_type?: string | null;
                 has_attachments?: boolean | null;
                 search?: string | null;
+                pack_status?: string | null;
             };
             header?: never;
             path?: never;
@@ -45396,6 +45454,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["InboxCountsOut"];
+                };
+            };
+        };
+    };
+    apps_message_hub_api_inbox_api_get_pack_counts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PackCountsOut"];
                 };
             };
         };
@@ -55281,4 +55359,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: 196c54d00b9e08ebbab12a47c3276760792a028d7160fc6ec4435826ddc1d46e
+// openapi-json-sha256: a2dcc39a3d0933b8b07cf0d4dd78354319e297e8e46ea4ad9a84c466c0f99d8b

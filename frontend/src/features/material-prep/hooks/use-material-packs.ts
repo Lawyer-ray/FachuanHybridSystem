@@ -1,5 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { deletePack, listMaterialPacks, renamePack, setPackStatusRemote, uploadPack } from '../api'
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  PACK_PAGE_SIZE,
+  deletePack,
+  listMaterialPacks,
+  listPackCounts,
+  renamePack,
+  setPackStatusRemote,
+  uploadPack,
+  type PackCounts,
+} from '../api'
+import { inboxCursorOf } from '../inbox/api'
 import type { AssignInfo, PackStatus } from '../types'
 
 /**
@@ -11,15 +21,41 @@ import type { AssignInfo, PackStatus } from '../types'
  */
 export const PACKS_KEY = ['inbox', 'material-packs']
 
-export function useMaterialPacks() {
-  return useQuery({
-    queryKey: PACKS_KEY,
-    queryFn: listMaterialPacks,
+/**
+ * 材料包列表（按三态页签分开缓存，keyset 游标分页）。
+ *
+ * 每页 50 条、游标是上一页最后一条的 `received_at|id`，与本页 `useInboxList`
+ * 同一套约定；queryKey 不含 cursor（cursor 是 pageParam），翻页只追加 pages，
+ * 不会把已加载的前页丢掉。不满一页即为末页（后端不额外回 total / has_more）。
+ */
+export function useMaterialPacks(status: PackStatus) {
+  return useInfiniteQuery({
+    queryKey: [...PACKS_KEY, status],
+    queryFn: ({ pageParam, signal }) =>
+      listMaterialPacks({ status, limit: PACK_PAGE_SIZE, cursor: pageParam }, signal),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) =>
+      lastPage.length < PACK_PAGE_SIZE ? undefined : inboxCursorOf(lastPage),
     staleTime: 30_000,
     // 收件箱是低频变化的慢数据（材料只在上传/判卷时才变），切回窗口不必重拉——
     // 有意偏离全站默认值（use-material-packs.dom.test.tsx 对此行为有断言），勿随手删
     refetchOnWindowFocus: false,
   })
+}
+
+/**
+ * 材料包三态计数（页签角标）：走独立聚合接口，不能从分页列表推导——
+ * 分页后 `pages.flat().length` 只是已加载的几页，切页签还会各算各的。
+ * queryKey 放在 PACKS_KEY 前缀下，四个 mutation 失效 PACKS_KEY 时一并刷新。
+ */
+export function usePackCounts(): PackCounts {
+  const { data } = useQuery({
+    queryKey: [...PACKS_KEY, 'counts'],
+    queryFn: ({ signal }) => listPackCounts(signal),
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  })
+  return data ?? { total: 0, todo: 0, done: 0, filed: 0 }
 }
 
 export function useCreatePack() {

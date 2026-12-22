@@ -25,7 +25,16 @@ beforeEach(resetDeskPageMocks)
 
 describe('DeskPage：加载态布局', () => {
   it('loading 占位与空态同构（虚线容器 + 水平垂直居中），不贴左', () => {
-    hookMock.useMaterialPacks.mockReturnValue({ data: undefined, isLoading: true, error: null })
+    hookMock.useMaterialPacks.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isLoadingError: false,
+      error: null,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      isFetchNextPageError: false,
+      fetchNextPage: vi.fn(),
+    })
     hookMock.useCreatePack.mockReturnValue({ mutateAsync: vi.fn(async () => ({})) })
     hookMock.useJudgePack.mockReturnValue({ mutateAsync: vi.fn(async () => ({})) })
     hookMock.useDeletePack.mockReturnValue({ mutateAsync: vi.fn(async () => ({})), isPending: false })
@@ -73,6 +82,57 @@ describe('DeskPage：页签过滤与计数', () => {
     setup(null)
     const { unmount } = renderDesk()
     expect(ui.tabs!.counts).toEqual({ inbox: 0, todo: 0, done: 0, filed: 0 })
+    unmount()
+  })
+
+  it('三态角标取独立计数接口，不是从已加载的那一页推导', () => {
+    setup([pack(1, 'todo')])
+    // 分页列表只加载了一页（1 条），计数接口回的是全量数字
+    hookMock.usePackCounts.mockReturnValue({ total: 300, todo: 200, done: 60, filed: 40 })
+    const { unmount } = renderDesk()
+    expect(ui.tabs!.counts).toEqual({ inbox: 0, todo: 200, done: 60, filed: 40 })
+    unmount()
+  })
+})
+
+describe('DeskPage：材料包分页接线', () => {
+  it('按当前页签取数，并把加载更多状态透传给网格（首屏错与翻页错分开）', () => {
+    setup([pack(1, 'todo')])
+    const fetchNextPage = vi.fn()
+    hookMock.useMaterialPacks.mockReturnValue({
+      data: { pages: [[pack(1, 'todo')]] },
+      isLoading: false,
+      isLoadingError: false,
+      error: null,
+      hasNextPage: true,
+      isFetchingNextPage: true,
+      isFetchNextPageError: false,
+      fetchNextPage,
+    })
+    const { unmount } = renderDesk()
+    expect(hookMock.useMaterialPacks).toHaveBeenCalledWith('todo')
+    expect(ui.grid).toMatchObject({ hasMore: true, isLoadingMore: true, loadMoreError: null })
+    ui.grid!.onLoadMore!()
+    expect(fetchNextPage).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('翻页失败只落到 loadMoreError，不清空已加载列表（不抬成整块 error）', () => {
+    setup([pack(1, 'todo')])
+    const loadMoreError = new Error('翻页失败')
+    hookMock.useMaterialPacks.mockReturnValue({
+      data: { pages: [[pack(1, 'todo')]] },
+      isLoading: false,
+      isLoadingError: false,
+      error: loadMoreError,
+      hasNextPage: true,
+      isFetchingNextPage: false,
+      isFetchNextPageError: true,
+      fetchNextPage: vi.fn(),
+    })
+    const { unmount, getByText } = renderDesk()
+    expect(getByText('GRID:1')).toBeTruthy()
+    expect(ui.grid!.loadMoreError).toBe(loadMoreError)
     unmount()
   })
 })

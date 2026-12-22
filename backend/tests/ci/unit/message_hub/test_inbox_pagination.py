@@ -29,10 +29,10 @@ class _AdminRequest:
         self.user = type("_U", (), {"id": 1, "is_admin": True, "is_superuser": True, "is_authenticated": True})()
 
 
-def _source() -> MessageSource:
+def _source(source_type: str = "imap") -> MessageSource:
     return MessageSource.objects.create(
-        source_type="imap",
-        display_name="邮箱（分页测试）",
+        source_type=source_type,
+        display_name="邮箱（分页测试）" if source_type == "imap" else "材料包（分页测试）",
         credential=None,
         is_enabled=True,
         sync_since=timezone.now(),
@@ -50,8 +50,27 @@ def _msg(source: MessageSource, msg_id: str, *, received_at: datetime | None = N
     )
 
 
-def _page(limit: int, cursor: str | None = None) -> list[dict[str, Any]]:
-    rows = list_messages(_AdminRequest(), limit=limit, cursor=cursor, slim=True)
+def _pack_msg(
+    source: MessageSource,
+    msg_id: str,
+    *,
+    draft_state: dict[str, Any],
+    received_at: datetime | None = None,
+    has_attachments: bool = True,
+) -> InboxMessage:
+    return InboxMessage.objects.create(
+        source=source,
+        message_id=msg_id,
+        subject=f"材料包 {msg_id}",
+        sender="上传人 <u@example.com>",
+        received_at=received_at or timezone.now(),
+        has_attachments=has_attachments,
+        draft_state=draft_state,
+    )
+
+
+def _page(limit: int, cursor: str | None = None, **filters: Any) -> list[dict[str, Any]]:
+    rows = list_messages(_AdminRequest(), limit=limit, cursor=cursor, slim=True, **filters)
     import json
 
     return json.loads(rows.content)  # type: ignore[attr-defined]
@@ -129,6 +148,54 @@ class TestInboxCountsEndpoint:
 
 
 @pytest.mark.django_db
+class TestPackStatusFilter:
+    def test_pack_status_filters_three_states(self) -> None:
+        source = _source(source_type="manual_upload")
+        empty = _pack_msg(source, "ps-empty", draft_state={})
+        todo = _pack_msg(source, "ps-todo", draft_state={"status": "todo"})
+        done = _pack_msg(source, "ps-done", draft_state={"status": "done"})
+        filed = _pack_msg(source, "ps-filed", draft_state={"status": "filed"})
+        weird = _pack_msg(source, "ps-weird", draft_state={"status": "weird"})
+        base = {"source_type": "manual_upload", "has_attachments": True}
+
+        assert {r["id"] for r in _page(100, pack_status="todo", **base)} == {empty.id, todo.id, weird.id}
+        assert {r["id"] for r in _page(100, pack_status="done", **base)} == {done.id}
+        assert {r["id"] for r in _page(100, pack_status="filed", **base)} == {filed.id}
+        assert {r["id"] for r in _page(100, **base)} == {empty.id, todo.id, done.id, filed.id, weird.id}
+
+    def test_pack_status_cursor_pagination_covers_all_todo(self) -> None:
+        source = _source(source_type="manual_upload")
+        base = datetime(2026, 1, 1, 10, 0, tzinfo=UTC)
+        todo_ids: set[int] = set()
+        for i in range(5):
+            state = {} if i % 2 == 0 else {"status": "todo"}
+            todo_ids.add(_pack_msg(source, f"pc{i}", draft_state=state, received_at=base.replace(minute=i)).id)
+        _pack_msg(source, "pc-done", draft_state={"status": "done"}, received_at=base.replace(minute=10))
+        _pack_msg(source, "pc-filed", draft_state={"status": "filed"}, received_at=base.replace(minute=11))
+        filters = {"source_type": "manual_upload", "has_attachments": True, "pack_status": "todo"}
+
+        page1 = _page(2, **filters)
+        page2 = _page(2, _cursor_of(page1[-1]), **filters)
+        page3 = _page(2, _cursor_of(page2[-1]), **filters)
+        assert [len(page1), len(page2), len(page3)] == [2, 2, 1]
+
+        ids = [r["id"] for r in page1 + page2 + page3]
+        assert len(ids) == len(set(ids)) == len(todo_ids)
+        assert set(ids) == todo_ids
+
+    def test_invalid_pack_status_raises_validation_exception(self) -> None:
+        from apps.core.exceptions import ValidationException
+
+        with pytest.raises(ValidationException) as exc:
+            list_messages(_AdminRequest(), pack_status="bogus")
+        assert exc.value.code == "INBOX_BAD_PACK_STATUS"
+
+        with pytest.raises(ValidationException) as exc_count:
+            count_inbox_messages(_AdminRequest(), pack_status="bogus")
+        assert exc_count.value.code == "INBOX_BAD_PACK_STATUS"
+
+
+@pytest.mark.django_db
 class TestReturnedFilingDedupe:
     def test_one_row_per_message_prefers_filed_then_needs_confirm(self) -> None:
         from apps.message_hub.services.inbox_access import visible_sources_qs
@@ -192,3 +259,40 @@ class TestInboxCountsHttp:
         resp = client.get("/api/v1/inbox/messages/counts", {"source_type": "imap"})
         assert resp.status_code == 200
         assert resp.json() == {"total": 2, "unread": 1}
+
+
+@pytest.mark.django_db
+class TestPackCountsHttp:
+    def test_pack_counts_endpoint_via_http(self) -> None:
+        firm = LawFirm.objects.create(name="材料包计数测试律所")
+        user = Lawyer.objects.create_user(
+            username="pack_counts_user",
+            password="x",
+            is_admin=True,
+            is_superuser=True,
+            law_firm=firm,
+        )
+        client = Client(HTTP_HOST="127.0.0.1")
+        client.force_login(user)
+        cred = AccountCredential.objects.create(
+            lawyer=user, site_name="邮箱", account="pack@example.com", password="enc"  # pragma: allowlist secret
+        )
+        source = MessageSource.objects.create(
+            source_type="manual_upload",
+            display_name="材料包（计数测试）",
+            credential=cred,
+            is_enabled=True,
+            sync_since=timezone.now(),
+        )
+        _pack_msg(source, "pack-empty", draft_state={})
+        _pack_msg(source, "pack-todo", draft_state={"status": "todo"})
+        _pack_msg(source, "pack-done", draft_state={"status": "done"})
+        _pack_msg(source, "pack-filed", draft_state={"status": "filed"})
+        _pack_msg(source, "pack-weird", draft_state={"status": "weird"})
+        # 不算材料包：无附件 / 非材料包来源
+        _pack_msg(source, "pack-no-attach", draft_state={}, has_attachments=False)
+        _pack_msg(_source(), "pack-imap", draft_state={})
+
+        resp = client.get("/api/v1/inbox/pack-counts")
+        assert resp.status_code == 200
+        assert resp.json() == {"total": 5, "todo": 3, "done": 1, "filed": 1}

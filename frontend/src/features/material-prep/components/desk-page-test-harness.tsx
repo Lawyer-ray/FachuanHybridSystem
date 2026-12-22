@@ -13,9 +13,11 @@ import { vi } from 'vitest'
 
 const hookMock = vi.hoisted(() => ({
   useMaterialPacks: vi.fn(),
+  usePackCounts: vi.fn(),
   useCreatePack: vi.fn(),
   useJudgePack: vi.fn(),
   useDeletePack: vi.fn(),
+  useRenamePack: vi.fn(),
   useInboxCounts: vi.fn((_params?: { source?: string; search?: string }) => ({ total: 0, unread: 0 })),
   useInboxList: vi.fn(),
 }))
@@ -84,7 +86,15 @@ const ui = vi.hoisted(() => ({
     /** 页签行右侧的插槽节点（「回传件待核对」从这里进去） */
     rightSlot?: unknown
   },
-  grid: null as null | { packs: Array<{ id: number }>; leaving: Record<number, string>; viewMode?: string },
+  grid: null as null | {
+    packs: Array<{ id: number }>
+    leaving: Record<number, string>
+    viewMode?: string
+    hasMore?: boolean
+    isLoadingMore?: boolean
+    loadMoreError?: unknown
+    onLoadMore?: () => void
+  },
   gridCbs: null as null | Record<string, (...a: unknown[]) => void>,
   inbox: null as null | Record<string, unknown>,
   drop: null as null | { onFiles: (f: FileList | null) => Promise<void>; uploading: boolean; dragging: boolean },
@@ -211,7 +221,26 @@ export function pack(id: number, status: 'todo' | 'done' | 'filed') {
 }
 
 export function setup(packs: unknown[] | null, over: { create?: unknown; judge?: unknown; del?: unknown } = {}) {
-  hookMock.useMaterialPacks.mockReturnValue({ data: packs, isLoading: false, error: null })
+  // 列表按页签取数（infinite query）：每个 status 只返回属于它的那一页
+  hookMock.useMaterialPacks.mockImplementation((status: string) => ({
+    data: {
+      pages: [packs === null ? [] : packs.filter((p) => (p as { status?: string }).status === status)],
+    },
+    isLoading: false,
+    isLoadingError: false,
+    error: null,
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    isFetchNextPageError: false,
+    fetchNextPage: vi.fn(),
+  }))
+  const list = packs ?? []
+  hookMock.usePackCounts.mockReturnValue({
+    total: list.length,
+    todo: list.filter((p) => (p as { status?: string }).status === 'todo').length,
+    done: list.filter((p) => (p as { status?: string }).status === 'done').length,
+    filed: list.filter((p) => (p as { status?: string }).status === 'filed').length,
+  })
   const mutateAsync = vi.fn(() => Promise.resolve({}))
   hookMock.useCreatePack.mockReturnValue({ mutateAsync: (over.create as never) ?? mutateAsync })
   hookMock.useJudgePack.mockReturnValue({ mutateAsync: (over.judge as never) ?? mutateAsync })
@@ -286,6 +315,7 @@ export function resetDeskPageMocks(): void {
   keyboardMock.useDeskKeyboard.mockClear()
   navSpy.navigate.mockClear()
   hookMock.useInboxCounts.mockReturnValue({ total: 0, unread: 0 })
+  hookMock.usePackCounts.mockReturnValue({ total: 0, todo: 0, done: 0, filed: 0 })
   hookMock.useInboxList.mockReturnValue({ data: { pages: [[]] }, isLoading: false, error: null, refetch: vi.fn() })
   syncMock.useSyncSources.mockReturnValue({
     state: 'idle',

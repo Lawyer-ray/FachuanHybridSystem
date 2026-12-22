@@ -29,6 +29,7 @@ import {
   type ListInboxParams,
 } from '../api'
 import type { InboxRow, InboxSourceFilter } from '../types'
+import { refreshInboxList } from './refresh-inbox-list'
 
 /**
  * 收件箱列表（keyset 游标分页，底部「加载更多」）。
@@ -148,7 +149,7 @@ export function useConvertToPack() {
     mutationFn: (id: number) => convertToPack(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['inbox'] })
-      void qc.invalidateQueries({ queryKey: INBOX_LIST_KEY })
+      void refreshInboxList(qc)
       void qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY })
       void qc.invalidateQueries({ queryKey: ['home-inbox'] })
     },
