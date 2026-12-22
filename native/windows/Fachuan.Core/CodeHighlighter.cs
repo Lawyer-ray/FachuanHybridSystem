@@ -59,17 +59,30 @@ public static class CodeHighlighter
         var n = code.Length;
         var i = 0;
 
+        // Buffer same-kind runs in a StringBuilder: the old record `with` concatenation was O(k^2)
+        // per contiguous run (long comments/strings in streaming code blocks).
+        var pending = new System.Text.StringBuilder();
+        CodeTokenKind? pendingKind = null;
+        void Flush()
+        {
+            if (pendingKind is { } k && pending.Length > 0)
+            {
+                tokens.Add(new CodeToken(pending.ToString(), k));
+            }
+            pending.Clear();
+            pendingKind = null;
+        }
         void Emit(string text, CodeTokenKind kind)
         {
             if (text.Length == 0) return;
-            if (tokens.Count > 0 && tokens[^1].Kind == kind)
+            if (pendingKind == kind)
             {
-                tokens[^1] = tokens[^1] with { Text = tokens[^1].Text + text };
+                pending.Append(text);
+                return;
             }
-            else
-            {
-                tokens.Add(new CodeToken(text, kind));
-            }
+            Flush();
+            pendingKind = kind;
+            pending.Append(text);
         }
 
         while (i < n)
@@ -193,6 +206,7 @@ public static class CodeHighlighter
             Emit(c.ToString(), CodeTokenKind.Plain);
             i++;
         }
+        Flush();
 
         return tokens;
     }

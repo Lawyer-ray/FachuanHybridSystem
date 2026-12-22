@@ -15,6 +15,9 @@ public sealed class ThemeService
     private readonly Window _window;
     private readonly Microsoft.UI.System.ThemeSettings? _systemTheme;
     private Windows.Foundation.TypedEventHandler<Microsoft.UI.System.ThemeSettings, object>? _systemThemeHandler;
+    private readonly Dictionary<(string Theme, string Key), Brush> _brushCache = new();
+    private static readonly Brush TransparentBrush = new SolidColorBrush(Colors.Transparent);
+    private FontFamily? _monoFont;
 
     /// <summary>Raised when Windows contrast theme / system high-contrast state changes.</summary>
     public event Action? SystemThemeChanged;
@@ -30,6 +33,7 @@ public sealed class ThemeService
             {
                 _root.DispatcherQueue.TryEnqueue(() =>
                 {
+                    _brushCache.Clear();
                     ApplyCaptionButtons();
                     SystemThemeChanged?.Invoke();
                 });
@@ -168,23 +172,32 @@ public sealed class ThemeService
         {
             var resources = Application.Current.Resources;
             var themeKey = ResolveThemeKey();
+            // Cache by (resolved theme, key): each streaming patch builds rows that query the same
+            // handful of tokens, and walking merged dictionaries every time is measurable.
+            if (themeKey != null && _brushCache.TryGetValue((themeKey, key), out var cached))
+            {
+                return cached;
+            }
             if (themeKey != null && TryLookupInTheme(resources, themeKey, key, out var brush) && brush != null)
             {
+                if (themeKey != null) _brushCache[(themeKey, key)] = brush;
                 return brush;
             }
             if (resources.TryGetValue(key, out var direct) && direct is Brush directBrush)
             {
+                if (themeKey != null) _brushCache[(themeKey, key)] = directBrush;
                 return directBrush;
             }
             if (TryLookupInTheme(resources, "Light", key, out var lightBrush) && lightBrush != null)
             {
+                if (themeKey != null) _brushCache[(themeKey, key)] = lightBrush;
                 return lightBrush;
             }
         }
         catch (Exception)
         {
         }
-        return new SolidColorBrush(Colors.Transparent);
+        return TransparentBrush;
     }
 
     /// <summary>
@@ -223,7 +236,7 @@ public sealed class ThemeService
         return false;
     }
 
-    public FontFamily MonoFont =>
+    public FontFamily MonoFont => _monoFont ??=
         Application.Current.Resources.TryGetValue("FachuanMono", out var f) && f is FontFamily ff
             ? ff
             : new FontFamily("Consolas");

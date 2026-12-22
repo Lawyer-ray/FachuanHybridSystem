@@ -40,6 +40,7 @@ public sealed partial class BotChatView : UserControl
     private bool _questionDialogOpen;
     private string _transientStatus = "";
     private string _lastAnnouncedError = "";
+    private int _lastScrolledLength = -1;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
 
     public event Action<string>? SessionTitleChanged;
@@ -199,6 +200,7 @@ public sealed partial class BotChatView : UserControl
         MessagePanel.Children.Clear();
         _streamingHandles.Clear();
         _lastStreamingId = null;
+        _lastScrolledLength = -1;
 
         var messages = _store.GetMessagesSnapshot();
         if (messages.Count == 0)
@@ -325,7 +327,13 @@ public sealed partial class BotChatView : UserControl
 
         if (_stickToBottom)
         {
-            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up).
+            var delta = visible.Length - _lastScrolledLength;
+            if (visible.Length >= full.Length || delta < 0 || delta >= 24)
+            {
+                _lastScrolledLength = visible.Length;
+                MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+            }
         }
         else
         {

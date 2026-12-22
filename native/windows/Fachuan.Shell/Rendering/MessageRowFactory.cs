@@ -43,6 +43,7 @@ public sealed class MessageRowFactory
     private readonly ThemeService _theme;
     private readonly MarkdownRenderer _markdown;
     private readonly MessageRowCallbacks _callbacks;
+    private static readonly BitmapImage MarkImage = new(new Uri("ms-appx:///Assets/FachuanMark.png"));
 
     public MessageRowFactory(ThemeService theme, MarkdownRenderer markdown, MessageRowCallbacks callbacks)
     {
@@ -61,7 +62,7 @@ public sealed class MessageRowFactory
         };
         panel.Children.Add(new Image
         {
-            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Source = MarkImage,
             Width = 48,
             Height = 48,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -250,7 +251,7 @@ public sealed class MessageRowFactory
 
         var orb = new Image
         {
-            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Source = MarkImage,
             Width = 24,
             Height = 24,
             VerticalAlignment = VerticalAlignment.Top,
