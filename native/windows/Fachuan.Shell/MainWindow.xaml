@@ -61,5 +61,15 @@
             <!-- Web panel (edge-to-edge WebView2) is created lazily in code-behind so its XAML
                  is not parsed before the first frame. -->
         </Grid>
+
+        <!-- Single app-level Polite live region for screen-reader status announcements.
+             Must stay in the visual tree (not Collapsed) and outside MainRoot/MessagePanel. -->
+        <TextBlock x:Name="LiveRegion" Grid.Row="1"
+                   Width="1" Height="1" Opacity="0"
+                   HorizontalAlignment="Left" VerticalAlignment="Top"
+                   IsTabStop="False" IsHitTestVisible="False"
+                   AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.Name="状态播报"
+                   AutomationProperties.AutomationId="FachuanLiveRegion" />
     </Grid>
 </Window>

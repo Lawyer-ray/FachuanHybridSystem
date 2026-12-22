@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace Fachuan.Shell.Services;
 
@@ -19,12 +20,14 @@ public sealed class DialogService : IDisposable
         _root = root;
     }
 
-    public async Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
+    public async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, Action? focusFallback = null)
     {
         await _gate.WaitAsync();
+        object? previousFocus = null;
         try
         {
             if (_root.XamlRoot == null) return ContentDialogResult.None;
+            previousFocus = FocusManager.GetFocusedElement(_root.XamlRoot);
             dialog.XamlRoot = _root.XamlRoot;
             dialog.RequestedTheme = _root.ActualTheme;
             return await dialog.ShowAsync();
@@ -36,6 +39,22 @@ public sealed class DialogService : IDisposable
         }
         finally
         {
+            // WinUI restores focus to the pre-dialog element only if it still exists; theme changes
+            // inside Settings rebuild the message list, so restore explicitly or use the fallback.
+            try
+            {
+                if (previousFocus is Control control && control.IsLoaded && control.Visibility == Visibility.Visible)
+                {
+                    control.Focus(FocusState.Programmatic);
+                }
+                else
+                {
+                    focusFallback?.Invoke();
+                }
+            }
+            catch (Exception)
+            {
+            }
             _gate.Release();
         }
     }

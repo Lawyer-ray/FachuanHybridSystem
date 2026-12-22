@@ -19,9 +19,11 @@ public static class SettingsDialog
         AppSettings settings,
         string apiBaseUrl,
         string webUrl,
-        Action onThemeChanged)
+        Action onThemeChanged,
+        Action? focusFallback = null)
     {
         var appearance = new RadioButtons { MaxColumns = 3 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(appearance, "外观");
         appearance.Items.Add("跟随系统");
         appearance.Items.Add("浅色");
         appearance.Items.Add("深色");
@@ -36,6 +38,7 @@ public static class SettingsDialog
             settings.Save();
             if (dialogRef != null) dialogRef.RequestedTheme = theme.ActualTheme;
             onThemeChanged();
+            ScreenReaderService.Announce($"外观已切换为{appearance.SelectedItem}");
         };
 
         var notifyToggle = new ToggleSwitch
@@ -49,6 +52,7 @@ public static class SettingsDialog
         {
             settings.NotificationsEnabled = notifyToggle.IsOn;
             settings.Save();
+            ScreenReaderService.Announce(notifyToggle.IsOn ? "桌面通知已开启" : "桌面通知已关闭");
         };
 
         var openLogsBtn = new Button
@@ -105,6 +109,6 @@ public static class SettingsDialog
             DefaultButton = ContentDialogButton.Primary,
         };
         dialogRef = dialog;
-        await dialogs.ShowAsync(dialog);
+        await dialogs.ShowAsync(dialog, focusFallback);
     }
 }

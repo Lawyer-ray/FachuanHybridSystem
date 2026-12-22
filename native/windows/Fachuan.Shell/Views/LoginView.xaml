@@ -43,7 +43,8 @@
                     <TextBlock Text="密码" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
                     <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown" />
 
-                    <TextBlock x:Name="LoginError" Foreground="{ThemeResource FachuanRedFg}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+                    <TextBlock x:Name="LoginError" Foreground="{ThemeResource FachuanRedFg}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed"
+                               AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="登录错误" />
 
                     <Button x:Name="LoginButton" HorizontalAlignment="Stretch" Height="44" Margin="0,10,0,0"
                             Style="{StaticResource AccentButtonStyle}" Click="LoginButton_Click" CornerRadius="8"

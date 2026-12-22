@@ -39,6 +39,7 @@ public sealed partial class MainWindow : Window
         var settingsTask = AppSettings.LoadAsync();
         AppLogger.Info("window", "MainWindow ctor begin");
         InitializeComponent();
+        ScreenReaderService.Attach(LiveRegion);
         AppLogger.Info("window", "MainWindow InitializeComponent done");
         Title = "法穿SI Copilot";
 
@@ -336,6 +337,7 @@ public sealed partial class MainWindow : Window
         WebTabButton.Visibility = Visibility.Collapsed;
         StreamingIndicator.Visibility = Visibility.Collapsed;
         UpdateTaskbarProgress(false);
+        LoginView.FocusFirst();
     }
 
     private void EnterMain(LawyerUser user)
@@ -350,6 +352,7 @@ public sealed partial class MainWindow : Window
         var name = string.IsNullOrWhiteSpace(user.RealName) ? user.Username : user.RealName!;
         SidebarView.SetUser(name, Initial(name));
         ShowBotTab();
+        BotView.FocusComposer();
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
 
@@ -433,6 +436,11 @@ public sealed partial class MainWindow : Window
             if (evt == StoreEvent.StreamFinished)
             {
                 _notifications.Show("法穿 SI Copilot", "本轮回答已生成完成。", _windowActive);
+                var msgs = _store.GetMessagesSnapshot();
+                var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
+                ScreenReaderService.Announce(last?.Failed == true ? "回答未完成"
+                    : last?.Truncated == true ? "回答已中断"
+                    : "回答已完成");
             }
             else if (evt == StoreEvent.Approvals && _store.GetApprovalsSnapshot().Count > 0)
             {
@@ -485,7 +493,8 @@ public sealed partial class MainWindow : Window
     }
 
     private Task ShowSettingsAsync() =>
-        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh);
+        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
+            focusFallback: () => BotView.FocusComposer());
 
     // MARK: - Keyboard accelerators
 
@@ -502,6 +511,8 @@ public sealed partial class MainWindow : Window
     {
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
+        // Ctrl+K on the Web tab must switch back to Bot before focusing the collapsed sidebar.
+        if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
         // Ctrl+K must also reveal the sidebar if it was collapsed, otherwise the search box is unreachable.
         if (_sidebarCollapsed) ToggleSidebar();
         SidebarView.FocusSearch();

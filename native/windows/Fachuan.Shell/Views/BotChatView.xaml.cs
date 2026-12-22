@@ -6,6 +6,7 @@ using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -38,6 +39,7 @@ public sealed partial class BotChatView : UserControl
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
     private string _transientStatus = "";
+    private string _lastAnnouncedError = "";
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
 
     public event Action<string>? SessionTitleChanged;
@@ -148,6 +150,8 @@ public sealed partial class BotChatView : UserControl
         _store?.DismissError();
         RenderStatus();
     }
+
+    public void FocusComposer() => ComposerBox.Focus(FocusState.Programmatic);
 
     private void SyncSessionTitleAndDraft()
     {
@@ -507,6 +511,7 @@ public sealed partial class BotChatView : UserControl
                 MinHeight = 0,
             };
             ToolTipService.SetToolTip(removeBtn, "移除附件");
+            AutomationProperties.SetName(removeBtn, $"移除附件 {att.Filename}");
             removeBtn.Click += (_, _) => _store.RemoveAttachment(id);
 
             var chip = new Border
@@ -758,12 +763,19 @@ public sealed partial class BotChatView : UserControl
         var total = _store.ContextTotalTokens;
         ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
 
-        var err = _store.LastError;
-        ErrorBanner.Message = err ?? "";
-        ErrorBanner.IsOpen = !string.IsNullOrEmpty(err);
+        var err = _store.LastError ?? "";
+        ErrorBanner.Message = err;
+        ErrorBanner.IsOpen = err.Length > 0;
+        if (err != _lastAnnouncedError)
+        {
+            _lastAnnouncedError = err;
+            if (err.Length > 0) ScreenReaderService.Announce($"出错了：{err}");
+        }
 
         var streaming = _store.IsStreaming;
         SendButton.Content = streaming ? "停止" : "发送";
+        AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
+        ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送 (Ctrl+Enter)");
         AgentDropDown.IsEnabled = !streaming;
         ModelDropDown.IsEnabled = !streaming;
         ThinkingDropDown.IsEnabled = !streaming;
@@ -775,6 +787,7 @@ public sealed partial class BotChatView : UserControl
     {
         _transientStatus = message;
         RenderStatus();
+        ScreenReaderService.Announce(message);
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(3);
         timer.IsRepeating = false;
@@ -838,6 +851,7 @@ public sealed partial class BotChatView : UserControl
         if (_store == null || _approvalDialogOpen) return;
         var pending = _store.GetApprovalsSnapshot();
         if (pending.Count == 0) return;
+        ScreenReaderService.Announce($"工具 {pending[0].ToolName} 正在等待确认");
         AppLogger.RunSafe(() => ShowApprovalDialogAsync(pending[0]), "approval");
     }
 
@@ -908,6 +922,7 @@ public sealed partial class BotChatView : UserControl
         if (_store == null || _questionDialogOpen) return;
         var pending = _store.GetQuestionsSnapshot();
         if (pending.Count == 0) return;
+        ScreenReaderService.Announce($"有 {pending.Count} 个问题需要你回答");
         AppLogger.RunSafe(() => ShowQuestionDialogAsync(pending[0]), "question");
     }
 

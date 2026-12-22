@@ -1,3 +1,4 @@
+using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -22,9 +23,15 @@ public sealed partial class LoginView : UserControl
 
     public void SetError(string? message)
     {
-        LoginError.Text = message ?? "";
-        LoginError.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        var text = message ?? "";
+        // Show first, then assign: changing Text while Collapsed may not raise LiveRegionChanged.
+        LoginError.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+        LoginError.Text = "";
+        LoginError.Text = text;
+        if (text.Length > 0) ScreenReaderService.Announce($"登录失败：{text}");
     }
+
+    public void FocusFirst() => UsernameBox.Focus(FocusState.Programmatic);
 
     public void SetBusy(bool busy)
     {

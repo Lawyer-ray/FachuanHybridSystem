@@ -116,6 +116,7 @@ public sealed class MessageRowFactory
                     },
                 },
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, card.Label);
             btn.Click += (_, _) => _callbacks.OnQuickPrompt(card.Prompt);
             Grid.SetColumn(btn, idx * 2);
             grid.Children.Add(btn);
