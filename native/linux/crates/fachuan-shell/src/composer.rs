@@ -91,6 +91,8 @@ pub struct ComposerInner {
     send_label: RefCell<String>,
     context_text: RefCell<String>,
     chips_fingerprint: RefCell<String>,
+    /// 本地草稿菜单的上次渲染指纹，相同就不拆建菜单项（UX-229）。
+    local_drafts_fingerprint: RefCell<String>,
     mention_token: RefCell<Option<MentionToken>>,
     status_text: RefCell<String>,
 }
@@ -140,7 +142,13 @@ impl Composer {
         local_drafts_list.set_margin_bottom(6);
         local_drafts_list.set_margin_start(6);
         local_drafts_list.set_margin_end(6);
-        local_drafts_popover.set_child(Some(&local_drafts_list));
+        // 草稿多时限高 320px 并纵向滚动，避免菜单撑出屏幕（UX-229）。
+        let local_drafts_scroll = gtk4::ScrolledWindow::new();
+        local_drafts_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        local_drafts_scroll.set_propagate_natural_height(true);
+        local_drafts_scroll.set_max_content_height(320);
+        local_drafts_scroll.set_child(Some(&local_drafts_list));
+        local_drafts_popover.set_child(Some(&local_drafts_scroll));
         local_drafts_button.set_popover(Some(&local_drafts_popover));
         status_row.append(&status_spinner);
         status_row.append(&status_label);
@@ -310,6 +318,7 @@ impl Composer {
                 send_label: RefCell::new(String::new()),
                 context_text: RefCell::new(String::new()),
                 chips_fingerprint: RefCell::new(String::new()),
+                local_drafts_fingerprint: RefCell::new(String::new()),
                 mention_token: RefCell::new(None),
                 status_text: RefCell::new(String::new()),
             }),
@@ -1259,6 +1268,20 @@ impl Composer {
     /// 刷新「本地草稿 (N)」菜单：列出当前账号下未选中的本地草稿，点击切换（UX-226b）。
     fn refresh_local_drafts(&self) {
         let drafts = self.ctx.store.local_drafts();
+        // 指纹：条数 + 每条 (kind, 正文前 24 字, 有无附件)；相同就不拆建菜单项（UX-229）。
+        let mut fingerprint = format!("{}", drafts.len());
+        for draft in &drafts {
+            fingerprint.push('|');
+            fingerprint.push_str(draft.key.kind.map(|k| k.origin()).unwrap_or(""));
+            fingerprint.push(':');
+            fingerprint.push_str(&draft.text.chars().take(24).collect::<String>());
+            fingerprint.push(':');
+            fingerprint.push_str(if draft.attachments.is_empty() { "0" } else { "1" });
+        }
+        if *self.local_drafts_fingerprint.borrow() == fingerprint {
+            return;
+        }
+        self.local_drafts_fingerprint.replace(fingerprint);
         if drafts.is_empty() {
             self.local_drafts_button.set_visible(false);
             return;
@@ -1287,13 +1310,14 @@ impl Composer {
             let button = gtk4::Button::with_label(&format!("{scope_label} · {text}"));
             button.add_css_class("flat");
             button.set_halign(Align::Fill);
+            // 闭包只持 weak，避免 popover → list → 按钮 → 闭包 → popover 的强引用环（UX-229）。
             let weak = Rc::downgrade(&self.inner);
             let key = draft.key.clone();
-            let popover = self.local_drafts_popover.clone();
             button.connect_clicked(move |_| {
-                popover.popdown();
                 if let Some(inner) = weak.upgrade() {
-                    (inner.callbacks.on_select_local_draft)(key.clone());
+                    let composer = Composer { inner };
+                    composer.local_drafts_popover.popdown();
+                    (composer.callbacks.on_select_local_draft)(key.clone());
                 }
             });
             self.local_drafts_list.append(&button);
