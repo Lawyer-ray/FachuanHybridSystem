@@ -350,6 +350,9 @@ impl BotTab {
             on_pick_mention: Rc::new(|_: fachuan_core::mention::MentionCandidate| {}),
             on_changed: weak_cb0(&slot, BotTab::refresh_ui),
             on_notice: weak_cb(&slot, |bot, message: String| bot.show_notice(message)),
+            on_select_local_draft: weak_cb(&slot, |bot, key: fachuan_core::draft::DraftKey| {
+                bot.select_local_draft(key)
+            }),
         };
         let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
 
@@ -979,6 +982,14 @@ impl BotTab {
         }
         // begin_selection 已在锁内 flush；这里补投递只为覆盖它早退未 flush 的情形（UX-109c）。
         self.spawn_flush_if_dirty();
+        self.refresh_ui();
+    }
+
+    /// 切换到另一条本地草稿：先把当前输入写回旧草稿，再切选中并同步输入框（UX-226b）。
+    fn select_local_draft(&self, key: fachuan_core::draft::DraftKey) {
+        self.save_current_text_to_store();
+        self.ctx.store.select_local_draft(&key);
+        self.sync_composer_from_store();
         self.refresh_ui();
     }
 

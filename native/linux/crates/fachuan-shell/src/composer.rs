@@ -34,6 +34,8 @@ pub struct ComposerCallbacks {
     pub on_pick_mention: Rc<dyn Fn(MentionCandidate)>,
     pub on_changed: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
+    /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
+    pub on_select_local_draft: Rc<dyn Fn(fachuan_core::draft::DraftKey)>,
 }
 
 pub use fachuan_core::draft::DraftAttachment;
@@ -58,6 +60,9 @@ pub struct ComposerInner {
     status_spinner: gtk4::Spinner,
     status_label: gtk4::Label,
     revoke_button: gtk4::Button,
+    local_drafts_button: gtk4::MenuButton,
+    local_drafts_popover: gtk4::Popover,
+    local_drafts_list: gtk4::Box,
     agent_dropdown: gtk4::DropDown,
     agent_ids: RefCell<Vec<String>>,
     model_dropdown: gtk4::DropDown,
@@ -123,9 +128,24 @@ impl Composer {
         let revoke_button = gtk4::Button::with_label("撤回排队");
         revoke_button.add_css_class("flat");
         revoke_button.set_visible(false);
+        // 本地草稿入口：状态行末端的「本地草稿 (N)」菜单（UX-226b，对标 Apple BotChatView 的 draftStatus）。
+        let local_drafts_button = gtk4::MenuButton::new();
+        local_drafts_button.add_css_class("flat");
+        local_drafts_button.set_visible(false);
+        local_drafts_button
+            .set_tooltip_text(Some("切换到本账号下未选中的本地草稿"));
+        let local_drafts_popover = gtk4::Popover::new();
+        let local_drafts_list = gtk4::Box::new(Orientation::Vertical, 2);
+        local_drafts_list.set_margin_top(6);
+        local_drafts_list.set_margin_bottom(6);
+        local_drafts_list.set_margin_start(6);
+        local_drafts_list.set_margin_end(6);
+        local_drafts_popover.set_child(Some(&local_drafts_list));
+        local_drafts_button.set_popover(Some(&local_drafts_popover));
         status_row.append(&status_spinner);
         status_row.append(&status_label);
         status_row.append(&revoke_button);
+        status_row.append(&local_drafts_button);
         root.append(&status_row);
 
         // Draft chips row inside a horizontal scroller so many chips never widen the window.
@@ -262,6 +282,9 @@ impl Composer {
                 status_spinner,
                 status_label,
                 revoke_button,
+                local_drafts_button,
+                local_drafts_popover,
+                local_drafts_list,
                 agent_dropdown,
                 agent_ids: RefCell::new(Vec::new()),
                 model_dropdown,
@@ -1228,7 +1251,53 @@ impl Composer {
         let text = self.text();
         self.refresh_send_state(&text);
         self.refresh_context();
+        // 先刷新本地草稿菜单：refresh_status 用它的可见性决定状态行是否展开（UX-226b）。
+        self.refresh_local_drafts();
         self.refresh_status();
+    }
+
+    /// 刷新「本地草稿 (N)」菜单：列出当前账号下未选中的本地草稿，点击切换（UX-226b）。
+    fn refresh_local_drafts(&self) {
+        let drafts = self.ctx.store.local_drafts();
+        if drafts.is_empty() {
+            self.local_drafts_button.set_visible(false);
+            return;
+        }
+        let label = format!("本地草稿 ({})", drafts.len());
+        if self.local_drafts_button.label().as_deref() != Some(label.as_str()) {
+            self.local_drafts_button.set_label(&label);
+        }
+        self.local_drafts_button.set_visible(true);
+        while let Some(child) = self.local_drafts_list.first_child() {
+            self.local_drafts_list.remove(&child);
+        }
+        for draft in drafts {
+            // 菜单项文案：归属名 · 草稿正文前 24 字（对标 Apple draftLabel）。
+            let scope_label = match draft.key.kind {
+                Some(fachuan_core::ScopeKind::Chat) => "通用对话",
+                Some(fachuan_core::ScopeKind::Case) => "案件",
+                Some(fachuan_core::ScopeKind::Contract) => "合同",
+                None => "草稿",
+            };
+            let text = if draft.text.trim().is_empty() {
+                "材料或待发消息".to_string()
+            } else {
+                draft.text.trim().chars().take(24).collect::<String>()
+            };
+            let button = gtk4::Button::with_label(&format!("{scope_label} · {text}"));
+            button.add_css_class("flat");
+            button.set_halign(Align::Fill);
+            let weak = Rc::downgrade(&self.inner);
+            let key = draft.key.clone();
+            let popover = self.local_drafts_popover.clone();
+            button.connect_clicked(move |_| {
+                popover.popdown();
+                if let Some(inner) = weak.upgrade() {
+                    (inner.callbacks.on_select_local_draft)(key.clone());
+                }
+            });
+            self.local_drafts_list.append(&button);
+        }
     }
 
     fn refresh_send_state(&self, text: &str) {
@@ -1296,7 +1365,9 @@ impl Composer {
             self.status_text.replace(text.clone());
             self.status_label.set_text(&text);
         }
-        self.status_row.set_visible(!text.is_empty());
+        // 草稿菜单常驻在状态行里：无状态文案但有本地草稿时，状态行仍需展开（UX-226b）。
+        self.status_row
+            .set_visible(!text.is_empty() || self.local_drafts_button.is_visible());
         self.revoke_button
             .set_visible(!self.ctx.store.queued_steers().is_empty());
         if streaming {
