@@ -20,7 +20,8 @@
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" x:Name="NewChatButton" HorizontalAlignment="Stretch" MinHeight="34"
                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="NewChatButton_Click"
-                    ToolTipService.ToolTip="新对话（Ctrl+N）" AutomationProperties.Name="新对话">
+                    ToolTipService.ToolTip="新对话（Ctrl+N）" AutomationProperties.Name="新对话"
+                    AutomationProperties.AcceleratorKey="Ctrl+N">
                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                     <FontIcon Glyph="&#xE710;" FontSize="12" />
                     <TextBlock Text="新对话" FontSize="13" />
@@ -39,7 +40,10 @@
                  TextCompositionStarted="SearchBox_TextCompositionStarted"
                  TextCompositionEnded="SearchBox_TextCompositionEnded"
                  LostFocus="SearchBox_LostFocus"
-                 AutomationProperties.Name="搜索会话" />
+                 AutomationProperties.Name="搜索会话"
+                 AutomationProperties.AcceleratorKey="Ctrl+K"
+                 AutomationProperties.HelpText="按 Ctrl+K 可从任意位置聚焦搜索框"
+                 ToolTipService.ToolTip="搜索会话（Ctrl+K）" />
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
         <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single"
@@ -114,7 +118,8 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0">
                     <Button x:Name="SettingsButton" Click="SettingsButton_Click" FontSize="11" Padding="6,4"
                             Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
-                            ToolTipService.ToolTip="设置（Ctrl+Shift+S）" AutomationProperties.Name="设置"
+                            ToolTipService.ToolTip="设置（Ctrl+,）" AutomationProperties.Name="设置"
+                            AutomationProperties.AcceleratorKey="Ctrl+,"
                             PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited">
                         <AnimatedIcon x:Name="SettingsAnimatedIcon" Height="16" Width="16">
                             <AnimatedIcon.Source>

@@ -34,11 +34,11 @@
                     <ToggleButton x:Name="BotTabButton" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
                                   CornerRadius="8" MinWidth="64" AutomationProperties.Name="Bot 标签页"
                                   AutomationProperties.AcceleratorKey="Ctrl+1"
-                                  ToolTipService.ToolTip="对话（Ctrl+1）" />
+                                  ToolTipService.ToolTip="Bot 标签页（Ctrl+1）" />
                     <ToggleButton x:Name="WebTabButton" Content="Web" Click="WebTabButton_Click"
                                   CornerRadius="8" MinWidth="64" AutomationProperties.Name="Web 标签页"
                                   AutomationProperties.AcceleratorKey="Ctrl+2"
-                                  ToolTipService.ToolTip="网页（Ctrl+2）" />
+                                  ToolTipService.ToolTip="Web 标签页（Ctrl+2）" />
                 </StackPanel>
             </TitleBar.Content>
             <TitleBar.RightHeader>
