@@ -30,11 +30,15 @@ public sealed class AppSettings
     private static string LegacyAppearancePath => Path.Combine(AppLogger.AppDataDirectory, "appearance.txt");
     private static string LegacyPlacementPath => Path.Combine(AppLogger.AppDataDirectory, "window.json");
 
+    public const int DefaultAppearance = 0;
+    public const bool DefaultNotificationsEnabled = true;
+    public const bool DefaultCloseToTray = true;
+
     /// <summary>0 = System, 1 = Light, 2 = Dark.</summary>
-    public int Appearance { get; set; }
-    public bool NotificationsEnabled { get; set; } = true;
+    public int Appearance { get; set; } = DefaultAppearance;
+    public bool NotificationsEnabled { get; set; } = DefaultNotificationsEnabled;
     /// <summary>Hide the window to the tray on close instead of exiting (default on).</summary>
-    public bool CloseToTray { get; set; } = true;
+    public bool CloseToTray { get; set; } = DefaultCloseToTray;
     public string? LastServerUrl { get; set; }
     public bool SidebarCollapsed { get; set; }
     /// <summary>Last visible tab ("bot" or "web"); null = default Bot.</summary>
@@ -93,6 +97,18 @@ public sealed class AppSettings
             // Legacy migration is best-effort.
         }
         return migrated;
+    }
+
+    /// <summary>
+    /// Restores user preference defaults. Deliberately leaves LastServerUrl, SidebarCollapsed,
+    /// ActiveTab and WindowPlacement untouched so "reset" never changes the server address or
+    /// moves the window.
+    /// </summary>
+    public void ResetUserPreferences()
+    {
+        Appearance = DefaultAppearance;
+        NotificationsEnabled = DefaultNotificationsEnabled;
+        CloseToTray = DefaultCloseToTray;
     }
 
     public void Save()

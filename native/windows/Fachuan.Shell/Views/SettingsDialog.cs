@@ -225,11 +225,31 @@ public static class SettingsDialog
         {
             Title = "设置",
             Content = new ScrollViewer { Content = panel, MaxHeight = 460 },
+            SecondaryButtonText = "恢复默认",
             CloseButtonText = "完成",
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.ActualThemeChanged += (_, _) => RefreshThemeBrushes();
         dialogRef = dialog;
-        await dialogs.ShowAsync(dialog, focusFallback);
+        if (await dialogs.ShowAsync(dialog, focusFallback) != ContentDialogResult.Secondary) return;
+
+        // Confirm only after the settings dialog has closed: DialogService holds its semaphore for
+        // the whole lifetime of a dialog, so nesting ShowAsync here would show the confirm late.
+        var confirm = new ContentDialog
+        {
+            Title = "恢复默认设置？",
+            Content = "外观将恢复为“跟随系统”，后台桌面通知与关闭到托盘将恢复为“开启”。"
+                    + "服务器地址、窗口位置、侧栏与当前标签页不会被重置。",
+            PrimaryButtonText = "恢复",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialogs.ShowAsync(confirm, focusFallback) != ContentDialogResult.Primary) return;
+
+        settings.ResetUserPreferences();
+        settings.Save();
+        theme.ApplyAppearanceIndex(AppSettings.DefaultAppearance);
+        onThemeChanged();
+        ScreenReaderService.Announce("已恢复默认设置");
     }
 }
