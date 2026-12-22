@@ -81,6 +81,11 @@ foreach ($name in $RequiredAnywhere) {
 if (-not (Get-ChildItem -LiteralPath $StageDir -Filter "*.pri" -File | Select-Object -First 1)) {
     throw "Publish output missing PRI resources (*.pri)"
 }
+if (-not (Get-ChildItem -LiteralPath $StageDir -Recurse -Filter "*.xbf" -File | Select-Object -First 1)) {
+    # Some WinAppSDK publish layouts fold compiled XAML into the PRI; warn instead of failing
+    # until a Windows run confirms whether this build emits standalone .xbf files.
+    Write-Warning "Publish output has no *.xbf files; verify the unpackaged exe still starts on Windows"
+}
 $ExeInfo = (Get-Item -LiteralPath $ExePath).VersionInfo
 $ActualFileVersion = "$($ExeInfo.FileVersion)".Trim()
 if (-not $ActualFileVersion.StartsWith($NumericVersion)) {

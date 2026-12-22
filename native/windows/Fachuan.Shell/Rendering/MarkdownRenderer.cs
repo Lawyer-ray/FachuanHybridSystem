@@ -3,6 +3,8 @@ using Fachuan.Shell.Services;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -105,10 +107,27 @@ public sealed class MarkdownRenderer
     private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
-        return BuildTextHost(
+        var host = BuildTextHost(
             h.Text, known, onCite, cache, size,
             h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
             _theme.Brush("FachuanForeground"));
+        // Expose heading level to UIA so Narrator/heading navigation can jump between sections.
+        try
+        {
+            AutomationProperties.SetHeadingLevel(host, h.Level switch
+            {
+                1 => AutomationHeadingLevel.Level1,
+                2 => AutomationHeadingLevel.Level2,
+                3 => AutomationHeadingLevel.Level3,
+                4 => AutomationHeadingLevel.Level4,
+                5 => AutomationHeadingLevel.Level5,
+                _ => AutomationHeadingLevel.Level6,
+            });
+        }
+        catch (Exception)
+        {
+        }
+        return host;
     }
 
     private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
@@ -518,14 +537,35 @@ public sealed class MarkdownRenderer
         }
     }
 
+    private sealed class CopyFlashState
+    {
+        public string Original = "";
+        public int Generation;
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer? Timer;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, CopyFlashState> CopyFlashes = new();
+
     private static void ShowBriefCopyFeedback(Button button, string originalLabel)
     {
+        // Rapid clicks must not stack timers or restore a stale label: only the last click's
+        // timer restores the first-seen original caption.
+        var state = CopyFlashes.GetOrCreateValue(button);
+        if (state.Generation == 0) state.Original = originalLabel;
+        var gen = ++state.Generation;
         button.Content = "已复制 ✓";
-        var timer = button.DispatcherQueue?.CreateTimer();
-        if (timer == null) return;
-        timer.Interval = TimeSpan.FromMilliseconds(1400);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) => button.Content = originalLabel;
-        timer.Start();
+        if (state.Timer == null)
+        {
+            state.Timer = button.DispatcherQueue?.CreateTimer();
+            if (state.Timer == null) return;
+            state.Timer.IsRepeating = false;
+            state.Timer.Tick += (_, _) =>
+            {
+                if (state.Generation == gen) button.Content = state.Original;
+            };
+        }
+        state.Timer.Stop();
+        state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
+        state.Timer.Start();
     }
 }

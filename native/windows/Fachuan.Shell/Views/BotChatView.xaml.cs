@@ -42,6 +42,7 @@ public sealed partial class BotChatView : UserControl
     private const double FollowThreshold = 8;
     private const double TopLoadThreshold = 8;
     private bool _suppressDraftSync;
+    private bool _composerComposing;
     private bool _stickToBottom = true;
     private bool _isProgrammaticScroll;
     private bool _userScrollInFlight;
@@ -1160,8 +1161,17 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
+    private void ComposerBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
+        => _composerComposing = true;
+
+    private void ComposerBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
+        => _composerComposing = false;
+
     private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // While an IME is composing, Enter confirms the candidate and VK_PROCESSKEY(229) marks
+        // composition keys; never treat either as Ctrl+Enter send.
+        if (_composerComposing || (int)e.Key == 229 || (int)e.OriginalKey == 229) return;
         if (e.Key == VirtualKey.Enter)
         {
             var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
