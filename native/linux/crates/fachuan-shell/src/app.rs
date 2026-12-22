@@ -262,6 +262,22 @@ pub fn map_login_error(error: FachuanError) -> String {
     }
 }
 
+/// 任务通知的 GNotification id：按会话唯一，避免并发任务的通知互相覆盖；
+/// D-Bus 通知 id 只允许字母、数字、`-` 与 `_`，其余字符一律替换为 `_`。
+fn task_notification_id(session_id: &str) -> String {
+    let sanitized: String = session_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("fachuan-task-{sanitized}")
+}
+
 struct UiRefs {
     ctx: Arc<AppContext>,
     app: libadwaita::Application,
@@ -283,6 +299,8 @@ struct UiRefs {
     sessions_loaded: Cell<bool>,
     current_user: RefCell<Option<LawyerUser>>,
     task_states: RefCell<HashMap<String, String>>,
+    /// 当前未撤回的任务通知 id（按会话唯一），供登出时逐条撤回。
+    active_notifications: RefCell<Vec<String>>,
     draft_storage: Arc<dyn DraftStorage>,
 }
 
@@ -342,8 +360,13 @@ impl UiRefs {
         });
     }
 
+    /// 撤回本次登录期间发出的全部任务通知并清空活跃 id 表。
     fn withdraw_notifications(&self) {
-        gio::prelude::ApplicationExt::withdraw_notification(&self.app, "fachuan-task");
+        let mut active = self.active_notifications.borrow_mut();
+        for id in active.iter() {
+            gio::prelude::ApplicationExt::withdraw_notification(&self.app, id);
+        }
+        active.clear();
     }
 
     fn set_user(&self, user: Option<&LawyerUser>) {
@@ -469,7 +492,7 @@ impl UiRefs {
         }
         let sessions = self.ctx.store.sessions();
         let mut states = self.task_states.borrow_mut();
-        let mut terminal: Option<(&'static str, String)> = None;
+        let mut terminal: Option<(&'static str, String, bool)> = None;
         for session in &sessions {
             let Some(new_state) = session
                 .task_state
@@ -505,34 +528,48 @@ impl UiRefs {
                         | "canceled"
                 );
                 if is_terminal && !previous_terminal {
-                    let title = match normalized.as_str() {
-                        "succeeded" | "success" | "completed" | "done" => "后台任务已完成",
-                        "failed" | "error" => "后台任务失败",
-                        _ => "后台任务已取消",
+                    // 失败类终态用高优先级，否则保持普通优先级。
+                    let (title, high_priority) = match normalized.as_str() {
+                        "succeeded" | "success" | "completed" | "done" => ("后台任务已完成", false),
+                        "failed" | "error" => ("后台任务失败", true),
+                        _ => ("后台任务已取消", false),
                     };
-                    terminal = Some((title, session.session_id.clone()));
+                    terminal = Some((title, session.session_id.clone(), high_priority));
                 }
             }
             states.insert(session.session_id.clone(), normalized);
         }
         drop(states);
-        if let Some((title, session_id)) = terminal {
-            self.send_task_notification(title, &session_id);
+        if let Some((title, session_id, high_priority)) = terminal {
+            self.send_task_notification(title, &session_id, high_priority);
         }
     }
 
-    fn send_task_notification(&self, title: &str, session_id: &str) {
+    /// 发送任务终态通知：id 按会话唯一（并发任务互不覆盖），带「查看」按钮，
+    /// 失败任务抬高优先级，并登记 id 以便登出时撤回。
+    fn send_task_notification(&self, title: &str, session_id: &str, high_priority: bool) {
         let notification = gio::Notification::new(title);
         notification.set_body(Some("点击打开法穿SI Copilot 查看结果"));
         notification.set_default_action_and_target_value(
             "app.focus-session",
             Some(&session_id.to_variant()),
         );
-        gio::prelude::ApplicationExt::send_notification(
-            &self.app,
-            Some("fachuan-task"),
-            &notification,
+        notification.add_button_with_target_value(
+            "查看",
+            "app.focus-session",
+            Some(&session_id.to_variant()),
         );
+        if high_priority {
+            notification.set_priority(gio::NotificationPriority::High);
+        }
+        let id = task_notification_id(session_id);
+        {
+            let mut active = self.active_notifications.borrow_mut();
+            if !active.iter().any(|existing| existing == &id) {
+                active.push(id.clone());
+            }
+        }
+        gio::prelude::ApplicationExt::send_notification(&self.app, Some(&id), &notification);
     }
 
     fn handle_deep_link(&self, uri: &str) {
@@ -703,6 +740,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         sessions_loaded: Cell::new(false),
         current_user: RefCell::new(None),
         task_states: RefCell::new(HashMap::new()),
+        active_notifications: RefCell::new(Vec::new()),
         draft_storage,
     });
 
@@ -983,5 +1021,20 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
         UiEvent::OpenDeepLink(uri) => {
             ui.handle_deep_link(&uri);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn task_notification_id_is_unique_per_session_and_sanitized() {
+        let first = task_notification_id("6f1c1a52-9c1b-4f0a-9d3e-2f5a7c0a1b2c");
+        let second = task_notification_id("a0b1c2d3-e4f5-4a6b-8c9d-0e1f2a3b4c5d");
+        assert_eq!(first, "fachuan-task-6f1c1a52-9c1b-4f0a-9d3e-2f5a7c0a1b2c");
+        assert_ne!(first, second);
+        // 非 alnum/-/_ 的字符（路径分隔符、空白、中文）一律降为 `_`。
+        assert_eq!(task_notification_id("a/b c案"), "fachuan-task-a_b_c_");
     }
 }
