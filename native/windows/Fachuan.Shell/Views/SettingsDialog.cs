@@ -22,13 +22,116 @@ public static class SettingsDialog
         Action onThemeChanged,
         Action? focusFallback = null)
     {
-        var appearance = new RadioButtons { MaxColumns = 3, Header = "外观" };
+        var appearance = new RadioButtons { MaxColumns = 3 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(appearance, "外观");
         appearance.Items.Add("跟随系统");
         appearance.Items.Add("浅色");
         appearance.Items.Add("深色");
         appearance.SelectedIndex = theme.CurrentAppearanceIndex;
 
-        var mutedTexts = new List<TextBlock>();
+        // Code-built elements don't re-resolve {ThemeResource}; register a refresher per brush so
+        // appearance switches and ActualThemeChanged repaint cards/text/icons consistently.
+        var themeRefreshers = new List<Action>();
+        void TrackMuted(TextBlock tb) => themeRefreshers.Add(() => tb.Foreground = theme.Brush("FachuanMutedForeground"));
+        void TrackCard(Border border) => themeRefreshers.Add(() =>
+        {
+            border.Background = theme.Brush("FachuanCard");
+            border.BorderBrush = theme.Brush("FachuanBorder");
+        });
+        void RefreshThemeBrushes()
+        {
+            foreach (var refresh in themeRefreshers) refresh();
+        }
+
+        TextBlock SectionHeader(string text)
+        {
+            var header = new TextBlock
+            {
+                Text = text,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 8, 0, 0),
+            };
+            TrackMuted(header);
+            return header;
+        }
+
+        Border Card(string? title, string? description, FrameworkElement content, string? glyph = null, bool stacked = false)
+        {
+            var head = new StackPanel { Spacing = 2 };
+            if (!string.IsNullOrEmpty(title))
+            {
+                head.Children.Add(new TextBlock
+                {
+                    Text = title,
+                    FontSize = 14,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap,
+                });
+            }
+            if (!string.IsNullOrEmpty(description))
+            {
+                var desc = new TextBlock
+                {
+                    Text = description,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = theme.Brush("FachuanMutedForeground"),
+                };
+                TrackMuted(desc);
+                head.Children.Add(desc);
+            }
+
+            var body = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
+            var textColumn = 0;
+            if (glyph != null)
+            {
+                var icon = new FontIcon
+                {
+                    Glyph = glyph,
+                    FontSize = 16,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    Foreground = theme.Brush("FachuanMutedForeground"),
+                };
+                themeRefreshers.Add(() => icon.Foreground = theme.Brush("FachuanMutedForeground"));
+                body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                body.Children.Add(icon);
+                textColumn = 1;
+            }
+            body.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            if (!stacked) body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(head, textColumn);
+            body.Children.Add(head);
+            if (stacked)
+            {
+                Grid.SetRow(content, 1);
+                Grid.SetColumn(content, textColumn);
+            }
+            else
+            {
+                Grid.SetColumn(content, textColumn + 1);
+                content.VerticalAlignment = VerticalAlignment.Center;
+            }
+            body.Children.Add(content);
+
+            var border = new Border
+            {
+                Background = theme.Brush("FachuanCard"),
+                BorderBrush = theme.Brush("FachuanBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Child = body,
+            };
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(border, title);
+            }
+            TrackCard(border);
+            return border;
+        }
+
         ContentDialog? dialogRef = null;
         appearance.SelectionChanged += (_, _) =>
         {
@@ -38,18 +141,18 @@ public static class SettingsDialog
             settings.Save();
             // Follow "跟随系统" (Default) instead of pinning the dialog to the resolved Light/Dark.
             if (dialogRef != null) dialogRef.RequestedTheme = theme.RequestedTheme;
-            RefreshMutedForegrounds();
+            RefreshThemeBrushes();
             onThemeChanged();
             ScreenReaderService.Announce($"外观已切换为{appearance.SelectedItem}");
         };
 
         var notifyToggle = new ToggleSwitch
         {
-            Header = "后台桌面通知",
             IsOn = settings.NotificationsEnabled,
             OnContent = "开启",
             OffContent = "关闭",
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(notifyToggle, "后台桌面通知");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(notifyToggle, "回答完成或需审批时提醒");
         notifyToggle.Toggled += (_, _) =>
         {
@@ -60,11 +163,11 @@ public static class SettingsDialog
 
         var trayToggle = new ToggleSwitch
         {
-            Header = "关闭主窗口时最小化到托盘",
             IsOn = settings.CloseToTray,
             OnContent = "开启",
             OffContent = "关闭",
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(trayToggle, "关闭主窗口时最小化到托盘");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(trayToggle, "关闭窗口后继续在后台接收回答与审批提醒；从托盘菜单可退出");
         trayToggle.Toggled += (_, _) =>
         {
@@ -96,21 +199,6 @@ public static class SettingsDialog
         };
 
         var version = AppVersion.Current().ToNormalizedString();
-
-        var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
-        panel.Children.Add(appearance);
-        var themeHint = new TextBlock
-        {
-            Text = "主题实时生效，支持跟随 Windows 11 系统主题及高对比度模式。",
-            FontSize = 12,
-            Foreground = theme.Brush("FachuanMutedForeground"),
-            TextWrapping = TextWrapping.Wrap,
-        };
-        mutedTexts.Add(themeHint);
-        panel.Children.Add(themeHint);
-        panel.Children.Add(notifyToggle);
-        panel.Children.Add(trayToggle);
-        panel.Children.Add(new TextBlock { Text = "连接与诊断", FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(0, 4, 0, 0) });
         var endpoints = new TextBlock
         {
             Text = $"API 地址：{apiBaseUrl}\nWeb 地址：{webUrl}\n版本：v{version}",
@@ -119,18 +207,19 @@ public static class SettingsDialog
             TextWrapping = TextWrapping.Wrap,
             IsTextSelectionEnabled = true,
         };
-        mutedTexts.Add(endpoints);
-        panel.Children.Add(endpoints);
-        panel.Children.Add(openLogsBtn);
+        TrackMuted(endpoints);
 
-        void RefreshMutedForegrounds()
-        {
-            // Code-built TextBlocks don't re-resolve {ThemeResource}; refresh them on theme change.
-            foreach (var tb in mutedTexts)
-            {
-                tb.Foreground = theme.Brush("FachuanMutedForeground");
-            }
-        }
+        var panel = new StackPanel { Spacing = 8, MinWidth = 380 };
+        panel.Children.Add(SectionHeader("外观"));
+        panel.Children.Add(Card(null, "主题实时生效，支持跟随 Windows 系统主题及高对比度模式。",
+            appearance, glyph: "\uE790", stacked: true));
+        panel.Children.Add(SectionHeader("通知"));
+        panel.Children.Add(Card("后台桌面通知", "回答完成或需审批时提醒", notifyToggle));
+        panel.Children.Add(Card("关闭主窗口时最小化到托盘",
+            "关闭窗口后继续在后台接收回答与审批提醒；从托盘菜单可退出", trayToggle));
+        panel.Children.Add(SectionHeader("连接与诊断"));
+        panel.Children.Add(Card(null, null, endpoints, stacked: true));
+        panel.Children.Add(Card("日志目录", "运行日志与崩溃信息保存在本机", openLogsBtn, glyph: "\uE8B7"));
 
         var dialog = new ContentDialog
         {
@@ -139,7 +228,7 @@ public static class SettingsDialog
             CloseButtonText = "完成",
             DefaultButton = ContentDialogButton.Close,
         };
-        dialog.ActualThemeChanged += (_, _) => RefreshMutedForegrounds();
+        dialog.ActualThemeChanged += (_, _) => RefreshThemeBrushes();
         dialogRef = dialog;
         await dialogs.ShowAsync(dialog, focusFallback);
     }
