@@ -91,4 +91,28 @@ public class WebBridgeTests
         Assert.Equal("window.__fachuanResolveRefresh(\"x\", null);",
             WebBridgeProtocol.ResolveRefreshScript("\"x\"", null));
     }
+
+    [Fact]
+    public void MessageTypeAndRefreshIdEdgeCases()
+    {
+        Assert.Equal("logout", WebBridgeProtocol.MessageType("{\"type\":\"logout\"}"));
+        Assert.Null(WebBridgeProtocol.MessageType(null));
+        Assert.Null(WebBridgeProtocol.MessageType(""));
+        Assert.Null(WebBridgeProtocol.MessageType("[]"));
+        Assert.Null(WebBridgeProtocol.MessageType("{\"type\":123}"));
+
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":1.5}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":true}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":\"\"}").Kind);
+        // Large integer ids keep an exact decimal literal.
+        Assert.Equal("9007199254740993",
+            WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":9007199254740993}").RefreshIdLiteral);
+
+        var tokens = new TokenPair { Access = "a\"\n</script>", Refresh = "r" };
+        var script = WebBridgeProtocol.ResolveRefreshScript("\"x\"", tokens);
+        Assert.DoesNotContain("\n", script.Replace("\\n", ""));
+        Assert.DoesNotContain("</script>", script);
+        Assert.StartsWith("window.__fachuanResolveRefresh(\"x\", ", script);
+        Assert.EndsWith("null);", WebBridgeProtocol.ResolveRefreshScript("7", null));
+    }
 }

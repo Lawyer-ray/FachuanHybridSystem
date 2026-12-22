@@ -38,4 +38,13 @@ public class OriginPolicyTests
         // A non-loopback web origin must never allow loopback aliases.
         Assert.False(OriginPolicy.IsAllowed("http://127.0.0.1:5090/", "https://app.xlaw.top"));
     }
+
+    [Fact]
+    public void HostNormalization_UserInfo_TrailingDot_AndNonHttpWebUrl()
+    {
+        Assert.True(OriginPolicy.IsAllowed("http://localhost/", "http://127.0.0.1:80"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top./", "https://app.xlaw.top"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top@evil.com/", "https://app.xlaw.top"));
+        Assert.False(OriginPolicy.IsAllowed("http://127.0.0.1:5090/", "file:///x"));
+    }
 }
