@@ -1408,27 +1408,29 @@ public sealed partial class BotChatView : UserControl
 
     private async Task SendFromComposerAsync()
     {
-        if (_store == null) return;
+        var store = _store;
+        if (store == null) return;
         if (_composerIme.IsComposing) return; // compositions can't be sent half-typed (Ctrl+Enter path too)
         var text = ComposerBox.Text;
 
         // Steer while streaming: queue follow-up instruction for the next segment.
-        if (_store.IsStreaming)
+        if (store.IsStreaming)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
-            var (ok, disposition) = await _store.SteerAsync(text);
+            var (ok, disposition) = await store.SteerAsync(text);
+            if (!ReferenceEquals(_store, store)) return;
             if (ok && disposition is "queued" or "follow_up")
             {
                 _suppressDraftSync = true;
                 ComposerBox.Text = "";
                 _suppressDraftSync = false;
-                _store.SetDraftText("");
+                store.SetDraftText("");
                 ShowTransientStatus("已加入本轮插话队列");
             }
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(text) && _store.GetAttachmentsSnapshot().Count == 0) return;
+        if (string.IsNullOrWhiteSpace(text) && store.GetAttachmentsSnapshot().Count == 0) return;
 
         _suppressDraftSync = true;
         ComposerBox.Text = "";
@@ -1436,8 +1438,8 @@ public sealed partial class BotChatView : UserControl
         _stickToBottom = true;
         _userScrollInFlight = false;
         _suppressTopLoad = false;
-        var agents = _store.BuildAgentSpecs();
-        await _store.SendAsync(text, agents);
+        var agents = store.BuildAgentSpecs();
+        await store.SendAsync(text, agents);
     }
 
     private void CompactButton_Click(object sender, RoutedEventArgs e)
@@ -1678,7 +1680,8 @@ public sealed partial class BotChatView : UserControl
 
     private async Task ShowApprovalDialogAsync(PendingApproval approval)
     {
-        if (_store == null || _dialogs == null || _theme == null) return;
+        var store = _store;
+        if (store == null || _dialogs == null || _theme == null) return;
         _approvalDialogOpen = true;
         try
         {
@@ -1740,10 +1743,13 @@ public sealed partial class BotChatView : UserControl
                 return;
             }
             var approved = result == ContentDialogResult.Primary;
-            await _store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
+            // Store may have been swapped (logout/close) while the dialog was open.
+            if (!ReferenceEquals(_store, store)) return;
+            await store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
             // Only announce success when the store actually removed the pending approval; on API
             // failure the error banner announces the failure instead of a false success.
-            if (_store.GetApprovalsSnapshot().All(a => a.ApprovalId != approval.ApprovalId))
+            if (!ReferenceEquals(_store, store)) return;
+            if (store.GetApprovalsSnapshot().All(a => a.ApprovalId != approval.ApprovalId))
             {
                 ScreenReaderService.Announce(approved ? "已同意工具调用" : "已拒绝工具调用");
             }
@@ -1777,7 +1783,8 @@ public sealed partial class BotChatView : UserControl
 
     private async Task ShowQuestionDialogAsync(PendingQuestion pending)
     {
-        if (_store == null || _dialogs == null || _theme == null) return;
+        var store = _store;
+        if (store == null || _dialogs == null || _theme == null) return;
         _questionDialogOpen = true;
         try
         {
@@ -1894,8 +1901,10 @@ public sealed partial class BotChatView : UserControl
                     answers.Add(item);
                 }
             }
-            await _store.AnswerAsync(pending.QuestionId, answers, skipped);
-            if (_store.GetQuestionsSnapshot().All(q => q.QuestionId != pending.QuestionId))
+            if (!ReferenceEquals(_store, store)) return;
+            await store.AnswerAsync(pending.QuestionId, answers, skipped);
+            if (!ReferenceEquals(_store, store)) return;
+            if (store.GetQuestionsSnapshot().All(q => q.QuestionId != pending.QuestionId))
             {
                 ScreenReaderService.Announce(skipped ? "已跳过问题" : "已提交回答");
             }

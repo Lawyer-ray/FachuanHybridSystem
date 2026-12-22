@@ -1006,7 +1006,8 @@ public sealed partial class MainWindow : Window
 
     private async Task PromptRenameAsync(AgentSession session)
     {
-        if (_store == null) return;
+        var store = _store;
+        if (store == null) return;
         var box = new TextBox { Text = session.Title, PlaceholderText = "会话标题" };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "会话标题");
         Services.ImeDialogGuard.Attach(box);
@@ -1029,14 +1030,17 @@ public sealed partial class MainWindow : Window
             }
         };
         if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary) return;
+        // The dialog is modal but logout/close can still swap the store underneath it.
+        if (!ReferenceEquals(_store, store)) return;
         var title = box.Text.Trim();
         if (title.Length == 0) return;
-        await _store.RenameSessionAsync(session.SessionId, title);
+        await store.RenameSessionAsync(session.SessionId, title);
     }
 
     private async Task ConfirmDeleteAsync(AgentSession session)
     {
-        if (_store == null) return;
+        var store = _store;
+        if (store == null) return;
         var dialog = new ContentDialog
         {
             Title = "删除会话",
@@ -1046,9 +1050,10 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Close,
         };
         if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary) return;
-        await _store.DeleteSessionAsync(session.SessionId);
+        if (!ReferenceEquals(_store, store)) return;
+        await store.DeleteSessionAsync(session.SessionId);
         if (_approvalToastSessionId == session.SessionId
-            && !_store.GetSessionsSnapshot().Any(s => s.SessionId == _approvalToastSessionId))
+            && !store.GetSessionsSnapshot().Any(s => s.SessionId == _approvalToastSessionId))
         {
             // The session owning the approval toast is gone: drop the toast instead of leaving a
             // clickable notification that would try to select a deleted session.
