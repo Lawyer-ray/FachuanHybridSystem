@@ -54,6 +54,10 @@ public sealed class CopilotStore : IDisposable
     public long? ContextTotalTokens { get; private set; }
     public string DraftText { get; private set; } = "";
     public bool HasMoreHistory { get; private set; } = true;
+    public List<ScopeOption> ScopeOptions { get; private set; } = new();
+    public SessionStats? Stats { get; private set; }
+    public bool IsCompacting { get; private set; }
+    public string? RegeneratingId { get; private set; }
 
     /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>
     public (long Output, long Input, long CacheRead, long CacheWrite) TurnUsage { get; private set; }
@@ -522,6 +526,181 @@ public sealed class CopilotStore : IDisposable
             _ => StoreEvent.Messages,
         });
         _ = needsReload;
+    }
+
+    // MARK: - Regenerate / continue / steer / compact
+
+    /// <summary>Regenerate (or continue) from a persisted assistant message. Streams into a fresh placeholder.</summary>
+    public Task<bool> RegenerateAsync(long fromMessageId, string mode = "regenerate", CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (string.IsNullOrEmpty(sessionId) || IsStreaming || IsSubmitting) return Task.FromResult(false);
+        IsSubmitting = true;
+        SetError(null);
+        try
+        {
+            // Mark the target and anything after it as superseded.
+            var placeholder = new CopilotMessage
+            {
+                Id = Guid.NewGuid().ToString(),
+                Role = MessageRole.Assistant,
+                Streaming = true,
+            };
+            lock (_lock)
+            {
+                var index = Messages.FindIndex(m => m.ServerId == fromMessageId);
+                if (index >= 0)
+                {
+                    // For regenerate keep the transcript up to the user message before it;
+                    // for continue keep everything (append a new bubble after the target).
+                    if (mode == "regenerate")
+                    {
+                        var cut = index;
+                        while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
+                        if (cut > 0) cut--; // keep the user message that prompted it
+                        Messages = Messages.Take(cut).ToList();
+                    }
+                }
+                Messages.Add(placeholder);
+            }
+            IsSubmitting = false;
+            IsStreaming = true;
+            TurnUsage = default;
+            Raise(StoreEvent.Messages);
+            Raise(StoreEvent.StreamStarted);
+
+            var generation = Interlocked.Increment(ref _streamGeneration);
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            _streamCts = cts;
+            var targetSession = sessionId;
+            _ = Task.Run(async () =>
+            {
+                await PumpRegenerateAsync(targetSession, fromMessageId, mode, placeholder.Id, generation, cts);
+            }, CancellationToken.None);
+            return Task.FromResult(true);
+        }
+        catch (FachuanException e)
+        {
+            IsSubmitting = false;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return Task.FromResult(false);
+        }
+    }
+
+    private async Task PumpRegenerateAsync(string sessionId, long fromMessageId, string mode,
+        string bubbleId, long generation, CancellationTokenSource cts)
+    {
+        try
+        {
+            await foreach (var frame in _api.RegenerateAsync(sessionId, fromMessageId, mode, null, cts.Token))
+            {
+                if (generation != Interlocked.Read(ref _streamGeneration)) return;
+                ApplyFrame(frame, sessionId, bubbleId);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
+        {
+        }
+        catch (FachuanException e)
+        {
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+        }
+        finally
+        {
+            cts.Dispose();
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                foreach (var msg in Messages.Where(m => m.Streaming)) msg.Streaming = false;
+                IsStreaming = false;
+                _streamCts = null;
+                Raise(StoreEvent.Messages);
+                Raise(StoreEvent.StreamFinished);
+            }
+        }
+    }
+
+    /// <summary>Steer the running turn (queued for the next segment).</summary>
+    public async Task<(bool Success, string Disposition)> SteerAsync(string text, CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        var trimmed = text.Trim();
+        if (string.IsNullOrEmpty(sessionId) || trimmed.Length == 0) return (false, "");
+        try
+        {
+            var receipt = await _api.SteerAsync(sessionId, trimmed, ct);
+            return (receipt.Success, receipt.Disposition);
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return (false, "");
+        }
+    }
+
+    public async Task<bool> CompactAsync(CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (string.IsNullOrEmpty(sessionId) || IsCompacting) return false;
+        IsCompacting = true;
+        Raise(StoreEvent.Sessions);
+        try
+        {
+            var receipt = await _api.CompactAsync(sessionId, ct);
+            if (receipt.ContextUsedTokens is { } used) ContextUsedTokens = used;
+            if (receipt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+            return receipt.Compacted;
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return false;
+        }
+        finally
+        {
+            IsCompacting = false;
+            Raise(StoreEvent.Sessions);
+        }
+    }
+
+    public async Task LoadScopeOptionsAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var client = new ApiClient(_auth.BaseUrl, _auth);
+            var options = await ScopeOptionsApi.FetchAsync(client, ct);
+            lock (_lock) { ScopeOptions = options; }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (FachuanException)
+        {
+            // scope options are a nice-to-have
+        }
+    }
+
+    public async Task RefreshStatsAsync(CancellationToken ct = default)
+    {
+        var sessionId = ActiveSessionId;
+        if (string.IsNullOrEmpty(sessionId)) return;
+        try
+        {
+            var stats = await _api.SessionStatsAsync(sessionId, ct);
+            Stats = stats;
+            Raise(StoreEvent.Sessions);
+        }
+        catch (FachuanException)
+        {
+            // stats are best-effort
+        }
     }
 
     public async Task StopAsync(CancellationToken ct = default)

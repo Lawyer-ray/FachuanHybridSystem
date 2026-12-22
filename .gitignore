@@ -255,6 +255,8 @@ backend/bilibili_screenshot.png
 !apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/PineForest.imageset/PineForest.png
 !apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/Squirrel*.imageset/Squirrel*.png
 !linux/fachuan-icon.png
+!windows/Fachuan.Shell/Assets/FachuanMark.png
+!windows/Fachuan.Shell/Assets/Fachuan.ico
 /assets/videos/ggbond-competition-20260128.mp4
 
 # 表格与 Office 文档（业务数据，普遍含真实当事人/员工信息，不入库）
