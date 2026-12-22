@@ -1419,7 +1419,8 @@ public sealed partial class BotChatView : UserControl
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
                     IsTextSelectionEnabled = true,
-                    MaxHeight = 240,
+                    // No MaxHeight here: at 225% text scaling a fixed height clips the quote; the
+                    // dialog's outer ScrollViewer (MaxHeight=360) already bounds the dialog.
                 },
             });
         }

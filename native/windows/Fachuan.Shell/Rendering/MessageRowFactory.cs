@@ -233,6 +233,7 @@ public sealed class MessageRowFactory
             {
                 Text = _callbacks.GetUserInitial(),
                 FontSize = 10,
+                IsTextScaleFactorEnabled = false, // fixed 24px avatar circle: never grow past it
                 Foreground = _theme.Brush("FachuanMutedForeground"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,

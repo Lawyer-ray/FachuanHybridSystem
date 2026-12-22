@@ -113,6 +113,7 @@
                 <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{ThemeResource FachuanMuted}"
                         BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
                     <TextBlock x:Name="SidebarAvatar" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"
+                               IsTextScaleFactorEnabled="False"
                                Foreground="{ThemeResource FachuanMutedForeground}" />
                 </Border>
                 <TextBlock Grid.Column="1" x:Name="SidebarUserName" VerticalAlignment="Center" Margin="8,0,6,0"
