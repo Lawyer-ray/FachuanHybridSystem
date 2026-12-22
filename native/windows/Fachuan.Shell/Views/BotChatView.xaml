@@ -81,6 +81,7 @@
                                  TextChanged="ComposerBox_TextChanged"
                                  TextCompositionStarted="ComposerBox_TextCompositionStarted"
                                  TextCompositionEnded="ComposerBox_TextCompositionEnded"
+                                 LostFocus="ComposerBox_LostFocus"
                                  AutomationProperties.Name="消息输入框"
                                  AutomationProperties.HelpText="Ctrl+Enter 发送，流式回复期间 Ctrl+Enter 插话" />
                         <Grid Grid.Row="1" Margin="0,4,0,0">

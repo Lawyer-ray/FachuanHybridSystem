@@ -175,15 +175,16 @@ public sealed class AppSettings
         {
             Normalize();
             Directory.CreateDirectory(AppLogger.AppDataDirectory);
+            if (_ioLoadFailed && !File.Exists(SettingsPath))
+            {
+                _ioLoadFailed = false; // nothing to preserve: the file vanished
+            }
             if (_ioLoadFailed)
             {
-                _ioLoadFailed = false;
-                if (File.Exists(SettingsPath))
-                {
-                    var keep = SettingsPath + ".io-failed-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                    File.Copy(SettingsPath, keep, overwrite: true);
-                    AppLogger.Warn("settings", $"Preserved unreadable settings as {Path.GetFileName(keep)}");
-                }
+                var keep = SettingsPath + ".io-failed-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Copy(SettingsPath, keep, overwrite: true);
+                _ioLoadFailed = false; // only clear after the copy actually succeeded
+                AppLogger.Warn("settings", $"Preserved unreadable settings as {Path.GetFileName(keep)}");
             }
             var tmp = SettingsPath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));

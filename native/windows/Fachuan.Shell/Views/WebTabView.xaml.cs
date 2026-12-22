@@ -39,6 +39,7 @@ public sealed partial class WebTabView : UserControl
     public WebTabView()
     {
         InitializeComponent();
+        Loaded += (_, _) => AnnouncePendingErrorIfVisible();
     }
 
     public void Configure(AuthManager auth, string apiBaseUrl, string webUrl)
@@ -59,6 +60,7 @@ public sealed partial class WebTabView : UserControl
     public void Activate()
     {
         SetActive(true);
+        AnnouncePendingErrorIfVisible();
         AppLogger.RunSafe(EnsureInitializedAsync, "web");
     }
 
@@ -538,16 +540,32 @@ public sealed partial class WebTabView : UserControl
         WebErrorLabel.Text = message;
         WebErrorPanel.Visibility = Visibility.Visible;
         // Screen-reader/keyboard users must learn about a failed load and get a reachable retry
-        // button (focus otherwise stays on a dead WebView). Only announce/move focus while this
-        // tab is actually visible: a hidden Web tab's crash must not speak over the Bot panel.
+        // button (focus otherwise stays on a dead WebView). Announce only while this tab is
+        // actually visible; otherwise remember the pending error and speak once when shown/loaded.
         if (wasHidden && Visibility == Visibility.Visible && IsLoaded)
         {
             ScreenReaderService.AnnounceError(message);
+            _errorAnnouncePending = false;
+        }
+        else if (wasHidden || Visibility != Visibility.Visible)
+        {
+            _errorAnnouncePending = true;
         }
         if (Visibility == Visibility.Visible && IsLoaded)
         {
             try { RetryButton.Focus(FocusState.Programmatic); } catch (Exception) { }
         }
+    }
+
+    private bool _errorAnnouncePending;
+
+    private void AnnouncePendingErrorIfVisible()
+    {
+        if (!_errorAnnouncePending) return;
+        if (Visibility != Visibility.Visible || !IsLoaded) return;
+        if (WebErrorPanel.Visibility != Visibility.Visible) return;
+        _errorAnnouncePending = false;
+        ScreenReaderService.AnnounceError(WebErrorLabel.Text);
     }
 
     private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)

@@ -1180,6 +1180,13 @@ public sealed partial class BotChatView : UserControl
     private void ComposerBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
         => _composerComposing = false;
 
+    private void ComposerBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Losing focus mid-composition may never raise TextCompositionEnded; reset so Ctrl+Enter
+        // works again when the user returns to the composer.
+        _composerComposing = false;
+    }
+
     private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         // While an IME is composing, Enter confirms the candidate and VK_PROCESSKEY(229) marks

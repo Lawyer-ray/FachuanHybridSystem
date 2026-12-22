@@ -35,6 +35,6 @@ public static class ShortcutCatalog
         new ShortcutDescriptor("Ctrl+,", "打开设置"),
         new ShortcutDescriptor("Ctrl+Shift+S", "打开设置（兼容快捷键）"),
         new ShortcutDescriptor("F1", "打开本快捷键列表"),
-        new ShortcutDescriptor("Ctrl+Enter", "发送消息（简体 Enter 换行）"),
+        new ShortcutDescriptor("Ctrl+Enter", "发送消息（Enter 换行；输入框内）"),
     };
 }

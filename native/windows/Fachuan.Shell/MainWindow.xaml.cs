@@ -556,30 +556,43 @@ public sealed partial class MainWindow : Window
         var savedBackend = _settings.LastBackend;
         var savedModel = _settings.LastModel;
         var savedThinking = _settings.LastThinking;
-        // Three independent GETs run in parallel; SelectSessionAsync still runs afterwards
-        // because it depends on Backends being loaded.
-        await Task.WhenAll(
-            store.LoadSessionsAsync(),
-            store.LoadBackendsAsync(),
-            store.LoadScopeOptionsAsync());
-        if (!ReferenceEquals(_store, store)) return;
-        store.ApplySavedPreferences(savedBackend, savedModel, savedThinking);
-        var sessions = store.GetSessionsSnapshot();
-        if (store.ActiveSessionId == null && sessions.Count > 0)
+        try
         {
-            var target = sessions.FirstOrDefault(s => s.SessionId == savedSession) ?? sessions[0];
-            await store.SelectSessionAsync(target.SessionId);
+            // Three independent GETs run in parallel; SelectSessionAsync still runs afterwards
+            // because it depends on Backends being loaded.
+            await Task.WhenAll(
+                store.LoadSessionsAsync(),
+                store.LoadBackendsAsync(),
+                store.LoadScopeOptionsAsync());
+            if (!ReferenceEquals(_store, store)) return;
+            store.ApplySavedPreferences(savedBackend, savedModel, savedThinking);
+            var sessions = store.GetSessionsSnapshot();
+            if (store.ActiveSessionId == null && sessions.Count > 0)
+            {
+                var target = sessions.FirstOrDefault(s => s.SessionId == savedSession) ?? sessions[0];
+                await store.SelectSessionAsync(target.SessionId);
+            }
+            if (!ReferenceEquals(_store, store)) return;
+            SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
+            _lastSidebarActiveId = store.ActiveSessionId;
+            SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
+            BotView.RefreshAll();
+            // Persist the effective state once restore is done (also covers notification-selected sessions).
+            _restoringBootPrefs = false;
+            PersistLastSession(store.ActiveSessionId);
+            PersistBackendPreferences(store);
+            AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
         }
-        if (!ReferenceEquals(_store, store)) return;
-        SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
-        _lastSidebarActiveId = store.ActiveSessionId;
-        SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
-        BotView.RefreshAll();
-        _restoringBootPrefs = false;
-        // Persist the effective state once restore is done (also covers notification-selected sessions).
-        PersistLastSession(store.ActiveSessionId);
-        PersistBackendPreferences(store);
-        AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
+        catch (Exception ex)
+        {
+            AppLogger.Warn("boot", $"BootBot failed: {ex.GetType().Name}");
+        }
+        finally
+        {
+            // Never leave the flag stuck true: a non-FachuanException (e.g. ObjectDisposedException
+            // during logout) would otherwise disable all later preference persistence for this store.
+            if (ReferenceEquals(_store, store)) _restoringBootPrefs = false;
+        }
     }
 
     private void ShowBotTab(bool persist = false)
