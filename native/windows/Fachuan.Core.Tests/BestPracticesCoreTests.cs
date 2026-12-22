@@ -48,6 +48,35 @@ public class BestPracticesCoreTests
     }
 
     [Fact]
+    public void DraftStorage_CorruptJsonStartsEmpty_EvictsOverCap_AndClearsWhitespace()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-drafts-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, "{not valid json");
+            var corrupt = new DraftStorage(path);
+            Assert.Equal("", corrupt.Get("s-1"));
+            // Writing after a corrupt load rewrites a valid file.
+            corrupt.Set("s-1", "恢复");
+            Assert.Equal("恢复", new DraftStorage(path).Get("s-1"));
+
+            var storage = new DraftStorage(path);
+            for (var i = 0; i < 101; i++) storage.Set($"s-{i}", $"d{i}");
+            Assert.Equal("d100", storage.Get("s-100"));
+            // MaxEntries=100: the oldest entry (the "恢复" seeded before the loop) is evicted.
+            Assert.Equal("", storage.Get("s-1"));
+            // Whitespace clears the entry.
+            storage.Set("s-100", "   ");
+            Assert.Equal("", storage.Get("s-100"));
+            Assert.Equal("", new DraftStorage(path).Get("s-100"));
+        }
+        finally
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void InlineMarkdownPreservesSnakeCaseAndCitationsInsideBold()
     {
         var spans = MarkdownInline.Parse("调用 foo_bar_baz 和 **重点见[K2]** 以及 _斜体_ 词", new HashSet<int> { 2 });
