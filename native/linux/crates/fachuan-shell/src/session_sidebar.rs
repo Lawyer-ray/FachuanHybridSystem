@@ -87,10 +87,12 @@ impl SessionSidebar {
         // Search entry.
         let search_entry = gtk4::SearchEntry::new();
         search_entry.set_placeholder_text(Some("搜索会话（Ctrl+K）"));
-        // 仅有 placeholder、无可见 Label：补 a11y 名称与快捷键（Ctrl+K 在 app.rs 中聚焦搜索框）。
+        // 仅有 placeholder、无可见 Label：补 a11y 名称与快捷键（Ctrl+K / Ctrl+F 都在 app.rs
+        // 聚焦搜索框）。Label 不带快捷键括号：快捷键只放 KeyShortcuts，否则读屏会念两遍。
         search_entry.update_property(&[
-            gtk4::accessible::Property::Label("搜索会话（Ctrl+K）"),
+            gtk4::accessible::Property::Label("搜索会话"),
             gtk4::accessible::Property::KeyShortcuts("Ctrl+K"),
+            gtk4::accessible::Property::KeyShortcuts("Ctrl+F"),
         ]);
         search_entry.set_margin_start(8);
         search_entry.set_margin_end(8);

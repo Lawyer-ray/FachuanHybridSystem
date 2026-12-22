@@ -152,15 +152,16 @@ pub fn needs_main(action: AppAction) -> bool {
 
 /// 键位解析（纯函数）：窗口级按键控制器的唯一匹配点。
 ///
-/// 功能键别名 F1 / F9 不要求 Ctrl（F1 与历史行为一致，F9 是侧栏折叠的备用键）；
-/// Alt + ←/→（不带 Ctrl）是 Web 页后退 / 前进；其余动作要求含 Ctrl 且不含 Alt。
+/// 功能键别名 F1 / F9 不要求 Ctrl，但带 Ctrl / Alt 时不响应（F1 与历史行为一致，
+/// F9 是侧栏折叠的备用键）；Alt + ←/→（不带 Ctrl）是 Web 页后退 / 前进；
+/// 其余动作要求含 Ctrl 且不含 Alt。
 /// `in_main` 为假时，`needs_main` 的动作一律不响应。
 pub fn dispatch_key(key: Key, state: ModifierType, in_main: bool) -> Option<AppAction> {
     let ctrl = state.contains(ModifierType::CONTROL_MASK);
     let alt = state.contains(ModifierType::ALT_MASK);
-    let action = if key == Key::F1 {
+    let action = if key == Key::F1 && !ctrl && !alt {
         AppAction::ShowShortcuts
-    } else if key == Key::F9 {
+    } else if key == Key::F9 && !ctrl && !alt {
         AppAction::ToggleSidebar
     } else if alt && !ctrl {
         // 浏览器习惯的 Alt + ←/→：必须在 Ctrl 门控之前判，否则会被「带 Alt 一律拒绝」吃掉。
@@ -301,6 +302,11 @@ mod tests {
             dispatch_key(Key::F1, none, false),
             Some(AppAction::ShowShortcuts)
         );
+        // F1 / F9 带修饰键时不响应：Ctrl+F1、Alt+F9 等组合键不能被它们抢走。
+        assert_eq!(dispatch_key(Key::F1, ctrl, true), None);
+        assert_eq!(dispatch_key(Key::F1, alt, true), None);
+        assert_eq!(dispatch_key(Key::F9, ctrl, true), None);
+        assert_eq!(dispatch_key(Key::F9, alt, true), None);
         // 打开设置/退出不要求已进入主界面。
         assert_eq!(
             dispatch_key(Key::comma, ctrl, false),

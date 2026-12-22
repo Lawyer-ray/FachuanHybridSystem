@@ -9,7 +9,7 @@ use gtk4::{Align, Orientation};
 use libadwaita::prelude::*;
 
 use crate::actions;
-use crate::app::AppContext;
+use crate::app::{AppContext, APP_ID};
 use crate::settings::Appearance;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -668,7 +668,7 @@ pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
 /// 在关于页面上摆一个通用许可徽标反而会误导。
 pub fn open_about_dialog(window: &libadwaita::ApplicationWindow) {
     let dialog = libadwaita::AboutDialog::new();
-    dialog.set_application_icon("top.xlaw.fachuan");
+    dialog.set_application_icon(APP_ID);
     dialog.set_application_name("法穿SI Copilot");
     dialog.set_developer_name("法穿团队");
     dialog.set_version(env!("CARGO_PKG_VERSION"));
