@@ -316,7 +316,9 @@ public static class WindowService
             {
                 // Pair with AppWindow.Hide(): AppWindow.Show() restores WinUI's visibility state too.
                 try { window.AppWindow.Show(); }
-                catch (Exception) { ShowWindow(hwnd, SwShow); }
+                catch (Exception) { }
+                // Show() can fail silently; make sure the window is actually visible before activating.
+                if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SwShow);
             }
             if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
             window.Activate();

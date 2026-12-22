@@ -170,11 +170,13 @@ public sealed class TrayIconService : IDisposable
                 case NinSelect:
                 case NinKeySelect:
                 case WmLeftButtonDblClk:
-                    if (!_disposed)
+                    // Defer like the menu commands: never activate/show windows inside the subclass proc.
+                    _dispatcher?.TryEnqueue(() =>
                     {
+                        if (_disposed) return;
                         try { _open(); }
                         catch (Exception ex) { AppLogger.Warn("tray", $"Open failed: {ex.GetType().Name}"); }
-                    }
+                    });
                     break;
                 case WmContextMenu:
                     ShowContextMenu();
