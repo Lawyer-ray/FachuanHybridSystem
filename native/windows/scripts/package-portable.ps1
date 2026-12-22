@@ -72,7 +72,7 @@ foreach ($name in $RequiredFiles) {
 # WinAppSDK .NET publishes Microsoft.Web.WebView2.Core.dll (and its projection) and skips
 # WebView2Loader.dll (statically linked when using the WinRT projection), so only require the
 # Core assemblies; Loader is checked if present.
-$RequiredAnywhere = @("Microsoft.Web.WebView2.Core.dll")
+$RequiredAnywhere = @("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.Core.Projection.dll")
 foreach ($name in $RequiredAnywhere) {
     if (-not (Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter $name | Select-Object -First 1)) {
         throw "Publish output missing required WebView2 file: $name"

@@ -270,9 +270,11 @@ public sealed class CopilotStore : IDisposable
     {
         if (string.IsNullOrEmpty(sessionId)) return;
         var previous = ActiveSessionId;
+        // Always persist any pending draft first: a same-session reload (Reload button / duplicate
+        // click) must not overwrite the in-memory dirty draft with the older on-disk copy.
+        FlushDraft();
         if (previous != sessionId)
         {
-            FlushDraft(); // persist the outgoing session's draft (still under `previous`)
             if (IsStreaming)
             {
                 // Leaving a committed session does not abort the run; the stream
@@ -335,8 +337,8 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            IsLoadingHistory = false;
             if (request != Interlocked.Read(ref _historyRequest)) return; // superseded by a newer selection
+            IsLoadingHistory = false;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }

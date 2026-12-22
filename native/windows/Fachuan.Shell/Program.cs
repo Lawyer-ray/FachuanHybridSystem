@@ -93,19 +93,34 @@ public static class Program
                 // run the redirect on a worker and wait with a bounded timeout so a wedged primary
                 // instance cannot hang the second launch forever.
                 // Docs: Register before GetActivatedEventArgs so a toast-launched second process
-                // can read its activation args instead of timing out.
+                // can read its activation args instead of timing out. Unregister immediately after
+                // reading so this process never competes with the primary for toast routing.
+                var notifyRegistered = false;
                 try
                 {
                     if (Microsoft.Windows.AppNotifications.AppNotificationManager.IsSupported())
                     {
                         Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Register();
+                        notifyRegistered = true;
                     }
                 }
                 catch (Exception ex)
                 {
                     AppLogger.Warn("lifecycle", $"Notify pre-register skipped: {ex.GetType().Name}");
                 }
-                var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
+                Microsoft.Windows.AppLifecycle.AppActivationArguments activationArgs;
+                try
+                {
+                    activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
+                }
+                finally
+                {
+                    if (notifyRegistered)
+                    {
+                        try { Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Unregister(); }
+                        catch (Exception ex) { AppLogger.Warn("lifecycle", $"Notify pre-unregister failed: {ex.GetType().Name}"); }
+                    }
+                }
                 var redirect = Task.Run(() => mainInstance.RedirectActivationToAsync(activationArgs).AsTask());
                 if (!redirect.Wait(TimeSpan.FromSeconds(5)))
                 {

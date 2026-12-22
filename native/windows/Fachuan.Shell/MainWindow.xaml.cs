@@ -676,6 +676,14 @@ public sealed partial class MainWindow : Window
         };
         if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary) return;
         await _store.DeleteSessionAsync(session.SessionId);
+        if (_approvalToastSessionId == session.SessionId
+            && !_store.GetSessionsSnapshot().Any(s => s.SessionId == _approvalToastSessionId))
+        {
+            // The session owning the approval toast is gone: drop the toast instead of leaving a
+            // clickable notification that would try to select a deleted session.
+            _approvalToastSessionId = null;
+            _notifications.RemoveApprovalToast();
+        }
     }
 
     private Task ShowSettingsAsync() =>

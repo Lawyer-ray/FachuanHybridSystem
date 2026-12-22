@@ -29,6 +29,8 @@ public sealed partial class WebTabView : UserControl
     private CoreWebView2Environment? _environment;
     private CancellationTokenSource? _webRefreshCts;
     private bool _needsClearCookiesOnInit;
+    private bool _needsClearLocalStorageOnInit;
+    private bool _closed;
     private bool _isActive;
 
     public event Action? LogoutFromWebRequested;
@@ -128,6 +130,7 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Release the WebView2 controller when the owning window is closing.</summary>
     public void Close()
     {
+        _closed = true;
         _ready = false;
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         _webRefreshCts = null;
@@ -160,6 +163,7 @@ public sealed partial class WebTabView : UserControl
 
     private async Task EnsureInitializedAsync()
     {
+        if (_closed) return;
         if (_ready)
         {
             await PushTokensAsync();
@@ -226,12 +230,25 @@ public sealed partial class WebTabView : UserControl
                     // Cookies are gone: clear the flag before the script so a script failure cannot
                     // make a later browser-process reinit wipe a freshly logged-in session.
                     _needsClearCookiesOnInit = false;
-                    await core.ExecuteScriptAsync(
-                        "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                    _needsClearLocalStorageOnInit = true;
                 }
                 catch (Exception ex)
                 {
                     AppLogger.Warn("web", $"Deferred cookie clear failed: {ex.GetType().Name}");
+                }
+            }
+            if (_needsClearLocalStorageOnInit)
+            {
+                try
+                {
+                    await core.ExecuteScriptAsync(
+                        "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                    _needsClearLocalStorageOnInit = false;
+                }
+                catch (Exception ex)
+                {
+                    // Retry the storage wipe on the next init without touching fresh cookies.
+                    AppLogger.Warn("web", $"Deferred storage clear failed: {ex.GetType().Name}");
                 }
             }
             core.Settings.IsStatusBarEnabled = false;

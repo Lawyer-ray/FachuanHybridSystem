@@ -24,6 +24,7 @@ public static class ScreenReaderService
     private static string? _pending;
     private static string? _pendingUrgent;
     private static bool _flushScheduled;
+    private static bool _retryScheduled;
 
     /// <summary>Call once from MainWindow after InitializeComponent().</summary>
     public static void Attach(TextBlock region)
@@ -48,6 +49,7 @@ public static class ScreenReaderService
         _pending = null;
         _pendingUrgent = null;
         _flushScheduled = false;
+        _retryScheduled = false;
     }
 
     /// <summary>Announces a status message; null/whitespace is ignored. Safe from any thread.</summary>
@@ -112,8 +114,19 @@ public static class ScreenReaderService
         if (region == null || string.IsNullOrEmpty(text)) return;
         if (!region.IsLoaded || region.XamlRoot == null)
         {
-            // Region not in the tree yet (e.g. window still loading): keep the message for retry.
-            ScheduleFlush(DispatcherQueuePriority.Normal);
+            // Region not in the tree yet (e.g. window still loading): keep the message and retry
+            // once after a short delay instead of re-queueing at Normal priority immediately.
+            if (_retryScheduled || _queue == null) return;
+            _retryScheduled = true;
+            var timer = _queue.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(100);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) =>
+            {
+                _retryScheduled = false;
+                ScheduleFlush(DispatcherQueuePriority.Normal);
+            };
+            timer.Start();
             return;
         }
         _pendingUrgent = null;
