@@ -15,9 +15,7 @@ public sealed record NotificationActivation(
 /// </summary>
 public sealed class NotificationService : IDisposable
 {
-    private const string ApprovalTag = "approval";
     private const string ApprovalGroup = "approvals";
-    private const string ChatTag = "chat-done";
     private const string ChatGroup = "chat";
 
     private readonly AppSettings _settings;
@@ -134,12 +132,17 @@ public sealed class NotificationService : IDisposable
                 return;
             }
             var isApproval = kind == "approval";
+            // Per-session/approval tag: a fixed tag makes a second session's completion replace the
+            // first toast in the notification center (WASDK caps tags at 16 chars).
+            var tag = isApproval
+                ? Fachuan.Core.ToastIdentity.ApprovalTag(approvalId)
+                : Fachuan.Core.ToastIdentity.ChatTag(sessionId);
             var builder = new AppNotificationBuilder()
                 .AddArgument("kind", kind)
                 .AddArgument("action", action)
                 .AddArgument("approval_id", approvalId)
                 .AddArgument("session_id", sessionId)
-                .SetTag(isApproval ? ApprovalTag : ChatTag)
+                .SetTag(tag)
                 .SetGroup(isApproval ? ApprovalGroup : ChatGroup)
                 .AddText(title)
                 .AddText(body)
@@ -196,17 +199,17 @@ public sealed class NotificationService : IDisposable
         }
     }
 
-    /// <summary>Removes the (single, tag-replaced) approval toast once the dialog is shown or resolved.</summary>
-    public void RemoveApprovalToast() => _ = SafeRemoveAsync(ApprovalTag, ApprovalGroup);
+    /// <summary>Removes all approval toasts (every per-approval tag) by group.</summary>
+    public void RemoveApprovalToast() => _ = SafeRemoveByGroupAsync(ApprovalGroup);
 
-    /// <summary>Removes chat completion toasts once the user is back in the window.</summary>
-    public void RemoveChatToasts() => _ = SafeRemoveAsync(ChatTag, ChatGroup);
+    /// <summary>Removes chat completion toasts (all per-session tags) once the user is back.</summary>
+    public void RemoveChatToasts() => _ = SafeRemoveByGroupAsync(ChatGroup);
 
-    private static async Task SafeRemoveAsync(string tag, string group)
+    private static async Task SafeRemoveByGroupAsync(string group)
     {
         try
         {
-            await AppNotificationManager.Default.RemoveByTagAndGroupAsync(tag, group);
+            await AppNotificationManager.Default.RemoveByGroupAsync(group);
         }
         catch (Exception)
         {
