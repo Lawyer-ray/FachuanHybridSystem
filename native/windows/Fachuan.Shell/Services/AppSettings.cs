@@ -21,9 +21,15 @@ public sealed class AppSettings
     private static string LegacyPlacementPath => Path.Combine(AppLogger.AppDataDirectory, "window.json");
 
     /// <summary>Current settings schema version. Missing/0 = pre-versioning file (migrated in Load).</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = SettingsSchema.CurrentVersion;
 
+    /// <summary>Kept without an initializer so a missing field deserializes as 0 (upgrade), never as current.</summary>
     public int SchemaVersion { get; set; }
+
+    internal sealed record SettingsLoadNotice(string Kind, int FutureVersion, string? BackupFileName);
+
+    /// <summary>Set when Load had to back up a corrupt/future settings file; null otherwise (not serialized).</summary>
+    internal SettingsLoadNotice? LoadNotice { get; private set; }
 
     public const int DefaultAppearance = 0;
     public const bool DefaultNotificationsEnabled = true;
@@ -60,19 +66,41 @@ public sealed class AppSettings
         }
     }
 
-    private static void BackupCorruptSettings(string reason)
+    private static string? BackupSettingsFile(string reason, string tag)
     {
-        // Keep the broken file for diagnostics instead of silently overwriting it on next Save.
+        // Keep the broken/foreign file for diagnostics instead of silently overwriting it on next Save.
         try
         {
-            var backup = SettingsPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var backup = SettingsPath + "." + tag + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff");
             File.Move(SettingsPath, backup, overwrite: true);
-            AppLogger.Warn("settings", $"Backed up corrupt settings ({reason}) to {Path.GetFileName(backup)}");
+            AppLogger.Warn("settings", $"Backed up settings ({reason}) to {Path.GetFileName(backup)}");
+            return Path.GetFileName(backup);
         }
         catch (Exception)
         {
-            // Best-effort backup.
+            // Best-effort backup; caller keeps the unreadable-file marker so Save copies before overwrite.
+            return null;
         }
+    }
+
+    private static void BackupCorruptSettings(string reason) => _ = BackupSettingsFile(reason, "corrupt");
+
+    /// <summary>
+    /// Validates a deserialized settings object: backs up files from a newer schema and falls back
+    /// to defaults (conservative), upgrades pre-versioning files, and clamps fields.
+    /// </summary>
+    private static AppSettings? AdoptLoaded(AppSettings? loaded, ref SettingsLoadNotice? notice)
+    {
+        if (loaded == null) return null;
+        if (SettingsSchema.Classify(loaded.SchemaVersion) == SettingsSchema.Verdict.Future)
+        {
+            var backup = BackupSettingsFile($"future schema v{loaded.SchemaVersion}", $"future-v{loaded.SchemaVersion}");
+            notice = new SettingsLoadNotice("future", loaded.SchemaVersion, backup);
+            return null; // do not interpret future fields; run with defaults
+        }
+        if (loaded.SchemaVersion < 0) loaded.SchemaVersion = CurrentSchemaVersion;
+        loaded.Normalize();
+        return loaded;
     }
 
     /// <summary>
@@ -81,10 +109,7 @@ public sealed class AppSettings
     /// </summary>
     public void Normalize()
     {
-        // Unknown future version (file written by a newer build): keep only known fields clamped
-        // and stamp the current version so we don't try to reinterpret future semantics.
-        if (SchemaVersion < 0 || SchemaVersion > CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
-        if (SchemaVersion == 0) SchemaVersion = CurrentSchemaVersion;
+        // Version handling happens in AdoptLoaded (load) and Save (stamp): Normalize only clamps.
         Appearance = Math.Clamp(Appearance, 0, 2);
         if (ActiveTab is not ("bot" or "web")) ActiveTab = null;
         if (LastBackend is { Length: > 128 }) LastBackend = null;
@@ -108,24 +133,35 @@ public sealed class AppSettings
     public static AppSettings Load()
     {
         var ioLoadFailed = false;
+        SettingsLoadNotice? notice = null;
         try
         {
             if (File.Exists(SettingsPath))
             {
                 var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
+                var adopted = AdoptLoaded(loaded, ref notice);
+                if (adopted != null)
+                {
+                    return adopted;
+                }
                 if (loaded != null)
                 {
-                    loaded.Normalize();
-                    return loaded;
+                    // Future-schema file was backed up by AdoptLoaded; fall back to defaults.
+                    ioLoadFailed = notice?.BackupFileName == null && File.Exists(SettingsPath);
                 }
-                // JSON literal `null`: keep the file for diagnostics too (next Save would overwrite it).
-                BackupCorruptSettings("null payload");
+                else
+                {
+                    // JSON literal `null`: keep the file for diagnostics too (next Save would overwrite it).
+                    var bk = BackupSettingsFile("null payload", "corrupt");
+                    notice = new SettingsLoadNotice("corrupt", 0, bk);
+                }
             }
         }
         catch (JsonException ex)
         {
             AppLogger.Warn("settings", $"Failed to parse settings.json: {ex.GetType().Name}");
-            BackupCorruptSettings("parse error");
+            var bk = BackupSettingsFile("parse error", "corrupt");
+            notice = new SettingsLoadNotice("corrupt", 0, bk);
         }
         catch (Exception ex)
         {
@@ -136,14 +172,14 @@ public sealed class AppSettings
             var retried = TryReadSettingsAfterRetry();
             if (retried != null)
             {
-                retried.Normalize();
-                return retried;
+                retried = AdoptLoaded(retried, ref notice);
+                if (retried != null) return retried;
             }
             ioLoadFailed = true;
         }
 
         // Migrate legacy files if present.
-        var migrated = new AppSettings { _ioLoadFailed = ioLoadFailed };
+        var migrated = new AppSettings { _ioLoadFailed = ioLoadFailed, LoadNotice = notice };
         try
         {
             if (File.Exists(LegacyAppearancePath) && int.TryParse(File.ReadAllText(LegacyAppearancePath).Trim(), out var idx))
@@ -184,6 +220,7 @@ public sealed class AppSettings
         try
         {
             Normalize();
+            SchemaVersion = CurrentSchemaVersion; // single place that stamps the on-disk version
             Directory.CreateDirectory(AppLogger.AppDataDirectory);
             if (_ioLoadFailed && !File.Exists(SettingsPath))
             {
@@ -199,6 +236,9 @@ public sealed class AppSettings
             var tmp = SettingsPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
             File.Move(tmp, SettingsPath, overwrite: true);
+            // Legacy inputs were folded into settings.json: drop them only after a successful write.
+            try { if (File.Exists(LegacyAppearancePath)) File.Delete(LegacyAppearancePath); } catch (Exception) { }
+            try { if (File.Exists(LegacyPlacementPath)) File.Delete(LegacyPlacementPath); } catch (Exception) { }
         }
         catch (Exception ex)
         {

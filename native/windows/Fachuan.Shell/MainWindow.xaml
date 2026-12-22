@@ -16,6 +16,7 @@
             <KeyboardAccelerator Key="Tab" Modifiers="Control" Invoked="AccelNextTab_Invoked" />
             <KeyboardAccelerator Key="Tab" Modifiers="Control,Shift" Invoked="AccelNextTab_Invoked" />
             <KeyboardAccelerator Key="F1" Invoked="AccelHelp_Invoked" />
+            <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="AccelCloseWindow_Invoked" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />

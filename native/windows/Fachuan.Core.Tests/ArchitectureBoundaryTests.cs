@@ -152,6 +152,23 @@ public class ArchitectureBoundaryTests
         Assert.Contains("Ctrl+Enter", catalog);
     }
 
+    [Fact]
+    public void CtrlW_Handler_UsesWmClose_NotWindowClose()
+    {
+        var path = Path.Combine(FindRepoRoot(), "native", "windows", "Fachuan.Shell", "MainWindow.xaml.cs");
+        var src = File.ReadAllText(path);
+        var idx = src.IndexOf("private void AccelCloseWindow_Invoked", StringComparison.Ordinal);
+        Assert.True(idx >= 0, "AccelCloseWindow_Invoked handler missing (Ctrl+W accelerator without handler)");
+        var end = src.IndexOf("\n    private void ", idx + 10, StringComparison.Ordinal);
+        var body = end > idx ? src[idx..end] : src[idx..];
+        // Strip line comments so the explanatory comment mentioning Window.Close() does not trip it.
+        body = Regex.Replace(body, @"//[^\n]*", "");
+        Assert.Contains("PostMessageW", body);
+        Assert.Contains("WmClose", body);
+        // Window.Close() would bypass AppWindow.Closing (CloseToTray) — never call it here.
+        Assert.DoesNotContain(".Close()", body.Replace("\r", ""));
+    }
+
     private static string NormalizeKey(string key)
     {
         // Special display forms for the catalog's arrow/number labels, otherwise normalize through

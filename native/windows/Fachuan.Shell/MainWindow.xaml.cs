@@ -1224,6 +1224,38 @@ public sealed partial class MainWindow : Window
         BotView.DismissError();
     }
 
+    private const uint WmClose = 0x0010;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool PostMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private void AccelCloseWindow_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (_closed || _exiting) return;
+        if (_dialogs.HasOpenDialog) return; // modal open: behave like every other accelerator (early-out)
+        if (!TryAcceptRepeatSensitiveAccelerator("close-window"))
+        {
+            args.Handled = true;
+            return;
+        }
+        args.Handled = true;
+        try
+        {
+            // Post WM_CLOSE (same path as the X button): Window.Close() bypasses AppWindow.Closing and
+            // would skip CloseToTray / tray disposal / shutdown handling.
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            if (hwnd == IntPtr.Zero || !PostMessageW(hwnd, WmClose, IntPtr.Zero, IntPtr.Zero))
+            {
+                AppLogger.Warn("window", "Ctrl+W WM_CLOSE post failed");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("window", $"Ctrl+W close failed: {ex.GetType().Name}");
+        }
+    }
+
     private void AccelReload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return;
