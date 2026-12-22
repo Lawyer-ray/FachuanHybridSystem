@@ -14,7 +14,7 @@ public static class LogRedaction
     public const int DefaultMaxMessageChars = 4096;
 
     private static readonly Regex SecretRx = new(
-        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token)\s*[=:]\s*""?[^&""\s,}]+""?|""(?:access_token|refresh_token|password|token)""\s*:\s*""[^""]*""|sk-[A-Za-z0-9_\-]{16,})",
+        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token)\s*[=:]\s*(?:""[^""]*""|'[^']*'|[^&""\s,}]+)|""(?:access_token|refresh_token|password|token)""\s*:\s*(?:""[^""]*""|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex EmailRx = new(
@@ -24,10 +24,10 @@ public static class LogRedaction
     // A Windows drive path: not preceded by an identifier character (CJK letters count as \w for
     // \b, which used to miss "读取C:\Users\alice\…"), allowing spaces until a quote/pipe/EOL.
     private static readonly Regex WinPathRx = new(
-        @"(?i)(?<![A-Za-z0-9_])[a-z]:\\[^""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        @"(?i)(?<![A-Za-z0-9_])[a-z]:\\[^:""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex UncRx = new(
-        @"\\\\[^""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        @"\\\\[^:""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex UserSegmentRx = new(
         @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
@@ -65,6 +65,7 @@ public static class LogRedaction
     public static string SanitizeToken(string? token, int maxChars = 64)
     {
         if (string.IsNullOrEmpty(token)) return "";
+        if (maxChars < 0) maxChars = 0;
         var sb = new StringBuilder(Math.Min(token.Length, maxChars));
         foreach (var ch in token)
         {

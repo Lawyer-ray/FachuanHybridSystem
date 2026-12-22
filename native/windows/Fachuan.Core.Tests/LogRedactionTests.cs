@@ -60,6 +60,21 @@ public class LogRedactionTests
     }
 
     [Fact]
+    public void Redact_QuotedSecretsWithSpacesAndNonStringJsonValues()
+    {
+        var quoted = LogRedaction.Redact("password=\"my secret pass\"");
+        Assert.DoesNotContain("secret", quoted);
+        Assert.DoesNotContain("hunter2", LogRedaction.Redact("password=\" hunter2\""));
+        Assert.DoesNotContain("b\"", LogRedaction.Redact("X-Token: \"a b\""));
+        Assert.DoesNotContain("12345", LogRedaction.Redact("{\"password\": 12345}"));
+        Assert.DoesNotContain("hunter2", LogRedaction.Redact("{\"password\": \"hunter2\"}"));
+        // Path masking stops at ':' so trailing diagnostics survive.
+        var diag = LogRedaction.Redact("Failed to read C:\\Program Files\\App\\config.json: access denied");
+        Assert.DoesNotContain("Program Files", diag);
+        Assert.Contains("access denied", diag);
+    }
+
+    [Fact]
     public void Redact_JsonSecretsAndSurrogateSafeTruncation()
     {
         var json = "{\"password\":\"hunter2\",\"token\":\"abc123\",\"refresh_token\":\"r1\"}";
