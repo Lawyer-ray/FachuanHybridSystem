@@ -25,7 +25,8 @@ public class WebBridgeTests
         Assert.DoesNotContain("__API_BASE_LITERAL__", script);
         Assert.Contains("'api_base_url'", script);
         Assert.Contains("window.top !== window", script);
-        Assert.Contains("window.__fachuanResolveRefresh", script);
+        Assert.Contains("refreshResult", script);
+        Assert.DoesNotContain("__fachuanResolveRefresh", script);
         Assert.Contains("type: 'refresh'", script);
         Assert.Contains("15000", script);
         Assert.Contains("AbortError", script);
@@ -80,16 +81,23 @@ public class WebBridgeTests
     }
 
     [Fact]
-    public void ResolveRefreshScript_HandlesPayloadAndNull()
+    public void RefreshResultMessageJson_HandlesPayloadAndNull()
     {
-        var ok = WebBridgeProtocol.ResolveRefreshScript("7", new TokenPair { Access = "a", Refresh = "r" });
-        Assert.StartsWith("window.__fachuanResolveRefresh(7, {", ok);
+        var ok = WebBridgeProtocol.RefreshResultMessageJson("7", new TokenPair { Access = "a", Refresh = "r" });
+        Assert.Contains("\"type\":\"refreshResult\"", ok);
+        Assert.Contains("\"id\":7", ok);
         Assert.Contains("\"access\":\"a\"", ok);
         Assert.Contains("\"refresh\":\"r\"", ok);
-        Assert.EndsWith("});", ok);
+        using (var doc = JsonDocument.Parse(ok))
+        {
+            Assert.Equal("refreshResult", doc.RootElement.GetProperty("type").GetString());
+            Assert.Equal("a", doc.RootElement.GetProperty("payload").GetProperty("access").GetString());
+        }
 
-        Assert.Equal("window.__fachuanResolveRefresh(\"x\", null);",
-            WebBridgeProtocol.ResolveRefreshScript("\"x\"", null));
+        var none = WebBridgeProtocol.RefreshResultMessageJson("\"x\"", null);
+        using var doc2 = JsonDocument.Parse(none);
+        Assert.Equal(JsonValueKind.Null, doc2.RootElement.GetProperty("payload").ValueKind);
+        Assert.Equal("x", doc2.RootElement.GetProperty("id").GetString());
     }
 
     [Fact]
@@ -117,18 +125,16 @@ public class WebBridgeTests
             WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":9007199254740993}").RefreshIdLiteral);
 
         var tokens = new TokenPair { Access = "a\"\n</script>\u2028", Refresh = "r\\q" };
-        var script = WebBridgeProtocol.ResolveRefreshScript("\"x\"", tokens);
-        const string prefix = "window.__fachuanResolveRefresh(\"x\", ";
-        Assert.StartsWith(prefix, script);
-        Assert.EndsWith(");", script);
-        Assert.DoesNotContain("\n", script);
-        Assert.DoesNotContain("\u2028", script);
-        Assert.DoesNotContain("</script>", script, StringComparison.OrdinalIgnoreCase);
-        var payload = script.Substring(prefix.Length, script.Length - prefix.Length - 2);
-        using var doc = JsonDocument.Parse(payload);
-        Assert.Equal(tokens.Access, doc.RootElement.GetProperty("access").GetString());
-        Assert.Equal(tokens.Refresh, doc.RootElement.GetProperty("refresh").GetString());
-        Assert.Equal("window.__fachuanResolveRefresh(7, null);",
-            WebBridgeProtocol.ResolveRefreshScript("7", null));
+        var message = WebBridgeProtocol.RefreshResultMessageJson("\"x\"", tokens);
+        Assert.DoesNotContain("\n", message);
+        Assert.DoesNotContain("\u2028", message);
+        Assert.DoesNotContain("</script>", message, StringComparison.OrdinalIgnoreCase);
+        using var doc = JsonDocument.Parse(message);
+        var payload = doc.RootElement.GetProperty("payload");
+        Assert.Equal(tokens.Access, payload.GetProperty("access").GetString());
+        Assert.Equal(tokens.Refresh, payload.GetProperty("refresh").GetString());
+        using var doc2 = JsonDocument.Parse(WebBridgeProtocol.RefreshResultMessageJson("7", null));
+        Assert.Equal(7, doc2.RootElement.GetProperty("id").GetInt64());
+        Assert.Equal(JsonValueKind.Null, doc2.RootElement.GetProperty("payload").ValueKind);
     }
 }

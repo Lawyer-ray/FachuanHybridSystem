@@ -207,12 +207,12 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
     1) `localStorage.setItem('api_base_url', <apiBase>)`；
     2) 从 `document.cookie` 读 `fachuan_access`/`fachuan_refresh` → 写 localStorage；
     3) patch `window.fetch`：同源 `POST .../token/refresh` → 通过 `window.chrome.webview.postMessage`
-       发 `{type:'refresh', id}` 给原生，等待 `window.__fachuanResolveRefresh(id, payload)`；
+       发 `{type:'refresh', id}` 给原生，等待原生 postMessage 回 `{type:'refreshResult', id, payload}`（bootstrap 闭包内监听，不暴露全局函数）；
     4) 注入 `window.webkit.messageHandlers.nativeAuth.postMessage` 兼容层（转发到 `chrome.webview.postMessage`），
        使现有前端 `token.ts` 的 `tokenUpdate`/`logout` 消息直接可用。
   - `WebMessageReceived` 解析 JSON：`tokenUpdate {access, refresh}` → `AuthManager.SaveTokensAsync`；
-    `logout` → `LogoutAsync` + 回登录页；`refresh {id}` → `RefreshTokensAsync` → `ExecuteScriptAsync`
-    调 `window.__fachuanResolveRefresh(<id>, <payload|null>)`。
+    `logout` → `LogoutAsync` + 回登录页；`refresh {id}` → `RefreshTokensAsync` → `CoreWebView2.PostWebMessageAsJson`
+    发 `{type:'refreshResult', id, payload|null}`（bootstrap 闭包监听器 resolve 对应 Promise）。
   - 先用 `CoreWebView2CookieManager.AddOrUpdateCookieAsync` 写 `fachuan_access`/`fachuan_refresh` cookie
     （domain = web url host），导航到 `FACHUAN_WEB_URL`。
   - 外链（非允许 origin）用 `Launcher.LaunchUriAsync` 交给系统浏览器；

@@ -823,7 +823,7 @@ public sealed partial class WebTabView : UserControl
                 {
                     if (ReferenceEquals(_webRefreshCts, cts)) _webRefreshCts = null;
                 }
-                await ResolveRefreshAsync(idLiteral, tokens);
+                ResolveRefresh(idLiteral, tokens);
                 return;
             }
             case WebBridgeMessageKind.TokenUpdate:
@@ -843,13 +843,16 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
-    private async Task ResolveRefreshAsync(string idLiteral, TokenPair? tokens)
+    private void ResolveRefresh(string idLiteral, TokenPair? tokens)
     {
         if (_closed) return;
-        if (WebView.CoreWebView2 == null) return;
         try
         {
-            await WebView.CoreWebView2.ExecuteScriptAsync(WebBridgeProtocol.ResolveRefreshScript(idLiteral, tokens));
+            var core = WebView.CoreWebView2;
+            if (core == null) return;
+            // Post a structured message instead of ExecuteScriptAsync calling a global function:
+            // page scripts can no longer forge refresh results by calling a known window function.
+            core.PostWebMessageAsJson(WebBridgeProtocol.RefreshResultMessageJson(idLiteral, tokens));
         }
         catch (Exception ex)
         {

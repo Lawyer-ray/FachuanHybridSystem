@@ -113,12 +113,17 @@ public static class WebBridgeProtocol
         return null;
     }
 
-    /// <summary>JS statement that resolves the pending frontend refresh promise (payload or null).</summary>
-    public static string ResolveRefreshScript(string idLiteral, TokenPair? tokens)
+    /// <summary>
+    /// JSON payload posted to the page (via CoreWebView2.PostWebMessageAsJson) to resolve a pending
+    /// frontend refresh promise: {type:'refreshResult', id, payload|null}. The bootstrap script
+    /// listens for it inside its own closure instead of exposing a global resolver function.
+    /// </summary>
+    public static string RefreshResultMessageJson(string idLiteral, TokenPair? tokens)
     {
         var payload = tokens == null
             ? "null"
             : JsonSerializer.Serialize(new { access = tokens.Access, refresh = tokens.Refresh });
-        return $"window.__fachuanResolveRefresh({idLiteral}, {payload});";
+        // idLiteral is already a JSON literal (decimal or JsStringLiteral-escaped string).
+        return $"{{\"type\":\"refreshResult\",\"id\":{idLiteral},\"payload\":{payload}}}";
     }
 }
