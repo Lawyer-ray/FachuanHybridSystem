@@ -66,9 +66,10 @@ public sealed partial class WebTabView : UserControl
     public void SetActive(bool active)
     {
         _isActive = active;
-        if (!_ready || WebView.CoreWebView2 is not { } core) return;
+        if (!_ready) return;
         try
         {
+            if (WebView.CoreWebView2 is not { } core) return;
             core.MemoryUsageTargetLevel = active
                 ? CoreWebView2MemoryUsageTargetLevel.Normal
                 : CoreWebView2MemoryUsageTargetLevel.Low;

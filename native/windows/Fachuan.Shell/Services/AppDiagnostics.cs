@@ -50,7 +50,12 @@ internal static class AppDiagnostics
         {
             FachuanEventSource.Log.Checkpoint(name, elapsedMs, run);
             StartupCheckpointMs.Record(elapsedMs, new KeyValuePair<string, object?>("checkpoint", name));
-            Activity.Current?.AddEvent(new ActivityEvent(name));
+            Activity.Current?.AddEvent(new ActivityEvent(name, tags: new ActivityTagsCollection
+            {
+                ["checkpoint"] = name,
+                ["elapsed_ms"] = elapsedMs,
+                ["run"] = run,
+            }));
         }
         catch (Exception)
         {

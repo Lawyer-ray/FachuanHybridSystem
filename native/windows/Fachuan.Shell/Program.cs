@@ -92,6 +92,19 @@ public static class Program
                 // Official pattern: never block the STA thread directly on the WinRT async action;
                 // run the redirect on a worker and wait with a bounded timeout so a wedged primary
                 // instance cannot hang the second launch forever.
+                // Docs: Register before GetActivatedEventArgs so a toast-launched second process
+                // can read its activation args instead of timing out.
+                try
+                {
+                    if (Microsoft.Windows.AppNotifications.AppNotificationManager.IsSupported())
+                    {
+                        Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Register();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("lifecycle", $"Notify pre-register skipped: {ex.GetType().Name}");
+                }
                 var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
                 var redirect = Task.Run(() => mainInstance.RedirectActivationToAsync(activationArgs).AsTask());
                 if (!redirect.Wait(TimeSpan.FromSeconds(5)))

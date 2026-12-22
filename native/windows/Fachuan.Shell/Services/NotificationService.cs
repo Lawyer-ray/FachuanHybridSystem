@@ -137,7 +137,13 @@ public sealed class NotificationService : IDisposable
                 .SetGroup(isApproval ? ApprovalGroup : ChatGroup)
                 .AddText(title)
                 .AddText(body)
-                .AddButton(new AppNotificationButton(isApproval ? "查看审批" : "查看").AddArgument("action", action));
+                // Buttons return only their own arguments: repeat the body payload so clicking
+                // "查看审批" still carries kind/approval_id/session_id.
+                .AddButton(new AppNotificationButton(isApproval ? "查看审批" : "查看")
+                    .AddArgument("kind", kind)
+                    .AddArgument("action", action)
+                    .AddArgument("approval_id", approvalId)
+                    .AddArgument("session_id", sessionId));
             var notification = builder.BuildNotification();
             // Toasts are time-sensitive: don't leave stale approvals/replies in the notification center.
             try

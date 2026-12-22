@@ -1,3 +1,4 @@
+using System.Globalization;
 using Fachuan.Core;
 
 namespace Fachuan.Shell.Services;
@@ -34,7 +35,7 @@ public static class AppLogger
     /// </summary>
     public static void Checkpoint(string name, double elapsedMs, string? extra = null)
     {
-        var text = $"checkpoint={name} elapsed_ms={elapsedMs:F1} run={RunId}"
+        var text = $"checkpoint={name} elapsed_ms={elapsedMs.ToString("F1", CultureInfo.InvariantCulture)} run={RunId}"
                    + (string.IsNullOrEmpty(extra) ? "" : " " + extra);
         Write("INF", "startup", text, AppEvents.StartupCheckpoint);
         AppDiagnostics.Checkpoint(name, elapsedMs, RunId);

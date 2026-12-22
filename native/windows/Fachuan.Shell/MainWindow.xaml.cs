@@ -36,6 +36,7 @@ public sealed partial class MainWindow : Window
     private string _sessionSubtitle = "";
     private bool _closed;
     private NotificationActivation? _pendingNotification;
+    private string? _approvalToastSessionId;
 
     public MainWindow()
     {
@@ -350,6 +351,9 @@ public sealed partial class MainWindow : Window
     private async Task LogoutAsync()
     {
         BotView.StopTimers();
+        _approvalToastSessionId = null;
+        _notifications.RemoveApprovalToast();
+        _notifications.RemoveChatToasts();
         if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
         if (_auth != null) await _auth.LogoutAsync();
         CreateBackendClients(_apiBaseUrl);
@@ -505,13 +509,16 @@ public sealed partial class MainWindow : Window
                 if (pendingApprovals.Count > 0)
                 {
                     var first = pendingApprovals[0];
+                    _approvalToastSessionId = first.SessionId;
                     _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive,
                         kind: "approval", action: "open-approval",
-                        approvalId: first.ApprovalId, sessionId: first.SessionId);
+                        approvalId: first.ApprovalId, sessionId: first.SessionId ?? "");
                 }
-                else
+                else if (activeId == null || _approvalToastSessionId == null || _approvalToastSessionId == activeId)
                 {
-                    // Approval resolved (or expired): clear the toast from the notification center.
+                    // Approval resolved in the session that owns the toast: clear it from the center.
+                    // (Switching to a different session with no approvals must not delete the toast.)
+                    _approvalToastSessionId = null;
                     _notifications.RemoveApprovalToast();
                 }
             }
@@ -536,6 +543,7 @@ public sealed partial class MainWindow : Window
         if (_store == null || MainRoot.Visibility != Visibility.Visible)
         {
             _pendingNotification = activation; // consumed after login
+            App.ActivateExistingWindow();
             return;
         }
         ApplyNotificationActivation(activation);

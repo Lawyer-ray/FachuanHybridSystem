@@ -9,6 +9,7 @@ public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
     private static bool _pendingActivation;
+    private static NotificationActivation? _pendingNotificationArgs;
 
     public App()
     {
@@ -33,6 +34,11 @@ public partial class App : Application
             {
                 _pendingActivation = false;
                 WindowService.BringToForeground(Window);
+            }
+            if (_pendingNotificationArgs is { } pendingNotification)
+            {
+                _pendingNotificationArgs = null;
+                Window.HandleLaunchNotification(pendingNotification);
             }
             // Cold start from a toast: Register() already ran in MainWindow ctor, so read the args
             // now and hand them to the window (it consumes them after login).
@@ -71,6 +77,11 @@ public partial class App : Application
         {
             // Activation arrived while the window is still being constructed; consume after launch.
             _pendingActivation = true;
+            if (args?.Kind == ExtendedActivationKind.AppNotification
+                && args.Data is AppNotificationActivatedEventArgs pendingArgs)
+            {
+                _pendingNotificationArgs = NotificationFromArgs(pendingArgs);
+            }
             return;
         }
         if (args?.Kind == ExtendedActivationKind.AppNotification
