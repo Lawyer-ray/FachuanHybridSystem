@@ -101,7 +101,7 @@ public sealed class CopilotStore : IDisposable
     public SessionStats? Stats { get; private set; }
     public bool IsCompacting { get; private set; }
     private int _uploadingCount;
-    public bool IsUploadingAttachment => _uploadingCount > 0;
+    public bool IsUploadingAttachment => Volatile.Read(ref _uploadingCount) > 0;
     public string? RegeneratingId { get; private set; }
 
     /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>

@@ -190,16 +190,18 @@ public static class WindowService
             {
                 var next = DpiScale(hwnd);
                 if (Math.Abs(next - lastScale) < 0.01) return;
-                lastScale = next;
                 if (sender.Presenter is OverlappedPresenter p)
                 {
                     p.PreferredMinimumWidth = (int)Math.Round(MinWidth * next);
                     p.PreferredMinimumHeight = (int)Math.Round(MinHeight * next);
                 }
+                // Update only after applying: the early-return guard above prevents re-entrancy loops.
+                lastScale = next;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // Best-effort; stale minimum is cosmetic.
+                AppLogger.Warn("window", $"TrackMinimumSize failed: {ex.GetType().Name}");
             }
         };
     }

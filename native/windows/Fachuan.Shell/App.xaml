@@ -14,9 +14,6 @@
             <Style TargetType="FontIcon">
                 <Setter Property="IsTextScaleFactorEnabled" Value="False" />
             </Style>
-            <Style TargetType="FontIconSource">
-                <Setter Property="IsTextScaleFactorEnabled" Value="False" />
-            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

@@ -119,7 +119,7 @@
                                 <animatedvisuals:AnimatedSettingsVisualSource />
                             </AnimatedIcon.Source>
                             <AnimatedIcon.FallbackIconSource>
-                                <FontIconSource Glyph="&#xE713;" />
+                                <FontIconSource Glyph="&#xE713;" IsTextScaleFactorEnabled="False" />
                             </AnimatedIcon.FallbackIconSource>
                         </AnimatedIcon>
                     </Button>

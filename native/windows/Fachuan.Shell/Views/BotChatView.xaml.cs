@@ -682,8 +682,8 @@ public sealed partial class BotChatView : UserControl
         var bytes = new byte[randomStream.Size];
         await randomStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
         var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
-        await _store.UploadAttachmentAsync(name, "image/png", bytes);
-        ShowTransientStatus("已粘贴剪贴板图片为附件");
+        var item = await _store.UploadAttachmentAsync(name, "image/png", bytes);
+        if (item != null) ShowTransientStatus("已粘贴剪贴板图片为附件");
     }
 
     // MARK: - Composer & Steer
@@ -701,9 +701,9 @@ public sealed partial class BotChatView : UserControl
                     var clip = Clipboard.GetContent();
                     if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
                     {
-                        e.Handled = true;
                         // Clipboard reads can block/throw inside a XAML key event; defer to the queue.
-                        DispatcherQueue.TryEnqueue(() =>
+                        // Only swallow the key when the work was actually queued.
+                        var queued = DispatcherQueue.TryEnqueue(() =>
                         {
                             AppLogger.RunSafe(async () =>
                             {
@@ -715,6 +715,7 @@ public sealed partial class BotChatView : UserControl
                                 }
                             }, "upload");
                         });
+                        if (queued) e.Handled = true;
                     }
                 }
                 catch (Exception)
