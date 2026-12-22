@@ -341,9 +341,14 @@ public sealed class MessageRowFactory
 
         if (m.Failed) col.Children.Add(StatusBadge("本轮未完成", "FachuanRedBg", "FachuanRedFg"));
         if (m.Truncated) col.Children.Add(StatusBadge("回答已中断", "FachuanYellowBg", "FachuanYellowFg"));
-        if (!string.IsNullOrEmpty(m.FinishReason) && m.FinishReason is not "ok")
+        if (!m.Streaming)
         {
-            col.Children.Add(StatusBadge(FinishReasonText(m.FinishReason), "FachuanYellowBg", "FachuanYellowFg"));
+            // Normalize first (Trim + lower): " ok " must not add an empty/“完成” badge.
+            var finish = FinishReasonText(m.FinishReason);
+            if (finish.Length > 0 && finish != "完成")
+            {
+                col.Children.Add(StatusBadge(finish, "FachuanYellowBg", "FachuanYellowFg"));
+            }
         }
 
         if (m.Citations.Count > 0) col.Children.Add(BuildCitationsRow(m));

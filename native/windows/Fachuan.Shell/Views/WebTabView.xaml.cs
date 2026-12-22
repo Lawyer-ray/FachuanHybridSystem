@@ -493,7 +493,7 @@ public sealed partial class WebTabView : UserControl
         CoreWebView2WebErrorStatus.Disconnected => "网络已断开",
         CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect or CoreWebView2WebErrorStatus.CertificateExpired
             or CoreWebView2WebErrorStatus.CertificateIsInvalid or CoreWebView2WebErrorStatus.ClientCertificateContainsErrors
-            or CoreWebView2WebErrorStatus.CertificateRevoked or CoreWebView2WebErrorStatus.ServerCertificateError
+            or CoreWebView2WebErrorStatus.CertificateRevoked
             => "服务器证书错误",
         CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse => "服务器响应异常",
         _ => "未知错误",
