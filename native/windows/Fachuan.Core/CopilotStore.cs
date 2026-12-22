@@ -279,10 +279,15 @@ public sealed class CopilotStore : IDisposable
         {
             if (IsStreaming)
             {
-                // Leaving a committed session does not abort the run; the stream
-                // keeps targeting the old session and its events are discarded
-                // when they no longer match.
+                // Leaving a committed session does not abort the server-side run (the SSE pump
+                // keeps draining frames but discards them via the generation check). Cancel the
+                // local read so the pump, HttpClient response and linked CTS are released promptly
+                // instead of piling up while the server is quiet; _streamCts is cleared so
+                // StopAsync/Dispose never touch a newer stream.
                 Interlocked.Increment(ref _streamGeneration);
+                var orphan = _streamCts;
+                _streamCts = null;
+                try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
                 IsStreaming = false;
             }
         }

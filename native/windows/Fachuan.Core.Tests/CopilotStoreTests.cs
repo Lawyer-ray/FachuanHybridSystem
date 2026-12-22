@@ -540,6 +540,34 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task SelectSession_WhileStreaming_CancelsOrphanedStreamCts()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("hello"));
+        Assert.True(store.IsStreaming);
+        await Task.Delay(50);
+        await store.SelectSessionAsync("s-2");
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.False(store.IsStreaming);
+        // Letting the old gate complete must not resurrect the old pump or touch s-2's messages:
+        // the orphaned CTS was already cancelled on switch.
+        api.StreamGate.TrySetResult();
+        await Task.Delay(50);
+        Assert.False(store.IsStreaming);
+        Assert.Empty(store.Messages);
+        Assert.Null(store.LastError);
+        // A new stream in s-2 still works (the orphan cleanup didn't disturb the shared CTS field).
+        api.StreamGate = null;
+        api.Stream.Add(Frame("done", e => { e.MessageId = 88; e.FinishReason = "ok"; }));
+        Assert.True(await store.SendAsync("again"));
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
     public async Task LoadOlderHistory_SameSessionReentry_StalePageDoesNotLeak()
     {
         var (store, api, _) = Make();
