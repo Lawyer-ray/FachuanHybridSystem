@@ -285,8 +285,9 @@ public static class SettingsDialog
                     _ => "检查更新失败，请检查网络后重试",
                 });
             }
-            catch (Exception)
+            catch (Exception ex)
             {
+                AppLogger.Warn("settings", $"Update check failed: {ex.GetType().Name}");
                 updateStatus.Text = "检查更新失败，请检查网络后重试";
                 openReleaseBtn.Tag = null;
                 openReleaseBtn.Visibility = Visibility.Collapsed;

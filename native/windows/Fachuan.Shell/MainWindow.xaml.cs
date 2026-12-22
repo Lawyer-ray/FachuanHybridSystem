@@ -300,7 +300,7 @@ public sealed partial class MainWindow : Window
         if (_closed || _backdropRefreshQueued) return;
         // UISettings + PowerManager can fire back-to-back; coalesce to one probe per dispatcher turn.
         _backdropRefreshQueued = true;
-        if (!DispatcherQueue.TryEnqueue(() =>
+        if (!DispatcherQueue.SafeEnqueue(() =>
         {
             _backdropRefreshQueued = false;
             if (_closed) return;
@@ -383,6 +383,7 @@ public sealed partial class MainWindow : Window
         _api = new LiveCopilotApi(_apiBaseUrl, _auth);
         _store = new CopilotStore(_api, _auth);
         _store.Changed += OnStoreChanged;
+        _store.PumpFaulted += ex => AppLogger.Error("bot", "Stream pump faulted", ex, includeStack: true);
         _webViewHost?.Configure(_auth, _apiBaseUrl, _webUrl);
         BotView.BindStore(_store);
     }
@@ -392,12 +393,16 @@ public sealed partial class MainWindow : Window
         if (_store != null)
         {
             _store.Changed -= OnStoreChanged;
-            _store.Dispose();
+            var store = _store;
             _store = null;
+            try { store.Dispose(); } catch (Exception ex) { AppLogger.Warn("bot", $"Store dispose failed: {ex.GetType().Name}"); }
         }
-        _api?.Dispose();
+        var api = _api;
         _api = null;
-        _auth?.Dispose();
+        try { api?.Dispose(); } catch (Exception ex) { AppLogger.Warn("bot", $"Api dispose failed: {ex.GetType().Name}"); }
+        var auth = _auth;
+        _auth = null;
+        try { auth?.Dispose(); } catch (Exception ex) { AppLogger.Warn("auth", $"Auth dispose failed: {ex.GetType().Name}"); }
         _auth = null;
     }
 
@@ -559,17 +564,47 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool _loggingOut;
+
     private async Task LogoutAsync()
     {
-        BotView.StopTimers();
-        _approvalToastSessionId = null;
-        _notifications.RemoveApprovalToast();
-        _notifications.RemoveChatToasts();
-        if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
-        if (_auth != null) await _auth.LogoutAsync();
-        CreateBackendClients(_apiBaseUrl);
-        _user = null;
-        ShowLogin();
+        if (_loggingOut) return;
+        _loggingOut = true;
+        try
+        {
+            BotView.StopTimers();
+            _approvalToastSessionId = null;
+            _notifications.RemoveApprovalToast();
+            _notifications.RemoveChatToasts();
+            if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
+            if (_closed) return;
+            if (_auth != null) await _auth.LogoutAsync();
+            if (_closed) return;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("auth", "Logout failed", ex, includeStack: true);
+        }
+        finally
+        {
+            _loggingOut = false;
+            _user = null;
+            if (!_closed)
+            {
+                try
+                {
+                    CreateBackendClients(_apiBaseUrl);
+                }
+                catch (Exception ex)
+                {
+                    // Never leave the user on a dead shell with null clients: rebuild failed, but the
+                    // login form must still be usable (DoLogin retries CreateBackendClients if needed).
+                    AppLogger.Error("auth", "Recreate clients after logout failed", ex, includeStack: true);
+                    LoginView.SetError("服务暂时不可用，请重试");
+                }
+                ShowLogin();
+            }
+        }
     }
 
     // MARK: - Views & Tabs
@@ -789,6 +824,24 @@ public sealed partial class MainWindow : Window
     {
         void Handle()
         {
+            try
+            {
+                HandleCore(evt);
+            }
+            catch (Exception ex)
+            {
+                // Store events are posted onto the WinUI dispatcher: an exception here would bypass
+                // Application.UnhandledException and terminate the process.
+                AppLogger.Error("ui-callback", "store event failed", ex, includeStack: true);
+            }
+        }
+        // Store events are usually raised on the UI thread; run inline then instead of queueing.
+        if (DispatcherQueue.HasThreadAccess) Handle();
+        else DispatcherQueue.SafeEnqueue(Handle);
+    }
+
+    private void HandleCore(StoreEvent evt)
+    {
             if (_store == null) return;
             var activeId = _store.ActiveSessionId;
             // Update the sidebar on session-list changes, or on Messages only when the active
@@ -846,10 +899,6 @@ public sealed partial class MainWindow : Window
                     _notifications.RemoveApprovalToast();
                 }
             }
-        }
-        // Store events are usually raised on the UI thread; run inline then instead of queueing.
-        if (DispatcherQueue.HasThreadAccess) Handle();
-        else DispatcherQueue.TryEnqueue(Handle);
     }
 
     /// <summary>
@@ -860,7 +909,10 @@ public sealed partial class MainWindow : Window
     {
         if (!DispatcherQueue.HasThreadAccess)
         {
-            DispatcherQueue.TryEnqueue(() => HandleNotificationActivation(activation));
+            if (!DispatcherQueue.SafeEnqueue(() => HandleNotificationActivation(activation)))
+            {
+                AppLogger.Warn("notify", "Notification activation dropped: dispatcher unavailable");
+            }
             return;
         }
         if (_closed) return;

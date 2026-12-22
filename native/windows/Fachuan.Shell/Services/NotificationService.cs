@@ -81,8 +81,9 @@ public sealed class NotificationService : IDisposable
             AppLogger.Info("notify", $"Notification activated (kind={activation.Kind} action={activation.Action})");
             _onActivated(activation);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            AppLogger.Warn("notify", $"Notification activation failed: {ex.GetType().Name}");
         }
     }
 

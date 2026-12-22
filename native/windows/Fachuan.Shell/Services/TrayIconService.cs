@@ -258,10 +258,18 @@ public sealed class TrayIconService : IDisposable
             void Run()
             {
                 if (_disposed) return;
-                if (cmd == MenuOpen) _open();
-                else _exit();
+                try
+                {
+                    if (cmd == MenuOpen) _open();
+                    else _exit();
+                }
+                catch (Exception ex)
+                {
+                    // DispatcherQueue callbacks don't reach Application.UnhandledException.
+                    AppLogger.Error("tray", "Menu command failed", ex, includeStack: true);
+                }
             }
-            if (_dispatcher is null || !_dispatcher.TryEnqueue(Run)) AppLogger.Warn("tray", "Menu command dropped: no dispatcher");
+            if (_dispatcher is null || !_dispatcher.SafeEnqueue(Run)) AppLogger.Warn("tray", "Menu command dropped: no dispatcher");
         }
         finally
         {

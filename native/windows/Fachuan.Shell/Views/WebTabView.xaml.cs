@@ -165,6 +165,10 @@ public sealed partial class WebTabView : UserControl
         }
         catch (Exception ex)
         {
+            // Retry both wipes on the next init so a failed logout cleanup cannot leak the prior
+            // account's cookies/localStorage into the next login.
+            _needsClearCookiesOnInit = true;
+            _needsClearLocalStorageOnInit = true;
             AppLogger.Warn("web", $"ClearSession failed: {ex.GetType().Name}");
         }
     }
@@ -176,7 +180,30 @@ public sealed partial class WebTabView : UserControl
         _ready = false;
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         _webRefreshCts = null;
+        DetachCoreEvents();
         try { WebView.Close(); } catch (Exception) { }
+    }
+
+    /// <summary>Unsubscribes from the current CoreWebView2 so the control/window can be collected.</summary>
+    private void DetachCoreEvents()
+    {
+        try
+        {
+            var core = WebView.CoreWebView2;
+            if (core != null)
+            {
+                core.WebMessageReceived -= OnWebMessageReceived;
+                core.NewWindowRequested -= OnNewWindowRequested;
+                core.NavigationStarting -= OnNavigationStarting;
+                core.NavigationCompleted -= OnNavigationCompleted;
+                core.ProcessFailed -= OnProcessFailed;
+            }
+        }
+        catch (Exception)
+        {
+            // Control may already be closed.
+        }
+        _eventsAttached = false;
     }
 
     public void DetachAuth()
@@ -215,6 +242,7 @@ public sealed partial class WebTabView : UserControl
         await _initGate.WaitAsync();
         try
         {
+            if (_closed) return;
             if (_ready)
             {
                 await PushTokensAsync();
@@ -252,10 +280,12 @@ public sealed partial class WebTabView : UserControl
                 _environment.NewBrowserVersionAvailable += (_, _) =>
                     AppLogger.Info("web", "WebView2 runtime updated; restart app to apply");
             }
+            if (_closed) return;
             if (WebView.CoreWebView2 == null)
             {
                 await WebView.EnsureCoreWebView2Async(_environment);
             }
+            if (_closed) return;
 
             var core = WebView.CoreWebView2;
             if (core == null)
@@ -312,7 +342,9 @@ public sealed partial class WebTabView : UserControl
                 _bootstrapScriptId = null;
             }
             _bootstrapScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
+            if (_closed) return;
             await PushTokensAsync();
+            if (_closed) return;
             _ready = true;
             string actualRuntime;
             string sdkBuild;
@@ -470,7 +502,7 @@ public sealed partial class WebTabView : UserControl
         AppLogger.Warn("web", $"WebView2 process failed: kind={kind} reason={args.Reason} exit={args.ExitCode}");
         // Read the event args now, while the callback is active (don't touch them after returning).
         var appFrame = kind != CoreWebView2ProcessFailedKind.FrameRenderProcessExited || FailedFrameIsAppOrigin(args);
-        DispatcherQueue?.TryEnqueue(() =>
+        DispatcherQueue?.SafeEnqueue(() =>
         {
             switch (kind)
             {
