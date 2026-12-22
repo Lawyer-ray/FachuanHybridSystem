@@ -343,7 +343,7 @@ public sealed class MessageRowFactory
         if (m.Truncated) col.Children.Add(StatusBadge("回答已中断", "FachuanYellowBg", "FachuanYellowFg"));
         if (!string.IsNullOrEmpty(m.FinishReason) && m.FinishReason is not "ok")
         {
-            col.Children.Add(StatusBadge(m.FinishReason == "cancelled" ? "已取消" : m.FinishReason!, "FachuanYellowBg", "FachuanYellowFg"));
+            col.Children.Add(StatusBadge(FinishReasonText(m.FinishReason), "FachuanYellowBg", "FachuanYellowFg"));
         }
 
         if (m.Citations.Count > 0) col.Children.Add(BuildCitationsRow(m));
@@ -602,6 +602,16 @@ public sealed class MessageRowFactory
         }
         return row;
     }
+
+    private static string FinishReasonText(string? reason) => (reason ?? "").Trim().ToLowerInvariant() switch
+    {
+        "cancelled" or "canceled" => "已取消",
+        "error" or "failed" => "生成失败",
+        "degraded" => "降级完成",
+        "ok" => "完成",
+        "" => "",
+        _ => "其他",
+    };
 
     private FrameworkElement StatusBadge(string text, string bgKey, string fgKey) =>
         new Border

@@ -140,7 +140,7 @@ public sealed partial class SessionSidebarView : UserControl
             return;
         }
         var menu = new MenuFlyout();
-        var chatItem = new MenuFlyoutItem { Text = "普通对话" };
+        var chatItem = new MenuFlyoutItem { Text = "通用对话" };
         chatItem.Click += (_, _) => NewSessionRequested?.Invoke(SessionScope.Chat());
         menu.Items.Add(chatItem);
         menu.Items.Add(new MenuFlyoutSeparator());

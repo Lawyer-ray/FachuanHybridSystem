@@ -22,7 +22,7 @@
                            Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <Button x:Name="ReloadButton" FontSize="11" Padding="6,4" Click="ReloadButton_Click"
-                            ToolTipService.ToolTip="重新加载当前会话 (Ctrl+R)" AutomationProperties.Name="重新加载当前会话"
+                            ToolTipService.ToolTip="重新加载当前会话（Ctrl+R）" AutomationProperties.Name="重新加载当前会话"
                             AutomationProperties.AcceleratorKey="Ctrl+R">
                         <FontIcon Glyph="&#xE72C;" FontSize="12" />
                     </Button>
@@ -69,7 +69,7 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <TextBox Grid.Row="0" x:Name="ComposerBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                 PlaceholderText="发消息给法穿 Bot…（Ctrl+Enter 发送 / 流式时 Ctrl+Enter 插话，支持拖拽文件或粘贴图片）"
+                                 PlaceholderText="发消息给法穿 Bot…"
                                  BorderThickness="0" Background="Transparent"
                                  MinHeight="52" MaxHeight="180"
                                  PreviewKeyDown="ComposerBox_PreviewKeyDown"
@@ -91,8 +91,8 @@
 
                             <Button Grid.Column="0" x:Name="AttachButton" Padding="6,4" VerticalAlignment="Center"
                                     Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
-                                    Click="AttachButton_Click" ToolTipService.ToolTip="上传附件（或直接拖入文件）"
-                                    AutomationProperties.Name="上传附件">
+                                    Click="AttachButton_Click" ToolTipService.ToolTip="添加附件（PDF/Word/图片，单件 ≤20 MB，或直接拖入文件）"
+                                    AutomationProperties.Name="添加附件">
                                 <FontIcon Glyph="&#xE723;" FontSize="13" />
                             </Button>
 
@@ -133,7 +133,7 @@
                                        VerticalAlignment="Center" Margin="0,0,8,0" />
                             <Button Grid.Column="7" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
-                                    ToolTipService.ToolTip="发送 (Ctrl+Enter)" AutomationProperties.Name="发送或停止"
+                                    ToolTipService.ToolTip="发送（Ctrl+Enter）" AutomationProperties.Name="发送"
                                     AutomationProperties.AcceleratorKey="Ctrl+Enter" />
                         </Grid>
                     </Grid>

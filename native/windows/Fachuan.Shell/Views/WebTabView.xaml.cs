@@ -429,7 +429,7 @@ public sealed partial class WebTabView : UserControl
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
         AppLogger.Warn("web", $"Navigation failed: {args.WebErrorStatus}");
-        ShowError($"页面加载失败（{args.WebErrorStatus}）。请检查网络或后端服务后重试。");
+        ShowError($"页面加载失败：{WebErrorText(args.WebErrorStatus)}。请检查网络或后端服务后重试。");
     }
 
     private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
@@ -483,6 +483,21 @@ public sealed partial class WebTabView : UserControl
             return false;
         }
     }
+
+    private static string WebErrorText(CoreWebView2WebErrorStatus status) => status switch
+    {
+        CoreWebView2WebErrorStatus.CannotConnect or CoreWebView2WebErrorStatus.ServerUnreachable or CoreWebView2WebErrorStatus.HostNameNotResolved
+            => "无法连接到服务器",
+        CoreWebView2WebErrorStatus.Timeout => "连接超时",
+        CoreWebView2WebErrorStatus.ConnectionAborted or CoreWebView2WebErrorStatus.ConnectionReset => "连接被中断",
+        CoreWebView2WebErrorStatus.Disconnected => "网络已断开",
+        CoreWebView2WebErrorStatus.CertificateCommonNameIsIncorrect or CoreWebView2WebErrorStatus.CertificateExpired
+            or CoreWebView2WebErrorStatus.CertificateIsInvalid or CoreWebView2WebErrorStatus.ClientCertificateContainsErrors
+            or CoreWebView2WebErrorStatus.CertificateRevoked or CoreWebView2WebErrorStatus.ServerCertificateError
+            => "服务器证书错误",
+        CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse => "服务器响应异常",
+        _ => "未知错误",
+    };
 
     private void ShowError(string message)
     {

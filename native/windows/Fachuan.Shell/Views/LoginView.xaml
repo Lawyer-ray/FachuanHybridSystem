@@ -20,7 +20,7 @@
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16">
                 <Image Source="ms-appx:///Assets/FachuanMark.png" Width="96" Height="96"
                        AutomationProperties.Name="法穿标志" />
-                <TextBlock Text="法穿 SI Copilot" FontSize="26" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
+                <TextBlock Text="法穿SI Copilot" FontSize="26" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
                 <TextBlock Text="案件、合同与文书，问一句就够" FontSize="14" Foreground="#D8CFF0" HorizontalAlignment="Center" />
             </StackPanel>
         </Grid>
@@ -31,7 +31,7 @@
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel VerticalAlignment="Center" Padding="44,32" Spacing="10">
                     <TextBlock Text="欢迎回来" FontSize="26" FontWeight="Bold" Foreground="{ThemeResource FachuanForeground}" />
-                    <TextBlock Text="登录法穿 SI Copilot" FontSize="14" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,0,0,16" />
+                    <TextBlock Text="登录法穿SI Copilot" FontSize="14" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,0,0,16" />
 
                     <TextBlock Text="服务器地址" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
                     <TextBox x:Name="ServerBox" PlaceholderText="http://127.0.0.1:8002/api/v1"

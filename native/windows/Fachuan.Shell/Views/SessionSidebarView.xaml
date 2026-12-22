@@ -20,7 +20,7 @@
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" x:Name="NewChatButton" HorizontalAlignment="Stretch" MinHeight="34"
                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="NewChatButton_Click"
-                    ToolTipService.ToolTip="新对话 (Ctrl+N)" AutomationProperties.Name="新建对话">
+                    ToolTipService.ToolTip="新对话（Ctrl+N）" AutomationProperties.Name="新对话">
                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
                     <FontIcon Glyph="&#xE710;" FontSize="12" />
                     <TextBlock Text="新对话" FontSize="13" />
@@ -28,13 +28,13 @@
             </Button>
             <DropDownButton Grid.Column="1" x:Name="NewScopedButton" MinHeight="34" Padding="8,0"
                             CornerRadius="8" Visibility="Collapsed"
-                            ToolTipService.ToolTip="按案件/合同新建会话" AutomationProperties.Name="按业务范围新建会话">
+                            ToolTipService.ToolTip="按案件/合同新建会话" AutomationProperties.Name="按案件/合同新建会话">
                 <FontIcon Glyph="&#xE8B7;" FontSize="12" />
             </DropDownButton>
         </Grid>
 
         <!-- Search box -->
-        <TextBox Grid.Row="1" x:Name="SearchBox" Margin="10,0,10,6" PlaceholderText="搜索会话 (Ctrl+K)"
+        <TextBox Grid.Row="1" x:Name="SearchBox" Margin="10,0,10,6" PlaceholderText="搜索会话（Ctrl+K）"
                  FontSize="12" TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown"
                  TextCompositionStarted="SearchBox_TextCompositionStarted"
                  TextCompositionEnded="SearchBox_TextCompositionEnded"
@@ -114,7 +114,7 @@
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0">
                     <Button x:Name="SettingsButton" Click="SettingsButton_Click" FontSize="11" Padding="6,4"
                             Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
-                            ToolTipService.ToolTip="设置 (Ctrl+Shift+S)" AutomationProperties.Name="设置"
+                            ToolTipService.ToolTip="设置（Ctrl+Shift+S）" AutomationProperties.Name="设置"
                             PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited">
                         <AnimatedIcon x:Name="SettingsAnimatedIcon" Height="16" Width="16">
                             <AnimatedIcon.Source>

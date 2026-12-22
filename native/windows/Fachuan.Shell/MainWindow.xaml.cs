@@ -560,7 +560,7 @@ public sealed partial class MainWindow : Window
                 var failed = last?.Failed == true || _store.LastTurnOutcome == "error";
                 var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
                 var outcome = failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成";
-                _notifications.Show("法穿 SI Copilot",
+                _notifications.Show("法穿SI Copilot",
                     failed ? "本轮回答未完成。" : interrupted ? "本轮回答已中断。" : "本轮回答已生成完成。",
                     _windowActive, kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
                 ScreenReaderService.Announce(outcome);
@@ -767,6 +767,10 @@ public sealed partial class MainWindow : Window
     private static string TitleBarSubtitle(string title)
     {
         var t = title.Trim();
-        return t.Length <= 24 ? t : t[..23] + "…";
+        if (t.Length <= 24) return t;
+        // Truncate by text elements so surrogate pairs / combining marks never get split.
+        var si = new System.Globalization.StringInfo(t);
+        var count = Math.Min(23, si.LengthInTextElements);
+        return si.SubstringByTextElements(0, count) + "…";
     }
 }

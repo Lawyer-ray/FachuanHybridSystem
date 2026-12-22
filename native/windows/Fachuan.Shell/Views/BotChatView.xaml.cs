@@ -551,6 +551,16 @@ public sealed partial class BotChatView : UserControl
 
     // MARK: - Backends / model / thinking pills
 
+    private static string RiskLevelText(string? level) => (level ?? "").Trim().ToLowerInvariant() switch
+    {
+        "low" => "低",
+        "medium" or "moderate" => "中",
+        "high" => "高",
+        "critical" => "严重",
+        "" => "未知",
+        _ => "其他",
+    };
+
     private static string ThinkingLabel(string level) => level switch
     {
         "" => "默认",
@@ -735,7 +745,7 @@ public sealed partial class BotChatView : UserControl
         if (e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "上传为附件";
+            e.DragUIOverride.Caption = "添加为附件";
             e.DragUIOverride.IsCaptionVisible = true;
             DropOverlay.Visibility = Visibility.Visible;
         }
@@ -979,7 +989,7 @@ public sealed partial class BotChatView : UserControl
         var streaming = _store.IsStreaming;
         SendButton.Content = streaming ? "停止" : "发送";
         AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
-        ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送 (Ctrl+Enter)");
+        ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送（Ctrl+Enter）");
         AgentDropDown.IsEnabled = !streaming;
         ModelDropDown.IsEnabled = !streaming;
         ThinkingDropDown.IsEnabled = !streaming;
@@ -1076,7 +1086,7 @@ public sealed partial class BotChatView : UserControl
                     CornerRadius = new CornerRadius(999),
                     Padding = new Thickness(8, 2, 8, 2),
                     HorizontalAlignment = HorizontalAlignment.Left,
-                    Child = new TextBlock { Text = $"风险级别：{approval.RiskLevel}", FontSize = 11, Foreground = _theme.Brush("FachuanYellowFg") },
+                    Child = new TextBlock { Text = $"风险等级：{RiskLevelText(approval.RiskLevel)}", FontSize = 11, Foreground = _theme.Brush("FachuanYellowFg") },
                 });
             }
             if (!string.IsNullOrEmpty(approval.Message))
@@ -1106,7 +1116,7 @@ public sealed partial class BotChatView : UserControl
             {
                 Title = "需要你的审批",
                 Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
-                PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（需二次确认）" : "同意",
+                PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（二次确认）" : "同意",
                 CloseButtonText = "拒绝",
                 DefaultButton = ContentDialogButton.Primary,
             };

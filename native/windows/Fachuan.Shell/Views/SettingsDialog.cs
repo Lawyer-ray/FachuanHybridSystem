@@ -97,7 +97,7 @@ public static class SettingsDialog
         panel.Children.Add(new TextBlock { Text = "连接与诊断", FontWeight = FontWeights.SemiBold, FontSize = 14, Margin = new Thickness(0, 4, 0, 0) });
         var endpoints = new TextBlock
         {
-            Text = $"API：{apiBaseUrl}\nWeb：{webUrl}\n版本：v{version}",
+            Text = $"API 地址：{apiBaseUrl}\nWeb 地址：{webUrl}\n版本：v{version}",
             FontSize = 12,
             Foreground = theme.Brush("FachuanMutedForeground"),
             TextWrapping = TextWrapping.Wrap,
