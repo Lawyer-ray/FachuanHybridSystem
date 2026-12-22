@@ -406,18 +406,7 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
-    private bool IsAllowedWebUrl(string url)
-    {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        if (uri.Scheme != "http" && uri.Scheme != "https") return false;
-        if (!Uri.TryCreate(_webUrl, UriKind.Absolute, out var web)) return false;
-        if (SameOrigin(uri, web)) return true;
-        var isLoopback = web.Host is "127.0.0.1" or "localhost" or "::1";
-        return isLoopback && uri.Port == web.Port && uri.Scheme == web.Scheme && uri.Host is "127.0.0.1" or "localhost";
-    }
-
-    private static bool SameOrigin(Uri a, Uri b) =>
-        a.Scheme == b.Scheme && a.Host == b.Host && a.Port == b.Port;
+    private bool IsAllowedWebUrl(string url) => OriginPolicy.IsAllowed(url, _webUrl);
 
     private void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
