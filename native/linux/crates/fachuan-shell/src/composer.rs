@@ -427,7 +427,9 @@ impl Composer {
                             return glib::Propagation::Stop;
                         }
                     }
-                    let accept = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                    // 候选选中只在无 Shift 时生效：Shift+Enter 要继续能换行，Shift+Tab 保持反走。
+                    let accept = (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                        && !state.contains(gdk::ModifierType::SHIFT_MASK))
                         || (key == gdk::Key::Tab
                             && !state.contains(gdk::ModifierType::SHIFT_MASK));
                     if accept && composer.pick_highlighted_mention() {
@@ -879,6 +881,8 @@ impl Composer {
                     self.schedule_mention_candidates(&token.query);
                     self.mention_list_fill_placeholder();
                 } else if changed {
+                    // 同一 query 下光标挪位会重走这里：先撤掉挂起的去抖定时器，避免请求发两次。
+                    self.cancel_mention_debounce();
                     self.request_mention_candidates(&token.query);
                 }
                 if !self.mention_popover.is_visible() {
