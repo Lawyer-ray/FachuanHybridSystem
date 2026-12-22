@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
@@ -65,6 +66,10 @@ public static class Program
         }
     }
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
     private static bool EnsureSingleInstance()
     {
         try
@@ -72,6 +77,9 @@ public static class Program
             var mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
             if (!mainInstance.IsCurrent)
             {
+                // The second launch still holds foreground rights: hand them to the primary so
+                // its SetForegroundWindow succeeds instead of only flashing the taskbar.
+                try { AllowSetForegroundWindow(mainInstance.ProcessId); } catch (Exception) { }
                 // Official pattern: never block the STA thread directly on the WinRT async action;
                 // run the redirect on a worker and wait with a bounded timeout so a wedged primary
                 // instance cannot hang the second launch forever.

@@ -40,6 +40,9 @@ public static class WindowService
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool FlashWindowEx(ref FlashWInfo pwfi);
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
     private const uint FlashTray = 0x00000002;
     private const uint FlashTimerNoForeground = 0x0000000C;
 
@@ -114,7 +117,8 @@ public static class WindowService
             var h = Math.Min(880, (int)(work.Height * 0.86));
             var x = work.X + (work.Width - w) / 2;
             var y = work.Y + (work.Height - h) / 2;
-            var restoreMax = false;
+            // Even Width/Height=0 placeholder records (first run closed maximized) carry the flag.
+            var restoreMax = settings.WindowPlacement?.Maximized == true;
             var savedDpi = 0;
 
             if (saved != null)
@@ -123,7 +127,6 @@ public static class WindowService
                 h = Math.Min(saved.Height, work.Height);
                 x = Math.Clamp(saved.X, work.X, work.X + Math.Max(0, work.Width - w));
                 y = Math.Clamp(saved.Y, work.Y, work.Y + Math.Max(0, work.Height - h));
-                restoreMax = saved.Maximized;
                 // <= 0 means a legacy entry captured before DPI was recorded: keep its raw
                 // physical size (do not scale) until the next save stamps the current DPI.
                 savedDpi = saved.Dpi;
@@ -163,12 +166,42 @@ public static class WindowService
                 presenter.PreferredMinimumWidth = (int)Math.Round(MinWidth * scale);
                 presenter.PreferredMinimumHeight = (int)Math.Round(MinHeight * scale);
                 if (restoreMax) presenter.Maximize();
+                TrackMinimumSize(hwnd, appWindow, scale);
             }
         }
         catch (Exception ex)
         {
             AppLogger.Warn("window", $"RestorePlacement failed: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>
+    /// PreferredMinimum* is expressed in physical pixels, so a window moved to a display with a
+    /// different scale keeps a stale DIP floor. Re-apply it when the monitor DPI changes; never
+    /// move/resize here to avoid fighting the user's drag.
+    /// </summary>
+    private static void TrackMinimumSize(IntPtr hwnd, AppWindow appWindow, double initialScale)
+    {
+        var lastScale = initialScale;
+        appWindow.Changed += (sender, args) =>
+        {
+            if (!args.DidPositionChange && !args.DidSizeChange && !args.DidPresenterChange) return;
+            try
+            {
+                var next = DpiScale(hwnd);
+                if (Math.Abs(next - lastScale) < 0.01) return;
+                lastScale = next;
+                if (sender.Presenter is OverlappedPresenter p)
+                {
+                    p.PreferredMinimumWidth = (int)Math.Round(MinWidth * next);
+                    p.PreferredMinimumHeight = (int)Math.Round(MinHeight * next);
+                }
+            }
+            catch (Exception)
+            {
+                // Best-effort; stale minimum is cosmetic.
+            }
+        };
     }
 
     public static void SavePlacement(Window window, AppSettings settings)
@@ -255,9 +288,11 @@ public static class WindowService
             if (hwnd == IntPtr.Zero) return;
             if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SwShow);
             if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
-            var foreground = SetForegroundWindow(hwnd);
             window.Activate();
-            if (!foreground)
+            var foreground = SetForegroundWindow(hwnd);
+            // Both Activate() and SetForegroundWindow can be refused by the foreground lock;
+            // judge by the actual foreground window before flashing the taskbar.
+            if (!foreground && GetForegroundWindow() != hwnd)
             {
                 // Windows may refuse foreground changes from a background process; fall back to a
                 // taskbar flash so the user still notices the redirected activation.
@@ -266,7 +301,7 @@ public static class WindowService
                     Size = (uint)Marshal.SizeOf<FlashWInfo>(),
                     Hwnd = hwnd,
                     Flags = FlashTray | FlashTimerNoForeground,
-                    Count = 3,
+                    Count = 0, // ignored with FLASHW_TIMERNOFG
                 };
                 FlashWindowEx(ref info);
             }
