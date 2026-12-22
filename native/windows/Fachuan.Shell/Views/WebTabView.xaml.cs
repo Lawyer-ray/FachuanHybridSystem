@@ -30,6 +30,7 @@ public sealed partial class WebTabView : UserControl
     private CoreWebView2Environment? _environment;
     private CancellationTokenSource? _webRefreshCts;
     private bool _needsClearCookiesOnInit;
+    private bool _isActive;
 
     public event Action? LogoutFromWebRequested;
 
@@ -53,7 +54,31 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
-    public void Activate() => AppLogger.RunSafe(EnsureInitializedAsync, "web");
+    public void Activate()
+    {
+        SetActive(true);
+        AppLogger.RunSafe(EnsureInitializedAsync, "web");
+    }
+
+    /// <summary>
+    /// Lowers the WebView2 memory target while the Web tab is hidden and restores it on return.
+    /// Never combined with TrySuspendAsync (the two are mutually exclusive).
+    /// </summary>
+    public void SetActive(bool active)
+    {
+        _isActive = active;
+        if (!_ready || WebView.CoreWebView2 is not { } core) return;
+        try
+        {
+            core.MemoryUsageTargetLevel = active
+                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                : CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"MemoryUsageTargetLevel failed: {ex.GetType().Name}");
+        }
+    }
 
     public void Reload()
     {
@@ -172,7 +197,13 @@ public sealed partial class WebTabView : UserControl
             // Environment instance once the control is initialized, and WebView2.Close() would make
             // the control permanently unusable (RO_E_CLOSED). After BrowserProcessExited the control
             // nulls CoreWebView2 itself and re-creates with the same Environment.
-            _environment ??= await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
+            if (_environment == null)
+            {
+                _environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
+                // Running WebView2 keeps its loaded runtime; just note that a restart would pick it up.
+                _environment.NewBrowserVersionAvailable += (_, _) =>
+                    AppLogger.Info("web", "WebView2 runtime updated; restart app to apply");
+            }
             if (WebView.CoreWebView2 == null)
             {
                 await WebView.EnsureCoreWebView2Async(_environment);
@@ -220,8 +251,21 @@ public sealed partial class WebTabView : UserControl
             _bootstrapScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
             await PushTokensAsync();
             _ready = true;
-            AppLogger.Info("web", $"WebView2 ready (runtime {runtimeVersion})");
-            AppLogger.Checkpoint("webview_ready", Fachuan.Shell.Program.ElapsedMs, $"runtime={runtimeVersion}");
+            string actualRuntime;
+            string sdkBuild;
+            try
+            {
+                actualRuntime = core.Environment.BrowserVersionString;
+                sdkBuild = new CoreWebView2EnvironmentOptions().TargetCompatibleBrowserVersion;
+            }
+            catch (Exception)
+            {
+                actualRuntime = runtimeVersion;
+                sdkBuild = "";
+            }
+            AppLogger.Info("web", $"WebView2 ready (runtime {actualRuntime}; probe {runtimeVersion}; sdk {sdkBuild})");
+            AppLogger.Checkpoint("webview_ready", Fachuan.Shell.Program.ElapsedMs, $"runtime={actualRuntime}");
+            SetActive(_isActive);
             var initialUrl = _pendingUrl ?? _webUrl;
             _pendingUrl = null;
             _needsNavigate = false;
@@ -232,7 +276,7 @@ public sealed partial class WebTabView : UserControl
             _ready = false;
             // Do NOT clear _eventsAttached: events subscribed on an existing CoreWebView2 stay
             // valid, and clearing the flag would double-subscribe on the next retry.
-            AppLogger.Error("web", "WebView2 init failed", ex);
+            AppLogger.Error("web", $"WebView2 init failed (0x{ex.HResult:X8})", ex);
             ShowError($"WebView2 初始化失败：{ex.Message}");
         }
         finally
@@ -602,6 +646,18 @@ public sealed partial class WebTabView : UserControl
         catch (Exception ex)
         {
             AppLogger.Warn("web", $"Resolve refresh failed: {ex.GetType().Name}");
+        }
+    }
+
+    private async void DownloadRuntimeButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            await Launcher.LaunchUriAsync(new Uri("https://developer.microsoft.com/microsoft-edge/webview2/"));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"Launch WebView2 download page failed: {ex.GetType().Name}");
         }
     }
 

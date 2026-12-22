@@ -10,7 +10,7 @@
 - Windows 10 1809+ / Windows 11（`x64` / `ARM64`）
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（`dotnet --version` ≥ 8.0）
 - Windows App SDK 1.7（NuGet 自动还原，自包含部署）
-- WebView2 Runtime（Windows 11 自带；Win10 需装 Evergreen Runtime）
+- WebView2 Runtime（Windows 11 预装 Evergreen；Win10 多数随 Edge 已装，缺失时安装 Evergreen：https://developer.microsoft.com/microsoft-edge/webview2/ ；纯离线环境用 Standalone Installer 或分发 MicrosoftEdgeWebview2Setup.exe /silent /install）
 
 ## 目录结构
 

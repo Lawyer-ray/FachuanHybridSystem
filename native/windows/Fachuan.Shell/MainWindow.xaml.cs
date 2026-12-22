@@ -354,6 +354,7 @@ public sealed partial class MainWindow : Window
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         LoginView.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
+        _webViewHost?.SetActive(false);
         AppTitleBar.IsPaneToggleButtonVisible = false;
         BotTabButton.Visibility = Visibility.Collapsed;
         WebTabButton.Visibility = Visibility.Collapsed;
@@ -410,7 +411,11 @@ public sealed partial class MainWindow : Window
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
-        if (_webViewHost != null) _webViewHost.Visibility = Visibility.Collapsed;
+        if (_webViewHost != null)
+        {
+            _webViewHost.Visibility = Visibility.Collapsed;
+            _webViewHost.SetActive(false);
+        }
         AppTitleBar.IsPaneToggleButtonVisible = true;
         try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
     }

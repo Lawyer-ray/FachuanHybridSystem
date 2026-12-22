@@ -10,7 +10,10 @@
                 CornerRadius="10" Padding="20,16">
             <StackPanel Spacing="10" MaxWidth="420">
                 <TextBlock x:Name="WebErrorLabel" Foreground="{ThemeResource FachuanForeground}" FontSize="12" TextWrapping="Wrap" />
-                <Button Content="重试加载" Click="RetryButton_Click" HorizontalAlignment="Left" CornerRadius="6" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button Content="重试加载" Click="RetryButton_Click" CornerRadius="6" />
+                    <Button Content="下载 WebView2 Runtime" Click="DownloadRuntimeButton_Click" CornerRadius="6" />
+                </StackPanel>
             </StackPanel>
         </Border>
     </Grid>

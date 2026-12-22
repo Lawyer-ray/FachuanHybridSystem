@@ -69,6 +69,13 @@ foreach ($name in $RequiredFiles) {
         throw "Publish output missing required file: $name"
     }
 }
+# WebView2Loader.dll may live at the root or under runtimes\win-<arch>\native\; check recursively.
+$RequiredAnywhere = @("WebView2Loader.dll", "Microsoft.Web.WebView2.Core.dll")
+foreach ($name in $RequiredAnywhere) {
+    if (-not (Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter $name | Select-Object -First 1)) {
+        throw "Publish output missing required WebView2 file: $name"
+    }
+}
 if (-not (Get-ChildItem -LiteralPath $StageDir -Filter "*.pri" -File | Select-Object -First 1)) {
     throw "Publish output missing PRI resources (*.pri)"
 }
