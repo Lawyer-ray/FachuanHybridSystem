@@ -1940,18 +1940,13 @@ fn content_fingerprint(text: &str) -> u64 {
 }
 
 fn message_digest(message: &CopilotMessage) -> String {
-    // 引用按 `(cite_no, kind, name, page, clause)` 拼串再取指纹：同长度换引用或只换定位信息
-    // （页码/条款）也要触发重绘（UX-220 / UX-221）。
+    // 引用按整结构 Debug 拼串取指纹（含 text/keywords 等全部字段），与 PartialEq 口径一致
+    // （UX-220 / UX-221 / UX-224）。
     let citations_fingerprint = content_fingerprint(
         &message
             .citations
             .iter()
-            .map(|citation| {
-                format!(
-                    "{}:{}:{}:{:?}:{:?};",
-                    citation.cite_no, citation.kind, citation.name, citation.page, citation.clause
-                )
-            })
+            .map(|citation| format!("{citation:?};"))
             .collect::<String>(),
     );
     format!(
@@ -2151,6 +2146,23 @@ mod tests {
             ..base.clone()
         };
         assert_ne!(message_digest(&page_one), message_digest(&page_two));
+
+        // 指纹改为整结构 Debug 后，只改 `text` 这类非定位字段也必须让 digest 变化（UX-224）。
+        let citation_text = |text: &str| Citation {
+            cite_no: 1,
+            name: "民法典".to_string(),
+            text: Some(text.to_string()),
+            ..Citation::default()
+        };
+        let text_one = CopilotMessage {
+            citations: vec![citation_text("合同有效")],
+            ..base.clone()
+        };
+        let text_two = CopilotMessage {
+            citations: vec![citation_text("合同无效")],
+            ..base.clone()
+        };
+        assert_ne!(message_digest(&text_one), message_digest(&text_two));
 
         // 无变化时 digest 保持稳定，避免无谓重绘。
         assert_eq!(message_digest(&base), message_digest(&base.clone()));

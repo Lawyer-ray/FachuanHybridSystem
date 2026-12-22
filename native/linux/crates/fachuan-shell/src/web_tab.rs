@@ -1278,6 +1278,18 @@ mod tests {
         );
     }
 
+    /// 非 UTF-8 的 `$HOME`（含非法字节 `\xff`）不得走有损重建，必须原样拼接 `Downloads`（UX-223）。
+    #[cfg(unix)]
+    #[test]
+    fn pick_download_dir_preserves_non_utf8_home() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/\xff"));
+        assert_eq!(
+            pick_download_dir(None, Some(home.clone())),
+            Some(home.join("Downloads"))
+        );
+    }
+
     /// 登出清理掩码必须保留 COOKIES 且覆盖会话存储（UX-207d）。
     #[test]
     fn logout_clear_mask_keeps_cookies_and_covers_session_storage() {

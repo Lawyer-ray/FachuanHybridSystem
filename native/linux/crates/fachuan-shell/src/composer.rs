@@ -805,11 +805,12 @@ impl Composer {
             }
         }
         // 按钮不取焦点，Selected 状态读屏不一定播报；补一条 Low 序数提示（UX-110d）。
+        // 文案用口语化的「第 N 项，共 M 项」：中文读屏不会把「/」念成「斜杠」（UX-222）。
         // 仅高亮真的变化且多候选时播：按住方向键的连发与单候选不灌读屏（UX-110e）。
         if next != previous && buttons.len() > 1 {
             crate::a11y::announce_status(
                 &self.input_view,
-                &format!("{} / {}", next + 1, buttons.len()),
+                &format!("第 {} 项，共 {} 项", next + 1, buttons.len()),
                 gtk4::AccessibleAnnouncementPriority::Low,
             );
         }

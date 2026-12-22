@@ -491,6 +491,14 @@ struct UiRefs {
 }
 
 impl UiRefs {
+    /// 顶部栏「主界面专属」控件显隐：进入主界面显示切换器与退出登录，
+    /// 回登录页全部隐藏（UX-218 / UX-225）。
+    fn set_header_chrome(&self, in_main: bool) {
+        self.switcher.set_visible(in_main);
+        self.logout_button.set_visible(in_main);
+        self.header.set_title_widget(in_main.then_some(&self.switcher));
+    }
+
     fn show_main(&self) {
         // 进入主界面即视为已经过显式登录路径（表单登录 / Web 登录 / tokenUpdate），
         // 「取消恢复」语义到此结束，后续事件不再被吞（UX-216b）。
@@ -499,9 +507,7 @@ impl UiRefs {
         self.restore_cancelled.set(false);
         self.in_main.set(true);
         self.gate_stack.set_visible_child_name("main");
-        self.switcher.set_visible(true);
-        self.logout_button.set_visible(true);
-        self.header.set_title_widget(Some(&self.switcher));
+        self.set_header_chrome(true);
         // 进入主界面后补处理登录期间排队的深链（会话未加载完的会留在队列里）。
         drain_pending_deep_links(self);
     }
@@ -509,9 +515,7 @@ impl UiRefs {
     fn show_login(&self, error: Option<&str>) {
         self.in_main.set(false);
         self.gate_stack.set_visible_child_name("login");
-        self.switcher.set_visible(false);
-        self.logout_button.set_visible(false);
-        self.header.set_title_widget(None::<&gtk4::Widget>);
+        self.set_header_chrome(false);
         self.user_label.set_visible(false);
         self.user_label.set_text("");
         self.error_banner.set_revealed(false);
