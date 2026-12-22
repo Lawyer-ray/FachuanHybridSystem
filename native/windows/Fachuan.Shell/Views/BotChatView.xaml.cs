@@ -122,15 +122,24 @@ public sealed partial class BotChatView : UserControl
                 break;
             case StoreEvent.StreamFinished:
                 _smoothTimer?.Stop();
-                RenderMessages();
+                // done already rebuilt the row via Messages and cleared _streamingHandles;
+                // only cancel/error paths (no done frame) still need a fallback rebuild.
+                if (_streamingHandles.Count > 0) RenderMessages();
                 break;
             case StoreEvent.Messages:
-            case StoreEvent.StreamStarted:
                 SyncSessionTitleAndDraft();
                 RenderMessages();
                 break;
+            case StoreEvent.StreamStarted:
+                // SendAsync/Regenerate raise Messages before StreamStarted (FIFO); only fill in
+                // the title here, and rebuild only when no streaming row was registered.
+                SyncSessionTitleAndDraft();
+                if (_lastStreamingId == null) RenderMessages();
+                break;
             case StoreEvent.StreamTick:
-                PatchStreamingBubble();
+                // Single 33ms driver: while the smooth timer runs it advances pacing itself;
+                // otherwise wake it from this store tick.
+                if (_smoothTimer is not { IsRunning: true }) PatchStreamingBubble();
                 break;
             case StoreEvent.Approvals:
                 RenderApprovals();
@@ -142,7 +151,8 @@ public sealed partial class BotChatView : UserControl
             case StoreEvent.Error:
                 break;
         }
-        RenderStatus();
+        // StreamTick fires ~30x/s; skip the status/button refresh for those ticks.
+        if (evt is not StoreEvent.StreamTick) RenderStatus();
     }
 
     public void DismissError()

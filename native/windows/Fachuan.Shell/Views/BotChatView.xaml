@@ -33,14 +33,7 @@
         <!-- Messages -->
         <Grid Grid.Row="1">
             <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged">
-                <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center">
-                    <StackPanel.ChildrenTransitions>
-                        <TransitionCollection>
-                            <EntranceThemeTransition FromHorizontalOffset="0" FromVerticalOffset="14" IsStaggeringEnabled="False" />
-                            <RepositionThemeTransition />
-                        </TransitionCollection>
-                    </StackPanel.ChildrenTransitions>
-                </StackPanel>
+                <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center" />
             </ScrollViewer>
 
             <!-- Floating jump-to-bottom pill -->

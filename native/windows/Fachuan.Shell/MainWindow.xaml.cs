@@ -31,6 +31,7 @@ public sealed partial class MainWindow : Window
     private bool _windowActive = true;
     private bool _hasSystemBackdrop;
     private WebTabView? _webViewHost;
+    private string? _lastSidebarActiveId;
     private string _sessionSubtitle = "";
 
     public MainWindow()
@@ -181,6 +182,7 @@ public sealed partial class MainWindow : Window
     private void CreateBackendClients(string baseUrl)
     {
         DisposeBackendClients();
+        _lastSidebarActiveId = null;
         _apiBaseUrl = TrimSlash(baseUrl);
         _auth = new AuthManager(_apiBaseUrl);
         _api = new LiveCopilotApi(_apiBaseUrl, _auth);
@@ -374,6 +376,7 @@ public sealed partial class MainWindow : Window
         }
         if (!ReferenceEquals(_store, store)) return;
         SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
+        _lastSidebarActiveId = store.ActiveSessionId;
         SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
         BotView.RefreshAll();
     }
@@ -415,12 +418,17 @@ public sealed partial class MainWindow : Window
 
     private void OnStoreChanged(StoreEvent evt)
     {
-        DispatcherQueue.TryEnqueue(() =>
+        void Handle()
         {
             if (_store == null) return;
-            if (evt is StoreEvent.Sessions or StoreEvent.Messages)
+            var activeId = _store.ActiveSessionId;
+            // Update the sidebar on session-list changes, or on Messages only when the active
+            // session actually moved (streaming/tool events shouldn't reconcile O(n) every tick).
+            if (evt is StoreEvent.Sessions
+                || (evt is StoreEvent.Messages && activeId != _lastSidebarActiveId))
             {
-                SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), _store.ActiveSessionId);
+                SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), activeId);
+                _lastSidebarActiveId = activeId;
             }
             if (evt == StoreEvent.ScopeOptions)
             {
@@ -447,7 +455,10 @@ public sealed partial class MainWindow : Window
                 var first = _store.GetApprovalsSnapshot()[0];
                 _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive);
             }
-        });
+        }
+        // Store events are usually raised on the UI thread; run inline then instead of queueing.
+        if (DispatcherQueue.HasThreadAccess) Handle();
+        else DispatcherQueue.TryEnqueue(Handle);
     }
 
     private void UpdateTaskbarProgress(bool streaming)
