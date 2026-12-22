@@ -33,7 +33,10 @@ public sealed partial class BotChatView : UserControl
     private Func<string>? _getUserInitial;
 
     private readonly Dictionary<string, StreamingBubbleHandles> _streamingHandles = new();
+    private readonly List<RowEntry> _rowEntries = new();
     private string? _lastStreamingId;
+    private string? _renderedSessionId;
+    private bool _forceFullRender = true;
     private string? _lastSyncedSessionId;
     private const double FollowThreshold = 8;
     private const double TopLoadThreshold = 8;
@@ -151,6 +154,9 @@ public sealed partial class BotChatView : UserControl
     {
         _store = store;
         _lastSyncedSessionId = null;
+        _renderedSessionId = null;
+        _rowEntries.Clear();
+        _forceFullRender = true;
         RefreshAll();
     }
 
@@ -172,6 +178,8 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store == null) return;
         SyncSessionTitleAndDraft();
+        // Theme/high-contrast/text-scale refreshes rebuild every row so code-built brushes re-resolve.
+        _forceFullRender = true;
         RenderMessages();
         RenderBackends();
         RenderAttachments();
@@ -275,20 +283,159 @@ public sealed partial class BotChatView : UserControl
     public void RenderMessages()
     {
         if (_store == null || _rows == null) return;
-        MessagePanel.Children.Clear();
-        _streamingHandles.Clear();
-        _lastStreamingId = null;
-        _lastScrolledLength = -1;
-
         var messages = _store.GetMessagesSnapshot();
+        var specs = BuildRowSpecs(messages);
+        var full = _forceFullRender
+            || _renderedSessionId != _store.ActiveSessionId
+            || _rowEntries.Count == 0
+            || !TryReconcile(specs);
+        if (full)
+        {
+            FullRebuild(specs);
+        }
+        _renderedSessionId = _store.ActiveSessionId;
+        _forceFullRender = false;
+
+        MessageScroller.UpdateLayout();
         if (messages.Count == 0)
         {
-            MessagePanel.Children.Add(_rows.BuildEmptyState());
-            MessageScroller.UpdateLayout();
             UpdateScrollChrome();
             return;
         }
+        if (_stickToBottom)
+        {
+            ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        }
+        else
+        {
+            UpdateScrollChrome();
+        }
+    }
 
+    /// <summary>One row of the message panel: empty state, a single message, or a consecutive tool run.</summary>
+    private sealed class RowSpec
+    {
+        public required string Key;
+        public bool IsEmpty;
+        public CopilotMessage? Message;
+        public List<CopilotMessage>? Run;
+    }
+
+    private sealed class ToolSnap
+    {
+        public string Id = "";
+        public ToolState State;
+        public string? ToolName;
+        public string ArgsRaw = "";
+        public object? ContentRef;
+        public DateTime? StartedAt;
+        public DateTime? EndedAt;
+
+        public static ToolSnap From(CopilotMessage m) => new()
+        {
+            Id = m.Id,
+            State = ToolView.StateOf(m),
+            ToolName = m.ToolName,
+            ArgsRaw = ToolArgsRaw(m),
+            ContentRef = m.Content,
+            StartedAt = m.ToolStartedAt,
+            EndedAt = m.ToolEndedAt,
+        };
+
+        public bool Matches(CopilotMessage m) =>
+            Id == m.Id
+            && State == ToolView.StateOf(m)
+            && ToolName == m.ToolName
+            && ArgsRaw == ToolArgsRaw(m)
+            && ReferenceEquals(ContentRef, m.Content)
+            && StartedAt == m.ToolStartedAt
+            && EndedAt == m.ToolEndedAt;
+    }
+
+    private sealed class RowEntry
+    {
+        public required string Key;
+        public required FrameworkElement Row;
+        public StreamingBubbleHandles? Handles;
+        public string? StreamingId;
+        public bool IsEmpty;
+        public bool IsGroup;
+        public CopilotMessage? Message;
+        public bool Streaming, Failed, Truncated, ThinkingDone;
+        public string? FinishReason, Rating, Model;
+        public long? ServerId;
+        public object? ContentRef, ThinkingRef, CitationsRef;
+        public int CitationCount;
+        public List<ToolSnap>? RunSnaps;
+
+        public bool Matches(RowSpec spec)
+        {
+            if (spec.IsEmpty) return IsEmpty;
+            if (IsEmpty) return false;
+            if (spec.Run != null)
+            {
+                if (RunSnaps == null || RunSnaps.Count != spec.Run.Count) return false;
+                if (IsGroup != (spec.Run.Count >= 2)) return false;
+                for (var i = 0; i < spec.Run.Count; i++)
+                {
+                    if (!RunSnaps[i].Matches(spec.Run[i])) return false;
+                }
+                return true;
+            }
+            if (IsGroup || spec.Message == null) return false;
+            var m = spec.Message;
+            if (m.Role == MessageRole.User)
+            {
+                return Message == m && ReferenceEquals(ContentRef, m.Content);
+            }
+            if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
+            if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
+                || ThinkingDone != m.ThinkingDone || FinishReason != m.FinishReason
+                || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId)
+            {
+                return false;
+            }
+            // Streaming rows are patched in place by PatchStreamingBubble (33ms smooth pacing): their
+            // content/thinking/citations must not trigger a rebuild, or the pacing would jump to full.
+            if (m.Streaming) return true;
+            return ReferenceEquals(ContentRef, m.Content)
+                && ReferenceEquals(ThinkingRef, m.Thinking)
+                && ReferenceEquals(CitationsRef, m.Citations)
+                && CitationCount == m.Citations.Count;
+        }
+    }
+
+    private static string ToolArgsRaw(CopilotMessage m)
+    {
+        try
+        {
+            if (m.ToolArgs is { } args
+                && args.ValueKind != System.Text.Json.JsonValueKind.Undefined
+                && args.ValueKind != System.Text.Json.JsonValueKind.Null)
+            {
+                return args.GetRawText();
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return "";
+    }
+
+    private static List<RowSpec> BuildRowSpecs(IReadOnlyList<CopilotMessage> messages)
+    {
+        var specs = new List<RowSpec>();
+        if (messages.Count == 0)
+        {
+            specs.Add(new RowSpec { Key = "empty", IsEmpty = true });
+            return specs;
+        }
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        string Unique(string key)
+        {
+            while (!keys.Add(key)) key += "'";
+            return key;
+        }
         var i = 0;
         while (i < messages.Count)
         {
@@ -301,42 +448,151 @@ public sealed partial class BotChatView : UserControl
                     run.Add(messages[i]);
                     i++;
                 }
-                if (run.Count >= 2)
-                {
-                    MessagePanel.Children.Add(_rows.BuildToolGroup(run));
-                }
-                else
-                {
-                    foreach (var t in run) MessagePanel.Children.Add(_rows.BuildToolRow(t));
-                }
+                // One key per consecutive run: a single tool row growing into a group replaces in place.
+                specs.Add(new RowSpec { Key = Unique("t:" + run[0].Id), Run = run });
                 continue;
             }
-            if (m.Role == MessageRole.User)
-            {
-                MessagePanel.Children.Add(_rows.BuildUserRow(m));
-            }
-            else
-            {
-                var (row, handles) = _rows.BuildAssistantRow(m);
-                MessagePanel.Children.Add(row);
-                if (handles != null)
-                {
-                    _streamingHandles[m.Id] = handles;
-                    _lastStreamingId = m.Id;
-                }
-            }
+            specs.Add(new RowSpec { Key = Unique("m:" + m.Id), Message = m });
             i++;
         }
+        return specs;
+    }
 
-        MessageScroller.UpdateLayout();
-        if (_stickToBottom)
+    private RowEntry BuildEntry(RowSpec spec)
+    {
+        var entry = new RowEntry { Key = spec.Key, Row = null! };
+        if (spec.IsEmpty)
         {
-            ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+            entry.IsEmpty = true;
+            entry.Row = _rows!.BuildEmptyState();
+            return entry;
         }
-        else
+        if (spec.Run != null)
         {
-            UpdateScrollChrome();
+            var run = spec.Run;
+            entry.IsGroup = run.Count >= 2;
+            entry.Row = entry.IsGroup ? _rows!.BuildToolGroup(run) : _rows!.BuildToolRow(run[0]);
+            entry.RunSnaps = run.Select(ToolSnap.From).ToList();
+            return entry;
         }
+        var m = spec.Message!;
+        if (m.Role == MessageRole.User)
+        {
+            entry.Row = _rows!.BuildUserRow(m);
+            entry.Message = m;
+            entry.ContentRef = m.Content;
+            return entry;
+        }
+        var (row, handles) = _rows!.BuildAssistantRow(m);
+        entry.Row = row;
+        entry.Handles = handles;
+        entry.Message = m;
+        entry.Streaming = m.Streaming;
+        entry.Failed = m.Failed;
+        entry.Truncated = m.Truncated;
+        entry.ThinkingDone = m.ThinkingDone;
+        entry.FinishReason = m.FinishReason;
+        entry.Rating = m.Rating;
+        entry.Model = m.Model;
+        entry.ServerId = m.ServerId;
+        entry.ContentRef = m.Content;
+        entry.ThinkingRef = m.Thinking;
+        entry.CitationsRef = m.Citations;
+        entry.CitationCount = m.Citations.Count;
+        if (handles != null) entry.StreamingId = m.Id;
+        return entry;
+    }
+
+    private void FullRebuild(List<RowSpec> specs)
+    {
+        MessagePanel.Children.Clear();
+        _rowEntries.Clear();
+        _streamingHandles.Clear();
+        _lastStreamingId = null;
+        _lastScrolledLength = -1;
+        foreach (var spec in specs)
+        {
+            var entry = BuildEntry(spec);
+            _rowEntries.Add(entry);
+            MessagePanel.Children.Add(entry.Row);
+        }
+        RegisterStreamingHandles(resetThrottle: true);
+    }
+
+    private bool TryReconcile(List<RowSpec> specs)
+    {
+        var oldCount = _rowEntries.Count;
+        var newCount = specs.Count;
+        // Same keys, or old keys are a prefix of new keys (append / in-place replace).
+        if (newCount >= oldCount && PrefixMatches(specs, 0, oldCount))
+        {
+            for (var i = 0; i < oldCount; i++) ReconcileAt(i, specs[i]);
+            for (var i = oldCount; i < newCount; i++) InsertRowAt(i, specs[i]);
+            RegisterStreamingHandles(resetThrottle: false);
+            return true;
+        }
+        // Old keys are a suffix of new keys (history prepend).
+        if (newCount > oldCount && oldCount > 0)
+        {
+            var add = newCount - oldCount;
+            var suffix = true;
+            for (var i = 0; i < oldCount; i++)
+            {
+                if (_rowEntries[i].Key != specs[add + i].Key)
+                {
+                    suffix = false;
+                    break;
+                }
+            }
+            if (suffix)
+            {
+                for (var i = 0; i < add; i++) InsertRowAt(i, specs[i]);
+                for (var i = 0; i < oldCount; i++) ReconcileAt(add + i, specs[add + i]);
+                RegisterStreamingHandles(resetThrottle: false);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool PrefixMatches(List<RowSpec> specs, int offset, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            if (_rowEntries[i].Key != specs[offset + i].Key) return false;
+        }
+        return true;
+    }
+
+    private void ReconcileAt(int index, RowSpec spec)
+    {
+        if (_rowEntries[index].Matches(spec)) return;
+        var replacement = BuildEntry(spec);
+        _rowEntries[index] = replacement;
+        MessagePanel.Children[index] = replacement.Row;
+    }
+
+    private void InsertRowAt(int index, RowSpec spec)
+    {
+        var entry = BuildEntry(spec);
+        _rowEntries.Insert(index, entry);
+        MessagePanel.Children.Insert(index, entry.Row);
+    }
+
+    private void RegisterStreamingHandles(bool resetThrottle)
+    {
+        var prevLast = _lastStreamingId;
+        _streamingHandles.Clear();
+        _lastStreamingId = null;
+        foreach (var entry in _rowEntries)
+        {
+            if (entry.Handles != null && entry.StreamingId != null)
+            {
+                _streamingHandles[entry.StreamingId] = entry.Handles;
+                _lastStreamingId = entry.StreamingId;
+            }
+        }
+        if (resetThrottle || _lastStreamingId != prevLast) _lastScrolledLength = -1;
     }
 
     private void PatchStreamingBubble()
