@@ -1,6 +1,7 @@
 using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Fachuan.Shell.Views;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -40,6 +41,8 @@ public sealed partial class MainWindow : Window
     private Windows.UI.ViewManagement.UISettings? _uiSettings;
     private Windows.Foundation.TypedEventHandler<Windows.UI.ViewManagement.UISettings, object>? _uiSettingsHandler;
     private EventHandler<object>? _energySaverHandler;
+    private readonly TrayIconService _tray;
+    private bool _exiting;
 
     public MainWindow()
     {
@@ -72,6 +75,10 @@ public sealed partial class MainWindow : Window
         // Restore the persisted sidebar state before the main shell becomes visible.
         _sidebarCollapsed = _settings.SidebarCollapsed;
         SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
+
+        _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
+        try { AppWindow.Closing += OnAppWindowClosing; } catch (Exception) { }
+        if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
 
         RootGrid.ActualThemeChanged += (_, _) =>
         {
@@ -106,6 +113,7 @@ public sealed partial class MainWindow : Window
             {
                 // The user is back in the window: don't leave stale completion toasts behind.
                 _notifications.RemoveChatToasts();
+                if (_webViewHost is { Visibility: Visibility.Visible }) _webViewHost.SetActive(true);
             }
             else
             {
@@ -117,6 +125,8 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            try { AppWindow.Closing -= OnAppWindowClosing; } catch (Exception) { }
+            _tray.Dispose();
             try
             {
                 if (_uiSettings != null && _uiSettingsHandler != null)
@@ -175,6 +185,49 @@ public sealed partial class MainWindow : Window
     /// RootGrid stays transparent so Mica/Acrylic shows through; when no system backdrop
     /// is supported (e.g. Windows 10 without Acrylic), paint an opaque themed fallback.
     /// </summary>
+    /// <summary>
+    /// Close-to-tray: cancel the close and hide the window while the tray icon can restore it.
+    /// Must stay synchronous (no awaits / ContentDialog inside Closing).
+    /// </summary>
+    private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
+    {
+        if (_exiting || !_settings.CloseToTray || TrayIconService.IsSessionShuttingDown()) return;
+        if (!_tray.EnsureVisible())
+        {
+            AppLogger.Warn("tray", "Tray unavailable; allowing close");
+            return;
+        }
+        args.Cancel = true;
+        WindowService.SavePlacement(this, _settings);
+        BotView.FlushDraft();
+        try
+        {
+            AppWindow.Hide();
+        }
+        catch (Exception ex)
+        {
+            args.Cancel = false;
+            AppLogger.Warn("tray", $"Hide failed: {ex.GetType().Name}");
+            return;
+        }
+        _windowActive = false; // background completions/approvals must still raise toasts
+        _webViewHost?.SetActive(false);
+    }
+
+    private void OnTrayOpen()
+    {
+        if (_closed || _exiting) return;
+        WindowService.BringToForeground(this);
+    }
+
+    private void OnTrayExit()
+    {
+        if (_closed || _exiting) return;
+        _exiting = true;
+        _tray.Dispose();
+        Close();
+    }
+
     private void OnSystemBackdropSettingChanged()
     {
         if (!DispatcherQueue.HasThreadAccess)

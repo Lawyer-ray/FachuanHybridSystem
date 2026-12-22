@@ -27,7 +27,7 @@ native/windows/
     ├── App.xaml(.cs)
     ├── MainWindow.xaml(.cs)     # 顶层外壳协调器
     ├── Themes/Tokens.xaml       # Light / Dark / HighContrast 三套 Fluent 令牌
-    ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService
+    ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService / TrayIconService / AppDiagnostics / ScreenReaderService
     ├── Rendering/               # MarkdownRenderer (增量块复用 + 语法高亮) / MessageRowFactory
     ├── Views/                   # LoginView / SessionSidebarView (虚拟化) / BotChatView / WebTabView / SettingsDialog
     ├── WebBridge.cs             # (Fachuan.Core) WebView2 bootstrap 脚本与常量

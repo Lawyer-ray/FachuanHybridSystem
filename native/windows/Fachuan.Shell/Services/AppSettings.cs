@@ -33,6 +33,8 @@ public sealed class AppSettings
     /// <summary>0 = System, 1 = Light, 2 = Dark.</summary>
     public int Appearance { get; set; }
     public bool NotificationsEnabled { get; set; } = true;
+    /// <summary>Hide the window to the tray on close instead of exiting (default on).</summary>
+    public bool CloseToTray { get; set; } = true;
     public string? LastServerUrl { get; set; }
     public bool SidebarCollapsed { get; set; }
     /// <summary>Last visible tab ("bot" or "web"); null = default Bot.</summary>

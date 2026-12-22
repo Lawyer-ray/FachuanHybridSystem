@@ -312,7 +312,12 @@ public static class WindowService
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             if (hwnd == IntPtr.Zero) return;
-            if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SwShow);
+            if (!IsWindowVisible(hwnd))
+            {
+                // Pair with AppWindow.Hide(): AppWindow.Show() restores WinUI's visibility state too.
+                try { window.AppWindow.Show(); }
+                catch (Exception) { ShowWindow(hwnd, SwShow); }
+            }
             if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
             window.Activate();
             var foreground = SetForegroundWindow(hwnd);
