@@ -240,8 +240,9 @@ fn keyring_status_hint(status: KeyringStatus) -> &'static str {
 /// **同步阻塞**：底层 store 带互斥锁，后台 token 刷新卡在解锁提示时这里会等锁（也可能直接
 /// 等到解锁返回），所以 UI 调用前需评估；`fachuan-shell` 设置页的「重新检测」已换到后台线程（UX-205b）。
 pub fn probe_keyring_status() -> (KeyringStatus, String) {
-    let status = if keyring::Entry::store_status().is_err() {
-        // credential store 初始化失败：本机没有可用的 Secret Service。
+    let status = if let Err(error) = keyring::Entry::store_status() {
+        // credential store 初始化失败（未安装 / 未启动 / D-Bus 异常）：同样只记类别名。
+        tracing::warn!(error = %probe_error_kind(error), "系统密钥环探测失败");
         KeyringStatus::Unavailable
     } else {
         match keyring::Entry::new(KEYRING_SERVICE, KEYRING_PROBE_ACCOUNT) {

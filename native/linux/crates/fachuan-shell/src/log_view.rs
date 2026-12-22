@@ -13,6 +13,8 @@ const LOG_FILE_NAME: &str = "fachuan.log";
 const LOG_TAIL_BYTES: usize = 64 * 1024;
 /// 日志尚未生成时的占位文案。
 const EMPTY_LOG_TEXT: &str = "暂无日志（fachuan.log 尚未生成）";
+/// `read_log_tail` 所有错误返回共用的前缀（供刷新/复制分支判定，UX-205d）。
+const READ_ERROR_PREFIX: &str = "无法读取日志：";
 
 /// 打开「运行日志」对话框：只读查看 `fachuan.log` 尾部，头部有「刷新」「复制」。
 pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
@@ -64,15 +66,23 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
     {
         let buffer = buffer.clone();
         refresh_button.connect_clicked(move |button| {
-            // 日志是只读快照：重读后整份替换文本，不做增量对账。
+            // 日志是只读快照：重读后整份替换文本，不做增量对账；两个按钮都没有可见变化，
+            // 靠读屏播报确认动作已生效（UX-215b）。
             let text = read_log_tail();
             buffer.set_text(&text);
-            // 读失败时可见区是「无法读取日志：…」的错误文案，不能再宣称「已刷新」（UX-215c）。
-            if text.starts_with("无法读取日志") {
+            if text.starts_with(READ_ERROR_PREFIX) {
+                // 读失败时可见区是错误文案，不能宣称「已刷新」（UX-215c/205d）。
                 crate::a11y::announce_status(
                     button,
                     &text,
                     gtk4::AccessibleAnnouncementPriority::High,
+                );
+            } else if text.trim() == EMPTY_LOG_TEXT {
+                // 日志尚未生成：播报占位文案本身，而不是「已刷新」（UX-205d）。
+                crate::a11y::announce_status(
+                    button,
+                    &text,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
                 );
             } else {
                 crate::a11y::announce_status(
@@ -87,8 +97,11 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
         let buffer = buffer.clone();
         copy_button.connect_clicked(move |button| {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            // 没有可复制的日志（空白或占位文案）就不写剪贴板、不播报「已复制」（UX-215c）。
-            if text.trim().is_empty() || text == EMPTY_LOG_TEXT {
+            // 没有可复制的日志（空白、占位文案或读失败错误文案）就不写剪贴板、不播报「已复制」（UX-215c）。
+            if text.trim().is_empty()
+                || text.trim() == EMPTY_LOG_TEXT
+                || text.starts_with(READ_ERROR_PREFIX)
+            {
                 crate::a11y::announce_status(
                     button,
                     "暂无可复制的日志",
@@ -120,29 +133,29 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
 /// 读日志尾部：文件不存在给占位文案，其它错误只给人话错误（不打印内容）。
 fn read_log_tail() -> String {
     let Some(dir) = crate::logging::state_dir() else {
-        return "无法读取日志：无法解析应用状态目录".to_string();
+        return format!("{READ_ERROR_PREFIX}无法解析应用状态目录");
     };
     let mut file = match std::fs::File::open(dir.join(LOG_FILE_NAME)) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return EMPTY_LOG_TEXT.to_string()
         }
-        Err(error) => return format!("无法读取日志：{error}"),
+        Err(error) => return format!("{READ_ERROR_PREFIX}{error}"),
     };
     // 多读 1 字节：让 `tail_bytes` 能把截断点所在的首行残片判掉。
     let want = LOG_TAIL_BYTES as u64 + 1;
     match file.metadata() {
         Ok(meta) if meta.len() > want => {
             if let Err(error) = file.seek(std::io::SeekFrom::Start(meta.len() - want)) {
-                return format!("无法读取日志：{error}");
+                return format!("{READ_ERROR_PREFIX}{error}");
             }
         }
         Ok(_) => {}
-        Err(error) => return format!("无法读取日志：{error}"),
+        Err(error) => return format!("{READ_ERROR_PREFIX}{error}"),
     }
     let mut raw = Vec::new();
     if let Err(error) = file.read_to_end(&mut raw) {
-        return format!("无法读取日志：{error}");
+        return format!("{READ_ERROR_PREFIX}{error}");
     }
     // 截断后的字节可能劈开多字节字符：交给 `from_utf8_lossy` 兜底。
     tail_bytes(&String::from_utf8_lossy(&raw), LOG_TAIL_BYTES).to_string()

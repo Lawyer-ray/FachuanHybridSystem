@@ -832,7 +832,7 @@ impl WebTab {
         let on_error_page = self
             .webview
             .uri()
-            .map(|uri| uri == ERROR_PAGE_URI || uri.starts_with("fachuan://error/"))
+            .map(|uri| is_error_page_uri(uri.as_str()))
             .unwrap_or(false);
         if on_error_page {
             // 重走入口用 `start_load`：与首次加载同一条路径（先写当前令牌 cookie 再导航，UX-209c）。
@@ -1023,6 +1023,14 @@ fn warn_rejected_bridge_message_once() {
     }
 }
 
+/// 当前 URI 是否是本地错误页（`fachuan://error` 或 `fachuan://error/…`，UX-209c/205d）。
+fn is_error_page_uri(uri: &str) -> bool {
+    uri == ERROR_PAGE_URI
+        || uri
+            .strip_prefix(ERROR_PAGE_URI)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// Web 加载失败 / 反复崩溃时的本地中文错误页：无外部资源，直接用内联样式，
 /// 通过 `load_alternate_html` 顶替已失败的主框架内容（UX-209）。
 fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) {
@@ -1131,8 +1139,8 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 #[cfg(test)]
 mod tests {
     use super::{
-        bridge_nonce_accepted, bridge_nonce_matches, escape_html, pick_download_dir,
-        should_show_error_page,
+        bridge_nonce_accepted, bridge_nonce_matches, escape_html, is_error_page_uri,
+        pick_download_dir, should_show_error_page,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1159,6 +1167,15 @@ mod tests {
         assert!(bridge_nonce_accepted("old", None, &body));
         assert!(!bridge_nonce_accepted("new", Some("older"), &body));
         assert!(!bridge_nonce_accepted("new", None, &json!({"type": "refresh"})));
+    }
+
+    /// 本地错误页判定：只认根与带 `/` 路径，`fachuan://errorfoo` 不算（UX-209c/205d）。
+    #[test]
+    fn is_error_page_uri_accepts_root_and_slash_paths_only() {
+        assert!(is_error_page_uri("fachuan://error"));
+        assert!(is_error_page_uri("fachuan://error/reset"));
+        assert!(!is_error_page_uri("fachuan://errorfoo"));
+        assert!(!is_error_page_uri("https://example.test/"));
     }
 
     /// 主框架开始加载且不是非故障中断 → 出错误页；其余一律不出（UX-209b）。

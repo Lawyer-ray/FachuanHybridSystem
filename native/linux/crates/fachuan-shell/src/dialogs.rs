@@ -236,6 +236,18 @@ pub fn open_settings_dialog(
             });
             glib::spawn_future_local(async move {
                 let Ok((status, detail)) = rx.recv().await else {
+                    // 探测线程 panic（tx 被丢弃）也要回滚按钮与副标题，避免永久卡在「正在检测…」。
+                    if let Some(button) = button_ref.upgrade() {
+                        button.set_sensitive(true);
+                        crate::a11y::announce_status(
+                            &button,
+                            "重新检测失败，请查看日志",
+                            gtk4::AccessibleAnnouncementPriority::High,
+                        );
+                    }
+                    if let Some(row) = row_ref.upgrade() {
+                        row.set_subtitle("重新检测失败，请查看日志");
+                    }
                     return;
                 };
                 let subtitle = keyring_status_subtitle(status);
@@ -243,11 +255,9 @@ pub fn open_settings_dialog(
                 let Some(row) = row_ref.upgrade() else {
                     return;
                 };
-                if let Some(button) = button_ref.upgrade() {
-                    button.set_sensitive(true);
-                }
                 row.set_subtitle(subtitle);
                 if let Some(button) = button_ref.upgrade() {
+                    button.set_sensitive(true);
                     crate::a11y::announce_status(
                         &button,
                         subtitle,
