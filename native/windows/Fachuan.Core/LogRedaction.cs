@@ -14,7 +14,7 @@ public static class LogRedaction
     public const int DefaultMaxMessageChars = 4096;
 
     private static readonly Regex SecretRx = new(
-        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token)\s*[=:]\s*(?:""(?:[^""\\]|\\.)*""?|'(?:[^'\\]|\\.)*'?|[^&""\s,}]+)|""(?:access_token|refresh_token|password|token)""\s*:\s*(?:""(?:[^""\\]|\\.)*""?|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
+        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token|ticket)\s*[=:]\s*(?:""(?:[^""\\]|\\.)*""?|'(?:[^'\\]|\\.)*'?|[^&""\s,}]+)|""(?:access_token|refresh_token|password|token|ticket)""\s*:\s*(?:""(?:[^""\\]|\\.)*""?|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex EmailRx = new(

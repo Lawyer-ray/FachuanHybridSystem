@@ -36,6 +36,15 @@ public class LogRedactionTests
     }
 
     [Fact]
+    public void Redact_MasksDownloadTicketQuery()
+    {
+        var output = LogRedaction.Redact("GET https://api.example.com/api/v1/files/1/download?ticket=abc123XYZ&x=1 ok");
+        Assert.DoesNotContain("abc123XYZ", output);
+        Assert.Contains("%Secret%", output);
+        Assert.Contains("x=1", output);
+    }
+
+    [Fact]
     public void Redact_CrLfAndCategorySanitized()
     {
         Assert.Equal("a  b", LogRedaction.Redact("a\r\nb"));
