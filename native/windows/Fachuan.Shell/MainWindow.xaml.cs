@@ -44,6 +44,9 @@ public sealed partial class MainWindow : Window
     private EventHandler<object>? _energySaverHandler;
     private readonly TrayIconService _tray;
     private bool _exiting;
+    // True until BootBotAsync has restored the saved session/backend preferences: Store events raised
+    // during the initial loads must not persist their default values over the user's saved ones.
+    private bool _restoringBootPrefs = true;
 
     public MainWindow()
     {
@@ -325,6 +328,7 @@ public sealed partial class MainWindow : Window
     private void CreateBackendClients(string baseUrl)
     {
         DisposeBackendClients();
+        _restoringBootPrefs = true;
         _lastSidebarActiveId = null;
         _apiBaseUrl = TrimSlash(baseUrl);
         _auth = new AuthManager(_apiBaseUrl);
@@ -543,6 +547,13 @@ public sealed partial class MainWindow : Window
     {
         var store = _store;
         if (store == null) return;
+        // Snapshot before awaiting: Store events raised by the loads below are posted to the UI
+        // queue ahead of this continuation, and while _restoringBootPrefs is true they must not
+        // write defaults back into settings.json.
+        var savedSession = _settings.LastSessionId;
+        var savedBackend = _settings.LastBackend;
+        var savedModel = _settings.LastModel;
+        var savedThinking = _settings.LastThinking;
         // Three independent GETs run in parallel; SelectSessionAsync still runs afterwards
         // because it depends on Backends being loaded.
         await Task.WhenAll(
@@ -550,19 +561,22 @@ public sealed partial class MainWindow : Window
             store.LoadBackendsAsync(),
             store.LoadScopeOptionsAsync());
         if (!ReferenceEquals(_store, store)) return;
-        store.ApplySavedPreferences(_settings.LastBackend, _settings.LastModel, _settings.LastThinking);
+        store.ApplySavedPreferences(savedBackend, savedModel, savedThinking);
         var sessions = store.GetSessionsSnapshot();
         if (store.ActiveSessionId == null && sessions.Count > 0)
         {
-            var target = sessions.FirstOrDefault(s => s.SessionId == _settings.LastSessionId) ?? sessions[0];
+            var target = sessions.FirstOrDefault(s => s.SessionId == savedSession) ?? sessions[0];
             await store.SelectSessionAsync(target.SessionId);
         }
         if (!ReferenceEquals(_store, store)) return;
         SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
         _lastSidebarActiveId = store.ActiveSessionId;
-        PersistLastSession(store.ActiveSessionId);
         SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
         BotView.RefreshAll();
+        _restoringBootPrefs = false;
+        // Persist the effective state once restore is done (also covers notification-selected sessions).
+        PersistLastSession(store.ActiveSessionId);
+        PersistBackendPreferences(store);
         AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
     }
 
@@ -658,13 +672,13 @@ public sealed partial class MainWindow : Window
             {
                 SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), activeId);
                 _lastSidebarActiveId = activeId;
-                PersistLastSession(activeId);
+                if (!_restoringBootPrefs) PersistLastSession(activeId);
             }
             if (evt == StoreEvent.ScopeOptions)
             {
                 SidebarView.UpdateScopeOptions(_store.GetScopeOptionsSnapshot());
             }
-            if (evt == StoreEvent.Backends)
+            if (evt == StoreEvent.Backends && !_restoringBootPrefs)
             {
                 PersistBackendPreferences(_store);
             }
