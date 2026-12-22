@@ -65,7 +65,7 @@ public static class Program
     {
         try
         {
-            var version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown";
+            var version = Fachuan.Core.AppVersion.Current(typeof(Program).Assembly).ToString();
             AppLogger.Checkpoint("main_entry", ElapsedMs,
                 $"version={version} os={Environment.OSVersion.VersionString} arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
         }

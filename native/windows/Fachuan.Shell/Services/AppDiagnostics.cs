@@ -33,7 +33,7 @@ internal sealed class FachuanEventSource : EventSource
 internal static class AppDiagnostics
 {
     private static readonly string Version =
-        typeof(AppDiagnostics).Assembly.GetName().Version?.ToString() ?? "unknown";
+        Fachuan.Core.AppVersion.Current(typeof(AppDiagnostics).Assembly).ToString();
 
     public static readonly ActivitySource ActivitySource = new("Fachuan.Shell", Version);
     public static readonly Meter Meter = new("Fachuan.Shell", Version);

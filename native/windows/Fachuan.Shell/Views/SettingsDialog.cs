@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.Reflection;
+using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -80,7 +80,7 @@ public static class SettingsDialog
             }
         };
 
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
+        var version = AppVersion.Current().ToNormalizedString();
 
         var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
         panel.Children.Add(appearance);
