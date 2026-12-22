@@ -17,13 +17,6 @@ public partial class App : Application
     }
     private static bool _pendingActivation;
     private static NotificationActivation? _pendingNotificationArgs;
-    private static AppLaunchRequest? _initialLaunch;
-
-    /// <summary>Whitelisted command-line flags for the first (non-redirected) launch.</summary>
-    public static void SetInitialLaunch(AppLaunchRequest request)
-    {
-        if (!request.IsEmpty) _initialLaunch = request;
-    }
 
     private static NotificationActivation? ToActivation(AppLaunchRequest request)
     {
@@ -67,9 +60,9 @@ public partial class App : Application
                 _pendingNotificationArgs = null;
                 Window.HandleLaunchNotification(pendingNotification);
             }
-            if (_initialLaunch is { } initialLaunch)
+            if (Program.InitialLaunch is { } initialLaunch)
             {
-                _initialLaunch = null;
+                Program.InitialLaunch = null;
                 if (ToActivation(initialLaunch) is { } launchActivation)
                 {
                     Window.HandleLaunchNotification(launchActivation);

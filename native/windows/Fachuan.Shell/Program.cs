@@ -30,6 +30,9 @@ public static class Program
     /// <summary>Monotonic timestamp captured at the very start of Main (for startup checkpoints).</summary>
     public static long StartupT0 { get; private set; }
 
+    /// <summary>Whitelisted launch flags parsed from Environment.CommandLine before WinUI starts.</summary>
+    public static Fachuan.Core.AppLaunchRequest? InitialLaunch { get; set; }
+
     public static double ElapsedMs => Stopwatch.GetElapsedTime(StartupT0).TotalMilliseconds;
 
     [STAThread]
@@ -71,7 +74,8 @@ public static class Program
         {
             LogStartupEnvironment();
             // Whitelisted launch flags (--session/--approval) also work on a cold first launch.
-            try { App.SetInitialLaunch(LaunchArguments.ParseCommandLine(Environment.CommandLine)); }
+            // Kept on Program (not App) so no WinUI type is touched before InitializeComWrappers.
+            try { InitialLaunch = LaunchArguments.ParseCommandLine(Environment.CommandLine); }
             catch (Exception) { }
             WinRT.ComWrappersSupport.InitializeComWrappers();
 
