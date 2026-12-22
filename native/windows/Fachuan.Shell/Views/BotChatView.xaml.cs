@@ -928,6 +928,7 @@ public sealed partial class BotChatView : UserControl
         AgentDropDown.Flyout = agentMenu;
         AgentDropDownText.Text = label;
         ToolTipService.SetToolTip(AgentDropDown, $"选择 Agent（当前：{label}）");
+        AutomationProperties.SetName(AgentDropDown, $"选择 Agent（当前：{label}）");
 
         var models = current?.Models ?? new List<string>();
         if (models.Count == 0)
@@ -964,6 +965,7 @@ public sealed partial class BotChatView : UserControl
                 : _store.SelectedModel;
             ModelDropDownText.Text = modelLabel;
             ToolTipService.SetToolTip(ModelDropDown, $"选择模型（当前：{modelLabel}）");
+            AutomationProperties.SetName(ModelDropDown, $"选择模型（当前：{modelLabel}）");
         }
 
         var levels = current?.ThinkingLevels is { Count: > 0 } tl
@@ -995,6 +997,7 @@ public sealed partial class BotChatView : UserControl
         var thinkingLabel = ThinkingLabel(_store.SelectedThinkingLevel);
         ThinkingDropDownText.Text = thinkingLabel;
         ToolTipService.SetToolTip(ThinkingDropDown, $"思考强度（当前：{thinkingLabel}）");
+        AutomationProperties.SetName(ThinkingDropDown, $"思考强度（当前：{thinkingLabel}）");
     }
 
     // MARK: - Attachments (picker + drag-drop + clipboard image paste)

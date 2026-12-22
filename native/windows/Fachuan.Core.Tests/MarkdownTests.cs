@@ -182,5 +182,21 @@ public class HelperTests
         var tail = MarkdownParser.Parse("| 名称 | 金额 |\n| A | 10 |", streaming: true);
         var tailTable = Assert.IsType<MarkdownBlock.Table>(Assert.Single(tail));
         Assert.Null(tailTable.Align);
+
+        // Plain separator without colons -> all Left.
+        var plain = Assert.IsType<MarkdownBlock.Table>(
+            Assert.Single(MarkdownParser.Parse("| A | B |\n| --- | --- |\n| 1 | 2 |")));
+        Assert.Equal(new[] { TableAlign.Left, TableAlign.Left }, plain.Align);
+        // Fewer separator cells than header cells: Align list is shorter; renderer guards bounds.
+        var shortSep = Assert.IsType<MarkdownBlock.Table>(
+            Assert.Single(MarkdownParser.Parse("| A | B |\n| --- |\n| 1 | 2 |")));
+        Assert.NotNull(shortSep.Align);
+        Assert.Single(shortSep.Align!);
+        Assert.Equal(2, MarkdownLayout.TableColumnCount(shortSep));
+        // Streaming tail table (Align null) becomes aligned once the separator arrives: the stable
+        // prefix must stop before the table so it is re-rendered with alignment.
+        var streamTail = MarkdownParser.Parse("| A | B |\n| 1 | 2 |", streaming: true);
+        var fullTable = MarkdownParser.Parse("| A | B |\n| --- | --- |\n| 1 | 2 |");
+        Assert.Equal(0, MarkdownBlockCache.StablePrefixCount(streamTail, fullTable));
     }
 }

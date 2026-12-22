@@ -212,7 +212,7 @@ public sealed class NotificationService : IDisposable
         try { _active?.Dispose(); } catch (Exception) { }
     }
 
-    public enum SystemNotificationState { Unknown, Unsupported, Disabled, Enabled }
+    public enum SystemNotificationState { Unknown, Unsupported, Disabled, DisabledByPolicy, Enabled }
 
     /// <summary>
     /// Current Windows notification state for this app (so Settings can explain why toasts are
@@ -223,9 +223,13 @@ public sealed class NotificationService : IDisposable
         try
         {
             if (!AppNotificationManager.IsSupported()) return SystemNotificationState.Unsupported;
-            return AppNotificationManager.Default.Setting == AppNotificationSetting.Enabled
-                ? SystemNotificationState.Enabled
-                : SystemNotificationState.Disabled;
+            return AppNotificationManager.Default.Setting switch
+            {
+                AppNotificationSetting.Enabled => SystemNotificationState.Enabled,
+                AppNotificationSetting.DisabledByGroupPolicy or AppNotificationSetting.DisabledByManifest
+                    => SystemNotificationState.DisabledByPolicy,
+                _ => SystemNotificationState.Disabled,
+            };
         }
         catch (Exception)
         {

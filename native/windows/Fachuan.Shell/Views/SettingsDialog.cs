@@ -308,6 +308,7 @@ public static class SettingsDialog
         {
             NotificationService.SystemNotificationState.Unsupported => "当前系统不支持应用通知。",
             NotificationService.SystemNotificationState.Disabled => "Windows 已关闭本应用通知，请在系统设置中开启。",
+            NotificationService.SystemNotificationState.DisabledByPolicy => "通知已被系统策略禁用，请联系管理员。",
             _ => null,
         };
         if (notifyHint == null)

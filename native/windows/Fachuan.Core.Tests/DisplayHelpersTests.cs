@@ -84,6 +84,8 @@ public class DisplayHelpersTests
         {
             Assert.True(UploadLimits.IsAllowedAttachment(name), name);
         }
+        Assert.True(UploadLimits.IsAllowedAttachment("报告.v2.PDF"));
+        Assert.False(UploadLimits.IsAllowedAttachment("a."));
         foreach (var name in new[] { "x.exe", "y.zip", "noext", "", "   " })
         {
             Assert.False(UploadLimits.IsAllowedAttachment(name), name);

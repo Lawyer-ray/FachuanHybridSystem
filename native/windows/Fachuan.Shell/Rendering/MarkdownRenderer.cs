@@ -394,6 +394,7 @@ public sealed class MarkdownRenderer
             else
             {
                 ScreenReaderService.AnnounceError("复制失败，请重试");
+                ShowBriefCopyFeedback(copyBtn, "复制", "复制失败");
             }
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyBtn, "复制代码");
@@ -506,6 +507,7 @@ public sealed class MarkdownRenderer
             else
             {
                 ScreenReaderService.AnnounceError("复制失败，请重试");
+                ShowBriefCopyFeedback(copyTsv, "复制表格", "复制失败");
             }
         };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyTsv, "复制表格");
@@ -602,7 +604,7 @@ public sealed class MarkdownRenderer
 
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, CopyFlashState> CopyFlashes = new();
 
-    private static void ShowBriefCopyFeedback(Button button, string originalLabel)
+    private static void ShowBriefCopyFeedback(Button button, string originalLabel, string flashText = "已复制 ✓")
     {
         // Rapid clicks must not stack timers or restore a stale label: only the last click's
         // timer restores the first-seen original caption. Compare against PendingGeneration (not
@@ -619,7 +621,7 @@ public sealed class MarkdownRenderer
             // original caption 1.4s later (no captured gen that would go stale).
             state.Timer.Tick += (_, _) => button.Content = state.Original;
         }
-        button.Content = "已复制 ✓";
+        button.Content = flashText;
         state.Timer.Stop();
         state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
         state.Timer.Start();
