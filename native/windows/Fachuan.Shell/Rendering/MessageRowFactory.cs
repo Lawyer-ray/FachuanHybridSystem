@@ -451,17 +451,30 @@ public sealed class MessageRowFactory
             HorizontalAlignment = HorizontalAlignment.Left,
             MaxWidth = 700,
         };
-        var stack = new StackPanel();
-        stack.Children.Add(header);
-        stack.Children.Add(body);
-        container.Child = stack;
-
-        container.PointerPressed += (_, _) =>
+        // Header is a real Button so tool rows are reachable by Tab/Enter/Space and Narrator
+        // (previously only PointerPressed, mouse-only).
+        var headerButton = new Button
+        {
+            Content = header,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 2, 2, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        var headerLabel = string.IsNullOrEmpty(duration) ? $"{name}，{stateText}" : $"{name}，{stateText}，{duration}";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(headerButton, headerLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(headerButton, "展开或折叠工具调用详情");
+        headerButton.Click += (_, _) =>
         {
             expanded = !expanded;
             body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
         };
+
+        var stack = new StackPanel();
+        stack.Children.Add(headerButton);
+        stack.Children.Add(body);
+        container.Child = stack;
         return container;
     }
 
