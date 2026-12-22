@@ -33,6 +33,7 @@ public sealed class MarkdownRenderer
         public MarkdownBlockCache Cache { get; } = new();
         public IReadOnlyList<MarkdownBlock> LastBlocks { get; set; } = Array.Empty<MarkdownBlock>();
         public HashSet<int> LastKnownCitations { get; set; } = new();
+        public MarkdownInlineCache InlineCache { get; } = new();
     }
 
     public StackPanel RenderFull(string text, IReadOnlyList<Citation> citations, bool streaming, Action<int>? onCite)
@@ -71,24 +72,26 @@ public sealed class MarkdownRenderer
         // Append newly created / updated trailing blocks.
         for (var i = keep; i < blocks.Count; i++)
         {
-            panel.Children.Add(BuildBlock(blocks[i], known, onCite));
+            panel.Children.Add(BuildBlock(blocks[i], known, onCite, state.InlineCache));
         }
 
         state.LastBlocks = blocks;
         state.LastKnownCitations = known;
+        // Finalized rows are no longer patched: drop cached spans so long sessions don't hold them.
+        if (!streaming) state.InlineCache.Clear();
     }
 
-    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         return block switch
         {
-            MarkdownBlock.Heading h => BuildHeading(h, known, onCite),
-            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite),
+            MarkdownBlock.Heading h => BuildHeading(h, known, onCite, cache),
+            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite, cache),
             MarkdownBlock.Code c => BuildCodeBlock(c),
-            MarkdownBlock.Table t => BuildTable(t, known, onCite),
-            MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite),
-            MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite),
-            MarkdownBlock.Quote q => BuildQuote(q, known, onCite),
+            MarkdownBlock.Table t => BuildTable(t, known, onCite, cache),
+            MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite, cache),
+            MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite, cache),
+            MarkdownBlock.Quote q => BuildQuote(q, known, onCite, cache),
             MarkdownBlock.Divider => new Rectangle
             {
                 Height = 1,
@@ -99,19 +102,19 @@ public sealed class MarkdownRenderer
         };
     }
 
-    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
         return BuildTextHost(
-            h.Text, known, onCite, size,
+            h.Text, known, onCite, cache, size,
             h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
             _theme.Brush("FachuanForeground"));
     }
 
-    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         return BuildTextHost(
-            p.Text, known, onCite, 13, FontWeights.Normal,
+            p.Text, known, onCite, cache, 13, FontWeights.Normal,
             _theme.Brush("FachuanForeground"), lineHeight: 21);
     }
 
@@ -124,6 +127,7 @@ public sealed class MarkdownRenderer
         string source,
         HashSet<int> known,
         Action<int>? onCite,
+        MarkdownInlineCache cache,
         double fontSize,
         FontWeight weight,
         Brush foreground,
@@ -131,7 +135,7 @@ public sealed class MarkdownRenderer
         double maxWidth = double.PositiveInfinity,
         bool selectable = true)
     {
-        var spans = MarkdownInline.Parse(source, known);
+        var spans = cache.GetOrParse(source, known);
         if (spans.Count == 1 && spans[0].Style == InlineStyle.Normal && spans[0].CiteNo == null)
         {
             var tb = new TextBlock
@@ -162,7 +166,7 @@ public sealed class MarkdownRenderer
         return rtb;
     }
 
-    private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var list = new StackPanel { Spacing = 4 };
         if (b.RichItems is { Count: > 0 } rich)
@@ -175,20 +179,20 @@ public sealed class MarkdownRenderer
                     false => "☐",
                     _ => item.Indent > 0 ? "◦" : "•",
                 };
-                list.Children.Add(BuildListItem(marker, item.Text, item.Indent, item.Checked == true, known, onCite));
+                list.Children.Add(BuildListItem(marker, item.Text, item.Indent, item.Checked == true, known, onCite, cache));
             }
         }
         else
         {
             foreach (var item in b.Items)
             {
-                list.Children.Add(BuildListItem("•", item, 0, false, known, onCite));
+                list.Children.Add(BuildListItem("•", item, 0, false, known, onCite, cache));
             }
         }
         return list;
     }
 
-    private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var list = new StackPanel { Spacing = 4 };
         var idx = 1;
@@ -196,7 +200,7 @@ public sealed class MarkdownRenderer
         {
             foreach (var item in rich)
             {
-                list.Children.Add(BuildListItem($"{idx}.", item.Text, item.Indent, false, known, onCite));
+                list.Children.Add(BuildListItem($"{idx}.", item.Text, item.Indent, false, known, onCite, cache));
                 idx++;
             }
         }
@@ -204,7 +208,7 @@ public sealed class MarkdownRenderer
         {
             foreach (var item in n.Items)
             {
-                list.Children.Add(BuildListItem($"{idx}.", item, 0, false, known, onCite));
+                list.Children.Add(BuildListItem($"{idx}.", item, 0, false, known, onCite, cache));
                 idx++;
             }
         }
@@ -212,7 +216,7 @@ public sealed class MarkdownRenderer
     }
 
     private FrameworkElement BuildListItem(
-        string marker, string item, int indent, bool strikeDone, HashSet<int> known, Action<int>? onCite)
+        string marker, string item, int indent, bool strikeDone, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var grid = new Grid { Margin = new Thickness(indent * 16, 0, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -230,7 +234,7 @@ public sealed class MarkdownRenderer
         grid.Children.Add(markerTb);
 
         var tb = BuildTextHost(
-            item, known, onCite, 13, FontWeights.Normal,
+            item, known, onCite, cache, 13, FontWeights.Normal,
             strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
             lineHeight: 21);
         Grid.SetColumn(tb, 1);
@@ -238,7 +242,7 @@ public sealed class MarkdownRenderer
         return grid;
     }
 
-    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var border = new Border
         {
@@ -247,14 +251,9 @@ public sealed class MarkdownRenderer
             Padding = new Thickness(10, 2, 0, 2),
         };
         border.Child = BuildTextHost(
-            q.Text, known, onCite, 13, FontWeights.Normal,
+            q.Text, known, onCite, cache, 13, FontWeights.Normal,
             _theme.Brush("FachuanMutedForeground"), lineHeight: 20);
         return border;
-    }
-
-    private void AddInlineSpans(RichTextBlock target, string source, HashSet<int> known, Action<int>? onCite)
-    {
-        AddSpans(target, MarkdownInline.Parse(source, known), onCite);
     }
 
     private void AddSpans(RichTextBlock target, IReadOnlyList<InlineSpan> spans, Action<int>? onCite)
@@ -425,7 +424,7 @@ public sealed class MarkdownRenderer
         return dock;
     }
 
-    private FrameworkElement BuildTable(MarkdownBlock.Table table, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildTable(MarkdownBlock.Table table, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var outer = new StackPanel { Spacing = 4 };
         var topRow = new Grid();
@@ -467,7 +466,7 @@ public sealed class MarkdownRenderer
             {
                 var cellText = c < cells.Count ? cells[c] : "";
                 var cellHost = BuildTextHost(
-                    cellText, known, onCite, 12,
+                    cellText, known, onCite, cache, 12,
                     header ? FontWeights.SemiBold : FontWeights.Normal,
                     _theme.Brush("FachuanForeground"), maxWidth: 300);
 
