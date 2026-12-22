@@ -100,6 +100,9 @@ foreach ($pri in @("resources.pri", "Microsoft.UI.pri", "Microsoft.UI.Xaml.Contr
     }
 }
 # Native PE architecture guard: a mixed-arch WebView2/XAML dll has shipped before (WASDK #4826).
+# Only native PEs here: Microsoft.Web.WebView2.Core.Projection.dll is AnyCPU managed (PE 0x014C)
+# and would false-fail on both x64/ARM64; WebView2 Common.targets copies native Core from
+# runtimes/win-<arch>/native_uap/ by EffectivePlatform.
 $NativeChecks = @("Fachuan.Shell.exe", "Microsoft.ui.xaml.dll", "Microsoft.WindowsAppRuntime.dll", "Microsoft.Web.WebView2.Core.dll")
 foreach ($name in $NativeChecks) {
     $hit = Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter $name | Select-Object -First 1

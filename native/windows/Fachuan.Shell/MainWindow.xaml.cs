@@ -190,7 +190,7 @@ public sealed partial class MainWindow : Window
             var hz = double.TryParse(Environment.GetEnvironmentVariable("FACHUAN_REFRESH_HZ"), out var parsedHz) && parsedHz > 1
                 ? parsedHz
                 : 60.0;
-            _frameSampler = new Services.FrameSampler(hz);
+            _frameSampler = new Services.FrameSampler(hz, DispatcherQueue);
         }
         _notifications.Initialize();
         AppLogger.Checkpoint("window_ctor_complete", Program.ElapsedMs);

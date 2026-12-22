@@ -18,7 +18,14 @@ public sealed class ImeGuard
     private long _interruptedAt = -1;
 
     public bool IsComposing => _composing;
-    public bool IsActive => _composing || _endedAt >= 0 || _interruptedAt >= 0;
+
+    /// <summary>True while a composition is active or a trailing/interrupted window is still open.</summary>
+    public bool IsActive => IsActiveAt(Environment.TickCount64);
+
+    public bool IsActiveAt(long nowMs) =>
+        _composing
+        || (_endedAt >= 0 && nowMs - _endedAt <= TrailingMs)
+        || WasInterruptedRecently(nowMs);
 
     public bool WasInterruptedRecently(long nowMs) =>
         _interruptedAt >= 0 && nowMs - _interruptedAt <= InterruptedMs;

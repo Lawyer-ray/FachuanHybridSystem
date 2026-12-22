@@ -562,6 +562,8 @@ public sealed partial class BotChatView : UserControl
         RegisterStreamingHandles(resetThrottle: true);
         if (AppDiagnostics.Enabled)
         {
+            // Distinct from Perf("chat.render"): this line measures rebuild-only (row construction),
+            // while chat.render covers rebuild + layout + scroll; both appear in perf logs by design.
             AppDiagnostics.SlowOp("chat.full_rebuild", rebuildStart, 50, $"rows={specs.Count}");
             AppDiagnostics.Memory("chat", "full_rebuild", specs.Count);
         }
@@ -1326,13 +1328,16 @@ public sealed partial class BotChatView : UserControl
     {
         // IME guard: VK_PROCESSKEY(229), active composition, or an IME-sensitive key within the
         // 80ms trailing window after composition end (some IMEs deliver the confirming Enter late).
-        var imeSensitive = e.Key is VirtualKey.Enter or VirtualKey.Escape or VirtualKey.Up or VirtualKey.Down or VirtualKey.Tab;
+        var ctrlDown = e.Key == VirtualKey.Enter && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        // Ctrl+Enter is the explicit send chord, never an IME confirm key, so the trailing window
+        // must not swallow it (bare Enter stays protected as the IME candidate-confirm key).
+        var imeSensitive = e.Key is VirtualKey.Escape or VirtualKey.Up or VirtualKey.Down or VirtualKey.Tab
+            || (e.Key == VirtualKey.Enter && !ctrlDown);
         if (_composerIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
         if (e.Key == VirtualKey.Enter)
         {
-            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
-                .HasFlag(CoreVirtualKeyStates.Down);
-            if (ctrl)
+            if (ctrlDown)
             {
                 e.Handled = true;
                 AppLogger.RunSafe(SendFromComposerAsync, "bot");

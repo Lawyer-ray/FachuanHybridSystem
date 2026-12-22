@@ -28,7 +28,7 @@ public static class LoginForm
             || uri.Query.Length > 0
             || uri.Fragment.Length > 0)
         {
-            return new LoginCheck(LoginField.Server, "服务器地址需为 http:// 或 https:// 开头的完整地址", "", "");
+            return new LoginCheck(LoginField.Server, "服务器地址需为 http:// 或 https:// 开头的完整地址（不能带 ? 或 #）", "", "");
         }
         // Normalize scheme/host case so the same server always maps to the same credential file
         // (FileCredentialStore.AccountFor compares the URL string exactly).

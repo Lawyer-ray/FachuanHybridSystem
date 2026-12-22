@@ -33,6 +33,22 @@ public class ImeGuardTests
     }
 
     [Fact]
+    public void IsActiveAt_ExpiresTrailingAndInterruptedWindows()
+    {
+        var g = new ImeGuard();
+        Assert.False(g.IsActiveAt(1000));
+        g.OnStarted();
+        Assert.True(g.IsActiveAt(1000));
+        g.OnEnded(1000);
+        Assert.True(g.IsActiveAt(1000 + ImeGuard.TrailingMs));
+        Assert.False(g.IsActiveAt(1000 + ImeGuard.TrailingMs + 1));
+        g.OnStarted();
+        g.OnLostFocus(2000);
+        Assert.True(g.IsActiveAt(2000 + ImeGuard.InterruptedMs));
+        Assert.False(g.IsActiveAt(2000 + ImeGuard.InterruptedMs + 1));
+    }
+
+    [Fact]
     public void LostFocusMidComposition_MarksInterruptedWindow()
     {
         var g = new ImeGuard();

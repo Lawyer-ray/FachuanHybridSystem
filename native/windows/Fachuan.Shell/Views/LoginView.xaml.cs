@@ -75,8 +75,10 @@ public sealed partial class LoginView : UserControl
     private void Input_KeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key != VirtualKey.Enter) return;
-        // Guard against IME-confirming Enter (229 or the 80ms trailing window after composition end).
+        // Guard against IME-confirming Enter (229 or the 80ms trailing window after composition end)
+        // and against pressing Enter right after focus left mid-composition.
         if (_ime.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitiveKey: true)) return;
+        if (_ime.WasInterruptedRecently(NowMs)) return;
         Submit();
     }
 
