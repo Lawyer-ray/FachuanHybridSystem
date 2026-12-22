@@ -84,6 +84,69 @@ public class ArchitectureBoundaryTests
         Assert.Empty(hits);
     }
 
+    [Fact]
+    public void ShortcutCatalog_MatchesMainWindowAccelerators()
+    {
+        // F1 table (ShortcutCatalog) and real accelerators (MainWindow.xaml + code-registered Ctrl+,)
+        // must not drift apart silently. Ctrl+Shift+Tab shares the Ctrl+Tab handler, and Ctrl+Enter
+        // is scoped to the composer (BotChatView) instead of a window accelerator.
+        var root = FindRepoRoot();
+        var xamlPath = Path.Combine(root, "native", "windows", "Fachuan.Shell", "MainWindow.xaml");
+        var catalogPath = Path.Combine(root, "native", "windows", "Fachuan.Shell", "Services", "ShortcutCatalog.cs");
+        var mainCsPath = Path.Combine(root, "native", "windows", "Fachuan.Shell", "MainWindow.xaml.cs");
+        var xaml = File.ReadAllText(xamlPath);
+        var catalogSrc = File.ReadAllText(catalogPath);
+        var mainCs = File.ReadAllText(mainCsPath);
+
+        var gestures = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(xaml, @"<KeyboardAccelerator\s+([^>]*?)/>"))
+        {
+            var attrs = m.Groups[1].Value;
+            var keyMatch = Regex.Match(attrs, @"Key=""([^""]+)""");
+            if (!keyMatch.Success) continue;
+            var modMatch = Regex.Match(attrs, @"Modifiers=""([^""]+)""");
+            var mods = modMatch.Success ? modMatch.Groups[1].Value : "";
+            var key = NormalizeKey(keyMatch.Groups[1].Value);
+            var modPrefix = string.Join("+", mods.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(x => x.Trim() switch { "Control" => "Ctrl", "Menu" => "Alt", var other => other }));
+            var gesture = modPrefix.Length > 0 ? $"{modPrefix}+{key}" : key;
+            if (gesture == "Ctrl+Shift+Tab") continue; // same handler as Ctrl+Tab
+            gestures.Add(gesture);
+        }
+
+        var catalog = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Match m in Regex.Matches(catalogSrc, @"new ShortcutDescriptor\(""([^""]+)"""))
+        {
+            catalog.Add(m.Groups[1].Value);
+        }
+
+        Assert.NotEmpty(gestures);
+        foreach (var g in gestures)
+        {
+            Assert.True(catalog.Contains(g), $"MainWindow accelerator '{g}' is missing from ShortcutCatalog (F1 table)");
+        }
+        // Ctrl+, is registered in code (VirtualKey 0xBC) because XAML has no OemComma.
+        Assert.Contains("Ctrl+,", catalog);
+        Assert.Contains("0xBC", mainCs);
+        Assert.Contains("Ctrl+Enter", catalog);
+    }
+
+    private static string NormalizeKey(string key) => key switch
+    {
+        "Number1" => "1",
+        "Number2" => "2",
+        "Number3" => "3",
+        "Number4" => "4",
+        "Number5" => "5",
+        "Number6" => "6",
+        "Number7" => "7",
+        "Number8" => "8",
+        "Number9" => "9",
+        "Left" => "←",
+        "Right" => "→",
+        _ => key,
+    };
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
