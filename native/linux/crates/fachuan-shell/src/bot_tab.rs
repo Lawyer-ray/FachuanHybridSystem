@@ -1013,12 +1013,16 @@ impl BotTab {
     fn new_draft(&self, scope: SessionScope) {
         // 先把旧草稿的输入文本写回 store，再新建草稿（select 内部会锁内 flush，UX-109c）。
         self.save_current_text_to_store();
+        self.ctx.store.start_draft(scope.clone());
+        // 与 select_local_draft 同口径：draft_mode 按 store 真值推导，start_draft 早退
+        //（草稿本已封存 !is_active）时不把 UI 切到草稿态（UX-230，review/UX-228b 低-1）。
+        let draft_mode = self.ctx.store.active_session_id().is_none();
+        let selected_scope = self.ctx.store.selected_scope();
         {
             let mut state = self.state.borrow_mut();
-            state.draft_mode = true;
-            state.selected_scope = scope.clone();
+            state.draft_mode = draft_mode;
+            state.selected_scope = selected_scope;
         }
-        self.ctx.store.start_draft(scope);
         // start_draft 已在锁内 flush；早退（草稿本已封存）时由这里补刷（UX-109c）。
         self.spawn_flush_if_dirty();
         self.sync_composer_from_store();

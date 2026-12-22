@@ -1269,7 +1269,7 @@ impl Composer {
     fn refresh_local_drafts(&self) {
         let drafts = self.ctx.store.local_drafts();
         // 指纹：条数 + 每条 (kind, 正文前 24 字, 有无附件)；相同就不拆建菜单项（UX-229）。
-        let mut fingerprint = format!("{}", drafts.len());
+        let mut fingerprint = drafts.len().to_string();
         for draft in &drafts {
             fingerprint.push('|');
             fingerprint.push_str(draft.key.kind.map(|k| k.origin()).unwrap_or(""));
