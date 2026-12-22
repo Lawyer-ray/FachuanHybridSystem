@@ -33,6 +33,17 @@ $AssemblyVersion = $FileVersion
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     $OutDir = Join-Path $WinRoot "artifacts"
 }
+function Get-PeMachine([string]$Path) {
+    $fs = [IO.File]::OpenRead($Path)
+    try {
+        $br = New-Object IO.BinaryReader($fs)
+        $fs.Position = 0x3C; $pe = $br.ReadInt32(); $fs.Position = $pe + 4
+        switch ($br.ReadUInt16()) {
+            0xAA64 { 'arm64' } 0x8664 { 'x64' } 0x014C { 'x86' } default { 'unknown' }
+        }
+    } finally { $fs.Dispose() }
+}
+$ExpectedMachine = if ($Platform -eq 'ARM64') { 'arm64' } else { 'x64' }
 $StageDir = Join-Path $OutDir "stage-$Rid"
 $ZipPath = Join-Path $OutDir "FachuanCopilot-$Version-$Rid-portable.zip"
 $ShaPath = "$ZipPath.sha256"
@@ -81,10 +92,25 @@ foreach ($name in $RequiredAnywhere) {
 if (-not (Get-ChildItem -LiteralPath $StageDir -Filter "*.pri" -File | Select-Object -First 1)) {
     throw "Publish output missing PRI resources (*.pri)"
 }
+# EnableMsixTooling=true publishes the app PRI as resources.pri; framework PRIs (Microsoft.UI.pri etc.)
+# can satisfy the generic *.pri check above and hide a missing app PRI (WASDK #6720).
+foreach ($pri in @("resources.pri", "Microsoft.UI.pri", "Microsoft.UI.Xaml.Controls.pri")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $StageDir $pri) -PathType Leaf)) {
+        throw "Publish output missing PRI: $pri"
+    }
+}
+# Native PE architecture guard: a mixed-arch WebView2/XAML dll has shipped before (WASDK #4826).
+$NativeChecks = @("Fachuan.Shell.exe", "Microsoft.ui.xaml.dll", "Microsoft.WindowsAppRuntime.dll", "Microsoft.Web.WebView2.Core.dll")
+foreach ($name in $NativeChecks) {
+    $hit = Get-ChildItem -LiteralPath $StageDir -Recurse -File -Filter $name | Select-Object -First 1
+    if (-not $hit) { throw "Publish output missing native file: $name" }
+    $m = Get-PeMachine $hit.FullName
+    if ($m -ne $ExpectedMachine) { throw "Wrong architecture for ${name}: got $m, expected $ExpectedMachine" }
+}
 if (-not (Get-ChildItem -LiteralPath $StageDir -Recurse -Filter "*.xbf" -File | Select-Object -First 1)) {
-    # Some WinAppSDK publish layouts fold compiled XAML into the PRI; warn instead of failing
-    # until a Windows run confirms whether this build emits standalone .xbf files.
-    Write-Warning "Publish output has no *.xbf files; verify the unpackaged exe still starts on Windows"
+    # Expected with EnableMsixTooling=true: compiled XAML is embedded into resources.pri
+    # (_SupportEmbedFileResources), so standalone .xbf files normally do not exist. Keep as info.
+    Write-Host "Note: no standalone *.xbf (compiled XAML is embedded in resources.pri)"
 }
 $ExeInfo = (Get-Item -LiteralPath $ExePath).VersionInfo
 $ActualFileVersion = "$($ExeInfo.FileVersion)".Trim()
