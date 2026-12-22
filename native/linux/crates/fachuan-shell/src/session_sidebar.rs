@@ -615,7 +615,17 @@ impl SessionSidebar {
         select_button.set_child(Some(&text_box));
         select_button.update_property(&[gtk4::accessible::Property::Label(&parity::display_title(session))]);
         // 选中态同步给读屏：与行 active 样式同源（is_active），刷新时整行重建故此处赋值即可。
-        select_button.update_state(&[gtk4::accessible::State::Selected(Some(is_active))]);
+        // 非 active 行不写 selected，避免每行都在 AT-SPI 上报 selectable。
+        select_button.update_state(&[gtk4::accessible::State::Selected(if is_active {
+            Some(true)
+        } else {
+            None
+        })]);
+        if is_active {
+            // push button 角色下 Orca 只对 radio 播报 selected，靠 Description 兜底让读屏听出当前会话。
+            select_button
+                .update_property(&[gtk4::accessible::Property::Description("当前会话")]);
+        }
         {
             let on_select = self.callbacks.on_select_session.clone();
             let session_id = session.session_id.clone();
@@ -720,18 +730,27 @@ impl SessionSidebar {
         // 菜单按钮显隐：悬停 / 行内键盘焦点 / 菜单已打开 三者取并集，键盘与读屏用户才够得着菜单。
         let hover = Rc::new(Cell::new(false));
         let focused = Rc::new(Cell::new(false));
+        // 弱引用：闭包由 row/popover 持有，强引用 menu_button 会与「popover 挂在 menu_button 下」成环。
         let sync_menu_visible = {
-            let menu_button = menu_button.clone();
+            let menu_button_weak = menu_button.downgrade();
             let hover = hover.clone();
             let focused = focused.clone();
             let menu_open = menu_open.clone();
-            move || menu_button.set_visible(hover.get() || focused.get() || menu_open.get())
+            move || {
+                if let Some(menu_button) = menu_button_weak.upgrade() {
+                    menu_button.set_visible(hover.get() || focused.get() || menu_open.get());
+                }
+            }
         };
         {
             let menu_open = menu_open.clone();
             let sync_menu_visible = sync_menu_visible.clone();
             popover.connect_visible_notify(move |popover| {
                 menu_open.set(popover.is_visible());
+                if !popover.is_visible() {
+                    // 关闭时清掉右键设置的锚点，否则下次点「⋯」会锚到旧坐标。
+                    popover.set_pointing_to(None);
+                }
                 sync_menu_visible();
             });
         }
@@ -780,32 +799,57 @@ impl SessionSidebar {
             row.add_controller(focus);
         }
         {
-            // 键盘入口：Menu 键或 Shift+F10 打开会话操作菜单（GNOME HIG）。
-            let menu_button = menu_button.clone();
-            let popover = popover.clone();
+            // 键盘入口：Menu / ContextMenu 键或 Shift+F10 打开会话操作菜单（GNOME HIG）。
+            // 走 menu_button.popup() 才会下发 EXPANDED 状态（popover.popup() 绕过了 MenuButton toggle）。
+            let menu_button_weak = menu_button.downgrade();
             let key = gtk4::EventControllerKey::new();
             key.connect_key_pressed(move |_, keyval, _, state| {
                 let open_menu = keyval == gtk4::gdk::Key::Menu
+                    || keyval == gtk4::gdk::Key::ContextMenu
                     || (keyval == gtk4::gdk::Key::F10
-                        && state.contains(gtk4::gdk::ModifierType::SHIFT_MASK));
+                        && state.contains(gtk4::gdk::ModifierType::SHIFT_MASK)
+                        && !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                        && !state.contains(gtk4::gdk::ModifierType::ALT_MASK));
                 if !open_menu {
                     return glib::Propagation::Proceed;
                 }
+                let Some(menu_button) = menu_button_weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
                 menu_button.set_visible(true);
-                popover.popup();
+                menu_button.popup();
                 glib::Propagation::Stop
             });
             row.add_controller(key);
         }
         {
-            // 右键入口：在会话行任意位置右键弹出同一操作菜单。
-            let menu_button = menu_button.clone();
-            let popover = popover.clone();
+            // 右键入口：在会话行任意位置右键弹出同一操作菜单，锚点跟随指针。
+            let menu_button_weak = menu_button.downgrade();
+            let popover_weak = popover.downgrade();
             let click = gtk4::GestureClick::new();
             click.set_button(gtk4::gdk::BUTTON_SECONDARY);
-            click.connect_pressed(move |_, _, _, _| {
+            click.connect_pressed(move |gesture, _, x, y| {
+                let (Some(menu_button), Some(popover)) =
+                    (menu_button_weak.upgrade(), popover_weak.upgrade())
+                else {
+                    return;
+                };
                 menu_button.set_visible(true);
-                popover.popup();
+                // pointing-to 相对 popover 的父级（menu_button），需把行内坐标换算过去。
+                if let Some(row) = gesture.widget() {
+                    if let Some(point) = row.compute_point(
+                        &menu_button,
+                        &gtk4::graphene::Point::new(x as f32, y as f32),
+                    ) {
+                        popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
+                            point.x() as i32,
+                            point.y() as i32,
+                            1,
+                            1,
+                        )));
+                    }
+                }
+                menu_button.popup();
             });
             row.add_controller(click);
         }
