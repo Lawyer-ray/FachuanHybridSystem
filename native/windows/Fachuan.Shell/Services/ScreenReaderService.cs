@@ -75,12 +75,10 @@ public static class ScreenReaderService
 
         var now = Environment.TickCount64;
         if (text == _lastText && now - _lastAtMs < DedupWindowMs) return;
-        // Only record the de-dup entry for text that will actually be flushed; an error pending
-        // in this frame suppresses the status, so the same status may be announced again later.
+        // De-dup entry is recorded in Flush only after an announcement actually went out (so a
+        // suppressed/dropped status can be re-announced immediately).
         if (_pendingUrgent == null)
         {
-            _lastText = text;
-            _lastAtMs = now;
             _pending = text;
         }
         ScheduleFlush(DispatcherQueuePriority.Low);
@@ -100,8 +98,6 @@ public static class ScreenReaderService
             return;
         }
 
-        _lastText = text;
-        _lastAtMs = Environment.TickCount64;
         _pendingUrgent = text;
         ScheduleFlush(DispatcherQueuePriority.Normal);
     }
@@ -144,6 +140,15 @@ public static class ScreenReaderService
         return true;
     }
 
+    private static bool IsEffectivelyVisible(DependencyObject? element)
+    {
+        for (var cur = element; cur != null; cur = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(cur))
+        {
+            if (cur is UIElement ui && ui.Visibility != Visibility.Visible) return false;
+        }
+        return true;
+    }
+
     private static void Flush()
     {
         _flushScheduled = false;
@@ -151,7 +156,7 @@ public static class ScreenReaderService
         var text = _pendingUrgent ?? _pending;
         var region = _region;
         if (region == null || string.IsNullOrEmpty(text)) return;
-        if (!region.IsLoaded || region.XamlRoot == null)
+        if (!region.IsLoaded || region.XamlRoot == null || !IsEffectivelyVisible(region) || region.ActualHeight <= 0)
         {
             // Region not in the tree yet (e.g. window still loading): keep the message and poll up
             // to ~3s, re-queuing only once it is loaded (no unbounded 100ms loop, and a message
@@ -204,7 +209,12 @@ public static class ScreenReaderService
             {
                 AppLogger.Warn("a11y", $"Notification raise failed: {ex.GetType().Name}");
             }
-            if (notified) return;
+            if (notified)
+            {
+                _lastText = text;
+                _lastAtMs = Environment.TickCount64;
+                return;
+            }
 
             // Different Narrator versions read either Name or Text when the event fires; keep both in sync.
             AutomationProperties.SetName(region, text);
@@ -215,6 +225,8 @@ public static class ScreenReaderService
             var peer = FrameworkElementAutomationPeer.FromElement(region)
                 ?? FrameworkElementAutomationPeer.CreatePeerForElement(region);
             peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+            _lastText = text;
+            _lastAtMs = Environment.TickCount64;
         }
         catch (Exception ex)
         {
