@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fachuan_core::mention::{Mention, MentionCandidate, MentionToken};
+use fachuan_core::mention::{Mention, MentionCandidate, MentionMenuStatus, MentionToken};
 use fachuan_core::slash_command::{SlashCommand, SlashItem};
 use fachuan_core::SessionScope;
 use gtk4::prelude::*;
@@ -37,6 +37,9 @@ pub struct ComposerCallbacks {
 }
 
 pub use fachuan_core::draft::DraftAttachment;
+
+/// `@` 候选异步结果：票据、候选列表、以及「空结果/无权限/离线」提示文案。
+type MentionCandidatesMessage = (u64, Vec<MentionCandidate>, Option<String>);
 
 pub struct ComposerInner {
     pub root: gtk4::Box,
@@ -70,8 +73,12 @@ pub struct ComposerInner {
     slash_popover: gtk4::Popover,
     slash_list: gtk4::Box,
     attachment_tx: async_channel::Sender<DraftAttachment>,
-    candidate_tx: async_channel::Sender<(u64, Vec<MentionCandidate>)>,
+    candidate_tx: async_channel::Sender<MentionCandidatesMessage>,
     mention_ticket: Cell<u64>,
+    /// 待触发的 `@` 查询去抖计时器；重复调度/离开 token 时取消。
+    mention_debounce: Cell<Option<glib::SourceId>>,
+    /// `@` 浮层里当前键盘高亮的候选下标。
+    mention_highlight: Cell<usize>,
     updating: Cell<bool>,
     controls_fingerprint: RefCell<String>,
     send_label: RefCell<String>,
@@ -233,8 +240,7 @@ impl Composer {
         slash_popover.set_parent(&input_scroll);
 
         let (attachment_tx, attachment_rx) = async_channel::unbounded::<DraftAttachment>();
-        let (candidate_tx, candidate_rx) =
-            async_channel::unbounded::<(u64, Vec<MentionCandidate>)>();
+        let (candidate_tx, candidate_rx) = async_channel::unbounded::<MentionCandidatesMessage>();
 
         let composer = Self {
             inner: Rc::new(ComposerInner {
@@ -271,6 +277,8 @@ impl Composer {
                 attachment_tx,
                 candidate_tx,
                 mention_ticket: Cell::new(0),
+                mention_debounce: Cell::new(None),
+                mention_highlight: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
                 send_label: RefCell::new(String::new()),
@@ -290,7 +298,7 @@ impl Composer {
     fn spawn_async_receivers(
         &self,
         attachment_rx: async_channel::Receiver<DraftAttachment>,
-        candidate_rx: async_channel::Receiver<(u64, Vec<MentionCandidate>)>,
+        candidate_rx: async_channel::Receiver<MentionCandidatesMessage>,
     ) {
         {
             let weak = Rc::downgrade(&self.inner);
@@ -307,7 +315,7 @@ impl Composer {
         {
             let weak = Rc::downgrade(&self.inner);
             glib::spawn_future_local(async move {
-                while let Ok((ticket, candidates)) = candidate_rx.recv().await {
+                while let Ok((ticket, candidates, notice)) = candidate_rx.recv().await {
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };
@@ -315,7 +323,7 @@ impl Composer {
                         continue;
                     }
                     let composer = Composer { inner };
-                    composer.rebuild_mention_list(&candidates, None);
+                    composer.rebuild_mention_list(&candidates, notice.as_deref());
                 }
             });
         }
@@ -368,6 +376,7 @@ impl Composer {
 
     pub fn clear_text(&self) {
         self.set_text("");
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.slash_popover.popdown();
         self.mention_token.replace(None);
@@ -402,6 +411,28 @@ impl Composer {
                 if key == gdk::Key::Escape {
                     composer.escape();
                     return glib::Propagation::Stop;
+                }
+                // `@` 浮层可见时拦下上下键与 Tab/Enter 做候选导航（Ctrl+Enter 发送继续往下走）。
+                if composer.mention_popover.is_visible()
+                    && !state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && !state.contains(gdk::ModifierType::ALT_MASK)
+                {
+                    let delta = match key {
+                        gdk::Key::Up | gdk::Key::KP_Up => Some(-1isize),
+                        gdk::Key::Down | gdk::Key::KP_Down => Some(1isize),
+                        _ => None,
+                    };
+                    if let Some(delta) = delta {
+                        if composer.move_mention_highlight(delta) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    let accept = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                        || (key == gdk::Key::Tab
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK));
+                    if accept && composer.pick_highlighted_mention() {
+                        return glib::Propagation::Stop;
+                    }
                 }
                 if state.contains(gdk::ModifierType::CONTROL_MASK)
                     && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
@@ -666,16 +697,26 @@ impl Composer {
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
-            return;
+            // 无候选时提示就是全部内容；有候选时提示只做首行，仍渲染候选。
+            if candidates.is_empty() {
+                self.mention_highlight.set(0);
+                return;
+            }
         }
         if candidates.is_empty() {
-            let label = gtk4::Label::new(Some("没有匹配的引用对象 · 试试案件名或文件名"));
+            let empty = MentionMenuStatus::Empty {
+                query: String::new(),
+            };
+            let label = gtk4::Label::new(empty.notice());
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
+            self.mention_highlight.set(0);
             return;
         }
-        for candidate in candidates {
+        let highlight = self.mention_highlight.get().min(candidates.len() - 1);
+        self.mention_highlight.set(highlight);
+        for (index, candidate) in candidates.iter().enumerate() {
             let label = match candidate.sublabel.as_deref() {
                 Some(sublabel) if !sublabel.is_empty() => {
                     format!("{} · {}", candidate.label, sublabel)
@@ -685,6 +726,9 @@ impl Composer {
             let button = gtk4::Button::with_label(&label);
             button.add_css_class("flat");
             button.set_halign(Align::Fill);
+            if index == highlight {
+                button.add_css_class("suggested-action");
+            }
             if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
                 inner.set_xalign(0.0);
             }
@@ -697,6 +741,48 @@ impl Composer {
             });
             self.mention_list.append(&button);
         }
+    }
+
+    /// 当前浮层里可点击的候选按钮（跳过提示 label）。
+    fn mention_buttons(&self) -> Vec<gtk4::Button> {
+        let mut buttons = Vec::new();
+        let mut child = self.mention_list.first_child();
+        while let Some(node) = child {
+            if let Some(button) = node.downcast_ref::<gtk4::Button>() {
+                buttons.push(button.clone());
+            }
+            child = node.next_sibling();
+        }
+        buttons
+    }
+
+    /// 上下键移动高亮；无候选时返回 false，把按键交回默认处理。
+    fn move_mention_highlight(&self, delta: isize) -> bool {
+        let buttons = self.mention_buttons();
+        if buttons.is_empty() {
+            return false;
+        }
+        let next = (self.mention_highlight.get() as isize + delta)
+            .rem_euclid(buttons.len() as isize) as usize;
+        self.mention_highlight.set(next);
+        for (index, button) in buttons.iter().enumerate() {
+            if index == next {
+                button.add_css_class("suggested-action");
+            } else {
+                button.remove_css_class("suggested-action");
+            }
+        }
+        true
+    }
+
+    /// Enter/Tab 选中当前高亮的候选；无候选时返回 false。
+    fn pick_highlighted_mention(&self) -> bool {
+        let buttons = self.mention_buttons();
+        let Some(button) = buttons.get(self.mention_highlight.get()) else {
+            return false;
+        };
+        button.emit_clicked();
+        true
     }
 
     fn rebuild_slash_list(&self, items: &[SlashItem]) {
@@ -752,6 +838,7 @@ impl Composer {
         self.refresh_send_state(&text);
 
         if let Some(query) = SlashCommand::query(&text) {
+            self.cancel_mention_debounce();
             self.mention_popover.popdown();
             self.mention_token.replace(None);
             let skills = self.ctx.store.skills();
@@ -788,7 +875,8 @@ impl Composer {
                     .unwrap_or(true);
                 self.mention_token.replace(Some(token.clone()));
                 if query_changed {
-                    self.request_mention_candidates(&token.query);
+                    self.mention_highlight.set(0);
+                    self.schedule_mention_candidates(&token.query);
                     self.mention_list_fill_placeholder();
                 } else if changed {
                     self.request_mention_candidates(&token.query);
@@ -799,6 +887,7 @@ impl Composer {
             }
             None => {
                 if self.mention_token.borrow().is_some() {
+                    self.cancel_mention_debounce();
                     self.mention_token.replace(None);
                     self.mention_popover.popdown();
                 }
@@ -806,11 +895,40 @@ impl Composer {
         }
     }
 
+    /// 取消还在等待的 `@` 去抖计时器（重复输入、离开 token、关闭浮层时）。
+    fn cancel_mention_debounce(&self) {
+        if let Some(source) = self.mention_debounce.take() {
+            source.remove();
+        }
+    }
+
+    /// 去抖后发起 `@` 查询：输入连续变化时只保留最后一次请求。
+    fn schedule_mention_candidates(&self, query: &str) {
+        self.cancel_mention_debounce();
+        let weak = Rc::downgrade(&self.inner);
+        let query = query.to_string();
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(fachuan_core::mention::QUERY_DEBOUNCE_MILLIS),
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                // 计时器已在触发，只需清空 Cell，不能再 remove。
+                inner.mention_debounce.take();
+                Composer { inner }.request_mention_candidates(&query);
+            },
+        );
+        self.mention_debounce.set(Some(source));
+    }
+
     fn mention_list_fill_placeholder(&self) {
         while let Some(child) = self.mention_list.first_child() {
             self.mention_list.remove(&child);
         }
-        let label = gtk4::Label::new(Some("正在搜索案件、合同与本案材料…"));
+        let loading = MentionMenuStatus::Loading {
+            query: String::new(),
+        };
+        let label = gtk4::Label::new(loading.notice());
         label.add_css_class("dim-label");
         label.set_xalign(0.0);
         self.mention_list.append(&label);
@@ -841,37 +959,50 @@ impl Composer {
         let query = query.trim().to_string();
         self.ctx.runtime.spawn(async move {
             let mut out: Vec<MentionCandidate> = Vec::new();
+            // 只记第一个错误：后续请求成功时不再覆盖，空结果类文案交给 core 归类。
+            let mut error_text: Option<String> = None;
             if let Some(path) = folder_entries_path(&scope) {
                 let params: Vec<(&str, String)> = Vec::new();
-                if let Ok(value) = client.get::<Value>(&path, &params).await {
-                    let mut entries = folder_entry_candidates(&scope, &value);
-                    if !query.is_empty() {
-                        let needle = query.to_lowercase();
-                        entries.retain(|entry| {
-                            entry.label.to_lowercase().contains(&needle)
-                                || entry
-                                    .sublabel
-                                    .as_deref()
-                                    .unwrap_or("")
-                                    .to_lowercase()
-                                    .contains(&needle)
-                        });
+                match client.get::<Value>(&path, &params).await {
+                    Ok(value) => {
+                        let mut entries = folder_entry_candidates(&scope, &value);
+                        if !query.is_empty() {
+                            let needle = query.to_lowercase();
+                            entries.retain(|entry| {
+                                entry.label.to_lowercase().contains(&needle)
+                                    || entry
+                                        .sublabel
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&needle)
+                            });
+                        }
+                        out.extend(entries);
                     }
-                    out.extend(entries);
+                    Err(err) => error_text = Some(err.to_string()),
                 }
             }
             if !query.is_empty() {
-                if let Ok(value) = client
+                match client
                     .get::<Value>(
                         "search",
                         &[("q", query.clone()), ("limit", "8".to_string())],
                     )
                     .await
                 {
-                    out.extend(global_search_candidates(&value));
+                    Ok(value) => out.extend(global_search_candidates(&value)),
+                    Err(err) => {
+                        if error_text.is_none() {
+                            error_text = Some(err.to_string());
+                        }
+                    }
                 }
             }
-            let _ = tx.send((ticket, out)).await;
+            // 离线 / 无权限 / 空结果的提示统一由 core 判定，避免两侧文案漂移。
+            let status = Mention::menu_status(&out, false, error_text.as_deref(), &query);
+            let notice = status.notice().map(str::to_string);
+            let _ = tx.send((ticket, out, notice)).await;
         });
     }
 
@@ -898,6 +1029,7 @@ impl Composer {
             consumed += iter.char().len_utf16();
         }
         buffer.place_cursor(&iter);
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.mention_token.replace(None);
         self.add_mention(candidate);
@@ -923,6 +1055,7 @@ impl Composer {
     }
 
     fn escape(&self) {
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.slash_popover.popdown();
         self.mention_token.replace(None);
