@@ -55,6 +55,7 @@ pwsh native/windows/scripts/package-portable.ps1 -Platform x64 -Version 1.2.0-rc
 ```powershell
 $env:FACHUAN_API_BASE_URL = "http://127.0.0.1:8002/api/v1"   # 默认值（若未设则记住上次登录地址）
 $env:FACHUAN_WEB_URL      = "http://127.0.0.1:5090"           # 默认值
+$env:FACHUAN_UPDATE_MANIFEST_URL = "https://<发布域>/latest.json"  # 可选：设置页手动「检查更新」（不设则不显示该区）
 $env:FACHUAN_DEV_LOGIN    = "username:password"               # 可选：启动自动登录（验收免手输）
 .\Fachuan.Shell.exe
 ```

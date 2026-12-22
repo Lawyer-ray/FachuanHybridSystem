@@ -20,6 +20,7 @@ public static class SettingsDialog
         string apiBaseUrl,
         string webUrl,
         Action onThemeChanged,
+        Func<Task<UpdateCheckResult>>? checkForUpdate = null,
         Action? focusFallback = null)
     {
         var appearance = new RadioButtons { MaxColumns = 3 };
@@ -212,6 +213,79 @@ public static class SettingsDialog
         };
         TrackMuted(endpoints);
 
+        // Manual update check only: a single GET on click, no download/install/polling. When no
+        // manifest URL is configured (checkForUpdate == null) the section stays hidden.
+        var updateStatus = new TextBlock
+        {
+            Text = $"当前版本 v{version}",
+            FontSize = 12,
+            Foreground = theme.Brush("FachuanMutedForeground"),
+            TextWrapping = TextWrapping.Wrap,
+            IsTextSelectionEnabled = true,
+        };
+        TrackMuted(updateStatus);
+        var checkUpdateBtn = new Button { Content = "检查更新", HorizontalAlignment = HorizontalAlignment.Left };
+        var openReleaseBtn = new Button
+        {
+            Content = "打开发布页",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Visibility = Visibility.Collapsed,
+        };
+        var updatePanel = new StackPanel { Spacing = 8 };
+        updatePanel.Children.Add(updateStatus);
+        updatePanel.Children.Add(checkUpdateBtn);
+        updatePanel.Children.Add(openReleaseBtn);
+        checkUpdateBtn.Click += async (_, _) =>
+        {
+            if (checkForUpdate == null)
+            {
+                updateStatus.Text = "未配置更新源（FACHUAN_UPDATE_MANIFEST_URL）";
+                return;
+            }
+            checkUpdateBtn.IsEnabled = false;
+            updateStatus.Text = "正在检查更新…";
+            try
+            {
+                var r = await checkForUpdate();
+                var showRelease = r.Status == UpdateCheckStatus.UpdateAvailable && UpdateChecker.IsSafeHttpUrl(r.DownloadUrl);
+                updateStatus.Text = r.Status switch
+                {
+                    UpdateCheckStatus.UpdateAvailable =>
+                        $"发现新版本 v{r.LatestVersion}（当前 v{r.CurrentVersion}）" +
+                        (string.IsNullOrEmpty(r.Notes) ? "" : $"\n{r.Notes}") +
+                        (string.IsNullOrEmpty(r.Sha256) ? "" : $"\nSHA256：{r.Sha256}"),
+                    UpdateCheckStatus.UpToDate => $"已是最新版本 v{r.CurrentVersion}",
+                    UpdateCheckStatus.NoAssetForRid => "暂无适用于当前架构的安装包",
+                    UpdateCheckStatus.NotConfigured => "未配置更新源",
+                    _ => "检查更新失败，请检查网络后重试",
+                };
+                openReleaseBtn.Tag = r.DownloadUrl;
+                openReleaseBtn.Visibility = showRelease ? Visibility.Visible : Visibility.Collapsed;
+                ScreenReaderService.Announce(updateStatus.Text);
+            }
+            catch (Exception)
+            {
+                updateStatus.Text = "检查更新失败，请检查网络后重试";
+            }
+            finally
+            {
+                checkUpdateBtn.IsEnabled = true;
+            }
+        };
+        openReleaseBtn.Click += (_, _) =>
+        {
+            var url = openReleaseBtn.Tag as string;
+            if (!UpdateChecker.IsSafeHttpUrl(url)) return;
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = url!, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("settings", $"Failed to open release page: {ex.GetType().Name}");
+            }
+        };
+
         var panel = new StackPanel { Spacing = 8, MinWidth = 380 };
         panel.Children.Add(SectionHeader("外观"));
         panel.Children.Add(Card(null, "主题实时生效，支持跟随 Windows 系统主题及高对比度模式。",
@@ -223,6 +297,11 @@ public static class SettingsDialog
         panel.Children.Add(SectionHeader("连接与诊断"));
         panel.Children.Add(Card(null, null, endpoints, stacked: true));
         panel.Children.Add(Card("日志目录", "运行日志与崩溃信息保存在本机", openLogsBtn, glyph: "\uE8B7"));
+        if (checkForUpdate != null)
+        {
+            panel.Children.Add(SectionHeader("关于与更新"));
+            panel.Children.Add(Card(null, "仅在点击时检查一次；不自动下载或安装", updatePanel, stacked: true));
+        }
 
         var dialog = new ContentDialog
         {

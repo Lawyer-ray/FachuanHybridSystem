@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
     private readonly DialogService _dialogs;
     private readonly NotificationService _notifications;
     private readonly string _webUrl;
+    private readonly string? _updateManifestUrl;
     private readonly string? _devLogin;
 
     private string _apiBaseUrl;
@@ -71,6 +72,7 @@ public sealed partial class MainWindow : Window
                 ? _settings.LastServerUrl!
                 : "http://127.0.0.1:8002/api/v1"));
         _webUrl = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL") ?? "http://127.0.0.1:5090";
+        _updateManifestUrl = Environment.GetEnvironmentVariable("FACHUAN_UPDATE_MANIFEST_URL");
         _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
 
         _theme.ApplyAppearanceIndex(_settings.Appearance);
@@ -880,7 +882,12 @@ public sealed partial class MainWindow : Window
 
     private Task ShowSettingsAsync() =>
         SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
+            checkForUpdate: CheckForUpdatesAsync,
             focusFallback: FocusPrimarySurface);
+
+    private Task<UpdateCheckResult> CheckForUpdatesAsync() =>
+        UpdateChecker.CheckAsync(_updateManifestUrl,
+            AppVersion.Current(typeof(App).Assembly).ToString(), UpdateChecker.CurrentRid());
 
     // MARK: - Keyboard accelerators
 
