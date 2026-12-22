@@ -1934,12 +1934,30 @@ fn update_marks_label(label: &gtk4::Label, message: &CopilotMessage) {
     }
 }
 
+/// 内容指纹（FNV-1a 64-bit）：同长度替换也能区分，避免 `message_digest` 漏判（UX-220）。
+fn content_fingerprint(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn message_digest(message: &CopilotMessage) -> String {
+    // 引用按 `(cite_no, name)` 拼串再取指纹：同长度换一条引用也要触发重绘（UX-220）。
+    let citations_fingerprint = content_fingerprint(
+        &message
+            .citations
+            .iter()
+            .map(|citation| format!("{}:{};", citation.cite_no, citation.name))
+            .collect::<String>(),
+    );
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         message.id,
-        message.content.len(),
-        message.thinking.len(),
+        content_fingerprint(&message.content),
+        content_fingerprint(&message.thinking),
         message.streaming,
         message.failed,
         message.truncated,
@@ -1950,7 +1968,7 @@ fn message_digest(message: &CopilotMessage) -> String {
             .map(|state| format!("{state:?}"))
             .unwrap_or_default(),
         message.tool_ended_at.is_some(),
-        message.citations.len(),
+        citations_fingerprint,
         message.server_id.unwrap_or(0),
     )
 }
@@ -2067,5 +2085,56 @@ fn truncate_chars(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{content_fingerprint, message_digest};
+    use fachuan_core::{Citation, CopilotMessage};
+
+    /// 指纹确定性 + 空串等于 FNV-1a 初始常量 + 同长度异内容可区分（UX-220）。
+    #[test]
+    fn content_fingerprint_distinguishes_same_length_text() {
+        assert_eq!(content_fingerprint(""), 0xcbf29ce484222325);
+        assert_eq!(content_fingerprint("abc"), content_fingerprint("abc"));
+        assert_ne!(content_fingerprint("否"), content_fingerprint("是"));
+    }
+
+    /// 同长度替换内容 / 同长度换一条引用，digest 必须变化，否则 `refresh` 会跳过重绘（UX-220）。
+    #[test]
+    fn message_digest_changes_when_same_length_content_changes() {
+        let base = CopilotMessage {
+            id: "m1".to_string(),
+            content: "合同有效".to_string(),
+            ..CopilotMessage::default()
+        };
+        let content_replaced = CopilotMessage {
+            content: "合同无效".to_string(),
+            ..base.clone()
+        };
+        assert_eq!(base.content.len(), content_replaced.content.len());
+        assert_ne!(message_digest(&base), message_digest(&content_replaced));
+
+        let citation = |cite_no: i32| Citation {
+            cite_no,
+            name: "民法典".to_string(),
+            ..Citation::default()
+        };
+        let with_citation = CopilotMessage {
+            citations: vec![citation(1)],
+            ..base.clone()
+        };
+        let citation_replaced = CopilotMessage {
+            citations: vec![citation(2)],
+            ..base.clone()
+        };
+        assert_ne!(
+            message_digest(&with_citation),
+            message_digest(&citation_replaced)
+        );
+
+        // 无变化时 digest 保持稳定，避免无谓重绘。
+        assert_eq!(message_digest(&base), message_digest(&base.clone()));
     }
 }
