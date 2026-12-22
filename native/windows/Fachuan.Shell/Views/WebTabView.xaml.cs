@@ -23,6 +23,7 @@ public sealed partial class WebTabView : UserControl
     private string _webUrl = "";
     private bool _ready;
     private bool _eventsAttached;
+    private CoreWebView2Environment? _envWithVersionHook;
     private bool _needsNavigate;
     private bool _autoReloadedAfterCrash;
     private string? _bootstrapScriptId;
@@ -200,9 +201,17 @@ public sealed partial class WebTabView : UserControl
         try { WebView.Close(); } catch (Exception) { }
     }
 
+    private void OnBrowserVersionAvailable(CoreWebView2Environment sender, object args)
+        => AppLogger.Info("web", "WebView2 runtime updated; restart app to apply");
+
     /// <summary>Unsubscribes from the current CoreWebView2 so the control/window can be collected.</summary>
     private void DetachCoreEvents()
     {
+        if (_envWithVersionHook != null)
+        {
+            try { _envWithVersionHook.NewBrowserVersionAvailable -= OnBrowserVersionAvailable; } catch (Exception) { }
+            _envWithVersionHook = null;
+        }
         try
         {
             var core = WebView.CoreWebView2;
@@ -297,8 +306,9 @@ public sealed partial class WebTabView : UserControl
             {
                 _environment = await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
                 // Running WebView2 keeps its loaded runtime; just note that a restart would pick it up.
-                _environment.NewBrowserVersionAvailable += (_, _) =>
-                    AppLogger.Info("web", "WebView2 runtime updated; restart app to apply");
+                // Named handler + tracked env so Close() can unsubscribe (environment is per-host).
+                _envWithVersionHook = _environment;
+                _environment.NewBrowserVersionAvailable += OnBrowserVersionAvailable;
             }
             if (_closed) return;
             if (WebView.CoreWebView2 == null)
