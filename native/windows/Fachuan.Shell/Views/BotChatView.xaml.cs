@@ -787,7 +787,7 @@ public sealed partial class BotChatView : UserControl
         if (err != _lastAnnouncedError)
         {
             _lastAnnouncedError = err;
-            if (err.Length > 0) ScreenReaderService.Announce($"出错了：{err}");
+            if (err.Length > 0) ScreenReaderService.AnnounceError($"出错了：{err}");
         }
 
         var streaming = _store.IsStreaming;

@@ -28,7 +28,7 @@ public sealed partial class LoginView : UserControl
         LoginError.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         LoginError.Text = "";
         LoginError.Text = text;
-        if (text.Length > 0) ScreenReaderService.Announce($"登录失败：{text}");
+        if (text.Length > 0) ScreenReaderService.AnnounceError($"登录失败：{text}");
     }
 
     public void FocusFirst() => UsernameBox.Focus(FocusState.Programmatic);

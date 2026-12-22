@@ -1,5 +1,6 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 
 namespace Fachuan.Shell.Services;
@@ -8,7 +9,9 @@ namespace Fachuan.Shell.Services;
 /// Single application-level Polite live region (the hidden <c>LiveRegion</c> TextBlock in
 /// MainWindow). Only stage-level events are announced (stream finished, approval/question dialog,
 /// error transition, login failure, settings change); never call from streaming ticks.
-/// Duplicate announcements within 1s are dropped and same-frame announcements coalesce.
+/// Duplicate announcements within 1s are dropped and same-frame announcements coalesce; errors go
+/// through <see cref="AnnounceError"/> so they are never coalesced away or de-duplicated.
+/// WinUI does not raise LiveRegionChanged by itself, so the peer event is raised explicitly.
 /// </summary>
 public static class ScreenReaderService
 {
@@ -19,6 +22,7 @@ public static class ScreenReaderService
     private static string _lastText = "";
     private static long _lastAtMs;
     private static string? _pending;
+    private static string? _pendingUrgent;
     private static bool _flushScheduled;
 
     /// <summary>Call once from MainWindow after InitializeComponent().</summary>
@@ -26,8 +30,24 @@ public static class ScreenReaderService
     {
         _region = region;
         _queue = region.DispatcherQueue;
+        ResetState();
+    }
+
+    /// <summary>Call from MainWindow.Closed so the static state never keeps a closed visual tree alive.</summary>
+    public static void Detach()
+    {
+        _region = null;
+        _queue = null;
+        ResetState();
+    }
+
+    private static void ResetState()
+    {
         _lastText = "";
         _lastAtMs = 0;
+        _pending = null;
+        _pendingUrgent = null;
+        _flushScheduled = false;
     }
 
     /// <summary>Announces a status message; null/whitespace is ignored. Safe from any thread.</summary>
@@ -45,25 +65,65 @@ public static class ScreenReaderService
         if (text == _lastText && now - _lastAtMs < DedupWindowMs) return;
         _lastText = text;
         _lastAtMs = now;
-        _pending = text;
-        if (_flushScheduled) return;
+        if (_pendingUrgent == null) _pending = text;
+        ScheduleFlush(DispatcherQueuePriority.Low);
+    }
 
+    /// <summary>
+    /// Announces an error; urgent announcements bypass the 1s duplicate window and are never
+    /// overwritten by a later non-urgent status in the same UI frame.
+    /// </summary>
+    public static void AnnounceError(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message) || _region == null || _queue == null) return;
+        var text = message.Trim();
+        if (!_queue.HasThreadAccess)
+        {
+            _queue.TryEnqueue(() => AnnounceError(text));
+            return;
+        }
+
+        _lastText = text;
+        _lastAtMs = Environment.TickCount64;
+        _pendingUrgent = text;
+        ScheduleFlush(DispatcherQueuePriority.Normal);
+    }
+
+    private static void ScheduleFlush(DispatcherQueuePriority priority)
+    {
+        if (_flushScheduled || _queue == null) return;
         _flushScheduled = true;
-        _queue.TryEnqueue(DispatcherQueuePriority.Low, Flush);
+        if (!_queue.TryEnqueue(priority, Flush))
+        {
+            _flushScheduled = false;
+        }
     }
 
     private static void Flush()
     {
         _flushScheduled = false;
-        var text = _pending;
+        var text = _pendingUrgent ?? _pending;
+        _pendingUrgent = null;
         _pending = null;
         var region = _region;
         if (region == null || string.IsNullOrEmpty(text)) return;
+        if (!region.IsLoaded || region.XamlRoot == null) return;
 
-        // Clear first: assigning the same Text is a no-op and would not raise LiveRegionChanged.
-        region.Text = string.Empty;
-        region.Text = text;
-        // Different Narrator versions read either Name or Text when the event fires; keep both in sync.
-        AutomationProperties.SetName(region, text);
+        try
+        {
+            // Different Narrator versions read either Name or Text when the event fires; keep both in sync.
+            AutomationProperties.SetName(region, text);
+            // Clear first: assigning the same Text is a no-op and would not re-raise the event.
+            region.Text = string.Empty;
+            region.Text = text;
+            // WinUI does not raise LiveRegionChanged by itself for a TextBlock; raise it explicitly.
+            var peer = FrameworkElementAutomationPeer.FromElement(region)
+                ?? FrameworkElementAutomationPeer.CreatePeerForElement(region);
+            peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("a11y", $"LiveRegion flush failed: {ex.GetType().Name}");
+        }
     }
 }

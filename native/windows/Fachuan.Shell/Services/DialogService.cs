@@ -24,12 +24,14 @@ public sealed class DialogService : IDisposable
     {
         await _gate.WaitAsync();
         object? previousFocus = null;
+        var dialogAttempted = false;
         try
         {
             if (_root.XamlRoot == null) return ContentDialogResult.None;
             previousFocus = FocusManager.GetFocusedElement(_root.XamlRoot);
             dialog.XamlRoot = _root.XamlRoot;
             dialog.RequestedTheme = _root.ActualTheme;
+            dialogAttempted = true;
             return await dialog.ShowAsync();
         }
         catch (Exception ex)
@@ -41,19 +43,24 @@ public sealed class DialogService : IDisposable
         {
             // WinUI restores focus to the pre-dialog element only if it still exists; theme changes
             // inside Settings rebuild the message list, so restore explicitly or use the fallback.
-            try
+            if (dialogAttempted)
             {
-                if (previousFocus is Control control && control.IsLoaded && control.Visibility == Visibility.Visible)
+                var restored = false;
+                try
                 {
-                    control.Focus(FocusState.Programmatic);
+                    if (previousFocus is Control control && control.IsLoaded
+                        && control.IsEnabled && control.Visibility == Visibility.Visible)
+                    {
+                        restored = control.Focus(FocusState.Programmatic);
+                    }
                 }
-                else
+                catch (Exception)
                 {
-                    focusFallback?.Invoke();
                 }
-            }
-            catch (Exception)
-            {
+                if (!restored)
+                {
+                    try { focusFallback?.Invoke(); } catch (Exception) { }
+                }
             }
             _gate.Release();
         }

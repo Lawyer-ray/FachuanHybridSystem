@@ -84,6 +84,8 @@ public sealed class CopilotStore : IDisposable
     public bool IsSubmitting { get; private set; }
     public string? LastError { get; private set; }
     public string? ErrorMessage { get; private set; }
+    /// <summary>How the last streaming turn ended: "done", "error", "cancelled" (empty before any turn).</summary>
+    public string LastTurnOutcome { get; private set; } = "";
     public long? ContextUsedTokens { get; private set; }
     public long? ContextTotalTokens { get; private set; }
     public string DraftText { get; private set; } = "";
@@ -620,6 +622,7 @@ public sealed class CopilotStore : IDisposable
 
         IsSubmitting = true;
         SetError(null);
+        LastTurnOutcome = "";
         try
         {
             var sessionId = ActiveSessionId;
@@ -698,15 +701,17 @@ public sealed class CopilotStore : IDisposable
         catch (OperationCanceledException)
         {
             // User stopped or navigated: settle the bubble without an error.
+            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
-            // cancelled
+            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e)
         {
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
+                LastTurnOutcome = "error";
                 SetError(e.Message);
                 Raise(StoreEvent.Error);
             }
@@ -716,6 +721,7 @@ public sealed class CopilotStore : IDisposable
             cts.Dispose();
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
+                if (LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
                 lock (_lock)
                 {
                     foreach (var msg in Messages)
@@ -765,6 +771,12 @@ public sealed class CopilotStore : IDisposable
         {
             if (evt.ContextUsedTokens is { } used) ContextUsedTokens = used;
             if (evt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+            LastTurnOutcome = (frame.Event.FinishReason ?? "").ToLowerInvariant() switch
+            {
+                "cancelled" or "canceled" => "cancelled",
+                "error" or "failed" => "error",
+                _ => "done",
+            };
         }
         if (evt.EventType == "done" || evt.EventType == "error")
         {
@@ -819,6 +831,7 @@ public sealed class CopilotStore : IDisposable
         if (string.IsNullOrEmpty(sessionId) || IsStreaming || IsSubmitting) return Task.FromResult(false);
         IsSubmitting = true;
         SetError(null);
+        LastTurnOutcome = "";
         try
         {
             // Mark the target and anything after it as superseded.
@@ -884,14 +897,17 @@ public sealed class CopilotStore : IDisposable
         }
         catch (OperationCanceledException)
         {
+            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
+            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e)
         {
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
+                LastTurnOutcome = "error";
                 SetError(e.Message);
                 Raise(StoreEvent.Error);
             }
@@ -901,6 +917,7 @@ public sealed class CopilotStore : IDisposable
             cts.Dispose();
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
+                if (LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
                 lock (_lock)
                 {
                     foreach (var msg in Messages)
