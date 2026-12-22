@@ -355,7 +355,9 @@ public sealed class CopilotStore : IDisposable
             return;
         }
         IsLoadingHistory = true;
-        Raise(StoreEvent.Messages);
+        // Status-only: RenderStatus reads IsLoadingHistory; raising Messages here would rebuild the
+        // whole message list twice per page (start + finally) for no visual change.
+        Raise(StoreEvent.Status);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, firstId, ct);
