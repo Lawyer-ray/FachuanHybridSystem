@@ -125,4 +125,24 @@ if ($ExistingSha -and $ExistingSha.Trim() -eq $ShaLine) {
 
 Write-Host "==> Packaged: $ZipPath"
 Write-Host "==> SHA256:   $Hash"
+
+# Optional update manifest for the in-app manual "check for updates" (FACHUAN_UPDATE_MANIFEST_URL).
+# Only emitted when FACHUAN_DOWNLOAD_BASE_URL is set (e.g. https://downloads.example.com/releases).
+$DownloadBase = "$($env:FACHUAN_DOWNLOAD_BASE_URL)".Trim().TrimEnd('/')
+if ($DownloadBase) {
+    $Notes = if ($env:FACHUAN_RELEASE_NOTES) { "$($env:FACHUAN_RELEASE_NOTES)" } else { "" }
+    $Manifest = [ordered]@{
+        version = $Version
+        notes   = $Notes
+        assets  = [ordered]@{
+            $Rid = [ordered]@{
+                url    = "$DownloadBase/$(Split-Path -Leaf $ZipPath)"
+                sha256 = $Hash
+            }
+        }
+    }
+    $ManifestPath = Join-Path $OutDir "latest-$Rid.json"
+    $Manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $ManifestPath -Encoding utf8
+    Write-Host "==> Manifest: $ManifestPath"
+}
 exit 0
