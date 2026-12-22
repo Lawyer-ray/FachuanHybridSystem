@@ -654,9 +654,25 @@ public sealed partial class BotChatView : UserControl
     private void ReconcileAt(int index, RowSpec spec)
     {
         if (_rowEntries[index].Matches(spec)) return;
+        var oldRow = _rowEntries[index].Row;
+        var focused = XamlRoot is { } xr ? FocusManager.GetFocusedElement(xr) : null;
+        var hadFocus = focused != null && IsFocusWithin(focused, oldRow);
         var replacement = BuildEntry(spec);
         _rowEntries[index] = replacement;
         MessagePanel.Children[index] = replacement.Row;
+        if (hadFocus)
+        {
+            MessageScroller.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private static bool IsFocusWithin(object? focused, DependencyObject ancestor)
+    {
+        for (var cur = focused as DependencyObject; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+        }
+        return false;
     }
 
     private void InsertRowAt(int index, RowSpec spec)
@@ -928,10 +944,16 @@ public sealed partial class BotChatView : UserControl
 
     private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
     {
+        var hadFocus = ReferenceEquals(
+            XamlRoot is { } xr ? FocusManager.GetFocusedElement(xr) : null, ScrollToBottomButton);
         _stickToBottom = true;
         _userScrollInFlight = false;
         UpdateScrollChrome();
         ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        if (hadFocus && ScrollToBottomButton.Visibility != Visibility.Visible)
+        {
+            MessageScroller.Focus(FocusState.Programmatic); // IsTabStop=True: keep PgUp/PgDn working
+        }
     }
 
     // MARK: - Backends / model / thinking pills
@@ -1092,7 +1114,19 @@ public sealed partial class BotChatView : UserControl
             };
             ToolTipService.SetToolTip(removeBtn, "移除附件");
             AutomationProperties.SetName(removeBtn, $"移除附件 {att.Filename}");
-            removeBtn.Click += (_, _) => _store.RemoveAttachment(id);
+            removeBtn.Click += (_, _) =>
+            {
+                _store.RemoveAttachment(id);
+                // The chip bar is rebuilt without the clicked button: if focus fell to nowhere,
+                // return it to the composer on the next dispatcher turn.
+                DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (XamlRoot is { } xr && FocusManager.GetFocusedElement(xr) is null)
+                    {
+                        ComposerBox.Focus(FocusState.Programmatic);
+                    }
+                });
+            };
 
             var chip = new Border
             {
@@ -1538,12 +1572,20 @@ public sealed partial class BotChatView : UserControl
         ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
 
         var err = _store.LastError ?? "";
+        var wasOpen = ErrorBanner.IsOpen;
         ErrorBanner.Message = err;
         ErrorBanner.IsOpen = err.Length > 0;
         if (err != _lastAnnouncedError)
         {
             _lastAnnouncedError = err;
-            if (err.Length > 0) ScreenReaderService.AnnounceError($"出错了：{err}");
+            // WASDK 1.7 InfoBar itself raises InfoBarOpened notification when IsOpen flips
+            // false→true and its peer exists; announcing again would double-speak the error.
+            var infoBarWillAnnounce = !wasOpen
+                && Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(ErrorBanner) != null;
+            if (err.Length > 0 && !infoBarWillAnnounce)
+            {
+                ScreenReaderService.AnnounceError($"出错了：{err}");
+            }
         }
 
         var streaming = _store.IsStreaming;
@@ -1569,6 +1611,9 @@ public sealed partial class BotChatView : UserControl
         }
         SendButton.Content = streaming ? "停止" : "发送";
         AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
+        // While streaming Ctrl+Enter queues a steer message instead of stopping: don't advertise
+        // the chord on the stop button.
+        AutomationProperties.SetAcceleratorKey(SendButton, streaming ? "" : "Ctrl+Enter");
         ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送（Ctrl+Enter）");
         AgentDropDown.IsEnabled = !streaming;
         ModelDropDown.IsEnabled = !streaming;

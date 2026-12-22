@@ -575,6 +575,13 @@ public sealed partial class MainWindow : Window
         {
             LoginView.SetBusy(false);
         }
+        // ShowLogin() inside the catch called FocusFirst() while the form fields were still
+        // disabled (busy): Focus() was a no-op. Now that the fields are re-enabled, focus the
+        // username box so the reader/keyboard stays on the form after a failed login.
+        if (user == null && !_closed && LoginView.Visibility == Visibility.Visible)
+        {
+            LoginView.FocusFirst();
+        }
         if (user != null)
         {
             // Post-login steps run outside the catch: only the network/auth call can produce a
