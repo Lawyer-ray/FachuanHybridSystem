@@ -48,7 +48,8 @@
    `KeyringLocked` / `KeyringMissingKey` / `Corrupt` 绝不写明文（前两者读路径可回退读 legacy 明文、
    写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）。
 4. **草稿落盘锁内只做快照**：经 `CopilotStore::flush_drafts()` / `begin_flush_drafts()` 触发的落盘不得在持有
-   Store 锁期间做磁盘或 keyring I/O：锁内只取快照并记进程级 epoch，写盘在锁外经 `flush_gate` 串行执行，
+   Store 锁期间做磁盘或 keyring I/O（`DraftFlushJob::run` 持 `state` 读锁罩住 epoch 校验与写盘以保证原子性；
+   读锁不阻塞读者，写者会等待）：锁内只取快照并记进程级 epoch，写盘在锁外经 `flush_gate` 串行执行，
    按 epoch latest-wins 丢弃过期快照；shell 交互路径经 `tokio::task::spawn_blocking`（经 `runtime.handle().spawn_blocking`）
    执行（single-flight），关窗 / 重启路径保留一次同步刷盘。`DraftBook::select/stage/finish/recover/discard_session/bind_local/invalidate`
    内部自调的 `flush()` 目前仍在 Store 锁内同步写盘，待后续批次收敛（UX-109d 起）。
@@ -57,5 +58,5 @@
    Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce
    并包住 `postMessage`，原生侧校验不符即丢弃（UX-208）。原生校验接受当前或上一枚 nonce
    （上一枚仅覆盖新导航在途的旧文档消息，`Finished` 时清除）。
-5. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、
+6. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、
    HTTP 错误体、草稿正文或案件名；系统通知仅展示通用状态文案。

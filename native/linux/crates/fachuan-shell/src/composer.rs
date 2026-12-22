@@ -786,7 +786,8 @@ impl Composer {
         if buttons.is_empty() {
             return false;
         }
-        let next = Mention::next_highlight(self.mention_highlight.get(), buttons.len(), delta);
+        let previous = self.mention_highlight.get();
+        let next = Mention::next_highlight(previous, buttons.len(), delta);
         self.mention_highlight.set(next);
         for (index, button) in buttons.iter().enumerate() {
             if index == next {
@@ -799,11 +800,14 @@ impl Composer {
             }
         }
         // 按钮不取焦点，Selected 状态读屏不一定播报；补一条 Low 序数提示（UX-110d）。
-        crate::a11y::announce_status(
-            &self.input_view,
-            &format!("{} / {}", next + 1, buttons.len()),
-            gtk4::AccessibleAnnouncementPriority::Low,
-        );
+        // 仅高亮真的变化且多候选时播：按住方向键的连发与单候选不灌读屏（UX-110e）。
+        if next != previous && buttons.len() > 1 {
+            crate::a11y::announce_status(
+                &self.input_view,
+                &format!("{} / {}", next + 1, buttons.len()),
+                gtk4::AccessibleAnnouncementPriority::Low,
+            );
+        }
         true
     }
 

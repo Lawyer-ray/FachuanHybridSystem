@@ -304,6 +304,14 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
                         i = close + 3;
                         continue;
                     }
+                    if underscore_blocked {
+                        // 词内 3 连（`___b___c`）整段按字面量输出，不落到 2 连分支切出伪粗体（UX-201e）。
+                        for _ in 0..run {
+                            buf.push(c);
+                        }
+                        i += run;
+                        continue;
+                    }
                 }
             }
             if run >= 2 {
@@ -839,6 +847,12 @@ fn main() {}
         assert_eq!(spans[0].style, InlineStyle::BoldItalic);
         let spans = parse_inline("__粗__", None);
         assert_eq!(spans[0].style, InlineStyle::Bold);
+        // UX-201e：词内 3 连被词边界挡住后不得向上漏到 2 连分支（曾切出 `Bold("_b") + Normal("_c")`）。
+        let spans = parse_inline("___b___c", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "词内 ___ 整段字面量: {spans:?}"
+        );
     }
 
     #[test]
