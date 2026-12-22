@@ -54,17 +54,39 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 
     public void Update(AgentSession session, bool isActive)
     {
-        var changed = Session.Title != session.Title
-            || Session.UpdatedAt != session.UpdatedAt
-            || Session.TaskState != session.TaskState
-            || Session.ScopeName != session.ScopeName
-            || _isActive != isActive;
+        // Raise only the changed properties so x:Bind OneWay updates do less work per row.
+        var old = Session;
+        var wasActive = _isActive;
+        var titleChanged = old.Title != session.Title;
+        var timeChanged = old.UpdatedAt != session.UpdatedAt;
+        var runningChanged = (old.TaskState is "running" or "pending") != (session.TaskState is "running" or "pending");
+        var scopeChanged = old.ScopeName != session.ScopeName || old.Origin != session.Origin;
         Session = session;
         _isActive = isActive;
-        if (changed)
+        if (titleChanged)
         {
-            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+            Raise(nameof(DisplayTitle));
         }
+        if (timeChanged)
+        {
+            Raise(nameof(TimeLabel));
+        }
+        if (runningChanged)
+        {
+            Raise(nameof(IsRunning));
+            Raise(nameof(RunningVisibility));
+        }
+        if (scopeChanged)
+        {
+            Raise(nameof(ScopeBadge));
+            Raise(nameof(ScopeVisibility));
+        }
+        if (wasActive != isActive)
+        {
+            Raise(nameof(TitleWeight));
+        }
+
+        void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 }
 
@@ -199,32 +221,49 @@ public sealed partial class SessionSidebarView : UserControl
     {
         var query = _searchQuery;
         var hits = SessionSearch.Rank(_allSessions, query);
-        var filtered = new List<AgentSession>(hits.Count);
-        foreach (var hit in hits) filtered.Add(hit.Session);
+        var desiredIds = new HashSet<string>(hits.Count, StringComparer.Ordinal);
+        foreach (var hit in hits) desiredIds.Add(hit.Session.SessionId);
 
-        // In-place reconciliation to preserve ListView UI virtualization & scroll position.
-        var existingById = _items.ToDictionary(vm => vm.SessionId, StringComparer.Ordinal);
-        var desiredIds = filtered.Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);
-
+        // Drop rows that no longer match (O(n) instead of a full list rebuild).
         for (var i = _items.Count - 1; i >= 0; i--)
         {
             if (!desiredIds.Contains(_items[i].SessionId)) _items.RemoveAt(i);
         }
 
-        for (var i = 0; i < filtered.Count; i++)
+        // Reorder / insert in place so ListView UI virtualization and scroll position survive.
+        // Common case (same order) is O(n): the matching row is already at index i.
+        for (var i = 0; i < hits.Count; i++)
         {
-            var session = filtered[i];
+            var session = hits[i].Session;
             var isActive = session.SessionId == _activeSessionId;
-            if (existingById.TryGetValue(session.SessionId, out var vm))
+            if (i < _items.Count && _items[i].SessionId == session.SessionId)
             {
-                vm.Update(session, isActive);
-                var currentIdx = _items.IndexOf(vm);
-                if (currentIdx >= 0 && currentIdx != i) _items.Move(currentIdx, i);
+                _items[i].Update(session, isActive);
+                continue;
+            }
+            var existingIdx = -1;
+            for (var k = i + 1; k < _items.Count; k++)
+            {
+                if (_items[k].SessionId == session.SessionId)
+                {
+                    existingIdx = k;
+                    break;
+                }
+            }
+            if (existingIdx >= 0)
+            {
+                var existing = _items[existingIdx];
+                existing.Update(session, isActive);
+                _items.Move(existingIdx, i);
             }
             else
             {
                 _items.Insert(i, new SessionRowVm(session, isActive));
             }
+        }
+        while (_items.Count > hits.Count)
+        {
+            _items.RemoveAt(_items.Count - 1);
         }
 
         var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
