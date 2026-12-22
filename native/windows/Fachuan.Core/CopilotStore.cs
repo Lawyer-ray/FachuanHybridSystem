@@ -271,6 +271,7 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = false;
             }
         }
+        SetError(null); // switching sessions must not carry the previous session's error banner
         ActiveSessionId = sessionId;
         DraftText = _drafts.Get(sessionId);
         lock (_lock)
@@ -323,6 +324,7 @@ public sealed class CopilotStore : IDisposable
         catch (FachuanException e)
         {
             IsLoadingHistory = false;
+            if (request != Interlocked.Read(ref _historyRequest)) return; // superseded by a newer selection
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }

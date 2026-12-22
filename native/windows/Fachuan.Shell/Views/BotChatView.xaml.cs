@@ -380,6 +380,8 @@ public sealed partial class BotChatView : UserControl
             ? Visibility.Collapsed
             : Visibility.Visible;
 
+        // Only trigger history loading once a programmatic scroll settles (not mid-animation).
+        if (e.IsIntermediate) return;
         if (MessageScroller.VerticalOffset <= 8
             && _store != null
             && _store.ActiveSessionId != null

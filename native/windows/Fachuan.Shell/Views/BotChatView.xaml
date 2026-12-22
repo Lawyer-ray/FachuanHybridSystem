@@ -32,7 +32,9 @@
 
         <!-- Messages -->
         <Grid Grid.Row="1">
-            <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged">
+            <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged"
+                          IsTabStop="True" IsVerticalScrollChainingEnabled="True"
+                          AutomationProperties.Name="消息列表">
                 <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center" />
             </ScrollViewer>
 

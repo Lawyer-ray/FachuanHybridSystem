@@ -76,6 +76,7 @@ public sealed partial class SessionSidebarView : UserControl
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
     private string? _activeSessionId;
     private string _searchQuery = "";
+    private bool _searchComposing;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _searchDebounce;
 
     public event Action<string>? SessionSelected;
@@ -246,7 +247,24 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        // IME composition fires TextChanged with intermediate pinyin; wait for the committed text.
+        if (_searchComposing) return;
         _searchQuery = (SearchBox.Text ?? "").Trim();
+        ScheduleFilter();
+    }
+
+    private void SearchBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
+        => _searchComposing = true;
+
+    private void SearchBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
+    {
+        _searchComposing = false;
+        _searchQuery = (SearchBox.Text ?? "").Trim();
+        ScheduleFilter();
+    }
+
+    private void ScheduleFilter()
+    {
         // Debounce typing so fast input doesn't re-rank and reconcile the list on every keystroke.
         if (_searchDebounce == null)
         {
