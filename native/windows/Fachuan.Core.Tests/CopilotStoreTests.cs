@@ -528,4 +528,37 @@ public class CopilotStoreTests
         Assert.Null(store.LastError);
         api.HistoryGates.Remove("s-1");
     }
+
+    [Fact]
+    public async Task LoadOlderHistory_SameSessionReentry_StalePageDoesNotLeak()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.HistoryBySession["s-1"] = Enumerable.Range(1, 200)
+            .Select(i => new AgentHistoryMessage { MessageId = i, Role = "user", Content = $"m{i}" })
+            .ToList();
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "B1" },
+        };
+        await store.SelectSessionAsync("s-1");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-1"] = gate;
+        int callsBefore;
+        lock (api.HistoryCalls) callsBefore = api.HistoryCalls.Count(c => c == "s-1");
+        var loadOlder = store.LoadOlderHistoryAsync();
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Count(c => c == "s-1") > callsBefore; });
+        // Same-session reentry: switch away and back (SelectSessionAsync bumps _historyRequest).
+        api.HistoryGates.Remove("s-1");
+        await store.SelectSessionAsync("s-2");
+        await store.SelectSessionAsync("s-1");
+        // The stale pending page now fails: it must not surface on the refreshed s-1.
+        api.HistoryErrors["s-1"] = FachuanException.Http(500, "stale older failed");
+        gate.SetResult();
+        await loadOlder;
+        Assert.Equal("s-1", store.ActiveSessionId);
+        Assert.Null(store.LastError);
+        Assert.Equal(200, store.Messages.Count);
+    }
 }

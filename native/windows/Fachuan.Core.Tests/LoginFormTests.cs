@@ -33,6 +33,16 @@ public class LoginFormTests
     }
 
     [Fact]
+    public void ServerQueryAndFragment_Rejected_AndSchemeHostNormalized()
+    {
+        Assert.Equal(LoginField.Server, LoginForm.Validate("http://127.0.0.1:8002/api/v1?x=1", "a", "b").Field);
+        Assert.Equal(LoginField.Server, LoginForm.Validate("http://127.0.0.1:8002/api/v1#frag", "a", "b").Field);
+        var check = LoginForm.Validate("HTTP://APP.XLAW.TOP/api/v1", "a", "b");
+        Assert.Null(check.Error);
+        Assert.Equal("http://app.xlaw.top/api/v1", check.Server);
+    }
+
+    [Fact]
     public void MissingUsernameAndPassword_ReportedInOrder()
     {
         var noUser = LoginForm.Validate("http://127.0.0.1:8002/api/v1", "", "pw");

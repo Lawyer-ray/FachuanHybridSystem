@@ -24,10 +24,16 @@ public static class LoginForm
         s = s.TrimEnd('/');
         if (!UpdateChecker.IsSafeHttpUrl(s)
             || !Uri.TryCreate(s, UriKind.Absolute, out var uri)
-            || string.IsNullOrEmpty(uri.Host))
+            || string.IsNullOrEmpty(uri.Host)
+            || uri.Query.Length > 0
+            || uri.Fragment.Length > 0)
         {
             return new LoginCheck(LoginField.Server, "服务器地址需为 http:// 或 https:// 开头的完整地址", "", "");
         }
+        // Normalize scheme/host case so the same server always maps to the same credential file
+        // (FileCredentialStore.AccountFor compares the URL string exactly).
+        var builder = new UriBuilder(uri) { Scheme = uri.Scheme.ToLowerInvariant(), Host = uri.Host.ToLowerInvariant() };
+        s = builder.Uri.GetLeftPart(UriPartial.Path).TrimEnd('/');
         var name = (username ?? "").Trim();
         if (name.Length == 0) return new LoginCheck(LoginField.Username, "请输入用户名", s, "");
         if (string.IsNullOrEmpty(password)) return new LoginCheck(LoginField.Password, "请输入密码", s, name);

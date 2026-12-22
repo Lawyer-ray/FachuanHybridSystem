@@ -29,6 +29,7 @@ public sealed class TrayIconService : IDisposable
     private readonly IntPtr _hwnd;
     private IntPtr _hIcon;
     private bool _ownsIcon, _subclassInstalled, _registered, _enabled, _disposed;
+    private string? _status;
 
     public TrayIconService(Window window, Action open, Action exit)
     {
@@ -106,7 +107,7 @@ public sealed class TrayIconService : IDisposable
             var d = NewData(NifMessage | NifIcon | NifTip | NifShowTip | NifGuid);
             d.uCallbackMessage = CallbackMessage;
             d.hIcon = _hIcon;
-            d.szTip = Tooltip;
+            d.szTip = EffectiveTip();
             if (!Shell_NotifyIconW(NimAdd, ref d))
             {
                 AppLogger.Warn("tray", "NIM_ADD failed");
@@ -131,16 +132,22 @@ public sealed class TrayIconService : IDisposable
         }
     }
 
-    /// <summary>Updates the taskbar tooltip (e.g. "正在生成…"); null restores the app name. No icon rebuild.</summary>
+    private string EffectiveTip()
+    {
+        var tip = string.IsNullOrWhiteSpace(_status) ? Tooltip : _status!.Trim();
+        return tip.Length > 127 ? tip[..127] : tip;
+    }
+
+    /// <summary>Updates the taskbar tooltip (e.g. "正在生成…"); null restores the app name. No icon rebuild.
+    /// The status is remembered so a TaskbarCreated re-add restores it instead of resetting to the app name.</summary>
     public void SetStatus(string? text)
     {
+        _status = string.IsNullOrWhiteSpace(text) ? null : text!.Trim();
         if (_disposed || _hwnd == IntPtr.Zero || !_registered) return;
         try
         {
             var d = NewData(NifTip | NifShowTip | NifGuid);
-            var tip = string.IsNullOrWhiteSpace(text) ? Tooltip : text!.Trim();
-            if (tip.Length > 127) tip = tip[..127];
-            d.szTip = tip;
+            d.szTip = EffectiveTip();
             if (!Shell_NotifyIconW(NimModify, ref d))
             {
                 AppLogger.Warn("tray", "NIM_MODIFY tooltip failed");

@@ -239,9 +239,12 @@ public sealed class MessageRowFactory
                 VerticalAlignment = VerticalAlignment.Center,
             },
         };
-        // Decorative initial: keep Narrator from announcing it as standalone text.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
-            avatar, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        // Decorative initial: set Raw on the TextBlock itself (Border creates no automation peer).
+        if (avatar.Child is TextBlock avatarText)
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+                avatarText, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        }
         Grid.SetColumn(avatar, 1);
         outer.Children.Add(avatar);
         return outer;

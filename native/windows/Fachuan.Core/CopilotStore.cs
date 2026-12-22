@@ -357,13 +357,17 @@ public sealed class CopilotStore : IDisposable
             return;
         }
         IsLoadingHistory = true;
+        // Snapshot the history-request generation: a same-session re-select (s1→s2→s1 or Ctrl+R)
+        // bumps _historyRequest, so a page from the previous round is stale even if the session id
+        // matches again.
+        var request = Interlocked.Read(ref _historyRequest);
         // Status-only: RenderStatus reads IsLoadingHistory; raising Messages here would rebuild the
         // whole message list twice per page (start + finally) for no visual change.
         Raise(StoreEvent.Status);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, firstId, ct);
-            if (ActiveSessionId != sessionId) return;
+            if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
             lock (_lock)
             {
                 var older = Transcript.HistoryToMessages(rows);
@@ -376,8 +380,9 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            // A stale page for an abandoned session must not surface on the newer session.
-            if (ActiveSessionId == sessionId)
+            // A stale page (switched session, or same session reloaded meanwhile) must not surface
+            // on the newer/refreshed session.
+            if (request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId)
             {
                 SetError(e.Message);
                 Raise(StoreEvent.Error);
@@ -385,9 +390,9 @@ public sealed class CopilotStore : IDisposable
         }
         finally
         {
-            // Only the session still active owns the shared loading flag; a stale page finishing
-            // after a switch must not clear the new session's spinner or rebuild its list.
-            if (ActiveSessionId == sessionId)
+            // Only the still-current load owns the shared loading flag; a stale page finishing
+            // after a switch or reload must not clear the new spinner or rebuild its list.
+            if (request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId)
             {
                 IsLoadingHistory = false;
                 Raise(StoreEvent.Messages);
