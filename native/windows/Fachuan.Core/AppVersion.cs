@@ -18,7 +18,7 @@ public readonly struct AppVersion : IComparable<AppVersion>, IEquatable<AppVersi
     /// <summary>Build metadata after '+', kept for display but ignored by comparison/equality.</summary>
     public string BuildMetadata { get; }
 
-    public bool IsPrerelease => PreRelease.Length > 0;
+    public bool IsPrerelease => !string.IsNullOrEmpty(PreRelease);
 
     public AppVersion(int major, int minor, int patch, string? preRelease = null, string? buildMetadata = null)
     {
@@ -114,8 +114,8 @@ public readonly struct AppVersion : IComparable<AppVersion>, IEquatable<AppVersi
         if (!IsPrerelease) return 1;
         if (!other.IsPrerelease) return -1;
 
-        var a = PreRelease.Split('.');
-        var b = other.PreRelease.Split('.');
+        var a = (PreRelease ?? "").Split('.');
+        var b = (other.PreRelease ?? "").Split('.');
         var n = Math.Min(a.Length, b.Length);
         for (var i = 0; i < n; i++)
         {
@@ -164,7 +164,7 @@ public readonly struct AppVersion : IComparable<AppVersion>, IEquatable<AppVersi
     public static bool operator ==(AppVersion a, AppVersion b) => a.CompareTo(b) == 0;
     public static bool operator !=(AppVersion a, AppVersion b) => a.CompareTo(b) != 0;
 
-    public override string ToString() => ToNormalizedString() + (BuildMetadata.Length > 0 ? "+" + BuildMetadata : "");
+    public override string ToString() => ToNormalizedString() + (BuildMetadata is { Length: > 0 } ? "+" + BuildMetadata : "");
 
     /// <summary>3-part version with optional "-pre", without build metadata (for display).</summary>
     public string ToNormalizedString() => IsPrerelease ? $"{Major}.{Minor}.{Patch}-{PreRelease}" : $"{Major}.{Minor}.{Patch}";
@@ -184,7 +184,9 @@ public readonly struct AppVersion : IComparable<AppVersion>, IEquatable<AppVersi
     /// </summary>
     public static AppVersion Current(Assembly? assembly = null)
     {
-        assembly ??= Assembly.GetExecutingAssembly();
+        // Entry assembly first: this helper lives in Fachuan.Core (no <Version>), so calling it
+        // from Core without an explicit assembly should still report the app's version.
+        assembly ??= Assembly.GetEntryAssembly() ?? Assembly.GetExecutingAssembly();
         try
         {
             var info = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;

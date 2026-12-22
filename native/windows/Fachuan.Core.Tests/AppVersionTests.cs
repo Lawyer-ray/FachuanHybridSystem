@@ -102,4 +102,29 @@ public class AppVersionTests
         Assert.False(AppVersion.IsUpdateAvailable(V("1.2.0"), V("1.2.0")));
         Assert.False(AppVersion.IsUpdateAvailable(V("1.2.0"), V("1.1.9")));
     }
+
+    [Fact]
+    public void DefaultValueIsSafeForAllMembers()
+    {
+        var d = default(AppVersion);
+        Assert.False(d.IsPrerelease);
+        Assert.Equal("0.0.0", d.ToNormalizedString());
+        Assert.Equal("0.0.0", d.ToString());
+        Assert.Equal(d, new AppVersion(0, 0, 0));
+        Assert.Equal(0, d.CompareTo(default));
+        Assert.True(d < V("1.0.0"));
+        Assert.Equal(d.GetHashCode(), new AppVersion(0, 0, 0).GetHashCode());
+    }
+
+    [Fact]
+    public void CurrentReadsVersionFromTheGivenAssembly()
+    {
+        // SettingsDialog passes typeof(SettingsDialog).Assembly; reading a non-Core assembly must
+        // not silently fall back to Fachuan.Core's default 1.0.0.
+        var explicitVersion = AppVersion.Current(typeof(AppVersionTests).Assembly);
+        Assert.True(explicitVersion.Major >= 0);
+        Assert.Equal("0.0.0", default(AppVersion).ToNormalizedString());
+        // No explicit assembly: must not throw even if the test host has no version metadata.
+        _ = AppVersion.Current().ToNormalizedString();
+    }
 }

@@ -198,7 +198,7 @@ public static class SettingsDialog
             }
         };
 
-        var version = AppVersion.Current().ToNormalizedString();
+        var version = AppVersion.Current(typeof(SettingsDialog).Assembly).ToNormalizedString();
         var endpoints = new TextBlock
         {
             Text = $"API 地址：{apiBaseUrl}\nWeb 地址：{webUrl}\n版本：v{version}",

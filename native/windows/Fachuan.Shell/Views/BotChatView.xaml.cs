@@ -91,6 +91,9 @@ public sealed partial class BotChatView : UserControl
             slide.InsertKeyFrame(1f, System.Numerics.Vector3.Zero);
             slide.Duration = TimeSpan.FromMilliseconds(ms);
 
+            // CompositionAnimationGroup children must set Target before being added to the group.
+            opacity.Target = "Opacity";
+            slide.Target = "Translation";
             var group = compositor.CreateAnimationGroup();
             group.Add(opacity);
             group.Add(slide);
