@@ -239,7 +239,7 @@ public sealed class ThemeService
     public FontFamily MonoFont => _monoFont ??=
         Application.Current.Resources.TryGetValue("FachuanMono", out var f) && f is FontFamily ff
             ? ff
-            : new FontFamily("Consolas");
+            : new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
 
     private string? ResolveThemeKey()
     {

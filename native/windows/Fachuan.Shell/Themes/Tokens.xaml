@@ -7,9 +7,10 @@
     <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
 
-    <!-- Win11 typography: Segoe UI Variable (falls back to Segoe UI on Win10) -->
-    <FontFamily x:Key="FachuanUIFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="FachuanMono">Cascadia Mono, Consolas, monospace</FontFamily>
+    <!-- Win11 typography: keep the language-aware default UI font from WinUI; monospace falls
+         back to Microsoft YaHei UI so Chinese comments in code blocks don't rely on random
+         system fallback (Cascadia Mono has no CJK glyphs). -->
+    <FontFamily x:Key="FachuanMono">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
 
     <!-- Semantic tokens across Light, Dark, and HighContrast themes -->
     <ResourceDictionary.ThemeDictionaries>

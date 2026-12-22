@@ -18,7 +18,7 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button Grid.Column="0" x:Name="NewChatButton" HorizontalAlignment="Stretch" Height="34"
+            <Button Grid.Column="0" x:Name="NewChatButton" HorizontalAlignment="Stretch" MinHeight="34"
                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="NewChatButton_Click"
                     ToolTipService.ToolTip="新对话 (Ctrl+N)" AutomationProperties.Name="新建对话">
                 <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
@@ -26,7 +26,7 @@
                     <TextBlock Text="新对话" FontSize="13" />
                 </StackPanel>
             </Button>
-            <DropDownButton Grid.Column="1" x:Name="NewScopedButton" Height="34" Padding="8,0"
+            <DropDownButton Grid.Column="1" x:Name="NewScopedButton" MinHeight="34" Padding="8,0"
                             CornerRadius="8" Visibility="Collapsed"
                             ToolTipService.ToolTip="按案件/合同新建会话" AutomationProperties.Name="按业务范围新建会话">
                 <FontIcon Glyph="&#xE8B7;" FontSize="12" />
@@ -47,15 +47,14 @@
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     <Setter Property="Padding" Value="0" />
                     <Setter Property="Margin" Value="0,1,0,1" />
-                    <Setter Property="MinHeight" Value="0" />
-                    <Setter Property="Height" Value="46" />
+                    <Setter Property="MinHeight" Value="46" />
                 </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="views:SessionRowVm">
-                    <!-- Fixed 44px row: deterministic heights let ItemsStackPanel estimate extents
-                         and recycle containers without re-measuring variable two-line rows. -->
-                    <Grid Height="44" Padding="10,0,8,0" CornerRadius="6">
+                    <!-- MinHeight (not Height): usually 44px so ItemsStackPanel estimates extents,
+                         but grows instead of clipping under 225% text scaling. -->
+                    <Grid MinHeight="44" Padding="10,0,8,0" CornerRadius="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -71,17 +70,18 @@
                             <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="13"
                                        FontWeight="{x:Bind TitleWeight, Mode=OneWay}"
                                        Foreground="{ThemeResource FachuanForeground}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1" />
                             <TextBlock Text="{x:Bind ScopeBadge, Mode=OneWay}"
                                        Visibility="{x:Bind ScopeVisibility, Mode=OneWay}"
                                        FontSize="10" Foreground="{ThemeResource FachuanMutedForeground}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1"
                                        x:Phase="1" />
                         </StackPanel>
 
                         <TextBlock Grid.Column="2" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="10"
                                    Foreground="{ThemeResource FachuanMutedForeground}"
                                    VerticalAlignment="Center" Margin="6,0,0,0"
+                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1"
                                    x:Phase="1" />
                     </Grid>
                 </DataTemplate>

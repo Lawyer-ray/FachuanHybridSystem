@@ -129,7 +129,7 @@
 
                             <TextBlock Grid.Column="6" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
                                        VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <Button Grid.Column="7" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
+                            <Button Grid.Column="7" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
                                     ToolTipService.ToolTip="发送 (Ctrl+Enter)" AutomationProperties.Name="发送或停止"
                                     AutomationProperties.AcceleratorKey="Ctrl+Enter" />

@@ -9,6 +9,14 @@
                 <controls:XamlControlsResources />
                 <ResourceDictionary Source="ms-appx:///Themes/Tokens.xaml" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- Font-based icons must not grow with TextScaleFactor (Microsoft text-scaling guidance);
+                 text controls keep scaling. -->
+            <Style TargetType="FontIcon">
+                <Setter Property="IsTextScaleFactorEnabled" Value="False" />
+            </Style>
+            <Style TargetType="FontIconSource">
+                <Setter Property="IsTextScaleFactorEnabled" Value="False" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>
