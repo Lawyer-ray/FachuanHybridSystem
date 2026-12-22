@@ -56,12 +56,6 @@ public sealed partial class MainWindow : Window
         ServerBox.Text = _apiBaseUrl;
         WebUrlLabel.Text = _webUrl;
 
-        // Window chrome keyboard shortcuts
-        if (Content is FrameworkElement root)
-        {
-            root.KeyDown += Root_KeyDown;
-        }
-
         _ = InitializeAsync();
     }
 
@@ -106,30 +100,138 @@ public sealed partial class MainWindow : Window
         }
         try
         {
-            LogBackdrop("IsCustomizationSupported=" + Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported());
-            if (Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported())
-            {
-                var titleBar = AppWindow.TitleBar;
-                titleBar.ExtendsContentIntoTitleBar = true;
-                titleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
-                titleBar.ButtonBackgroundColor = Colors.Transparent;
-                titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-                // Caption buttons follow the system theme.
-                var t = Application.Current.RequestedTheme;
-                var fg = t == ApplicationTheme.Dark ? Colors.White : Colors.Black;
-                titleBar.ButtonForegroundColor = fg;
-                titleBar.ButtonHoverBackgroundColor = t == ApplicationTheme.Dark
-                    ? Windows.UI.Color.FromArgb(0x20, 255, 255, 255)
-                    : Windows.UI.Color.FromArgb(0x18, 0, 0, 0);
-                titleBar.ButtonHoverForegroundColor = fg;
-                // Drag regions: main top bar + login strip. SetTitleBar only accepts one element,
-                // so use the main top bar and let the login screen's strip stay non-draggable (still fine).
-                SetTitleBar(DragRegion);
-            }
+            // WinAppSDK 1.7 `TitleBar` control (the one WinUI Gallery uses): the control itself is the
+            // titlebar; ExtendsContentIntoTitleBar + SetTitleBar(AppTitleBar) hands it to the system.
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(AppTitleBar);
+            // Caption buttons follow the theme; AppWindow TitleBar doesn't refresh caption colors
+            // when the theme flips at runtime (WinUI Gallery TitleBarHelper workaround).
+            ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
+            RootGrid.ActualThemeChanged += (_, _) => ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
+            LogBackdrop("TitleBar control set");
+        }
+        catch (Exception e)
+        {
+            LogBackdrop("TitleBar failed: " + e.Message);
+        }
+    }
+
+    private void ApplySystemThemeToCaptionButtons(ElementTheme theme)
+    {
+        try
+        {
+            var bar = AppWindow.TitleBar;
+            var dark = theme == ElementTheme.Dark;
+            var fg = dark ? Colors.White : Colors.Black;
+            bar.ButtonForegroundColor = fg;
+            bar.ButtonHoverForegroundColor = fg;
+            bar.ButtonHoverBackgroundColor = dark
+                ? Windows.UI.Color.FromArgb(24, 255, 255, 255)
+                : Windows.UI.Color.FromArgb(24, 0, 0, 0);
+            bar.ButtonBackgroundColor = Colors.Transparent;
+            bar.ButtonInactiveBackgroundColor = Colors.Transparent;
         }
         catch (Exception)
         {
-            // TitleBar customization not available; keep the system chrome.
+        }
+    }
+
+    // MARK: - Pane toggle / settings / keyboard accelerators
+
+    private bool _sidebarCollapsed;
+
+    private void AppTitleBar_PaneToggleRequested(TitleBar sender, object args)
+    {
+        _sidebarCollapsed = !_sidebarCollapsed;
+        SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(272);
+    }
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowSettingsDialogAsync();
+
+    private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (MainRoot.Visibility == Visibility.Visible) _ = _store.CreateSessionAsync("", null, SessionScope.Chat());
+    }
+
+    private void AccelFocusSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (MainRoot.Visibility == Visibility.Visible) SearchBox.Focus(FocusState.Programmatic);
+    }
+
+    private void AccelDismissError_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _store?.DismissError();
+        RenderStatus();
+    }
+
+    private void AccelTabBot_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (MainRoot.Visibility == Visibility.Visible) ShowBotTab();
+    }
+
+    private void AccelTabWeb_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab();
+    }
+
+    private void AccelSettings_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        args.Handled = true;
+        _ = ShowSettingsDialogAsync();
+    }
+
+    private async Task ShowSettingsDialogAsync()
+    {
+        if (_dialogOpen) return;
+        var appearance = new ComboBox { ItemsSource = new[] { "跟随系统", "浅色", "深色" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(new TextBlock { Text = "外观", FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(appearance);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "服务器：" + _apiBaseUrl,
+            FontSize = 12,
+            Foreground = Res("FachuanMutedForeground"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Web 入口：" + _webUrl,
+            FontSize = 12,
+            Foreground = Res("FachuanMutedForeground"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var dialog = new ContentDialog
+        {
+            Title = "设置",
+            Content = panel,
+            PrimaryButtonText = "应用",
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = Content.XamlRoot,
+        };
+        _dialogOpen = true;
+        try
+        {
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+            {
+                RootGrid.RequestedTheme = appearance.SelectedIndex switch
+                {
+                    1 => ElementTheme.Light,
+                    2 => ElementTheme.Dark,
+                    _ => ElementTheme.Default,
+                };
+                if (RootGrid.ActualTheme == ElementTheme.Light) ApplySystemThemeToCaptionButtons(ElementTheme.Light);
+            }
+        }
+        finally
+        {
+            _dialogOpen = false;
         }
     }
 
@@ -195,6 +297,11 @@ public sealed partial class MainWindow : Window
     {
         LoginRoot.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
+        AppTitleBar.IsPaneToggleButtonVisible = false;
+        BotTabButton.Visibility = Visibility.Collapsed;
+        WebTabButton.Visibility = Visibility.Collapsed;
+        StreamingIndicator.Visibility = Visibility.Collapsed;
+        WebLogoutButton.Visibility = Visibility.Collapsed;
     }
 
     private void EnterMain(LawyerUser user)
@@ -202,6 +309,9 @@ public sealed partial class MainWindow : Window
         _user = user;
         LoginRoot.Visibility = Visibility.Collapsed;
         MainRoot.Visibility = Visibility.Visible;
+        AppTitleBar.IsPaneToggleButtonVisible = true;
+        BotTabButton.Visibility = Visibility.Visible;
+        WebTabButton.Visibility = Visibility.Visible;
         var name = user.RealName ?? user.Username;
         SidebarAvatar.Text = Initial(name);
         SidebarUserName.Text = name;
@@ -317,32 +427,6 @@ public sealed partial class MainWindow : Window
     {
         _store.DismissError();
         RenderStatus();
-    }
-
-    // MARK: - Keyboard shortcuts
-
-    private void Root_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (MainRoot.Visibility != Visibility.Visible) return;
-        var ctrl = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
-            .HasFlag(Windows.UI.Core.CoreVirtualKeyStates.Down);
-        if (!ctrl) return;
-        if (e.Key == VirtualKey.N)
-        {
-            e.Handled = true;
-            _ = _store.CreateSessionAsync("", null, SessionScope.Chat());
-        }
-        else if (e.Key == VirtualKey.K)
-        {
-            e.Handled = true;
-            SearchBox.Focus(FocusState.Programmatic);
-        }
-        else if (e.Key == VirtualKey.F)
-        {
-            e.Handled = true;
-            _store.DismissError();
-            RenderStatus();
-        }
     }
 
     // MARK: - Store events
