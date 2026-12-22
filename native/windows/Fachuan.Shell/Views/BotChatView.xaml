@@ -53,7 +53,11 @@
                 Background="{ThemeResource FachuanAcrylicHeader}">
             <StackPanel MaxWidth="860" HorizontalAlignment="Stretch" Spacing="6">
                 <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True"
-                         Title="出错了" Message="" CloseButtonClick="DismissError_Click" />
+                         Title="出错了" Message="" CloseButtonClick="DismissError_Click">
+                    <InfoBar.ActionButton>
+                        <Button x:Name="ErrorActionButton" Click="ErrorActionButton_Click" Visibility="Collapsed" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
 
                 <!-- Pending attachments bar -->
                 <ScrollViewer x:Name="AttachmentScroller" Visibility="Collapsed"

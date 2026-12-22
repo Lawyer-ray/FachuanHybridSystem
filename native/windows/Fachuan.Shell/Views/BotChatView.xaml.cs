@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Fachuan.Core;
 using Fachuan.Shell.Rendering;
@@ -1256,6 +1257,33 @@ public sealed partial class BotChatView : UserControl
 
     private void DismissError_Click(InfoBar sender, object args) => DismissError();
 
+    private void ErrorActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        var tag = ErrorActionButton.Tag as string;
+        if (tag == "reload")
+        {
+            DismissError();
+            if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
+            {
+                AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
+            }
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(AppLogger.LogDirectory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = AppLogger.LogDirectory,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("bot", $"Failed to open log directory: {ex.GetType().Name}");
+        }
+    }
+
     private void RenderStatus()
     {
         if (_store == null) return;
@@ -1281,6 +1309,26 @@ public sealed partial class BotChatView : UserControl
         }
 
         var streaming = _store.IsStreaming;
+        // Turn a dead-end banner into a one-click recovery path: reload the transcript when a
+        // session is open and idle, otherwise open the diagnostics log folder.
+        if (err.Length > 0 && !streaming && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        {
+            ErrorActionButton.Content = "重新加载";
+            ErrorActionButton.Tag = "reload";
+            AutomationProperties.SetName(ErrorActionButton, "重新加载当前会话");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0)
+        {
+            ErrorActionButton.Content = "打开日志";
+            ErrorActionButton.Tag = "logs";
+            AutomationProperties.SetName(ErrorActionButton, "打开日志目录");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ErrorActionButton.Visibility = Visibility.Collapsed;
+        }
         SendButton.Content = streaming ? "停止" : "发送";
         AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
         ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送（Ctrl+Enter）");
