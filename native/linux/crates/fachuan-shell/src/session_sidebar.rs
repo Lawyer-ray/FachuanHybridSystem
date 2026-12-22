@@ -712,31 +712,97 @@ impl SessionSidebar {
             menu.append(&button);
         }
         popover.set_child(Some(&menu));
+        // 菜单按钮显隐：悬停 / 行内键盘焦点 / 菜单已打开 三者取并集，键盘与读屏用户才够得着菜单。
+        let hover = Rc::new(Cell::new(false));
+        let focused = Rc::new(Cell::new(false));
+        let sync_menu_visible = {
+            let menu_button = menu_button.clone();
+            let hover = hover.clone();
+            let focused = focused.clone();
+            let menu_open = menu_open.clone();
+            move || menu_button.set_visible(hover.get() || focused.get() || menu_open.get())
+        };
         {
             let menu_open = menu_open.clone();
+            let sync_menu_visible = sync_menu_visible.clone();
             popover.connect_visible_notify(move |popover| {
                 menu_open.set(popover.is_visible());
+                sync_menu_visible();
             });
         }
         menu_button.set_popover(Some(&popover));
         row.append(&menu_button);
 
         {
-            let menu_button = menu_button.clone();
+            let hover = hover.clone();
+            let sync_menu_visible = sync_menu_visible.clone();
             let motion = gtk4::EventControllerMotion::new();
-            motion.connect_enter(move |_, _, _| menu_button.set_visible(true));
+            motion.connect_enter(move |_, _, _| {
+                hover.set(true);
+                sync_menu_visible();
+            });
             row.add_controller(motion);
         }
         {
-            let menu_button = menu_button.clone();
-            let menu_open = menu_open.clone();
+            let hover = hover.clone();
+            let sync_menu_visible = sync_menu_visible.clone();
             let motion = gtk4::EventControllerMotion::new();
             motion.connect_leave(move |_| {
-                if !menu_open.get() {
-                    menu_button.set_visible(false);
-                }
+                hover.set(false);
+                sync_menu_visible();
             });
             row.add_controller(motion);
+        }
+        {
+            // 键盘 Tab 焦点进入行内任意控件（select_button / menu_button / 弹出菜单）即保持按钮可见。
+            let focus = gtk4::EventControllerFocus::new();
+            {
+                let focused = focused.clone();
+                let sync_menu_visible = sync_menu_visible.clone();
+                focus.connect_enter(move |_| {
+                    focused.set(true);
+                    sync_menu_visible();
+                });
+            }
+            {
+                let focused = focused.clone();
+                let sync_menu_visible = sync_menu_visible.clone();
+                focus.connect_leave(move |_| {
+                    focused.set(false);
+                    sync_menu_visible();
+                });
+            }
+            row.add_controller(focus);
+        }
+        {
+            // 键盘入口：Menu 键或 Shift+F10 打开会话操作菜单（GNOME HIG）。
+            let menu_button = menu_button.clone();
+            let popover = popover.clone();
+            let key = gtk4::EventControllerKey::new();
+            key.connect_key_pressed(move |_, keyval, _, state| {
+                let open_menu = keyval == gtk4::gdk::Key::Menu
+                    || (keyval == gtk4::gdk::Key::F10
+                        && state.contains(gtk4::gdk::ModifierType::SHIFT_MASK));
+                if !open_menu {
+                    return glib::Propagation::Proceed;
+                }
+                menu_button.set_visible(true);
+                popover.popup();
+                glib::Propagation::Stop
+            });
+            row.add_controller(key);
+        }
+        {
+            // 右键入口：在会话行任意位置右键弹出同一操作菜单。
+            let menu_button = menu_button.clone();
+            let popover = popover.clone();
+            let click = gtk4::GestureClick::new();
+            click.set_button(gtk4::gdk::BUTTON_SECONDARY);
+            click.connect_pressed(move |_, _, _, _| {
+                menu_button.set_visible(true);
+                popover.popup();
+            });
+            row.add_controller(click);
         }
         row.upcast()
     }
