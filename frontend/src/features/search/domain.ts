@@ -66,12 +66,12 @@ export function orderProjectHits(hits: Hit[]): Hit[] {
 /**
  * 项目行 / 案件行的跳转目标；无 id 的案件无处可去返回 undefined（按未建页处理）。
  *
- * 案件命中一律进**案件独立页** `/cases/:id`（日志 / 卷宗 / 证据 / 回传核对占整列，
- * 有独立 URL 可刷新可分享；孤案 `contract_id` 为空也能直接打开）。合同命中仍进
- * 单条 `/projects/:id`，由 `ProjectDetailPage` 按 `deal.lit` 分流左栏。
- * 不再拼 `/projects/:id/nonlit` 或 `#case-<id>` 锚点。 // privacy-allow
+ * 案件命中进案件详情页：有合同的按层级拼 `/projects/:contractId/cases/:caseId`，
+ * 孤案（`contract_id` 为空）走 `/cases/:caseId`。合同命中仍进单条 `/projects/:id`，
+ * 由 `ProjectDetailPage` 按 `deal.lit` 分流左栏。不再拼 `/projects/:id/nonlit`
+ * 或 `#case-<id>` 锚点。 // privacy-allow
  */
 export function projectRoute(hit: Hit): string | undefined {
   if (hit.kind === 'contract') return projectDetail(hit.id)
-  return caseDetail(hit.id)
+  return caseDetail(hit.id, hit.contract_id)
 }

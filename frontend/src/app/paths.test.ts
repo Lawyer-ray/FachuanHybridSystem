@@ -54,19 +54,25 @@ describe('paths：项目类路径', () => {
     expect(projectList()).toBe(ROUTES.projects)
   })
 
-  it('caseDetail 拼出案件独立页路径，缺 id 回落到项目列表', () => {
-    expect(ROUTES.caseDetail).toBe('/cases/:id')
-    expect(caseDetail(512)).toBe('/cases/512')
+  it('caseDetail 有项目 id 拼嵌套规范地址，无项目回落孤案地址，缺案件 id 回落项目列表', () => {
+    expect(ROUTES.projectCaseDetail).toBe('/projects/:id/cases/:caseId')
+    expect(caseDetail(505, 456)).toBe('/projects/456/cases/505')
+    expect(caseDetail(296)).toBe('/cases/296')
+    expect(caseDetail(296, null)).toBe('/cases/296')
+    expect(caseDetail(505, '')).toBe('/cases/505')
     expect(caseDetail(undefined)).toBe('/projects')
     expect(caseDetail(null)).toBe('/projects')
     expect(caseDetail('')).toBe('/projects')
   })
 
-  it('isCaseDetailPath 认 /cases/<id> 及其子路径，不吞 /cases 列表或其邻居', () => {
+  it('isCaseDetailPath 认两种形态：嵌套 /projects/<id>/cases/<caseId> 与孤案 /cases/<id>；不吞列表或邻居', () => {
+    expect(isCaseDetailPath('/projects/456/cases/505')).toBe(true)
     expect(isCaseDetailPath('/cases/512')).toBe(true)
     expect(isCaseDetailPath('/cases/512/logs')).toBe(true)
     expect(isCaseDetailPath('/cases')).toBe(false)
+    expect(isCaseDetailPath('/projects/456/cases')).toBe(false)
     expect(isCaseDetailPath('/cases-archive')).toBe(false)
+    expect(isCaseDetailPath('/projects/456')).toBe(false)
   })
 })
 

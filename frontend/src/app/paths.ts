@@ -26,7 +26,12 @@ export const ROUTES = {
   projectDetail: '/projects/:id',
   projectReview: '/projects/:id/review/:taskId',
   projectEdit: '/projects/:id/edit',
-  /** 案件（子项目）独立详情页：`:id` = 案件 id */
+  /**
+   * 案件（子项目）详情页（挂在项目下）：`:id` = 项目/合同 id，`:caseId` = 案件 id。
+   * 有合同的案件规范地址；`/cases/:id` 只留给无合同的孤案。
+   */
+  projectCaseDetail: '/projects/:id/cases/:caseId',
+  /** 案件详情页（孤案 / 无合同案件）：`:id` = 案件 id */
   caseDetail: '/cases/:id',
   /** Bot 独立页（全宽）：抽屉面板放不下的多 agent 并排在这里看 */
   bot: '/bot',
@@ -110,14 +115,20 @@ export function projectDetail(id: number | string | undefined | null): string {
 }
 
 /**
- * 案件（子项目）独立详情页：`/cases/:id`（`:id` = 案件 id）。
+ * 案件（子项目）详情页路径。
  *
- * 子项目内容多时不再挤在项目页的案件卡里：独立页有完整空间放概览 / 日志 /
- * 材料 / 证据 / 期限 / 核查，URL 可刷新可分享，也可从检索与原生端直接打开。
- * 缺 id 回落到项目列表（与 `projectDetail` 同一个兜底口径）。
+ * - 有项目（合同）→ 嵌套规范地址 `/projects/:projectId/cases/:caseId`（与项目页、
+ *   项目编辑、合同复审同源；面包屑「项目 / 合同 / 案件」与 URL 层级一致）；
+ * - 无项目的孤案（历史数据 contract_id 为空）→ `/cases/:caseId`（保持现状）；
+ * - 缺案件 id 回落到项目列表（与 `projectDetail` 同一个兜底口径）。
  */
-export function caseDetail(id: number | string | null | undefined): string {
-  return id == null || id === '' ? ROUTES.projects : `/cases/${id}`
+export function caseDetail(
+  id: number | string | null | undefined,
+  projectId?: number | string | null,
+): string {
+  if (id == null || id === '') return ROUTES.projects
+  if (projectId != null && projectId !== '') return `/projects/${projectId}/cases/${id}`
+  return `/cases/${id}`
 }
 
 /**
@@ -176,13 +187,15 @@ export function isProjectDetailPath(pathname: string): boolean {
 }
 
 /**
- * 这个 pathname 是不是「案件（子项目）独立详情页」——`/cases/<id>` 及其子路径。
+ * 这个 pathname 是不是「案件（子项目）详情页」——两种规范形态都算：
+ * - 嵌套：`/projects/<projectId>/cases/<caseId>`（有合同案件）
+ * - 孤案：`/cases/<caseId>`（无合同案件）
  *
  * 与 `isProjectDetailPath` 同理收在这里：壳层用它决定 AI 面板是否强制并排，
  * 判据必须跟 `caseDetail` 路由一起改；散在各处手写正则，改路由时就会静默失效。
  */
 export function isCaseDetailPath(pathname: string): boolean {
-  return /^\/cases\/[^/]+/.test(pathname)
+  return /^\/cases\/[^/]+/.test(pathname) || /^\/projects\/[^/]+\/cases\/[^/]+/.test(pathname)
 }
 
 /** 设置页（系统状态 + 账号绑定） */

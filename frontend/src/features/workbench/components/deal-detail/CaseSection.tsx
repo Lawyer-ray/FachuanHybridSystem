@@ -52,8 +52,11 @@ export function CaseSection({
   showLineageHint,
   selectedSubpath,
   onFolderMutated,
+  projectId,
 }: {
   c: DealCase
+  /** 所属项目 id：案件详情页链接拼 `/projects/:projectId/cases/:caseId`；不传则回落 `/cases/:id` */
+  projectId?: number | null
   /** 同阶段多案（如按被告分立）时节标题带案名才分得清 */
   ambiguous: boolean
   /**
@@ -197,7 +200,7 @@ export function CaseSection({
               （这一排是「生成文书 / 办理 / 视图切换 / 记日志」，独立页只是导航，
               摆成一个 27px 描边按钮会和真动作抢同级的视觉重量） */}
           <Link
-            to={caseDetail(c.id)}
+            to={caseDetail(c.id, projectId)}
             title="打开本案独立页（日志 / 卷宗 / 证据 / 回传核对占整列）"
             aria-label={`打开案件「${c.name}」的独立页`}
             className="grid size-[27px] flex-none place-items-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"

@@ -162,8 +162,11 @@ export function AppRouter() {
           {/* 项目详情：一条 URL（:id = 委托合同 id），按 deal.lit 分流左栏——
               诉讼走案件程序链、非诉走合同文件夹。不再用 /nonlit 后缀暴露分类词。 */}
           <Route path={ROUTES.projectDetail} element={<ProjectDetailPageLazy />} />
-          {/* 案件（子项目）独立详情页：/cases/:id（独立 URL，可刷新可分享；内容多时
-              不再挤在项目页的案件卡里）。路由用 cases 而非 projects：这是案件本身。 */}
+          {/* 案件（子项目）详情页：有合同的规范地址挂在项目下
+              `/projects/:id/cases/:caseId`（与面包屑层级一致）；无合同的孤案走
+              `/cases/:id`（保持现状）。页面内发现案件的实际所属项目与 URL 不一致时
+              会自动 replace 到规范地址。 */}
+          <Route path={ROUTES.projectCaseDetail} element={<CaseDetailPageLazy />} />
           <Route path={ROUTES.caseDetail} element={<CaseDetailPageLazy />} />
         {/* 静态段 `edit` 比 `:id` 更具体，react-router 按分段优先匹配，不会抢详情页 */}
         <Route path={ROUTES.projectEdit} element={<EditProjectPageLazy />} />

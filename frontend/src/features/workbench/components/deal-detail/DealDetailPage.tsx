@@ -343,6 +343,7 @@ export function DealDetailPage() {
                       <div className="min-w-0">
                         <CaseSection
                           c={c}
+                          projectId={contractId}
                           hideGroupName={group.length > 1}
                           ambiguous={ambiguous.has(c.proc)}
                           highlighted={hl === c.id}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Navigate, useParams, useSearchParams } from 'react-router'
+import { Navigate, useLocation, useParams, useSearchParams } from 'react-router'
 import { toast } from 'sonner'
 
 import { LoadingBlock } from '@/components/shared/AsyncState'
@@ -43,10 +43,13 @@ type CasePicked = PickedFile & { kind: 'case'; ownerId: number }
  * 卷宗里点文件仍走 `DealDocLayout` + `FilePreviewCard`（kind='case'），与项目页
  * 同一套 OnlyOffice 画布与未保存守卫——独立页不是另一套编辑器。
  */
+/** 路由参数：嵌套 `/projects/:id/cases/:caseId` 或孤案 `/cases/:id`（`id` 即案件 id） */
 export function CaseDetailPage() {
-  const { id } = useParams<{ id: string }>()
+  const params = useParams<{ id?: string; caseId?: string }>()
+  const caseIdParam = params.caseId ?? params.id
+  const location = useLocation()
   const qc = useQueryClient()
-  const d = useCaseDetail(id)
+  const d = useCaseDetail(caseIdParam)
   const {
     caseId,
     valid,
@@ -164,6 +167,17 @@ export function CaseDetailPage() {
     return <DetailError error={d.error ?? '案件不存在'} onRetry={() => d.refetch()} />
   }
 
+  // 规范地址收口：有合同的案件一律 `/projects/<contractId>/cases/<caseId>`，孤案
+  // 留在 `/cases/<caseId>`。URL 层级与面包屑（项目 / 合同 / 案件）同源；从旧链接、
+  // 原生端 `/cases/:id`、或写错项目 id 的嵌套地址进来时自动 replace 到正确地址。
+  const canonicalCasePath =
+    raw.contract_id != null
+      ? `/projects/${raw.contract_id}/cases/${caseId}`
+      : `/cases/${caseId}`
+  if (location.pathname !== canonicalCasePath) {
+    return <Navigate to={`${canonicalCasePath}${location.search}`} replace />
+  }
+
   const siblingCases = siblings
     .filter((s) => s.id !== caseId)
     .map((s) => ({ id: s.id, name: s.name, proc: s.proc, done: s.done }))
@@ -206,7 +220,7 @@ export function CaseDetailPage() {
               today={today}
               onAddDue={contractId != null ? () => setDeadlineOpen(true) : undefined}
             />
-            {siblingCases.length > 0 && <SiblingCasesCard cases={siblingCases} />}
+            {siblingCases.length > 0 && <SiblingCasesCard cases={siblingCases} projectId={contractId} />}
           </div>
         }
       >
@@ -277,8 +291,10 @@ export function CaseDetailPage() {
 
 function SiblingCasesCard({
   cases,
+  projectId,
 }: {
   cases: Array<{ id: number; name: string; proc: string; done: boolean }>
+  projectId: number | null
 }) {
   return (
     <div className="rounded-panel border border-border bg-card shadow-sm">
@@ -291,7 +307,7 @@ function SiblingCasesCard({
         {cases.map((s) => (
           <a
             key={s.id}
-            href={caseDetail(s.id)}
+            href={caseDetail(s.id, projectId)}
             className="flex items-center gap-2 border-b border-border-light py-2 text-small last:border-b-0 hover:text-foreground"
           >
             <span

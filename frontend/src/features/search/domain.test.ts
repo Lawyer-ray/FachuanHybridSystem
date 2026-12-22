@@ -77,13 +77,13 @@ describe('projectRoute 路由分流', () => {
     expect(projectRoute(hit('projects', 4, { kind: 'contract', case_type: 'advisor' }))).toBe('/projects/4')
   })
 
-  it('案件 → 案件独立页 /cases/:id（不再拼 #case- 锚点；诉讼与非诉同一条）', () => {
+  it('案件 → 有合同走嵌套 /projects/:id/cases/:caseId，孤案走 /cases/:id（不再拼 #case- 锚点）', () => {
     expect(
       projectRoute(hit('projects', 11, { kind: 'case', contract_id: 5, case_type: 'civil' })),
-    ).toBe('/cases/11')
+    ).toBe('/projects/5/cases/11')
     expect(
       projectRoute(hit('projects', 21, { kind: 'case', contract_id: 9, case_type: 'special' })),
-    ).toBe('/cases/21')
+    ).toBe('/projects/9/cases/21')
   })
 
   it('生成的路由不带 /nonlit 后缀（该路由已不存在，带后缀必然落到通配 → 首页）', () => {

@@ -202,13 +202,14 @@ function makeContract(over: Partial<ContractListItem> = {}): ContractListItem {
   } as ContractListItem
 }
 
-function setupUi(path = '/cases/11') {
+function setupUi(path = '/projects/7/cases/11') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/projects" element={<div>projects-list</div>} />
+          <Route path="/projects/:id/cases/:caseId" element={<CaseDetailPage />} />
           <Route path="/cases/:id" element={<CaseDetailPage />} />
           <Route path="/projects/:id" element={<div>project-detail</div>} />
         </Routes>
@@ -317,10 +318,29 @@ describe('CaseDetailPage 加载与页头', () => {
 
 describe('CaseDetailPage 概览与页签', () => {
   it('深链 ?tab=logs 直接打开日志页签；脏值回落概览', async () => {
-    setupUi('/cases/11?tab=logs')
+    setupUi('/projects/7/cases/11?tab=logs')
     expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
-    setupUi('/cases/11?tab=bogus')
+    setupUi('/projects/7/cases/11?tab=bogus')
     expect(await screen.findAllByText('案件就绪度')).toBeTruthy()
+  })
+
+  it('规范地址收口：/cases/11（有合同 7）自动 replace 到 /projects/7/cases/11；错误项目 id 也收口', async () => {
+    const first = setupUi('/cases/11')
+    expect(await screen.findAllByText('案件就绪度')).toBeTruthy()
+    // 导航后 URL 变成嵌套路径（MemoryRouter 不改 window.location，用项目链接断言）
+    expect(first.getByRole('link', { name: /某银行与某公司金融借款合同纠纷诉讼委托合同/ }).getAttribute('href')).toBe('/projects/7')
+    first.unmount()
+    setupUi('/projects/999/cases/11')
+    expect(await screen.findAllByText('案件就绪度')).toBeTruthy()
+  })
+
+  it('孤案（contract_id 为空）留在 /cases/:id，不强制嵌套', async () => {
+    api.getCaseDetail.mockResolvedValue(makeCase({ id: 296, contract_id: null, name: '孤案' }))
+    setupUi('/cases/296')
+    expect(await screen.findByRole('heading', { level: 1, name: '孤案' })).toBeTruthy()
+    // 孤案没有所属项目：面包屑显示「无所属项目」，没有「回到项目」入口
+    expect(screen.getByText('无所属项目')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: '回到项目' })).toBeNull()
   })
 
   it('默认展示概览页签：就绪度 / 材料齐备度 / 利冲 / 基本信息 / 案号 / 当事人 / 律师都在，页签条有六个页签', async () => {
@@ -395,7 +415,7 @@ describe('CaseDetailPage 右栏与同项目导航', () => {
     await screen.findByRole('heading', { level: 1 })
     const siblingLinks = screen.getAllByRole('link', { name: /二审案/ })
     expect(siblingLinks.length).toBeGreaterThan(0)
-    expect(siblingLinks[0]!.getAttribute('href')).toBe('/cases/12')
+    expect(siblingLinks[0]!.getAttribute('href')).toBe('/projects/7/cases/12')
     expect(screen.getByText('办案律师')).toBeTruthy()
     expect(screen.getAllByText('某银行').length).toBeGreaterThan(0)
     expect(screen.getAllByText('我方').length).toBeGreaterThan(0)

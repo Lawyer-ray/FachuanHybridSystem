@@ -72,7 +72,7 @@ export function CaseDetailHeader({
               title="同项目其他案件：切换后直接打开那一案的独立页"
               value=""
               onChange={(e) => {
-                if (e.target.value) void navigate(caseDetail(Number(e.target.value)))
+                if (e.target.value) void navigate(caseDetail(Number(e.target.value), contractId))
               }}
               className="h-[27px] max-w-[220px] rounded-card border border-border bg-card px-2 text-meta text-secondary-foreground outline-none focus-visible:border-ring"
             >
