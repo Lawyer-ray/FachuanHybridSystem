@@ -10,7 +10,7 @@ public partial class App : Application
 
     public App()
     {
-        AppLogger.Info("app", "App ctor begin");
+        AppLogger.Checkpoint("app_ctor_begin", Program.ElapsedMs);
         InitializeComponent();
         UnhandledException += (_, args) =>
         {
@@ -20,12 +20,13 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        AppLogger.Info("app", "OnLaunched begin");
+        AppLogger.Checkpoint("on_launched_begin", Program.ElapsedMs);
         try
         {
             Window = new MainWindow();
             Window.Activate();
-            AppLogger.Info("app", "MainWindow activated");
+            // Only Activate() returned; the real first frame is logged by WaitForFirstFrameAsync.
+            AppLogger.Checkpoint("window_activated", Program.ElapsedMs);
             if (_pendingActivation)
             {
                 _pendingActivation = false;

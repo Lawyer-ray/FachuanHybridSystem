@@ -21,9 +21,24 @@ public static class AppLogger
 
     public static string LogFilePath { get; } = Path.Combine(LogDirectory, "shell.log");
 
+    /// <summary>Per-launch id (local time + pid, no PII) to align checkpoints across rotated logs/tools.</summary>
+    public static string RunId { get; } = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Environment.ProcessId}";
+
     public static void Info(string category, string message) => Write("INF", category, message);
 
     public static void Warn(string category, string message) => Write("WRN", category, message);
+
+    /// <summary>
+    /// Writes a startup checkpoint line ([evt=1001] checkpoint=... elapsed_ms=... run=...) and
+    /// emits the same fact to EventSource/Meter/Activity. elapsedMs is monotonic since Main entry.
+    /// </summary>
+    public static void Checkpoint(string name, double elapsedMs, string? extra = null)
+    {
+        var text = $"checkpoint={name} elapsed_ms={elapsedMs:F1} run={RunId}"
+                   + (string.IsNullOrEmpty(extra) ? "" : " " + extra);
+        Write("INF", "startup", text, AppEvents.StartupCheckpoint);
+        AppDiagnostics.Checkpoint(name, elapsedMs, RunId);
+    }
 
     public static void Error(string category, string message, Exception? ex = null, bool includeStack = false)
     {
@@ -67,7 +82,7 @@ public static class AppLogger
         }
     }
 
-    private static void Write(string level, string category, string message)
+    private static void Write(string level, string category, string message, int eventId = 0)
     {
         lock (Gate)
         {
@@ -75,7 +90,8 @@ public static class AppLogger
             {
                 Directory.CreateDirectory(LogDirectory);
                 RotateIfNeeded();
-                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{LogRedaction.SanitizeToken(category)}] {Redact(message)}\n";
+                var evt = eventId > 0 ? $" [evt={eventId}]" : "";
+                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{LogRedaction.SanitizeToken(category)}]{evt} {Redact(message)}\n";
                 File.AppendAllText(LogFilePath, line);
             }
             catch (Exception)

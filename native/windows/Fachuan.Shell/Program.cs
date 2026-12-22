@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
@@ -9,9 +10,16 @@ public static class Program
 {
     private const string SingleInstanceKey = "top.xlaw.fachuan.main";
 
+    /// <summary>Monotonic timestamp captured at the very start of Main (for startup checkpoints).</summary>
+    public static long StartupT0 { get; private set; }
+
+    public static double ElapsedMs => Stopwatch.GetElapsedTime(StartupT0).TotalMilliseconds;
+
     [STAThread]
     public static void Main(string[] args)
     {
+        StartupT0 = Stopwatch.GetTimestamp();
+        using var startupActivity = AppDiagnostics.StartStartupActivity();
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             var ex = e.ExceptionObject as Exception;
@@ -58,7 +66,8 @@ public static class Program
         try
         {
             var version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown";
-            AppLogger.Info("app", $"Fachuan.Shell {version} starting on {Environment.OSVersion.VersionString} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})");
+            AppLogger.Checkpoint("main_entry", ElapsedMs,
+                $"version={version} os={Environment.OSVersion.VersionString} arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}");
         }
         catch (Exception)
         {

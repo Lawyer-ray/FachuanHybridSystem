@@ -221,6 +221,7 @@ public sealed partial class WebTabView : UserControl
             await PushTokensAsync();
             _ready = true;
             AppLogger.Info("web", $"WebView2 ready (runtime {runtimeVersion})");
+            AppLogger.Checkpoint("webview_ready", Fachuan.Shell.Program.ElapsedMs, $"runtime={runtimeVersion}");
             var initialUrl = _pendingUrl ?? _webUrl;
             _pendingUrl = null;
             _needsNavigate = false;

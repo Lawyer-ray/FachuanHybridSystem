@@ -40,10 +40,10 @@ public sealed partial class MainWindow : Window
     {
         // Start the settings disk read off the UI thread and overlap it with XAML parsing.
         var settingsTask = AppSettings.LoadAsync();
-        AppLogger.Info("window", "MainWindow ctor begin");
+        AppLogger.Checkpoint("window_ctor_begin", Program.ElapsedMs);
         InitializeComponent();
         ScreenReaderService.Attach(LiveRegion);
-        AppLogger.Info("window", "MainWindow InitializeComponent done");
+        AppLogger.Checkpoint("window_xaml_loaded", Program.ElapsedMs);
         Title = "法穿SI Copilot";
 
         _settings = settingsTask.GetAwaiter().GetResult();
@@ -103,7 +103,7 @@ public sealed partial class MainWindow : Window
 
         WireViews();
         _notifications.Initialize();
-        AppLogger.Info("window", "MainWindow ctor complete");
+        AppLogger.Checkpoint("window_ctor_complete", Program.ElapsedMs);
         AppLogger.RunSafe(InitializeAsync, "init");
     }
 
@@ -270,6 +270,7 @@ public sealed partial class MainWindow : Window
         {
             if (done || !RootGrid.IsLoaded) return;
             done = true;
+            AppLogger.Checkpoint("first_frame", Program.ElapsedMs, "frame=rendered");
             Cleanup();
             tcs.TrySetResult();
         }
@@ -291,6 +292,7 @@ public sealed partial class MainWindow : Window
             {
                 if (done) return;
                 done = true;
+                AppLogger.Checkpoint("first_frame", Program.ElapsedMs, "frame=timeout");
                 Cleanup();
                 tcs.TrySetResult();
             });
@@ -358,6 +360,7 @@ public sealed partial class MainWindow : Window
         StreamingIndicator.Visibility = Visibility.Collapsed;
         UpdateTaskbarProgress(false);
         LoginView.FocusFirst();
+        AppLogger.Checkpoint("login_shown", Program.ElapsedMs);
     }
 
     private void EnterMain(LawyerUser user)
@@ -374,6 +377,7 @@ public sealed partial class MainWindow : Window
         SidebarView.SetUser(name, Initial(name));
         ShowBotTab();
         BotView.FocusComposer();
+        AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
 
@@ -398,6 +402,7 @@ public sealed partial class MainWindow : Window
         _lastSidebarActiveId = store.ActiveSessionId;
         SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
         BotView.RefreshAll();
+        AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
     }
 
     private void ShowBotTab()
