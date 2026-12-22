@@ -367,8 +367,10 @@ public class CopilotStoreTests
         api.Sessions.Add(new AgentSession { SessionId = "s-4" });
         await store.SelectSessionAsync("s-4");
         Assert.NotNull(store.LastError);
+        Assert.NotNull(store.ErrorMessage);
         await store.SelectSessionAsync("s-2");
         Assert.Null(store.LastError);
+        Assert.Null(store.ErrorMessage);
     }
 
     [Fact]

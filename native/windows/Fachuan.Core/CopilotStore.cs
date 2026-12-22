@@ -151,7 +151,9 @@ public sealed class CopilotStore : IDisposable
     private void SetError(string? message, string? code = null)
     {
         LastError = message;
-        if (message != null) ErrorMessage = message;
+        // Keep ErrorMessage consistent with LastError: clearing an error must not leave the old
+        // text behind in the public ErrorMessage property.
+        ErrorMessage = message;
         _ = code;
     }
 
