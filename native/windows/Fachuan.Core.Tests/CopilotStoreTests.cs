@@ -480,6 +480,26 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task AnswerAsync_DoubleSubmit_SendsOneRequest()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.PendingQuestions.Add(new PendingQuestion
+        {
+            QuestionId = "q-1",
+            SessionId = "s-1",
+            Questions = new List<QuestionSpec> { new() { Question = "Q?", Options = new List<QuestionOption>() } },
+        });
+        await store.SelectSessionAsync("s-1");
+        await store.LoadPendingAsync();
+        Assert.Single(store.Questions);
+        await store.AnswerAsync("q-1", new List<QuestionAnswerItem>(), false);
+        await store.AnswerAsync("q-1", new List<QuestionAnswerItem>(), true);
+        Assert.Equal(1, api.AnswerQuestionCalls);
+        Assert.Empty(store.Questions);
+    }
+
+    [Fact]
     public async Task ApproveAsync_DoubleSubmit_SendsOneRequest()
     {
         var (store, api, _) = Make();
@@ -489,8 +509,9 @@ public class CopilotStoreTests
         await store.LoadPendingAsync();
         Assert.Single(store.Approvals);
         await store.ApproveAsync("ap-1", true, null);
-        // Second submit of the same id is ignored (already removed -> snapshot empty -> refresh keeps it gone).
+        // Second (sequential) submit of the already-removed id is ignored before any API call.
         await store.ApproveAsync("ap-1", false, "no");
+        Assert.Equal(1, api.DecideApprovalCalls);
         Assert.Empty(store.Approvals);
     }
 

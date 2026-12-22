@@ -140,21 +140,37 @@ public class AuthTests
     [Fact]
     public async Task LogoutAndRefreshCommit_AreOrdered_TokenNeverResurrects()
     {
-        // Slow Save on the credential store: refresh commits (Save) while logout runs in between;
-        // after both finish the store must be empty and the last notification must be null.
+        // True interleaving: async HTTP gate lets the refresh reach Save, which signals and blocks;
+        // LogoutAsync then blocks on _stateLock until Save is released. After both finish the store
+        // must be empty and the last notification null.
         long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
         var store = new SlowSaveCredentialStore();
         store.Save(new TokenPair { Access = Jwt(exp - 10), Refresh = "r1" });
-        var http = new FakeHttp((req, _) => FakeHttp.Json(200, $"{{\"access\":\"{Jwt(exp)}\",\"refresh\":\"r2\"}}"));
+        var httpGate = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var http = new FakeHttp((req, _) =>
+            req.RequestUri!.AbsolutePath.EndsWith("/token/refresh")
+                ? httpGate.Task
+                : Task.FromResult(FakeHttp.Json(404, "{}")));
         var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
         var pairs = new List<TokenPair?>();
-        auth.TokenChanged += pair => pairs.Add(pair);
-        var refresh = auth.RefreshTokensAsync();
+        auth.TokenChanged += pair => { lock (pairs) pairs.Add(pair); };
         store.BlockNextSave();
-        await Task.Delay(30);
-        await auth.LogoutAsync();
-        store.ReleaseSave();
-        try { await refresh; } catch (FachuanException) { }
+        var refresh = auth.RefreshTokensAsync();
+        Assert.False(refresh.IsCompleted);
+        httpGate.SetResult(FakeHttp.Json(200, $"{{\"access\":\"{Jwt(exp)}\",\"refresh\":\"r2\"}}"));
+        await store.SaveEntered.WaitAsync(TimeSpan.FromSeconds(5));
+        var logoutStarted = new ManualResetEventSlim(false);
+        var logout = Task.Factory.StartNew(async () =>
+        {
+            logoutStarted.Set();
+            await auth.LogoutAsync();
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+        Assert.True(logoutStarted.Wait(TimeSpan.FromSeconds(2)), "logout thread did not start");
+        await Task.Delay(100);
+        Assert.False(logout.IsCompleted, "LogoutAsync should block on _stateLock while Save is in progress");
+        Assert.True(store.ReleaseSave(), "save gate was not armed");
+        await logout.WaitAsync(TimeSpan.FromSeconds(5));
+        try { await refresh.WaitAsync(TimeSpan.FromSeconds(5)); } catch (FachuanException) { }
         Assert.Null(store.Load());
         Assert.NotEmpty(pairs);
         Assert.Null(pairs[^1]);
@@ -163,16 +179,104 @@ public class AuthTests
     private sealed class SlowSaveCredentialStore : ICredentialStore
     {
         private readonly MemoryCredentialStore _inner = new();
-        private TaskCompletionSource? _saveGate;
-        public void BlockNextSave() => _saveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        public void ReleaseSave() => _saveGate?.TrySetResult();
+        private readonly object _gate = new();
+        private TaskCompletionSource _saveEntered = NewSignal();
+        private ManualResetEventSlim? _saveGate;
+        private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task SaveEntered { get { lock (_gate) return _saveEntered.Task; } }
+        public void BlockNextSave()
+        {
+            lock (_gate) { _saveGate = new ManualResetEventSlim(false); _saveEntered = NewSignal(); }
+        }
+        public bool ReleaseSave()
+        {
+            lock (_gate)
+            {
+                if (_saveGate is not { } gate) return false;
+                _saveGate = null;
+                gate.Set();
+                return true;
+            }
+        }
         public TokenPair? Load() => _inner.Load();
         public void Save(TokenPair tokens)
         {
-            if (_saveGate is { } gate) { gate.Task.Wait(2000); _saveGate = null; }
+            ManualResetEventSlim? gate;
+            TaskCompletionSource entered;
+            lock (_gate) { gate = _saveGate; entered = _saveEntered; }
+            if (gate != null)
+            {
+                entered.TrySetResult();
+                _ = gate.Wait(TimeSpan.FromSeconds(5)); // bounded: a regression fails fast instead of hanging
+            }
             _inner.Save(tokens);
         }
         public void Clear() => _inner.Clear();
+    }
+
+    [Fact]
+    public async Task SaveFailure_DoesNotBlockLoginOrNotification()
+    {
+        var store = new ThrowingCredentialStore { ThrowOnSave = true };
+        var http = new FakeHttp((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/token/pair" => FakeHttp.Json(200, "{\"access\":\"a1\",\"refresh\":\"r1\"}"),
+            "/api/v1/organization/me" => FakeHttp.Json(200, "{\"id\":1,\"username\":\"u1\"}"),
+            _ => FakeHttp.Json(404, "{}"),
+        });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+        TokenPair? notified = null;
+        auth.TokenChanged += p => notified = p;
+        var user = await auth.LoginAsync("u1", "pw");
+        Assert.Equal("u1", user.Username);
+        Assert.Equal("a1", notified?.Access);
+    }
+
+    [Fact]
+    public async Task Logout_ClearFailure_StillNotifiesNullAndSurfacesStorageError()
+    {
+        var store = new ThrowingCredentialStore { ThrowOnClear = true };
+        store.Seed(new TokenPair { Access = "a", Refresh = "r" });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += p => pairs.Add(p);
+        var ex = await Assert.ThrowsAsync<FachuanException>(() => auth.LogoutAsync());
+        Assert.Equal(ErrorKind.Storage, ex.Kind);
+        Assert.Contains(pairs, p => p == null);
+    }
+
+    [Fact]
+    public async Task UnauthorizedClearFailure_StillNotifiesNullAndKeepsUnauthorized()
+    {
+        long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+        var store = new ThrowingCredentialStore { ThrowOnClear = true };
+        store.Seed(new TokenPair { Access = Jwt(exp - 10), Refresh = "r1" });
+        var http = new FakeHttp((_, _) => FakeHttp.Json(401, "{}"));
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += p => pairs.Add(p);
+        var ex = await Assert.ThrowsAsync<FachuanException>(() => auth.RefreshTokensAsync());
+        Assert.Equal(ErrorKind.Unauthorized, ex.Kind);
+        Assert.Contains(pairs, p => p == null);
+    }
+
+    private sealed class ThrowingCredentialStore : ICredentialStore
+    {
+        private TokenPair? _pair;
+        public bool ThrowOnSave { get; set; }
+        public bool ThrowOnClear { get; set; }
+        public void Seed(TokenPair pair) => _pair = new TokenPair { Access = pair.Access, Refresh = pair.Refresh };
+        public TokenPair? Load() => _pair;
+        public void Save(TokenPair tokens)
+        {
+            if (ThrowOnSave) throw new IOException("disk full");
+            _pair = new TokenPair { Access = tokens.Access, Refresh = tokens.Refresh };
+        }
+        public void Clear()
+        {
+            if (ThrowOnClear) throw new IOException("locked");
+            _pair = null;
+        }
     }
 
     [Fact]

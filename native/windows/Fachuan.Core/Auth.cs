@@ -16,6 +16,8 @@ public interface ITokenStore
 
 /// <summary>
 /// Persistent credential storage. Production: DPAPI-encrypted file; tests: memory.
+/// Save implementations must update any in-memory copy before writing to disk: the app treats
+/// Save as best-effort so a failed write never blocks login/refresh.
 /// </summary>
 public interface ICredentialStore
 {
@@ -256,19 +258,19 @@ public sealed class AuthManager : ITokenStore, IDisposable
         // refresh/login commit, so a late refresh Save can never resurrect tokens after logout
         // (and subscribers never see pair-after-null out of order). Handlers must not call back
         // into AuthManager synchronously (they enqueue to the UI thread).
+        FachuanException? clearError;
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
             _lastRefreshError = null; // stale errors from the previous session must not leak into waiters
-            try
-            {
-                _store.Clear();
-            }
-            catch (Exception)
-            {
-                // Never let a credential-store I/O error skip the logout notification.
-            }
+            clearError = TryStore(_store.Clear);
             Notify(null);
+        }
+        if (clearError != null)
+        {
+            // The credential file could not be removed: tell the caller so it can warn the user
+            // (a leftover file would silently restore the session on next launch).
+            throw clearError;
         }
         return Task.CompletedTask;
     }
@@ -366,7 +368,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
                         if (e.Kind == ErrorKind.Unauthorized && _store.Load() is { } now && now.Refresh == observed.Refresh)
                         {
                             _epoch = unchecked(_epoch + 1);
-                            _store.Clear();
+                            _ = TryStore(_store.Clear); // token already rejected server-side: keep Unauthorized
                             Notify(null);
                         }
                     }
@@ -387,18 +389,9 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 // discard the refreshed pair without saving) or this commit wins and a later
                 // logout clears it afterwards.
                 if (_epoch != startEpoch) throw FachuanException.Cancelled();
-                try
-                {
-                    _store.Save(pair);
-                }
-                catch (Exception e)
-                {
-                    // Record the storage failure for waiters and surface it as a FachuanException
-                    // (Store callers only catch FachuanException).
-                    var storageError = FachuanException.Network("凭证保存失败: " + e.GetType().Name);
-                    RecordRefreshResult(storageError);
-                    throw storageError;
-                }
+                // Best-effort persistence: FileCredentialStore updates its in-memory copy first, so
+                // the refreshed pair stays usable for this session even if the disk write failed.
+                _ = TryStore(() => _store.Save(pair));
                 RecordRefreshResult(null);
                 Notify(pair);
             }
@@ -504,16 +497,21 @@ public sealed class AuthManager : ITokenStore, IDisposable
         {
             _epoch = unchecked(_epoch + 1);
             _lastRefreshError = null;
-            try
-            {
-                _store.Save(pair);
-            }
-            catch (Exception)
-            {
-                // Persistence failure must not leave subscribers stale: the in-memory/auth state
-                // moves on and listeners are notified; the next Save can retry.
-            }
+            _ = TryStore(() => _store.Save(pair)); // persist best-effort; Never leave subscribers stale
             Notify(pair);
+        }
+    }
+
+    private static FachuanException? TryStore(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (Exception)
+        {
+            return FachuanException.Storage();
         }
     }
 

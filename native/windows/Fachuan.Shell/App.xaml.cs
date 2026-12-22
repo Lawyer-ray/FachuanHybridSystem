@@ -38,10 +38,11 @@ public partial class App : Application
         UnhandledException += (_, args) =>
         {
             AppLogger.Error("crash", $"XAML UnhandledException: {args.Message}", args.Exception, includeStack: true);
-            var trail = AppLogger.DumpBreadcrumbs();
-            if (trail.Length > 0)
+            // One log line per breadcrumb: LogRedaction folds newlines into spaces, so a single
+            // concatenated message would be unreadable.
+            foreach (var crumb in AppLogger.DumpBreadcrumbs().Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
-                AppLogger.Error("crash", "recent actions:\n" + trail);
+                AppLogger.Error("crash", "recent action: " + crumb);
             }
             // Do not set args.Handled (the process is expected to terminate); show the log path
             // with a native message box when interactive so the user knows where to look.

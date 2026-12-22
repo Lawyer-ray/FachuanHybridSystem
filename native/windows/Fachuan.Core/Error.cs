@@ -7,6 +7,7 @@ public enum ErrorKind
     InvalidResponse,
     Network,
     Cancelled,
+    Storage,
 }
 
 /// <summary>
@@ -42,6 +43,9 @@ public sealed class FachuanException : Exception
 
     public static FachuanException Cancelled() =>
         new(ErrorKind.Cancelled, "已取消");
+
+    public static FachuanException Storage() =>
+        new(ErrorKind.Storage, "凭证存储失败");
 
     private static string? Truncate(string? value, int max)
     {

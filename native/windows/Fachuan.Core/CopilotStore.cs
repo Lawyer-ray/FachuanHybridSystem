@@ -765,6 +765,9 @@ public sealed class CopilotStore : IDisposable
     {
         lock (_lock)
         {
+            // A stale card / duplicate click after the approval was already removed must not call
+            // the API again; in-flight de-dup handles concurrent double submits.
+            if (!Approvals.Any(a => a.ApprovalId == approvalId)) return;
             if (!_inflightDecisions.Add("a:" + approvalId)) return; // double-click / duplicate submit
         }
         try
@@ -797,6 +800,7 @@ public sealed class CopilotStore : IDisposable
     {
         lock (_lock)
         {
+            if (!Questions.Any(q => q.QuestionId == questionId)) return;
             if (!_inflightDecisions.Add("q:" + questionId)) return; // double-click / duplicate submit
         }
         try
