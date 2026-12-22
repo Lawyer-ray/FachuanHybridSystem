@@ -314,6 +314,12 @@ impl UiRefs {
         let toast = libadwaita::Toast::new(trimmed);
         toast.set_timeout(4);
         self.toast_overlay.add_toast(toast);
+        // Toast 不抢焦点，补一次读屏播报。
+        crate::a11y::announce_status(
+            &self.toast_overlay,
+            trimmed,
+            gtk4::AccessibleAnnouncementPriority::Medium,
+        );
     }
 
     fn on_logged_out(&self) {
@@ -424,8 +430,17 @@ impl UiRefs {
         let dismissed = self.dismissed_error.borrow().clone();
         match error {
             Some(message) if Some(&message) != dismissed.as_ref() => {
+                let was_revealed = self.error_banner.is_revealed();
                 self.error_banner.set_title(&message);
                 self.error_banner.set_revealed(true);
+                // 只在 banner 由隐藏变显示（跃变）时播报，避免每次 refresh 重复打扰。
+                if !was_revealed {
+                    crate::a11y::announce_status(
+                        &self.error_banner,
+                        &message,
+                        gtk4::AccessibleAnnouncementPriority::High,
+                    );
+                }
             }
             _ => {
                 if error.is_none() {

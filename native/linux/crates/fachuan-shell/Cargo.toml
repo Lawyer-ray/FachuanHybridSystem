@@ -9,7 +9,8 @@ fachuan-core = { path = "../fachuan-core" }
 # runs on both Ubuntu 24.04 LTS and Ubuntu 26.04 LTS (plus Debian 13 & Flatpak).
 gtk4 = { version = "0.11", features = ["v4_14"] }
 webkit6 = { version = "0.6", features = ["v2_44"] }
-libadwaita = { version = "0.9", features = ["v1_5"] }
+# gtk_v4_10 让 AdwToastOverlay/Banner 等暴露 gtk::Accessible，供 a11y::announce_status 使用。
+libadwaita = { version = "0.9", features = ["v1_5", "gtk_v4_10"] }
 glib = "0.22"
 async-channel.workspace = true
 tokio.workspace = true

@@ -842,6 +842,22 @@ impl MessageList {
         let was_streaming = live.streaming.replace(message.streaming);
         live.target_text.replace(message.content.clone());
 
+        // 流式期间不逐字播报，只在「流式中 → 结束」这一刻播报完成/中断。
+        if let Some(text) =
+            fachuan_core::message_actions::MessageActions::streaming_completion_announcement(
+                was_streaming,
+                message.streaming,
+                message.failed,
+                message.truncated,
+            )
+        {
+            crate::a11y::announce_status(
+                &live.content_box,
+                text,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+        }
+
         if !message.streaming {
             // Stream settled: flush full final Markdown immediately.
             let needs_final = *live.rendered_text.borrow() != message.content
