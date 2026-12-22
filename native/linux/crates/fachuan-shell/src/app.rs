@@ -1398,6 +1398,8 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
                 user.is_some(),
                 ui.in_main.get(),
             ) {
+                // 丢弃路径原先无痕：补一条日志，记下来源与用户当下是否已登录。
+                tracing::warn!(?origin, user_present = user.is_some(), "dropping stale RestoreDone");
                 // 标志只在吞掉被取消的那条启动恢复结果时复位；WebBridge 结果不影响标志。
                 if origin == RestoreOrigin::Startup && ui.restore_cancelled.get() {
                     ui.restore_cancelled.set(false);
@@ -1438,7 +1440,9 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             if signed_in {
                 // 取消恢复后迟到的签入通知（access 过期刷新成功）不得把用户拉回主界面（UX-216）；
                 // 只把 token 交给 Web 页，`restore_cancelled` 留给下一次显式登录动作清。
-                if ui.restore_cancelled.get() && !ui.in_main.get() {
+                // 只需看 `restore_cancelled`：不变量 `restore_cancelled ⇒ !in_main`
+                // （`show_main` 清标志并置 `in_main`，`show_login` 清 `in_main`），`!in_main` 是死条件。
+                if ui.restore_cancelled.get() {
                     ui.apply_web_tokens_if_any();
                     return;
                 }

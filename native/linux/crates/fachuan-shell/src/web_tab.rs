@@ -121,7 +121,7 @@ impl WebTab {
                                 let user = auth.restore_session().await;
                                 let tokens = auth.current_tokens().await;
                                 // 这里的恢复是显式 Web 登录的延续，标记来源为 WebBridge，
-                                // 不会「取消恢复」标志吞掉（UX-216c）。
+                                // 不会被「取消恢复」标志吞掉（UX-216c）。
                                 let _ = ui_tx
                                     .send(UiEvent::RestoreDone {
                                         user,
