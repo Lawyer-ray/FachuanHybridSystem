@@ -8,16 +8,15 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-try:
-    from plugins.court_automation import filing
-except ImportError:
-    pytest.skip("court_automation plugin not installed", allow_module_level=True)
+_HAS_PLUGIN = importlib.util.find_spec("plugins.court_automation") is not None
+if not _HAS_PLUGIN:  # pragma: no cover - CI 无子模块时走这里
+    pytest.skip("backend/plugins 子模块未检出，跳过 court_automation 测试", allow_module_level=True)
 
 
 def _party(status: str) -> SimpleNamespace:

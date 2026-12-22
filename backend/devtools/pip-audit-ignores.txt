@@ -33,3 +33,10 @@
 CVE-2026-126190 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 选择器全为硬编码常量，不接受外部 selector；修复 4.0.0
 CVE-2026-126191 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；ReDoS 需攻击者可控的选择器串；修复 3.0.2
 CVE-2026-126193 | soupsieve@2.10 | Medium | 2026-11-14 | 2027-02-28 | active | 同上；无界递归需深层恶意选择器；修复 3.0.2
+
+# ===== 2026-12-22 批次（上游当日新发 pillow advisory，打挂全仓 CI）=====
+# 命中面核验：全仓 `ImageMath` 0 处调用；Pillow 用法仅 Image.open/rotate/save/convert
+#   （image_rotation / OCR 预处理 / chat_records 导出 / captcha），
+#   ImageMath 的整数除法/取模不在任何调用链上，无 INT32_MIN / -1 硬件异常入口。
+# 复评：上游发布修复版后随依赖升级清退；当前 PyPI 最新仍为 13.0.0（advisory 覆盖 <=13.0.0）。
+CVE-2026-137940 | pillow@13.0.0 | Medium | 2026-12-22 | 2027-03-31 | active | ImageMath 整数除法/取模硬件异常；全仓无 ImageMath 调用，无触发入口；修复版未发布
