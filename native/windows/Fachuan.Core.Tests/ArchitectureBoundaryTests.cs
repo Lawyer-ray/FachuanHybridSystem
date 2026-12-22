@@ -98,8 +98,10 @@ public class ArchitectureBoundaryTests
         var catalogSrc = File.ReadAllText(catalogPath);
         var mainCs = File.ReadAllText(mainCsPath);
 
+        // Match both self-closing and paired KeyboardAccelerator elements; modifiers are compared
+        // as a set in a fixed Ctrl,Alt,Shift order so XAML attribute order never causes false drift.
         var gestures = new HashSet<string>(StringComparer.Ordinal);
-        foreach (Match m in Regex.Matches(xaml, @"<KeyboardAccelerator\s+([^>]*?)/>"))
+        foreach (Match m in Regex.Matches(xaml, @"<KeyboardAccelerator\b([^>]*?)(?:/>|>\s*</KeyboardAccelerator>)"))
         {
             var attrs = m.Groups[1].Value;
             var keyMatch = Regex.Match(attrs, @"Key=""([^""]+)""");
@@ -107,8 +109,19 @@ public class ArchitectureBoundaryTests
             var modMatch = Regex.Match(attrs, @"Modifiers=""([^""]+)""");
             var mods = modMatch.Success ? modMatch.Groups[1].Value : "";
             var key = NormalizeKey(keyMatch.Groups[1].Value);
-            var modPrefix = string.Join("+", mods.Split(',', StringSplitOptions.RemoveEmptyEntries)
-                .Select(x => x.Trim() switch { "Control" => "Ctrl", "Menu" => "Alt", var other => other }));
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var raw in mods.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            {
+                switch (raw.Trim())
+                {
+                    case "Control": set.Add("Ctrl"); break;
+                    case "Menu": set.Add("Alt"); break;
+                    case "Shift": set.Add("Shift"); break;
+                    case "None": break;
+                    case var other when other.Length > 0: set.Add(other); break;
+                }
+            }
+            var modPrefix = string.Join("+", new[] { "Ctrl", "Alt", "Shift" }.Where(set.Contains));
             var gesture = modPrefix.Length > 0 ? $"{modPrefix}+{key}" : key;
             if (gesture == "Ctrl+Shift+Tab") continue; // same handler as Ctrl+Tab
             gestures.Add(gesture);
@@ -125,26 +138,53 @@ public class ArchitectureBoundaryTests
         {
             Assert.True(catalog.Contains(g), $"MainWindow accelerator '{g}' is missing from ShortcutCatalog (F1 table)");
         }
-        // Ctrl+, is registered in code (VirtualKey 0xBC) because XAML has no OemComma.
+        // Reverse check: an F1 entry with no real accelerator is stale documentation. Ctrl+Enter is
+        // scoped to the composer and Ctrl+, is registered in code (VirtualKey 0xBC; XAML has no
+        // OemComma) — both are expected exceptions.
+        var codeRegistered = new HashSet<string>(StringComparer.Ordinal) { "Ctrl+,", "Ctrl+Enter" };
+        foreach (var g in catalog)
+        {
+            Assert.True(gestures.Contains(g) || codeRegistered.Contains(g),
+                $"ShortcutCatalog entry '{g}' has no matching accelerator in MainWindow.xaml/.cs");
+        }
+        Assert.Matches(@"\(Windows\.System\.VirtualKey\)0xBC", mainCs);
         Assert.Contains("Ctrl+,", catalog);
-        Assert.Contains("0xBC", mainCs);
         Assert.Contains("Ctrl+Enter", catalog);
     }
 
-    private static string NormalizeKey(string key) => key switch
+    private static string NormalizeKey(string key)
     {
-        "Number1" => "1",
-        "Number2" => "2",
-        "Number3" => "3",
-        "Number4" => "4",
-        "Number5" => "5",
-        "Number6" => "6",
-        "Number7" => "7",
-        "Number8" => "8",
-        "Number9" => "9",
-        "Left" => "←",
-        "Right" => "→",
-        _ => key,
+        // Special display forms for the catalog's arrow/number labels, otherwise normalize through
+        // the real Windows.System.VirtualKey enum so e.g. "Tab" vs "TAB" can't silently diverge.
+        switch (key)
+        {
+            case "Number1": return "1";
+            case "Number2": return "2";
+            case "Number3": return "3";
+            case "Number4": return "4";
+            case "Number5": return "5";
+            case "Number6": return "6";
+            case "Number7": return "7";
+            case "Number8": return "8";
+            case "Number9": return "9";
+            case "Left": return "←";
+            case "Right": return "→";
+        }
+        // Fachuan.Core.Tests targets net8.0 (no Windows SDK ref), so canonicalize common key
+        // spellings locally; unknown keys pass through unchanged (safer than guessing).
+        foreach (var known in KnownKeys)
+        {
+            if (string.Equals(known, key, StringComparison.OrdinalIgnoreCase)) return known;
+        }
+        return key;
+    }
+
+    private static readonly string[] KnownKeys =
+    {
+        "Tab", "Enter", "Escape", "Space", "Back", "Delete", "Up", "Down", "Left", "Right",
+        "Home", "End", "PageUp", "PageDown", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+        "Number0", "Number1", "Number2", "Number3", "Number4", "Number5", "Number6", "Number7", "Number8", "Number9",
     };
 
     private static string FindRepoRoot()
