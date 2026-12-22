@@ -562,6 +562,7 @@ impl BotTab {
     }
 
     /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
+    /// 在途后台任务可能重复写同一份档案（内容一致），关窗以同步结果为准。
     pub fn flush_drafts(&self) {
         self.save_current_text_to_store();
         self.ctx.store.flush_drafts();
@@ -722,13 +723,17 @@ impl BotTab {
     ///
     /// 先把输入框现状写回 store：这样已有新稿时由 core 拒绝恢复并报错，不会覆盖刚输入的文字。
     fn restore_recoverable_send(&self) {
-        self.schedule_flush_drafts();
+        self.save_current_text_to_store();
         let owner = self.ctx.store.draft_owner();
         let Some(snapshot) = self.ctx.store.recoverable_sends().last().cloned() else {
+            // 无快照也不留下脏状态：刚才写回 store 的文字仍落盘（UX-109c）。
+            self.spawn_flush_if_dirty();
             self.refresh_recovery_banner();
             return;
         };
         self.ctx.store.restore_send(&snapshot.id, &owner);
+        // restore_send 内部已在锁内 flush 当前稿；这里再投递后台任务只为覆盖早退情形（UX-109c）。
+        self.spawn_flush_if_dirty();
         // restore_send 只改 store 状态、不 emit 事件，需手动把文本回填输入框再整体刷新。
         self.sync_composer_from_store();
         self.refresh_ui();
@@ -838,6 +843,11 @@ impl BotTab {
     /// single-flight + latest-wins：在途期间再来变更只置 pending，完成后补刷一次（UX-109b）。
     fn schedule_flush_drafts(&self) {
         self.save_current_text_to_store();
+        self.spawn_flush_if_dirty();
+    }
+
+    /// 只投递当前 store 快照（不再把输入框文本写回 store）：用于 store 已完成锁内 flush 之后（UX-109c）。
+    fn spawn_flush_if_dirty(&self) {
         if self.draft_flush_in_flight.get() {
             self.draft_flush_pending.set(true);
             return;
@@ -850,7 +860,9 @@ impl BotTab {
         let handle = self.ctx.runtime.handle().clone();
         let ui_tx = self.ctx.ui_tx.clone();
         handle.spawn_blocking(move || {
-            let ok = job.run();
+            // 任务 panic 也要把 `ok == false` 发回主线程复位 in-flight（UX-109c）。
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
+            let ok = matches!(outcome, Ok(true));
             let _ = ui_tx.try_send(crate::app::UiEvent::DraftFlushFinished { ok });
         });
     }
@@ -873,7 +885,8 @@ impl BotTab {
     }
 
     fn select_session(&self, session_id: &str) {
-        self.schedule_flush_drafts();
+        // 先把旧会话文本写进旧草稿，再切选中：切选中会触发锁内 flush（UX-109c）。
+        self.save_current_text_to_store();
         {
             let mut state = self.state.borrow_mut();
             state.draft_mode = false;
@@ -900,17 +913,22 @@ impl BotTab {
                 store.finish_selection(&session_id).await;
             });
         }
+        // begin_selection 已在锁内 flush；这里补投递只为覆盖它早退未 flush 的情形（UX-109c）。
+        self.spawn_flush_if_dirty();
         self.refresh_ui();
     }
 
     fn new_draft(&self, scope: SessionScope) {
-        self.schedule_flush_drafts();
+        // 先把旧草稿的输入文本写回 store，再新建草稿（select 内部会锁内 flush，UX-109c）。
+        self.save_current_text_to_store();
         {
             let mut state = self.state.borrow_mut();
             state.draft_mode = true;
             state.selected_scope = scope.clone();
         }
         self.ctx.store.start_draft(scope);
+        // start_draft 已在锁内 flush；早退（草稿本已封存）时由这里补刷（UX-109c）。
+        self.spawn_flush_if_dirty();
         self.sync_composer_from_store();
         self.composer.focus_input();
         self.refresh_ui();

@@ -1541,6 +1541,7 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             ui.handle_deep_link(&uri);
         }
         UiEvent::DraftFlushFinished { ok } => {
+            // `ok == false` 含「写盘失败」与「任务 panic」两种（UX-109c）。
             if !ok {
                 tracing::warn!("草稿后台落盘失败，将在下次变更时重试");
             }
