@@ -84,6 +84,51 @@ public class UpdateCheckTests
     }
 
     [Fact]
+    public async Task CheckAsync_StalledBody_IsBoundedByTimeout()
+    {
+        // Headers arrive immediately, body never completes: the linked CTS (8s) must abort the read
+        // and return Failed("timeout") instead of hanging (HttpClient.Timeout only covers headers
+        // with ResponseHeadersRead).
+        var handler = new StalledBodyHandler();
+        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var r = await UpdateChecker.CheckAsync("https://updates.example.com/latest.json", "1.1.0", "win-x64", http,
+            timeout: TimeSpan.FromMilliseconds(300));
+        sw.Stop();
+        Assert.Equal(UpdateCheckStatus.Failed, r.Status);
+        Assert.Equal("timeout", r.Error);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(3), $"elapsed={sw.Elapsed}");
+    }
+
+    private sealed class StalledBodyHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var content = new StreamContent(new NeverEndingStream());
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = content });
+        }
+    }
+
+    private sealed class NeverEndingStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => 0; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            await Task.Delay(Timeout.Infinite, ct);
+            return 0;
+        }
+    }
+
+    [Fact]
     public void Check_AssetsNullAndCaseInsensitiveRidAndUpToDateFirst()
     {
         var nullAssets = new UpdateManifest { Version = "1.2.0", Assets = null! };

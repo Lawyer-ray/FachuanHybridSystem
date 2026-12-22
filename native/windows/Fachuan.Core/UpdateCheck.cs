@@ -135,18 +135,19 @@ public static class UpdateChecker
     /// <summary>Fetches the manifest (64 KiB cap, 8s timeout) and evaluates it. Never throws.</summary>
     public static async Task<UpdateCheckResult> CheckAsync(
         string? manifestUrl, string currentVersion, string rid, HttpClient? http = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default, TimeSpan? timeout = null)
     {
+        var limit = timeout ?? TimeSpan.FromSeconds(8);
         if (!IsSafeHttpUrl(manifestUrl))
         {
             return new UpdateCheckResult(UpdateCheckStatus.NotConfigured, currentVersion);
         }
         var ownsClient = http == null;
-        var client = http ?? FachuanHttp.CreateClient(TimeSpan.FromSeconds(8));
+        var client = http ?? FachuanHttp.CreateClient(limit);
         // HttpClient.Timeout with ResponseHeadersRead only covers headers; a linked CTS bounds the
         // 64 KiB streaming body read as well so a stalled manifest download cannot hang the check.
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+        timeoutCts.CancelAfter(limit);
         var token = timeoutCts.Token;
         try
         {
