@@ -229,6 +229,17 @@ pub fn parse_blocks(text: &str, streaming: bool) -> Vec<MarkdownBlock> {
     blocks
 }
 
+/// 比较上一次与本次的块序列，返回第一个不同的块下标（UX-113）。
+///
+/// 前缀 `0..idx` 在流式过程中稳定，可复用已建好的 widget；`idx..` 需重建。
+/// 两序列完全相同时返回两者长度的较小值（无需重建）。
+pub fn first_changed_block(prev: &[MarkdownBlock], next: &[MarkdownBlock]) -> usize {
+    prev.iter()
+        .zip(next.iter())
+        .position(|(left, right)| left != right)
+        .unwrap_or_else(|| prev.len().min(next.len()))
+}
+
 /// Parse inline Markdown into styled spans.
 ///
 /// Treats `**` / `*` runs as delimiters regardless of adjacent CJK punctuation
@@ -862,5 +873,26 @@ fn main() {}
             &[vec!["值1".into(), "值\t2".into()]],
         );
         assert_eq!(tsv, "列A\t列B\n值1\t值 2");
+    }
+
+    #[test]
+    fn first_changed_block_finds_first_divergence() {
+        // UX-113：块级增量渲染的 diff 纯函数，覆盖空序列/追加/末块生长/前缀变化/变短。
+        let p = |s: &str| MarkdownBlock::Paragraph(s.to_string());
+        assert_eq!(first_changed_block(&[], &[]), 0);
+        assert_eq!(first_changed_block(&[], &[p("a")]), 0);
+        assert_eq!(first_changed_block(&[p("a")], &[]), 0);
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a"), p("b")]), 2);
+        // 末尾追加一段 → 复用前 2 块
+        assert_eq!(
+            first_changed_block(&[p("a"), p("b")], &[p("a"), p("b"), p("c")]),
+            2
+        );
+        // 末块生长 → 从末块开始重建
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a"), p("bc")]), 1);
+        // 前块变化 → 0
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("x"), p("b")]), 0);
+        // 变短 → 复用较短前缀
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a")]), 1);
     }
 }
