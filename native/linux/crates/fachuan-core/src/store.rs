@@ -271,17 +271,20 @@ pub struct DraftFlushJob {
 }
 
 impl DraftFlushJob {
-    /// 执行写盘（阻塞；不要在 GTK 主线程直接调）。返回 true = 成功或已过期跳过，false = 写盘失败。
+    /// 执行写盘（阻塞当前线程：交互路径请用 `spawn_blocking`，关窗/重启必须同步）。
+    /// 返回 true = 成功或已过期跳过，false = 写盘失败（UX-109）。
     pub fn run(self) -> bool {
+        // 锁序不变量：持 `state` 写锁的线程不得再取 `flush_gate`（job 是 gate → state；
+        // 同步 `DraftBook::flush` 在 state 写锁内直接写盘、不经 gate，故不会成环）。
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        {
-            let state = self.state.read().unwrap_or_else(|error| error.into_inner());
-            // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。
-            if state.drafts.flush_epoch() != self.epoch || !state.drafts.is_active() {
-                return true;
-            }
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。
+        if state.drafts.flush_epoch() != self.epoch || !state.drafts.is_active() {
+            return true;
         }
+        // 读锁罩住整个写盘：与所有持 `state` 写锁的同步写者互斥，epoch 校验与写盘原子。
         let ok = self.storage.write(&self.bytes, &self.account).is_ok();
+        drop(state);
         {
             let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
             state.drafts.finish_flush(self.epoch, ok);
@@ -352,6 +355,8 @@ impl CopilotStore {
         account: AccountNamespace,
         storage: Option<Arc<dyn crate::draft_storage::DraftStorage>>,
     ) {
+        // 先把旧书换出（用临时占位书），刷盘完成后再构造新书：新书的 storage.read
+        // 必须发生在旧书最后一次落盘之后，重复认证（同账号）才不会读到落后存档（UX-109b 修复）。
         let mut previous = {
             let mut state = self.write_state();
             if let Some(handle) = state.stream_abort.take() {
@@ -359,7 +364,10 @@ impl CopilotStore {
             }
             state.current_scope = None;
             state.runs = RunRegistry::new();
-            std::mem::replace(&mut state.drafts, DraftBook::new(account, storage))
+            std::mem::replace(
+                &mut state.drafts,
+                DraftBook::new(AccountNamespace::temporary(), None),
+            )
         };
         // 旧账号最后一次落盘放锁外：写盘 + keyring 不再持 Store 写锁（UX-109）。
         // 用 flush_gate 串行化，避免与在途异步写盘乱序。
@@ -367,6 +375,8 @@ impl CopilotStore {
             let _gate = self.flush_gate.lock().unwrap_or_else(|error| error.into_inner());
             previous.flush();
         }
+        let fresh = DraftBook::new(account, storage);
+        self.write_state().drafts = fresh;
     }
 
     /// Spawn a task on the bound runtime (or the current test runtime).
@@ -712,8 +722,9 @@ impl CopilotStore {
     }
 
     /// 锁内取草稿落盘快照，返回可在锁外执行的任务（UX-109）。
+    /// 只读状态：不触发写锁，避免与在途写盘任务抢锁。
     pub fn begin_flush_drafts(&self) -> Option<DraftFlushJob> {
-        let mut state = self.write_state();
+        let state = self.read_state();
         let plan = state.drafts.begin_flush()?;
         Some(DraftFlushJob {
             state: self.state.clone(),

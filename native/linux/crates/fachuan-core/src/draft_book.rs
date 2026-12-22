@@ -23,6 +23,7 @@
 //! calls `flush()` (store: `flush_drafts()`) on its own debounce, and
 //! `select` / `stage` / `finish` / `invalidate` flush synchronously.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,15 @@ impl Archive {
     fn has_outbox_for(&self, key: &DraftKey) -> bool {
         self.outbox.iter().any(|snapshot| &snapshot.draft.key == key)
     }
+}
+
+/// 草稿落盘的进程级代次：跳 DraftBook 实例（换账号后旧 job 仍在途）也严格单调，
+/// 避免两本新书都从 0 起步的 epoch 相撞（UX-109b 修复）。
+static NEXT_FLUSH_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// 取下一个代次：每次变更 / 换书都拿一个全局唯一值。
+fn next_flush_epoch() -> u64 {
+    NEXT_FLUSH_EPOCH.fetch_add(1, Ordering::Relaxed)
 }
 
 /// 一次落盘的只读快照：锁内准备，写盘在锁外执行（UX-109）。
@@ -504,7 +514,7 @@ impl DraftBook {
     /// 标记存档已变更并推进 flush epoch：任何在途写盘快照由此过期（latest-wins，UX-109）。
     fn mark_dirty(&mut self) {
         self.dirty = true;
-        self.flush_epoch = self.flush_epoch.wrapping_add(1);
+        self.flush_epoch = next_flush_epoch();
     }
 
     pub fn flush_epoch(&self) -> u64 {
@@ -512,7 +522,8 @@ impl DraftBook {
     }
 
     /// 锁内取快照：只有 dirty、有 storage 且处于激活态才返回计划（UX-109）。
-    pub fn begin_flush(&mut self) -> Option<DraftFlushPlan> {
+    /// 只读：在 Store 读锁下即可调用。
+    pub fn begin_flush(&self) -> Option<DraftFlushPlan> {
         if !self.dirty {
             return None;
         }
@@ -562,6 +573,8 @@ impl DraftBook {
     /// Seal everything: flush, then drop subscriptions and the archive.
     pub fn invalidate(&mut self) {
         self.flush();
+        // 推进进程级代次：任何仍在途的旧快照由此失效（UX-109b 修复）。
+        self.flush_epoch = next_flush_epoch();
         self.is_active = false;
         self.storage = None;
         self.in_flight.clear();
@@ -596,6 +609,8 @@ mod tests {
         files: Mutex<Vec<(String, Vec<u8>)>>,
         writes: Mutex<usize>,
         fail_reads: Mutex<bool>,
+        /// 注入写盘失败（模拟 keyring 锁定等异常）。
+        fail_writes: Mutex<bool>,
     }
 
     impl MemoryStorage {
@@ -629,6 +644,11 @@ mod tests {
             data: &[u8],
             account: &AccountNamespace,
         ) -> Result<(), crate::draft_storage::DraftStorageError> {
+            if *self.fail_writes.lock().unwrap() {
+                return Err(crate::draft_storage::DraftStorageError::KeyringLocked(
+                    "系统密钥环已锁定或未授权：测试注入".into(),
+                ));
+            }
             *self.writes.lock().unwrap() += 1;
             let mut files = self.files.lock().unwrap();
             files.retain(|(id, _)| id != account.identifier());
@@ -1034,5 +1054,40 @@ mod tests {
         .expect("utf8");
         assert!(raw.contains("第二稿"), "最新文本必须已落盘");
         assert!(!raw.contains("第一稿"), "旧快照不得覆盖新快照");
+    }
+
+    #[test]
+    fn flush_epoch_is_unique_across_books_and_advances_on_invalidate() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut first = book(storage.clone());
+        first.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = first.owner();
+        first.edit(&owner, |draft| draft.text = "旧书".into());
+        let old_epoch = first.flush_epoch();
+        let mut second = book(storage.clone());
+        second.select(DraftDestination::Local("local-2".into()), Some(&scope_case()));
+        let owner2 = second.owner();
+        second.edit(&owner2, |draft| draft.text = "新书".into());
+        assert_ne!(old_epoch, second.flush_epoch(), "不同 DraftBook 的 epoch 不得相撞");
+        let before_invalidate = second.flush_epoch();
+        second.invalidate();
+        assert_ne!(before_invalidate, second.flush_epoch(), "invalidate 必须推进 epoch");
+    }
+
+    #[test]
+    fn failing_write_keeps_dirty_and_memory_only() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut book = book(storage.clone());
+        book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = book.owner();
+        book.edit(&owner, |draft| draft.text = "写失败也要保住".into());
+        *storage.fail_writes.lock().unwrap() = true;
+        book.flush();
+        assert!(book.memory_only(), "写失败必须回退 memory_only");
+        assert!(book.begin_flush().is_some(), "写失败必须保留 dirty 以便重试");
+        *storage.fail_writes.lock().unwrap() = false;
+        book.flush();
+        assert!(!book.memory_only());
+        assert!(book.begin_flush().is_none(), "重试成功后 dirty 清零");
     }
 }
