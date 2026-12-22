@@ -384,8 +384,7 @@ public sealed partial class BotChatView : UserControl
                 }
                 return true;
             }
-            if (IsGroup || spec.Message == null) return false;
-            var m = spec.Message;
+            if (IsGroup || spec.Message is not { } m) return false;
             if (m.Role == MessageRole.User)
             {
                 return Message == m && ReferenceEquals(ContentRef, m.Content);
