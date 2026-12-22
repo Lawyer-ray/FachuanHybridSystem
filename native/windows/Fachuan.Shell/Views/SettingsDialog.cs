@@ -52,6 +52,8 @@ public static class SettingsDialog
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 8, 0, 0),
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(
+                header, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
             TrackMuted(header);
             return header;
         }
@@ -127,10 +129,8 @@ public static class SettingsDialog
                 Padding = new Thickness(12, 10, 12, 10),
                 Child = body,
             };
-            if (!string.IsNullOrWhiteSpace(title))
-            {
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(border, title);
-            }
+            // Border has no automation peer, so a Border-level Name would never reach UIA; the
+            // card's title TextBlock is what Narrator reads.
             TrackCard(border);
             return border;
         }

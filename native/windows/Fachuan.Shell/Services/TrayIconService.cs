@@ -43,6 +43,10 @@ public sealed class TrayIconService : IDisposable
         }
         catch (Exception ex)
         {
+            // Keep hwnd/dispatcher zeroed so Show()/EnsureVisible() fail closed (allow close) instead
+            // of installing a subclass on a half-initialized service whose clicks go nowhere.
+            _hwnd = IntPtr.Zero;
+            _dispatcher = null;
             AppLogger.Warn("tray", $"Tray init failed: {ex.GetType().Name}");
         }
     }
@@ -171,12 +175,15 @@ public sealed class TrayIconService : IDisposable
                 case NinKeySelect:
                 case WmLeftButtonDblClk:
                     // Defer like the menu commands: never activate/show windows inside the subclass proc.
-                    _dispatcher?.TryEnqueue(() =>
+                    if (_dispatcher == null || !_dispatcher.TryEnqueue(() =>
+                        {
+                            if (_disposed) return;
+                            try { _open(); }
+                            catch (Exception ex) { AppLogger.Warn("tray", $"Open failed: {ex.GetType().Name}"); }
+                        }))
                     {
-                        if (_disposed) return;
-                        try { _open(); }
-                        catch (Exception ex) { AppLogger.Warn("tray", $"Open failed: {ex.GetType().Name}"); }
-                    });
+                        AppLogger.Warn("tray", "Left-click open dropped (dispatcher unavailable)");
+                    }
                     break;
                 case WmContextMenu:
                     ShowContextMenu();

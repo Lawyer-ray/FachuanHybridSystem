@@ -150,7 +150,8 @@ public static class ScreenReaderService
         if (!region.IsLoaded || region.XamlRoot == null)
         {
             // Region not in the tree yet (e.g. window still loading): keep the message and retry
-            // once after a short delay instead of re-queueing at Normal priority immediately.
+            // after a short delay, but only re-queue once the region is actually loaded (so this
+            // never becomes an unbounded ~100ms loop while the window is hidden/not loaded).
             if (_retryScheduled || _queue == null) return;
             _retryScheduled = true;
             var timer = _queue.CreateTimer();
@@ -159,7 +160,10 @@ public static class ScreenReaderService
             timer.Tick += (_, _) =>
             {
                 _retryScheduled = false;
-                ScheduleFlush(DispatcherQueuePriority.Normal);
+                if (_region is { IsLoaded: true, XamlRoot: not null })
+                {
+                    ScheduleFlush(DispatcherQueuePriority.Normal);
+                }
             };
             timer.Start();
             return;
