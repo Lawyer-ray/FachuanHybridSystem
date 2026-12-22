@@ -373,8 +373,44 @@ public static class WindowService
         }
     }
 
+    /// <summary>
+    /// Windows "Transparency effects" (Settings &gt; Personalization &gt; Colors) and Battery Saver:
+    /// when either is off/on, fall back to the opaque theme background instead of Mica/Acrylic.
+    /// </summary>
+    private static bool IsTransparencyAllowed()
+    {
+        try
+        {
+            if (!new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled) return false;
+        }
+        catch (Exception)
+        {
+            // Assume allowed when the API is unavailable.
+        }
+        try
+        {
+            if (Windows.System.Power.PowerManager.EnergySaverStatus == Windows.System.Power.EnergySaverStatus.On)
+            {
+                return false;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return true;
+    }
+
+    /// <summary>Re-evaluates the backdrop after a system transparency / power-saver change.</summary>
+    public static bool RefreshBackdrop(Window window) => TryEnableBackdrop(window);
+
     private static bool TryEnableBackdrop(Window window)
     {
+        if (!IsTransparencyAllowed())
+        {
+            try { window.SystemBackdrop = null; } catch (Exception) { }
+            AppLogger.Info("window", "Transparency disabled (effects off / battery saver); using solid theme background");
+            return false;
+        }
         // MicaBackdrop silently degrades to a solid color on Windows 10 instead of throwing,
         // so probe the controllers first (WinUI-Gallery SampleBuiltInSystemBackdropsWindow).
         try

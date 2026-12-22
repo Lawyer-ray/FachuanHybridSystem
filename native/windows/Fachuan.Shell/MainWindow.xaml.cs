@@ -37,6 +37,9 @@ public sealed partial class MainWindow : Window
     private bool _closed;
     private NotificationActivation? _pendingNotification;
     private string? _approvalToastSessionId;
+    private Windows.UI.ViewManagement.UISettings? _uiSettings;
+    private Windows.Foundation.TypedEventHandler<Windows.UI.ViewManagement.UISettings, object>? _uiSettingsHandler;
+    private EventHandler<object>? _energySaverHandler;
 
     public MainWindow()
     {
@@ -82,6 +85,19 @@ public sealed partial class MainWindow : Window
             ApplyRootBackground();
             ScheduleBotRefresh();
         };
+        try
+        {
+            // UISettings must be created on the UI thread; keep the instance for event unsubscribe.
+            _uiSettings = new Windows.UI.ViewManagement.UISettings();
+            _uiSettingsHandler = (_, _) => OnSystemBackdropSettingChanged();
+            _uiSettings.AdvancedEffectsEnabledChanged += _uiSettingsHandler;
+            _energySaverHandler = (_, _) => OnSystemBackdropSettingChanged();
+            Windows.System.Power.PowerManager.EnergySaverStatusChanged += _energySaverHandler;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("window", $"Backdrop setting watchers unavailable ({ex.GetType().Name})");
+        }
 
         Activated += (_, args) =>
         {
@@ -101,6 +117,22 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            try
+            {
+                if (_uiSettings != null && _uiSettingsHandler != null)
+                {
+                    _uiSettings.AdvancedEffectsEnabledChanged -= _uiSettingsHandler;
+                }
+            }
+            catch (Exception) { }
+            try
+            {
+                if (_energySaverHandler != null)
+                {
+                    Windows.System.Power.PowerManager.EnergySaverStatusChanged -= _energySaverHandler;
+                }
+            }
+            catch (Exception) { }
             WindowService.SavePlacement(this, _settings);
             _theme.Detach();
             ScreenReaderService.Detach();
@@ -143,6 +175,18 @@ public sealed partial class MainWindow : Window
     /// RootGrid stays transparent so Mica/Acrylic shows through; when no system backdrop
     /// is supported (e.g. Windows 10 without Acrylic), paint an opaque themed fallback.
     /// </summary>
+    private void OnSystemBackdropSettingChanged()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(OnSystemBackdropSettingChanged);
+            return;
+        }
+        if (_closed) return;
+        _hasSystemBackdrop = WindowService.RefreshBackdrop(this);
+        ApplyRootBackground();
+    }
+
     private void ApplyRootBackground()
     {
         if (_hasSystemBackdrop)
