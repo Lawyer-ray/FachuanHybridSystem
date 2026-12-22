@@ -158,9 +158,25 @@ public sealed partial class WebTabView : UserControl
                 _needsClearCookiesOnInit = true;
                 return;
             }
-            WebView.CoreWebView2.CookieManager.DeleteAllCookies();
-            await WebView.CoreWebView2.ExecuteScriptAsync(
-                "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+            // Prefer ClearBrowsingData (cookies + all DOM storage incl. IndexedDB/CacheStorage/
+            // service workers); fall back to the cookie + 2-key localStorage wipe on old runtimes.
+            var cleared = false;
+            try
+            {
+                await WebView.CoreWebView2.Profile.ClearBrowsingDataAsync(
+                    CoreWebView2BrowsingDataKinds.Cookies | CoreWebView2BrowsingDataKinds.AllDomStorage);
+                cleared = true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("web", $"ClearBrowsingData unavailable: {ex.GetType().Name}");
+            }
+            if (!cleared)
+            {
+                WebView.CoreWebView2.CookieManager.DeleteAllCookies();
+                await WebView.CoreWebView2.ExecuteScriptAsync(
+                    "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+            }
             WebView.CoreWebView2.Navigate("about:blank");
         }
         catch (Exception ex)
@@ -197,6 +213,10 @@ public sealed partial class WebTabView : UserControl
                 core.NavigationStarting -= OnNavigationStarting;
                 core.NavigationCompleted -= OnNavigationCompleted;
                 core.ProcessFailed -= OnProcessFailed;
+                core.PermissionRequested -= OnPermissionRequested;
+                core.DownloadStarting -= OnDownloadStarting;
+                core.ServerCertificateErrorDetected -= OnServerCertificateErrorDetected;
+                core.BasicAuthenticationRequested -= OnBasicAuthenticationRequested;
             }
         }
         catch (Exception)
@@ -324,6 +344,13 @@ public sealed partial class WebTabView : UserControl
                 }
             }
             core.Settings.IsStatusBarEnabled = false;
+            // Security baseline (Release): no DevTools / Inspect entry points (tokens live in
+            // localStorage + non-HttpOnly cookies). Host objects are unused -> disallow; autofill
+            // and SmartScreen URL reputation off for law-firm data minimization (w16-webview2 F2/F12).
+            core.Settings.AreDevToolsEnabled = AppDiagnostics.Enabled || System.Diagnostics.Debugger.IsAttached;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.Settings.IsReputationCheckingRequired = false;
             if (!_eventsAttached)
             {
                 core.WebMessageReceived += OnWebMessageReceived;
@@ -331,6 +358,10 @@ public sealed partial class WebTabView : UserControl
                 core.NavigationStarting += OnNavigationStarting;
                 core.NavigationCompleted += OnNavigationCompleted;
                 core.ProcessFailed += OnProcessFailed;
+                core.PermissionRequested += OnPermissionRequested;
+                core.DownloadStarting += OnDownloadStarting;
+                core.ServerCertificateErrorDetected += OnServerCertificateErrorDetected;
+                core.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
                 _eventsAttached = true;
             }
 
@@ -477,7 +508,17 @@ public sealed partial class WebTabView : UserControl
         if (!IsAllowedWebUrl(args.Uri))
         {
             args.Cancel = true;
-            LaunchExternal(args.Uri);
+            // Only hand off to the system browser when the user actually clicked/navigated and the
+            // target is not the result of a redirect: script-driven location changes or redirect
+            // chains must not silently spawn the default browser.
+            if (args.IsUserInitiated && !args.IsRedirected)
+            {
+                LaunchExternal(args.Uri);
+            }
+            else
+            {
+                AppLogger.Info("web", "Blocked non-user-initiated external navigation");
+            }
         }
     }
 
@@ -492,6 +533,15 @@ public sealed partial class WebTabView : UserControl
             return;
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+        // 4xx/5xx come back as IsSuccess=false with a plain "Unknown" WebErrorStatus; show the
+        // real HTTP status instead of masking the server's response as "未知错误".
+        var status = args.HttpStatusCode;
+        if (status >= 400)
+        {
+            AppLogger.Warn("web", $"Navigation failed: HTTP {status}");
+            ShowError($"页面加载失败：服务器返回 HTTP {status}。请稍后重试或联系管理员。");
+            return;
+        }
         AppLogger.Warn("web", $"Navigation failed: {args.WebErrorStatus}");
         ShowError($"页面加载失败：{WebErrorText(args.WebErrorStatus)}。请检查网络或后端服务后重试。");
     }
@@ -606,6 +656,12 @@ public sealed partial class WebTabView : UserControl
     private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
+        if (!args.IsUserInitiated)
+        {
+            // Scripts calling window.open() without a user gesture are dropped entirely.
+            AppLogger.Info("web", "Blocked non-user-initiated window.open");
+            return;
+        }
         if (IsAllowedWebUrl(args.Uri))
         {
             sender.Navigate(args.Uri);
@@ -614,6 +670,72 @@ public sealed partial class WebTabView : UserControl
         {
             LaunchExternal(args.Uri);
         }
+    }
+
+    private void OnPermissionRequested(CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args)
+    {
+        // The product uses none of these capabilities (camera/mic/geolocation/notifications/clipboard
+        // read): deny explicitly and never persist an allow in the profile (default would prompt).
+        args.SavesInProfile = false;
+        args.State = CoreWebView2PermissionState.Deny;
+        args.Handled = true;
+        AppLogger.Info("web", $"Permission denied: {args.PermissionKind}");
+    }
+
+    private void OnDownloadStarting(CoreWebView2 sender, CoreWebView2DownloadStartingEventArgs args)
+    {
+        // Keep the default download UX and Downloads folder; just log a privacy-safe summary
+        // (scheme/host/extension only — never the path, filename or ticket query).
+        try
+        {
+            var uri = args.DownloadOperation?.Uri;
+            var ext = "";
+            try
+            {
+                var path = args.ResultFilePath ?? "";
+                ext = Path.GetExtension(path);
+            }
+            catch (Exception)
+            {
+            }
+            var host = "";
+            if (Uri.TryCreate(uri, UriKind.Absolute, out var u)) host = u.Host;
+            AppLogger.Info("web", $"Download starting host={host} ext={ext} bytes={args.DownloadOperation?.TotalBytesToReceive}");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"DownloadStarting log failed: {ex.GetType().Name}");
+        }
+    }
+
+    private void OnServerCertificateErrorDetected(CoreWebView2 sender, CoreWebView2ServerCertificateErrorDetectedEventArgs args)
+    {
+        // Never auto-continue past a TLS error; cancel explicitly and log host + error status.
+        args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+        string host = "";
+        try
+        {
+            if (Uri.TryCreate(args.RequestUri, UriKind.Absolute, out var u)) host = u.Host;
+        }
+        catch (Exception)
+        {
+        }
+        AppLogger.Warn("web", $"TLS certificate error host={host} status={args.ErrorStatus}");
+    }
+
+    private void OnBasicAuthenticationRequested(CoreWebView2 sender, CoreWebView2BasicAuthenticationRequestedEventArgs args)
+    {
+        // JWT-only product: never show the WebView2 credential challenge (phishing surface).
+        args.Cancel = true;
+        string host = "";
+        try
+        {
+            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var u)) host = u.Host;
+        }
+        catch (Exception)
+        {
+        }
+        AppLogger.Warn("web", $"Basic auth challenge cancelled host={host}");
     }
 
     private static void LaunchExternal(string url)
