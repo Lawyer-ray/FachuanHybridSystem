@@ -277,56 +277,24 @@ public sealed partial class SessionSidebarView : UserControl
 
         var query = _searchQuery;
         var hits = SessionSearch.Rank(_allSessions, query);
-        var desiredIds = new HashSet<string>(hits.Count, StringComparer.Ordinal);
-        foreach (var hit in hits) desiredIds.Add(hit.Session.SessionId);
+        var wanted = new List<RowWant>(hits.Count);
+        foreach (var hit in hits) wanted.Add(new RowWant(hit.Session, hit.TitleMatchStart, hit.TitleMatchLength));
 
         // Collection edits below can make WinUI clear/move the selected container; guard the whole
         // reconcile (not just the SelectedItem assignment) so no spurious SessionSelected fires.
         _syncingSelection = true;
         try
         {
-            // Drop rows that no longer match (O(n) instead of a full list rebuild).
-            for (var i = _items.Count - 1; i >= 0; i--)
-            {
-                if (!desiredIds.Contains(_items[i].SessionId)) _items.RemoveAt(i);
-            }
-
-            // Reorder / insert in place so ListView UI virtualization and scroll position survive.
-            // Common case (same order) is O(n): the matching row is already at index i.
-            for (var i = 0; i < hits.Count; i++)
-            {
-                var hit = hits[i];
-                var session = hit.Session;
-                var isActive = session.SessionId == _activeSessionId;
-                if (i < _items.Count && _items[i].SessionId == session.SessionId)
-                {
-                    _items[i].Update(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength);
-                    continue;
-                }
-                var existingIdx = -1;
-                for (var k = i + 1; k < _items.Count; k++)
-                {
-                    if (_items[k].SessionId == session.SessionId)
-                    {
-                        existingIdx = k;
-                        break;
-                    }
-                }
-                if (existingIdx >= 0)
-                {
-                    var existing = _items[existingIdx];
-                    existing.Update(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength);
-                    _items.Move(existingIdx, i);
-                }
-                else
-                {
-                    _items.Insert(i, new SessionRowVm(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength));
-                }
-            }
-            while (_items.Count > hits.Count)
-            {
-                _items.RemoveAt(_items.Count - 1);
-            }
+            // In-place reconcile (Remove/Move/Insert only, never Reset) so ListView UI
+            // virtualization, scroll position and row VM instances survive; pure Core logic is
+            // covered by SessionListSyncTests.
+            SessionListSync.Apply(
+                _items,
+                wanted,
+                vm => vm.SessionId,
+                w => w.Session.SessionId,
+                (existing, w) => existing.Update(w.Session, w.Session.SessionId == _activeSessionId, w.MatchStart, w.MatchLength),
+                w => new SessionRowVm(w.Session, w.Session.SessionId == _activeSessionId, w.MatchStart, w.MatchLength));
 
             var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
             if (!ReferenceEquals(SessionList.SelectedItem, selected))
@@ -377,6 +345,8 @@ public sealed partial class SessionSidebarView : UserControl
             }
         }
     }
+
+    private readonly record struct RowWant(AgentSession Session, int MatchStart, int MatchLength);
 
     private static bool IsFocusWithin(object? focused, DependencyObject ancestor)
     {
