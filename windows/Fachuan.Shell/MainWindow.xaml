@@ -35,7 +35,6 @@
                         <FontIcon Glyph="&#xE895;" FontSize="10" Foreground="{ThemeResource FachuanBlueFg}" VerticalAlignment="Center" />
                         <TextBlock Text="正在生成…" FontSize="11" Foreground="{ThemeResource FachuanBlueFg}" VerticalAlignment="Center" />
                     </StackPanel>
-                    <Button x:Name="WebLogoutButton" Content="退出" Click="LogoutButton_Click" Visibility="Collapsed" FontSize="12" Padding="8,4" />
                 </StackPanel>
             </TitleBar.RightHeader>
         </TitleBar>
@@ -241,16 +240,16 @@
                     </Grid>
                 </Grid>
 
-                <!-- Web panel -->
+                <!-- Web panel: no URL chrome — the embedded app IS the page, edge to edge (same as macOS WKWebView) -->
                 <Grid x:Name="WebPanel" Visibility="Collapsed">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Border Grid.Row="0" Padding="12,6" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,0,0,1">
-                        <TextBlock x:Name="WebUrlLabel" Foreground="{ThemeResource FachuanMutedForeground}" FontSize="11" />
+                    <WebView2 x:Name="WebView" />
+                    <!-- Only shown if WebView2 itself fails to initialise -->
+                    <Border x:Name="WebErrorPanel" Visibility="Collapsed"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Background="{ThemeResource FachuanAcrylic}" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1"
+                            CornerRadius="8" Padding="18,14">
+                        <TextBlock x:Name="WebErrorLabel" Foreground="{ThemeResource FachuanForeground}" FontSize="12" TextWrapping="Wrap" MaxWidth="420" />
                     </Border>
-                    <WebView2 Grid.Row="1" x:Name="WebView" />
                 </Grid>
             </Grid>
         </Grid>
