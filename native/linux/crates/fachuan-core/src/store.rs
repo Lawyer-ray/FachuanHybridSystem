@@ -4954,6 +4954,45 @@ mod tests {
         assert!(raw.contains("第二稿"));
         assert!(!raw.contains("第一稿"));
     }
+
+    /// 换账号前必须把旧书的脏草稿刷到旧账号存档（UX-109b/109d 不变量）。
+    #[tokio::test]
+    async fn configure_account_flushes_previous_account_before_switching() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account_a = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let account_b = AccountNamespace::new("https://demo.example.test/api/v1", Some(10), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account_a.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("旧账号草稿", &owner);
+        store.configure_account(account_b, Some(storage.clone()));
+        let raw =
+            String::from_utf8(storage.bytes(&account_a).expect("旧账号草稿已落盘")).expect("utf8");
+        assert!(raw.contains("旧账号草稿"), "换账号前旧书必须先落盘");
+    }
+
+    /// 同账号重复认证：新书必须读到旧书最后一次落盘的最新存档（UX-109b/109d 不变量）。
+    #[tokio::test]
+    async fn configure_account_repeat_same_account_reads_latest_archive() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("第一版", &owner);
+        store.flush_drafts();
+        store.set_draft_text("第二版", &owner);
+        store.flush_drafts();
+        store.configure_account(account.clone(), Some(storage.clone()));
+        // 新书自带一条全新的当前空草稿，存档里的旧草稿以「其他本地草稿」形式恢复。
+        let restored = store.local_drafts();
+        assert_eq!(restored.len(), 1, "存档草稿应恢复为可选草稿");
+        assert_eq!(restored[0].text, "第二版", "必须是最新存档而非首版");
+    }
     #[tokio::test]
     async fn local_draft_send_creates_session_binds_key_and_clears_editor() {
         let mock = MockApi::new();

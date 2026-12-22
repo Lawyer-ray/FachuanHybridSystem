@@ -284,7 +284,11 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
                 // 闭合分隔符从整个 run 之后找，避免命中本 run 自身（`******x******`，
                 // UX-201 低-1）；与下面的 2 连分支保持同一条不变量。
                 if let Some(close) = find_char_run(&chars, i + run, c, 3) {
-                    if close > i + 3 {
+                    // `_` 的 3 连分隔符也要守词边界，否则 `foo___bar___baz` 会被当粗斜体（UX-201d）。
+                    let underscore_blocked = c == '_'
+                        && (i > 0 && chars[i - 1].is_ascii_alphanumeric()
+                            || close + 3 < n && chars[close + 3].is_ascii_alphanumeric());
+                    if close > i + 3 && !underscore_blocked {
                         flush(&mut buf, &mut spans);
                         let inner_src: String = chars[i + 3..close].iter().collect();
                         for mut span in parse_inline(&inner_src, known_citations) {
@@ -305,7 +309,11 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
             if run >= 2 {
                 // 闭合分隔符从当前 run 之后开始找，避免把本 run 的剩余字符当闭合（`***a** b*` 仍走这条兜底）。
                 if let Some(close) = find_char_run(&chars, i + run, c, 2) {
-                    if close > i + run {
+                    // 同上：`_` 的 2 连分隔符不得切进词内（UX-201d）。
+                    let underscore_blocked = c == '_'
+                        && (i > 0 && chars[i - 1].is_ascii_alphanumeric()
+                            || close + 2 < n && chars[close + 2].is_ascii_alphanumeric());
+                    if close > i + run && !underscore_blocked {
                         flush(&mut buf, &mut spans);
                         let inner_src: String = chars[i + 2..close].iter().collect();
                         for mut span in parse_inline(&inner_src, known_citations) {
@@ -811,6 +819,26 @@ fn main() {}
                 InlineSpan::plain("***", InlineStyle::Normal),
             ]
         );
+    }
+
+    #[test]
+    fn underscore_runs_respect_word_boundaries() {
+        // UX-201d：`_` 的 2/3 连分支补词边界守卫，对齐 `run == 1` 的 snake_case 口径。
+        let spans = parse_inline("foo___bar___baz", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "intraword ___ 不得解析为粗斜体: {spans:?}"
+        );
+        let spans = parse_inline("foo__bar__baz", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "intraword __ 不得解析为粗体: {spans:?}"
+        );
+        // CJK 不是 ASCII 字母数字，紧邻 `___` / `__` 的粗体仍旧生效。
+        let spans = parse_inline("___粗斜___", None);
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+        let spans = parse_inline("__粗__", None);
+        assert_eq!(spans[0].style, InlineStyle::Bold);
     }
 
     #[test]

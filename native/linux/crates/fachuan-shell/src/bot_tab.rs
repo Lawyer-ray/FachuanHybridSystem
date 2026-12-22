@@ -839,8 +839,8 @@ impl BotTab {
         }
     }
 
-    /// 交互路径（切会话 / 新建草稿 / 恢复）的草稿落盘：锁外写盘放 `spawn_blocking`，
-    /// single-flight + latest-wins：在途期间再来变更只置 pending，完成后补刷一次（UX-109b）。
+    /// 用于完成回调补刷：先同步当前输入框文本，再投递后台落盘；
+    /// 三处交互路径已直调 `spawn_flush_if_dirty`（UX-109d）。
     fn schedule_flush_drafts(&self) {
         self.save_current_text_to_store();
         self.spawn_flush_if_dirty();
@@ -863,7 +863,12 @@ impl BotTab {
             // 任务 panic 也要把 `ok == false` 发回主线程复位 in-flight（UX-109c）。
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
             let ok = matches!(outcome, Ok(true));
-            let _ = ui_tx.try_send(crate::app::UiEvent::DraftFlushFinished { ok });
+            if ui_tx
+                .try_send(crate::app::UiEvent::DraftFlushFinished { ok })
+                .is_err()
+            {
+                tracing::warn!("草稿落盘完成事件无法回传 UI（通道已关闭）");
+            }
         });
     }
 

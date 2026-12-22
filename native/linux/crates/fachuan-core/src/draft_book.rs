@@ -69,7 +69,7 @@ impl Archive {
     }
 }
 
-/// 草稿落盘的进程级代次：跳 DraftBook 实例（换账号后旧 job 仍在途）也严格单调，
+/// 草稿落盘的进程级代次：跨 DraftBook 实例（换账号后旧 job 仍在途）也严格单调，
 /// 避免两本新书都从 0 起步的 epoch 相撞（UX-109b 修复）。
 static NEXT_FLUSH_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -120,7 +120,8 @@ impl DraftBook {
             memory_only: true,
             storage: None,
             dirty: false,
-            flush_epoch: 0,
+            // 不再依赖「0 是哨兵」的隐式不变量：新书直接取一个全局唯一代次（UX-109d）。
+            flush_epoch: next_flush_epoch(),
         };
         if account.is_persistent() {
             if let Some(storage) = storage {
