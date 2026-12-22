@@ -21,11 +21,6 @@ final class R14ComponentTests: XCTestCase {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = try! AttributedString(markdown: source, options: options)
         let linked = MarkdownCitationLinker.linkCitations(in: parsed, known: [1, 2, 3])
-
-        for run in linked.runs {
-            let text = String(linked[run.range].characters)
-            print("RUN", text, run.link as Any, run.inlinePresentationIntent as Any)
-        }
         let links = linked.runs.compactMap { linked[$0.range].link }
         let citationLinks = links.compactMap { CitationView.citeNo(from: $0, known: [1, 2, 3]) }
         XCTAssertTrue(citationLinks.contains(1))

@@ -171,6 +171,9 @@ private struct CopilotScreen: View {
     @State private var adoptionModel: AdoptionModel?
     @State private var adoptionNoteDraft = ""
     @State private var reviewApiBoundID: ObjectIdentifier?
+    #if os(iOS)
+    @State private var showIOSSettings = false
+    #endif
 
     private func taskCenterSessionScopes(store: CopilotStore) -> [String: SessionScope] {
         var out: [String: SessionScope] = [:]
@@ -270,36 +273,78 @@ private struct CopilotScreen: View {
                 SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken)
             }
         )
-        BotChatView(
-            messages: store.messages,
+        let sessionSlice = BotSessionSlice(
             sessions: store.sessions,
             currentSessionId: store.currentSessionId,
-            isStreaming: store.isStreaming,
-            isLoadingHistory: store.isLoadingHistory,
-            approvals: model.taskMonitor?.approvals(forSession: store.currentSessionId) ?? store.approvals,
-            questions: model.taskMonitor?.questions(forSession: store.currentSessionId) ?? store.questions,
-            backends: store.backends,
-            selectedBackend: store.selectedBackend,
-            selectedModel: store.selectedModel ?? "",
-            selectedThinkingLevel: store.selectedThinkingLevel,
-            contextUsage: store.contextUsage,
-            isCompacting: store.isCompacting,
             scopeOptions: store.scopeOptions,
             selectedScope: store.selectedScope,
+            currentScope: store.currentScope,
             userName: model.user?.realName?.isEmpty == false ? model.user?.realName : model.user?.username,
-            queuedSteers: store.queuedSteers,
-            isSteering: store.isSteering,
-            canSteer: store.canSteer,
-            input: BotComposerInput(store: store),
-            onRevokeQueued: { Task { if store.selection == epoch { await store.revokeQueuedSteers() } } },
-            onRegenerate: { messageId, mode in
-                if store.selection == epoch { store.regenerate(fromMessageId: messageId, mode: mode) }
-            },
-            onCancelTool: { toolCallId in Task { if store.selection == epoch { await store.cancelTool(toolCallId) } } },
+            pendingSessionIds: pendingSessionIDs,
+            runningSessionIds: runningSessionIDs,
+            usageSummary: store.usage,
+            bots: store.bots,
             onSelectSession: { id in store.beginSelection(id) },
             onNewSession: newDraft,
             onDeleteSession: { id in Task { await store.deleteSession(id) } },
             onRenameSession: { id, title in Task { await store.renameSession(id: id, title: title) } },
+            onSelectScope: newDraft,
+            onLogout: { Task { if model.isOwnedStore(store) { await model.logout() } } },
+            onSelectBot: { bot in
+                store.selectBackend(bot.agentKind)
+                if !bot.model.isEmpty { store.selectedModel = bot.model }
+                if bot.scopeOrigin == "contract", let id = bot.scopeRefId {
+                    store.startDraft(scope: SessionScope(kind: .contract, refId: id, title: bot.scopeTitle))
+                } else if bot.scopeOrigin == "case", let id = bot.scopeRefId {
+                    store.startDraft(scope: SessionScope(kind: .caseGroup, refId: id, title: bot.scopeTitle))
+                }
+            },
+            onRefreshSessions: { await store.loadSessions() },
+            onOpenSettings: {
+                #if os(iOS)
+                showIOSSettings = true
+                #endif
+            }
+        )
+
+        let conversationSlice = BotConversationSlice(
+            messages: store.messages,
+            isStreaming: store.isStreaming,
+            isLoadingHistory: store.isLoadingHistory,
+            hasOlder: !store.noMoreHistory && store.messages.first(where: { $0.serverId != nil }) != nil,
+            isLoadingOlder: store.isLoadingOlder,
+            approvals: model.taskMonitor?.approvals(forSession: store.currentSessionId) ?? store.approvals,
+            questions: model.taskMonitor?.questions(forSession: store.currentSessionId) ?? store.questions,
+            approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
+                .compactMap { entry in entry.key.kind == .approval ? (entry.key.itemID, entry) : nil },
+                uniquingKeysWith: { first, _ in first }),
+            questionEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
+                .compactMap { entry in entry.key.kind == .question ? (entry.key.itemID, entry) : nil },
+                uniquingKeysWith: { first, _ in first }),
+            backends: store.backends,
+            selectedBackend: store.selectedBackend,
+            selectedModel: store.selectedModel ?? "",
+            selectedThinkingLevel: store.selectedThinkingLevel,
+            selectedAgents: store.selectedAgents,
+            contextUsage: store.contextUsage,
+            isCompacting: store.isCompacting,
+            queuedSteers: store.queuedSteers,
+            isSteering: store.isSteering,
+            canSteer: store.canSteer,
+            skills: store.skills,
+            hasSession: store.currentSessionId != nil && !store.messages.isEmpty,
+            background: model.taskMonitor?.background(for: store.currentSessionId) ?? store.background,
+            uiActionBanner: store.uiActionBanner,
+            uiActionPath: store.uiActionPath,
+            errorMessage: model.taskMonitor?.actionMessage ?? store.errorMessage,
+            lastErrorDetail: Self.errorDetailText(store),
+            quoteReplacement: store.pendingQuoteReplacement,
+            turnOutputTokens: store.turnOutputTokens,
+            turnInputTokens: store.turnInputTokens,
+            reviewSynthesis: liveReviewSynthesisView(store: store),
+            crossDeviceBanner: crossDeviceBannerModel(accountKey: accountKey),
+            messageCacheNamespace: store.selection.key.sessionID ?? "local",
+            offlineCacheBanner: store.offlineCacheBanner,
             onStop: { if store.selection == epoch { store.stop() } },
             onApprove: { id, approved, reason in
                 guard let approval = store.approvals.first(where: { $0.approvalId == id })
@@ -326,24 +371,19 @@ private struct CopilotScreen: View {
                     }
                 }
             },
-            onRate: { messageId, rating in Task { if store.selection == epoch { await store.rate(messageId: messageId, rating: rating) } } },
-            onSelectBackend: { kind in
-                store.selectBackend(kind)
+            onRevokeQueued: { Task { if store.selection == epoch { await store.revokeQueuedSteers() } } },
+            onRegenerate: { messageId, mode in
+                if store.selection == epoch { store.regenerate(fromMessageId: messageId, mode: mode) }
             },
+            onCancelTool: { toolCallId in Task { if store.selection == epoch { await store.cancelTool(toolCallId) } } },
+            onRate: { messageId, rating in Task { if store.selection == epoch { await store.rate(messageId: messageId, rating: rating) } } },
+            onSelectBackend: { kind in store.selectBackend(kind) },
             onSelectModel: { model in store.selectedModel = model },
             onSelectThinkingLevel: { level in store.selectThinkingLevel(level) },
+            onSelectAgents: { specs in store.selectedAgents = specs },
             onCompact: { Task { if store.selection == epoch { await store.compactContext() } } },
-            onSelectScope: newDraft,
-            onLogout: { Task { if model.isOwnedStore(store) { await model.logout() } } },
             onMentionQuery: { query in await Self.mentionCandidates(for: query, store: store, owner: owner) },
-            skills: store.skills,
-            hasSession: store.currentSessionId != nil && !store.messages.isEmpty,
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
-            background: model.taskMonitor?.background(for: store.currentSessionId) ?? store.background,
-            uiActionBanner: store.uiActionBanner,
-            uiActionPath: store.uiActionPath,
-            errorMessage: model.taskMonitor?.actionMessage ?? store.errorMessage,
-            lastErrorDetail: Self.errorDetailText(store),
             onDismissError: {
                 model.taskMonitor?.clearActionMessage()
                 store.dismissError()
@@ -353,9 +393,6 @@ private struct CopilotScreen: View {
                 _ = store.retrySend(turn, for: owner)
             },
             onLoadOlder: { Task { if store.selection == epoch { await store.loadOlderHistory() } } },
-            hasOlder: !store.noMoreHistory && store.messages.first(where: { $0.serverId != nil }) != nil,
-            isLoadingOlder: store.isLoadingOlder,
-            currentScope: store.currentScope,
             onCancelTask: { sessionId in
                 guard let target = sessionId, store.selection == epoch else { return }
                 Task {
@@ -383,7 +420,6 @@ private struct CopilotScreen: View {
                     store.errorMessage = "这条回复没有可编辑另发的正文。"
                     return
                 }
-                // 编辑后另发：优先把原提问带回编辑区（不含隐藏协议块），没有原提问时用回答正文。
                 let original = Self.precedingUserQuestion(for: message, in: store.messages)
                 let seed = original ?? draft.insertionText
                 let plan = MessageActions.planEditAndResend(
@@ -405,7 +441,6 @@ private struct CopilotScreen: View {
             onCopyToNewSession: { seed in
                 guard store.selection == epoch, store.draftOwner == owner else { return }
                 guard let copy = MessageActions.copyToNewSession(from: CopilotMessage(role: .assistant, content: seed)) else { return }
-                // 复制到新会话：新建独立本地稿并放入文本，不继承当前会话完整上下文。
                 store.startDraft(scope: store.selectedScope)
                 store.setDraftText(copy.seedText, for: store.draftOwner)
             },
@@ -418,7 +453,6 @@ private struct CopilotScreen: View {
                 let current = store.draft.text
                 store.setDraftText(current.isEmpty ? text : current + "\n" + text, for: owner)
             },
-            quoteReplacement: store.pendingQuoteReplacement,
             onConfirmQuoteReplacement: {
                 guard store.selection == epoch, store.draftOwner == owner else { return }
                 store.confirmQuoteReplacement(for: owner)
@@ -427,11 +461,14 @@ private struct CopilotScreen: View {
                 guard store.selection == epoch, store.draftOwner == owner else { return }
                 store.cancelQuoteReplacement(for: owner)
             },
+            onCrossDeviceRecheck: { model.taskMonitor?.requestRefresh() },
+            onCrossDeviceDismiss: { model.taskMonitor?.clearPeerHandledNotices() }
+        )
+
+        let workspaceSlice = BotWorkspaceSlice(
             workspaceAccount: store.draft.key.account,
-            onSelectAgents: { specs in
-                store.selectedAgents = specs
-            },
-            selectedAgents: store.selectedAgents,
+            snapshotTimeline: snapshotAnchorKey != nil ? snapshotController?.state : nil,
+            writeBackEnabled: model.settings.docWriteBackEnabled,
             memoryTargets: {
                 var targets: [MemoryNoteTarget] = []
                 if let scope = store.currentScope, let id = scope.refId, id > 0 {
@@ -440,59 +477,6 @@ private struct CopilotScreen: View {
                 }
                 return targets
             }(),
-            onPublishMemoryAsync: { draft in
-                await publishMemoryNoteOutcome(draft, store: store)
-            },
-            onConfirmMemoryFactAsync: { draft in
-                await confirmMemoryNoteOutcome(draft, store: store)
-            },
-            reviewSynthesis: liveReviewSynthesisView(store: store),
-            crossDeviceBanner: crossDeviceBannerModel(accountKey: accountKey),
-            onCrossDeviceRecheck: { model.taskMonitor?.requestRefresh() },
-            onCrossDeviceDismiss: { model.taskMonitor?.clearPeerHandledNotices() },
-            snapshotTimeline: snapshotAnchorKey != nil ? snapshotController?.state : nil,
-            onSnapshotAnchorChange: { anchor in
-                bindSnapshotAnchor(anchor)
-            },
-            onTimelineRefresh: {
-                Task { @MainActor in await snapshotController?.reload() }
-            },
-            onTimelineSelect: { seq in
-                snapshotController?.select(seq)
-            },
-            onTimelineCompare: { seq in
-                Task { @MainActor in await snapshotController?.compare(seq: seq) }
-            },
-            onTimelineRestore: { seq in
-                Task { @MainActor in await snapshotController?.restore(seq: seq, confirmed: true) }
-            },
-            approvalEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
-                .compactMap { entry in entry.key.kind == .approval ? (entry.key.itemID, entry) : nil },
-                uniquingKeysWith: { first, _ in first }),
-            questionEntries: Dictionary((model.taskMonitor?.pending.allEntries ?? [])
-                .compactMap { entry in entry.key.kind == .question ? (entry.key.itemID, entry) : nil },
-                uniquingKeysWith: { first, _ in first }),
-            windowToken: commandWindowToken,
-            accountKey: accountKey,
-            pendingSessionIds: pendingSessionIDs,
-            runningSessionIds: runningSessionIDs,
-            onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
-            taskCenterTasks: model.taskMonitor?.tasks ?? [],
-            taskCenterBackgroundById: model.taskMonitor?.background ?? [:],
-            taskCenterSynthesisJobs: synthesisModel?.taskCenterRegistration.map { [$0] } ?? [],
-            taskCenterSessionScopes: taskCenterSessionScopes(store: store),
-            onTaskCenterResync: { model.taskMonitor?.requestRefresh() },
-            onTaskCenterCancel: { sessionId in
-                if let monitor = model.taskMonitor {
-                    let outcome = await monitor.cancelTask(sessionId: sessionId)
-                    await store.loadSessions()
-                    return outcome
-                }
-                return .failed(message: "任务监控器不可用")
-            },
-            messageCacheNamespace: store.selection.key.sessionID ?? "local",
-            turnOutputTokens: store.turnOutputTokens,
-            turnInputTokens: store.turnInputTokens,
             onLoadFolderFile: { ownerKind, ownerId, subpath in
                 try await store.fetchFolderFile(ownerKind: ownerKind, ownerId: ownerId, subpath: subpath)
             },
@@ -501,7 +485,6 @@ private struct CopilotScreen: View {
                 Task { @MainActor in await loadCaseNotes(store: store) }
             },
             onOpenInWeb: { path in model.openInWeb(path: path) },
-            writeBackEnabled: model.settings.docWriteBackEnabled,
             onRequestWriteBack: { draftText, scope in
                 let ownerKind = scope?.kind == .caseGroup ? "case" : (scope?.kind == .contract ? "contract" : "")
                 let ownerID = scope?.refId ?? 0
@@ -525,8 +508,34 @@ private struct CopilotScreen: View {
             onRequestStructuredWriteBack: { request in
                 openWriteConfirm(request: request, store: store)
             },
+            onSnapshotAnchorChange: { anchor in bindSnapshotAnchor(anchor) },
+            onTimelineRefresh: { Task { @MainActor in await snapshotController?.reload() } },
+            onTimelineSelect: { seq in snapshotController?.select(seq) },
+            onTimelineCompare: { seq in Task { @MainActor in await snapshotController?.compare(seq: seq) } },
+            onTimelineRestore: { seq in Task { @MainActor in await snapshotController?.restore(seq: seq, confirmed: true) } },
+            onPublishMemoryAsync: { draft in await publishMemoryNoteOutcome(draft, store: store) },
+            onConfirmMemoryFactAsync: { draft in await confirmMemoryNoteOutcome(draft, store: store) }
+        )
+
+        let taskCenterSlice = BotTaskCenterSlice(
+            windowToken: commandWindowToken,
+            accountKey: accountKey,
             openTaskCenterTrigger: model.store === store ? model.requestedOpenTaskCenter : nil,
+            tasks: model.taskMonitor?.tasks ?? [],
+            backgroundById: model.taskMonitor?.background ?? [:],
+            synthesisJobs: synthesisModel?.taskCenterRegistration.map { [$0] } ?? [],
+            sessionScopes: taskCenterSessionScopes(store: store),
             wechatIntakeRecords: store.wechatIntakeRecords,
+            onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
+            onResync: { model.taskMonitor?.requestRefresh() },
+            onCancel: { sessionId in
+                if let monitor = model.taskMonitor {
+                    let outcome = await monitor.cancelTask(sessionId: sessionId)
+                    await store.loadSessions()
+                    return outcome
+                }
+                return .failed(message: "任务监控器不可用")
+            },
             onAskAboutIntake: { record in
                 if let contractId = record.contractId {
                     let scope = SessionScope(kind: .contract, refId: contractId, title: record.contractName)
@@ -538,29 +547,58 @@ private struct CopilotScreen: View {
                 if let contractId = record.contractId {
                     model.openInWeb(path: "/contracts/\(contractId)")
                 }
-            },
-            usageSummary: store.usage,
-            bots: store.bots,
-            onSelectBot: { bot in
-                store.selectBackend(bot.agentKind)
-                if !bot.model.isEmpty { store.selectedModel = bot.model }
-                if bot.scopeOrigin == "contract", let id = bot.scopeRefId {
-                    store.startDraft(scope: SessionScope(kind: .contract, refId: id, title: bot.scopeTitle))
-                } else if bot.scopeOrigin == "case", let id = bot.scopeRefId {
-                    store.startDraft(scope: SessionScope(kind: .caseGroup, refId: id, title: bot.scopeTitle))
-                }
             }
         )
+
+        let chatView = BotChatView(config: BotChatConfiguration(
+            session: sessionSlice,
+            conversation: conversationSlice,
+            workspace: workspaceSlice,
+            taskCenter: taskCenterSlice,
+            input: BotComposerInput(store: store)
+        ))
         .environment(\.sessionCommandContext, commandContext)
         .overlay {
-            if shouldShowPrivacyShield {
-                PrivacyShieldView(state: PrivacyShieldState(
-                    accountID: accountKey,
-                    phase: shouldShowPrivacyShield ? .background : .active,
-                    isDeviceLocked: model.isMacScreenLocked,
-                    isUnlocked: !model.isMacScreenLocked
-                ))
+            let shieldState = model.biometricLock.shieldState(
+                accountID: accountKey,
+                sceneShielded: shouldShowPrivacyShield,
+                deviceLocked: model.isMacScreenLocked
+            )
+            if shieldState.isShielded {
+                PrivacyShieldView(state: shieldState) {
+                    if shieldState.unlockPrompt == .manualSignIn {
+                        Task { await model.logout() }
+                    } else {
+                        Task { await model.biometricLock.unlock() }
+                    }
+                }
             }
+        }
+
+        let withSheets = attachSheets(to: chatView, accountKey: accountKey)
+        return attachLifecycle(
+            to: withSheets,
+            accountKey: accountKey,
+            windowCommands: windowCommands,
+            newDraft: newDraft
+        )
+    }
+
+    @ViewBuilder
+    private func attachSheets<Content: View>(to content: Content, accountKey: String) -> some View {
+        content
+        #if os(iOS)
+        .sheet(isPresented: $showIOSSettings) {
+            iOSSettingsView(settings: model.settings, model: model)
+        }
+        #endif
+        .userActivity(
+            HandoffCoordinator.viewSessionActivityType,
+            isActive: isActive && store.currentSessionId != nil
+        ) { activity in
+            guard let sessionID = store.currentSessionId else { return }
+            let title = store.sessions.first(where: { $0.sessionId == sessionID })?.title ?? ""
+            HandoffCoordinator.configure(activity, sessionID: sessionID, accountID: accountKey, title: title)
         }
         .sheet(isPresented: $showCaseContext) {
             CaseContextSheet(
@@ -635,89 +673,122 @@ private struct CopilotScreen: View {
                 .frame(minWidth: 440, minHeight: 380)
             }
         }
-        .background(WindowTokenAttachment(token: commandWindowToken))
-        .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
-        .task {
-            setupReviewModelsIfNeeded(store: store)
-            async let o: Void = loadReviewOptionsIfNeeded()
-            async let s: Void = store.loadSkills()
-            async let u: Void = store.loadUsage(days: 30)
-            async let b: Void = store.loadBots()
-            async let w: Void = store.loadWeChatIntake(limit: 20)
-            _ = await (o, s, u, b, w)
-            syncReviewScope(store: store)
-        }
-        .onDisappear {
-            store.flushDrafts()
-            model.removePresence(token: presenceToken)
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { store.flushDrafts() }
-            appActive = phase == .active
-            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
-                                 appActive: appActive, botVisible: isActive)
-        }
-        .onChange(of: isActive) { _, active in
-            botVisible = active
-            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
-                                 appActive: appActive, botVisible: active)
-            if active {
+    }
+
+    @ViewBuilder
+    private func attachLifecycle<Content: View>(
+        to content: Content,
+        accountKey: String,
+        windowCommands: FachuanWindowCommandHandler,
+        newDraft: @escaping (SessionScope) -> Void
+    ) -> some View {
+        let base = content
+            .background(WindowTokenAttachment(token: commandWindowToken))
+            .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
+            .task {
+                setupReviewModelsIfNeeded(store: store)
+                async let o: Void = loadReviewOptionsIfNeeded()
+                async let s: Void = store.loadSkills()
+                async let u: Void = store.loadUsage(days: 30)
+                async let b: Void = store.loadBots()
+                async let w: Void = store.loadWeChatIntake(limit: 20)
+                _ = await (o, s, u, b, w)
+                syncReviewScope(store: store)
+            }
+            .onDisappear {
+                store.flushDrafts()
+                model.removePresence(token: presenceToken)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    store.flushDrafts()
+                    model.biometricLock.noteBackgrounded(enabled: model.settings.biometricLockEnabled)
+                    #if os(iOS)
+                    PushNotificationManager.shared.scheduleBackgroundRefresh()
+                    #endif
+                } else {
+                    model.biometricLock.noteBecameActive(
+                        enabled: model.settings.biometricLockEnabled,
+                        timeoutMinutes: model.settings.biometricLockTimeoutMinutes
+                    )
+                }
+                appActive = phase == .active
+                model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                     appActive: appActive, botVisible: isActive)
+            }
+            .onChange(of: isActive) { _, active in
+                botVisible = active
+                model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                     appActive: appActive, botVisible: active)
+                if active {
+                    model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
+                }
+            }
+            .onAppear {
+                appActive = scenePhase == .active
+                botVisible = isActive
+                model.updatePresence(token: presenceToken, windowVisible: windowVisible,
+                                     appActive: appActive, botVisible: isActive)
                 model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
+                if model.store === store, model.requestedOpenTaskCenter != nil {
+                    model.taskMonitor?.requestRefresh()
+                }
             }
-        }
-        .onAppear {
-            appActive = scenePhase == .active
-            botVisible = isActive
-            model.updatePresence(token: presenceToken, windowVisible: windowVisible,
-                                 appActive: appActive, botVisible: isActive)
-            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
-            if model.store === store, model.requestedOpenTaskCenter != nil {
+
+        let liveActivityKey = "\(runningSessionIDs.count):\(pendingSessionIDs.count)"
+        base
+            #if os(iOS)
+            .onChange(of: liveActivityKey) { _, _ in
+                LiveActivityCoordinator.shared.sync(
+                    runningCount: runningSessionIDs.count,
+                    pendingApprovals: model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0,
+                    accountTag: String(accountKey.prefix(8))
+                )
+            }
+            #endif
+            .onChange(of: model.requestedOpenTaskCenter) { _, trigger in
+                if model.store === store, trigger != nil {
+                    model.taskMonitor?.requestRefresh()
+                }
+            }
+            .onChange(of: store.currentSessionId) { _, id in
+                model.updateBotSelection(sessionId: id, streaming: store.isStreaming || store.hasActiveRuns)
+                syncReviewScope(store: store)
+            }
+            .onChange(of: store.isStreaming) { _, streaming in
+                model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming || store.hasActiveRuns)
+                if !streaming { syncReviewScope(store: store) }
+            }
+            .onChange(of: store.hasActiveRuns) { _, hasRuns in
+                model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || hasRuns)
+            }
+            .onChange(of: store.messages.count) { _, _ in
+                syncReviewScope(store: store)
+            }
+            .onChange(of: store.messages.map(\.serverId)) { _, _ in
+                // 历史刷新/user 主键回填会改变 serverId 而不改 count，需重新解析权威轮次。
+                syncReviewScope(store: store)
+            }
+            .onChange(of: store.noMoreHistory) { _, _ in
+                syncReviewScope(store: store)
+            }
+            .onChange(of: store.selectedAgents) { _, _ in
+                syncReviewScope(store: store)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { note in
+                guard isActive,
+                      SessionWindowNotification.matches(notificationObject: note.object,
+                                                        userInfo: note.userInfo,
+                                                        windowToken: commandWindowToken) else { return }
+                newDraft(store.selectedScope)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
+                guard isActive,
+                      SessionWindowNotification.matches(notificationObject: note.object,
+                                                        userInfo: note.userInfo,
+                                                        windowToken: commandWindowToken) else { return }
                 model.taskMonitor?.requestRefresh()
             }
-        }
-        .onChange(of: model.requestedOpenTaskCenter) { _, trigger in
-            if model.store === store, trigger != nil {
-                model.taskMonitor?.requestRefresh()
-            }
-        }
-        .onChange(of: store.currentSessionId) { _, id in
-            model.updateBotSelection(sessionId: id, streaming: store.isStreaming || store.hasActiveRuns)
-            syncReviewScope(store: store)
-        }
-        .onChange(of: store.isStreaming) { _, streaming in
-            model.updateBotSelection(sessionId: store.currentSessionId, streaming: streaming || store.hasActiveRuns)
-            if !streaming { syncReviewScope(store: store) }
-        }
-        .onChange(of: store.hasActiveRuns) { _, hasRuns in
-            model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || hasRuns)
-        }
-        .onChange(of: store.messages.count) { _, _ in
-            syncReviewScope(store: store)
-        }
-        .onChange(of: store.messages.map(\.serverId)) { _, _ in
-            // 历史刷新/user 主键回填会改变 serverId 而不改 count，需重新解析权威轮次。
-            syncReviewScope(store: store)
-        }
-        .onChange(of: store.noMoreHistory) { _, _ in
-            syncReviewScope(store: store)
-        }
-        .onChange(of: store.selectedAgents) { _, _ in
-            syncReviewScope(store: store)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { note in
-            guard isActive,
-                  SessionWindowNotification.matches(notificationObject: note.object,
-                                                    userInfo: note.userInfo,
-                                                    windowToken: commandWindowToken) else { return }
-            newDraft(store.selectedScope)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
-            guard isActive,
-                  SessionWindowNotification.matches(notificationObject: note.object,
-                                                    userInfo: note.userInfo,
-                                                    windowToken: commandWindowToken) else { return }
-            model.taskMonitor?.requestRefresh()
-        }
     }
 
     private var shouldShowPrivacyShield: Bool {
@@ -1211,6 +1282,7 @@ private struct CopilotScreen: View {
 }
 
 #if os(macOS)
+@MainActor
 private var fachuanWindowTokenAssociationKey: UInt8 = 0
 
 extension NSWindow {

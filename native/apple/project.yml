@@ -12,12 +12,60 @@ settings:
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     PRODUCT_NAME: 法穿SI Copilot
     PRODUCT_MODULE_NAME: $(TARGET_NAME)
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
 
 packages:
   FachuanKit:
     path: FachuanKit
 
 targets:
+  FachuanShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Apps/ShareExtension
+        excludes:
+          - Info.plist
+          - FachuanShare.entitlements
+    dependencies:
+      - package: FachuanKit
+        product: FachuanKit
+    settings:
+      base:
+        PRODUCT_NAME: FachuanShare
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.share
+        INFOPLIST_FILE: Apps/ShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/ShareExtension/FachuanShare.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
+  FachuanWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Apps/Widgets
+        excludes:
+          - Info.plist
+          - FachuanWidgets.entitlements
+      - path: Apps/Shared/FachuanTaskActivityAttributes.swift
+    settings:
+      base:
+        PRODUCT_NAME: FachuanWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.widgets
+        INFOPLIST_FILE: Apps/Widgets/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/Widgets/FachuanWidgets.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+
   Fachuan:
     type: application
     platform: iOS
@@ -27,17 +75,23 @@ targets:
       - path: Apps/iOS
         excludes:
           - Info.plist
+          - Fachuan.entitlements
     dependencies:
       - package: FachuanKit
         product: FachuanKit
       - package: FachuanKit
         product: FachuanKitUI
+      - target: FachuanShare
+        embed: true
+      - target: FachuanWidgets
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan
         INFOPLIST_FILE: Apps/iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/iOS/Fachuan.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        SWIFT_VERSION: "5.0"
+        SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
@@ -51,6 +105,7 @@ targets:
       - path: Apps/macOS
         excludes:
           - Info.plist
+          - FachuanMac.entitlements
     dependencies:
       - package: FachuanKit
         product: FachuanKit
@@ -60,10 +115,12 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac
         INFOPLIST_FILE: Apps/macOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Apps/macOS/FachuanMac.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        SWIFT_VERSION: "5.0"
+        SWIFT_VERSION: "6.0"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
+        ENABLE_HARDENED_RUNTIME: YES
         # LSUIElement=false 写在 Apps/macOS/Info.plist
 
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
@@ -73,10 +130,16 @@ targets:
     sources:
       - path: Tests/Bot
       - path: Apps/Shared/AppModel.swift
+      - path: Apps/Shared/BiometricLockController.swift
       - path: Apps/Shared/BotTabView.swift
+      - path: Apps/Shared/FachuanAppIntents.swift
+      - path: Apps/Shared/MetricKitObserver.swift
       - path: Apps/Shared/NotificationCenterBridge.swift
       - path: Apps/Shared/ProtectedDraftStorage.swift
+      - path: Apps/Shared/PushNotificationManager.swift
       - path: Apps/Shared/SettingsStore.swift
+      - path: Apps/Shared/SpotlightIndexer.swift
+      - path: Apps/macOS/ServicesProvider.swift
     dependencies:
       - package: FachuanKit
         product: FachuanKit
@@ -87,7 +150,7 @@ targets:
         PRODUCT_NAME: $(TARGET_NAME)
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.tests.bot
         GENERATE_INFOPLIST_FILE: YES
-        SWIFT_VERSION: "5.0"
+        SWIFT_VERSION: "6.0"
 
 schemes:
   FachuanBotTests:

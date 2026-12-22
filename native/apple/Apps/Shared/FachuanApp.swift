@@ -1,16 +1,24 @@
+import CoreSpotlight
 import SwiftUI
+import FachuanKit
 #if os(macOS)
 import AppKit
 #endif
 
 @main
 struct FachuanApp: App {
-    @StateObject private var settings: SettingsStore
+    #if os(iOS)
+    @UIApplicationDelegateAdaptor(FachuanIOSAppDelegate.self) private var appDelegate
+    #elseif os(macOS)
+    @NSApplicationDelegateAdaptor(FachuanMacAppDelegate.self) private var appDelegate
+    #endif
+
+    @State private var settings: SettingsStore
     @State private var model: AppModel
 
     init() {
         let settings = SettingsStore()
-        _settings = StateObject(wrappedValue: settings)
+        _settings = State(initialValue: settings)
         _model = State(initialValue: AppModel(settings: settings))
         NotificationCenterBridge.installSystemDelegate()
     }
@@ -27,7 +35,7 @@ struct FachuanApp: App {
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
 
-        Settings { SettingsView(settings: settings, onNotificationsChanged: { model.notificationsSettingChanged($0) }) }
+        Settings { SettingsView(settings: settings, model: model) }
 
         MenuBarExtra {
             FachuanMenuBarView(model: model)
@@ -77,7 +85,7 @@ private enum AppTab: Hashable {
 }
 
 private struct AppRootView: View {
-    @ObservedObject var settings: SettingsStore
+    @Bindable var settings: SettingsStore
     let model: AppModel
     var isSecondaryWindow: Bool = false
     @State private var selectedTab: AppTab = .bot
@@ -112,6 +120,35 @@ private struct AppRootView: View {
         .onOpenURL { url in
             model.handleOpenURL(url)
         }
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            model.handleSpotlightActivity(activity)
+        }
+        .onContinueUserActivity(HandoffCoordinator.viewSessionActivityType) { activity in
+            model.handleHandoffActivity(activity)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanQuickPromptFromEcosystem)) { note in
+            guard !isSecondaryWindow, let text = note.userInfo?["text"] as? String else { return }
+            let autoSend = (note.userInfo?["autoSend"] as? Bool) ?? false
+            model.ingestEcosystemPrompt(text, autoSend: autoSend)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenterFromEcosystem)) { _ in
+            guard !isSecondaryWindow else { return }
+            model.requestedTab = (UUID(), true)
+            model.requestedOpenTaskCenter = UUID()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .fachuanSharedAttachmentsFromEcosystem)) { note in
+            guard !isSecondaryWindow,
+                  let attachments = note.userInfo?["attachments"] as? [OutgoingAttachment] else { return }
+            model.ingestEcosystemAttachments(attachments)
+        }
+        #if os(macOS)
+        .onChange(of: settings.globalHotKeyEnabled) { _, enabled in
+            guard !isSecondaryWindow else { return }
+            GlobalHotKeyManager.shared.configure(enabled: enabled) { [model] in
+                QuickAskPanelController.shared.toggle(model: model)
+            }
+        }
+        #endif
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
             selectedTab = req.isBot ? .bot : .web
@@ -125,6 +162,13 @@ private struct AppRootView: View {
         }
         .task {
             model.applyAppearance()
+            #if os(macOS)
+            if !isSecondaryWindow {
+                GlobalHotKeyManager.shared.configure(enabled: settings.globalHotKeyEnabled) { [model] in
+                    QuickAskPanelController.shared.toggle(model: model)
+                }
+            }
+            #endif
             NotificationCenterBridge.installTapHandler { [model] userInfo in
                 model.handleNotificationTap(userInfo: userInfo)
             }

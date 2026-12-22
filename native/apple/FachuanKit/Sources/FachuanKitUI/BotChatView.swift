@@ -144,6 +144,12 @@ public struct BotChatView: View {
     /// 专业 Bot 清单（`/agent/bots`）。
     public let bots: [AgentBotSummary]
     public let onSelectBot: ((AgentBotSummary) -> Void)?
+    /// iOS 下拉刷新会话列表。
+    public let onRefreshSessions: (() async -> Void)?
+    /// iOS 原生设置面板入口。
+    public let onOpenSettings: (() -> Void)?
+    /// 离线缓存状态横幅文案（如冷启动先展示本地加密缓存，联网后静默刷新）。
+    public let offlineCacheBanner: String?
 
     @State private var review: SendSnapshot?
     @State private var recovering = false
@@ -291,7 +297,10 @@ public struct BotChatView: View {
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
         usageSummary: UsageSummary? = nil,
         bots: [AgentBotSummary] = [],
-        onSelectBot: ((AgentBotSummary) -> Void)? = nil
+        onSelectBot: ((AgentBotSummary) -> Void)? = nil,
+        onRefreshSessions: (() async -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil,
+        offlineCacheBanner: String? = nil
     ) {
         self.messages = messages; self.sessions = sessions
         self.currentSessionId = currentSessionId; self.isStreaming = isStreaming
@@ -401,6 +410,130 @@ public struct BotChatView: View {
         self.usageSummary = usageSummary
         self.bots = bots
         self.onSelectBot = onSelectBot
+        self.onRefreshSessions = onRefreshSessions
+        self.onOpenSettings = onOpenSettings
+        self.offlineCacheBanner = offlineCacheBanner
+    }
+
+    /// 推荐入口：使用领域聚合配置 `BotChatConfiguration`（替代 112 个离散入参）。
+    public init(config: BotChatConfiguration) {
+        self.init(
+            messages: config.conversation.messages,
+            sessions: config.session.sessions,
+            currentSessionId: config.session.currentSessionId,
+            isStreaming: config.conversation.isStreaming,
+            isLoadingHistory: config.conversation.isLoadingHistory,
+            approvals: config.conversation.approvals,
+            questions: config.conversation.questions,
+            backends: config.conversation.backends,
+            selectedBackend: config.conversation.selectedBackend,
+            selectedModel: config.conversation.selectedModel,
+            selectedThinkingLevel: config.conversation.selectedThinkingLevel,
+            contextUsage: config.conversation.contextUsage,
+            isCompacting: config.conversation.isCompacting,
+            scopeOptions: config.session.scopeOptions,
+            selectedScope: config.session.selectedScope,
+            userName: config.session.userName,
+            queuedSteers: config.conversation.queuedSteers,
+            isSteering: config.conversation.isSteering,
+            canSteer: config.conversation.canSteer,
+            input: config.input,
+            onRevokeQueued: config.conversation.onRevokeQueued,
+            onRegenerate: config.conversation.onRegenerate,
+            onCancelTool: config.conversation.onCancelTool,
+            onSelectSession: config.session.onSelectSession,
+            onNewSession: config.session.onNewSession,
+            onDeleteSession: config.session.onDeleteSession,
+            onRenameSession: config.session.onRenameSession,
+            onStop: config.conversation.onStop,
+            onApprove: config.conversation.onApprove,
+            onAnswer: config.conversation.onAnswer,
+            onRate: config.conversation.onRate,
+            onSelectBackend: config.conversation.onSelectBackend,
+            onSelectModel: config.conversation.onSelectModel,
+            onSelectThinkingLevel: config.conversation.onSelectThinkingLevel,
+            onCompact: config.conversation.onCompact,
+            onSelectScope: config.session.onSelectScope,
+            onLogout: config.session.onLogout,
+            onMentionQuery: config.conversation.onMentionQuery,
+            skills: config.conversation.skills,
+            hasSession: config.conversation.hasSession,
+            onManageSkills: config.conversation.onManageSkills,
+            onToggleSkill: config.conversation.onToggleSkill,
+            background: config.conversation.background,
+            uiActionBanner: config.conversation.uiActionBanner,
+            uiActionPath: config.conversation.uiActionPath,
+            errorMessage: config.conversation.errorMessage,
+            lastErrorDetail: config.conversation.lastErrorDetail,
+            onDismissError: config.conversation.onDismissError,
+            onRetry: config.conversation.onRetry,
+            onLoadOlder: config.conversation.onLoadOlder,
+            hasOlder: config.conversation.hasOlder,
+            isLoadingOlder: config.conversation.isLoadingOlder,
+            currentScope: config.session.currentScope,
+            onCancelTask: config.conversation.onCancelTask,
+            onLoadFolder: config.conversation.onLoadFolder,
+            onInsertToDraft: config.conversation.onInsertToDraft,
+            onEditAndResend: config.conversation.onEditAndResend,
+            onCopyToNewSession: config.conversation.onCopyToNewSession,
+            onQuoteEvidence: config.conversation.onQuoteEvidence,
+            onInsertExcerpt: config.conversation.onInsertExcerpt,
+            quoteReplacement: config.conversation.quoteReplacement,
+            onConfirmQuoteReplacement: config.conversation.onConfirmQuoteReplacement,
+            onCancelQuoteReplacement: config.conversation.onCancelQuoteReplacement,
+            workspaceAccount: config.workspace.workspaceAccount,
+            onOpenSource: config.workspace.onOpenSource,
+            onSelectAgents: config.conversation.onSelectAgents,
+            selectedAgents: config.conversation.selectedAgents,
+            memoryTargets: config.workspace.memoryTargets,
+            onPublishMemory: config.workspace.onPublishMemory,
+            onConfirmMemoryFact: config.workspace.onConfirmMemoryFact,
+            onPublishMemoryAsync: config.workspace.onPublishMemoryAsync,
+            onConfirmMemoryFactAsync: config.workspace.onConfirmMemoryFactAsync,
+            reviewSynthesis: config.conversation.reviewSynthesis,
+            crossDeviceBanner: config.conversation.crossDeviceBanner,
+            onCrossDeviceRecheck: config.conversation.onCrossDeviceRecheck,
+            onCrossDeviceDismiss: config.conversation.onCrossDeviceDismiss,
+            snapshotTimeline: config.workspace.snapshotTimeline,
+            onSnapshotAnchorChange: config.workspace.onSnapshotAnchorChange,
+            onTimelineRefresh: config.workspace.onTimelineRefresh,
+            onTimelineSelect: config.workspace.onTimelineSelect,
+            onTimelineCompare: config.workspace.onTimelineCompare,
+            onTimelineRestore: config.workspace.onTimelineRestore,
+            approvalEntries: config.conversation.approvalEntries,
+            questionEntries: config.conversation.questionEntries,
+            layoutWidth: config.layoutWidth,
+            windowToken: config.taskCenter.windowToken,
+            accountKey: config.taskCenter.accountKey,
+            pendingSessionIds: config.session.pendingSessionIds,
+            runningSessionIds: config.session.runningSessionIds,
+            onOpenTaskCenter: config.taskCenter.onOpenTaskCenter,
+            taskCenterTasks: config.taskCenter.tasks,
+            taskCenterBackgroundById: config.taskCenter.backgroundById,
+            taskCenterSynthesisJobs: config.taskCenter.synthesisJobs,
+            taskCenterSessionScopes: config.taskCenter.sessionScopes,
+            onTaskCenterResync: config.taskCenter.onResync,
+            onTaskCenterCancel: config.taskCenter.onCancel,
+            messageCacheNamespace: config.conversation.messageCacheNamespace,
+            turnOutputTokens: config.conversation.turnOutputTokens,
+            turnInputTokens: config.conversation.turnInputTokens,
+            onLoadFolderFile: config.workspace.onLoadFolderFile,
+            onOpenCaseContext: config.workspace.onOpenCaseContext,
+            onOpenInWeb: config.workspace.onOpenInWeb,
+            writeBackEnabled: config.workspace.writeBackEnabled,
+            onRequestWriteBack: config.workspace.onRequestWriteBack,
+            onRequestStructuredWriteBack: config.workspace.onRequestStructuredWriteBack,
+            openTaskCenterTrigger: config.taskCenter.openTaskCenterTrigger,
+            wechatIntakeRecords: config.taskCenter.wechatIntakeRecords,
+            onAskAboutIntake: config.taskCenter.onAskAboutIntake,
+            onOpenIntakeInWeb: config.taskCenter.onOpenIntakeInWeb,
+            usageSummary: config.session.usageSummary,
+            bots: config.session.bots,
+            onSelectBot: config.session.onSelectBot,
+            onRefreshSessions: config.session.onRefreshSessions,
+            onOpenSettings: config.session.onOpenSettings,
+            offlineCacheBanner: config.conversation.offlineCacheBanner
+        )
     }
 
     public var body: some View {
@@ -784,7 +917,9 @@ public struct BotChatView: View {
             onLoadFolder: onLoadFolder,
             accountKey: accountKey,
             windowToken: windowToken,
-            usageSummary: usageSummary
+            usageSummary: usageSummary,
+            onRefresh: onRefreshSessions,
+            onOpenSettings: onOpenSettings
         )
     }
 
@@ -1462,6 +1597,23 @@ public struct BotChatView: View {
                     emptyState
                 } else {
                     VStack(spacing: 0) {
+                        if let offlineCacheBanner {
+                            HStack(spacing: FachuanSpacing.xs) {
+                                Image(systemName: "internaldrive.fill")
+                                    .font(FachuanType.micro)
+                                    .foregroundStyle(FachuanColor.statusBlueFg)
+                                Text(offlineCacheBanner)
+                                    .font(FachuanType.meta)
+                                    .foregroundStyle(FachuanColor.statusBlueFg)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, FachuanSpacing.md)
+                            .padding(.vertical, FachuanSpacing.xs + 2)
+                            .background(FachuanColor.statusBlueBg, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                            .padding(.horizontal, FachuanSpacing.lg)
+                            .padding(.top, FachuanSpacing.sm)
+                            .frame(maxWidth: 780)
+                        }
                         if hasOlder {
                             loadOlderRow
                         }
@@ -1490,6 +1642,9 @@ public struct BotChatView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
             .onChange(of: messages.last?.content.count) { _, _ in
                 if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
             }

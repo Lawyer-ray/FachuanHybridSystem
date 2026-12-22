@@ -2,7 +2,45 @@
 // 字号 8 档、圆角 5 档为封闭集合，不得新增。
 import SwiftUI
 
-// MARK: - Typography (8 档：10/11/12/13/14/18/21/26)
+// MARK: - Typography (8 档：10/11/12/13/14/18/21/26，支持 Dynamic Type 等比缩放)
+
+public enum FachuanTypeStyle: Sendable {
+    case micro, meta, small, body, lead, title, display, hero
+
+    public var baseSize: CGFloat {
+        switch self {
+        case .micro: return 10
+        case .meta: return 11
+        case .small: return 12
+        case .body: return 13
+        case .lead: return 14
+        case .title: return 18
+        case .display: return 21
+        case .hero: return 26
+        }
+    }
+
+    public var weight: Font.Weight {
+        switch self {
+        case .micro, .meta, .small, .body: return .regular
+        case .lead: return .medium
+        case .title, .display: return .semibold
+        case .hero: return .bold
+        }
+    }
+
+    public var textStyle: Font.TextStyle {
+        switch self {
+        case .micro, .meta: return .caption2
+        case .small: return .caption
+        case .body: return .callout
+        case .lead: return .body
+        case .title: return .title3
+        case .display: return .title2
+        case .hero: return .title
+        }
+    }
+}
 
 public enum FachuanType {
     public static let micro = Font.system(size: 10, weight: .regular)
@@ -13,6 +51,50 @@ public enum FachuanType {
     public static let title = Font.system(size: 18, weight: .semibold)
     public static let display = Font.system(size: 21, weight: .semibold)
     public static let hero = Font.system(size: 26, weight: .bold)
+
+    /// 供真实 Dynamic Type 缩放使用（配合 `.fachuanFont(.body)` 修饰器）。
+    public static func scaled(_ style: FachuanTypeStyle, scale: CGFloat) -> Font {
+        Font.system(size: (style.baseSize * scale).rounded(), weight: style.weight)
+    }
+}
+
+/// 真正随系统 Dynamic Type 缩放的字号修饰器（修正固定 `Font.system(size:)` 不响应辅助功能字号的问题）。
+public struct FachuanScaledFontModifier: ViewModifier {
+    private let style: FachuanTypeStyle
+    private let weightOverride: Font.Weight?
+    @ScaledMetric private var scaledSize: CGFloat
+
+    public init(style: FachuanTypeStyle, weight: Font.Weight? = nil) {
+        self.style = style
+        self.weightOverride = weight
+        _scaledSize = ScaledMetric(wrappedValue: style.baseSize, relativeTo: style.textStyle)
+    }
+
+    public func body(content: Content) -> some View {
+        let clamped = min(max(scaledSize, style.baseSize * 0.85), style.baseSize * 1.65)
+        content.font(.system(size: clamped, weight: weightOverride ?? style.weight))
+    }
+}
+
+public extension View {
+    func fachuanFont(_ style: FachuanTypeStyle, weight: Font.Weight? = nil) -> some View {
+        modifier(FachuanScaledFontModifier(style: style, weight: weight))
+    }
+}
+
+/// 平台自适应原生材质（macOS 侧栏/浮窗支持 Vibrancy 磨砂，iOS 保持干净语义色）。
+public enum FachuanMaterial {
+    @ViewBuilder
+    public static func sidebarBackground() -> some View {
+        #if os(macOS)
+        ZStack {
+            Rectangle().fill(.ultraThinMaterial)
+            FachuanColor.sidebar.opacity(0.72)
+        }
+        #else
+        FachuanColor.sidebar
+        #endif
+    }
 }
 
 // MARK: - Radius (5 档：4/6/8/12/999)

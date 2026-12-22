@@ -104,6 +104,10 @@ public struct SessionListView: View {
     public let windowToken: UUID?
     /// 真实用量统计（可选；展示在底部账号栏弹出卡片）。
     public let usageSummary: UsageSummary?
+    /// iOS 下拉刷新会话列表回调。
+    public let onRefresh: (() async -> Void)?
+    /// iOS 原生设置面板入口。
+    public let onOpenSettings: (() -> Void)?
 
     @Environment(\.sessionCommandContext) private var commandContext
 
@@ -149,7 +153,9 @@ public struct SessionListView: View {
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
         accountKey: String? = nil,
         windowToken: UUID? = nil,
-        usageSummary: UsageSummary? = nil
+        usageSummary: UsageSummary? = nil,
+        onRefresh: (() async -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -169,6 +175,8 @@ public struct SessionListView: View {
         self.accountKey = accountKey
         self.windowToken = windowToken
         self.usageSummary = usageSummary
+        self.onRefresh = onRefresh
+        self.onOpenSettings = onOpenSettings
     }
 
     // MARK: 窗口上下文 / 本机偏好
@@ -632,6 +640,12 @@ public struct SessionListView: View {
             .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
+        #if os(iOS)
+        .refreshable {
+            await onRefresh?()
+        }
+        .sensoryFeedback(.selection, trigger: currentSessionId)
+        #endif
     }
 
     /// 已归档分区：可折叠、仅本机、不删除会话。
@@ -1049,6 +1063,16 @@ public struct SessionListView: View {
                     .popover(isPresented: $showUsagePopover) {
                         BotUsageCard(usage: usageSummary, days: 30)
                     }
+                }
+                if let onOpenSettings {
+                    Button(action: onOpenSettings) {
+                        Image(systemName: "gearshape")
+                            .font(FachuanType.meta)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("设置")
+                    .help("设置")
                 }
                 Button("退出", action: onLogout)
                     .font(FachuanType.meta)

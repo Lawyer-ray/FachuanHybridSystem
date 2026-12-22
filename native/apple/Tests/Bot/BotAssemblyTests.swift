@@ -153,7 +153,10 @@ final class BotAssemblyTests: XCTestCase {
         return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
                         draftStorage: { [directory, key] in
             ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
-        }, notificationSink: sink)
+        }, cacheStore: EncryptedSQLiteCacheStore(
+            directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+            keyProvider: { [key] _, _ in key }
+        ), notificationSink: sink)
     }
 
     private func waitFor(_ condition: @MainActor () async -> Bool) async throws {
@@ -550,6 +553,45 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
         app.openInWeb(path: "https://evil.example/phish")
         XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
+
+        await app.logout()
+    }
+
+    func testBiometricLockLifecycleAndEcosystemIntake() async throws {
+        var fakeNow = Date(timeIntervalSince1970: 1_000_000)
+        let lock = BiometricLockController(
+            authenticator: { _ in .success },
+            now: { fakeNow }
+        )
+        lock.bindAccount("acct-1", enabled: true)
+        XCTAssertFalse(lock.isLocked)
+
+        // 后台停留超过 5 分钟回到前台必须锁住
+        lock.noteBackgrounded(enabled: true)
+        fakeNow = fakeNow.addingTimeInterval(360)
+        lock.noteBecameActive(enabled: true, timeoutMinutes: 5)
+        XCTAssertTrue(lock.isLocked)
+
+        let shielded = lock.shieldState(accountID: "acct-1", sceneShielded: false, deviceLocked: false)
+        XCTAssertTrue(shielded.isShielded)
+        XCTAssertEqual(shielded.unlockPrompt, .unlockRequired)
+
+        // 生物识别认证成功后解除遮罩
+        await lock.unlock()
+        XCTAssertFalse(lock.isLocked)
+
+        // 换账号自动重锁
+        lock.bindAccount("acct-2", enabled: true)
+        XCTAssertTrue(lock.isLocked)
+        XCTAssertEqual(lock.lastPrompt, .accountChanged)
+
+        // 生态入口速问带入当前草稿
+        let app = model()
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        app.ingestEcosystemPrompt("请核查第 8 条违约责任", autoSend: false)
+        XCTAssertTrue(store.draft.text.contains("请核查第 8 条违约责任"))
+        XCTAssertEqual(app.requestedTab?.isBot, true)
 
         await app.logout()
     }

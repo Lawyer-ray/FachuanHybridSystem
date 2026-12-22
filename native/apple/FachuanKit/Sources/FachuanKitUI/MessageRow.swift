@@ -208,11 +208,21 @@ public struct MessageRow: View {
                 }
 
                 if !message.content.isEmpty {
-                    MarkdownContentView(text: message.content, citations: message.citations, streaming: message.streaming, stableID: message.id) { citeNo in
-                        openCitation(citeNo)
-                    }
+                    MarkdownContentView(
+                        text: message.content,
+                        citations: message.citations,
+                        streaming: message.streaming,
+                        stableID: message.id,
+                        onCitationTap: { citeNo in openCitation(citeNo) },
+                        onQuoteSelection: onInsertExcerpt
+                    )
                     // 流式期间不逐字抢读：标记频繁更新，完成时由 onChange 统一播报一次。
                     .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
+                    .onChange(of: message.streaming) { wasStreaming, isNowStreaming in
+                        if wasStreaming && !isNowStreaming && !message.content.isEmpty {
+                            AccessibilityNotification.Announcement("法穿已完成回复").post()
+                        }
+                    }
                 } else if message.streaming && message.thinking.isEmpty {
                     StreamingDots()
                         .padding(.vertical, FachuanSpacing.sm)

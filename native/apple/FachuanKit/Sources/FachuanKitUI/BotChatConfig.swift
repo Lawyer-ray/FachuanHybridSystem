@@ -1,0 +1,409 @@
+// 法穿 Bot 视图的领域切片配置：把 112 个散装入参归拢为 4 个职责清晰的值切片，
+// 保持 FachuanKitUI 与 CopilotStore 解耦，同时降低调用方与 SwiftUI diff 的心智与构造开销。
+import Foundation
+import SwiftUI
+import FachuanKit
+
+/// 左侧会话树、归属范围、专业 Bot 与账号操作切片。
+public struct BotSessionSlice {
+    public var sessions: [AgentSession]
+    public var currentSessionId: String?
+    public var scopeOptions: [ScopeOption]
+    public var selectedScope: SessionScope
+    public var currentScope: SessionScope?
+    public var userName: String?
+    public var pendingSessionIds: Set<String>
+    public var runningSessionIds: Set<String>
+    public var usageSummary: UsageSummary?
+    public var bots: [AgentBotSummary]
+
+    public var onSelectSession: (String) -> Void
+    public var onNewSession: (SessionScope) -> Void
+    public var onDeleteSession: (String) -> Void
+    public var onRenameSession: ((String, String) -> Void)?
+    public var onSelectScope: ((SessionScope) -> Void)?
+    public var onLogout: (() -> Void)?
+    public var onSelectBot: ((AgentBotSummary) -> Void)?
+    /// iOS 下拉刷新会话列表回调。
+    public var onRefreshSessions: (() async -> Void)?
+    /// iOS 打开原生设置面板回调。
+    public var onOpenSettings: (() -> Void)?
+
+    public init(
+        sessions: [AgentSession],
+        currentSessionId: String?,
+        scopeOptions: [ScopeOption] = [],
+        selectedScope: SessionScope = .chat,
+        currentScope: SessionScope? = nil,
+        userName: String? = nil,
+        pendingSessionIds: Set<String> = [],
+        runningSessionIds: Set<String> = [],
+        usageSummary: UsageSummary? = nil,
+        bots: [AgentBotSummary] = [],
+        onSelectSession: @escaping (String) -> Void,
+        onNewSession: @escaping (SessionScope) -> Void = { _ in },
+        onDeleteSession: @escaping (String) -> Void,
+        onRenameSession: ((String, String) -> Void)? = nil,
+        onSelectScope: ((SessionScope) -> Void)? = nil,
+        onLogout: (() -> Void)? = nil,
+        onSelectBot: ((AgentBotSummary) -> Void)? = nil,
+        onRefreshSessions: (() async -> Void)? = nil,
+        onOpenSettings: (() -> Void)? = nil
+    ) {
+        self.sessions = sessions
+        self.currentSessionId = currentSessionId
+        self.scopeOptions = scopeOptions
+        self.selectedScope = selectedScope
+        self.currentScope = currentScope
+        self.userName = userName
+        self.pendingSessionIds = pendingSessionIds
+        self.runningSessionIds = runningSessionIds
+        self.usageSummary = usageSummary
+        self.bots = bots
+        self.onSelectSession = onSelectSession
+        self.onNewSession = onNewSession
+        self.onDeleteSession = onDeleteSession
+        self.onRenameSession = onRenameSession
+        self.onSelectScope = onSelectScope
+        self.onLogout = onLogout
+        self.onSelectBot = onSelectBot
+        self.onRefreshSessions = onRefreshSessions
+        self.onOpenSettings = onOpenSettings
+    }
+}
+
+/// 主消息流、流式控制、审批/提问、模型与技能操作切片。
+public struct BotConversationSlice {
+    public var messages: [CopilotMessage]
+    public var isStreaming: Bool
+    public var isLoadingHistory: Bool
+    public var hasOlder: Bool
+    public var isLoadingOlder: Bool
+    public var approvals: [PendingApproval]
+    public var questions: [PendingQuestion]
+    public var approvalEntries: [String: PendingEntry]
+    public var questionEntries: [String: PendingEntry]
+    public var backends: [BackendOption]
+    public var selectedBackend: String?
+    public var selectedModel: String
+    public var selectedThinkingLevel: String
+    public var selectedAgents: [AgentSpec]
+    public var contextUsage: ContextUsage
+    public var isCompacting: Bool
+    public var queuedSteers: [String]
+    public var isSteering: Bool
+    public var canSteer: Bool
+    public var skills: [SkillOut]
+    public var hasSession: Bool
+    public var background: BackgroundOut?
+    public var uiActionBanner: (action: String, state: String)?
+    public var uiActionPath: String?
+    public var errorMessage: String?
+    public var lastErrorDetail: String?
+    public var quoteReplacement: PendingQuoteReplacement?
+    public var turnOutputTokens: Int
+    public var turnInputTokens: Int
+    public var reviewSynthesis: ReviewSynthesisView?
+    public var crossDeviceBanner: CrossDeviceBannerModel?
+    public var messageCacheNamespace: String?
+    /// 离线缓存状态提示（如「正在展示本地加密缓存，联网后自动同步」）。
+    public var offlineCacheBanner: String?
+
+    public var onStop: () -> Void
+    public var onApprove: (String, Bool, String) -> Void
+    public var onAnswer: (String, [QuestionAnswerItem], Bool) -> Void
+    public var onRevokeQueued: (() -> Void)?
+    public var onRegenerate: ((Int, RegenerateMode) -> Void)?
+    public var onCancelTool: ((String) -> Void)?
+    public var onRate: ((Int, String) -> Void)?
+    public var onSelectBackend: ((String) -> Void)?
+    public var onSelectModel: ((String) -> Void)?
+    public var onSelectThinkingLevel: ((String) -> Void)?
+    public var onSelectAgents: (([AgentSpec]) -> Void)?
+    public var onCompact: (() -> Void)?
+    public var onMentionQuery: ((String) async -> [MentionCandidate])?
+    public var onManageSkills: (() -> Void)?
+    public var onToggleSkill: ((String, Bool) -> Void)?
+    public var onDismissError: (() -> Void)?
+    public var onRetry: ((UUID) -> Void)?
+    public var onLoadOlder: (() -> Void)?
+    public var onCancelTask: ((String?) -> Void)?
+    public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+    public var onInsertToDraft: ((String) -> Void)?
+    public var onEditAndResend: ((CopilotMessage) -> Void)?
+    public var onCopyToNewSession: ((String) -> Void)?
+    public var onQuoteEvidence: ((SelectionQuote) -> Void)?
+    public var onInsertExcerpt: ((String) -> Void)?
+    public var onConfirmQuoteReplacement: (() -> Void)?
+    public var onCancelQuoteReplacement: (() -> Void)?
+    public var onCrossDeviceRecheck: (() -> Void)?
+    public var onCrossDeviceDismiss: (() -> Void)?
+
+    public init(
+        messages: [CopilotMessage],
+        isStreaming: Bool,
+        isLoadingHistory: Bool = false,
+        hasOlder: Bool = false,
+        isLoadingOlder: Bool = false,
+        approvals: [PendingApproval] = [],
+        questions: [PendingQuestion] = [],
+        approvalEntries: [String: PendingEntry] = [:],
+        questionEntries: [String: PendingEntry] = [:],
+        backends: [BackendOption] = [],
+        selectedBackend: String? = nil,
+        selectedModel: String = "",
+        selectedThinkingLevel: String = "",
+        selectedAgents: [AgentSpec] = [],
+        contextUsage: ContextUsage = ContextUsage(),
+        isCompacting: Bool = false,
+        queuedSteers: [String] = [],
+        isSteering: Bool = false,
+        canSteer: Bool = true,
+        skills: [SkillOut] = [],
+        hasSession: Bool = false,
+        background: BackgroundOut? = nil,
+        uiActionBanner: (action: String, state: String)? = nil,
+        uiActionPath: String? = nil,
+        errorMessage: String? = nil,
+        lastErrorDetail: String? = nil,
+        quoteReplacement: PendingQuoteReplacement? = nil,
+        turnOutputTokens: Int = 0,
+        turnInputTokens: Int = 0,
+        reviewSynthesis: ReviewSynthesisView? = nil,
+        crossDeviceBanner: CrossDeviceBannerModel? = nil,
+        messageCacheNamespace: String? = nil,
+        offlineCacheBanner: String? = nil,
+        onStop: @escaping () -> Void,
+        onApprove: @escaping (String, Bool, String) -> Void,
+        onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
+        onRevokeQueued: (() -> Void)? = nil,
+        onRegenerate: ((Int, RegenerateMode) -> Void)? = nil,
+        onCancelTool: ((String) -> Void)? = nil,
+        onRate: ((Int, String) -> Void)? = nil,
+        onSelectBackend: ((String) -> Void)? = nil,
+        onSelectModel: ((String) -> Void)? = nil,
+        onSelectThinkingLevel: ((String) -> Void)? = nil,
+        onSelectAgents: (([AgentSpec]) -> Void)? = nil,
+        onCompact: (() -> Void)? = nil,
+        onMentionQuery: ((String) async -> [MentionCandidate])? = nil,
+        onManageSkills: (() -> Void)? = nil,
+        onToggleSkill: ((String, Bool) -> Void)? = nil,
+        onDismissError: (() -> Void)? = nil,
+        onRetry: ((UUID) -> Void)? = nil,
+        onLoadOlder: (() -> Void)? = nil,
+        onCancelTask: ((String?) -> Void)? = nil,
+        onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
+        onInsertToDraft: ((String) -> Void)? = nil,
+        onEditAndResend: ((CopilotMessage) -> Void)? = nil,
+        onCopyToNewSession: ((String) -> Void)? = nil,
+        onQuoteEvidence: ((SelectionQuote) -> Void)? = nil,
+        onInsertExcerpt: ((String) -> Void)? = nil,
+        onConfirmQuoteReplacement: (() -> Void)? = nil,
+        onCancelQuoteReplacement: (() -> Void)? = nil,
+        onCrossDeviceRecheck: (() -> Void)? = nil,
+        onCrossDeviceDismiss: (() -> Void)? = nil
+    ) {
+        self.messages = messages
+        self.isStreaming = isStreaming
+        self.isLoadingHistory = isLoadingHistory
+        self.hasOlder = hasOlder
+        self.isLoadingOlder = isLoadingOlder
+        self.approvals = approvals
+        self.questions = questions
+        self.approvalEntries = approvalEntries
+        self.questionEntries = questionEntries
+        self.backends = backends
+        self.selectedBackend = selectedBackend
+        self.selectedModel = selectedModel
+        self.selectedThinkingLevel = selectedThinkingLevel
+        self.selectedAgents = selectedAgents
+        self.contextUsage = contextUsage
+        self.isCompacting = isCompacting
+        self.queuedSteers = queuedSteers
+        self.isSteering = isSteering
+        self.canSteer = canSteer
+        self.skills = skills
+        self.hasSession = hasSession
+        self.background = background
+        self.uiActionBanner = uiActionBanner
+        self.uiActionPath = uiActionPath
+        self.errorMessage = errorMessage
+        self.lastErrorDetail = lastErrorDetail
+        self.quoteReplacement = quoteReplacement
+        self.turnOutputTokens = turnOutputTokens
+        self.turnInputTokens = turnInputTokens
+        self.reviewSynthesis = reviewSynthesis
+        self.crossDeviceBanner = crossDeviceBanner
+        self.messageCacheNamespace = messageCacheNamespace
+        self.offlineCacheBanner = offlineCacheBanner
+        self.onStop = onStop
+        self.onApprove = onApprove
+        self.onAnswer = onAnswer
+        self.onRevokeQueued = onRevokeQueued
+        self.onRegenerate = onRegenerate
+        self.onCancelTool = onCancelTool
+        self.onRate = onRate
+        self.onSelectBackend = onSelectBackend
+        self.onSelectModel = onSelectModel
+        self.onSelectThinkingLevel = onSelectThinkingLevel
+        self.onSelectAgents = onSelectAgents
+        self.onCompact = onCompact
+        self.onMentionQuery = onMentionQuery
+        self.onManageSkills = onManageSkills
+        self.onToggleSkill = onToggleSkill
+        self.onDismissError = onDismissError
+        self.onRetry = onRetry
+        self.onLoadOlder = onLoadOlder
+        self.onCancelTask = onCancelTask
+        self.onLoadFolder = onLoadFolder
+        self.onInsertToDraft = onInsertToDraft
+        self.onEditAndResend = onEditAndResend
+        self.onCopyToNewSession = onCopyToNewSession
+        self.onQuoteEvidence = onQuoteEvidence
+        self.onInsertExcerpt = onInsertExcerpt
+        self.onConfirmQuoteReplacement = onConfirmQuoteReplacement
+        self.onCancelQuoteReplacement = onCancelQuoteReplacement
+        self.onCrossDeviceRecheck = onCrossDeviceRecheck
+        self.onCrossDeviceDismiss = onCrossDeviceDismiss
+    }
+}
+
+/// 右侧成果区、原件预览、候选稿写回、快照时间线与案件记忆切片。
+public struct BotWorkspaceSlice {
+    public var workspaceAccount: AccountNamespace
+    public var snapshotTimeline: SnapshotTimelineState?
+    public var writeBackEnabled: Bool
+    public var memoryTargets: [MemoryNoteTarget]
+
+    public var onOpenSource: ((String, Int, Citation) -> Void)?
+    public var onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
+    public var onOpenCaseContext: (() -> Void)?
+    public var onOpenInWeb: ((String) -> Void)?
+    public var onRequestWriteBack: ((String, SessionScope?) -> Void)?
+    public var onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
+    public var onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)?
+    public var onTimelineRefresh: (() -> Void)?
+    public var onTimelineSelect: ((Int?) -> Void)?
+    public var onTimelineCompare: ((Int) -> Void)?
+    public var onTimelineRestore: ((Int) -> Void)?
+    public var onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)?
+    public var onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
+    public var onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)?
+    public var onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)?
+
+    public init(
+        workspaceAccount: AccountNamespace = .temporary,
+        snapshotTimeline: SnapshotTimelineState? = nil,
+        writeBackEnabled: Bool = false,
+        memoryTargets: [MemoryNoteTarget] = [],
+        onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
+        onOpenCaseContext: (() -> Void)? = nil,
+        onOpenInWeb: ((String) -> Void)? = nil,
+        onRequestWriteBack: ((String, SessionScope?) -> Void)? = nil,
+        onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
+        onSnapshotAnchorChange: (((ownerKind: String, ownerId: Int, subpath: String)?) -> Void)? = nil,
+        onTimelineRefresh: (() -> Void)? = nil,
+        onTimelineSelect: ((Int?) -> Void)? = nil,
+        onTimelineCompare: ((Int) -> Void)? = nil,
+        onTimelineRestore: ((Int) -> Void)? = nil,
+        onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
+        onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
+        onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)? = nil,
+        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil
+    ) {
+        self.workspaceAccount = workspaceAccount
+        self.snapshotTimeline = snapshotTimeline
+        self.writeBackEnabled = writeBackEnabled
+        self.memoryTargets = memoryTargets
+        self.onOpenSource = onOpenSource
+        self.onLoadFolderFile = onLoadFolderFile
+        self.onOpenCaseContext = onOpenCaseContext
+        self.onOpenInWeb = onOpenInWeb
+        self.onRequestWriteBack = onRequestWriteBack
+        self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
+        self.onSnapshotAnchorChange = onSnapshotAnchorChange
+        self.onTimelineRefresh = onTimelineRefresh
+        self.onTimelineSelect = onTimelineSelect
+        self.onTimelineCompare = onTimelineCompare
+        self.onTimelineRestore = onTimelineRestore
+        self.onPublishMemory = onPublishMemory
+        self.onConfirmMemoryFact = onConfirmMemoryFact
+        self.onPublishMemoryAsync = onPublishMemoryAsync
+        self.onConfirmMemoryFactAsync = onConfirmMemoryFactAsync
+    }
+}
+
+/// 应用级任务中心、窗口命令与微信来件切片。
+public struct BotTaskCenterSlice {
+    public var windowToken: UUID?
+    public var accountKey: String?
+    public var openTaskCenterTrigger: UUID?
+    public var tasks: [TaskItem]
+    public var backgroundById: [String: BackgroundOut]
+    public var synthesisJobs: [SynthesisTaskCenterRegistration]
+    public var sessionScopes: [String: SessionScope]
+    public var wechatIntakeRecords: [WeChatIntakeRecord]
+
+    public var onOpenTaskCenter: (() -> Void)?
+    public var onResync: (() -> Void)?
+    public var onCancel: ((String) async -> TaskCancelOutcome)?
+    public var onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
+    public var onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
+
+    public init(
+        windowToken: UUID? = nil,
+        accountKey: String? = nil,
+        openTaskCenterTrigger: UUID? = nil,
+        tasks: [TaskItem] = [],
+        backgroundById: [String: BackgroundOut] = [:],
+        synthesisJobs: [SynthesisTaskCenterRegistration] = [],
+        sessionScopes: [String: SessionScope] = [:],
+        wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        onOpenTaskCenter: (() -> Void)? = nil,
+        onResync: (() -> Void)? = nil,
+        onCancel: ((String) async -> TaskCancelOutcome)? = nil,
+        onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
+        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
+    ) {
+        self.windowToken = windowToken
+        self.accountKey = accountKey
+        self.openTaskCenterTrigger = openTaskCenterTrigger
+        self.tasks = tasks
+        self.backgroundById = backgroundById
+        self.synthesisJobs = synthesisJobs
+        self.sessionScopes = sessionScopes
+        self.wechatIntakeRecords = wechatIntakeRecords
+        self.onOpenTaskCenter = onOpenTaskCenter
+        self.onResync = onResync
+        self.onCancel = onCancel
+        self.onAskAboutIntake = onAskAboutIntake
+        self.onOpenIntakeInWeb = onOpenIntakeInWeb
+    }
+}
+
+/// `BotChatView` 顶层聚合配置：将 112 个离散参数收拢为 6 个语义清晰的组合切片。
+public struct BotChatConfiguration {
+    public var session: BotSessionSlice
+    public var conversation: BotConversationSlice
+    public var workspace: BotWorkspaceSlice
+    public var taskCenter: BotTaskCenterSlice
+    public var input: BotComposerInput
+    public var layoutWidth: CGFloat?
+
+    public init(
+        session: BotSessionSlice,
+        conversation: BotConversationSlice,
+        workspace: BotWorkspaceSlice = BotWorkspaceSlice(),
+        taskCenter: BotTaskCenterSlice = BotTaskCenterSlice(),
+        input: BotComposerInput,
+        layoutWidth: CGFloat? = nil
+    ) {
+        self.session = session
+        self.conversation = conversation
+        self.workspace = workspace
+        self.taskCenter = taskCenter
+        self.input = input
+        self.layoutWidth = layoutWidth
+    }
+}

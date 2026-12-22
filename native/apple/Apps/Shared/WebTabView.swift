@@ -131,6 +131,7 @@ enum WebBridge {
 ///
 /// 引用关系：`WKWebView` 强持有 `configuration` → 强持有 `userContentController` → 强持有本 Coordinator；
 /// 本 Coordinator 只 `weak` 持有 `WKWebView`，避免循环引用（`dismantle` 时再移除 message handler）。
+@MainActor
 final class WebViewCoordinator: NSObject,
     WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     private weak var webView: WKWebView?
@@ -558,19 +559,18 @@ final class WebViewCoordinator: NSObject,
     // MARK: WKDownloadDelegate（macOS 11.3+ / iOS 14.5+，部署目标满足）
 
     /// 下载落盘位置：macOS 用 NSSavePanel 让用户选；iOS 先落临时目录。
+    @MainActor
     func download(
         _ download: WKDownload,
         decideDestinationUsing response: URLResponse,
-        suggestedFilename: String,
-        completionHandler: @escaping (URL?) -> Void
-    ) {
+        suggestedFilename: String
+    ) async -> URL? {
         #if os(macOS)
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedFilename
-        completionHandler(panel.runModal() == .OK ? panel.url : nil)
+        return panel.runModal() == .OK ? panel.url : nil
         #else
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(suggestedFilename)
-        completionHandler(destination)
+        return FileManager.default.temporaryDirectory.appendingPathComponent(suggestedFilename)
         #endif
     }
 
@@ -582,6 +582,7 @@ final class WebViewCoordinator: NSObject,
 
 // MARK: - SwiftUI 封装
 
+@MainActor
 struct WebTabView {
     let url: URL
     let apiBaseURL: URL

@@ -119,18 +119,45 @@ public final class CopilotStore {
     public var onTaskMutation: (() -> Void)?
     public var onSessionsRefreshed: (([AgentSession]) -> Void)?
 
+    /// 离线缓存展示状态（冷启动先秒开本地加密缓存，联网成功自动切回实时数据）。
+    public private(set) var isShowingCachedSessions = false
+    public private(set) var isShowingCachedHistory = false
+    public var offlineCacheBanner: String? {
+        if isShowingCachedHistory || isShowingCachedSessions {
+            return "正在显示本地加密只读缓存，联网后自动同步最新内容"
+        }
+        return nil
+    }
+
     let api: any CopilotAPI
+    let cache: (any CopilotCacheStore)?
+    let account: AccountNamespace
     /// 文件夹条目缓存：key = `origin:refId:subpath` 存文件行，`row:origin:refId` 存聚合行。
     private var folderCache: [String: [FolderFileEntry]] = [:]
 
     /// 一轮最多并排的栏数。
     public static let maxAnswerAgents = 5
 
-    public init(api: any CopilotAPI, account: AccountNamespace = .temporary, storage: (any DraftStorage)? = nil) {
+    public init(
+        api: any CopilotAPI,
+        account: AccountNamespace = .temporary,
+        storage: (any DraftStorage)? = nil,
+        cache: (any CopilotCacheStore)? = nil
+    ) {
         self.api = api
+        self.cache = cache
+        self.account = account
         let book = DraftBook(account: account, storage: storage)
         drafts = book
         runtime = SessionRuntime(key: book.selection.key)
+    }
+
+    /// 清除本账号本地加密缓存（设置页手工清理或退登触发）。
+    public func clearOfflineCache() async {
+        guard let cache else { return }
+        await cache.clear(for: account)
+        isShowingCachedSessions = false
+        isShowingCachedHistory = false
     }
 
     // MARK: - Sessions
@@ -141,10 +168,25 @@ public final class CopilotStore {
         guard drafts.isActive else { return }
         let request = UUID(), epoch = selection
         sessionsRequest = request
+        if sessions.isEmpty, let cache, let cached = await cache.loadSessions(for: account),
+           !cached.isEmpty, drafts.isActive, sessionsRequest == request {
+            sessions = cached
+            isShowingCachedSessions = true
+            FachuanLog.record(.cache, level: .info, event: "sessions_hydrated_from_cache", metadata: [
+                "count": "\(cached.count)"
+            ])
+        }
         do {
             let rows = try await api.listSessions(limit: 200, origin: nil, caseId: nil, contractId: nil)
             guard drafts.isActive, sessionsRequest == request, !Task.isCancelled else { return }
             sessions = rows
+            isShowingCachedSessions = false
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.saveSessions(rows, for: targetAccount)
+                }
+            }
             onSessionsRefreshed?(rows)
             let byID = Dictionary(rows.map { ($0.sessionId, $0) }, uniquingKeysWith: { first, _ in first })
             runs.remove(where: { key in
@@ -260,6 +302,7 @@ public final class CopilotStore {
         background = nil
         isLoadingOlder = false
         isLoadingHistory = false
+        isShowingCachedHistory = false
         folderCache.removeAll()
         folderRequests.removeAll()
     }
@@ -294,17 +337,37 @@ public final class CopilotStore {
         let target = runs.project(key)
         let request = UUID()
         target.historyRequest = request
+
+        // Local-First 秒开：若本地加密 SQLite 有该会话缓存，先立即渲染只读历史，同时后台拉取最新权威页。
+        var hydratedFromCache = false
+        if target.messages.isEmpty, let cache,
+           let cachedRows = await cache.loadHistory(sessionId: sessionId, for: account),
+           !cachedRows.isEmpty, drafts.matches(loading), target.historyRequest == request {
+            mergeHistory(cachedRows, into: target)
+            runtime = target
+            isShowingCachedHistory = true
+            hydratedFromCache = true
+            FachuanLog.record(.cache, level: .info, event: "history_hydrated_from_cache", metadata: [
+                "rows": "\(cachedRows.count)"
+            ])
+        }
+
         let rows: [AgentHistoryMessage]
         do {
             rows = try await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil)
         } catch {
             guard drafts.matches(loading) else { return }
+            if hydratedFromCache {
+                // 弱网/离线时保留已解密缓存供律师继续查阅，仅展示非阻断错误提示。
+                isShowingCachedHistory = true
+            }
             errorMessage = Self.errorMessage(for: error)
             isLoadingHistory = false
             return
         }
         guard drafts.matches(loading) else { return }
         isLoadingHistory = false
+        isShowingCachedHistory = false
         // 历史没有业务锚；在请求期间列表可能刷新。同名或同号合同都不是原案件。
         guard let session = selectedSession, let scope = session.businessScope,
               expected.kind == scope.kind, expected.refId == scope.refId else {
@@ -317,6 +380,12 @@ public final class CopilotStore {
         if target.historyRequest == request {
             mergeHistory(rows, into: target)
             if rows.count < 200 { target.noMoreHistory = true }
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.saveHistory(rows, sessionId: sessionId, for: targetAccount)
+                }
+            }
         }
         if (selectedModel ?? "").isEmpty, !session.llmModel.isEmpty { selectedModel = session.llmModel }
         if (selectedBackend ?? "").isEmpty, !session.agentKind.isEmpty { selectedBackend = session.agentKind }
@@ -396,6 +465,12 @@ public final class CopilotStore {
             if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
             runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
             drafts.discardSession(sessionId)
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.deleteSession(sessionId, for: targetAccount)
+                }
+            }
             onTaskMutation?()
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
