@@ -14,7 +14,7 @@ public abstract record MarkdownBlock
     public sealed record Table(IReadOnlyList<string> Header, IReadOnlyList<IReadOnlyList<string>> Rows,
         IReadOnlyList<TableAlign>? Align = null) : MarkdownBlock;
     public sealed record Bullet(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
-    public sealed record Numbered(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
+    public sealed record Numbered(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null, int Start = 1) : MarkdownBlock;
     public sealed record Quote(string Text) : MarkdownBlock;
     public sealed record Divider : MarkdownBlock;
 }
@@ -68,7 +68,7 @@ public sealed class MarkdownBlockCache
             (MarkdownBlock.Quote qa, MarkdownBlock.Quote qb) => qa.Text == qb.Text,
             (MarkdownBlock.Divider, MarkdownBlock.Divider) => true,
             (MarkdownBlock.Bullet ba, MarkdownBlock.Bullet bb) => ListEquals(ba.Items, bb.Items) && RichListEquals(ba.RichItems, bb.RichItems),
-            (MarkdownBlock.Numbered na, MarkdownBlock.Numbered nb) => ListEquals(na.Items, nb.Items) && RichListEquals(na.RichItems, nb.RichItems),
+            (MarkdownBlock.Numbered na, MarkdownBlock.Numbered nb) => na.Start == nb.Start && ListEquals(na.Items, nb.Items) && RichListEquals(na.RichItems, nb.RichItems),
             (MarkdownBlock.Table ta, MarkdownBlock.Table tb) => TableEquals(ta, tb),
             _ => false,
         };
@@ -121,26 +121,31 @@ public sealed class MarkdownBlockCache
 /// </summary>
 public static class MarkdownParser
 {
-    public static IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming = false)
+    public static IReadOnlyList<MarkdownBlock> Parse(string? text, bool streaming = false)
     {
-        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
         var blocks = new List<MarkdownBlock>();
         var index = 0;
 
         (string Marker, string Language)? Fence(string line)
         {
             var t = line.Trim();
-            if (!t.StartsWith("```", StringComparison.Ordinal) && !t.StartsWith("~~~", StringComparison.Ordinal)) return null;
-            var marker = t[..3];
-            var rest = t[3..].Trim();
-            if (rest.Contains('`') || rest.Contains('~')) return null;
+            if (t.Length < 3 || (t[0] != '`' && t[0] != '~')) return null;
+            var ch = t[0];
+            var run = 0;
+            while (run < t.Length && t[run] == ch) run++;
+            if (run < 3) return null;
+            var marker = new string(ch, run);
+            var rest = t[run..].Trim();
+            // Backtick info strings may not contain backticks (CommonMark); tilde info may.
+            if (ch == '`' && rest.Contains('`')) return null;
             return (marker, rest);
         }
 
         static bool IsTableSeparator(string line)
         {
             var t = line.Trim();
-            if (!t.Contains('-')) return false;
+            if (!t.Contains('|') || !t.Contains('-')) return false;
             var without = t.Replace("|", "").Replace(" ", "");
             return without.Length > 0 && without.All(c => c == '-' || c == ':');
         }
@@ -149,8 +154,31 @@ public static class MarkdownParser
         {
             var v = line.Trim();
             if (v.StartsWith('|')) v = v[1..];
-            if (v.EndsWith('|')) v = v[..^1];
-            return v.Split('|').Select(c => c.Trim()).ToList();
+            // Only drop the trailing pipe when it is a real delimiter, not an escaped "\|".
+            if (v.EndsWith('|') && !v.EndsWith("\\|")) v = v[..^1];
+            var cells = new List<string>();
+            var current = new System.Text.StringBuilder();
+            var inCode = false;
+            for (var i = 0; i < v.Length; i++)
+            {
+                var ch = v[i];
+                if (ch == '\\' && i + 1 < v.Length && v[i + 1] == '|')
+                {
+                    current.Append('|');
+                    i++;
+                    continue;
+                }
+                if (ch == '`') inCode = !inCode;
+                if (ch == '|' && !inCode)
+                {
+                    cells.Add(current.ToString().Trim());
+                    current.Clear();
+                    continue;
+                }
+                current.Append(ch);
+            }
+            cells.Add(current.ToString().Trim());
+            return cells;
         }
 
         static List<TableAlign> ParseAlign(string separatorLine)
@@ -167,6 +195,14 @@ public static class MarkdownParser
             return aligns;
         }
 
+        // Precompute the last non-blank line once (O(n)) so the streaming-table tail check is O(1)
+        // instead of slicing + scanning the remainder for every blank line (was O(n^2)).
+        var lastNonBlank = -1;
+        for (var k = 0; k < lines.Length; k++)
+        {
+            if (lines[k].Trim().Length > 0) lastNonBlank = k;
+        }
+
         bool IsStreamingTableTail(int start)
         {
             if (!streaming || start >= lines.Length) return false;
@@ -179,7 +215,7 @@ public static class MarkdownParser
                 if (candidate.Length == 0)
                 {
                     // Trailing blank lines from a final newline can stay; an interior blank ends the block.
-                    return lines[(cursor + 1)..].All(l => l.Trim().Length == 0);
+                    return lastNonBlank <= cursor;
                 }
                 if (!candidate.Contains('|')) return false;
                 cursor++;
@@ -208,10 +244,13 @@ public static class MarkdownParser
                 while (index < lines.Length)
                 {
                     var candidate = lines[index].Trim();
-                    if (candidate.StartsWith(fence.Value.Marker, StringComparison.Ordinal))
+                    var closeCh = fence.Value.Marker[0];
+                    var closeRun = 0;
+                    while (closeRun < candidate.Length && candidate[closeRun] == closeCh) closeRun++;
+                    if (closeRun >= fence.Value.Marker.Length && candidate[closeRun..].Trim().Length == 0)
                     {
-                        var rest = candidate[3..].Trim();
-                        if (rest.Length == 0) { index++; break; }
+                        index++;
+                        break;
                     }
                     code.Add(lines[index]);
                     index++;
@@ -312,17 +351,19 @@ public static class MarkdownParser
             }
 
             // Numbered list (1. / 1), with optional leading indentation)
-            if (IsNumberedLine(line, out _, out _))
+            if (IsNumberedLine(line, out _, out _, out var firstNumber))
             {
                 var items = new List<string>();
                 var rich = new List<MarkdownListItem>();
-                while (index < lines.Length && IsNumberedLine(lines[index], out var item, out var indent))
+                while (index < lines.Length && IsNumberedLine(lines[index], out var item, out var indent, out _))
                 {
                     items.Add(item);
                     rich.Add(new MarkdownListItem(item, indent));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Numbered(items, rich));
+                // Preserve the source start number: blank-line-separated "1./2./3." lists are parsed
+                // as separate blocks and must keep their numbers instead of all restarting at 1.
+                blocks.Add(new MarkdownBlock.Numbered(items, rich, firstNumber));
                 continue;
             }
 
@@ -352,7 +393,7 @@ public static class MarkdownParser
         if (t is "---" or "***" or "___") return true;
         if (t.StartsWith('>')) return true;
         if (IsBulletLine(lines[index], out _, out _, out _)) return true;
-        if (IsNumberedLine(lines[index], out _, out _)) return true;
+        if (IsNumberedLine(lines[index], out _, out _, out _)) return true;
         if (t.Contains('|') && index + 1 < lines.Length && tableSep(lines[index + 1])) return true;
         return false;
     }
@@ -394,16 +435,22 @@ public static class MarkdownParser
         return true;
     }
 
-    private static bool IsNumberedLine(string rawLine, out string item, out int indent)
+    private static bool IsNumberedLine(string rawLine, out string item, out int indent, out int startNumber)
     {
         item = "";
         indent = LeadingIndentLevel(rawLine);
+        startNumber = 1;
         var trimmed = rawLine.Trim();
         var i = 0;
         while (i < trimmed.Length && char.IsAsciiDigit(trimmed[i])) i++;
-        if (i == 0 || i >= trimmed.Length) return false;
+        if (i == 0 || i >= trimmed.Length || i > 9) return false;
         if (trimmed[i] != '.' && trimmed[i] != ')') return false;
         if (i + 1 >= trimmed.Length || trimmed[i + 1] != ' ') return false;
+        if (int.TryParse(trimmed.AsSpan(0, i), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var n) && n > 0)
+        {
+            startNumber = n;
+        }
         item = trimmed[(i + 2)..].Trim();
         return true;
     }
@@ -432,12 +479,19 @@ public sealed record InlineSpan(string Text, InlineStyle Style, string? Href = n
 /// </summary>
 public static class MarkdownInline
 {
-    public static IReadOnlyList<InlineSpan> Parse(string source, IReadOnlySet<int>? knownCitations = null)
+    /// <summary>True when the spans can be rendered by a plain TextBlock (empty or single normal text).</summary>
+    public static bool IsPlain(IReadOnlyList<InlineSpan> spans) =>
+        spans.Count == 0
+        || (spans.Count == 1 && spans[0].Style == InlineStyle.Normal && spans[0].CiteNo == null);
+
+    public static IReadOnlyList<InlineSpan> Parse(string? source, IReadOnlySet<int>? knownCitations = null)
     {
+        source ??= "";
         var spans = new List<InlineSpan>();
         var sb = new System.Text.StringBuilder();
         var i = 0;
         var n = source.Length;
+        var nextCloseBracket = -1;
 
         void Flush(InlineStyle style = InlineStyle.Normal)
         {
@@ -449,6 +503,14 @@ public static class MarkdownInline
         while (i < n)
         {
             var c = source[i];
+
+            // backslash escape: literal for the next punctuation character
+            if (c == '\\' && i + 1 < n && IsEscapable(source[i + 1]))
+            {
+                sb.Append(source[i + 1]);
+                i += 2;
+                continue;
+            }
 
             // inline code
             if (c == '`')
@@ -478,6 +540,26 @@ public static class MarkdownInline
                 var run = 1;
                 while (i + run < n && source[i + run] == c) run++;
                 var leftBlocked = c == '_' && i > 0 && char.IsLetterOrDigit(source[i - 1]);
+                if (!leftBlocked && run >= 3)
+                {
+                    var marker3 = new string(c, 3);
+                    var close3 = source.IndexOf(marker3, i + 3, StringComparison.Ordinal);
+                    var rightBlocked3 = close3 >= 0 && c == '_' && close3 + 3 < n && char.IsLetterOrDigit(source[close3 + 3]);
+                    if (close3 > i + 3 && !rightBlocked3)
+                    {
+                        Flush();
+                        var inner = Parse(source[(i + 3)..close3], knownCitations);
+                        foreach (var s in inner)
+                        {
+                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                spans.Add(s);
+                            else
+                                spans.Add(s with { Style = InlineStyle.BoldItalic });
+                        }
+                        i = close3 + 3;
+                        continue;
+                    }
+                }
                 if (!leftBlocked && run >= 2)
                 {
                     var marker = new string(c, 2);
@@ -556,7 +638,8 @@ public static class MarkdownInline
                         }
                     }
                 }
-                var closeBracket = source.IndexOf(']', i + 1);
+                var closeBracket = nextCloseBracket > i ? nextCloseBracket : source.IndexOf(']', i + 1);
+                if (closeBracket >= 0) nextCloseBracket = closeBracket;
                 if (closeBracket > i + 1 && closeBracket + 1 < n && source[closeBracket + 1] == '(')
                 {
                     var closeParen = source.IndexOf(')', closeBracket + 2);
@@ -576,6 +659,9 @@ public static class MarkdownInline
         Flush();
         return spans;
     }
+
+    private static bool IsEscapable(char c) =>
+        c is '\\' or '`' or '*' or '_' or '~' or '[' or ']' or '(' or ')' or '#' or '!' or '|';
 
     /// <summary>Strip inline markers to plain text.</summary>
     public static string ToPlainText(string markdown)

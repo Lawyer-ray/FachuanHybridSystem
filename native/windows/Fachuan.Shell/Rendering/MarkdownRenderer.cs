@@ -156,11 +156,11 @@ public sealed class MarkdownRenderer
         TextAlignment alignment = TextAlignment.Left)
     {
         var spans = cache.GetOrParse(source, known);
-        if (spans.Count == 1 && spans[0].Style == InlineStyle.Normal && spans[0].CiteNo == null)
+        if (MarkdownInline.IsPlain(spans))
         {
             var tb = new TextBlock
             {
-                Text = spans[0].Text,
+                Text = spans.Count == 1 ? spans[0].Text : "",
                 FontSize = fontSize,
                 FontWeight = weight,
                 Foreground = foreground,
@@ -217,7 +217,7 @@ public sealed class MarkdownRenderer
     private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var list = new StackPanel { Spacing = 4 };
-        var idx = 1;
+        var idx = n.Start < 1 ? 1 : n.Start;
         if (n.RichItems is { Count: > 0 } rich)
         {
             foreach (var item in rich)
