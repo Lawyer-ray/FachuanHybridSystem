@@ -13,16 +13,22 @@ public static class Program
     {
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            AppLogger.Error("crash", "AppDomain unhandled exception", e.ExceptionObject as Exception);
+            var ex = e.ExceptionObject as Exception;
+            AppLogger.Error("crash", $"AppDomain unhandled exception (terminating={e.IsTerminating})", ex, includeStack: true);
+            if (ex == null && e.ExceptionObject != null)
+            {
+                AppLogger.Error("crash", $"Non-Exception crash object: {e.ExceptionObject.GetType().FullName}");
+            }
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
-            AppLogger.Error("crash", "Unobserved task exception", e.Exception);
+            AppLogger.Error("crash", "Unobserved task exception", e.Exception, includeStack: true);
             e.SetObserved();
         };
 
         try
         {
+            LogStartupEnvironment();
             WinRT.ComWrappersSupport.InitializeComWrappers();
 
             if (!EnsureSingleInstance())
@@ -41,8 +47,21 @@ public static class Program
         }
         catch (Exception ex)
         {
-            AppLogger.Error("crash", "Program.Main fatal error", ex);
+            AppLogger.Error("crash", "Program.Main fatal error", ex, includeStack: true);
             throw;
+        }
+    }
+
+    private static void LogStartupEnvironment()
+    {
+        try
+        {
+            var version = typeof(Program).Assembly.GetName().Version?.ToString() ?? "unknown";
+            AppLogger.Info("app", $"Fachuan.Shell {version} starting on {Environment.OSVersion.VersionString} ({System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture})");
+        }
+        catch (Exception)
+        {
+            // Diagnostics must never block startup.
         }
     }
 

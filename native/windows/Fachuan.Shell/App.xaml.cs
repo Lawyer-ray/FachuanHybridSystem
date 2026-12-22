@@ -13,7 +13,7 @@ public partial class App : Application
         InitializeComponent();
         UnhandledException += (_, args) =>
         {
-            AppLogger.Error("crash", $"XAML UnhandledException: {args.Message}", args.Exception);
+            AppLogger.Error("crash", $"XAML UnhandledException: {args.Message}", args.Exception, includeStack: true);
         };
     }
 
@@ -28,7 +28,7 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
-            AppLogger.Error("app", "OnLaunched error", ex);
+            AppLogger.Error("app", "OnLaunched error", ex, includeStack: true);
             throw;
         }
     }
