@@ -353,5 +353,9 @@ mod tests {
         assert!(!sidebar_persist_needed(false, true, true));
         assert!(!sidebar_persist_needed(true, true, false));
         assert!(!sidebar_persist_needed(true, false, true));
+        // 并排布局且与偏好一致、以及折叠态下任何组合都不落盘（UX-210c）。
+        assert!(!sidebar_persist_needed(false, false, false));
+        assert!(!sidebar_persist_needed(true, false, false));
+        assert!(!sidebar_persist_needed(true, true, true));
     }
 }

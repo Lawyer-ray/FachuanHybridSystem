@@ -77,6 +77,9 @@ const SERVER_GROUP_DESCRIPTION: &str =
 /// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
 
+/// 「重新检测」异常回滚的文案：副标题与播报共用一份，避免两处漂移（UX-205e）。
+const KEYRING_RETRY_FAILED: &str = "重新检测失败，请查看日志";
+
 /// 密钥环三态 → 设置页「凭据存储状态」副标题（文案不含路径与密钥）。
 ///
 /// 探测只反映一次 D-Bus 调用级的结果（见 `probe_keyring_status`），
@@ -237,16 +240,18 @@ pub fn open_settings_dialog(
             glib::spawn_future_local(async move {
                 let Ok((status, detail)) = rx.recv().await else {
                     // 探测线程 panic（tx 被丢弃）也要回滚按钮与副标题，避免永久卡在「正在检测…」。
+                    // 「请查看日志」自此在 fachuan.log 里有据（UX-205e）。
+                    tracing::warn!("系统密钥环探测线程异常退出");
+                    if let Some(row) = row_ref.upgrade() {
+                        row.set_subtitle(KEYRING_RETRY_FAILED);
+                    }
                     if let Some(button) = button_ref.upgrade() {
                         button.set_sensitive(true);
                         crate::a11y::announce_status(
                             &button,
-                            "重新检测失败，请查看日志",
+                            KEYRING_RETRY_FAILED,
                             gtk4::AccessibleAnnouncementPriority::High,
                         );
-                    }
-                    if let Some(row) = row_ref.upgrade() {
-                        row.set_subtitle("重新检测失败，请查看日志");
                     }
                     return;
                 };

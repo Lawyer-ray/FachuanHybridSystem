@@ -17,6 +17,17 @@ pub enum ExportKind {
     PlainText,
 }
 
+/// 导出保存对话框的初始文件名：纯文本把 `.md` 换成 `.txt`（UX-211b）。
+fn export_filename(kind: ExportKind, now_unix: i64) -> String {
+    match kind {
+        ExportKind::Markdown => SessionExporter::filename(now_unix),
+        ExportKind::PlainText => {
+            let base = SessionExporter::filename(now_unix);
+            format!("{}.txt", base.strip_suffix(".md").unwrap_or(&base))
+        }
+    }
+}
+
 /// Copy the plain-text rendering (default options: no thinking, no tools).
 pub fn copy_plain_text(messages: &[CopilotMessage], title: &str, on_notice: &Rc<dyn Fn(String)>) {
     let options = ExportOptions {
@@ -163,24 +174,19 @@ pub fn open_export_dialog(
                 .unwrap_or(0);
             // 扩展名兜底：`SessionExporter::filename` 恒定 `.md`，
             // 纯文本导出要换成 `.txt`，否则对话框会把存盘名建议成 `.md`（UX-211）。
-            let filename = match kind {
-                ExportKind::Markdown => SessionExporter::filename(now),
-                ExportKind::PlainText => format!(
-                    "{}.txt",
-                    SessionExporter::filename(now).trim_end_matches(".md")
-                ),
-            };
+            let filename = export_filename(kind, now);
             let file_dialog = gtk4::FileDialog::new();
             file_dialog.set_initial_name(Some(&filename));
             file_dialog.set_accept_label(Some("导出"));
             // 文件类型过滤器：按导出格式限定扩展名，避免存成其它后缀。
-            let (filter_name, filter_pattern) = match kind {
-                ExportKind::Markdown => ("Markdown (*.md)", "*.md"),
-                ExportKind::PlainText => ("纯文本 (*.txt)", "*.txt"),
+            // 用 `add_suffix` 而不是 `add_pattern`：后缀匹配大小写不敏感，`*.md` 会漏掉 `.MD`（UX-211b）。
+            let (filter_name, filter_suffix) = match kind {
+                ExportKind::Markdown => ("Markdown (*.md)", "md"),
+                ExportKind::PlainText => ("纯文本 (*.txt)", "txt"),
             };
             let extension_filter = gtk4::FileFilter::new();
             extension_filter.set_name(Some(filter_name));
-            extension_filter.add_pattern(filter_pattern);
+            extension_filter.add_suffix(filter_suffix);
             let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
             filters.append(&extension_filter);
             file_dialog.set_filters(Some(&filters));
@@ -220,4 +226,19 @@ pub fn open_export_dialog(
     }
 
     dialog.present(Some(window));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 纯文本导出的建议文件名只能有一个扩展名，不能是 `x.md.txt`（UX-211b）。
+    #[test]
+    fn export_filename_swaps_md_to_txt() {
+        let md = export_filename(ExportKind::Markdown, 1_700_000_000);
+        assert!(md.ends_with(".md"));
+        let txt = export_filename(ExportKind::PlainText, 1_700_000_000);
+        assert!(txt.ends_with(".txt"));
+        assert_eq!(txt, format!("{}.txt", md.trim_end_matches(".md")));
+    }
 }

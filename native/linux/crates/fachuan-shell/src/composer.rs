@@ -366,7 +366,7 @@ impl Composer {
     }
 
     pub fn set_text(&self, text: &str) {
-        // 外部换稿（切换会话/新建草稿/恢复）也要撕掉挂起的 @ 去抖，并让在途响应票据作废（UX-110c）。
+        // 外部换稿（切换会话/新建草稿/恢复）也要撤掉挂起的 @ 去抖，并让在途响应票据作废（UX-110c）。
         self.cancel_mention_debounce();
         self.mention_ticket.set(self.mention_ticket.get().wrapping_add(1));
         self.updating.set(true);

@@ -8,12 +8,14 @@
 //! - Inline elements: `**bold**`, `*italic*`, `` `code` ``,
 //!   `~~strike~~`, `[text](url)`, and `[Kn]` citations (only when `n` is in the
 //!   known citation set).
-//! - `***bold+italic***` / `___bold+italic___` (3-delimiter pairing): Linux and
-//!   Apple only; `native/windows` (`Markdown.cs`) has no 3-delimiter branch yet
-//!   (UX-201w).
 //! - Handles CJK punctuation adjacent to `*` delimiters (PIT-008) cleanly.
 //! - Generates XML-escaped Pango markup for GTK4 `Label`s, filtering link URLs
 //!   to safe schemes (`http`, `https`, `mailto`).
+//!
+//! Linux/Apple-only extensions (not in `native/windows` yet):
+//! - `***bold+italic***` / `___bold+italic___` (3-delimiter pairing): Linux and
+//!   Apple only; `native/windows` (`Markdown.cs`) has no 3-delimiter branch yet
+//!   (UX-201w).
 
 use std::collections::HashSet;
 

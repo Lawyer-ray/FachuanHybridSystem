@@ -40,6 +40,8 @@ pub struct WebTab {
     /// 崩溃后是否已自动重载过一次（`LoadEvent::Finished` 时清零）：
     /// 第一次崩溃 reload，第二次才出本地错误页，避免无限重载（UX-209）。
     reloaded_after_crash: Rc<Cell<bool>>,
+    /// 桥 nonce 状态：`(当前文档 nonce, 上一枚 nonce)`；`Finished` 时清掉上一枚（UX-208c）。
+    bridge_nonce: Rc<RefCell<(String, Option<String>)>>,
 }
 
 impl WebTab {
@@ -259,6 +261,7 @@ impl WebTab {
             did_reload_for_injected: did_reload_for_injected.clone(),
             has_loaded: has_loaded.clone(),
             reloaded_after_crash: reloaded_after_crash.clone(),
+            bridge_nonce: bridge_nonce.clone(),
         };
         tab.wire_access_verification(&verify_done);
         tab.wire_policy();
@@ -480,6 +483,7 @@ impl WebTab {
         // 与崩溃重载共用同一个「已重载」标记：页面加载完成后清零，
         // 下一次再崩溃时就轮到错误页，而不是无限 reload（UX-209）。
         let reloaded_after_crash = self.reloaded_after_crash.clone();
+        let bridge_nonce = self.bridge_nonce.clone();
         // 同一次加载失败只展示一次错误页（`load_changed` 与 `load_failed` 可能成对触发）。
         let load_failure_shown = Rc::new(Cell::new(false));
         let load_failure_shown_for_changed = load_failure_shown.clone();
@@ -488,6 +492,8 @@ impl WebTab {
                 loaded.set(true);
                 reloaded_after_crash.set(false);
                 load_failure_shown_for_changed.set(false);
+                // 新文档已完成加载：上一份文档（在途期）的 nonce 不再接受（UX-208c）。
+                bridge_nonce.borrow_mut().1 = None;
                 let current = tokens.borrow().clone();
                 apply_tokens_to_view(view, &session, &web_url, &api_base, current.clone());
                 if let Some(pair) = current.as_ref() {
@@ -1023,7 +1029,9 @@ fn warn_rejected_bridge_message_once() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static WARNED: AtomicBool = AtomicBool::new(false);
     if !WARNED.swap(true, Ordering::Relaxed) {
-        tracing::warn!("nativeAuth bridge message rejected: nonce mismatch");
+        tracing::warn!(
+            "nativeAuth bridge message rejected: nonce mismatch (forged subframe or bootstrap wrapper missing?)"
+        );
     }
 }
 
@@ -1176,6 +1184,9 @@ mod tests {
         assert!(bridge_nonce_accepted("old", None, &body));
         assert!(!bridge_nonce_accepted("new", Some("older"), &body));
         assert!(!bridge_nonce_accepted("new", None, &json!({"type": "refresh"})));
+        // 空串 nonce 与空上一枚一律拒绝；非字符串 `__nonce` 不匹配（UX-208c）。
+        assert!(!bridge_nonce_accepted("new", Some(""), &json!({"__nonce": ""})));
+        assert!(!bridge_nonce_accepted("new", None, &json!({"__nonce": 1})));
     }
 
     /// 本地错误页判定：只认根与带 `/` 路径，`fachuan://errorfoo` 不算（UX-209c/205d）。
