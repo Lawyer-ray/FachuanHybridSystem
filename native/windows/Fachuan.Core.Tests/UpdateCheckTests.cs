@@ -106,4 +106,59 @@ public class UpdateCheckTests
         Assert.Equal(UpdateCheckStatus.UpToDate,
             UpdateChecker.Check(ManifestUrl, olderNoAsset, "1.1.0", "win-x64").Status);
     }
+
+    private sealed class UnknownLengthContent : HttpContent
+    {
+        private readonly byte[] _data;
+        public UnknownLengthContent(byte[] data) { _data = data; }
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            stream.WriteAsync(_data, 0, _data.Length);
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
+
+    [Fact]
+    public async Task Check_CapsNullManifestNotesTruncationShaCaseAndSizeLimits()
+    {
+        Assert.Equal(UpdateCheckStatus.Failed,
+            UpdateChecker.Check(ManifestUrl, null, "1.1.0", "win-x64").Status);
+        Assert.Equal(UpdateCheckStatus.Failed,
+            UpdateChecker.Check(ManifestUrl, Manifest(), "garbage", "win-x64").Status);
+        Assert.False(UpdateChecker.IsSafeHttpUrl("ftp://x"));
+        Assert.False(UpdateChecker.IsSafeHttpUrl("relative"));
+        Assert.False(UpdateChecker.IsSafeHttpUrl(" "));
+
+        var notesManifest = Manifest();
+        notesManifest.Notes = new string('x', 600);
+        notesManifest.Assets["win-x64"].Sha256 = ValidSha.ToUpperInvariant();
+        var result = UpdateChecker.Check(ManifestUrl, notesManifest, "1.1.0", "win-x64");
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, result.Status);
+        Assert.Equal(500, result.Notes.Length);
+        Assert.Equal(ValidSha, result.Sha256);
+
+        // Content-Length > 64 KiB is rejected before reading.
+        var big = new byte[70 * 1024];
+        using (var client = new HttpClient(new FakeHttp((_, _) =>
+               {
+                   var resp = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                   {
+                       Content = new ByteArrayContent(big),
+                   };
+                   return resp;
+               })))
+        {
+            var over = await UpdateChecker.CheckAsync(ManifestUrl, "1.1.0", "win-x64", client);
+            Assert.Equal(UpdateCheckStatus.Failed, over.Status);
+            Assert.Equal("更新清单过大", over.Error);
+        }
+        // Unknown length body over the cap is rejected while streaming.
+        using (var client2 = new HttpClient(new FakeHttp((_, _) => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+               {
+                   Content = new UnknownLengthContent(big),
+               })))
+        {
+            var over2 = await UpdateChecker.CheckAsync(ManifestUrl, "1.1.0", "win-x64", client2);
+            Assert.Equal(UpdateCheckStatus.Failed, over2.Status);
+            Assert.Equal("更新清单过大", over2.Error);
+        }
+    }
 }
