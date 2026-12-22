@@ -577,10 +577,8 @@ public sealed class MessageRowFactory
 
         if (m.ServerId is { } sid)
         {
-            var canRegenerate = m.FinishReason is null or "ok" or "degraded";
-            if (canRegenerate) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
-            var canContinue = m.Truncated || m.FinishReason is "cancelled" or "error";
-            if (canContinue) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
+            if (MessageActions.CanRegenerate(m)) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
+            if (MessageActions.CanContinue(m)) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
@@ -703,11 +701,5 @@ public sealed class MessageRowFactory
         _ => _theme.Brush("FachuanMutedForeground"),
     };
 
-    private static string FormatMessageTime(DateTime? dt)
-    {
-        if (dt is not { } value) return "";
-        return value.Date == DateTime.Now.Date
-            ? value.ToString("HH:mm")
-            : value.ToString("M/d HH:mm");
-    }
+    private static string FormatMessageTime(DateTime? dt) => TimeText.MessageClock(dt);
 }

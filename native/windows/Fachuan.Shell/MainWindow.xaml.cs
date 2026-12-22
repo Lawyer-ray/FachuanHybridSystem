@@ -1040,21 +1040,9 @@ public sealed partial class MainWindow : Window
         AppLogger.RunSafe(ShowSettingsAsync, "settings");
     }
 
-    private static string TrimSlash(string value) => value.TrimEnd('/');
+    private static string TrimSlash(string value) => DisplayText.TrimTrailingSlash(value);
 
-    private static string Initial(string? name)
-    {
-        var t = (name ?? "").Trim();
-        return t.Length == 0 ? "律" : t[..1].ToUpperInvariant();
-    }
+    private static string Initial(string? name) => DisplayText.Initial(name);
 
-    private static string TitleBarSubtitle(string title)
-    {
-        var t = title.Trim();
-        if (t.Length <= 24) return t;
-        // Truncate by text elements so surrogate pairs / combining marks never get split.
-        var si = new System.Globalization.StringInfo(t);
-        var count = Math.Min(23, si.LengthInTextElements);
-        return si.SubstringByTextElements(0, count) + "…";
-    }
+    private static string TitleBarSubtitle(string title) => DisplayText.TitleBarSubtitle(title);
 }

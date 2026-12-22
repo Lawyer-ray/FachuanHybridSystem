@@ -37,26 +37,13 @@ public sealed class SessionRowVm : INotifyPropertyChanged
         MatchLength = matchLength;
     }
 
-    public string DisplayTitle => string.IsNullOrEmpty(Session.Title) ? "未命名会话" : Session.Title;
+    public string DisplayTitle => SessionText.DisplayTitle(Session.Title);
     public string TimeLabel => TimeText.ShortDate(Session.UpdatedAt);
     public bool IsRunning => Session.TaskState is "running" or "pending";
     public Visibility RunningVisibility => IsRunning ? Visibility.Visible : Visibility.Collapsed;
     public FontWeight TitleWeight => _isActive ? FontWeights.SemiBold : FontWeights.Normal;
 
-    public string ScopeBadge
-    {
-        get
-        {
-            if (string.IsNullOrEmpty(Session.ScopeName)) return "";
-            var prefix = Session.Origin switch
-            {
-                "case" => "案件",
-                "contract" => "合同",
-                _ => "",
-            };
-            return string.IsNullOrEmpty(prefix) ? Session.ScopeName : $"{prefix} · {Session.ScopeName}";
-        }
-    }
+    public string ScopeBadge => SessionText.ScopeBadge(Session.Origin, Session.ScopeName);
 
     public Visibility ScopeVisibility => string.IsNullOrEmpty(ScopeBadge) ? Visibility.Collapsed : Visibility.Visible;
 
@@ -274,11 +261,8 @@ public sealed partial class SessionSidebarView : UserControl
         NewScopedButton.Visibility = Visibility.Visible;
     }
 
-    private static bool TryParseOptionId(string rawId, out long id)
-    {
-        var colon = rawId.IndexOf(':');
-        return long.TryParse(colon >= 0 ? rawId[(colon + 1)..] : rawId, out id);
-    }
+    private static bool TryParseOptionId(string rawId, out long id) =>
+        SessionText.TryParseOptionId(rawId, out id);
 
     private void ApplyFilter()
     {

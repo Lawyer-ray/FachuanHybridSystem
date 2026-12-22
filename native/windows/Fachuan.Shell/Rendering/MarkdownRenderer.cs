@@ -475,8 +475,7 @@ public sealed class MarkdownRenderer
         outer.Children.Add(topRow);
 
         var grid = new Grid();
-        var columns = Math.Max(table.Header.Count, table.Rows.Count == 0 ? 0 : table.Rows.Max(r => r.Count));
-        if (columns == 0) columns = 1;
+        var columns = MarkdownLayout.TableColumnCount(table);
         for (var c = 0; c < columns; c++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

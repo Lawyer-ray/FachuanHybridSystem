@@ -23,7 +23,7 @@ namespace Fachuan.Shell.Views;
 public sealed partial class BotChatView : UserControl
 {
     // Matches the backend attachment limit (20 MiB) so oversized files fail fast locally.
-    private const long MaxUploadBytes = 20 * 1024 * 1024;
+    private const long MaxUploadBytes = UploadLimits.MaxAttachmentBytes;
 
     private CopilotStore? _store;
     private Window? _hostWindow;
@@ -873,18 +873,7 @@ public sealed partial class BotChatView : UserControl
         _ => "其他",
     };
 
-    private static string ThinkingLabel(string level) => level switch
-    {
-        "" => "默认",
-        "off" => "不思考",
-        "minimal" => "极简",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "极高",
-        "max" => "最大",
-        _ => level,
-    };
+    private static string ThinkingLabel(string level) => ThinkingText.Label(level);
 
     private void RenderBackends()
     {
@@ -1691,11 +1680,7 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
-    private static string OptionDisplay(QuestionOption option) =>
-        string.IsNullOrEmpty(option.Description) ? option.Label : $"{option.Label} — {option.Description}";
+    private static string OptionDisplay(QuestionOption option) => QuestionText.OptionDisplay(option);
 
-    private static string FormatSize(long bytes) =>
-        bytes < 1024 ? $"{bytes} B"
-        : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.0} KB"
-        : $"{bytes / (1024.0 * 1024.0):0.0} MB";
+    private static string FormatSize(long bytes) => FileSize.Format(bytes);
 }

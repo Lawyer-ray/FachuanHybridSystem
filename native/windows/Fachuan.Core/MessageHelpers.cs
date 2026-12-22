@@ -123,4 +123,12 @@ public static class TimeText
     }
 
     public static string Clock(DateTime? date) => date?.ToString("HH:mm") ?? "";
+
+    /// <summary>Message row timestamp: today HH:mm, otherwise M/d HH:mm (injectable now for tests).</summary>
+    public static string MessageClock(DateTime? value, DateTime? now = null)
+    {
+        if (value is not { } dt) return "";
+        var today = (now ?? DateTime.Now).Date;
+        return dt.Date == today ? dt.ToString("HH:mm") : dt.ToString("M/d HH:mm");
+    }
 }
