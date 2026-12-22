@@ -204,14 +204,17 @@ public sealed partial class MainWindow : Window
     {
         if (_botRefreshScheduled) return;
         _botRefreshScheduled = true;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        if (!DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             _botRefreshScheduled = false;
             if (_store != null && MainRoot.Visibility == Visibility.Visible)
             {
                 BotView.RefreshAll();
             }
-        });
+        }))
+        {
+            _botRefreshScheduled = false; // queue shut down: let a later refresh schedule again
+        }
     }
 
     /// <summary>

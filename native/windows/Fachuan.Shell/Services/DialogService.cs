@@ -68,10 +68,13 @@ public sealed class DialogService : IDisposable
                 var restored = false;
                 try
                 {
-                    if (previousFocus is Control control && control.IsLoaded
-                        && control.IsEnabled && control.Visibility == Visibility.Visible)
+                    // Focusable targets include non-Control FrameworkElements (e.g. WebView2); only
+                    // Controls expose IsEnabled, so check it for Controls and focus the element.
+                    if (previousFocus is FrameworkElement fe
+                        && fe.IsLoaded && fe.Visibility == Visibility.Visible
+                        && (previousFocus is not Control control || control.IsEnabled))
                     {
-                        restored = control.Focus(FocusState.Programmatic);
+                        restored = fe.Focus(FocusState.Programmatic);
                     }
                 }
                 catch (Exception)

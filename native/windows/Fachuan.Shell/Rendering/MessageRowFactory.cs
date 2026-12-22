@@ -377,7 +377,7 @@ public sealed class MessageRowFactory
         var (stateText, tone) = ToolView.Label(state);
         var name = ToolView.ShortName(m.ToolName);
         var duration = ToolView.DurationText(m);
-        var expanded = state is ToolState.Running or ToolState.Paused;
+        var expanded = state is ToolState.Running or ToolState.Paused or ToolState.Preparing;
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var chevron = new FontIcon

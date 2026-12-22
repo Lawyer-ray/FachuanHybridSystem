@@ -190,7 +190,8 @@ public static class Program
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("lifecycle", $"Redirect failed (second instance exits): {ex.GetType().Name}");
+            var root = ex.GetBaseException();
+            AppLogger.Warn("lifecycle", $"Redirect failed (second instance exits): {root.GetType().Name}: {root.Message}");
         }
         return false;
     }

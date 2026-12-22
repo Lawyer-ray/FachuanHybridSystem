@@ -180,6 +180,11 @@ public sealed partial class BotChatView : UserControl
         _renderedSessionId = null;
         _rowEntries.Clear();
         _forceFullRender = true;
+        // New store = new login/server: don't let a previous account's deferred-dialog id suppress
+        // its approvals, and don't let the dedup of the last error message hide a new identical error.
+        _approvalDismissedId = null;
+        _questionDismissedId = null;
+        _lastAnnouncedError = "";
         RefreshAll();
     }
 

@@ -96,7 +96,7 @@ public partial class App : Application
     {
         var window = Window;
         if (window == null) return;
-        window.DispatcherQueue?.TryEnqueue(() =>
+        window.DispatcherQueue?.SafeEnqueue(() =>
         {
             WindowService.BringToForeground(window);
             window.SyncActivationState();
