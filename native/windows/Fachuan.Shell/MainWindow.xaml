@@ -13,6 +13,8 @@
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="AccelTabWeb_Invoked" />
             <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="AccelSettings_Invoked" />
             <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="AccelBack_Invoked" />
+            <KeyboardAccelerator Key="Tab" Modifiers="Control" Invoked="AccelNextTab_Invoked" />
+            <KeyboardAccelerator Key="Tab" Modifiers="Control,Shift" Invoked="AccelNextTab_Invoked" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -29,9 +31,13 @@
             <TitleBar.Content>
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <ToggleButton x:Name="BotTabButton" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Bot 标签页" />
+                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Bot 标签页"
+                                  AutomationProperties.AcceleratorKey="Ctrl+1"
+                                  ToolTipService.ToolTip="对话（Ctrl+1）" />
                     <ToggleButton x:Name="WebTabButton" Content="Web" Click="WebTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Web 标签页" />
+                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Web 标签页"
+                                  AutomationProperties.AcceleratorKey="Ctrl+2"
+                                  ToolTipService.ToolTip="网页（Ctrl+2）" />
                 </StackPanel>
             </TitleBar.Content>
             <TitleBar.RightHeader>

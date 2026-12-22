@@ -893,6 +893,15 @@ public sealed partial class MainWindow : Window
         if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
     }
 
+    private void AccelNextTab_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
+        args.Handled = true;
+        if (MainRoot.Visibility != Visibility.Visible) return;
+        if (BotPanel.Visibility == Visibility.Visible) ShowWebTab(persist: true);
+        else ShowBotTab(persist: true);
+    }
+
     private void AccelBack_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         // Only consume Alt+Left when the Web tab is visible and has history; in the Bot composer
