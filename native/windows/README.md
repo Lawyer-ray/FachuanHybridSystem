@@ -68,6 +68,21 @@ $env:FACHUAN_DIAG         = "1"                              # 可选：shell.lo
 凭据用 DPAPI（`CurrentUser`）加密存于 `%LOCALAPPDATA%\top.xlaw.fachuan\credentials\tokens-<hash>.bin`（设置 `FACHUAN_DATA_DIR` 时随数据根一起隔离）；
 不同 API 地址相互隔离；网络层遵循系统代理并对 loopback / 内网地址自动绕过。
 
+### 打包形态说明（unpackaged / 未来 MSIX·sparse）
+
+- 目前唯一分发形态是 **unpackaged 便携 zip**（`WindowsPackageType=None` + `WindowsAppSDKSelfContained=true`），
+  未注册 package identity；`app.manifest` 不得提前加入 `<msix>` 元素（未注册时无收益且绑定 Publisher）。
+- 数据根 `%LOCALAPPDATA%\top.xlaw.fachuan`（settings / logs / drafts / webview2 UDF / DPAPI 凭据）是
+  按 unpackaged 选定的；`FACHUAN_DATA_DIR` 可把整棵树移到 AppData 之外（隔离测试/便携部署）。
+  若将来切到 MSIX/sparse，AppData 虚拟化会改变这些路径语义，DPAPI（`CurrentUser`）本身与路径无关，
+  WebView2 的 UDF 需改回包内默认或 `ApplicationData\LocalFolder`。
+- 版本号单一来源为 `Fachuan.Shell.csproj` 的 `<Version>`（三段 SemVer，如 `1.2.0`）；`package-portable.ps1`
+  据此推导 FileVersion/AssemblyVersion 并校验 PE 版本前缀。若未来生成 `Package.appxmanifest`，
+  MSIX 要求四段且第四段为 0：`1.2.0 → 1.2.0.0`（`app.manifest` 的 `assemblyIdentity` 保持 `1.0.0.0`，
+  它是 Win32/SxS 清单元数据，不随产品版本变化）。
+- 证书/签名、Store 上架与 sparse 注册（`Add-AppxPackage -ExternalLocation`）尚未引入；相关调研见
+  `docs/analysis/win11-native-2026-12-22/reports/w14-msix-store-sparse.md`（仅本地）。
+
 ## 核心能力
 
 - **Bot 原生页**：
