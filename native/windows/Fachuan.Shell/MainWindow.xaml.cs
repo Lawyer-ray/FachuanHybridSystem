@@ -113,7 +113,13 @@ public sealed partial class MainWindow : Window
             {
                 // The user is back in the window: don't leave stale completion toasts behind.
                 _notifications.RemoveChatToasts();
-                if (_webViewHost is { Visibility: Visibility.Visible }) _webViewHost.SetActive(true);
+                if (_webViewHost is { Visibility: Visibility.Visible } && MainRoot.Visibility == Visibility.Visible)
+                {
+                    _webViewHost.SetActive(true);
+                }
+                // Taskbar progress changes made while hidden may not have reached the shell; re-apply.
+                _taskbarStreaming = false;
+                UpdateTaskbarProgress(_store?.IsStreaming == true);
             }
             else
             {
@@ -182,18 +188,20 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// RootGrid stays transparent so Mica/Acrylic shows through; when no system backdrop
-    /// is supported (e.g. Windows 10 without Acrylic), paint an opaque themed fallback.
-    /// </summary>
-    /// <summary>
     /// Close-to-tray: cancel the close and hide the window while the tray icon can restore it.
     /// Must stay synchronous (no awaits / ContentDialog inside Closing).
     /// </summary>
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_exiting || !_settings.CloseToTray || TrayIconService.IsSessionShuttingDown()) return;
+        if (_exiting || !_settings.CloseToTray || TrayIconService.IsSessionShuttingDown())
+        {
+            // Dispose before the HWND goes away so the shell icon cannot be left behind.
+            _tray.Dispose();
+            return;
+        }
         if (!_tray.EnsureVisible())
         {
+            _tray.Dispose();
             AppLogger.Warn("tray", "Tray unavailable; allowing close");
             return;
         }
@@ -240,6 +248,10 @@ public sealed partial class MainWindow : Window
         ApplyRootBackground();
     }
 
+    /// <summary>
+    /// RootGrid stays transparent so Mica/Acrylic shows through; when no system backdrop
+    /// is supported (e.g. Windows 10 without Acrylic), paint an opaque themed fallback.
+    /// </summary>
     private void ApplyRootBackground()
     {
         if (_hasSystemBackdrop)
@@ -720,6 +732,8 @@ public sealed partial class MainWindow : Window
                 var sessionId = activation.SessionId;
                 AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
             }
+            // Clicking an approval toast re-opens a dialog the user deferred earlier.
+            BotView.ReopenPendingDialogs();
         }
         App.ActivateExistingWindow();
     }

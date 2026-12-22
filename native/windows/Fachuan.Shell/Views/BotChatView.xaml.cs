@@ -1098,6 +1098,15 @@ public sealed partial class BotChatView : UserControl
         await _dialogs.ShowAsync(dialog);
     }
 
+    /// <summary>Re-opens a deferred approval/question dialog (e.g. after clicking its toast).</summary>
+    public void ReopenPendingDialogs()
+    {
+        _approvalDismissedId = null;
+        _questionDismissedId = null;
+        RenderApprovals();
+        RenderQuestions();
+    }
+
     private void RenderApprovals()
     {
         if (_store == null || _approvalDialogOpen) return;
@@ -1107,10 +1116,16 @@ public sealed partial class BotChatView : UserControl
             _approvalDismissedId = null;
             return;
         }
-        // The user chose "稍后处理" for this approval: don't immediately re-open the same dialog.
-        if (pending[0].ApprovalId == _approvalDismissedId) return;
-        ScreenReaderService.Announce($"工具 {pending[0].ToolName} 正在等待确认");
-        AppLogger.RunSafe(() => ShowApprovalDialogAsync(pending[0]), "approval");
+        // The user chose "稍后处理" for an approval: don't immediately re-open that exact one, but
+        // do not let it block a newer approval that arrived while it was deferred.
+        if (_approvalDismissedId != null && pending.All(a => a.ApprovalId != _approvalDismissedId))
+        {
+            _approvalDismissedId = null;
+        }
+        var next = pending.FirstOrDefault(a => a.ApprovalId != _approvalDismissedId);
+        if (next == null) return;
+        ScreenReaderService.Announce($"工具 {next.ToolName} 正在等待确认");
+        AppLogger.RunSafe(() => ShowApprovalDialogAsync(next), "approval");
     }
 
     private async Task ShowApprovalDialogAsync(PendingApproval approval)
@@ -1175,7 +1190,12 @@ public sealed partial class BotChatView : UserControl
             }
             var approved = result == ContentDialogResult.Primary;
             await _store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
-            ScreenReaderService.Announce(approved ? "已同意工具调用" : "已拒绝工具调用");
+            // Only announce success when the store actually removed the pending approval; on API
+            // failure the error banner announces the failure instead of a false success.
+            if (_store.GetApprovalsSnapshot().All(a => a.ApprovalId != approval.ApprovalId))
+            {
+                ScreenReaderService.Announce(approved ? "已同意工具调用" : "已拒绝工具调用");
+            }
         }
         finally
         {
@@ -1194,9 +1214,14 @@ public sealed partial class BotChatView : UserControl
             _questionDismissedId = null;
             return;
         }
-        if (pending[0].QuestionId == _questionDismissedId) return; // deferred via Esc/取消
+        if (_questionDismissedId != null && pending.All(q => q.QuestionId != _questionDismissedId))
+        {
+            _questionDismissedId = null;
+        }
+        var next = pending.FirstOrDefault(q => q.QuestionId != _questionDismissedId);
+        if (next == null) return;
         ScreenReaderService.Announce($"有 {pending.Count} 个问题需要你回答");
-        AppLogger.RunSafe(() => ShowQuestionDialogAsync(pending[0]), "question");
+        AppLogger.RunSafe(() => ShowQuestionDialogAsync(next), "question");
     }
 
     private async Task ShowQuestionDialogAsync(PendingQuestion pending)
@@ -1316,7 +1341,10 @@ public sealed partial class BotChatView : UserControl
                 }
             }
             await _store.AnswerAsync(pending.QuestionId, answers, skipped);
-            ScreenReaderService.Announce(skipped ? "已跳过问题" : "已提交回答");
+            if (_store.GetQuestionsSnapshot().All(q => q.QuestionId != pending.QuestionId))
+            {
+                ScreenReaderService.Announce(skipped ? "已跳过问题" : "已提交回答");
+            }
         }
         finally
         {
