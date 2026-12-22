@@ -105,6 +105,9 @@ public static class SettingsDialog
             body.Children.Add(head);
             if (stacked)
             {
+                // Explicit rows: Grid ignores Grid.Row=1 when RowDefinitions is empty.
+                body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 Grid.SetRow(content, 1);
                 Grid.SetColumn(content, textColumn);
             }
