@@ -43,6 +43,16 @@ public static class WindowService
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
     private const uint FlashTray = 0x00000002;
     private const uint FlashTimerNoForeground = 0x0000000C;
 
@@ -292,6 +302,12 @@ public static class WindowService
             if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
             window.Activate();
             var foreground = SetForegroundWindow(hwnd);
+            if (GetForegroundWindow() != hwnd)
+            {
+                // Foreground lock: briefly share input state with the current foreground thread
+                // and retry once (pattern from PowerToys/ManagedCommon WindowHelpers).
+                TryAttachForeground(hwnd);
+            }
             // Both Activate() and SetForegroundWindow can be refused by the foreground lock;
             // judge by the actual foreground window before flashing the taskbar.
             if (!foreground && GetForegroundWindow() != hwnd)
@@ -311,6 +327,35 @@ public static class WindowService
         catch (Exception)
         {
             // Best-effort.
+        }
+    }
+
+    /// <summary>
+    /// Retries SetForegroundWindow after attaching our input queue to the current foreground
+    /// thread's queue. Detaches in finally; no-op when already foreground or threads match.
+    /// </summary>
+    private static void TryAttachForeground(IntPtr hwnd)
+    {
+        try
+        {
+            var fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == hwnd) return;
+            var fgThread = GetWindowThreadProcessId(fg, out _);
+            var ourThread = GetCurrentThreadId();
+            if (fgThread == 0 || fgThread == ourThread) return;
+            if (!AttachThreadInput(ourThread, fgThread, true)) return;
+            try
+            {
+                SetForegroundWindow(hwnd);
+            }
+            finally
+            {
+                AttachThreadInput(ourThread, fgThread, false);
+            }
+        }
+        catch (Exception)
+        {
+            // Best-effort; the flash fallback still runs.
         }
     }
 
