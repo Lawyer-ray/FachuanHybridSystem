@@ -152,37 +152,44 @@ public sealed partial class MainWindow : Window
             // Release the single-instance key first so a launch racing with a slow shutdown is not
             // redirected to a dying process (everything below is best-effort cleanup).
             try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); } catch (Exception) { }
-            try { AppWindow.Closing -= OnAppWindowClosing; } catch (Exception) { }
-            _tray.Dispose();
-            _frameSampler?.Dispose();
-            _frameSampler = null;
-            try
+            // Each step below is isolated: one failing dispose must not skip the remaining cleanup.
+            void Cleanup(string step, Action action)
+            {
+                try { action(); }
+                catch (Exception ex) { AppLogger.Warn("close", $"{step} failed: {ex.GetType().Name}"); }
+            }
+            Cleanup("detach-closing", () => AppWindow.Closing -= OnAppWindowClosing);
+            Cleanup("tray-dispose", () => _tray.Dispose());
+            Cleanup("framesampler", () =>
+            {
+                _frameSampler?.Dispose();
+                _frameSampler = null;
+            });
+            Cleanup("ui-settings", () =>
             {
                 if (_uiSettings != null && _uiSettingsHandler != null)
                 {
                     _uiSettings.AdvancedEffectsEnabledChanged -= _uiSettingsHandler;
                 }
-            }
-            catch (Exception) { }
-            try
+            });
+            Cleanup("energy-saver", () =>
             {
                 if (_energySaverHandler != null)
                 {
                     Windows.System.Power.PowerManager.EnergySaverStatusChanged -= _energySaverHandler;
                 }
-            }
-            catch (Exception) { }
-            WindowService.StopTrackingMinimumSize(this);
-            WindowService.SavePlacement(this, _settings);
-            _theme.Detach();
-            ScreenReaderService.Detach();
-            BotView.StopTimers();
-            _webViewHost?.DetachAuth();
-            _webViewHost?.Close();
-            DisposeBackendClients();
-            _notifications.Dispose();
-            _dialogs.Dispose();
-            TaskbarProgress.Clear(this);
+            });
+            Cleanup("min-size", () => WindowService.StopTrackingMinimumSize(this));
+            Cleanup("placement", () => WindowService.SavePlacement(this, _settings));
+            Cleanup("theme", () => _theme.Detach());
+            Cleanup("a11y", () => ScreenReaderService.Detach());
+            Cleanup("bot-timers", () => BotView.StopTimers());
+            Cleanup("web-auth", () => _webViewHost?.DetachAuth());
+            Cleanup("web-close", () => _webViewHost?.Close());
+            Cleanup("backend", DisposeBackendClients);
+            Cleanup("notifications", () => _notifications.Dispose());
+            Cleanup("dialogs", () => _dialogs.Dispose());
+            Cleanup("taskbar", () => TaskbarProgress.Clear(this));
             App.ClearWindowReference(this);
         };
 

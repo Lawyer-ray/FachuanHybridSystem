@@ -11,22 +11,23 @@ public partial class App : Application
     public static MainWindow? Window { get; private set; }
 
     private static int _exitWatchdogArmed;
+    private static System.Threading.Timer? _exitWatchdogTimer;
 
     /// <summary>
     /// Last-resort exit watchdog: armed only once we are actually exiting (never when hiding to
     /// the tray). Forces Environment.Exit if WinUI/WebView2/native cleanup wedges the shutdown.
+    /// The timer is kept in a static field: a local Timer would be collected before it fires.
     /// </summary>
     public static void BeginExitWatchdog(TimeSpan timeout)
     {
         if (Interlocked.Exchange(ref _exitWatchdogArmed, 1) != 0) return;
         try
         {
-            var timer = new System.Threading.Timer(_ =>
+            _exitWatchdogTimer = new System.Threading.Timer(_ =>
             {
                 AppLogger.Warn("app", "Exit watchdog fired; forcing process exit");
                 Environment.Exit(0);
             }, null, timeout, Timeout.InfiniteTimeSpan);
-            GC.KeepAlive(timer);
         }
         catch (Exception)
         {
