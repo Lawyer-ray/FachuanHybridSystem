@@ -169,6 +169,9 @@ public sealed partial class MainWindow : Window
             _notifications.Dispose();
             _dialogs.Dispose();
             TaskbarProgress.Clear(this);
+            // Release the single-instance key on normal exit so a launch racing with shutdown is not
+            // redirected to a dying process (AppLifecycle "Unregister for redirection" guidance).
+            try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); } catch (Exception) { }
         };
 
         WireViews();
