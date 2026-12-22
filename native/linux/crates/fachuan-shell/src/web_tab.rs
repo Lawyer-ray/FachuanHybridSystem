@@ -692,17 +692,28 @@ impl WebTab {
         self.has_loaded.set(false);
     }
 
-    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、缓存与服务注册（UX-207）。
+    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存与服务注册（UX-207）。
     ///
     /// 只动 `self.session`：它是 `new_ephemeral()` 建的临时会话，仅本 WebTab 的两个
     /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
     /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
+    ///
+    /// 定向清而非 `all()`：**不删 `COOKIES`**，以保留同会话 `verify_view` 上的
+    /// Cloudflare Access `CF_Authorization`（同进程重登不必重走 Access 验证）；
+    /// 本站 token cookie 已由 `write_cookies(..., None)` 逐域清掉。
+    /// `SERVICE_WORKER_CACHES` / `WEBSQL_DATABASES` 在 webkit6 0.6.1 的
+    /// `WebsiteDataTypes` 里不存在（WebKitGTK 2.40+ 已移除），故省略。
     fn clear_website_data(&self) {
         let Some(manager) = self.session.website_data_manager() else {
             return;
         };
         manager.clear(
-            WebsiteDataTypes::all(),
+            WebsiteDataTypes::LOCAL_STORAGE
+                | WebsiteDataTypes::INDEXEDDB_DATABASES
+                | WebsiteDataTypes::DOM_CACHE
+                | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
+                | WebsiteDataTypes::MEMORY_CACHE
+                | WebsiteDataTypes::DISK_CACHE,
             glib::TimeSpan::from_seconds(0),
             webkit6::gio::Cancellable::NONE,
             |result| {
