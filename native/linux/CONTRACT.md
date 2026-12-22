@@ -36,8 +36,9 @@
 
 1. **凭据单飞与非阻塞**：所有 `/token/refresh` 只能经过 `AuthManager::refresh_tokens()` 单飞门禁；
    OS Keyring D-Bus 读写必须经 `tokio::task::spawn_blocking` 执行，不阻塞 Tokio worker。
-   例外：设置页「系统密钥环」状态行的只读探测（`fachuan_core::probe_keyring_status()`）在 UI 线程
-   同步执行单次 D-Bus 调用，只在打开设置页与点「重新检测」时各一次（UX-205）。
+   例外：设置页「系统密钥环」状态行的只读探测（`fachuan_core::probe_keyring_status()`）是同步阻塞调用
+   （底层 store 带互斥锁，可能等后台 token 刷新的解锁提示）：打开设置页时仍在 UI 线程同步做一次；
+   「重新检测」已转后台线程、结果经 channel 回主线程更新副标题（UX-205 / UX-205b）。
 2. **代理与超时**：`APIClient` / `AuthManager` 对 loopback 与 RFC1918 内网自动绕过系统代理，
    对公网地址尊重系统/企业代理；JSON 请求带 `connect_timeout(15s)` + `read_timeout(60s)`，SSE 流无 `read_timeout`。
 3. **加密草稿持久化**：认证后切换至按 SHA-256 隔离的 `AccountNamespace`，草稿经 `AES-256-GCM`

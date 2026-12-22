@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
-use gtk4::{Align, Orientation};
+use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
 
 use crate::actions;
@@ -78,15 +78,18 @@ const SERVER_GROUP_DESCRIPTION: &str =
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
 
 /// 密钥环三态 → 设置页「凭据存储状态」副标题（文案不含路径与密钥）。
+///
+/// 探测只反映一次 D-Bus 调用级的结果（见 `probe_keyring_status`），
+/// 所以文案一概不承诺具体的降级行为（UX-205b）。
 fn keyring_status_subtitle(status: fachuan_core::KeyringStatus) -> &'static str {
     match status {
-        fachuan_core::KeyringStatus::Available => "正常：登录令牌与草稿加密密钥由系统密钥环保护",
+        fachuan_core::KeyringStatus::Available => {
+            "可访问：登录令牌与草稿加密密钥使用系统密钥环（未做解锁校验）"
+        }
         fachuan_core::KeyringStatus::Locked => {
             "已锁定：请先解锁系统密钥环；期间草稿仅保存在内存中（关窗即失）"
         }
-        fachuan_core::KeyringStatus::Unavailable => {
-            "不可用：草稿将降级为仅本用户可读的本地文件（0600）；请安装并启动 gnome-keyring"
-        }
+        fachuan_core::KeyringStatus::Unavailable => "不可用：无法访问系统密钥环（未安装 / 未启动 / D-Bus 异常）；草稿可能降级为 0600 本地文件或仅存内存，详见日志；可安装并启动 gnome-keyring 后重启应用",
     }
 }
 
@@ -198,7 +201,7 @@ pub fn open_settings_dialog(
     let keyring_retry_button = gtk4::Button::with_label("重新检测");
     keyring_retry_button.set_valign(Align::Center);
     keyring_row.add_suffix(&keyring_retry_button);
-    // 首次探测同步做一次（单次 D-Bus 只读调用）；文案映射集中在 `keyring_status_subtitle`。
+    // 首次探测同步做一次（打开设置页时后台通常空闲）；文案映射集中在 `keyring_status_subtitle`。
     {
         let (status, detail) = fachuan_core::probe_keyring_status();
         keyring_row.set_subtitle(keyring_status_subtitle(status));
@@ -207,23 +210,38 @@ pub fn open_settings_dialog(
     keyring_group.add(&keyring_row);
     page.add(&keyring_group);
 
-    // 「重新检测」：再探测一次并更新副标题，同时给读屏播报（不弹窗打断）。
-    // 行只持弱引用：闭包挂在按钮信号上，按钮又是行的子件，强引用会成环。
+    // 「重新检测」：探测是同步阻塞调用，可能卡在 keyring store 的互斥锁上（后台 token 刷新
+    // 正等解锁提示时），所以放后台线程跑，结果经 channel 回主线程更新副标题并给读屏播报
+    // （不弹窗打断）。行与按钮都只持弱引用：闭包挂在按钮信号上，强引用会成环，
+    // 对话框关闭后控件也可能已销毁。
     {
-        let keyring_row = keyring_row.downgrade();
+        let row_ref = keyring_row.downgrade();
+        let button_ref = keyring_retry_button.downgrade();
         keyring_retry_button.connect_clicked(move |_| {
-            let Some(row) = keyring_row.upgrade() else {
-                return;
-            };
-            let (status, detail) = fachuan_core::probe_keyring_status();
-            let subtitle = keyring_status_subtitle(status);
-            row.set_subtitle(subtitle);
-            crate::a11y::announce_status(
-                &row,
-                subtitle,
-                gtk4::AccessibleAnnouncementPriority::Medium,
-            );
-            tracing::debug!(?status, detail = %detail, "系统密钥环探测结果");
+            let row_ref = row_ref.clone();
+            let button_ref = button_ref.clone();
+            let (tx, rx) = async_channel::unbounded();
+            std::thread::spawn(move || {
+                let _ = tx.try_send(fachuan_core::probe_keyring_status());
+            });
+            glib::spawn_future_local(async move {
+                let Ok((status, detail)) = rx.recv().await else {
+                    return;
+                };
+                let subtitle = keyring_status_subtitle(status);
+                tracing::debug!(?status, detail = %detail, "系统密钥环探测结果");
+                let Some(row) = row_ref.upgrade() else {
+                    return;
+                };
+                row.set_subtitle(subtitle);
+                if let Some(button) = button_ref.upgrade() {
+                    crate::a11y::announce_status(
+                        &button,
+                        subtitle,
+                        gtk4::AccessibleAnnouncementPriority::Medium,
+                    );
+                }
+            });
         });
     }
 

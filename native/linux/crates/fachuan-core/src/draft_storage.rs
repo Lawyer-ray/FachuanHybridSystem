@@ -180,6 +180,9 @@ pub enum KeyringStatus {
     /// 密钥环可用：登录令牌与草稿加密密钥都由系统密钥环保护。
     Available,
     /// 密钥环已锁定或未授权（D-Bus 可达，但读取被拒绝）。
+    ///
+    /// 这是 **best-effort**：探测只看到 D-Bus 调用级错误，collection 锁定往往表现为
+    /// 搜索返回 locked 列表而非错误，所以真正的锁定以读写路径的错误为准（UX-205b）。
     Locked,
     /// 本机没有可用的密钥环（无默认 store / 后端不支持 / 其它异常）。
     Unavailable,
@@ -191,6 +194,9 @@ const KEYRING_PROBE_ACCOUNT: &str = "fachuan-keyring-status-probe";
 /// 把探测得到的 keyring 错误归成三态：`NoEntry` 说明密钥环在（可用），
 /// `NoStorageAccess` 即已锁定，其余（含 store 数据异常、无默认 store、平台失败）一律
 /// 算「不可用」——这里只做状态展示，不需要 `map_keyring_error` 那样的降级分档。
+///
+/// 探测读的是一个不存在的条目，只能反映 D-Bus 调用级错误；collection 锁定通常表现为
+/// 搜索返回 locked 列表而非错误，因此 `Locked` 态属 best-effort，真正锁定以读写路径错误为准（UX-205b）。
 fn classify_probe_error(error: keyring::Error) -> KeyringStatus {
     match error {
         keyring::Error::NoEntry => KeyringStatus::Available,
@@ -211,7 +217,10 @@ fn keyring_status_hint(status: KeyringStatus) -> &'static str {
 /// 轻量探测 Secret Service 状态（只读，不写任何东西）：返回 `(status, 简短中文说明)`。
 ///
 /// 先看 credential store 是否初始化成功，再对不存在的探测条目做一次 `get_password()`：
-/// 单次 D-Bus 往返，调用方（设置页）在 UI 线程同步调用一次即可。
+/// 单次 D-Bus 往返。
+///
+/// **同步阻塞**：底层 store 带互斥锁，后台 token 刷新卡在解锁提示时这里会等锁（也可能直接
+/// 等到解锁返回），所以 UI 调用前需评估；`fachuan-shell` 设置页的「重新检测」已换到后台线程（UX-205b）。
 pub fn probe_keyring_status() -> (KeyringStatus, String) {
     let status = if keyring::Entry::store_status().is_err() {
         // credential store 初始化失败：本机没有可用的 Secret Service。
