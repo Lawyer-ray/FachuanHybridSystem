@@ -115,7 +115,7 @@ public sealed partial class SessionSidebarView : UserControl
         _searchDebounce = DispatcherQueue.CreateTimer();
         _searchDebounce.Interval = TimeSpan.FromMilliseconds(50);
         _searchDebounce.IsRepeating = false;
-        _searchDebounce.Tick += (_, _) => ApplyFilter();
+        _searchDebounce.OnTick(_ => ApplyFilter());
 
         // Single shared context menu: one set of MenuFlyoutItems for every row, opened through
         // ContextRequested so mouse right-click, Shift+F10/Menu key and touch long-press all work.

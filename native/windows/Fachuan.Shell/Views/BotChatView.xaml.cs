@@ -62,6 +62,7 @@ public sealed partial class BotChatView : UserControl
     private int _lastScrolledLength = -1;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _draftTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _transientTimer;
 
     public event Action<string>? SessionTitleChanged;
 
@@ -726,11 +727,11 @@ public sealed partial class BotChatView : UserControl
                 _smoothTimer = DispatcherQueue.CreateTimer();
                 _smoothTimer.Interval = TimeSpan.FromMilliseconds(33);
                 _smoothTimer.IsRepeating = true;
-                _smoothTimer.Tick += (_, _) =>
+                _smoothTimer.OnTick(timer =>
                 {
                     if (_store?.IsStreaming == true) PatchStreamingBubble();
-                    else _smoothTimer?.Stop();
-                };
+                    else timer.Stop();
+                });
             }
             if (!_smoothTimer.IsRunning) _smoothTimer.Start();
         }
@@ -1313,7 +1314,7 @@ public sealed partial class BotChatView : UserControl
             _draftTimer = DispatcherQueue.CreateTimer();
             _draftTimer.Interval = TimeSpan.FromMilliseconds(400);
             _draftTimer.IsRepeating = false;
-            _draftTimer.Tick += (_, _) => _store?.FlushDraft();
+            _draftTimer.OnTick(_ => _store?.FlushDraft());
         }
         _draftTimer.Stop();
         _draftTimer.Start();
@@ -1472,18 +1473,19 @@ public sealed partial class BotChatView : UserControl
         _transientStatus = message;
         RenderStatus();
         ScreenReaderService.Announce(message);
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(3);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
+        _transientTimer ??= DispatcherQueue.CreateTimer();
+        _transientTimer.OnTick(_ =>
         {
             if (_transientStatus == message)
             {
                 _transientStatus = "";
                 RenderStatus();
             }
-        };
-        timer.Start();
+        });
+        _transientTimer.Interval = TimeSpan.FromSeconds(3);
+        _transientTimer.IsRepeating = false;
+        _transientTimer.Stop();
+        _transientTimer.Start();
     }
 
     // MARK: - Serialized Dialogs (Citation / Approval / Question)

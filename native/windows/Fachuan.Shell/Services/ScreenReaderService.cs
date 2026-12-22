@@ -32,6 +32,7 @@ public static class ScreenReaderService
     private static bool _flushScheduled;
     private static bool _retryScheduled;
     private static int _retryAttempts;
+    private static DispatcherQueueTimer? _retryTimer;
     private const int MaxRetryAttempts = 30; // ~3s at 100ms: bounded so a never-loaded window drops the message
 
     /// <summary>Call once from MainWindow after InitializeComponent().</summary>
@@ -164,10 +165,8 @@ public static class ScreenReaderService
                 return;
             }
             _retryScheduled = true;
-            var timer = _queue.CreateTimer();
-            timer.Interval = TimeSpan.FromMilliseconds(100);
-            timer.IsRepeating = false;
-            timer.Tick += (_, _) =>
+            _retryTimer ??= _queue.CreateTimer();
+            _retryTimer.OnTick(_ =>
             {
                 _retryScheduled = false;
                 if (_region is { IsLoaded: true, XamlRoot: not null })
@@ -179,8 +178,11 @@ public static class ScreenReaderService
                 {
                     ScheduleFlush(DispatcherQueuePriority.Normal); // re-enters the bounded retry path
                 }
-            };
-            timer.Start();
+            });
+            _retryTimer.Interval = TimeSpan.FromMilliseconds(100);
+            _retryTimer.IsRepeating = false;
+            _retryTimer.Stop();
+            _retryTimer.Start();
             return;
         }
         _retryAttempts = 0;

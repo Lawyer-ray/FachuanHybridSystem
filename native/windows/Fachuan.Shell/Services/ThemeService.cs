@@ -31,7 +31,7 @@ public sealed class ThemeService
             _systemTheme = Microsoft.UI.System.ThemeSettings.CreateForWindowId(window.AppWindow.Id);
             _systemThemeHandler = (_, _) =>
             {
-                _root.DispatcherQueue.TryEnqueue(() =>
+                _root.DispatcherQueue.SafeEnqueue(() =>
                 {
                     _brushCache.Clear();
                     ApplyCaptionButtons();

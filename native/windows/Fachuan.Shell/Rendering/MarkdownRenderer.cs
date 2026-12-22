@@ -619,7 +619,8 @@ public sealed class MarkdownRenderer
             state.Timer.IsRepeating = false;
             // One timer per button: every click restarts it, so the last click restores the
             // original caption 1.4s later (no captured gen that would go stale).
-            state.Timer.Tick += (_, _) => button.Content = state.Original;
+            var flashButton = button;
+            state.Timer.OnTick(_ => flashButton.Content = state.Original);
         }
         button.Content = flashText;
         state.Timer.Stop();

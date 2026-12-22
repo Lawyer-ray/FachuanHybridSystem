@@ -61,6 +61,29 @@ public class ArchitectureBoundaryTests
         Assert.Empty(hits);
     }
 
+    [Fact]
+    public void Shell_DispatcherTickHandlersAreGuardedAndTimersKeptInFields()
+    {
+        // DispatcherQueueTimer.Tick exceptions bypass Application.UnhandledException and kill the
+        // process; every tick handler must go through Ui.OnTick (which guards) and every timer must
+        // be stored in a field (a locally scoped timer is collected and silently stops firing).
+        var shell = Path.Combine(FindRepoRoot(), "native", "windows", "Fachuan.Shell");
+        var hits = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(shell, "*.cs", SearchOption.AllDirectories))
+        {
+            // Ui.cs itself defines OnTick and wraps the raw Tick handler.
+            if (Path.GetFileName(file) == "Ui.cs") continue;
+            var raw = File.ReadAllText(file);
+            var text = Regex.Replace(raw, @"//[^\n]*", "");
+            if (Regex.IsMatch(text, @"\.Tick\s*\+=")) hits.Add(Path.GetRelativePath(shell, file) + ": raw .Tick +=");
+            if (Regex.IsMatch(text, @"\bvar\s+\w+\s*=\s*[^;]*CreateTimer\("))
+            {
+                hits.Add(Path.GetRelativePath(shell, file) + ": CreateTimer assigned to local var");
+            }
+        }
+        Assert.Empty(hits);
+    }
+
     private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
