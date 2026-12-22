@@ -501,8 +501,17 @@ public sealed partial class WebTabView : UserControl
 
     private void ShowError(string message)
     {
+        var wasHidden = WebErrorPanel.Visibility != Visibility.Visible;
         WebErrorLabel.Text = message;
         WebErrorPanel.Visibility = Visibility.Visible;
+        // Screen-reader/keyboard users must learn about a failed load and get a reachable retry
+        // button (focus otherwise stays on a dead WebView). Only announce on transition and only
+        // move focus while the tab is actually visible on screen.
+        if (wasHidden) ScreenReaderService.AnnounceError(message);
+        if (Visibility == Visibility.Visible && IsLoaded)
+        {
+            try { RetryButton.Focus(FocusState.Programmatic); } catch (Exception) { }
+        }
     }
 
     private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
