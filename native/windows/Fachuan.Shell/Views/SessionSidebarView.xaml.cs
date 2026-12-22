@@ -5,6 +5,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Windows.UI.Text;
 
 namespace Fachuan.Shell.Views;
@@ -70,6 +71,8 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 public sealed partial class SessionSidebarView : UserControl
 {
     private readonly ObservableCollection<SessionRowVm> _items = new();
+    private readonly MenuFlyout _rowMenu;
+    private SessionRowVm? _menuTarget;
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
     private string? _activeSessionId;
     private string _searchQuery = "";
@@ -90,6 +93,23 @@ public sealed partial class SessionSidebarView : UserControl
         _searchDebounce.Interval = TimeSpan.FromMilliseconds(120);
         _searchDebounce.IsRepeating = false;
         _searchDebounce.Tick += (_, _) => ApplyFilter();
+
+        // Single shared context menu: one set of MenuFlyoutItems for every row, opened through
+        // ContextRequested so mouse right-click, Shift+F10/Menu key and touch long-press all work.
+        _rowMenu = new MenuFlyout();
+        var rename = new MenuFlyoutItem { Text = "重命名…" };
+        rename.Click += (_, _) =>
+        {
+            if (_menuTarget != null) RenameRequested?.Invoke(_menuTarget.Session);
+        };
+        var delete = new MenuFlyoutItem { Text = "删除会话" };
+        delete.Click += (_, _) =>
+        {
+            if (_menuTarget != null) DeleteRequested?.Invoke(_menuTarget.Session);
+        };
+        _rowMenu.Items.Add(rename);
+        _rowMenu.Items.Add(delete);
+        SessionList.ContextRequested += SessionList_ContextRequested;
     }
 
     public void SetUser(string name, string initial)
@@ -266,23 +286,37 @@ public sealed partial class SessionSidebarView : UserControl
         }
     }
 
-    private void SessionRow_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    private void SessionList_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (sender is not FrameworkElement el || el.Tag is not string sessionId) return;
-        var session = _allSessions.FirstOrDefault(s => s.SessionId == sessionId);
-        if (session == null) return;
+        var target = FindRowElement(args.OriginalSource as DependencyObject);
+        if (target == null) return; // blank area: leave the event unhandled
+        if (target.DataContext is not SessionRowVm vm) return;
+        _menuTarget = vm;
+        if (_rowMenu.IsOpen) _rowMenu.Hide();
+        if (args.TryGetPosition(target, out var pt))
+        {
+            _rowMenu.ShowAt(target, pt);
+        }
+        else
+        {
+            _rowMenu.ShowAt(target);
+        }
+        args.Handled = true;
+    }
 
-        var menu = new MenuFlyout();
-        var rename = new MenuFlyoutItem { Text = "重命名…" };
-        rename.Click += (_, _) => RenameRequested?.Invoke(session);
-        menu.Items.Add(rename);
-
-        var delete = new MenuFlyoutItem { Text = "删除会话" };
-        delete.Click += (_, _) => DeleteRequested?.Invoke(session);
-        menu.Items.Add(delete);
-
-        menu.ShowAt(el, e.GetPosition(el));
-        e.Handled = true;
+    /// <summary>Walks up the visual tree until an element bound to a SessionRowVm is found.</summary>
+    private static FrameworkElement? FindRowElement(DependencyObject? source)
+    {
+        var current = source;
+        while (current != null)
+        {
+            if (current is FrameworkElement fe && fe.DataContext is SessionRowVm)
+            {
+                return fe;
+            }
+            current = VisualTreeHelper.GetParent(current);
+        }
+        return null;
     }
 
     private void NewChatButton_Click(object sender, RoutedEventArgs e) =>

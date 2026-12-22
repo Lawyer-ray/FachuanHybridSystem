@@ -55,8 +55,7 @@
                 <DataTemplate x:DataType="views:SessionRowVm">
                     <!-- Fixed 44px row: deterministic heights let ItemsStackPanel estimate extents
                          and recycle containers without re-measuring variable two-line rows. -->
-                    <Grid Height="44" Padding="10,0,8,0" CornerRadius="6"
-                          RightTapped="SessionRow_RightTapped" Tag="{x:Bind SessionId}">
+                    <Grid Height="44" Padding="10,0,8,0" CornerRadius="6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
