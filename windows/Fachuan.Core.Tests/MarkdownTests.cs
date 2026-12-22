@@ -152,10 +152,16 @@ public class HelperTests
     [Fact]
     public void TimeTextFormatsShortDates()
     {
-        var now = new DateTime(2026, 12, 22, 10, 0, 0);
-        Assert.Equal("09:30", TimeText.ShortDate("2026-12-22T09:30:00+08:00", now));
-        Assert.Equal("11月3日", TimeText.ShortDate("2026-11-03T09:30:00+08:00", now));
-        Assert.Equal("2025/1/5", TimeText.ShortDate("2025-01-05T09:30:00+08:00", now));
+        // ParseIso converts to the machine's local time (macOS does the same via
+        // Calendar.current), so build expectations in local time to keep this
+        // test timezone-independent (CI runs in UTC, dev machines in +08:00).
+        var local = DateTimeOffset.Parse("2026-12-22T09:30:00+08:00").LocalDateTime;
+        var now = local.Date.AddHours(10);
+        Assert.Equal(local.ToString("HH:mm"), TimeText.ShortDate("2026-12-22T09:30:00+08:00", now));
+        var nov3 = DateTimeOffset.Parse("2026-11-03T09:30:00+08:00").LocalDateTime;
+        Assert.Equal($"{nov3.Month}月{nov3.Day}日", TimeText.ShortDate("2026-11-03T09:30:00+08:00", now));
+        var jan5 = DateTimeOffset.Parse("2025-01-05T09:30:00+08:00").LocalDateTime;
+        Assert.Equal($"{jan5.Year}/{jan5.Month}/{jan5.Day}", TimeText.ShortDate("2025-01-05T09:30:00+08:00", now));
         Assert.Equal("", TimeText.ShortDate("", now));
     }
 }
