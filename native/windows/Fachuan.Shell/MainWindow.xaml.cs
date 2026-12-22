@@ -317,7 +317,9 @@ public sealed partial class MainWindow : Window
     private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab();
     private void WebTabButton_Click(object sender, RoutedEventArgs e) => ShowWebTab();
 
-    private void AppTitleBar_PaneToggleRequested(TitleBar sender, object args)
+    private void AppTitleBar_PaneToggleRequested(TitleBar sender, object args) => ToggleSidebar();
+
+    private void ToggleSidebar()
     {
         _sidebarCollapsed = !_sidebarCollapsed;
         SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(272);
@@ -419,12 +421,16 @@ public sealed partial class MainWindow : Window
     private void AccelFocusSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible) SidebarView.FocusSearch();
+        if (MainRoot.Visibility != Visibility.Visible) return;
+        // Ctrl+K must also reveal the sidebar if it was collapsed, otherwise the search box is unreachable.
+        if (_sidebarCollapsed) ToggleSidebar();
+        SidebarView.FocusSearch();
     }
 
     private void AccelDismissError_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
+        if (MainRoot.Visibility != Visibility.Visible) return;
         BotView.DismissError();
     }
 
@@ -457,6 +463,8 @@ public sealed partial class MainWindow : Window
     private void AccelSettings_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
+        // Settings is only meaningful after login; ignore the accelerator on the login gate.
+        if (MainRoot.Visibility != Visibility.Visible) return;
         AppLogger.RunSafe(ShowSettingsAsync, "settings");
     }
 

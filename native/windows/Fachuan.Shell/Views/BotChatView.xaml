@@ -22,7 +22,8 @@
                            Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <Button x:Name="ReloadButton" FontSize="11" Padding="6,4" Click="ReloadButton_Click"
-                            ToolTipService.ToolTip="重新加载当前会话" AutomationProperties.Name="重新加载当前会话">
+                            ToolTipService.ToolTip="重新加载当前会话 (Ctrl+R)" AutomationProperties.Name="重新加载当前会话"
+                            AutomationProperties.AcceleratorKey="Ctrl+R">
                         <FontIcon Glyph="&#xE72C;" FontSize="12" />
                     </Button>
                 </StackPanel>
@@ -79,7 +80,8 @@
                                  PreviewKeyDown="ComposerBox_PreviewKeyDown"
                                  KeyDown="ComposerBox_KeyDown"
                                  TextChanged="ComposerBox_TextChanged"
-                                 AutomationProperties.Name="消息输入框" />
+                                 AutomationProperties.Name="消息输入框"
+                                 AutomationProperties.HelpText="Ctrl+Enter 发送，流式回复期间 Ctrl+Enter 插话" />
                         <Grid Grid.Row="1" Margin="0,4,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
@@ -136,7 +138,8 @@
                                        VerticalAlignment="Center" Margin="0,0,8,0" />
                             <Button Grid.Column="7" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
-                                    AutomationProperties.Name="发送或停止" />
+                                    ToolTipService.ToolTip="发送 (Ctrl+Enter)" AutomationProperties.Name="发送或停止"
+                                    AutomationProperties.AcceleratorKey="Ctrl+Enter" />
                         </Grid>
                     </Grid>
                 </Border>
