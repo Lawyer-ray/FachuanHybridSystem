@@ -63,6 +63,10 @@ impl WebTab {
         let reloaded_after_crash = Rc::new(Cell::new(false));
         let allowed_origins: Rc<HashSet<String>> =
             Rc::new(web_bridge::allowed_origins(&web_url));
+        // 桥消息的 per-document nonce：原生生成、每次主框架导航在 Started 时轮换，
+        // 注入 document-start 主框架脚本闭包，消息校验不符即丢弃（UX-208）。
+        let bridge_nonce: Rc<RefCell<String>> =
+            Rc::new(RefCell::new(glib::uuid_string_random().to_string()));
 
         let (refresh_tx, refresh_rx) = async_channel::unbounded::<RefreshResult>();
         let view_holder: Rc<RefCell<Option<glib::WeakRef<WebView>>>> =
@@ -73,6 +77,7 @@ impl WebTab {
             let refresh_tx: Sender<RefreshResult> = refresh_tx.clone();
             let allowed_origins = allowed_origins.clone();
             let view_holder = view_holder.clone();
+            let bridge_nonce = bridge_nonce.clone();
             let auth = auth.clone();
             let runtime = runtime.clone();
             let ui_tx = ui_tx.clone();
@@ -94,6 +99,10 @@ impl WebTab {
                         .map(|url| web_bridge::is_allowed(&url, &allowed_origins))
                         .unwrap_or(false);
                     if !origin_ok {
+                        return;
+                    }
+                    // 桥消息必须带当前主文档的 nonce（子帧的独立包装对象带不上）（UX-208）。
+                    if !bridge_nonce_matches(&bridge_nonce.borrow(), &body) {
                         return;
                     }
                     let Some(kind) = body.get("type").and_then(|value| value.as_str()) else {
@@ -160,7 +169,7 @@ impl WebTab {
         let _ = user_content_manager
             .register_script_message_handler(web_bridge::MESSAGE_HANDLER_NAME, None);
         let script = UserScript::new(
-            &web_bridge::bootstrap_script(&api_base),
+            &web_bridge::bootstrap_script(&api_base, &bridge_nonce.borrow()),
             UserContentInjectedFrames::TopFrame,
             UserScriptInjectionTime::Start,
             &[],
@@ -176,6 +185,29 @@ impl WebTab {
         webview.set_vexpand(true);
         configure_webkit_settings(&webview);
         view_holder.replace(Some(webview.downgrade()));
+
+        // 每次主框架开始新加载：轮换 nonce 并替换 UserScript（探针验证 Started 时替换对新文档生效，UX-208）。
+        {
+            let manager = user_content_manager.clone();
+            let api_base = api_base.clone();
+            let bridge_nonce = bridge_nonce.clone();
+            webview.connect_load_changed(move |_view, event| {
+                if event != webkit6::LoadEvent::Started {
+                    return;
+                }
+                let nonce = glib::uuid_string_random().to_string();
+                bridge_nonce.replace(nonce.clone());
+                manager.remove_all_scripts();
+                let script = UserScript::new(
+                    &web_bridge::bootstrap_script(&api_base, &nonce),
+                    UserContentInjectedFrames::TopFrame,
+                    UserScriptInjectionTime::Start,
+                    &[],
+                    &[],
+                );
+                manager.add_script(&script);
+            });
+        }
 
         // Access verification view: same cookie session, no nativeAuth bridge.
         let verify_view = WebView::builder().network_session(&session).build();
@@ -959,6 +991,12 @@ fn should_show_error_page(event: webkit6::LoadEvent, cancelled_or_interrupted: b
     event == webkit6::LoadEvent::Started && !cancelled_or_interrupted
 }
 
+/// 桥消息必须携带当前主文档的 per-document nonce（UX-208）。
+fn bridge_nonce_matches(expected: &str, body: &serde_json::Value) -> bool {
+    !expected.is_empty()
+        && body.get("__nonce").and_then(|value| value.as_str()) == Some(expected)
+}
+
 /// Web 加载失败 / 反复崩溃时的本地中文错误页：无外部资源，直接用内联样式，
 /// 通过 `load_alternate_html` 顶替已失败的主框架内容（UX-209）。
 fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) {
@@ -1066,8 +1104,21 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, pick_download_dir, should_show_error_page};
+    use super::{bridge_nonce_matches, escape_html, pick_download_dir, should_show_error_page};
+    use serde_json::json;
     use std::path::PathBuf;
+
+    /// 桥消息 nonce 校验：缺失、不匹配、或期望值为空都拒（UX-208）。
+    #[test]
+    fn bridge_nonce_rejects_missing_or_wrong() {
+        assert!(bridge_nonce_matches(
+            "n1",
+            &json!({"type": "logout", "__nonce": "n1"})
+        ));
+        assert!(!bridge_nonce_matches("n1", &json!({"type": "logout"})));
+        assert!(!bridge_nonce_matches("n1", &json!({"__nonce": "n2"})));
+        assert!(!bridge_nonce_matches("", &json!({"__nonce": ""})));
+    }
 
     /// 主框架开始加载且不是非故障中断 → 出错误页；其余一律不出（UX-209b）。
     #[test]

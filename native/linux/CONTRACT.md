@@ -49,5 +49,7 @@
    写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）。
 4. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
    Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
+   Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce
+   并包住 `postMessage`，原生侧校验不符即丢弃（UX-208）。
 5. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、
    HTTP 错误体、草稿正文或案件名；系统通知仅展示通用状态文案。

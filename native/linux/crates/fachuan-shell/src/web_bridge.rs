@@ -22,8 +22,29 @@ pub fn js_string_literal(value: &str) -> String {
 ///    same-origin cookies the native shell keeps up to date;
 /// 3) intercept frontend `POST .../token/refresh` fetches and delegate them to
 ///    the native `AuthManager` single-flight refresh via the `nativeAuth` bridge.
-pub fn bootstrap_script(api_base: &str) -> String {
+/// `nonce` 是原生生成、每次主框架导航轮换的 per-document nonce：脚本先把它包进
+/// `nativeAuth.postMessage`，原生侧校验不符即丢弃消息（UX-208）。
+pub fn bootstrap_script(api_base: &str, nonce: &str) -> String {
     let template = r#"(function () {
+  var __fachuanNonce = __NONCE_LITERAL__;
+  // 主框架里把 nonce 附在每条桥消息上；子帧里的 nativeAuth 是独立 JS 包装对象、
+  // 进不了这段脚本，发出的消息不带 nonce，原生侧一律丢弃（UX-208）。
+  try {
+    var __bridge = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nativeAuth;
+    if (__bridge) {
+      var __rawPost = __bridge.postMessage.bind(__bridge);
+      Object.defineProperty(__bridge, 'postMessage', {
+        value: function (msg) {
+          try {
+            if (msg && typeof msg === 'object') { msg.__nonce = __fachuanNonce; }
+          } catch (e) {}
+          return __rawPost(msg);
+        },
+        configurable: false,
+        writable: false
+      });
+    }
+  } catch (e) {}
   try { localStorage.setItem('api_base_url', __API_BASE_LITERAL__); } catch (e) {}
   try {
     var cookies = document.cookie.split('; ');
@@ -103,7 +124,9 @@ pub fn bootstrap_script(api_base: &str) -> String {
     return origFetch(input, init);
   };
 })();"#;
-    template.replace("__API_BASE_LITERAL__", &js_string_literal(api_base))
+    template
+        .replace("__API_BASE_LITERAL__", &js_string_literal(api_base))
+        .replace("__NONCE_LITERAL__", &js_string_literal(nonce))
 }
 
 /// Normalize a port: default ports (80/443) and `0` collapse to `None`.
@@ -208,6 +231,16 @@ mod tests {
         assert!(is_allowed(&Url::parse("http://127.0.0.1:5090/").unwrap(), &allowed));
         assert!(!is_allowed(&Url::parse("http://127.0.0.1:8002/").unwrap(), &allowed));
         assert!(!is_allowed(&Url::parse("https://evil.example.test/").unwrap(), &allowed));
+    }
+
+    /// 注入脚本必须带上本次导航的 nonce，并给 `postMessage` 装上附 nonce 的 wrapper（UX-208）。
+    #[test]
+    fn bootstrap_script_embeds_nonce_and_wraps_post_message() {
+        let script = bootstrap_script("http://127.0.0.1:8002/api/v1", "nonce-abc");
+        assert!(script.contains("\"nonce-abc\""));
+        assert!(script.contains("msg.__nonce = __fachuanNonce"));
+        assert!(script.contains("Object.defineProperty(__bridge, 'postMessage'"));
+        assert!(script.contains("http://127.0.0.1:8002/api/v1"));
     }
 
     #[test]
