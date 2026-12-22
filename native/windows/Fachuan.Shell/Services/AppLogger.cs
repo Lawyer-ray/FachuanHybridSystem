@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+using Fachuan.Core;
 
 namespace Fachuan.Shell.Services;
 
@@ -11,21 +11,7 @@ public static class AppLogger
 {
     private const long MaxBytes = 2 * 1024 * 1024; // 2 MiB per file
     private const int MaxArchives = 3;
-    private const int MaxMessageChars = 4096;
     private static readonly object Gate = new();
-
-    private static readonly Regex SecretRx = new(
-        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token)=[^&\s]+)",
-        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
-    private static readonly Regex EmailRx = new(
-        @"[A-Za-z0-9._+\-]+(?:@|%40)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
-        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
-    private static readonly Regex WinPathRx = new(
-        @"(?i)\b[a-z]:\\[^\s""'<>|]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
-    private static readonly Regex UncRx = new(
-        @"\\\\[^\s""'<>|]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
-    private static readonly Regex UserSegmentRx = new(
-        @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
 
     public static string AppDataDirectory { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -50,31 +36,10 @@ public static class AppLogger
     }
 
     /// <summary>
-    /// Sanitizes text before logging: strips CR/LF (log injection), masks tokens, e-mails and
-    /// Windows paths/user names, then truncates to a bounded length. Fails closed on timeout.
+    /// Sanitizes text before logging. The implementation lives in <see cref="LogRedaction"/>
+    /// (Fachuan.Core) so the privacy contract has cross-platform unit tests.
     /// </summary>
-    public static string Redact(string? text)
-    {
-        if (string.IsNullOrEmpty(text)) return "";
-        try
-        {
-            var oneLine = text.Replace("\r", " ").Replace("\n", " ");
-            oneLine = SecretRx.Replace(oneLine, "%Secret%");
-            oneLine = EmailRx.Replace(oneLine, "%Email%");
-            oneLine = WinPathRx.Replace(oneLine, "%Path%");
-            oneLine = UncRx.Replace(oneLine, "%Path%");
-            oneLine = UserSegmentRx.Replace(oneLine, "%User%");
-            return oneLine.Length > MaxMessageChars ? oneLine[..MaxMessageChars] + "…" : oneLine;
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return "[redaction timeout: message dropped]";
-        }
-        catch (Exception)
-        {
-            return "[redaction error: message dropped]";
-        }
-    }
+    public static string Redact(string? text) => LogRedaction.Redact(text);
 
     /// <summary>
     /// Run a fire-and-forget async operation safely without risking an unhandled
@@ -110,7 +75,7 @@ public static class AppLogger
             {
                 Directory.CreateDirectory(LogDirectory);
                 RotateIfNeeded();
-                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{category}] {Redact(message)}\n";
+                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{level}] [{LogRedaction.SanitizeToken(category)}] {Redact(message)}\n";
                 File.AppendAllText(LogFilePath, line);
             }
             catch (Exception)

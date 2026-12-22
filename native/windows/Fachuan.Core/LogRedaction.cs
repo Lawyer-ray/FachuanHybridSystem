@@ -1,0 +1,86 @@
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Fachuan.Core;
+
+/// <summary>
+/// Pure log redaction shared by the Shell logger (cross-platform unit-testable, no UI/IO).
+/// Strips CR/LF (log injection), masks secrets, e-mails and Windows paths/user names, and
+/// truncates to a bounded length without splitting a UTF-16 surrogate pair.
+/// Fails closed on regex timeout or unexpected error.
+/// </summary>
+public static class LogRedaction
+{
+    public const int DefaultMaxMessageChars = 4096;
+
+    private static readonly Regex SecretRx = new(
+        @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token)\s*[=:]\s*""?[^&""\s,}]+""?|""(?:access_token|refresh_token|password|token)""\s*:\s*""[^""]*""|sk-[A-Za-z0-9_\-]{16,})",
+        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex EmailRx = new(
+        @"[A-Za-z0-9._+\-]+(?:@|%40)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
+        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
+    // A Windows drive path: not preceded by an identifier character (CJK letters count as \w for
+    // \b, which used to miss "读取C:\Users\alice\…"), allowing spaces until a quote/pipe/EOL.
+    private static readonly Regex WinPathRx = new(
+        @"(?i)(?<![A-Za-z0-9_])[a-z]:\\[^""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex UncRx = new(
+        @"\\\\[^""'<>|\r\n]*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex UserSegmentRx = new(
+        @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// Sanitizes text before logging. Never throws; null/empty becomes "".
+    /// Output is single-line and at most <paramref name="maxChars"/> characters plus an ellipsis.
+    /// </summary>
+    public static string Redact(string? text, int maxChars = DefaultMaxMessageChars)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        try
+        {
+            var oneLine = text.Replace("\r", " ").Replace("\n", " ");
+            oneLine = SecretRx.Replace(oneLine, "%Secret%");
+            oneLine = EmailRx.Replace(oneLine, "%Email%");
+            oneLine = WinPathRx.Replace(oneLine, "%Path%");
+            oneLine = UncRx.Replace(oneLine, "%Path%");
+            oneLine = UserSegmentRx.Replace(oneLine, "%User%");
+            return TruncateSafe(oneLine, maxChars);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[redaction timeout: message dropped]";
+        }
+        catch (Exception)
+        {
+            return "[redaction error: message dropped]";
+        }
+    }
+
+    /// <summary>
+    /// Single-line, length-bounded token for structured fields such as the log category/level.
+    /// </summary>
+    public static string SanitizeToken(string? token, int maxChars = 64)
+    {
+        if (string.IsNullOrEmpty(token)) return "";
+        var sb = new StringBuilder(Math.Min(token.Length, maxChars));
+        foreach (var ch in token)
+        {
+            if (sb.Length >= maxChars) break;
+            sb.Append(ch is '\r' or '\n' or '\t' or ']' or '[' ? '_' : ch);
+        }
+        return sb.ToString();
+    }
+
+    private static string TruncateSafe(string value, int maxChars)
+    {
+        if (maxChars < 0) maxChars = 0;
+        if (value.Length <= maxChars) return value;
+        var cut = maxChars;
+        // Don't leave a dangling high surrogate at the end of the truncated text.
+        if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+        return value[..cut] + "…";
+    }
+}
