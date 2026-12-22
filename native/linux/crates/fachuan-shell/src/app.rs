@@ -1103,7 +1103,8 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     loading_box.set_halign(Align::Center);
     loading_box.set_valign(Align::Center);
     let loading_spinner = gtk4::Spinner::new();
-    loading_spinner.start();
+    // 仅本地缓存命中的登录恢复不到 200ms 就结束，spinner 延后显示，快路径不闪（UX-217）。
+    loading_spinner.set_visible(false);
     let loading_label = gtk4::Label::new(Some("正在恢复登录状态…"));
     // 恢复登录可能卡在慢网络/挂住的 keyring 上，给一个退路（UX-216）。
     let cancel_restore_button = gtk4::Button::with_label("取消");
@@ -1328,6 +1329,14 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     }
 
     ui.gate_stack.set_visible_child_name("loading");
+    // 200ms 后才显示并转动 loading spinner：快路径（<200ms）无闪烁，慢网仍能看到进度（UX-217）。
+    {
+        let spinner = loading_spinner.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            spinner.set_visible(true);
+            spinner.start();
+        });
+    }
     window.present();
 
     // Event-driven StoreEvent loop (0 idle wakeups!).

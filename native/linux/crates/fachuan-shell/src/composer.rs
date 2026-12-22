@@ -77,6 +77,8 @@ pub struct ComposerInner {
     mention_ticket: Cell<u64>,
     /// 待触发的 `@` 查询去抖计时器；重复调度/离开 token、含外部 set_text 换稿时取消。
     mention_debounce: Cell<Option<glib::SourceId>>,
+    /// 待触发的状态条 spinner 延迟显示定时器（短回答不闪，UX-217）。
+    status_spinner_timer: Cell<Option<glib::SourceId>>,
     /// `@` 浮层里当前键盘高亮的候选下标。
     mention_highlight: Cell<usize>,
     updating: Cell<bool>,
@@ -278,6 +280,7 @@ impl Composer {
                 candidate_tx,
                 mention_ticket: Cell::new(0),
                 mention_debounce: Cell::new(None),
+                status_spinner_timer: Cell::new(None),
                 mention_highlight: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
@@ -1294,13 +1297,41 @@ impl Composer {
         self.revoke_button
             .set_visible(!self.ctx.store.queued_steers().is_empty());
         if streaming {
-            if !self.status_spinner.is_spinning() {
-                self.status_spinner.start();
+            // 已显示就什么都不做；已排队则保留（放回）定时器。
+            // 流式期间每次状态刷新都会走到这里，重排会把 200ms 期限一再推后，spinner 永远不出现（UX-217）。
+            if self.status_spinner.is_visible() {
+                return;
             }
-            self.status_spinner.set_visible(true);
+            if let Some(pending) = self.status_spinner_timer.take() {
+                self.status_spinner_timer.set(Some(pending));
+                return;
+            }
+            // 200ms 后才显示 spinner：本地缓存与短回答等快路径不闪（UX-217）。
+            let weak = Rc::downgrade(&self.inner);
+            let source =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    // 计时器已在触发，只需清空 Cell，不能再 remove。
+                    inner.status_spinner_timer.take();
+                    if inner.ctx.store.is_streaming() {
+                        inner.status_spinner.start();
+                        inner.status_spinner.set_visible(true);
+                    }
+                });
+            self.status_spinner_timer.set(Some(source));
         } else {
+            self.cancel_status_spinner_timer();
             self.status_spinner.stop();
             self.status_spinner.set_visible(false);
+        }
+    }
+
+    /// 取消还在等待的状态条 spinner 延迟定时器（流式结束时）。
+    fn cancel_status_spinner_timer(&self) {
+        if let Some(source) = self.status_spinner_timer.take() {
+            source.remove();
         }
     }
 

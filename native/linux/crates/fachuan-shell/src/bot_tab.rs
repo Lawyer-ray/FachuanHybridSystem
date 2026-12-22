@@ -99,6 +99,9 @@ pub struct BotTabInner {
     composer: Composer,
     title_label: gtk4::Label,
     streaming_box: gtk4::Box,
+    streaming_spinner: gtk4::Spinner,
+    /// 待触发的「生成中」spinner 延迟显示定时器（短回答不闪，UX-217）。
+    streaming_timer: Cell<Option<glib::SourceId>>,
     /// 「未确认发送 / 上次退出不完整」恢复条（见 refresh_recovery_banner）。
     recovery_banner: libadwaita::Banner,
     /// 上一次已播报的恢复条文案，用于「已显示但条数变了」时仍能播报。
@@ -201,8 +204,8 @@ impl BotTab {
 
         let streaming_box = gtk4::Box::new(Orientation::Horizontal, 4);
         streaming_box.set_visible(false);
+        // 不在构造时启动：流式开始的 200ms 后才显示并转动，短回答不闪「生成中」（UX-217）。
         let streaming_spinner = gtk4::Spinner::new();
-        streaming_spinner.start();
         let streaming_label = gtk4::Label::new(Some("生成中"));
         streaming_label.add_css_class("dim-label");
         streaming_box.append(&streaming_spinner);
@@ -365,6 +368,8 @@ impl BotTab {
             composer,
             title_label,
             streaming_box,
+            streaming_spinner,
+            streaming_timer: Cell::new(None),
             recovery_banner,
             last_announced_recovery: RefCell::new(None),
             approval_dialog: RefCell::new(None),
@@ -794,8 +799,43 @@ impl BotTab {
         }
     }
 
+    /// 同步「生成中」指示：流式开始 200ms 后才显示 spinner，结束时立即收起（UX-217）。
     fn refresh_streaming_indicator(&self) {
-        self.streaming_box.set_visible(self.ctx.store.is_streaming());
+        if !self.ctx.store.is_streaming() {
+            self.cancel_streaming_spinner();
+            self.streaming_spinner.stop();
+            self.streaming_box.set_visible(false);
+            return;
+        }
+        if self.streaming_box.is_visible() {
+            return;
+        }
+        // 已有排队的定时器就保留：流式期间每个消息增量都会走到这里，重排会把 200ms 期限
+        // 一再推后，spinner 反而永远不出现。
+        if let Some(pending) = self.streaming_timer.take() {
+            self.streaming_timer.set(Some(pending));
+            return;
+        }
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            // 计时器已在触发，只需清空 Cell，不能再 remove。
+            inner.streaming_timer.take();
+            if inner.ctx.store.is_streaming() {
+                inner.streaming_spinner.start();
+                inner.streaming_box.set_visible(true);
+            }
+        });
+        self.streaming_timer.set(Some(source));
+    }
+
+    /// 取消还在等待的「生成中」延迟定时器（流式结束时）。
+    fn cancel_streaming_spinner(&self) {
+        if let Some(source) = self.streaming_timer.take() {
+            source.remove();
+        }
     }
 
     fn active_approvals(&self) -> Vec<PendingApproval> {
