@@ -13,8 +13,10 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -1191,11 +1193,41 @@ public sealed partial class BotChatView : UserControl
             ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
             return;
         }
-        var bytes = new byte[randomStream.Size];
-        await randomStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
+        // GetBitmapAsync does not guarantee PNG (some apps place BMP/JPEG): always re-encode to
+        // PNG so the backend's content-vs-extension check passes and MIME matches the bytes.
+        byte[] bytes;
+        try
+        {
+            bytes = await EncodeClipboardBitmapAsPngAsync(randomStream);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("upload", $"Clipboard image decode failed: {ex.GetType().Name}");
+            ShowTransientStatus("无法读取剪贴板图片，未添加");
+            return;
+        }
+        if (bytes.Length == 0 || bytes.Length > MaxUploadBytes)
+        {
+            ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
+            return;
+        }
         var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
         var item = await _store.UploadAttachmentAsync(name, "image/png", bytes);
         if (item != null) ShowTransientStatus("已粘贴剪贴板图片为附件");
+    }
+
+    private static async Task<byte[]> EncodeClipboardBitmapAsPngAsync(IRandomAccessStream source)
+    {
+        var decoder = await BitmapDecoder.CreateAsync(source);
+        using var bitmap = await decoder.GetSoftwareBitmapAsync();
+        using var outStream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outStream);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync();
+        outStream.Seek(0);
+        var bytes = new byte[outStream.Size];
+        await outStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
+        return bytes;
     }
 
     // MARK: - Composer & Steer
