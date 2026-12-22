@@ -219,6 +219,8 @@
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
@@ -226,10 +228,33 @@
                                             <Button Grid.Column="0" x:Name="CompactButton" Content="压缩上下文" FontSize="11" Padding="6,2" VerticalAlignment="Center"
                                                     Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
                                                     Click="CompactButton_Click" ToolTipService.ToolTip="压缩当前会话上下文" />
-                                            <ComboBox Grid.Column="1" x:Name="BackendCombo" FontSize="11" MinWidth="96" Margin="4,0,0,0" VerticalAlignment="Center"
-                                                      PlaceholderText="默认后端" SelectionChanged="BackendCombo_SelectionChanged" />
-                                            <TextBlock Grid.Column="3" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center" Margin="0,0,8,0" />
-                                            <Button Grid.Column="4" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
+                                            <!-- Win11 DropDownButton + RadioMenuFlyoutItem: Agent / Model / Thinking pills (macOS parity) -->
+                                            <DropDownButton Grid.Column="1" x:Name="AgentDropDown" FontSize="11" Padding="8,4" Margin="4,0,0,0"
+                                                            VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
+                                                            ToolTipService.ToolTip="选择 Agent">
+                                                <DropDownButton.Content>
+                                                    <TextBlock x:Name="AgentDropDownText" FontSize="11" Text="Agent" />
+                                                </DropDownButton.Content>
+                                            </DropDownButton>
+                                            <DropDownButton Grid.Column="2" x:Name="ModelDropDown" FontSize="11" Padding="8,4" Margin="2,0,0,0"
+                                                            VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
+                                                            ToolTipService.ToolTip="选择模型">
+                                                <DropDownButton.Content>
+                                                    <TextBlock x:Name="ModelDropDownText" FontSize="11" Text="默认模型" />
+                                                </DropDownButton.Content>
+                                            </DropDownButton>
+                                            <DropDownButton Grid.Column="3" x:Name="ThinkingDropDown" FontSize="11" Padding="8,4" Margin="2,0,0,0"
+                                                            VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
+                                                            ToolTipService.ToolTip="思考强度">
+                                                <DropDownButton.Content>
+                                                    <StackPanel Orientation="Horizontal" Spacing="4">
+                                                        <FontIcon Glyph="&#xE82F;" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center" />
+                                                        <TextBlock x:Name="ThinkingDropDownText" FontSize="11" Text="默认" />
+                                                    </StackPanel>
+                                                </DropDownButton.Content>
+                                            </DropDownButton>
+                                            <TextBlock Grid.Column="5" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <Button Grid.Column="6" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
                                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送" />
                                         </Grid>
                                     </Grid>

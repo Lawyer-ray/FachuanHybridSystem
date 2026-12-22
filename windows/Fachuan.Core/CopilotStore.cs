@@ -76,6 +76,12 @@ public sealed class CopilotStore : IDisposable
     public long? ContextUsedTokens { get; private set; }
     public long? ContextTotalTokens { get; private set; }
     public string DraftText { get; private set; } = "";
+    /// <summary>Currently chosen backend kind (empty = use backend default).</summary>
+    public string SelectedBackend { get; private set; } = "";
+    /// <summary>Currently chosen model (empty = backend default_model).</summary>
+    public string SelectedModel { get; private set; } = "";
+    /// <summary>Thinking level (off/low/high/xhigh/max; empty = backend default).</summary>
+    public string SelectedThinkingLevel { get; private set; } = "";
     public bool HasMoreHistory { get; private set; } = true;
     public List<ScopeOption> ScopeOptions { get; private set; } = new();
     public SessionStats? Stats { get; private set; }
@@ -160,6 +166,14 @@ public sealed class CopilotStore : IDisposable
             {
                 Messages = Transcript.HistoryToMessages(rows);
                 HasMoreHistory = rows.Count >= 200;
+                var session = Sessions.FirstOrDefault(x => x.SessionId == sessionId);
+                if (session != null)
+                {
+                    if (string.IsNullOrEmpty(SelectedBackend) && !string.IsNullOrEmpty(session.AgentKind))
+                        SelectedBackend = session.AgentKind;
+                    if (string.IsNullOrEmpty(SelectedModel) && !string.IsNullOrEmpty(session.LlmModel))
+                        SelectedModel = session.LlmModel;
+                }
                 if (Messages.Count > 0)
                 {
                     var last = Messages.LastOrDefault(m => m.Role == MessageRole.Assistant);
@@ -298,6 +312,12 @@ public sealed class CopilotStore : IDisposable
             lock (_lock)
             {
                 Backends = backends;
+                var firstAvailable = backends.FirstOrDefault(b => b.Available);
+                if (firstAvailable != null)
+                {
+                    if (string.IsNullOrEmpty(SelectedBackend)) SelectedBackend = firstAvailable.Kind;
+                    if (string.IsNullOrEmpty(SelectedModel)) SelectedModel = firstAvailable.DefaultModel ?? "";
+                }
             }
             Raise(StoreEvent.Sessions);
         }
@@ -305,6 +325,60 @@ public sealed class CopilotStore : IDisposable
         {
             // Backend list failure is non-fatal; sending still uses defaults.
         }
+    }
+
+    /// <summary>
+    /// Change the backend for the next turn. Mirrors macOS <c>selectBackend</c>:
+    /// reset the model to the backend's default and drop a thinking level the new
+    /// backend does not support (some gateways reject e.g. <c>medium</c> with 400).
+    /// </summary>
+    public void SelectBackend(string kind)
+    {
+        SelectedBackend = kind ?? "";
+        var backend = Backends.FirstOrDefault(b => b.Kind == SelectedBackend);
+        if (backend != null)
+        {
+            SelectedModel = backend.DefaultModel ?? "";
+            if (SelectedThinkingLevel.Length > 0
+                && backend.ThinkingLevels.Count > 0
+                && !backend.ThinkingLevels.Contains(SelectedThinkingLevel))
+            {
+                SelectedThinkingLevel = "";
+            }
+        }
+        Raise(StoreEvent.Sessions);
+    }
+
+    /// <summary>Change the model for the next turn. Empty string = backend default.</summary>
+    public void SelectModel(string model)
+    {
+        SelectedModel = model ?? "";
+        Raise(StoreEvent.Sessions);
+    }
+
+    /// <summary>Change the thinking level; unsupported levels are ignored (macOS parity).</summary>
+    public void SelectThinkingLevel(string level)
+    {
+        var backend = Backends.FirstOrDefault(b => b.Kind == SelectedBackend);
+        if (backend != null && level.Length > 0 && backend.ThinkingLevels.Count > 0
+            && !backend.ThinkingLevels.Contains(level))
+        {
+            SelectedThinkingLevel = "";
+            Raise(StoreEvent.Sessions);
+            return;
+        }
+        SelectedThinkingLevel = level ?? "";
+        Raise(StoreEvent.Sessions);
+    }
+
+    /// <summary>Agent specs for the next send, mirroring macOS <c>agentSpecs</c>.</summary>
+    public IReadOnlyList<AgentSpec>? BuildAgentSpecs()
+    {
+        if (string.IsNullOrEmpty(SelectedBackend)) return null;
+        var spec = new AgentSpec { Kind = SelectedBackend };
+        if (SelectedModel.Length > 0) spec.Model = SelectedModel;
+        if (SelectedThinkingLevel.Length > 0) spec.ThinkingLevel = SelectedThinkingLevel;
+        return new[] { spec };
     }
 
     // MARK: - Pending approvals / questions
