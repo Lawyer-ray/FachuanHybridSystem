@@ -34,7 +34,7 @@
 //!   selected session) but now goes through the same draft/outgoing pipeline.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
@@ -260,11 +260,43 @@ impl StoreState {
     }
 }
 
+/// 一次草稿落盘任务：锁内快照，`run()` 在锁外写盘（可放到 `spawn_blocking`，UX-109）。
+pub struct DraftFlushJob {
+    state: Arc<RwLock<StoreState>>,
+    gate: Arc<Mutex<()>>,
+    epoch: u64,
+    storage: Arc<dyn crate::draft_storage::DraftStorage>,
+    account: AccountNamespace,
+    bytes: Vec<u8>,
+}
+
+impl DraftFlushJob {
+    /// 执行写盘（阻塞；不要在 GTK 主线程直接调）。返回 true = 成功或已过期跳过，false = 写盘失败。
+    pub fn run(self) -> bool {
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        {
+            let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+            // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。
+            if state.drafts.flush_epoch() != self.epoch || !state.drafts.is_active() {
+                return true;
+            }
+        }
+        let ok = self.storage.write(&self.bytes, &self.account).is_ok();
+        {
+            let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+            state.drafts.finish_flush(self.epoch, ok);
+        }
+        ok
+    }
+}
+
 #[derive(Clone)]
 pub struct CopilotStore {
     api: Arc<dyn CopilotAPI>,
     events: Sender<StoreEvent>,
     state: Arc<RwLock<StoreState>>,
+    /// 串行化草稿写盘：锁内只取快照，写盘在这道门内干（UX-109）。
+    flush_gate: Arc<Mutex<()>>,
     /// Tokio runtime handle used for background turn tasks. The GTK main thread
     /// is not inside a runtime context, so `tokio::spawn` panics there unless we
     /// enter this handle. Tests inside `#[tokio::test]` fall back to
@@ -285,6 +317,7 @@ impl CopilotStore {
                 AccountNamespace::temporary(),
                 None,
             ))),
+            flush_gate: Arc::new(Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
         })
     }
@@ -300,6 +333,7 @@ impl CopilotStore {
             api: Arc::new(api),
             events,
             state: Arc::new(RwLock::new(StoreState::new(account, storage))),
+            flush_gate: Arc::new(Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
         })
     }
@@ -318,14 +352,21 @@ impl CopilotStore {
         account: AccountNamespace,
         storage: Option<Arc<dyn crate::draft_storage::DraftStorage>>,
     ) {
-        let mut state = self.write_state();
-        state.drafts.flush();
-        if let Some(handle) = state.stream_abort.take() {
-            handle.abort();
+        let mut previous = {
+            let mut state = self.write_state();
+            if let Some(handle) = state.stream_abort.take() {
+                handle.abort();
+            }
+            state.current_scope = None;
+            state.runs = RunRegistry::new();
+            std::mem::replace(&mut state.drafts, DraftBook::new(account, storage))
+        };
+        // 旧账号最后一次落盘放锁外：写盘 + keyring 不再持 Store 写锁（UX-109）。
+        // 用 flush_gate 串行化，避免与在途异步写盘乱序。
+        {
+            let _gate = self.flush_gate.lock().unwrap_or_else(|error| error.into_inner());
+            previous.flush();
         }
-        state.drafts = DraftBook::new(account, storage);
-        state.current_scope = None;
-        state.runs = RunRegistry::new();
     }
 
     /// Spawn a task on the bound runtime (or the current test runtime).
@@ -670,9 +711,25 @@ impl CopilotStore {
         state.drafts.edit(owner, |draft| draft.quote = quote);
     }
 
-    /// Write the draft archive now (the shell calls this from its debounce).
+    /// 锁内取草稿落盘快照，返回可在锁外执行的任务（UX-109）。
+    pub fn begin_flush_drafts(&self) -> Option<DraftFlushJob> {
+        let mut state = self.write_state();
+        let plan = state.drafts.begin_flush()?;
+        Some(DraftFlushJob {
+            state: self.state.clone(),
+            gate: self.flush_gate.clone(),
+            epoch: plan.epoch,
+            storage: plan.storage,
+            account: plan.account,
+            bytes: plan.bytes,
+        })
+    }
+
+    /// Write the draft archive now without holding the Store lock across disk/keyring I/O (UX-109).
     pub fn flush_drafts(&self) {
-        self.write_state().drafts.flush();
+        if let Some(job) = self.begin_flush_drafts() {
+            let _ = job.run();
+        }
     }
 
     // MARK: - Selection
@@ -4822,6 +4879,69 @@ mod tests {
         assert_eq!(store.local_drafts().len(), 0);
         store.start_draft(SessionScope::chat());
         assert_eq!(store.local_drafts().len(), 1);
+    }
+
+    /// 内存草稿存储：不碰真实文件与密钥环，只记最后一次写入内容（UX-109 单测用）。
+    #[derive(Default)]
+    struct MemoryDraftStorage {
+        files: Mutex<Vec<(String, Vec<u8>)>>,
+    }
+
+    impl MemoryDraftStorage {
+        fn bytes(&self, account: &AccountNamespace) -> Option<Vec<u8>> {
+            self.files
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(id, _)| id == account.identifier())
+                .map(|(_, bytes)| bytes.clone())
+        }
+    }
+
+    impl crate::draft_storage::DraftStorage for MemoryDraftStorage {
+        fn read(
+            &self,
+            account: &AccountNamespace,
+        ) -> Result<Option<Vec<u8>>, crate::draft_storage::DraftStorageError> {
+            Ok(self.bytes(account))
+        }
+
+        fn write(
+            &self,
+            data: &[u8],
+            account: &AccountNamespace,
+        ) -> Result<(), crate::draft_storage::DraftStorageError> {
+            let mut files = self.files.lock().unwrap();
+            files.retain(|(id, _)| id != account.identifier());
+            files.push((account.identifier().to_string(), data.to_vec()));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn flush_drafts_runs_outside_lock_and_keeps_latest_text() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::with_account(mock, tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("第一稿", &owner);
+        let job = store.begin_flush_drafts().expect("有脏数据就应出落盘任务");
+        // 任务尚未执行时就改了新文本：epoch 前进，旧快照必须整条丢弃。
+        store.set_draft_text("第二稿", &owner);
+        let before = storage.bytes(&account);
+        assert!(job.run(), "过期快照按 latest-wins 跳过，仍算成功");
+        assert_eq!(
+            storage.bytes(&account),
+            before,
+            "过期快照不得写盘"
+        );
+        store.flush_drafts();
+        let raw = String::from_utf8(storage.bytes(&account).expect("新稿已落盘")).expect("utf8");
+        assert!(raw.contains("第二稿"));
+        assert!(!raw.contains("第一稿"));
     }
     #[tokio::test]
     async fn local_draft_send_creates_session_binds_key_and_clears_editor() {
