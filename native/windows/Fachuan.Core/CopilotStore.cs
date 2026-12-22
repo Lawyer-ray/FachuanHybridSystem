@@ -1058,7 +1058,7 @@ public sealed class CopilotStore : IDisposable
             // don't misreport it as "cancelled".
             if (LastTurnOutcome.Length == 0)
             {
-                var hasFailed = Messages.Any(m => m.Role == MessageRole.Assistant && m.Failed);
+                var hasFailed = Messages.Any(m => m.Role == MessageRole.Assistant && m.Failed && m.Streaming);
                 LastTurnOutcome = hasFailed ? "error" : "cancelled";
             }
             foreach (var msg in Messages)

@@ -84,7 +84,8 @@ public static class ErrorClassifier
         // Deliberately NOT HTTP 413: that is a request-byte limit, not the context window.
         if (m.Contains("context length") || m.Contains("context size") || m.Contains("context limit")
             || m.Contains("context_length_exceeded") || m.Contains("prompt is too long")
-            || m.Contains("maximum context") || m.Contains("too many tokens") || m.Contains("上下文"))
+            || m.Contains("maximum context") || m.Contains("too many tokens")
+            || m.Contains("上下文长度") || m.Contains("上下文超限") || m.Contains("超出上下文"))
         {
             var (req, ctx) = ParseContextOverflow(message ?? "");
             return new ErrorClassInfo(ErrorCategory.ContextOverflow, req, ctx);

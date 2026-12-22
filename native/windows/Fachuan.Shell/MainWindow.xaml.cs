@@ -84,14 +84,13 @@ public sealed partial class MainWindow : Window
                 : "http://127.0.0.1:8002/api/v1"));
         _webUrl = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL") ?? "http://127.0.0.1:5090";
         // A plain-http web origin on a non-loopback host sends the token cookie (and the page) in
-        // cleartext and lets a network attacker inject same-origin script: only HTTPS is allowed
-        // there (loopback http is fine for local dev/smoke). Falls back to the local default.
+        // cleartext. The documented LAN smoke address is http (CONTRACT.md:230), so don't force
+        // https here — only flag it in the log so deployments can see the risk.
         if (Uri.TryCreate(_webUrl, UriKind.Absolute, out var webUri)
             && webUri.Scheme == Uri.UriSchemeHttp
             && !OriginPolicy.IsLoopbackHost(webUri.Host))
         {
-            AppLogger.Warn("web", "Non-loopback http FACHUAN_WEB_URL rejected; using https://" + webUri.Authority);
-            _webUrl = "https://" + webUri.Authority;
+            AppLogger.Warn("web", "FACHUAN_WEB_URL uses plain http on a non-loopback host; prefer https (token cookie is not Secure)");
         }
         _updateManifestUrl = Environment.GetEnvironmentVariable("FACHUAN_UPDATE_MANIFEST_URL");
         _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
