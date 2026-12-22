@@ -212,6 +212,27 @@ public sealed class NotificationService : IDisposable
         try { _active?.Dispose(); } catch (Exception) { }
     }
 
+    public enum SystemNotificationState { Unknown, Unsupported, Disabled, Enabled }
+
+    /// <summary>
+    /// Current Windows notification state for this app (so Settings can explain why toasts are
+    /// silent when the OS-level toggle is off). Never throws.
+    /// </summary>
+    public static SystemNotificationState GetSystemNotificationState()
+    {
+        try
+        {
+            if (!AppNotificationManager.IsSupported()) return SystemNotificationState.Unsupported;
+            return AppNotificationManager.Default.Setting == AppNotificationSetting.Enabled
+                ? SystemNotificationState.Enabled
+                : SystemNotificationState.Disabled;
+        }
+        catch (Exception)
+        {
+            return SystemNotificationState.Unknown;
+        }
+    }
+
     public void Dispose()
     {
         lock (_gate)

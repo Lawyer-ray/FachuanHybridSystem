@@ -132,6 +132,14 @@ public static class SettingsDialog
             };
             // Border has no automation peer, so a Border-level Name would never reach UIA; the
             // card's title TextBlock is what Narrator reads.
+            // The description doubles as HelpText for the content control unless it already has one
+            // (Border has no automation peer, so a Border-level Name never reaches UIA).
+            if (content is Control cardControl
+                && string.IsNullOrWhiteSpace(Microsoft.UI.Xaml.Automation.AutomationProperties.GetHelpText(cardControl))
+                && !string.IsNullOrWhiteSpace(description))
+            {
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(cardControl, description);
+            }
             TrackCard(border);
             return border;
         }
@@ -295,7 +303,47 @@ public static class SettingsDialog
         panel.Children.Add(Card(null, "主题实时生效，支持跟随 Windows 系统主题及高对比度模式。",
             appearance, glyph: "\uE790", stacked: true));
         panel.Children.Add(SectionHeader("通知"));
-        panel.Children.Add(Card("后台桌面通知", "回答完成或需审批时提醒", notifyToggle));
+        var systemState = NotificationService.GetSystemNotificationState();
+        var notifyHint = systemState switch
+        {
+            NotificationService.SystemNotificationState.Unsupported => "当前系统不支持应用通知。",
+            NotificationService.SystemNotificationState.Disabled => "Windows 已关闭本应用通知，请在系统设置中开启。",
+            _ => null,
+        };
+        if (notifyHint == null)
+        {
+            panel.Children.Add(Card("后台桌面通知", "回答完成或需审批时提醒", notifyToggle));
+        }
+        else
+        {
+            var notifyBody = new StackPanel { Spacing = 4 };
+            notifyBody.Children.Add(notifyToggle);
+            var hint = new TextBlock { Text = notifyHint, FontSize = 11, TextWrapping = TextWrapping.Wrap };
+            TrackMuted(hint);
+            notifyBody.Children.Add(hint);
+            if (systemState == NotificationService.SystemNotificationState.Disabled)
+            {
+                var openNotifySettings = new HyperlinkButton
+                {
+                    Content = "打开 Windows 通知设置",
+                    Padding = new Thickness(0),
+                };
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openNotifySettings, "打开 Windows 通知设置");
+                openNotifySettings.Click += (_, _) =>
+                {
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo { FileName = "ms-settings:notifications", UseShellExecute = true });
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn("settings", $"Failed to open notification settings: {ex.GetType().Name}");
+                    }
+                };
+                notifyBody.Children.Add(openNotifySettings);
+            }
+            panel.Children.Add(Card("后台桌面通知", "回答完成或需审批时提醒", notifyBody, stacked: true));
+        }
         panel.Children.Add(Card("关闭主窗口时最小化到托盘",
             "关闭窗口后继续在后台接收回答与审批提醒；从托盘菜单可退出", trayToggle));
         panel.Children.Add(SectionHeader("连接与诊断"));

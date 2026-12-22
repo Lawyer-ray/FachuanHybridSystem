@@ -1061,14 +1061,29 @@ public sealed partial class BotChatView : UserControl
             ViewMode = PickerViewMode.List,
             SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
         };
-        picker.FileTypeFilter.Add("*");
+        foreach (var ext in UploadLimits.AllowedAttachmentExtensions) picker.FileTypeFilter.Add(ext);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
 
-        var files = await picker.PickMultipleFilesAsync();
+        IReadOnlyList<StorageFile> files;
+        try
+        {
+            files = await picker.PickMultipleFilesAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("upload", $"File picker failed: {ex.GetType().Name}");
+            ShowTransientStatus("无法打开文件选择器，请重试");
+            return;
+        }
         if (files == null || files.Count == 0) return;
         foreach (var file in files)
         {
+            if (!UploadLimits.IsAllowedAttachment(file.Name))
+            {
+                ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
+                continue;
+            }
             await UploadStorageFileAsync(file);
         }
     }
@@ -1141,6 +1156,11 @@ public sealed partial class BotChatView : UserControl
     private async Task UploadStorageFileAsync(StorageFile file)
     {
         if (_store == null) return;
+        if (!UploadLimits.IsAllowedAttachment(file.Name))
+        {
+            ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
+            return;
+        }
         var props = await file.GetBasicPropertiesAsync();
         if (props.Size == 0)
         {

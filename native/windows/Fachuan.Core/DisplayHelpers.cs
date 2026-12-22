@@ -109,6 +109,21 @@ public static class UploadLimits
 {
     public const long MaxAttachmentBytes = 20 * 1024 * 1024;
 
+    /// <summary>Mirrors backend/apps/agent/services/attachments.py ALLOWED_EXTENSIONS (keep in sync).</summary>
+    public static readonly string[] AllowedAttachmentExtensions =
+        { ".pdf", ".docx", ".doc", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".txt" };
+
+    public static bool IsAllowedAttachment(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        var ext = Path.GetExtension(fileName);
+        foreach (var allowed in AllowedAttachmentExtensions)
+        {
+            if (string.Equals(ext, allowed, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
     public enum SizeCheck { Empty, Ok, TooLarge }
 
     public static SizeCheck Classify(long bytes, long maxBytes = MaxAttachmentBytes)
