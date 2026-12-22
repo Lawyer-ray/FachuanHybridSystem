@@ -40,6 +40,7 @@ public sealed partial class BotChatView : UserControl
     private string? _lastStreamingId;
     private StreamingBubbleHandles? _lastStreamingHandles;
     private string? _renderedSessionId;
+    private int _rowsBuilt;
     private bool _forceFullRender = true;
     private string? _lastSyncedSessionId;
     private const double FollowThreshold = 8;
@@ -304,6 +305,8 @@ public sealed partial class BotChatView : UserControl
     public void RenderMessages()
     {
         if (_store == null || _rows == null) return;
+        var renderStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        _rowsBuilt = 0;
         var messages = _store.GetMessagesSnapshot();
         var specs = BuildRowSpecs(messages);
         var full = _forceFullRender
@@ -317,10 +320,17 @@ public sealed partial class BotChatView : UserControl
         _renderedSessionId = _store.ActiveSessionId;
         _forceFullRender = false;
 
+        var layoutStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         MessageScroller.UpdateLayout();
+        var layoutMs = AppDiagnostics.Enabled ? Stopwatch.GetElapsedTime(layoutStart).TotalMilliseconds : 0;
         if (messages.Count == 0)
         {
             UpdateScrollChrome();
+            if (AppDiagnostics.Enabled)
+            {
+                AppDiagnostics.Perf("chat.render", renderStart, 16,
+                    $"mode={(full ? "full" : "inplace")} messages=0 rows_built=0 rows_total=0 layout_ms={layoutMs:0.0}");
+            }
             return;
         }
         if (_stickToBottom)
@@ -330,6 +340,11 @@ public sealed partial class BotChatView : UserControl
         else
         {
             UpdateScrollChrome();
+        }
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.Perf("chat.render", renderStart, full ? 50 : 16,
+                $"mode={(full ? "full" : "inplace")} messages={messages.Count} rows_built={_rowsBuilt} rows_total={_rowEntries.Count} layout_ms={layoutMs:0.0}");
         }
     }
 
@@ -484,6 +499,7 @@ public sealed partial class BotChatView : UserControl
 
     private RowEntry BuildEntry(RowSpec spec)
     {
+        _rowsBuilt++;
         var entry = new RowEntry { Key = spec.Key, Row = null! };
         if (spec.IsEmpty)
         {
@@ -727,7 +743,7 @@ public sealed partial class BotChatView : UserControl
         }
         if (AppDiagnostics.Enabled)
         {
-            AppDiagnostics.SlowOp("stream.patch", patchStart, 16, $"chars={visible.Length}");
+            AppDiagnostics.Perf("stream.patch", patchStart, 16, $"chars={visible.Length}");
         }
     }
 

@@ -40,6 +40,15 @@ internal static class AppDiagnostics
     private static readonly Histogram<double> StartupCheckpointMs =
         Meter.CreateHistogram<double>("startup.checkpoint.ms", unit: "ms",
             description: "Elapsed since Program.Main entry at each startup checkpoint");
+    private static readonly Histogram<double> ChatRenderMs =
+        Meter.CreateHistogram<double>("chat.render.ms", unit: "ms",
+            description: "RenderMessages total including layout + scroll");
+    private static readonly Histogram<double> StreamPatchMs =
+        Meter.CreateHistogram<double>("stream.patch.ms", unit: "ms",
+            description: "PatchStreamingBubble managed tick duration");
+    private static readonly Histogram<double> FrameIntervalMs =
+        Meter.CreateHistogram<double>("frame.interval.ms", unit: "ms",
+            description: "CompositionTarget.Rendering interval (when frame diagnostics enabled)");
 
     public static Activity? StartStartupActivity()
         => ActivitySource.StartActivity("app.startup", ActivityKind.Internal);
@@ -88,6 +97,35 @@ internal static class AppDiagnostics
         catch (Exception)
         {
         }
+    }
+
+    /// <summary>
+    /// Records a hot-path duration into the matching Histogram and writes one perf log line only when
+    /// the slowMs threshold is exceeded. Off (no timestamps, no strings) unless FACHUAN_DIAG=1.
+    /// </summary>
+    public static void Perf(string op, long startTimestamp, double slowMs, string fields = "")
+    {
+        if (!DiagEnabled) return;
+        try
+        {
+            var ms = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            if (op == "chat.render") ChatRenderMs.Record(ms);
+            else if (op == "stream.patch") StreamPatchMs.Record(ms);
+            if (ms >= slowMs)
+            {
+                AppLogger.Info("perf", $"op={op} ms={ms:0.0}" + (fields.Length > 0 ? " " + fields : ""));
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    /// <summary>Records one frame interval sample (for FrameSampler's aggregate summaries).</summary>
+    public static void RecordFrameInterval(double ms)
+    {
+        if (!DiagEnabled) return;
+        try { FrameIntervalMs.Record(ms); } catch (Exception) { }
     }
 
     public static void Checkpoint(string name, double elapsedMs, string run)

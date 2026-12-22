@@ -1,0 +1,94 @@
+using System.Diagnostics;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Media;
+
+namespace Fachuan.Shell.Services;
+
+/// <summary>
+/// Optional (FACHUAN_DIAG=1 + FACHUAN_FRAME_DIAG=1) in-app frame interval sampler: subscribes
+/// CompositionTarget.Rendering, accumulates intervals O(1) per frame (no I/O, no logging), and
+/// writes one aggregate "frame.summary" line every 5s (plus on Dispose) with p50/p95/p99/max,
+/// jank (&gt;1.5 periods), dropped and hitch (&gt;50ms) counts. Idle gaps (&gt;200ms, e.g. occluded
+/// window) are ignored. Aggregate logging keeps logging itself from polluting frame times.
+/// </summary>
+internal sealed class FrameSampler : IDisposable
+{
+    private const double IdleGapMs = 200;
+    private const double HitchMs = 50;
+    private const int SummaryEveryFrames = 300; // ~5s at 60Hz
+    private readonly double _periodMs;
+    private readonly List<double> _intervals = new(512);
+    private long _lastTs;
+    private int _frames;
+    private int _dropped;
+    private int _jank;
+    private int _hitch;
+    private bool _disposed;
+
+    public FrameSampler(double refreshHz)
+    {
+        _periodMs = refreshHz > 1 ? 1000.0 / refreshHz : 1000.0 / 60.0;
+        try
+        {
+            CompositionTarget.Rendering += OnRendering;
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void OnRendering(object? sender, object e)
+    {
+        if (_disposed) return;
+        var now = Stopwatch.GetTimestamp();
+        if (_lastTs == 0)
+        {
+            _lastTs = now;
+            return;
+        }
+        var ms = Stopwatch.GetElapsedTime(_lastTs, now).TotalMilliseconds;
+        _lastTs = now;
+        if (ms <= 0 || ms > IdleGapMs) return; // idle/occluded gap: not a dropped frame
+        _intervals.Add(ms);
+        _frames++;
+        var periods = (int)Math.Round(ms / _periodMs);
+        if (periods > 1) _dropped += periods - 1;
+        if (ms > _periodMs * 1.5) _jank++;
+        if (ms > HitchMs) _hitch++;
+        AppDiagnostics.RecordFrameInterval(ms);
+        if (_frames >= SummaryEveryFrames) Flush("window");
+    }
+
+    private void Flush(string reason)
+    {
+        if (_intervals.Count == 0) return;
+        try
+        {
+            _intervals.Sort();
+            double P(double q) => _intervals[Math.Min(_intervals.Count - 1, (int)Math.Round(q * (_intervals.Count - 1)))];
+            AppLogger.Info("perf",
+                $"op=frame.summary reason={reason} period_ms={_periodMs:0.0} frames={_frames} " +
+                $"p50={P(0.50):0.0} p95={P(0.95):0.0} p99={P(0.99):0.0} max={_intervals[^1]:0.0} " +
+                $"jank={_jank} dropped={_dropped} hitch={_hitch}");
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            _intervals.Clear();
+            _frames = 0;
+            _dropped = 0;
+            _jank = 0;
+            _hitch = 0;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { CompositionTarget.Rendering -= OnRendering; } catch (Exception) { }
+        Flush("dispose");
+    }
+}

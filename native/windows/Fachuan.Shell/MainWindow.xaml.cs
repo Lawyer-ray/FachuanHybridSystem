@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
     private const double TabIndicatorGap = 2; // keep in sync with TabSwitchHost ColumnSpacing
     private bool _sidebarCollapsed;
     private bool _taskbarStreaming;
+    private Services.FrameSampler? _frameSampler;
     private bool _windowActive = true;
     private bool _hasSystemBackdrop;
     private bool _backdropRefreshQueued;
@@ -146,6 +147,8 @@ public sealed partial class MainWindow : Window
             _closed = true;
             try { AppWindow.Closing -= OnAppWindowClosing; } catch (Exception) { }
             _tray.Dispose();
+            _frameSampler?.Dispose();
+            _frameSampler = null;
             try
             {
                 if (_uiSettings != null && _uiSettingsHandler != null)
@@ -178,6 +181,13 @@ public sealed partial class MainWindow : Window
         };
 
         WireViews();
+        if (AppDiagnostics.Enabled && Environment.GetEnvironmentVariable("FACHUAN_FRAME_DIAG") == "1")
+        {
+            var hz = double.TryParse(Environment.GetEnvironmentVariable("FACHUAN_REFRESH_HZ"), out var parsedHz) && parsedHz > 1
+                ? parsedHz
+                : 60.0;
+            _frameSampler = new Services.FrameSampler(hz);
+        }
         _notifications.Initialize();
         AppLogger.Checkpoint("window_ctor_complete", Program.ElapsedMs);
         AppLogger.RunSafe(InitializeAsync, "init");
