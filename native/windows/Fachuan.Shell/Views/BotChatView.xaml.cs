@@ -93,6 +93,16 @@ public sealed partial class BotChatView : UserControl
     {
         try
         {
+            // Composition implicit animations are not gated by the framework's reduced-motion
+            // handling (unlike OpacityTransition); respect Settings > Accessibility > Animations.
+            try
+            {
+                if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+            }
+            catch (Exception)
+            {
+                // Assume animations enabled when UISettings is unavailable.
+            }
             var compositor = CompositionTarget.GetCompositorForCurrentThread();
             var opacity = compositor.CreateScalarKeyFrameAnimation();
             opacity.InsertKeyFrame(0f, 0f);
