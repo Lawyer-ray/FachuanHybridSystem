@@ -55,6 +55,21 @@ public sealed partial class MainWindow : Window
 
         ServerBox.Text = _apiBaseUrl;
         WebUrlLabel.Text = _webUrl;
+        RootGrid.RequestedTheme = LoadAppearance() switch
+        {
+            1 => ElementTheme.Light,
+            2 => ElementTheme.Dark,
+            _ => ElementTheme.Default,
+        };
+        RestoreWindowPlacement();
+        SettingsButton.PointerEntered += SettingsButton_PointerEntered;
+        SettingsButton.PointerExited += SettingsButton_PointerExited;
+        Closed += (_, _) =>
+        {
+            try { SaveWindowPlacement(); } catch (Exception) { }
+            try { _store?.Dispose(); } catch (Exception) { }
+            try { TaskbarProgress.Clear(this); } catch (Exception) { }
+        };
 
         _ = InitializeAsync();
     }
@@ -107,7 +122,12 @@ public sealed partial class MainWindow : Window
             // Caption buttons follow the theme; AppWindow TitleBar doesn't refresh caption colors
             // when the theme flips at runtime (WinUI Gallery TitleBarHelper workaround).
             ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
-            RootGrid.ActualThemeChanged += (_, _) => ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
+            RootGrid.ActualThemeChanged += (_, _) =>
+            {
+                ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
+                // Code-built UI holds concrete brushes, so rebuild it with the new palette.
+                if (_store != null && MainRoot.Visibility == Visibility.Visible) RefreshAll();
+            };
             LogBackdrop("TitleBar control set");
         }
         catch (Exception e)
@@ -147,6 +167,16 @@ public sealed partial class MainWindow : Window
     }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowSettingsDialogAsync();
+
+    private void SettingsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        try { AnimatedIcon.SetState(SettingsAnimatedIcon, "PointerOver"); } catch (Exception) { }
+    }
+
+    private void SettingsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        try { AnimatedIcon.SetState(SettingsAnimatedIcon, "Normal"); } catch (Exception) { }
+    }
 
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
@@ -188,10 +218,41 @@ public sealed partial class MainWindow : Window
     private async Task ShowSettingsDialogAsync()
     {
         if (_dialogOpen) return;
-        var appearance = new ComboBox { ItemsSource = new[] { "跟随系统", "浅色", "深色" }, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var appearance = new RadioButtons { MaxColumns = 3 };
+        appearance.Items.Add("跟随系统");
+        appearance.Items.Add("浅色");
+        appearance.Items.Add("深色");
+        appearance.SelectedIndex = RootGrid.RequestedTheme switch
+        {
+            ElementTheme.Light => 1,
+            ElementTheme.Dark => 2,
+            _ => 0,
+        };
+        // Live preview: switching the radio button flips the theme immediately (Win11 Settings behavior).
+        // ContentDialog lives in the popup layer and does not inherit RootGrid.RequestedTheme, so it
+        // gets the same theme explicitly or it would stay light over a dark app.
+        var dialogRef = new ContentDialog[1];
+        void ApplyTheme()
+        {
+            RootGrid.RequestedTheme = appearance.SelectedIndex switch
+            {
+                1 => ElementTheme.Light,
+                2 => ElementTheme.Dark,
+                _ => ElementTheme.Default,
+            };
+            ApplySystemThemeToCaptionButtons(RootGrid.ActualTheme);
+            if (dialogRef[0] != null) dialogRef[0].RequestedTheme = RootGrid.ActualTheme;
+            if (_store != null && MainRoot.Visibility == Visibility.Visible) RefreshAll();
+        }
+        appearance.SelectionChanged += (_, _) =>
+        {
+            ApplyTheme();
+            SaveAppearance(appearance.SelectedIndex);
+        };
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = "外观", FontWeight = FontWeights.SemiBold });
         panel.Children.Add(appearance);
+        panel.Children.Add(new TextBlock { Text = "选项即时生效，关闭对话框即保留。", FontSize = 11, Foreground = Res("FachuanMutedForeground") });
         panel.Children.Add(new TextBlock
         {
             Text = "服务器：" + _apiBaseUrl,
@@ -210,28 +271,139 @@ public sealed partial class MainWindow : Window
         {
             Title = "设置",
             Content = panel,
-            PrimaryButtonText = "应用",
+            PrimaryButtonText = "完成",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = Content.XamlRoot,
+            RequestedTheme = RootGrid.ActualTheme,
         };
+        dialogRef[0] = dialog;
         _dialogOpen = true;
         try
         {
-            if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            {
-                RootGrid.RequestedTheme = appearance.SelectedIndex switch
-                {
-                    1 => ElementTheme.Light,
-                    2 => ElementTheme.Dark,
-                    _ => ElementTheme.Default,
-                };
-                if (RootGrid.ActualTheme == ElementTheme.Light) ApplySystemThemeToCaptionButtons(ElementTheme.Light);
-            }
+            await dialog.ShowAsync();
         }
         finally
         {
             _dialogOpen = false;
+        }
+    }
+
+    // MARK: - Window placement (Win11 remembers where you left the window)
+
+    private static string PlacementPath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "top.xlaw.fachuan", "window.json");
+
+    private static string AppearancePath => System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "top.xlaw.fachuan", "appearance.txt");
+
+    private static void SaveAppearance(int index)
+    {
+        try
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(AppearancePath)!);
+            File.WriteAllText(AppearancePath, index.ToString());
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static int LoadAppearance()
+    {
+        try
+        {
+            if (File.Exists(AppearancePath) && int.TryParse(File.ReadAllText(AppearancePath).Trim(), out var index))
+            {
+                return Math.Clamp(index, 0, 2);
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return 0;
+    }
+
+    private sealed class WindowPlacement
+    {
+        public int X { get; set; }
+        public int Y { get; set; }
+        public int Width { get; set; }
+        public int Height { get; set; }
+        public bool Maximized { get; set; }
+    }
+
+    private void RestoreWindowPlacement()
+    {
+        try
+        {
+            var appWindow = AppWindow;
+            var display = Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(appWindow.Id, Microsoft.UI.Windowing.DisplayAreaFallback.Primary);
+            var work = display.WorkArea;
+            var minW = 900;
+            var minH = 620;
+            var w = Math.Min(1280, (int)(work.Width * 0.82));
+            var h = Math.Min(860, (int)(work.Height * 0.86));
+            var x = (int)(work.X + (work.Width - w) / 2);
+            var y = (int)(work.Y + (work.Height - h) / 2);
+            var restoreMax = false;
+            if (File.Exists(PlacementPath))
+            {
+                var p = JsonSerializer.Deserialize<WindowPlacement>(File.ReadAllText(PlacementPath));
+                if (p != null && p.Width >= minW && p.Height >= minH)
+                {
+                    // Clamp back on-screen if the monitor layout changed since last run.
+                    w = Math.Min(p.Width, (int)work.Width);
+                    h = Math.Min(p.Height, (int)work.Height);
+                    x = Math.Clamp(p.X, work.X, work.X + Math.Max(0, work.Width - w));
+                    y = Math.Clamp(p.Y, work.Y, work.Y + Math.Max(0, work.Height - h));
+                    restoreMax = p.Maximized;
+                }
+            }
+            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
+            if (restoreMax)
+            {
+                if (appWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op)
+                {
+                    op.Maximize();
+                }
+            }
+            // Win11 minimum window size (WinAppSDK 1.7 OverlappedPresenter).
+            if (appWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter)
+            {
+                presenter.PreferredMinimumWidth = minW;
+                presenter.PreferredMinimumHeight = minH;
+            }
+        }
+        catch (Exception)
+        {
+            // placement is cosmetic
+        }
+    }
+
+    private void SaveWindowPlacement()
+    {
+        try
+        {
+            var appWindow = AppWindow;
+            var maximized = appWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Maximized };
+            var size = appWindow.Size;
+            var pos = appWindow.Position;
+            var placement = new WindowPlacement
+            {
+                X = pos.X,
+                Y = pos.Y,
+                Width = size.Width,
+                Height = size.Height,
+                Maximized = maximized,
+            };
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(PlacementPath)!);
+            File.WriteAllText(PlacementPath, JsonSerializer.Serialize(placement));
+        }
+        catch (Exception)
+        {
         }
     }
 
@@ -252,9 +424,68 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
+    /// <summary>
+    /// Resolve a themed brush from App.xaml's ThemeDictionaries for the window's *actual*
+    /// theme. Application.Current.Resources[key] only sees the OS/App theme, so code-built
+    /// UI (message bubbles, session rows, status badges) stayed in the light palette while
+    /// the XAML {ThemeResource} surfaces had already flipped to dark — i.e. near-black text
+    /// on a dark background. This mirrors what {ThemeResource} does for XAML elements.
+    /// </summary>
+    private Brush Res(string key)
+    {
+        try
+        {
+            var resources = Application.Current.Resources;
+            var themeKey = ResolveThemeKey();
+            if (resources.TryGetValue(key, out var direct) && direct is Brush dbr && themeKey == null)
+            {
+                return dbr;
+            }
+            if (themeKey != null
+                && resources.ThemeDictionaries.TryGetValue(themeKey, out var dictObj)
+                && dictObj is ResourceDictionary dict
+                && dict.TryGetValue(key, out var value)
+                && value is Brush brush)
+            {
+                return brush;
+            }
+            if (resources.TryGetValue(key, out var fallback) && fallback is Brush fb)
+            {
+                return fb;
+            }
+            // Fall back to the Light dictionary if the active theme has no entry.
+            if (resources.ThemeDictionaries.TryGetValue("Light", out var lightObj)
+                && lightObj is ResourceDictionary lightDict
+                && lightDict.TryGetValue(key, out var lightVal)
+                && lightVal is Brush lightBrush)
+            {
+                return lightBrush;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return new SolidColorBrush(Colors.Transparent);
+    }
 
-    private static SolidColorBrush Accent => Res("FachuanPrimary") as SolidColorBrush ?? new SolidColorBrush(Colors.Black);
+    private string? ResolveThemeKey()
+    {
+        try
+        {
+            var theme = RootGrid.ActualTheme;
+            if (theme == ElementTheme.Default)
+            {
+                theme = RootGrid.RequestedTheme == ElementTheme.Default ? ElementTheme.Light : RootGrid.RequestedTheme;
+            }
+            return theme == ElementTheme.Dark ? "Dark" : "Light";
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    private SolidColorBrush Accent => Res("FachuanPrimary") as SolidColorBrush ?? new SolidColorBrush(Colors.Black);
 
     private async Task InitializeAsync()
     {
@@ -698,6 +929,34 @@ public sealed partial class MainWindow : Window
         }
 
         MessageScroller.UpdateLayout();
+        if (_stickToBottom)
+        {
+            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+        }
+    }
+
+    private bool _stickToBottom = true;
+
+    /// <summary>
+    /// Track whether the reader is at the bottom. When they scroll up to read history we stop
+    /// yanking them back down on every stream tick (ChatGPT / Claude / Win11 Terminal habit),
+    /// and offer a floating "jump to bottom" pill instead.
+    /// </summary>
+    private void MessageScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        var atBottom = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset <= 48;
+        _stickToBottom = atBottom;
+        // Show the floating pill whenever the reader is not at the latest message
+        // (browsing history, streaming or idle) — same affordance as Win11 Terminal / Teams.
+        ScrollToBottomButton.Visibility = atBottom || MessageScroller.ScrollableHeight <= 48
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
+    {
+        _stickToBottom = true;
+        ScrollToBottomButton.Visibility = Visibility.Collapsed;
         MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
     }
 
@@ -769,7 +1028,14 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+        if (_stickToBottom)
+        {
+            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+        }
+        else
+        {
+            ScrollToBottomButton.Visibility = Visibility.Visible;
+        }
     }
 
     private FrameworkElement BuildEmptyState()
@@ -851,7 +1117,7 @@ public sealed partial class MainWindow : Window
         return panel;
     }
 
-    private static FrameworkElement BuildQuickCardContent(string icon, string label)
+    private FrameworkElement BuildQuickCardContent(string icon, string label)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         sp.Children.Add(new FontIcon { Glyph = icon, FontSize = 14, Foreground = Res("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center });
@@ -1299,12 +1565,15 @@ public sealed partial class MainWindow : Window
                 }
                 case InlineStyle.Code:
                 {
+                    // Frontend copilot.css `.copilot-md code`: no red — inherited foreground
+                    // in the monospace family on a subtle secondary background. Keep it
+                    // neutral so dark mode doesn't glow coral on every identifier.
                     var run = new Run
                     {
                         Text = span.Text,
                         FontFamily = (FontFamily)Application.Current.Resources["FachuanMono"],
                         FontSize = 12,
-                        Foreground = Res("FachuanRedFg"),
+                        Foreground = Res("FachuanForeground"),
                     };
                     para.Inlines.Add(run);
                     break;
@@ -1723,6 +1992,18 @@ public sealed partial class MainWindow : Window
 
     // MARK: - Status / composer
 
+    /// <summary>Win11 taskbar integration: spinner in the taskbar button while a turn is streaming.</summary>
+    private void UpdateTaskbarProgress(bool streaming)
+    {
+        // Only flip when the state changes; ITaskbarList3 calls are cheap but this is
+        // called from RenderStatus on every store event.
+        if (streaming == _taskbarStreaming) return;
+        _taskbarStreaming = streaming;
+        TaskbarProgress.SetIndeterminate(this, streaming);
+    }
+
+    private bool _taskbarStreaming;
+
     private void RenderStatus()
     {
         StatusLabel.Text = _store.IsLoadingHistory
@@ -1735,6 +2016,7 @@ public sealed partial class MainWindow : Window
         ErrorBanner.Message = err ?? "";
         ErrorBanner.IsOpen = !string.IsNullOrEmpty(err);
         StreamingIndicator.Visibility = _store.IsStreaming ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTaskbarProgress(_store.IsStreaming);
         SendButton.Content = _store.IsStreaming ? "停止" : "发送";
         CompactButton.IsEnabled = !_store.IsStreaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
     }
