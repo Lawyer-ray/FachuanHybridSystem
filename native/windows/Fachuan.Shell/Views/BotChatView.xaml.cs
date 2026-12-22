@@ -70,6 +70,7 @@ public sealed partial class BotChatView : UserControl
     private string _transientTimerMessage = "";
 
     public event Action<string>? SessionTitleChanged;
+    public event Action? SettingsRequested;
 
     public BotChatView()
     {
@@ -1488,6 +1489,8 @@ public sealed partial class BotChatView : UserControl
     {
         if (_suppressDraftSync || _store == null) return;
         _store.SetDraftText(ComposerBox.Text);
+        // Refresh the context label's draft estimate (cheap char scan; no layout changes).
+        if (_store.ContextTotalTokens != null) RenderStatus();
         // Persist on a short debounce instead of writing drafts.json on every keystroke.
         if (_draftTimer == null)
         {
@@ -1624,6 +1627,27 @@ public sealed partial class BotChatView : UserControl
     private void ErrorActionButton_Click(object sender, RoutedEventArgs e)
     {
         var tag = ErrorActionButton.Tag as string;
+        if (tag == "compact")
+        {
+            if (_store == null || _store.IsCompacting) return;
+            var store = _store;
+            AppLogger.RunSafe(async () =>
+            {
+                var ok = await store.CompactAsync();
+                if (!ReferenceEquals(_store, store)) return;
+                if (ok)
+                {
+                    store.DismissError();
+                    ShowTransientStatus("已压缩上下文，可重新发送");
+                }
+            }, "bot");
+            return;
+        }
+        if (tag == "settings")
+        {
+            SettingsRequested?.Invoke();
+            return;
+        }
         if (tag == "reload")
         {
             DismissError();
@@ -1686,7 +1710,18 @@ public sealed partial class BotChatView : UserControl
 
         var used = _store.ContextUsedTokens;
         var total = _store.ContextTotalTokens;
-        ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
+        var draftTokens = TokenEstimate.ApproximateTokens(ComposerBox.Text);
+        var level = ContextBudget.Classify(used, total, draftTokens);
+        ContextLabel.Text = ContextBudget.Format(used, total, draftTokens, _store.Stats?.ContextPercent);
+        if (level != ContextLevel.None && _theme != null)
+        {
+            ContextLabel.Foreground = _theme.Brush(level switch
+            {
+                ContextLevel.Danger => "FachuanRedFg",
+                ContextLevel.Warning => "FachuanYellowFg",
+                _ => "FachuanMutedForeground",
+            });
+        }
 
         var err = _store.LastError ?? "";
         var wasOpen = ErrorBanner.IsOpen;
@@ -1706,9 +1741,26 @@ public sealed partial class BotChatView : UserControl
         }
 
         var streaming = _store.IsStreaming;
-        // Turn a dead-end banner into a one-click recovery path: reload the transcript when a
-        // session is open and idle, otherwise open the diagnostics log folder.
-        if (err.Length > 0 && !streaming && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        // Turn a dead-end banner into a one-click recovery path. Context-overflow errors map to
+        // the existing compact action (never auto-compact/auto-retry); auth errors point at settings;
+        // otherwise reload the transcript when a session is open and idle, else open the log folder.
+        var errInfo = err.Length > 0 ? ErrorClassifier.Classify(err) : null;
+        if (err.Length > 0 && errInfo!.Category == ErrorCategory.ContextOverflow
+            && !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        {
+            ErrorActionButton.Content = "压缩上下文";
+            ErrorActionButton.Tag = "compact";
+            AutomationProperties.SetName(ErrorActionButton, "压缩当前会话上下文");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0 && errInfo!.Category == ErrorCategory.Auth && !streaming)
+        {
+            ErrorActionButton.Content = "打开设置";
+            ErrorActionButton.Tag = "settings";
+            AutomationProperties.SetName(ErrorActionButton, "打开设置");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0 && !streaming && !string.IsNullOrEmpty(_store.ActiveSessionId))
         {
             ErrorActionButton.Content = "重新加载";
             ErrorActionButton.Tag = "reload";

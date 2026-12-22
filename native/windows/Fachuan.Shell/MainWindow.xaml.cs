@@ -400,6 +400,10 @@ public sealed partial class MainWindow : Window
         };
         SidebarView.RenameRequested += session => AppLogger.RunSafe(() => PromptRenameAsync(session), "bot");
         SidebarView.DeleteRequested += session => AppLogger.RunSafe(() => ConfirmDeleteAsync(session), "bot");
+        BotView.SettingsRequested += () =>
+        {
+            if (!_dialogs.HasOpenDialog) AppLogger.RunSafe(ShowSettingsAsync, "settings");
+        };
         SidebarView.SettingsRequested += () =>
         {
             // Same modal guard as the Ctrl+, accelerator: never stack Settings over a dialog.

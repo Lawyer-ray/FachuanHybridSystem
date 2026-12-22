@@ -1,0 +1,131 @@
+using System.Globalization;
+
+namespace Fachuan.Core;
+
+/// <summary>Rough token estimate for a draft (never presented as exact).</summary>
+public static class TokenEstimate
+{
+    public const int MaxChars = 200_000;
+
+    public static int ApproximateTokens(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return 0;
+        var len = Math.Min(text!.Length, MaxChars);
+        var cjk = 0;
+        for (var i = 0; i < len; i++)
+        {
+            var c = text[i];
+            if (c >= 0x2E80 && c <= 0x9FFF || c >= 0xAC00 && c <= 0xD7AF || c >= 0xF900 && c <= 0xFAFF) cjk++;
+        }
+        var other = len - cjk;
+        return (int)Math.Round(cjk * 0.7 + other * 0.25);
+    }
+}
+
+public enum ContextLevel { None, Ok, Warning, Danger }
+
+/// <summary>
+/// Context-usage percentage classification + display formatting (pure, testable). Thresholds are
+/// clamped so bad values (NaN/0/negative) can never make every turn look critical.
+/// </summary>
+public static class ContextBudget
+{
+    public const double DefaultWarnPercent = 80;
+    public const double DefaultDangerPercent = 90;
+
+    public static ContextLevel Classify(long? used, long? total, int draftApprox = 0,
+        double warnPercent = DefaultWarnPercent, double dangerPercent = DefaultDangerPercent)
+    {
+        var percent = Percent(used, total, draftApprox);
+        if (percent == null) return ContextLevel.None;
+        var warn = double.IsFinite(warnPercent) ? Math.Clamp(warnPercent, 1, 99) : DefaultWarnPercent;
+        var danger = double.IsFinite(dangerPercent) ? Math.Clamp(dangerPercent, warn + 0.01, 100) : DefaultDangerPercent;
+        if (percent >= danger) return ContextLevel.Danger;
+        if (percent >= warn) return ContextLevel.Warning;
+        return ContextLevel.Ok;
+    }
+
+    public static double? Percent(long? used, long? total, int draftApprox = 0)
+    {
+        if (used == null || total == null || total <= 0) return null;
+        var value = (used.Value + Math.Max(0, draftApprox)) / (double)total.Value * 100.0;
+        return Math.Clamp(Math.Round(value, 1), 0, 100);
+    }
+
+    public static string Format(long? used, long? total, int draftApprox = 0, double? serverPercent = null)
+    {
+        if (used == null || total == null || total <= 0) return "";
+        var pct = serverPercent is { } sp && double.IsFinite(sp)
+            ? Math.Clamp(Math.Round(sp, 1), 0, 100)
+            : Percent(used, total, draftApprox)!.Value;
+        var extra = draftApprox > 0 ? $"，含输入 ~{draftApprox}" : "";
+        return $"上下文 {pct.ToString("0.#", CultureInfo.InvariantCulture)}%（{Compact(used.Value)} / {Compact(total.Value)}{extra}）";
+    }
+
+    private static string Compact(long n) => n switch
+    {
+        >= 1_000_000 => (n / 1_000_000.0).ToString("0.#", CultureInfo.InvariantCulture) + "M",
+        >= 1_000 => (n / 1_000.0).ToString("0.#", CultureInfo.InvariantCulture) + "k",
+        _ => n.ToString(CultureInfo.InvariantCulture),
+    };
+}
+
+/// <summary>Local-only classification of a surfaced error message (no network, no AI diagnosis).</summary>
+public enum ErrorCategory { Unknown, ContextOverflow, Auth, RateLimit, Quota, Network, Timeout }
+
+public sealed record ErrorClassInfo(ErrorCategory Category, int? RequestTokens = null, int? ContextTokens = null);
+
+public static class ErrorClassifier
+{
+    public static ErrorClassInfo Classify(string? message, int? status = null)
+    {
+        var m = (message ?? "").ToLowerInvariant();
+        if (m.Length == 0) return new ErrorClassInfo(ErrorCategory.Unknown);
+        // Deliberately NOT HTTP 413: that is a request-byte limit, not the context window.
+        if (m.Contains("context length") || m.Contains("context size") || m.Contains("context limit")
+            || m.Contains("context_length_exceeded") || m.Contains("prompt is too long")
+            || m.Contains("maximum context") || m.Contains("too many tokens") || m.Contains("上下文"))
+        {
+            var (req, ctx) = ParseContextOverflow(message ?? "");
+            return new ErrorClassInfo(ErrorCategory.ContextOverflow, req, ctx);
+        }
+        if (m.Contains("rate limit") || m.Contains("too many requests") || status == 429)
+            return new ErrorClassInfo(ErrorCategory.RateLimit);
+        if (m.Contains("quota") || m.Contains("insufficient_quota") || m.Contains("余额"))
+            return new ErrorClassInfo(ErrorCategory.Quota);
+        if (m.Contains("未登录") || m.Contains("unauthorized") || m.Contains("登录已过期") || status == 401)
+            return new ErrorClassInfo(ErrorCategory.Auth);
+        if (m.Contains("timeout") || m.Contains("超时"))
+            return new ErrorClassInfo(ErrorCategory.Timeout);
+        if (m.Contains("网络") || m.Contains("network") || m.Contains("无法连接") || m.Contains("connection") || status == null && m.Contains("dns"))
+            return new ErrorClassInfo(ErrorCategory.Network);
+        return new ErrorClassInfo(ErrorCategory.Unknown);
+    }
+
+    /// <summary>Pulls "(request tokens) ... (context tokens)" style numbers when present.</summary>
+    private static (int?, int?) ParseContextOverflow(string message)
+    {
+        var nums = new List<int>();
+        var i = 0;
+        while (i < message.Length && nums.Count < 2)
+        {
+            if (char.IsAsciiDigit(message[i]))
+            {
+                var j = i;
+                while (j < message.Length && char.IsAsciiDigit(message[j])) j++;
+                if (int.TryParse(message.AsSpan(i, j - i), out var n)) nums.Add(n);
+                i = j;
+            }
+            else
+            {
+                i++;
+            }
+        }
+        if (nums.Count == 2 && nums[0] > 0 && nums[1] > 0 && nums[0] != nums[1])
+        {
+            // Heuristic: larger one is usually the window size in "N tokens > M tokens" messages.
+            return nums[0] > nums[1] ? (nums[0], nums[1]) : (nums[1], nums[0]);
+        }
+        return (null, null);
+    }
+}
