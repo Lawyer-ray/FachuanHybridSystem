@@ -1,0 +1,34 @@
+name: Windows CI
+
+on:
+  pull_request:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-ci.yml'
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows-ci.yml'
+
+concurrency:
+  group: windows-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Core tests
+        run: dotnet test windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release --nologo
+
+      - name: Build WinUI shell
+        run: dotnet build windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 --nologo
