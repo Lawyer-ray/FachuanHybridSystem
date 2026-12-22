@@ -34,6 +34,7 @@ public sealed class AppSettings
     public int Appearance { get; set; }
     public bool NotificationsEnabled { get; set; } = true;
     public string? LastServerUrl { get; set; }
+    public bool SidebarCollapsed { get; set; }
     public WindowPlacementState? WindowPlacement { get; set; }
 
     /// <summary>Loads settings on a worker thread so the caller can overlap the disk read with XAML parsing.</summary>

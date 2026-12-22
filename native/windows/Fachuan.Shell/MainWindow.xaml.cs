@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     private LiveCopilotApi? _api;
     private CopilotStore? _store;
     private LawyerUser? _user;
+    private const double SidebarExpandedWidth = 272;
     private bool _sidebarCollapsed;
     private bool _taskbarStreaming;
     private bool _windowActive = true;
@@ -62,6 +63,9 @@ public sealed partial class MainWindow : Window
         _hasSystemBackdrop = WindowService.ConfigureChrome(this, AppTitleBar, _theme);
         ApplyRootBackground();
         WindowService.RestorePlacement(this, _settings);
+        // Restore the persisted sidebar state before the main shell becomes visible.
+        _sidebarCollapsed = _settings.SidebarCollapsed;
+        SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
 
         RootGrid.ActualThemeChanged += (_, _) =>
         {
@@ -411,7 +415,9 @@ public sealed partial class MainWindow : Window
     private void ToggleSidebar()
     {
         _sidebarCollapsed = !_sidebarCollapsed;
-        SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(272);
+        SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
+        _settings.SidebarCollapsed = _sidebarCollapsed;
+        _settings.Save();
     }
 
     // MARK: - Store events & desktop integration
