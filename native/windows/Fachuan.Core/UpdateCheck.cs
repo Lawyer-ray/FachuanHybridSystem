@@ -143,9 +143,14 @@ public static class UpdateChecker
         }
         var ownsClient = http == null;
         var client = http ?? FachuanHttp.CreateClient(TimeSpan.FromSeconds(8));
+        // HttpClient.Timeout with ResponseHeadersRead only covers headers; a linked CTS bounds the
+        // 64 KiB streaming body read as well so a stalled manifest download cannot hang the check.
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(8));
+        var token = timeoutCts.Token;
         try
         {
-            using var resp = await client.GetAsync(manifestUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            using var resp = await client.GetAsync(manifestUrl, HttpCompletionOption.ResponseHeadersRead, token);
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion,
@@ -156,11 +161,11 @@ public static class UpdateChecker
                 return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "更新清单过大");
             }
             // Enforce the cap while reading (never buffer an unbounded response body).
-            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            await using var stream = await resp.Content.ReadAsStreamAsync(token);
             var buf = new byte[64 * 1024 + 1];
             var total = 0;
             int n;
-            while (total < buf.Length && (n = await stream.ReadAsync(buf.AsMemory(total), ct)) > 0)
+            while (total < buf.Length && (n = await stream.ReadAsync(buf.AsMemory(total), token)) > 0)
             {
                 total += n;
             }
@@ -170,6 +175,10 @@ public static class UpdateChecker
             }
             var manifest = JsonSerializer.Deserialize<UpdateManifest>(buf.AsSpan(0, total), JsonOpts);
             return Check(manifestUrl, manifest, currentVersion, rid);
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "timeout");
         }
         catch (Exception ex)
         {

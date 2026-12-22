@@ -152,11 +152,20 @@ public sealed class ApiClient : IDisposable
     {
         try
         {
-            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            // ResponseContentRead (not HeadersRead): HttpClient.Timeout must also cover reading the
+            // JSON/upload response body, otherwise a backend that stalls after headers hangs a store
+            // call forever with its state flag stuck (e.g. IsSubmitting / IsLoadingHistory).
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            // HttpClient disposed while in flight (logout/close): surface as a FachuanException so
+            // store callers' catch(FachuanException) paths handle it instead of faulting.
+            throw FachuanException.Cancelled();
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {

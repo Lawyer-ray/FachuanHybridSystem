@@ -167,7 +167,8 @@ public sealed class AuthManager : ITokenStore, IDisposable
     public void Dispose()
     {
         if (_ownsHttp) _http.Dispose();
-        _refreshGate.Dispose();
+        // SemaphoreSlim holds no unmanaged resource unless AvailableWaitHandle was used, and
+        // disposing it turns an in-flight refresh's Release() into ObjectDisposedException.
     }
 
     public string BaseUrl => _baseUrl;
@@ -410,6 +411,11 @@ public sealed class AuthManager : ITokenStore, IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            // Client disposed while a request was in flight (logout/close): callers catch FachuanException.
+            throw FachuanException.Cancelled();
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
