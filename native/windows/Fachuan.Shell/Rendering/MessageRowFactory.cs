@@ -584,8 +584,14 @@ public sealed class MessageRowFactory
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () => MarkdownRenderer.CopyText(m.Content)));
-            row.Children.Add(IconButton("\uE77F", "复制纯文本", () => MarkdownRenderer.CopyText(MarkdownInline.ToPlainText(m.Content))));
+            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () =>
+            {
+                if (MarkdownRenderer.CopyText(m.Content)) ScreenReaderService.Announce("已复制");
+            }));
+            row.Children.Add(IconButton("\uE77F", "复制纯文本", () =>
+            {
+                if (MarkdownRenderer.CopyText(MarkdownInline.ToPlainText(m.Content))) ScreenReaderService.Announce("已复制");
+            }));
         }
         if (m.ServerId is { } rateId)
         {

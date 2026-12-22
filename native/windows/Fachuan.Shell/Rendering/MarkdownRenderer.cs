@@ -383,8 +383,11 @@ public sealed class MarkdownRenderer
         };
         copyBtn.Click += (_, _) =>
         {
-            CopyText(code.Text);
-            ShowBriefCopyFeedback(copyBtn, "复制");
+            if (CopyText(code.Text))
+            {
+                ShowBriefCopyFeedback(copyBtn, "复制");
+                ScreenReaderService.Announce("已复制");
+            }
         };
         Grid.SetColumn(copyBtn, 1);
         headerRow.Children.Add(copyBtn);
@@ -461,8 +464,11 @@ public sealed class MarkdownRenderer
         };
         copyTsv.Click += (_, _) =>
         {
-            CopyText(MarkdownInline.TableToTsv(table));
-            ShowBriefCopyFeedback(copyTsv, "复制表格");
+            if (CopyText(MarkdownInline.TableToTsv(table)))
+            {
+                ShowBriefCopyFeedback(copyTsv, "复制表格");
+                ScreenReaderService.Announce("已复制");
+            }
         };
         Grid.SetColumn(copyTsv, 1);
         topRow.Children.Add(copyTsv);
@@ -524,16 +530,19 @@ public sealed class MarkdownRenderer
         return outer;
     }
 
-    public static void CopyText(string text)
+    /// <summary>Copies text to the clipboard; returns false when the clipboard call failed.</summary>
+    public static bool CopyText(string text)
     {
         try
         {
             var dp = new DataPackage();
             dp.SetText(text);
             Clipboard.SetContent(dp);
+            return true;
         }
         catch (Exception)
         {
+            return false;
         }
     }
 
