@@ -28,6 +28,8 @@ public sealed partial class WebTabView : UserControl
     private string? _bootstrapScriptId;
     private string? _pendingUrl;
     private CoreWebView2Environment? _environment;
+    private CancellationTokenSource? _webRefreshCts;
+    private bool _needsClearCookiesOnInit;
 
     public event Action? LogoutFromWebRequested;
 
@@ -75,11 +77,18 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Clear cookies and localStorage so switching accounts never leaks the prior lawyer's session.</summary>
     public async Task ClearSessionAsync()
     {
+        // Cancel any in-flight bridge refresh so it cannot resolve after logout / land stale tokens.
+        try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
+        // Mark first: even if the script/cookie calls throw, the next login must navigate home.
+        _needsNavigate = true;
         try
         {
-            if (WebView.CoreWebView2 == null) return;
-            // Mark first: even if the script/cookie calls throw, the next login must navigate home.
-            _needsNavigate = true;
+            if (WebView.CoreWebView2 == null)
+            {
+                // Core is gone after a browser-process crash; clear stored cookies before the next init.
+                _needsClearCookiesOnInit = true;
+                return;
+            }
             WebView.CoreWebView2.CookieManager.DeleteAllCookies();
             await WebView.CoreWebView2.ExecuteScriptAsync(
                 "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
@@ -89,6 +98,13 @@ public sealed partial class WebTabView : UserControl
         {
             AppLogger.Warn("web", $"ClearSession failed: {ex.GetType().Name}");
         }
+    }
+
+    /// <summary>Release the WebView2 controller when the owning window is closing.</summary>
+    public void Close()
+    {
+        try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { WebView.Close(); } catch (Exception) { }
     }
 
     public void DetachAuth()
@@ -163,6 +179,26 @@ public sealed partial class WebTabView : UserControl
             }
 
             var core = WebView.CoreWebView2;
+            if (core == null)
+            {
+                ShowError("WebView2 初始化失败：请确认 WebView2 Runtime 可用后重试。");
+                return;
+            }
+            if (_needsClearCookiesOnInit)
+            {
+                // The previous core died (browser process exit) after logout requested a cookie wipe.
+                try
+                {
+                    core.CookieManager.DeleteAllCookies();
+                    await core.ExecuteScriptAsync(
+                        "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                    _needsClearCookiesOnInit = false;
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("web", $"Deferred cookie clear failed: {ex.GetType().Name}");
+                }
+            }
             core.Settings.IsStatusBarEnabled = false;
             if (!_eventsAttached)
             {
@@ -231,9 +267,12 @@ public sealed partial class WebTabView : UserControl
             await NavigateHomeIfNeededAsync();
             if (_needsNavigate)
             {
-                // No tokens available yet: reload the current page instead of leaving it blank.
-                _needsNavigate = false;
-                try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
+                // No tokens yet: keep _needsNavigate so the next login/Activate navigates home.
+                var source = WebView.CoreWebView2.Source;
+                if (!string.IsNullOrEmpty(source) && source != "about:blank")
+                {
+                    try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
+                }
             }
             return;
         }
@@ -248,6 +287,13 @@ public sealed partial class WebTabView : UserControl
             WebView.CoreWebView2.RemoveScriptToExecuteOnDocumentCreated(_bootstrapScriptId);
         }
         _bootstrapScriptId = await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
+        var tokens = _auth != null ? await _auth.CurrentTokensAsync() : null;
+        if (tokens == null)
+        {
+            // Not logged in yet (server switched then logging in): let the post-login Activate navigate.
+            _needsNavigate = true;
+            return;
+        }
         await PushTokensAsync();
         _needsNavigate = false;
         WebView.CoreWebView2.Navigate(_webUrl);
@@ -324,13 +370,15 @@ public sealed partial class WebTabView : UserControl
     {
         var kind = args.ProcessFailedKind;
         AppLogger.Warn("web", $"WebView2 process failed: kind={kind} reason={args.Reason} exit={args.ExitCode}");
+        // Read the event args now, while the callback is active (don't touch them after returning).
+        var appFrame = kind != CoreWebView2ProcessFailedKind.FrameRenderProcessExited || FailedFrameIsAppOrigin(args);
         DispatcherQueue?.TryEnqueue(() =>
         {
             switch (kind)
             {
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
                 case CoreWebView2ProcessFailedKind.FrameRenderProcessExited:
-                    if (kind == CoreWebView2ProcessFailedKind.FrameRenderProcessExited && !FailedFrameIsAppOrigin(args))
+                    if (!appFrame)
                     {
                         break; // third-party iframe crash: don't reload the whole page
                     }
@@ -421,12 +469,11 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Process bridge messages in arrival order (WebView2 guarantees order per page).</summary>
     private async Task HandleWebMessageSerializedAsync(string rawJson)
     {
-        // A refresh can wait on a slow network; don't hold the gate so logout/tokenUpdate aren't
-        // head-of-line blocked behind it.
-        if (IsRefreshMessage(rawJson))
+        // Logout cancels any in-flight refresh first (so it doesn't wait out a 60s timeout), then
+        // all auth messages (refresh / tokenUpdate / logout) stay serialized on the gate.
+        if (GetMessageType(rawJson) == "logout")
         {
-            await HandleWebMessageAsync(rawJson);
-            return;
+            try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         }
         await _messageGate.WaitAsync();
         try
@@ -439,7 +486,7 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
-    private static bool IsRefreshMessage(string rawJson)
+    private static string? GetMessageType(string rawJson)
     {
         try
         {
@@ -448,11 +495,12 @@ public sealed partial class WebTabView : UserControl
             return root.ValueKind == JsonValueKind.Object
                 && root.TryGetProperty("type", out var t)
                 && t.ValueKind == JsonValueKind.String
-                && t.GetString() == "refresh";
+                ? t.GetString()
+                : null;
         }
         catch (JsonException)
         {
-            return false;
+            return null;
         }
     }
 
@@ -474,19 +522,30 @@ public sealed partial class WebTabView : UserControl
                 var idLiteral = TryGetRefreshIdLiteral(root);
                 if (idLiteral == null) return;
                 string? payload = null;
+                var auth = _auth;
+                using var cts = new CancellationTokenSource();
+                _webRefreshCts = cts;
                 try
                 {
-                    if (_auth != null)
+                    if (auth != null)
                     {
-                        var pair = await _auth.RefreshTokensAsync();
+                        var pair = await auth.RefreshTokensAsync(cts.Token);
                         payload = JsonSerializer.Serialize(new { access = pair.Access, refresh = pair.Refresh });
-                        await PushTokensAsync();
+                        if (ReferenceEquals(_auth, auth)) await PushTokensAsync();
                     }
+                }
+                catch (OperationCanceledException)
+                {
+                    payload = null;
                 }
                 catch (Exception ex)
                 {
                     AppLogger.Warn("web", $"Refresh bridge failed: {ex.GetType().Name}");
                     payload = null;
+                }
+                finally
+                {
+                    if (ReferenceEquals(_webRefreshCts, cts)) _webRefreshCts = null;
                 }
                 await ResolveRefreshAsync(idLiteral, payload);
                 return;

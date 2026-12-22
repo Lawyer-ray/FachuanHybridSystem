@@ -34,6 +34,7 @@ public sealed partial class MainWindow : Window
     private WebTabView? _webViewHost;
     private string? _lastSidebarActiveId;
     private string _sessionSubtitle = "";
+    private bool _closed;
 
     public MainWindow()
     {
@@ -87,10 +88,13 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _closed = true;
             WindowService.SavePlacement(this, _settings);
             _theme.Detach();
+            ScreenReaderService.Detach();
             BotView.StopTimers();
             _webViewHost?.DetachAuth();
+            _webViewHost?.Close();
             DisposeBackendClients();
             _notifications.Dispose();
             _dialogs.Dispose();
@@ -236,9 +240,11 @@ public sealed partial class MainWindow : Window
             }
         }
 
+        if (_closed) return;
         var auth = _auth;
         // FileCredentialStore.Load (ReadAllBytes + DPAPI Unprotect + JSON) moves off the UI thread.
         var restored = auth != null ? await Task.Run(() => auth.RestoreSessionAsync()) : null;
+        if (_closed) return;
         if (restored != null && ReferenceEquals(_auth, auth))
         {
             EnterMain(restored);
@@ -275,12 +281,19 @@ public sealed partial class MainWindow : Window
         }
         CompositionTarget.Rendered += OnRendered;
         Closed += OnClosed;
+        // Fallback callback must marshal back to the UI thread: both WinUI events and `done`
+        // are UI-thread only (unsubscribing from a worker can throw RPC_E_WRONG_THREAD and leave
+        // the TCS pending forever).
+        var queue = DispatcherQueue;
         _ = Task.Delay(1500).ContinueWith(_ =>
         {
-            if (done) return;
-            done = true;
-            Cleanup();
-            tcs.TrySetResult();
+            queue.TryEnqueue(() =>
+            {
+                if (done) return;
+                done = true;
+                Cleanup();
+                tcs.TrySetResult();
+            });
         }, TaskScheduler.Default);
         return tcs.Task;
     }
@@ -335,6 +348,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowLogin()
     {
+        if (_closed) return;
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         LoginView.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
@@ -348,6 +362,7 @@ public sealed partial class MainWindow : Window
 
     private void EnterMain(LawyerUser user)
     {
+        if (_closed) return;
         _user = user;
         LoginView.Visibility = Visibility.Collapsed;
         MainRoot.Visibility = Visibility.Visible;
@@ -452,9 +467,9 @@ public sealed partial class MainWindow : Window
                 _notifications.Show("法穿 SI Copilot", "本轮回答已生成完成。", _windowActive);
                 var msgs = _store.GetMessagesSnapshot();
                 var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
-                ScreenReaderService.Announce(last?.Failed == true ? "回答未完成"
-                    : last?.Truncated == true ? "回答已中断"
-                    : "回答已完成");
+                var failed = last?.Failed == true || _store.LastTurnOutcome == "error" || _store.LastError is { Length: > 0 };
+                var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
+                ScreenReaderService.Announce(failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成");
             }
             else if (evt == StoreEvent.Approvals && _store.GetApprovalsSnapshot().Count > 0)
             {
@@ -511,7 +526,10 @@ public sealed partial class MainWindow : Window
 
     private Task ShowSettingsAsync() =>
         SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
-            focusFallback: () => BotView.FocusComposer());
+            focusFallback: () =>
+            {
+                if (BotPanel.Visibility == Visibility.Visible) BotView.FocusComposer();
+            });
 
     // MARK: - Keyboard accelerators
 
