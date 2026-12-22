@@ -867,6 +867,7 @@ public sealed partial class MainWindow : Window
         if (streaming == _taskbarStreaming) return;
         _taskbarStreaming = streaming;
         TaskbarProgress.SetIndeterminate(this, streaming);
+        _tray.SetStatus(streaming ? "法穿SI Copilot — 正在生成…" : null);
     }
 
     // MARK: - Session & Settings dialogs

@@ -12,7 +12,7 @@ namespace Fachuan.Shell.Services;
 /// </summary>
 public sealed class TrayIconService : IDisposable
 {
-    private const uint NimAdd = 0x0, NimSetFocus = 0x3, NimDelete = 0x2, NimSetVersion = 0x4;
+    private const uint NimAdd = 0x0, NimModify = 0x1, NimDelete = 0x2, NimSetFocus = 0x3, NimSetVersion = 0x4;
     private const uint NifMessage = 0x1, NifIcon = 0x2, NifTip = 0x4, NifGuid = 0x20, NifShowTip = 0x80;
     private const uint WmNull = 0x0, WmContextMenu = 0x7B, WmLeftButtonDblClk = 0x203, NinSelect = 0x400, NinKeySelect = 0x401;
     private const uint MfString = 0x0, MfSeparator = 0x800, TpmRightButton = 0x2, TpmNoNotify = 0x80, TpmReturnCmd = 0x100;
@@ -128,6 +128,27 @@ public sealed class TrayIconService : IDisposable
             AppLogger.Warn("tray", $"TryAddIcon failed: {ex.GetType().Name}");
             RemoveIcon();
             return false;
+        }
+    }
+
+    /// <summary>Updates the taskbar tooltip (e.g. "正在生成…"); null restores the app name. No icon rebuild.</summary>
+    public void SetStatus(string? text)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !_registered) return;
+        try
+        {
+            var d = NewData(NifTip | NifShowTip | NifGuid);
+            var tip = string.IsNullOrWhiteSpace(text) ? Tooltip : text!.Trim();
+            if (tip.Length > 127) tip = tip[..127];
+            d.szTip = tip;
+            if (!Shell_NotifyIconW(NimModify, ref d))
+            {
+                AppLogger.Warn("tray", "NIM_MODIFY tooltip failed");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("tray", $"NIM_MODIFY tooltip failed: {ex.GetType().Name}");
         }
     }
 
@@ -248,7 +269,18 @@ public sealed class TrayIconService : IDisposable
         {
             try
             {
-                var size = GetSystemMetrics((int)SmCxSmIcon);
+                // PerMonitorV2: ask for the size matching the window's DPI (falls back to the
+                // non-DPI-aware metric when GetDpiForWindow/GetSystemMetricsForDpi is unavailable).
+                int size;
+                try
+                {
+                    var dpi = _hwnd != IntPtr.Zero ? GetDpiForWindow(_hwnd) : 0;
+                    size = dpi > 0 ? GetSystemMetricsForDpi((int)SmCxSmIcon, dpi) : GetSystemMetrics((int)SmCxSmIcon);
+                }
+                catch (Exception)
+                {
+                    size = GetSystemMetrics((int)SmCxSmIcon);
+                }
                 if (size <= 0) size = 16;
                 var h = LoadImageW(IntPtr.Zero, path, ImageIcon, size, size, LrLoadFromFile);
                 if (h != IntPtr.Zero)
@@ -309,6 +341,10 @@ public sealed class TrayIconService : IDisposable
     private static extern uint RegisterWindowMessageW(string name);
     [DllImport("user32.dll", EntryPoint = "GetSystemMetrics", ExactSpelling = true)]
     private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll", EntryPoint = "GetDpiForWindow", ExactSpelling = true)]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", EntryPoint = "GetSystemMetricsForDpi", ExactSpelling = true)]
+    private static extern int GetSystemMetricsForDpi(int index, uint dpi);
     [DllImport("user32.dll", EntryPoint = "CreatePopupMenu", ExactSpelling = true)]
     private static extern IntPtr CreatePopupMenu();
     [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "AppendMenuW", ExactSpelling = true)]
