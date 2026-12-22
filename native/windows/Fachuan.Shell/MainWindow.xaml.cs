@@ -924,6 +924,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return; // modal dialog open: don't act behind it or swallow the key
         args.Handled = true;
         if (MainRoot.Visibility == Visibility.Visible && _store != null)
         {
@@ -933,6 +934,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelFocusSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         // Ctrl+K on the Web tab must switch back to Bot before focusing the collapsed sidebar.
@@ -944,6 +946,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelDismissError_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         BotView.DismissError();
@@ -951,6 +954,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelReload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         if (_webViewHost is { Visibility: Visibility.Visible })
@@ -965,12 +969,14 @@ public sealed partial class MainWindow : Window
 
     private void AccelTabBot_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility == Visibility.Visible) ShowBotTab(persist: true);
     }
 
     private void AccelTabWeb_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
     }
@@ -978,6 +984,7 @@ public sealed partial class MainWindow : Window
     private void AccelNextTab_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
+        if (_dialogs.HasOpenDialog) return;
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         if (BotPanel.Visibility == Visibility.Visible) ShowWebTab(persist: true);
@@ -986,6 +993,7 @@ public sealed partial class MainWindow : Window
 
     private void AccelBack_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        if (_dialogs.HasOpenDialog) return;
         // Only consume Alt+Left when the Web tab is visible and has history; in the Bot composer
         // Alt+Left is word-wise caret movement and must stay untouched.
         if (MainRoot.Visibility != Visibility.Visible) return;
