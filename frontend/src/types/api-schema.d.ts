@@ -16077,6 +16077,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/cases/{case_id}/materials/direct-upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Direct Upload Material
+         * @description 详情页拖拽直传：上传附件并立即绑定到指定材料分组。
+         */
+        post: operations["apps_cases_api_case_material_api_direct_upload_material"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -35027,6 +35047,20 @@ export interface components {
         TokenVerifyInputSchema: {
             /** Token */
             token: string;
+        };
+        /**
+         * CaseMaterialDirectUploadOut
+         * @description 详情页拖拽直传：上传附件并立即绑定材料。
+         */
+        CaseMaterialDirectUploadOut: {
+            /** Log Id */
+            log_id: number;
+            /** Attachment Ids */
+            attachment_ids: number[];
+            /** Material Ids */
+            material_ids: number[];
+            /** Saved Count */
+            saved_count: number;
         };
     };
     responses: never;
@@ -55134,6 +55168,48 @@ export interface operations {
             };
         };
     };
+    apps_cases_api_case_material_api_direct_upload_material: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                case_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Files */
+                    files: string[];
+                    /** Category */
+                    category: string;
+                    /** Side */
+                    side?: string | null;
+                    /** Supervising Authority Id */
+                    supervising_authority_id?: number | null;
+                    /** Type Id */
+                    type_id?: number | null;
+                    /**
+                     * Type Name
+                     * @default
+                     */
+                    type_name?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseMaterialDirectUploadOut"];
+                };
+            };
+        };
+    };
 }
 
-// openapi-json-sha256: 67840e039e8e7561775c7b6d9ab4bf6ab18f1f21f60177a749c4d7b2efa640ac
+// openapi-json-sha256: 3e0d6e43313691c79f86386c3b2ba2ff6f58b07599b89eb553cb8c791ae28c59

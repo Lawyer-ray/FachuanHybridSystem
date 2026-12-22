@@ -17,7 +17,7 @@ from .case_log_query_service import CaseLogQueryService
 logger = logging.getLogger("apps.cases")
 
 
-def _discard_written_files(attachments: list[CaseLogAttachment]) -> None:
+def discard_written_files(attachments: list[CaseLogAttachment]) -> None:
     """回删本次已落盘的附件文件（存储层不随数据库事务回滚）。"""
     for attachment in attachments:
         # _committed=True 才代表 FileField 已经把内容写进存储；未提交的不能删，
@@ -76,7 +76,7 @@ class CaseLogAttachmentService:
                 attachment.save()
                 created.append(attachment)
         except (DatabaseError, OSError, ValueError):
-            _discard_written_files(attempted)
+            discard_written_files(attempted)
             raise
 
         return created

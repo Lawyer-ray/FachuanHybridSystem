@@ -6,7 +6,7 @@ from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.http import HttpRequest
-from ninja import Router
+from ninja import File, Form, Router, UploadedFile
 
 from apps.cases.schemas import (
     CaseMaterialAttachmentsDeleteIn,
@@ -16,6 +16,7 @@ from apps.cases.schemas import (
     CaseMaterialDeleteAllIn,
     CaseMaterialDeleteAllOut,
     CaseMaterialDeleteOut,
+    CaseMaterialDirectUploadOut,
     CaseMaterialGroupOrderIn,
     CaseMaterialGroupRenameIn,
     CaseMaterialGroupRenameOut,
@@ -24,8 +25,9 @@ from apps.cases.schemas import (
     CaseMaterialUploadOut,
 )
 from apps.cases.services import CaseLogService
+from apps.cases.services.material.case_material_direct_upload_service import CaseMaterialDirectUploadService
 from apps.cases.services.material.case_material_service import CaseMaterialService
-from apps.cases.services.material.wiring import build_case_material_service
+from apps.cases.services.material.wiring import build_case_material_direct_upload_service, build_case_material_service
 from apps.core.infrastructure.db_workers import parallel_db
 from apps.core.infrastructure.throttling import rate_limit_from_settings
 from apps.core.security import get_request_access_context
@@ -36,6 +38,10 @@ router = Router()
 
 def _get_case_material_service() -> CaseMaterialService:
     return build_case_material_service()
+
+
+def _get_direct_upload_service() -> CaseMaterialDirectUploadService:
+    return build_case_material_direct_upload_service()
 
 
 def _get_caselog_service() -> CaseLogService:
@@ -114,6 +120,35 @@ async def upload_materials(request: HttpRequest, case_id: int) -> dict[str, Any]
         return {"log_id": log.id, "attachment_ids": [x.id for x in created]}
 
     return await parallel_db(_do_upload)()
+
+
+@router.post("/{case_id}/materials/direct-upload", response=CaseMaterialDirectUploadOut)
+@rate_limit_from_settings("UPLOAD", by_user=True)
+async def direct_upload_material(
+    request: HttpRequest,
+    case_id: int,
+    files: list[UploadedFile] = File(...),
+    category: str = Form(...),
+    side: str | None = Form(None),
+    supervising_authority_id: int | None = Form(None),
+    type_id: int | None = Form(None),
+    type_name: str = Form(""),
+) -> dict[str, Any]:  # pragma: no cover
+    """详情页拖拽直传：上传附件并立即绑定到指定材料分组。"""
+    service = _get_direct_upload_service()
+    ctx = get_request_access_context(request)
+    return await parallel_db(service.upload_and_bind)(
+        case_id=case_id,
+        files=files,
+        category=category,
+        side=side,
+        supervising_authority_id=supervising_authority_id,
+        type_id=type_id,
+        type_name=type_name,
+        user=ctx.user,
+        org_access=ctx.org_access,
+        perm_open_access=ctx.perm_open_access,
+    )
 
 
 @router.post(

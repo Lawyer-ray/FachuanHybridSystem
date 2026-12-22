@@ -60,6 +60,15 @@ class CaseMaterialUploadOut(Schema):
     attachment_ids: list[int]
 
 
+class CaseMaterialDirectUploadOut(Schema):
+    """详情页拖拽直传：上传附件并立即绑定材料。"""
+
+    log_id: int
+    attachment_ids: list[int]
+    material_ids: list[int]
+    saved_count: int
+
+
 class CaseMaterialReplaceIn(Schema):
     """替换材料文件请求"""
 
@@ -132,6 +141,7 @@ __all__: list[str] = [
     "CaseMaterialDeleteAllIn",
     "CaseMaterialDeleteAllOut",
     "CaseMaterialDeleteOut",
+    "CaseMaterialDirectUploadOut",
     "CaseMaterialAttachmentsDeleteIn",
     "CaseMaterialAttachmentsDeleteOut",
     "CaseMaterialGroupOrderIn",

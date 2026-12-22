@@ -1,0 +1,93 @@
+/* case_material_quick_upload.css — 案件详情页材料拖拽直传投放区 */
+
+.case-materials .material-quick-dropzone {
+  min-height: 72px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.case-materials .material-quick-drop-group {
+  position: relative;
+}
+
+.case-materials .material-quick-drop-group.is-quick-drag-over {
+  border-color: var(--fc-primary);
+  box-shadow: 0 0 0 3px var(--fc-primary-ring);
+}
+
+.case-materials .material-quick-drop-group.is-quick-drag-over .material-group-header {
+  background: var(--fc-primary-subtle);
+}
+
+.case-materials .material-quick-dropzone.is-quick-drag-over {
+  outline: 2px dashed var(--fc-primary);
+  outline-offset: -2px;
+  background: var(--fc-primary-subtle);
+}
+
+.case-materials .materials-column.material-quick-drop-column.is-quick-drag-over {
+  border-color: var(--fc-primary);
+  box-shadow: 0 0 0 3px var(--fc-primary-ring);
+}
+
+.case-materials .materials-column.material-quick-drop-column.is-quick-drag-over .materials-column-title {
+  color: var(--fc-primary);
+}
+
+.case-materials .material-quick-upload {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border: 1.5px dashed var(--fc-border-input);
+  border-radius: 10px;
+  background: var(--fc-bg-muted-light);
+  color: var(--fc-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.case-materials .material-quick-upload:hover,
+.case-materials .material-quick-upload:focus-visible {
+  border-color: var(--fc-primary);
+  background: var(--fc-primary-subtle);
+  color: var(--fc-primary);
+  outline: none;
+}
+
+.case-materials .material-quick-upload.is-uploading {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.case-materials .material-quick-upload-text {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
+.case-materials .material-quick-upload-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.case-materials .material-quick-upload-empty {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+}
+
+.case-materials .material-quick-upload-empty > p {
+  display: none;
+}
