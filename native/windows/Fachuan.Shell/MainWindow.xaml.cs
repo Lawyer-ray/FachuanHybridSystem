@@ -40,7 +40,10 @@ public sealed partial class MainWindow : Window
     private string? _lastSidebarActiveId;
     private string _sessionSubtitle = "";
     private bool _closed;
-    private NotificationActivation? _pendingNotification;
+    // Bound queue: multiple toast/launch activations can arrive before login finishes; keep the
+    // newest few instead of silently overwriting a single slot.
+    private readonly Queue<NotificationActivation> _pendingNotifications = new();
+    private const int MaxPendingNotifications = 4;
     private string? _approvalToastSessionId;
     private Windows.UI.ViewManagement.UISettings? _uiSettings;
     private Windows.Foundation.TypedEventHandler<Windows.UI.ViewManagement.UISettings, object>? _uiSettingsHandler;
@@ -664,9 +667,9 @@ public sealed partial class MainWindow : Window
             BotView.FocusComposer();
         }
         AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
-        if (_pendingNotification is { } pending)
+        while (_pendingNotifications.Count > 0)
         {
-            ApplyNotificationActivation(pending);
+            ApplyNotificationActivation(_pendingNotifications.Dequeue());
         }
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
@@ -931,7 +934,9 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         if (_store == null || MainRoot.Visibility != Visibility.Visible)
         {
-            _pendingNotification = activation; // consumed after login
+            // Consumed after login; keep the newest few so bursts don't overwrite each other.
+            if (_pendingNotifications.Count >= MaxPendingNotifications) _pendingNotifications.Dequeue();
+            _pendingNotifications.Enqueue(activation);
             App.ActivateExistingWindow();
             return;
         }
@@ -949,7 +954,6 @@ public sealed partial class MainWindow : Window
 
     private void ApplyNotificationActivation(NotificationActivation activation)
     {
-        _pendingNotification = null;
         if (activation.Kind == "approval" && activation.Action == "open-approval" && _store != null)
         {
             // The approval dialog lives in the Bot panel; bring it back even if the session already matches.
