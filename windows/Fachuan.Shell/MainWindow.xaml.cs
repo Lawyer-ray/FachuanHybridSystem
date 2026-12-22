@@ -40,7 +40,9 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, bool> _bubbleRenderedStreaming = new();
     private readonly Dictionary<string, int> _bubbleCitationCount = new();
     private readonly Dictionary<string, ProgressRing> _bubbleRing = new();
+    private readonly Dictionary<string, string> _bubbleVisibleContent = new();
     private string? _lastStreamingId;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
 
     public MainWindow()
     {
@@ -106,8 +108,8 @@ public sealed partial class MainWindow : Window
             {
                 root.RequestedTheme = ElementTheme.Default;
             }
-            SystemBackdrop = new MicaBackdrop();
-            LogBackdrop("MicaBackdrop set");
+            SystemBackdrop = new MicaBackdrop { Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt };
+            LogBackdrop("MicaBackdrop set (BaseAlt)");
         }
         catch (Exception e)
         {
@@ -524,8 +526,16 @@ public sealed partial class MainWindow : Window
 
     // MARK: - Login / tabs
 
+    private static string TitleBarSubtitle(string title)
+    {
+        // Keep the titlebar clean: elide long session titles (Win11 titlebar is ~32px tall).
+        var t = title.Trim();
+        return t.Length <= 24 ? t : t[..23] + "…";
+    }
+
     private void ShowLogin()
     {
+        try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         LoginRoot.Visibility = Visibility.Visible;
         MainRoot.Visibility = Visibility.Collapsed;
         AppTitleBar.IsPaneToggleButtonVisible = false;
@@ -667,6 +677,7 @@ public sealed partial class MainWindow : Window
         DispatcherQueue.TryEnqueue(() =>
         {
             if (evt == StoreEvent.Sessions) { RenderSessions(); RenderBackendCombo(); }
+            if (evt == StoreEvent.StreamFinished) _smoothTimer?.Stop();
             if (evt == StoreEvent.Messages || evt == StoreEvent.StreamStarted || evt == StoreEvent.StreamFinished) RenderMessages();
             if (evt == StoreEvent.StreamTick) PatchStreamingBubble();
             if (evt == StoreEvent.Approvals) RenderApprovals();
@@ -737,9 +748,11 @@ public sealed partial class MainWindow : Window
         }
 
         var current = _store.Sessions.FirstOrDefault(s => s.SessionId == _store.ActiveSessionId);
-        SessionTitle.Text = current == null
+        var sessionTitle = current == null
             ? "新会话"
             : (string.IsNullOrEmpty(current.Title) ? "新会话" : current.Title);
+        SessionTitle.Text = sessionTitle;
+        try { AppTitleBar.Subtitle = TitleBarSubtitle(sessionTitle); } catch (Exception) { }
     }
 
     private FrameworkElement BuildSessionRow(AgentSession session, bool active)
@@ -893,6 +906,7 @@ public sealed partial class MainWindow : Window
         _bubbleRenderedStreaming.Clear();
         _bubbleCitationCount.Clear();
         _bubbleRing.Clear();
+        _bubbleVisibleContent.Clear();
         _lastStreamingId = null;
         var messages = _store.Messages;
         if (messages.Count == 0)
@@ -942,6 +956,8 @@ public sealed partial class MainWindow : Window
     /// yanking them back down on every stream tick (ChatGPT / Claude / Win11 Terminal habit),
     /// and offer a floating "jump to bottom" pill instead.
     /// </summary>
+    private bool _loadingOlder;
+
     private void MessageScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
         var atBottom = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset <= 48;
@@ -951,6 +967,33 @@ public sealed partial class MainWindow : Window
         ScrollToBottomButton.Visibility = atBottom || MessageScroller.ScrollableHeight <= 48
             ? Visibility.Collapsed
             : Visibility.Visible;
+
+        // Reaching the top pulls the previous page of history (same as the web client).
+        if (MessageScroller.VerticalOffset <= 8
+            && _store != null
+            && _store.ActiveSessionId != null
+            && _store.HasMoreHistory
+            && !_store.IsLoadingHistory
+            && !_loadingOlder)
+        {
+            _loadingOlder = true;
+            _ = LoadOlderAsync();
+        }
+    }
+
+    private async Task LoadOlderAsync()
+    {
+        try
+        {
+            await _store.LoadOlderHistoryAsync();
+        }
+        catch (Exception)
+        {
+        }
+        finally
+        {
+            _loadingOlder = false;
+        }
     }
 
     private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
@@ -1006,19 +1049,32 @@ public sealed partial class MainWindow : Window
             thinkText.Text = streaming.Thinking;
         }
 
+        // Smooth pacing (PIT-007): reveal a prefix that chases the full text in
+        // ~30Hz steps instead of dumping a whole SSE burst into the Markdown
+        // parser at once. Same pure function as frontend smooth-stream.ts.
+        var full = streaming.Content;
+        var shown = _bubbleVisibleContent.TryGetValue(streaming.Id, out var s0) ? s0 : "";
+        if (shown.Length > full.Length || !full.StartsWith(shown, StringComparison.Ordinal))
+        {
+            // Snapshot rewrote the text: never show a non-prefix.
+            shown = "";
+        }
+        var visible = SmoothStream.NextVisible(full, shown);
+        _bubbleVisibleContent[streaming.Id] = visible;
+
         var rendered = _bubbleRenderedContent.TryGetValue(streaming.Id, out var rc) ? rc : "";
-        if (rendered != streaming.Content
+        if (rendered != visible
             || (_bubbleCitationCount.TryGetValue(streaming.Id, out var cc) && cc != streaming.Citations.Count))
         {
-            if (string.IsNullOrEmpty(streaming.Content))
+            if (string.IsNullOrEmpty(visible))
             {
                 // Still empty: keep the spinner.
             }
             else
             {
                 body.Children.Clear();
-                body.Children.Add(BuildMarkdownContent(streaming.Content, streaming.Citations, streaming.Streaming));
-                _bubbleRenderedContent[streaming.Id] = streaming.Content;
+                body.Children.Add(BuildMarkdownContent(visible, streaming.Citations, streaming.Streaming));
+                _bubbleRenderedContent[streaming.Id] = visible;
                 _bubbleCitationCount[streaming.Id] = streaming.Citations.Count;
             }
             // Content arrived → hide the initial spinner.
@@ -1028,6 +1084,8 @@ public sealed partial class MainWindow : Window
             }
         }
 
+        EnsureSmoothTimer(visible.Length < full.Length && streaming.Streaming);
+
         if (_stickToBottom)
         {
             MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
@@ -1035,6 +1093,39 @@ public sealed partial class MainWindow : Window
         else
         {
             ScrollToBottomButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    /// <summary>
+    /// 33ms catch-up ticker: keeps draining the smooth-stream backlog even when
+    /// the network goes quiet between deltas (store ticks only fire on arrivals).
+    /// </summary>
+    private void EnsureSmoothTimer(bool needed)
+    {
+        if (needed)
+        {
+            if (_smoothTimer == null)
+            {
+                _smoothTimer = DispatcherQueue.CreateTimer();
+                _smoothTimer.Interval = TimeSpan.FromMilliseconds(33);
+                _smoothTimer.IsRepeating = true;
+                _smoothTimer.Tick += (_, _) =>
+                {
+                    if (_store.IsStreaming)
+                    {
+                        PatchStreamingBubble();
+                    }
+                    else
+                    {
+                        _smoothTimer?.Stop();
+                    }
+                };
+            }
+            if (!_smoothTimer.IsRunning) _smoothTimer.Start();
+        }
+        else
+        {
+            _smoothTimer?.Stop();
         }
     }
 
@@ -1346,6 +1437,7 @@ public sealed partial class MainWindow : Window
         {
             bodyPanel.Children.Add(BuildMarkdownContent(m.Content, m.Citations, m.Streaming));
             _bubbleRenderedContent[m.Id] = m.Content;
+            _bubbleVisibleContent[m.Id] = m.Content;
             _bubbleCitationCount[m.Id] = m.Citations.Count;
         }
         else if (m.Streaming)
