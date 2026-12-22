@@ -462,10 +462,11 @@ impl UiRefs {
         toast.set_button_label(Some(button_label));
         toast.connect_button_clicked(move |_| cb());
         self.toast_overlay.add_toast(toast);
-        // Toast 不抢焦点，补一次读屏播报。
+        // Toast 不抢焦点，补一次读屏播报；带动作时要念出按钮，否则读屏用户不知道有撤销入口。
+        let announcement = format!("{trimmed}，按「{button_label}」可撤销");
         crate::a11y::announce_status(
             &self.toast_overlay,
-            trimmed,
+            &announcement,
             gtk4::AccessibleAnnouncementPriority::Medium,
         );
     }
@@ -1208,7 +1209,9 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             // 按钮信号是 `Fn`：动作只能消费一次，重复点击不重复切换。
             let action = RefCell::new(Some(action));
             ui.show_toast_with_action(&message, &button_label, move || {
-                if let Some(action) = action.borrow_mut().take() {
+                // 先把动作取出来再执行，避免 `RefMut` 跨 `apply_toast_action` 存活。
+                let pending = action.borrow_mut().take();
+                if let Some(action) = pending {
                     bot_tab.apply_toast_action(action);
                 }
             });

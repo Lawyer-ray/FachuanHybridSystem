@@ -826,6 +826,9 @@ impl BotTab {
     }
 
     /// 执行 Toast 动作按钮：撤销即对同一会话再切换一次本地置顶/归档状态。
+    ///
+    /// 隐式前提：撤销依赖「toggle 取反 + 新 toast 顶掉旧 toast（单入口）」才成立；
+    /// 旧 toast 可见期间若新增不发 toast 的置顶/归档入口，撤销会翻到相反状态。
     pub fn apply_toast_action(&self, action: ToastAction) {
         match action {
             ToastAction::TogglePinned(session_id) => self.toggle_pinned(&session_id),
