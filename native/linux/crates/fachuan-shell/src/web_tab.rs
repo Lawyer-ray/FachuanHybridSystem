@@ -536,7 +536,11 @@ impl WebTab {
                 download.set_destination(&destination.to_string_lossy());
                 true
             });
-            download.connect_failed(move |download, _error| {
+            // 用户或页面取消下载（CancelledByUser）不算失败，不提示。
+            download.connect_failed(move |download, error| {
+                if error.matches(webkit6::DownloadError::CancelledByUser) {
+                    return;
+                }
                 if reported_by_failed.get() {
                     return;
                 }
@@ -827,17 +831,25 @@ fn open_externally(uri: &str) {
     launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
 }
 
+/// 纯函数挑选下载目录：XDG 下载目录非空则优先，否则 `$HOME/Downloads`，
+/// 两路都拿不到返回 `None`（供 `download_dir` 与环境读取解耦后可测）。
+fn pick_download_dir(
+    xdg: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    xdg.filter(|dir| !dir.as_os_str().is_empty()).or_else(|| {
+        home.filter(|home| !home.to_string_lossy().trim().is_empty())
+            .map(|home| home.join("Downloads"))
+    })
+}
+
 /// 解析下载目录：优先 XDG 下载目录（`xdg-user-dirs`，中文 locale 下为
 /// `~/下载`），取不到时回退 `$HOME/Downloads`。
 fn download_dir() -> Option<std::path::PathBuf> {
-    glib::user_special_dir(glib::UserDirectory::Downloads)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .filter(|home| !home.trim().is_empty())
-                .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-        })
+    pick_download_dir(
+        glib::user_special_dir(glib::UserDirectory::Downloads),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    )
 }
 
 /// 下载失败可见：统一走 toast 通知（文案只含文件名）。
@@ -869,4 +881,50 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
         }
     }
     dir.join(filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_download_dir;
+    use std::path::PathBuf;
+
+    #[test]
+    fn pick_download_dir_prefers_xdg() {
+        assert_eq!(
+            pick_download_dir(
+                Some(PathBuf::from("/home/u/下载")),
+                Some(PathBuf::from("/home/u")),
+            ),
+            Some(PathBuf::from("/home/u/下载"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_falls_back_to_home() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_none_when_both_missing() {
+        assert_eq!(pick_download_dir(None, None), None);
+    }
+
+    #[test]
+    fn pick_download_dir_treats_empty_xdg_as_none() {
+        assert_eq!(
+            pick_download_dir(Some(PathBuf::new()), Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_treats_blank_home_as_none() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from("   "))),
+            None
+        );
+    }
 }
