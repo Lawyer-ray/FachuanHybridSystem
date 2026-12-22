@@ -98,6 +98,8 @@ pub struct BotTabInner {
     composer: Composer,
     title_label: gtk4::Label,
     streaming_box: gtk4::Box,
+    /// 「未确认发送 / 上次退出不完整」恢复条（见 refresh_recovery_banner）。
+    recovery_banner: libadwaita::Banner,
     approval_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     question_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     cached_title: RefCell<String>,
@@ -339,6 +341,11 @@ impl BotTab {
         };
         let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
 
+        // 恢复条：默认收起，仅在当前稿位有可恢复的未确认发送时由 refresh_recovery_banner 展开。
+        let recovery_banner = libadwaita::Banner::new("");
+        recovery_banner.set_button_label(Some("恢复上一稿"));
+        recovery_banner.set_revealed(false);
+
         let inner = Rc::new(BotTabInner {
             root: root.clone(),
             ctx: ctx.clone(),
@@ -349,6 +356,7 @@ impl BotTab {
             composer,
             title_label,
             streaming_box,
+            recovery_banner,
             approval_dialog: RefCell::new(None),
             question_dialog: RefCell::new(None),
             cached_title: RefCell::new(String::new()),
@@ -356,6 +364,18 @@ impl BotTab {
         });
         *slot.borrow_mut() = Rc::downgrade(&inner);
         let bot = Self { inner };
+
+        // 恢复条夹在标题栏与消息列表之间。
+        chat_column.append(&bot.recovery_banner);
+        {
+            // 点击「恢复上一稿」：把最近一条可恢复快照回填到输入框。
+            let weak = Rc::downgrade(&bot.inner);
+            bot.recovery_banner.connect_button_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    BotTab { inner }.restore_recoverable_send();
+                }
+            });
+        }
 
         let messages_root = bot.messages.root.clone();
         chat_column.append(&messages_root);
@@ -593,6 +613,7 @@ impl BotTab {
         self.refresh_title();
         self.refresh_sidebar();
         self.refresh_streaming_indicator();
+        self.refresh_recovery_banner();
     }
 
     fn refresh_ui(&self) {
@@ -604,6 +625,37 @@ impl BotTab {
             (state.draft_mode, parity::scope_label(&state.selected_scope))
         };
         self.messages.refresh(draft_mode, &scope_label);
+        self.refresh_recovery_banner();
+    }
+
+    /// 刷新恢复条：当前稿位有可恢复的「未确认发送」快照就展开，否则收起。
+    ///
+    /// 只看可恢复快照是否非空（崩溃 / 强杀都可能留下快照），因此文案保持中性、不提退出原因。
+    pub fn refresh_recovery_banner(&self) {
+        let count = self.ctx.store.recoverable_sends().len();
+        if count == 0 {
+            self.recovery_banner.set_revealed(false);
+            return;
+        }
+        self.recovery_banner
+            .set_title(&format!("有 {count} 条消息可能未发出，是否恢复？"));
+        self.recovery_banner.set_revealed(true);
+    }
+
+    /// 把最近一条可恢复快照回填到输入框。
+    ///
+    /// 先把输入框现状写回 store：这样已有新稿时由 core 拒绝恢复并报错，不会覆盖刚输入的文字。
+    fn restore_recoverable_send(&self) {
+        self.save_current_text();
+        let owner = self.ctx.store.draft_owner();
+        let Some(snapshot) = self.ctx.store.recoverable_sends().last().cloned() else {
+            self.refresh_recovery_banner();
+            return;
+        };
+        self.ctx.store.restore_send(&snapshot.id, &owner);
+        // restore_send 只改 store 状态、不 emit 事件，需手动把文本回填输入框再整体刷新。
+        self.sync_composer_from_store();
+        self.refresh_ui();
     }
 
     fn refresh_sidebar(&self) {

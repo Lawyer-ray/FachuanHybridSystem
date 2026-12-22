@@ -76,6 +76,9 @@ pub struct Settings {
     pub window_height: i32,
     pub window_maximized: bool,
     pub sidebar_visible: bool,
+    /// 上次会话是否正常退出：启动时置 false，窗口正常关闭时置 true。
+    /// 进程被强杀 / 崩溃时该值会停留在 false。
+    pub clean_shutdown: bool,
     pub api_base_from_env: bool,
     pub web_url_from_env: bool,
     stored_api_base_url: String,
@@ -136,6 +139,10 @@ impl Settings {
             .get("sidebar_visible")
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        let clean_shutdown = stored
+            .get("clean_shutdown")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
 
         let env_api = std::env::var("FACHUAN_API_BASE_URL")
             .ok()
@@ -156,6 +163,7 @@ impl Settings {
             window_height,
             window_maximized,
             sidebar_visible,
+            clean_shutdown,
             api_base_from_env: env_api.is_some(),
             web_url_from_env: env_web.is_some(),
             stored_api_base_url,
@@ -211,6 +219,7 @@ impl Settings {
             "window_height": self.window_height,
             "window_maximized": self.window_maximized,
             "sidebar_visible": self.sidebar_visible,
+            "clean_shutdown": self.clean_shutdown,
         });
         let path = dir.join("settings.json");
         let tmp = dir.join(format!("settings.tmp-{}", std::process::id()));
@@ -289,6 +298,14 @@ mod tests {
         assert_eq!(parsed.window_height, 2160);
         assert!(parsed.window_maximized);
         assert!(!parsed.sidebar_visible);
+        // 旧配置文件没有 `clean_shutdown`：按「上次正常退出」处理。
+        assert!(parsed.clean_shutdown);
+    }
+
+    #[test]
+    fn settings_clean_shutdown_parses_false() {
+        let parsed = Settings::from_json(&json!({ "clean_shutdown": false }));
+        assert!(!parsed.clean_shutdown);
     }
 
     #[test]

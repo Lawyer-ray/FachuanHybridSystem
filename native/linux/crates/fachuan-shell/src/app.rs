@@ -823,6 +823,12 @@ fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
 fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let window = libadwaita::ApplicationWindow::new(app);
     window.set_title(Some("法穿SI Copilot"));
+    // 会话开始就把「未正常退出」落盘：进程被强杀 / 崩溃时该标记停留在 false。
+    {
+        let mut settings = ctx.settings.borrow_mut();
+        settings.clean_shutdown = false;
+        settings.save();
+    }
     {
         let settings = ctx.settings.borrow();
         window.set_default_size(settings.window_width, settings.window_height);
@@ -979,6 +985,8 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                         settings.window_height = h;
                     }
                 }
+                // 窗口正常关闭：补上 clean_shutdown 标记后只写一次盘。
+                settings.clean_shutdown = true;
                 settings.save();
             }
             glib::Propagation::Proceed
