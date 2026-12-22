@@ -698,9 +698,12 @@ impl WebTab {
     /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
     /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
     ///
-    /// 定向清而非 `all()`：**不删 `COOKIES`**，以保留同会话 `verify_view` 上的
+    /// 定向清而非 `all()`：清 `LOCAL_STORAGE` / `INDEXEDDB_DATABASES` / `SESSION_STORAGE` /
+    /// `DOM_CACHE` / `SERVICE_WORKER_REGISTRATIONS` / `MEMORY_CACHE` / `DISK_CACHE` 七项（UX-207c）。
+    /// **保留 `COOKIES`**，以保留同会话 `verify_view` 上的
     /// Cloudflare Access `CF_Authorization`（同进程重登不必重走 Access 验证）；
     /// 本站 token cookie 已由 `write_cookies(..., None)` 逐域清掉。
+    /// `DEVICE_ID_HASH_SALT` / `HSTS_CACHE` / `ITP` 有意保留（与登出清理目标无关）。
     /// `SERVICE_WORKER_CACHES` / `WEBSQL_DATABASES` 在 webkit6 0.6.1 的
     /// `WebsiteDataTypes` 里不存在（WebKitGTK 2.40+ 已移除），故省略。
     fn clear_website_data(&self) {
@@ -710,6 +713,7 @@ impl WebTab {
         manager.clear(
             WebsiteDataTypes::LOCAL_STORAGE
                 | WebsiteDataTypes::INDEXEDDB_DATABASES
+                | WebsiteDataTypes::SESSION_STORAGE
                 | WebsiteDataTypes::DOM_CACHE
                 | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
                 | WebsiteDataTypes::MEMORY_CACHE
