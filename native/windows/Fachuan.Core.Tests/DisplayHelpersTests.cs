@@ -78,6 +78,16 @@ public class DisplayHelpersTests
         Assert.Equal(UploadLimits.SizeCheck.Ok, UploadLimits.Classify(1));
         Assert.Equal(UploadLimits.SizeCheck.Ok, UploadLimits.Classify(UploadLimits.MaxAttachmentBytes));
         Assert.Equal(UploadLimits.SizeCheck.TooLarge, UploadLimits.Classify(UploadLimits.MaxAttachmentBytes + 1));
+
+        Assert.Equal(9, UploadLimits.AllowedAttachmentExtensions.Length);
+        foreach (var name in new[] { "a.pdf", "A.DOCX", "b.doc", "c.png", "d.jpg", "e.jpeg", "f.tif", "g.tiff", "h.txt" })
+        {
+            Assert.True(UploadLimits.IsAllowedAttachment(name), name);
+        }
+        foreach (var name in new[] { "x.exe", "y.zip", "noext", "", "   " })
+        {
+            Assert.False(UploadLimits.IsAllowedAttachment(name), name);
+        }
     }
 
     [Fact]
