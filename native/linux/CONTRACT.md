@@ -41,6 +41,9 @@
 3. **加密草稿持久化**：认证后切换至按 SHA-256 隔离的 `AccountNamespace`，草稿经 `AES-256-GCM`
    （AAD 绑定账号标识，256-bit 密钥存 OS Keyring）落盘，`0700` 目录 / `0600` 文件 + 原子重命名；
    退登切回临时内存命名空间。
+   草稿存储错误按类型区分：仅 `KeyringUnavailable` 允许降级写 `0600` 明文 fallback；
+   `KeyringLocked` / `KeyringMissingKey` / `Corrupt` 绝不写明文（前两者读路径可回退读 legacy 明文、
+   写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）。
 4. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
    Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
 5. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、

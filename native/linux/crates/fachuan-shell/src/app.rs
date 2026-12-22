@@ -228,7 +228,8 @@ impl DraftStorage for ResilientDraftStorage {
                 match self.fallback.read(account) {
                     Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
                     Ok(None) => Ok(None),
-                    // 当前 fallback 与加密根同路径，此分支仅在两者根不同时才可能命中。
+                    // 生产路径：加密根与 fallback 同路径，读回密文（非 '{' 开头）在此处落到 Err；
+                    // 仅当两处根不同时才可能读到明文 '{'。
                     _ => {
                         // 读不到可读明文：密钥环被锁 / 缺密钥时提示一次，
                         // 免得 `DraftBook::new` 因 `Err` 把 storage 置空后整会话静默不落盘。
@@ -1754,8 +1755,9 @@ mod tests {
     #[test]
     fn resilient_storage_still_degrades_when_keyring_is_unavailable() {
         let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(22), None);
+        const UNAVAILABLE: &str = "系统密钥环不可用";
         let root = resilient_temp_root("unavailable");
-        let (storage, _ui_rx) = resilient_storage(
+        let (storage, ui_rx) = resilient_storage(
             &root,
             Some(DraftStorageError::KeyringUnavailable(
                 "初始化系统密钥环失败：无默认密钥环".to_string(),
@@ -1766,10 +1768,56 @@ mod tests {
             .write(br#"{"drafts":[]}"#, &account)
             .expect("unavailable keyring degrades to 0600 plaintext");
         assert!(storage.fallback.path_for(&account).exists());
-        // legacy 明文可直接读回（不再经过密钥环）。
+        // legacy 明文可直接读回（不再经过密钥环）；读两次以验证提示不会重复。
+        for _ in 0..2 {
+            assert_eq!(
+                storage.read(&account).expect("legacy plaintext read"),
+                Some(br#"{"drafts":[]}"#.to_vec())
+            );
+        }
+        // 正向断言（UX-108d）：降级档只提示一次「系统密钥环不可用」，且不掺 locked 档的「仅内存」文案。
+        let notices = drain_notices(&ui_rx);
         assert_eq!(
-            storage.read(&account).expect("legacy plaintext read"),
-            Some(br#"{"drafts":[]}"#.to_vec())
+            notices
+                .iter()
+                .filter(|text| text.contains(UNAVAILABLE))
+                .count(),
+            1,
+            "unexpected notices: {notices:?}"
+        );
+        assert!(
+            !notices.iter().any(|text| text.contains("仅保存在内存")),
+            "unexpected memory-only notice: {notices:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 读路径：磁盘上是加密存档且密钥环不可用 —— 同样只提示一次，
+        // fallback 同路径读回的是密文（非 '{' 开头），故读结果原样上报而非明文。
+        let root = resilient_temp_root("unavailable-read");
+        let (writer, _writer_rx) = resilient_storage(&root, None);
+        writer
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect("encrypted write");
+        let (reader, reader_rx) = resilient_storage(
+            &root,
+            Some(DraftStorageError::KeyringUnavailable(
+                "初始化系统密钥环失败：无默认密钥环".to_string(),
+            )),
+        );
+        for _ in 0..2 {
+            assert!(matches!(
+                reader.read(&account),
+                Err(DraftStorageError::KeyringUnavailable(_))
+            ));
+        }
+        let notices = drain_notices(&reader_rx);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|text| text.contains(UNAVAILABLE))
+                .count(),
+            1,
+            "unexpected notices: {notices:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -129,7 +129,8 @@ impl std::fmt::Display for DraftStorageError {
             Self::KeyringUnavailable(message) | Self::KeyringLocked(message) => {
                 f.write_str(message)
             }
-            Self::KeyringMissingKey => f.write_str("缺少草稿解密密钥（系统密钥环不可用或已更换）"),
+            // 文案不与「系统密钥环不可用」（`KeyringUnavailable` 专名）相撞：本变体属不降级档。
+            Self::KeyringMissingKey => f.write_str("缺少草稿解密密钥（密钥环中无此账号密钥或已更换）"),
             Self::Corrupt(message) | Self::Io(message) => f.write_str(message),
             Self::TemporaryAccount => f.write_str("临时账号不写入磁盘"),
         }
@@ -717,7 +718,7 @@ mod tests {
         assert_eq!(error, DraftStorageError::KeyringMissingKey);
         assert_eq!(
             error.to_string(),
-            "缺少草稿解密密钥（系统密钥环不可用或已更换）"
+            "缺少草稿解密密钥（密钥环中无此账号密钥或已更换）"
         );
 
         let _ = std::fs::remove_dir_all(&root);
