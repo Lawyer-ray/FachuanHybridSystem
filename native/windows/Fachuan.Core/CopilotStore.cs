@@ -374,13 +374,22 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            SetError(e.Message);
-            Raise(StoreEvent.Error);
+            // A stale page for an abandoned session must not surface on the newer session.
+            if (ActiveSessionId == sessionId)
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
         }
         finally
         {
-            IsLoadingHistory = false;
-            Raise(StoreEvent.Messages);
+            // Only the session still active owns the shared loading flag; a stale page finishing
+            // after a switch must not clear the new session's spinner or rebuild its list.
+            if (ActiveSessionId == sessionId)
+            {
+                IsLoadingHistory = false;
+                Raise(StoreEvent.Messages);
+            }
         }
     }
 

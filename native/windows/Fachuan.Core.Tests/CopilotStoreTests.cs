@@ -492,4 +492,38 @@ public class CopilotStoreTests
         Assert.Empty(store.GetAttachmentsSnapshot());
         Assert.Contains("500", store.LastError);
     }
+
+    [Fact]
+    public async Task LoadOlderHistory_StalePageAfterSwitch_DoesNotTouchNewSession()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        // HasMoreHistory is rows.Count >= 200; seed a full page so load-older is allowed.
+        api.HistoryBySession["s-1"] = Enumerable.Range(1, 200)
+            .Select(i => new AgentHistoryMessage { MessageId = i, Role = "user", Content = $"m{i}" })
+            .ToList();
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "B1" },
+        };
+        await store.SelectSessionAsync("s-1");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-1"] = gate;
+        api.HistoryErrors["s-1"] = FachuanException.Http(500, "older failed");
+        // s-1 is still active: start a load-older (needs HasMoreHistory + a server id).
+        Assert.True(store.HasMoreHistory);
+        var callsBefore = 0;
+        lock (api.HistoryCalls) callsBefore = api.HistoryCalls.Count(c => c == "s-1");
+        var loadOlder = store.LoadOlderHistoryAsync();
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Count(c => c == "s-1") > callsBefore; });
+        await store.SelectSessionAsync("s-2");
+        gate.SetResult();
+        await loadOlder;
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.Equal("B1", Assert.Single(store.Messages).Content);
+        Assert.False(store.IsLoadingHistory);
+        Assert.Null(store.LastError);
+        api.HistoryGates.Remove("s-1");
+    }
 }
