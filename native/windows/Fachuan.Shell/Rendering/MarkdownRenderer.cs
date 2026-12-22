@@ -100,30 +100,64 @@ public sealed class MarkdownRenderer
     private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite)
     {
         var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
-        var tb = new RichTextBlock
-        {
-            FontSize = size,
-            FontWeight = h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
-            Foreground = _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-        };
-        AddInlineSpans(tb, h.Text, known, onCite);
-        return tb;
+        return BuildTextHost(
+            h.Text, known, onCite, size,
+            h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
+            _theme.Brush("FachuanForeground"));
     }
 
     private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite)
     {
-        var tb = new RichTextBlock
+        return BuildTextHost(
+            p.Text, known, onCite, 13, FontWeights.Normal,
+            _theme.Brush("FachuanForeground"), lineHeight: 21);
+    }
+
+    /// <summary>
+    /// Builds the cheapest text host for a source string: plain single-style text (the common
+    /// case in answers) uses TextBlock.Text (DWrite fast path, far fewer UIA nodes), while any
+    /// bold/italic/code/link/citation content falls back to RichTextBlock with Runs.
+    /// </summary>
+    private FrameworkElement BuildTextHost(
+        string source,
+        HashSet<int> known,
+        Action<int>? onCite,
+        double fontSize,
+        FontWeight weight,
+        Brush foreground,
+        double lineHeight = 0,
+        double maxWidth = double.PositiveInfinity,
+        bool selectable = true)
+    {
+        var spans = MarkdownInline.Parse(source, known);
+        if (spans.Count == 1 && spans[0].Style == InlineStyle.Normal && spans[0].CiteNo == null)
         {
-            FontSize = 13,
-            Foreground = _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
+            var tb = new TextBlock
+            {
+                Text = spans[0].Text,
+                FontSize = fontSize,
+                FontWeight = weight,
+                Foreground = foreground,
+                IsTextSelectionEnabled = selectable,
+                TextWrapping = TextWrapping.Wrap,
+            };
+            if (lineHeight > 0) tb.LineHeight = lineHeight;
+            if (!double.IsPositiveInfinity(maxWidth)) tb.MaxWidth = maxWidth;
+            return tb;
+        }
+
+        var rtb = new RichTextBlock
+        {
+            FontSize = fontSize,
+            FontWeight = weight,
+            Foreground = foreground,
+            IsTextSelectionEnabled = selectable,
             TextWrapping = TextWrapping.Wrap,
-            LineHeight = 21,
         };
-        AddInlineSpans(tb, p.Text, known, onCite);
-        return tb;
+        if (lineHeight > 0) rtb.LineHeight = lineHeight;
+        if (!double.IsPositiveInfinity(maxWidth)) rtb.MaxWidth = maxWidth;
+        AddSpans(rtb, spans, onCite);
+        return rtb;
     }
 
     private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite)
@@ -193,15 +227,10 @@ public sealed class MarkdownRenderer
         Grid.SetColumn(markerTb, 0);
         grid.Children.Add(markerTb);
 
-        var tb = new RichTextBlock
-        {
-            FontSize = 13,
-            Foreground = strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 21,
-        };
-        AddInlineSpans(tb, item, known, onCite);
+        var tb = BuildTextHost(
+            item, known, onCite, 13, FontWeights.Normal,
+            strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
+            lineHeight: 21);
         Grid.SetColumn(tb, 1);
         grid.Children.Add(tb);
         return grid;
@@ -215,22 +244,19 @@ public sealed class MarkdownRenderer
             BorderThickness = new Thickness(3, 0, 0, 0),
             Padding = new Thickness(10, 2, 0, 2),
         };
-        var tb = new RichTextBlock
-        {
-            FontSize = 13,
-            Foreground = _theme.Brush("FachuanMutedForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-        };
-        AddInlineSpans(tb, q.Text, known, onCite);
-        border.Child = tb;
+        border.Child = BuildTextHost(
+            q.Text, known, onCite, 13, FontWeights.Normal,
+            _theme.Brush("FachuanMutedForeground"), lineHeight: 20);
         return border;
     }
 
     private void AddInlineSpans(RichTextBlock target, string source, HashSet<int> known, Action<int>? onCite)
     {
-        var spans = MarkdownInline.Parse(source, known);
+        AddSpans(target, MarkdownInline.Parse(source, known), onCite);
+    }
+
+    private void AddSpans(RichTextBlock target, IReadOnlyList<InlineSpan> spans, Action<int>? onCite)
+    {
         var para = new Paragraph();
         foreach (var span in spans)
         {
@@ -438,16 +464,10 @@ public sealed class MarkdownRenderer
             for (var c = 0; c < columns; c++)
             {
                 var cellText = c < cells.Count ? cells[c] : "";
-                var rtb = new RichTextBlock
-                {
-                    FontSize = 12,
-                    FontWeight = header ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = _theme.Brush("FachuanForeground"),
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxWidth = 300,
-                    IsTextSelectionEnabled = true,
-                };
-                AddInlineSpans(rtb, cellText, known, onCite);
+                var cellHost = BuildTextHost(
+                    cellText, known, onCite, 12,
+                    header ? FontWeights.SemiBold : FontWeights.Normal,
+                    _theme.Brush("FachuanForeground"), maxWidth: 300);
 
                 var cellBorder = new Border
                 {
@@ -455,7 +475,7 @@ public sealed class MarkdownRenderer
                     Background = header ? _theme.Brush("FachuanMuted") : new SolidColorBrush(Colors.Transparent),
                     BorderBrush = _theme.Brush("FachuanBorder"),
                     BorderThickness = new Thickness(0, 0, c < columns - 1 ? 1 : 0, rowIndex < totalRows - 1 ? 1 : 0),
-                    Child = rtb,
+                    Child = cellHost,
                 };
                 Grid.SetRow(cellBorder, rowIndex);
                 Grid.SetColumn(cellBorder, c);
