@@ -35,8 +35,15 @@ public sealed partial class BotChatView : UserControl
     private readonly Dictionary<string, StreamingBubbleHandles> _streamingHandles = new();
     private string? _lastStreamingId;
     private string? _lastSyncedSessionId;
+    private const double FollowThreshold = 8;
+    private const double TopLoadThreshold = 8;
     private bool _suppressDraftSync;
     private bool _stickToBottom = true;
+    private bool _isProgrammaticScroll;
+    private bool _userScrollInFlight;
+    private double _lastSettledOffset;
+    private int _programmaticScrollGeneration;
+    private bool _suppressTopLoad;
     private bool _loadingOlder;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
@@ -53,6 +60,14 @@ public sealed partial class BotChatView : UserControl
         InitializeComponent();
         AttachFadeIn(ScrollToBottomButton);
         AttachFadeIn(DropOverlay);
+        // Track user scrolling so only real user intent may clear _stickToBottom or trigger history loading.
+        MessageScroller.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler((_, _) => _userScrollInFlight = true), handledEventsToo: true);
+        MessageScroller.DirectManipulationStarted += (_, _) => _userScrollInFlight = true;
+        MessageScroller.KeyDown += (_, e) =>
+        {
+            if (e.Key is VirtualKey.Up or VirtualKey.PageUp or VirtualKey.Home) _userScrollInFlight = true;
+        };
     }
 
     /// <summary>
@@ -223,6 +238,13 @@ public sealed partial class BotChatView : UserControl
         if (_lastSyncedSessionId != activeId)
         {
             _lastSyncedSessionId = activeId;
+            // A different session always opens at its tail, regardless of where the previous one was.
+            _stickToBottom = true;
+            _lastScrolledLength = -1;
+            _userScrollInFlight = false;
+            _lastSettledOffset = 0;
+            _suppressTopLoad = false;
+            UpdateScrollChrome();
             _suppressDraftSync = true;
             try
             {
@@ -295,7 +317,11 @@ public sealed partial class BotChatView : UserControl
         MessageScroller.UpdateLayout();
         if (_stickToBottom)
         {
-            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+            ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        }
+        else
+        {
+            UpdateScrollChrome();
         }
     }
 
@@ -376,17 +402,19 @@ public sealed partial class BotChatView : UserControl
 
         if (_stickToBottom)
         {
-            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up).
+            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up,
+            // or when rendered content grew taller than the throttle would notice, e.g. line wraps).
             var delta = visible.Length - _lastScrolledLength;
-            if (visible.Length >= full.Length || delta < 0 || delta >= 24)
+            var behind = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold;
+            if (visible.Length >= full.Length || delta < 0 || delta >= 24 || behind)
             {
                 _lastScrolledLength = visible.Length;
-                MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+                ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
             }
         }
         else
         {
-            ScrollToBottomButton.Visibility = Visibility.Visible;
+            UpdateScrollChrome();
         }
     }
 
@@ -417,15 +445,35 @@ public sealed partial class BotChatView : UserControl
 
     private void MessageScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        var atBottom = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset <= 48;
-        _stickToBottom = atBottom;
-        ScrollToBottomButton.Visibility = atBottom || MessageScroller.ScrollableHeight <= 48
-            ? Visibility.Collapsed
-            : Visibility.Visible;
-
-        // Only trigger history loading once a programmatic scroll settles (not mid-animation).
+        // Sample only settled scroll positions (ignore animation/measure intermediates).
         if (e.IsIntermediate) return;
-        if (MessageScroller.VerticalOffset <= 8
+        if (_isProgrammaticScroll)
+        {
+            _lastSettledOffset = MessageScroller.VerticalOffset;
+            UpdateScrollChrome();
+            return;
+        }
+
+        var offset = MessageScroller.VerticalOffset;
+        var atBottom = MessageScroller.ScrollableHeight - offset <= FollowThreshold;
+        var movedUp = offset < _lastSettledOffset - 0.5;
+        var userDriven = _userScrollInFlight || movedUp;
+        _lastSettledOffset = offset;
+        _userScrollInFlight = false;
+
+        if (userDriven)
+        {
+            _stickToBottom = atBottom; // only user scrolling may stop following the tail
+        }
+        else if (atBottom)
+        {
+            _stickToBottom = true; // content growth alone must not clear follow; reaching the end restores it
+        }
+        if (offset > TopLoadThreshold) _suppressTopLoad = false;
+        UpdateScrollChrome();
+
+        if (!userDriven || _suppressTopLoad) return; // programmatic/rebuild scrolls must not load history
+        if (offset <= TopLoadThreshold
             && _store != null
             && _store.ActiveSessionId != null
             && _store.HasMoreHistory
@@ -437,8 +485,40 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
+    /// <summary>Single entry point for code-driven scrolling; never treated as user intent.</summary>
+    private void ProgrammaticScrollTo(double offset)
+    {
+        if (!MessageScroller.IsLoaded) return;
+        var target = Math.Clamp(offset, 0, Math.Max(0, MessageScroller.ScrollableHeight));
+        var gen = ++_programmaticScrollGeneration;
+        _isProgrammaticScroll = true;
+        if (!MessageScroller.ChangeView(null, target, null, disableAnimation: true))
+        {
+            // An animation was in flight or the view is not ready: drop the flag and skip this tick.
+            _isProgrammaticScroll = false;
+            return;
+        }
+        _lastSettledOffset = target;
+        // Non-animated ChangeView usually raises ViewChanged synchronously; reset on the next loop
+        // iteration too in case the view was already at the target and no event fired.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (gen == _programmaticScrollGeneration) _isProgrammaticScroll = false;
+        });
+    }
+
+    private void UpdateScrollChrome()
+    {
+        var want = !_stickToBottom && MessageScroller.ScrollableHeight > FollowThreshold
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (ScrollToBottomButton.Visibility != want) ScrollToBottomButton.Visibility = want;
+    }
+
     private async Task LoadOlderAsync()
     {
+        var beforeHeight = MessageScroller.ScrollableHeight;
+        var beforeOffset = MessageScroller.VerticalOffset;
         try
         {
             if (_store != null) await _store.LoadOlderHistoryAsync();
@@ -447,13 +527,26 @@ public sealed partial class BotChatView : UserControl
         {
             _loadingOlder = false;
         }
+        // RenderMessages rebuilds the panel when the older page arrives; compensate so the row the
+        // user was reading stays put instead of jumping down by the prepended height.
+        if (!_stickToBottom)
+        {
+            MessageScroller.UpdateLayout();
+            var delta = MessageScroller.ScrollableHeight - beforeHeight;
+            if (delta > 0)
+            {
+                _suppressTopLoad = true;
+                ProgrammaticScrollTo(beforeOffset + delta);
+            }
+        }
     }
 
     private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
     {
         _stickToBottom = true;
-        ScrollToBottomButton.Visibility = Visibility.Collapsed;
-        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+        _userScrollInFlight = false;
+        UpdateScrollChrome();
+        ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
     }
 
     // MARK: - Backends / model / thinking pills
@@ -839,6 +932,7 @@ public sealed partial class BotChatView : UserControl
         ComposerBox.Text = "";
         _suppressDraftSync = false;
         _stickToBottom = true;
+        _userScrollInFlight = false;
         var agents = _store.BuildAgentSpecs();
         await _store.SendAsync(text, agents);
     }
