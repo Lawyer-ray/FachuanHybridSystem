@@ -16,11 +16,15 @@ namespace Fachuan.Shell.Views;
 /// </summary>
 public sealed partial class WebTabView : UserControl
 {
+    private readonly SemaphoreSlim _initGate = new(1, 1);
+    private readonly SemaphoreSlim _messageGate = new(1, 1);
     private AuthManager? _auth;
     private string _apiBaseUrl = "";
     private string _webUrl = "";
-    private bool _initialized;
     private bool _ready;
+    private bool _eventsAttached;
+    private bool _needsNavigate;
+    private bool _autoReloadedAfterCrash;
     private string? _bootstrapScriptId;
     private string? _pendingUrl;
 
@@ -52,6 +56,13 @@ public sealed partial class WebTabView : UserControl
     {
         if (_ready && WebView.CoreWebView2 != null)
         {
+            var source = WebView.CoreWebView2.Source;
+            if (_needsNavigate || string.IsNullOrEmpty(source) || source == "about:blank")
+            {
+                _needsNavigate = true;
+                AppLogger.RunSafe(NavigateHomeIfNeededAsync, "web");
+                return;
+            }
             WebView.CoreWebView2.Reload();
         }
         else
@@ -70,6 +81,7 @@ public sealed partial class WebTabView : UserControl
             await WebView.CoreWebView2.ExecuteScriptAsync(
                 "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
             WebView.CoreWebView2.Navigate("about:blank");
+            _needsNavigate = true;
         }
         catch (Exception ex)
         {
@@ -103,38 +115,115 @@ public sealed partial class WebTabView : UserControl
 
     private async Task EnsureInitializedAsync()
     {
-        if (_initialized)
+        if (_ready)
         {
-            if (_ready) await PushTokensAsync();
+            await PushTokensAsync();
+            await NavigateHomeIfNeededAsync();
             return;
         }
-        _initialized = true;
-        WebErrorPanel.Visibility = Visibility.Collapsed;
+        await _initGate.WaitAsync();
         try
         {
+            if (_ready)
+            {
+                await PushTokensAsync();
+                await NavigateHomeIfNeededAsync();
+                return;
+            }
+            WebErrorPanel.Visibility = Visibility.Collapsed;
+            string runtimeVersion;
+            try
+            {
+                runtimeVersion = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            }
+            catch (WebView2RuntimeNotFoundException)
+            {
+                ShowError("未检测到 WebView2 Runtime，请安装 Microsoft Edge WebView2 Runtime 后重试。");
+                return;
+            }
+            catch (Exception)
+            {
+                runtimeVersion = "";
+            }
+
             var userDataDir = Path.Combine(AppLogger.AppDataDirectory, "webview2");
             Directory.CreateDirectory(userDataDir);
+            // A browser-process crash leaves the old WebView2 dead; Microsoft.UI.Xaml.Controls.WebView2.Close()
+            // releases the controller so EnsureCoreWebView2Async can create a fresh one.
+            try
+            {
+                if (!_eventsAttached && WebView.CoreWebView2 != null) WebView.Close();
+            }
+            catch (Exception)
+            {
+                // Best-effort cleanup.
+            }
             var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
             await WebView.EnsureCoreWebView2Async(env);
 
             var core = WebView.CoreWebView2;
             core.Settings.IsStatusBarEnabled = false;
-            core.WebMessageReceived += OnWebMessageReceived;
-            core.NewWindowRequested += OnNewWindowRequested;
-            core.NavigationStarting += OnNavigationStarting;
+            if (!_eventsAttached)
+            {
+                core.WebMessageReceived += OnWebMessageReceived;
+                core.NewWindowRequested += OnNewWindowRequested;
+                core.NavigationStarting += OnNavigationStarting;
+                core.NavigationCompleted += OnNavigationCompleted;
+                core.ProcessFailed += OnProcessFailed;
+                _eventsAttached = true;
+            }
 
             _bootstrapScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
             await PushTokensAsync();
             _ready = true;
-            await NavigateAsync(_pendingUrl ?? _webUrl);
+            AppLogger.Info("web", $"WebView2 ready (runtime {runtimeVersion})");
+            var initialUrl = _pendingUrl ?? _webUrl;
+            _pendingUrl = null;
+            _needsNavigate = false;
+            await NavigateAsync(initialUrl);
         }
         catch (Exception ex)
         {
-            _initialized = false;
+            _ready = false;
+            _eventsAttached = false;
             AppLogger.Error("web", "WebView2 init failed", ex);
-            WebErrorLabel.Text = $"WebView2 初始化失败：{ex.Message}";
-            WebErrorPanel.Visibility = Visibility.Visible;
+            ShowError($"WebView2 初始化失败：{ex.Message}");
         }
+        finally
+        {
+            _initGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// After logout / token loss the page sits on about:blank; once tokens exist again
+    /// (re-login or same-session refresh) navigate back to the configured web origin.
+    /// </summary>
+    private async Task NavigateHomeIfNeededAsync()
+    {
+        if (!_needsNavigate || _auth == null || !_ready || WebView.CoreWebView2 == null) return;
+        var tokens = await _auth.CurrentTokensAsync();
+        if (tokens == null) return;
+        _needsNavigate = false;
+        _autoReloadedAfterCrash = false;
+        await NavigateAsync(_webUrl);
+    }
+
+    private async Task ReloadAfterCrashAsync()
+    {
+        if (_ready && WebView.CoreWebView2 != null)
+        {
+            _needsNavigate = true;
+            await NavigateHomeIfNeededAsync();
+            if (_needsNavigate)
+            {
+                // No tokens available yet: reload the current page instead of leaving it blank.
+                _needsNavigate = false;
+                try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
+            }
+            return;
+        }
+        await EnsureInitializedAsync();
     }
 
     private async Task ReinstallBootstrapAndNavigateAsync()
@@ -146,6 +235,7 @@ public sealed partial class WebTabView : UserControl
         }
         _bootstrapScriptId = await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
         await PushTokensAsync();
+        _needsNavigate = false;
         WebView.CoreWebView2.Navigate(_webUrl);
     }
 
@@ -203,6 +293,54 @@ public sealed partial class WebTabView : UserControl
     private static bool SameOrigin(Uri a, Uri b) =>
         a.Scheme == b.Scheme && a.Host == b.Host && a.Port == b.Port;
 
+    private void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+    {
+        if (args.IsSuccess)
+        {
+            _autoReloadedAfterCrash = false;
+            return;
+        }
+        if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+        AppLogger.Warn("web", $"Navigation failed: {args.WebErrorStatus}");
+        ShowError($"页面加载失败（{args.WebErrorStatus}）。请检查网络或后端服务后重试。");
+    }
+
+    private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
+    {
+        var kind = args.ProcessFailedKind;
+        AppLogger.Warn("web", $"WebView2 process failed: kind={kind} reason={args.Reason} exit={args.ExitCode}");
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            switch (kind)
+            {
+                case CoreWebView2ProcessFailedKind.RenderProcessExited:
+                case CoreWebView2ProcessFailedKind.FrameRenderProcessExited:
+                    if (_autoReloadedAfterCrash)
+                    {
+                        ShowError("Web 内容进程反复异常退出，请点击重试。");
+                        break;
+                    }
+                    _autoReloadedAfterCrash = true;
+                    AppLogger.RunSafe(ReloadAfterCrashAsync, "web");
+                    break;
+                case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                    ShowError("Web 页面无响应，请点击重试。");
+                    break;
+                case CoreWebView2ProcessFailedKind.BrowserProcessExited:
+                    _ready = false;
+                    _eventsAttached = false;
+                    ShowError("Web 浏览器进程异常退出，请点击重试。");
+                    break;
+            }
+        });
+    }
+
+    private void ShowError(string message)
+    {
+        WebErrorLabel.Text = message;
+        WebErrorPanel.Visibility = Visibility.Visible;
+    }
+
     private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
     {
         args.Handled = true;
@@ -225,15 +363,42 @@ public sealed partial class WebTabView : UserControl
 
     private void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
+        string source;
         string raw;
-        try { raw = args.WebMessageAsJson; }
-        catch (Exception) { return; }
-        AppLogger.RunSafe(() => HandleWebMessageAsync(raw), "web");
+        try
+        {
+            source = args.Source;
+            raw = args.WebMessageAsJson;
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        // Only the allowed web origin (or loopback dev origin) may drive the auth bridge.
+        if (!IsAllowedWebUrl(source))
+        {
+            AppLogger.Warn("web", "Ignored web message from untrusted origin");
+            return;
+        }
+        AppLogger.RunSafe(() => HandleWebMessageSerializedAsync(raw), "web");
+    }
+
+    /// <summary>Process bridge messages in arrival order (WebView2 guarantees order per page).</summary>
+    private async Task HandleWebMessageSerializedAsync(string rawJson)
+    {
+        await _messageGate.WaitAsync();
+        try
+        {
+            await HandleWebMessageAsync(rawJson);
+        }
+        finally
+        {
+            _messageGate.Release();
+        }
     }
 
     private async Task HandleWebMessageAsync(string rawJson)
     {
-        if (_auth == null) return;
         JsonDocument doc;
         try { doc = JsonDocument.Parse(rawJson); }
         catch (JsonException) { return; }
@@ -243,6 +408,32 @@ public sealed partial class WebTabView : UserControl
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return;
             var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+
+            if (type == "refresh")
+            {
+                // Always answer the JS promise (payload or null) so the frontend never hangs.
+                var idLiteral = TryGetRefreshIdLiteral(root);
+                if (idLiteral == null) return;
+                string? payload = null;
+                try
+                {
+                    if (_auth != null)
+                    {
+                        var pair = await _auth.RefreshTokensAsync();
+                        payload = JsonSerializer.Serialize(new { access = pair.Access, refresh = pair.Refresh });
+                        await PushTokensAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("web", $"Refresh bridge failed: {ex.GetType().Name}");
+                    payload = null;
+                }
+                await ResolveRefreshAsync(idLiteral, payload);
+                return;
+            }
+
+            if (_auth == null) return;
             switch (type)
             {
                 case "tokenUpdate":
@@ -260,51 +451,52 @@ public sealed partial class WebTabView : UserControl
                     LogoutFromWebRequested?.Invoke();
                     return;
                 }
-                case "refresh":
-                {
-                    if (!root.TryGetProperty("id", out var idEl)) return;
-                    string idLiteral;
-                    if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var numId))
-                    {
-                        idLiteral = numId.ToString();
-                    }
-                    else if (idEl.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(idEl.GetString()))
-                    {
-                        idLiteral = WebBridge.JsStringLiteral(idEl.GetString()!);
-                    }
-                    else
-                    {
-                        return;
-                    }
-
-                    string? payload = null;
-                    try
-                    {
-                        var pair = await _auth.RefreshTokensAsync();
-                        payload = JsonSerializer.Serialize(new { access = pair.Access, refresh = pair.Refresh });
-                        await PushTokensAsync();
-                    }
-                    catch (FachuanException)
-                    {
-                        payload = null;
-                    }
-
-                    if (WebView.CoreWebView2 != null)
-                    {
-                        var script = payload != null
-                            ? $"window.__fachuanResolveRefresh({idLiteral}, {payload});"
-                            : $"window.__fachuanResolveRefresh({idLiteral}, null);";
-                        await WebView.CoreWebView2.ExecuteScriptAsync(script);
-                    }
-                    return;
-                }
             }
+        }
+    }
+
+    private static string? TryGetRefreshIdLiteral(JsonElement root)
+    {
+        if (!root.TryGetProperty("id", out var idEl)) return null;
+        if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var numId))
+        {
+            return numId.ToString();
+        }
+        if (idEl.ValueKind == JsonValueKind.String)
+        {
+            var s = idEl.GetString();
+            if (!string.IsNullOrEmpty(s)) return WebBridge.JsStringLiteral(s!);
+        }
+        return null;
+    }
+
+    private async Task ResolveRefreshAsync(string idLiteral, string? payload)
+    {
+        if (WebView.CoreWebView2 == null) return;
+        try
+        {
+            var script = payload != null
+                ? $"window.__fachuanResolveRefresh({idLiteral}, {payload});"
+                : $"window.__fachuanResolveRefresh({idLiteral}, null);";
+            await WebView.CoreWebView2.ExecuteScriptAsync(script);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"Resolve refresh failed: {ex.GetType().Name}");
         }
     }
 
     private void RetryButton_Click(object sender, RoutedEventArgs e)
     {
-        _initialized = false;
-        AppLogger.RunSafe(EnsureInitializedAsync, "web");
+        WebErrorPanel.Visibility = Visibility.Collapsed;
+        _autoReloadedAfterCrash = false;
+        if (_ready && WebView.CoreWebView2 != null)
+        {
+            AppLogger.RunSafe(ReloadAfterCrashAsync, "web");
+        }
+        else
+        {
+            AppLogger.RunSafe(EnsureInitializedAsync, "web");
+        }
     }
 }

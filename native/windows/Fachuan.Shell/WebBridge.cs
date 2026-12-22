@@ -83,9 +83,10 @@ public static class WebBridge
           return new Promise(function (resolve, reject) {
             var id = ++seq;
             var done = false;
-            function finish(v) { if (done) return; done = true; delete pending[id]; resolve(v); }
+            var timer = 0;
+            function finish(v) { if (done) return; done = true; delete pending[id]; if (timer) clearTimeout(timer); resolve(v); }
             function abort() {
-              if (done) return; done = true; delete pending[id];
+              if (done) return; done = true; delete pending[id]; if (timer) clearTimeout(timer);
               reject(new DOMException('Aborted', 'AbortError'));
             }
             pending[id] = finish;
@@ -94,6 +95,8 @@ public static class WebBridge
               if (signal.aborted) { abort(); return; }
               signal.addEventListener('abort', abort, { once: true });
             }
+            // Native bridge answers normally; fall back to null (401) after 15s if it never does.
+            timer = setTimeout(function () { finish(null); }, 15000);
             try {
               window.chrome.webview.postMessage({ type: 'refresh', id: id });
             } catch (e) { finish(null); }
