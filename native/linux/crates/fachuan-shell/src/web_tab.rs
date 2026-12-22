@@ -790,10 +790,12 @@ impl WebTab {
         let on_error_page = self
             .webview
             .uri()
-            .map(|uri| uri.starts_with(ERROR_PAGE_URI))
+            .map(|uri| uri == ERROR_PAGE_URI || uri.starts_with("fachuan://error/"))
             .unwrap_or(false);
         if on_error_page {
-            self.webview.load_uri(self.web_url.as_str());
+            // 重走入口用 `start_load`：与首次加载同一条路径（先写当前令牌 cookie 再导航，UX-209c）。
+            let tokens = self.current_tokens.borrow().clone();
+            self.start_load(tokens);
             return;
         }
         self.webview.reload();

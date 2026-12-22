@@ -217,9 +217,19 @@ pub fn open_settings_dialog(
     {
         let row_ref = keyring_row.downgrade();
         let button_ref = keyring_retry_button.downgrade();
-        keyring_retry_button.connect_clicked(move |_| {
+        keyring_retry_button.connect_clicked(move |button| {
             let row_ref = row_ref.clone();
             let button_ref = button_ref.clone();
+            // 点击即给反馈并禁用按钮（探测可能等 store 锁，在途期间不接第二次点击）。
+            if let Some(row) = row_ref.upgrade() {
+                row.set_subtitle("正在检测系统密钥环…");
+            }
+            button.set_sensitive(false);
+            crate::a11y::announce_status(
+                button,
+                "正在重新检测系统密钥环",
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
             let (tx, rx) = async_channel::unbounded();
             std::thread::spawn(move || {
                 let _ = tx.try_send(fachuan_core::probe_keyring_status());
@@ -233,6 +243,9 @@ pub fn open_settings_dialog(
                 let Some(row) = row_ref.upgrade() else {
                     return;
                 };
+                if let Some(button) = button_ref.upgrade() {
+                    button.set_sensitive(true);
+                }
                 row.set_subtitle(subtitle);
                 if let Some(button) = button_ref.upgrade() {
                     crate::a11y::announce_status(
@@ -783,6 +796,17 @@ mod tests {
         // 截断后恰好 400 字符 + 省略号。
         assert_eq!(cleaned.chars().count(), ERROR_DETAIL_MAX_CHARS + 1);
         assert!(cleaned.ends_with('…'));
+    }
+
+    /// 副标题不得承诺降级：只有 `Unavailable` 且只说「可能降级」，三态文案各就各位（UX-205c）。
+    #[test]
+    fn keyring_status_subtitle_never_promises_fallback() {
+        let unavailable = keyring_status_subtitle(fachuan_core::KeyringStatus::Unavailable);
+        assert!(!unavailable.contains("将降级"), "不能承诺降级：{unavailable}");
+        assert!(unavailable.contains("可能降级"), "应为可能降级：{unavailable}");
+        assert!(keyring_status_subtitle(fachuan_core::KeyringStatus::Available)
+            .contains("系统密钥环"));
+        assert!(keyring_status_subtitle(fachuan_core::KeyringStatus::Locked).contains("已锁定"));
     }
 
     /// 协议枚举字段只做长度截断：`session_not_found` 这类真实错误码不能被黑名单吃掉。

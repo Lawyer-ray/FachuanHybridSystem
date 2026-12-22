@@ -65,25 +65,43 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
         let buffer = buffer.clone();
         refresh_button.connect_clicked(move |button| {
             // 日志是只读快照：重读后整份替换文本，不做增量对账。
-            buffer.set_text(&read_log_tail());
-            // 两个按钮都没有可见变化，靠读屏播报确认动作已生效（UX-215b）。
-            crate::a11y::announce_status(
-                button,
-                "日志已刷新",
-                gtk4::AccessibleAnnouncementPriority::Medium,
-            );
+            let text = read_log_tail();
+            buffer.set_text(&text);
+            // 读失败时可见区是「无法读取日志：…」的错误文案，不能再宣称「已刷新」（UX-215c）。
+            if text.starts_with("无法读取日志") {
+                crate::a11y::announce_status(
+                    button,
+                    &text,
+                    gtk4::AccessibleAnnouncementPriority::High,
+                );
+            } else {
+                crate::a11y::announce_status(
+                    button,
+                    "日志已刷新",
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+            }
         });
     }
     {
         let buffer = buffer.clone();
         copy_button.connect_clicked(move |button| {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            // 拿不到显示器（无剪贴板）也播报一句，不静默失败。
+            // 没有可复制的日志（空白或占位文案）就不写剪贴板、不播报「已复制」（UX-215c）。
+            if text.trim().is_empty() || text == EMPTY_LOG_TEXT {
+                crate::a11y::announce_status(
+                    button,
+                    "暂无可复制的日志",
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+                return;
+            }
+            // 拿不到显示器（无剪贴板）也播报一句，不静默失败；失败优先级升高。
             let Some(display) = gtk4::gdk::Display::default() else {
                 crate::a11y::announce_status(
                     button,
                     "无法访问剪贴板",
-                    gtk4::AccessibleAnnouncementPriority::Medium,
+                    gtk4::AccessibleAnnouncementPriority::High,
                 );
                 return;
             };

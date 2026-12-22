@@ -205,6 +205,24 @@ fn classify_probe_error(error: keyring::Error) -> KeyringStatus {
     }
 }
 
+/// 仅取 keyring 错误类别名（不含 inner 文本/条目名），供日志脱敏使用（UX-205c）。
+fn probe_error_kind(error: &keyring::Error) -> &'static str {
+    match error {
+        keyring::Error::PlatformFailure(_) => "PlatformFailure",
+        keyring::Error::NoStorageAccess(_) => "NoStorageAccess",
+        keyring::Error::NoEntry => "NoEntry",
+        keyring::Error::BadEncoding(_) => "BadEncoding",
+        keyring::Error::BadDataFormat(_, _) => "BadDataFormat",
+        keyring::Error::BadStoreFormat(_) => "BadStoreFormat",
+        keyring::Error::TooLong(_, _) => "TooLong",
+        keyring::Error::Invalid(_, _) => "Invalid",
+        keyring::Error::Ambiguous(_) => "Ambiguous",
+        keyring::Error::NoDefaultStore => "NoDefaultStore",
+        keyring::Error::NotSupportedByStore(_) => "NotSupportedByStore",
+        _ => "Other",
+    }
+}
+
 /// 状态 → 简短中文说明（不含路径、条目名与任何密钥内容）。
 fn keyring_status_hint(status: KeyringStatus) -> &'static str {
     match status {
@@ -217,7 +235,7 @@ fn keyring_status_hint(status: KeyringStatus) -> &'static str {
 /// 轻量探测 Secret Service 状态（只读，不写任何东西）：返回 `(status, 简短中文说明)`。
 ///
 /// 先看 credential store 是否初始化成功，再对不存在的探测条目做一次 `get_password()`：
-/// 单次 D-Bus 往返。
+/// 一次 D-Bus 往返（首次另含 credential store 一次性初始化）；可能等待 store 级互斥锁。
 ///
 /// **同步阻塞**：底层 store 带互斥锁，后台 token 刷新卡在解锁提示时这里会等锁（也可能直接
 /// 等到解锁返回），所以 UI 调用前需评估；`fachuan-shell` 设置页的「重新检测」已换到后台线程（UX-205b）。
@@ -227,11 +245,19 @@ pub fn probe_keyring_status() -> (KeyringStatus, String) {
         KeyringStatus::Unavailable
     } else {
         match keyring::Entry::new(KEYRING_SERVICE, KEYRING_PROBE_ACCOUNT) {
-            Err(error) => classify_probe_error(error),
+            Err(error) => {
+                // 只记录错误类别名，不落 inner 文本与条目名（UX-205c）。
+                tracing::warn!(error = %probe_error_kind(&error), "系统密钥环探测失败");
+                classify_probe_error(error)
+            }
             Ok(entry) => match entry.get_password() {
                 // 探测条目本不该有值：真有值同样说明密钥环可读，按可用处理。
                 Ok(_) => KeyringStatus::Available,
-                Err(error) => classify_probe_error(error),
+                Err(error) => {
+                    // 只记录错误类别名，不落 inner 文本与条目名（UX-205c）。
+                    tracing::warn!(error = %probe_error_kind(&error), "系统密钥环探测失败");
+                    classify_probe_error(error)
+                }
             },
         }
     };
@@ -933,6 +959,20 @@ mod tests {
         assert_eq!(
             keyring_status_hint(KeyringStatus::Locked),
             "系统密钥环已锁定或未授权"
+        );
+    }
+
+    /// 日志脱敏只暴露错误类别名，不把 inner 文本拼进日志（UX-205c）。
+    #[test]
+    fn probe_error_kind_maps_variants() {
+        assert_eq!(probe_error_kind(&keyring::Error::NoDefaultStore), "NoDefaultStore");
+        assert_eq!(
+            probe_error_kind(&keyring::Error::PlatformFailure("dbus timeout".into())),
+            "PlatformFailure"
+        );
+        assert_eq!(
+            probe_error_kind(&keyring::Error::NoStorageAccess("locked".into())),
+            "NoStorageAccess"
         );
     }
 
