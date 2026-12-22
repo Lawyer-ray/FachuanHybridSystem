@@ -3,9 +3,7 @@ import { EvidenceCasePanel } from '@/features/evidence'
 import { CaseVerifyCard } from '@/features/material-prep'
 
 import { caseLogCapture } from '../deal-detail/case-log-capture'
-import type { TimelineEntry } from '../deal-detail/detail-domain'
 import type { FolderEntryMutation } from '../deal-detail/folder-tree-types'
-import { SegBtn } from '../deal-detail/ui'
 import type { CaseListItem, ContractListItem } from '../../types'
 import { CaseDetailFolder } from './CaseDetailFolder'
 import { CaseLogsPanel } from './CaseLogsPanel'
@@ -15,13 +13,12 @@ import { CaseTemplatesCard } from './CaseTemplatesCard'
 import { CASE_DETAIL_TABS as TABS, type CaseDetailTab } from './tabs'
 
 /**
- * 案件独立页的六个页签：概览 / 日志 / 卷宗 / 证据 / 回传核对 / 文书模板。
+ * 案件详情页的内容区：顶上一排**胶囊页签**（参考 new-litigation-visualization 的设计层 v2：
+ * 无下划线、无外框面板，选中只换底色并加粗，gap 2px），下面是当前页签的内容。
  *
- * 项目页的案件卡把日志/文件夹/证据挤在卡片头部的分段切换里、同一时刻只能看一个且
- * 宽度与其它案件卡共享；独立页把每个页签摊成一整列，一屏只看一件事。数据归属与
- * 项目页完全一致（同一个 `CaseOut`、同一套 `CaseFolderPane` / `EvidenceCasePanel`），
- * 额外接上项目页装不下的后端已有能力：就绪度 / 材料齐备度 / 利冲预检 / 基本信息编辑 /
- * 案号与当事人维护 / 案件模板文书。
+ * 页签顺序按律师办案时的阅读习惯：概览（就绪度/材料/利冲/基本信息）→ 日志（大事记）
+ * → 卷宗 → 证据 → 回传核对 → 文书模板。项目页的案件卡把日志/文件夹/证据挤在卡片里的
+ * 分段切换；独立页把每个页签摊成一整列，一屏只看一件事。
  */
 export function CaseDetailTabs({
   tab,
@@ -33,7 +30,6 @@ export function CaseDetailTabs({
   logOpen,
   onToggleLog,
   onLogClose,
-  entries,
   onOpenAttachment,
   onOpenFile,
   selectedSubpath,
@@ -49,7 +45,6 @@ export function CaseDetailTabs({
   logOpen: boolean
   onToggleLog: () => void
   onLogClose: () => void
-  entries: TimelineEntry[]
   onOpenAttachment: (mediaUrl: string) => void | Promise<void>
   onOpenFile: (f: { subpath: string; name: string; size?: number; modified_at?: string }) => void
   selectedSubpath: string | null
@@ -57,21 +52,35 @@ export function CaseDetailTabs({
 }) {
   const capture = caseLogCapture(caseId)
   return (
-    <div className="space-y-[18px]">
-      <div className="flex flex-wrap items-center gap-2 rounded-panel border border-border bg-card px-4 py-2.5 shadow-sm" role="tablist" aria-label="案件页签">
-        <span className="flex flex-wrap rounded-ctl border border-border-light p-[2px]">
+    <div className="space-y-3">
+      {/* 页签：胶囊按钮一排，无外框（V8 的 .tabs/.tab 语法）；选中 = 浅底 + 加粗，不换高度
+          （ADR 0005「交互位置不跳动」：选中态不加边框、不加字号，避免整行换高） */}
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="案件页签">
+        <div className="flex flex-wrap items-center gap-[2px]">
           {TABS.map((t) => (
-            <SegBtn key={t.key} active={tab === t.key} onClick={() => onTab(t.key)}>
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => onTab(t.key)}
+              className={
+                'rounded-card px-3 py-[5px] text-body whitespace-nowrap transition-colors ' +
+                (tab === t.key
+                  ? 'bg-secondary font-[600] text-foreground'
+                  : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground')
+              }
+            >
               {t.label}
-            </SegBtn>
+            </button>
           ))}
-        </span>
+        </div>
         {(tab === 'overview' || tab === 'logs') && (
           <button
             type="button"
             onClick={onToggleLog}
             title="记一条本案项目日志（写清日期会一并生成期限）"
-            className="ml-auto cursor-pointer rounded-tag px-2 py-[3px] text-meta whitespace-nowrap text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+            className="ml-auto cursor-pointer rounded-card px-2.5 py-[5px] text-body whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
           >
             ＋ 记日志
           </button>
@@ -79,7 +88,7 @@ export function CaseDetailTabs({
       </div>
 
       {logOpen && (
-        <div className="rounded-panel border border-border bg-card px-4 py-3 shadow-sm">
+        <div className="rounded-panel border border-border bg-card px-4 py-3">
           <QuickCapture
             strategy={capture}
             autoFocus
@@ -95,8 +104,8 @@ export function CaseDetailTabs({
         <CaseOverviewTab raw={raw} contract={contract} caseId={caseId} onChanged={onChanged} />
       )}
       {tab === 'logs' && (
-        <section className="rounded-panel border border-border bg-card px-4 py-4 shadow-sm">
-          <CaseLogsPanel raw={raw} entries={entries} onOpenAttachment={onOpenAttachment} onChanged={onChanged} />
+        <section className="rounded-panel border border-border bg-card">
+          <CaseLogsPanel raw={raw} onOpenAttachment={onOpenAttachment} onChanged={onChanged} />
         </section>
       )}
       {tab === 'folder' && (
@@ -108,7 +117,7 @@ export function CaseDetailTabs({
         />
       )}
       {tab === 'evidence' && (
-        <section className="rounded-panel border border-border bg-card px-4 py-4 shadow-sm">
+        <section className="rounded-panel border border-border bg-card px-4 py-4">
           <EvidenceCasePanel caseId={caseId} />
         </section>
       )}

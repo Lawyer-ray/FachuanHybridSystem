@@ -338,9 +338,9 @@ describe('CaseDetailPage 概览与页签', () => {
     api.getCaseDetail.mockResolvedValue(makeCase({ id: 296, contract_id: null, name: '孤案' }))
     setupUi('/cases/296')
     expect(await screen.findByRole('heading', { level: 1, name: '孤案' })).toBeTruthy()
-    // 孤案没有所属项目：面包屑显示「无所属项目」，没有「回到项目」入口
+    // 孤案没有所属项目：面包屑显示「无所属项目」，没有项目链接
     expect(screen.getByText('无所属项目')).toBeTruthy()
-    expect(screen.queryByRole('link', { name: '回到项目' })).toBeNull()
+    expect(screen.queryByRole('link', { name: /回到项目/ })).toBeNull()
   })
 
   it('默认展示概览页签：就绪度 / 材料齐备度 / 利冲 / 基本信息 / 案号 / 当事人 / 律师都在，页签条有六个页签', async () => {
@@ -353,7 +353,7 @@ describe('CaseDetailPage 概览与页签', () => {
     expect(screen.getAllByText(/当事人 · 2/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/办案律师 · 1/).length).toBeGreaterThan(0)
     for (const label of ['概览', '日志', '卷宗', '证据', '回传核对', '文书模板']) {
-      expect(screen.getByRole('button', { name: label })).toBeTruthy()
+      expect(screen.getByRole('tab', { name: label })).toBeTruthy()
     }
   })
 
@@ -371,20 +371,20 @@ describe('CaseDetailPage 概览与页签', () => {
     setupUi()
     await screen.findByText('案件就绪度')
 
-    fireEvent.click(screen.getByRole('button', { name: '日志' }))
+    fireEvent.click(screen.getByRole('tab', { name: '日志' }))
     expect(await screen.findAllByText('收到法院送达的开庭传票')).toBeTruthy()
     expect(screen.getByTitle('编辑这条日志')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '卷宗' }))
+    fireEvent.click(screen.getByRole('tab', { name: '卷宗' }))
     expect(await screen.findByText('起诉状.pdf')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '证据' }))
+    fireEvent.click(screen.getByRole('tab', { name: '证据' }))
     expect(await screen.findByTestId('evidence-panel')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '回传核对' }))
+    fireEvent.click(screen.getByRole('tab', { name: '回传核对' }))
     expect(await screen.findByTestId('verify-card')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: '文书模板' }))
+    fireEvent.click(screen.getByRole('tab', { name: '文书模板' }))
     expect(await screen.findByText('案件文书模板 · 0')).toBeTruthy()
   })
 
@@ -401,7 +401,7 @@ describe('CaseDetailPage 概览与页签', () => {
   it('点卷宗文件在右栏文档栏打开 OnlyOffice（kind=case 通道，URL 落 /cases/11）', async () => {
     setupUi()
     await screen.findByText('案件就绪度')
-    fireEvent.click(screen.getByRole('button', { name: '卷宗' }))
+    fireEvent.click(screen.getByRole('tab', { name: '卷宗' }))
     fireEvent.click(await screen.findByText('起诉状.pdf'))
     const office = await screen.findByTestId('office-view')
     expect(office.getAttribute('data-mode')).toBe('view')

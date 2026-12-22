@@ -30,7 +30,7 @@ export function CaseDetailFolder({
     retry: false,
   })
   return (
-    <div className="rounded-panel border border-border bg-card shadow-sm">
+    <div className="rounded-panel border border-border bg-card">
       <RailSection title="卷宗文件夹">
         {bindingQ.isPending ? (
           <LoadingBlock size="sm" text="正在读取案件材料…" className="justify-start py-2" />

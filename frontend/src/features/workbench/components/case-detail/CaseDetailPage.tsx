@@ -18,7 +18,6 @@ import { refetchContractAndCases } from '../deal-detail/refetch-contract'
 import { DetailError } from '../deal-detail/ui'
 import { useDocPreview } from '../deal-detail/use-doc-preview'
 import { useDraftDialog } from '../deal-detail/use-draft-dialog'
-import { timelineEntries } from '../deal-detail/detail-domain'
 
 import { CaseDetailHeader } from './CaseDetailHeader'
 import { CaseDetailRail } from './CaseDetailRail'
@@ -121,7 +120,6 @@ export function CaseDetailPage() {
     guardDirty(() => setPicked({ kind: 'case', ownerId: f.ownerId, subpath: f.subpath, name: f.name }))
   })
 
-  const entries = useMemo(() => (dealCase ? timelineEntries(dealCase) : []), [dealCase])
   const partyGroups = useMemo(
     () => (raw && dealCase ? linkedPartyGroups(raw, dealCase) : []),
     [raw, dealCase],
@@ -234,7 +232,6 @@ export function CaseDetailPage() {
           logOpen={logOpen}
           onToggleLog={() => setLogOpen((v) => !v)}
           onLogClose={() => setLogOpen(false)}
-          entries={entries}
           onOpenAttachment={openAttachment}
           onOpenFile={openCaseFile}
           selectedSubpath={picked?.subpath ?? null}
@@ -297,7 +294,7 @@ function SiblingCasesCard({
   projectId: number | null
 }) {
   return (
-    <div className="rounded-panel border border-border bg-card shadow-sm">
+    <div className="rounded-panel border border-border bg-card">
       <div className="border-b border-border-light px-[18px] pt-3.5 pb-2">
         <h4 className="text-meta font-[650] tracking-[0.07em] text-muted-foreground/80">
           同项目其他案件 · {cases.length}

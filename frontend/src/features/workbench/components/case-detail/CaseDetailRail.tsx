@@ -43,7 +43,7 @@ export function CaseDetailRail({
   const contactRows = raw.contacts ?? []
 
   return (
-    <div className="rounded-panel border border-border bg-card shadow-sm">
+    <div className="rounded-panel border border-border bg-card">
       <RailSection
         title="期限"
         action={onAddDue ? <RailAction onClick={onAddDue}>＋ 新增</RailAction> : undefined}

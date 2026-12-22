@@ -1,17 +1,26 @@
+import { ChevronLeft, MoreHorizontal } from 'lucide-react'
 import { Link, useNavigate } from 'react-router'
 
 import { caseDetail, projectDetail, projectEdit } from '@/app/paths'
-import { caseMetaParts, crumbName } from '../deal-detail/detail-domain'
-import { ActionButton, CaseNo, MetaLine } from '../deal-detail/ui'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { crumbName } from '../deal-detail/detail-domain'
+import { CaseNo } from '../deal-detail/ui'
 import type { DealCase } from '../../types'
 
 /**
- * 案件独立页页头：面包屑（项目 / 合同名 / 案件）＋ 案件全名主标题 ＋ 一行事实
- * （阶段 / 在办 / 案号 / 受理机构 / 收案 / 案由 / 标的 / 保全）＋ 动作区。
+ * 案件详情页页头：沿用 new-litigation-visualization 的 V8 顶栏语法——
+ * 返回箭头 + 宋体大标题（文件标题用宋体、正文黑体）+ 状态 pill + 一行 meta；
+ * 右侧动作按「主操作深色实底、次操作描边、低频收进 ⋯ 菜单」两层。
  *
- * 与项目页「安静页头」同一套语汇；差别是动作区只放**案件级**动作：
- * 生成文书 / 办理 / 关联前序 / 回到项目 / 编辑项目。项目级动作（建卷 / 开票 /
- * 归档）留在项目页，避免在某一审级上重复出现「建卷」入口。
+ * 设计纪律（visual-style.md）：
+ * - 平面，无阴影无渐变；层级靠字号、留白和 1px 线；
+ * - 状态只用中性灰点，只有真正的例外才给颜色；
+ * - 标题用宋体，正文保持无衬线。
  */
 export function CaseDetailHeader({
   c,
@@ -34,99 +43,134 @@ export function CaseDetailHeader({
   onLinkPrevious: () => void
 }) {
   const navigate = useNavigate()
-  const metaParts = caseMetaParts(c)
   return (
-    <header className="mb-4">
-      <nav className="mb-3.5 flex flex-wrap items-center gap-[7px] text-small text-muted-foreground">
+    <header className="mb-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-small text-muted-foreground">
+        <button
+          type="button"
+          onClick={() => {
+            if (contractId != null) void navigate(projectDetail(contractId))
+            else void navigate(-1)
+          }}
+          aria-label="返回"
+          title={contractId != null ? '回到所属项目' : '返回上一页'}
+          className="-ml-1 grid size-7 place-items-center rounded-ctl transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <ChevronLeft className="size-4" aria-hidden />
+        </button>
         <Link to="/projects" className="transition-colors hover:text-foreground">
           项目
         </Link>
-        <span>/</span>
+        <span className="text-border">/</span>
         {contractId != null ? (
           <Link
             to={projectDetail(contractId)}
             title={contractName}
-            className="max-w-full truncate transition-colors hover:text-foreground"
+            className="max-w-[28ch] truncate transition-colors hover:text-foreground"
           >
             {crumbName(contractName, 24)}
           </Link>
         ) : (
-          <span className="text-muted-foreground/70">无所属项目</span>
+          <span className="text-muted-foreground/60">无所属项目</span>
         )}
-        <span>/</span>
-        <span className="font-[550] text-foreground" title={rawName}>
-          {crumbName(rawName, 18)}
-        </span>
-      </nav>
+        <span className="text-border">/</span>
+        <span className="font-[550] text-foreground">{crumbName(rawName, 18)}</span>
+      </div>
 
-      <div className="flex flex-wrap items-start gap-[18px]">
-        <div className="min-w-0 flex-1 max-[680px]:basis-full">
-          <h1 className="text-display leading-[1.4] font-[760] tracking-[-0.022em] break-all max-[680px]:text-title">
+      <div className="mt-1.5 flex flex-wrap items-start gap-x-5 gap-y-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <h1
+            className="font-serif text-hero leading-[1.3] font-[700] tracking-[0.005em] break-all max-[680px]:text-display"
+            title={rawName}
+          >
             {rawName}
           </h1>
+          <span className="inline-flex flex-none items-center gap-1.5 rounded-pill bg-secondary px-2.5 py-[3px] text-small whitespace-nowrap text-secondary-foreground">
+            <span
+              aria-hidden
+              className={'size-[6px] rounded-full ' + (c.done ? 'bg-muted-foreground/50' : 'bg-status-blue')}
+            />
+            {c.done ? '已结' : '在办'}
+          </span>
+          {c.proc && <span className="text-lead font-[650] text-secondary-foreground">{c.proc}</span>}
+          {c.numbers.map((n) => (
+            <CaseNo key={n}>{n}</CaseNo>
+          ))}
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2 pt-1.5 max-[680px]:ml-0 max-[680px]:w-full max-[680px]:basis-full max-[680px]:pt-0">
-          {siblings.length > 0 && (
-            <select
-              aria-label="切换到同项目其他案件"
-              title="同项目其他案件：切换后直接打开那一案的独立页"
-              value=""
-              onChange={(e) => {
-                if (e.target.value) void navigate(caseDetail(Number(e.target.value), contractId))
-              }}
-              className="h-[27px] max-w-[220px] rounded-card border border-border bg-card px-2 text-meta text-secondary-foreground outline-none focus-visible:border-ring"
-            >
-              <option value="">同项目其他案件（{siblings.length}）</option>
-              {siblings.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.proc} · {s.name}
-                </option>
-              ))}
-            </select>
-          )}
-          <ActionButton dark sm title="按文书类型起草一份新文书，落进本案文件夹" onClick={onDraft}>
-            ＋ 生成文书
-          </ActionButton>
+
+        <div className="ml-auto flex flex-none flex-wrap items-center gap-2 max-[680px]:ml-0 max-[680px]:w-full">
           {onOpenActions && (
-            <ActionButton
-              sm
+            <button
+              type="button"
               onClick={onOpenActions}
               title="本案办理：一张网立案 / 申请担保 / 同步一张网案号 / 所函与用印"
+              className="h-[30px] rounded-card border border-border bg-card px-3 text-small font-[550] whitespace-nowrap text-secondary-foreground transition-colors hover:bg-secondary"
             >
               办理
-            </ActionButton>
+            </button>
           )}
-          <ActionButton sm onClick={onLinkPrevious} title="把本案接到它前面那一程的案件上（补录程序血缘）">
-            关联前序案件
-          </ActionButton>
-          {contractId != null && (
-            <>
-              <ActionButton sm to={projectDetail(contractId)} title="回到所属项目详情页">
-                回到项目
-              </ActionButton>
-              <ActionButton sm to={projectEdit(contractId)} title="编辑项目基本信息 / 收费 / 代理阶段">
-                编辑项目
-              </ActionButton>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={onDraft}
+            title="按文书类型起草一份新文书，落进本案文件夹"
+            className="h-[30px] rounded-card border border-foreground bg-foreground px-3 text-small font-[600] whitespace-nowrap text-background transition-opacity hover:opacity-85"
+          >
+            ＋ 生成文书
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                aria-label="更多案件操作"
+                title="更多操作"
+                className="grid size-[30px] place-items-center rounded-card border border-border bg-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+              >
+                <MoreHorizontal className="size-4" aria-hidden />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-[180px]">
+              <DropdownMenuItem onSelect={onLinkPrevious}>关联前序案件</DropdownMenuItem>
+              {contractId != null && (
+                <>
+                  <DropdownMenuItem asChild>
+                    <Link to={projectDetail(contractId)}>回到项目</Link>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link to={projectEdit(contractId)}>编辑项目</Link>
+                  </DropdownMenuItem>
+                </>
+              )}
+              {siblings.length > 0 && (
+                <>
+                  <DropdownMenuItem disabled className="text-meta text-muted-foreground">
+                    同项目其他案件
+                  </DropdownMenuItem>
+                  {siblings.map((s) => (
+                    <DropdownMenuItem key={s.id} asChild>
+                      <Link to={caseDetail(s.id, contractId)}>
+                        {s.proc} · {s.name}
+                      </Link>
+                    </DropdownMenuItem>
+                  ))}
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-        <span className="flex items-center gap-1 text-meta font-[550] whitespace-nowrap text-muted-foreground">
-          <span className={'size-[5px] rounded-full ' + (c.done ? 'bg-muted-foreground/50' : 'bg-status-blue')} />
-          {c.done ? '已结' : '在办'}
-        </span>
-        <span className="text-lead font-[730] tracking-[-0.015em] text-secondary-foreground">{c.proc}</span>
-        {c.numbers.map((n) => (
-          <CaseNo key={n}>{n}</CaseNo>
-        ))}
-        {c.groupName && <span className="text-meta text-muted-foreground/85">{c.groupName}</span>}
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-small text-muted-foreground tabular-nums">
+        {c.auth && <span className="font-[550] text-secondary-foreground">{c.auth}</span>}
+        {c.from && <span>收案 {c.from}</span>}
+        {c.cause && <span>{c.cause}</span>}
+        {c.target != null && c.target > 0 && <span>标的 {fmtTarget(c.target)}</span>}
+        {c.preserv != null && c.preserv > 0 && <span>保全 {fmtTarget(c.preserv)}</span>}
+        {c.groupName && <span className="text-muted-foreground/70">{c.groupName}</span>}
       </div>
-      <MetaLine
-        parts={metaParts}
-        className="mt-1 flex flex-wrap items-center text-small leading-[1.9] text-muted-foreground tabular-nums"
-      />
     </header>
   )
+}
+
+function fmtTarget(n: number): string {
+  return `¥${n.toLocaleString('zh-CN')}`
 }

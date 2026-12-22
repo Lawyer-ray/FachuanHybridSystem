@@ -22,7 +22,6 @@ vi.mock('../../api', async (importOriginal) => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
 import type { CaseListItem } from '../../types'
-import type { TimelineEntry } from '../deal-detail/detail-domain'
 import { CaseLogsPanel } from './CaseLogsPanel'
 import { CaseTemplatesCard } from './CaseTemplatesCard'
 
@@ -152,15 +151,13 @@ describe('CaseTemplatesCard', () => {
 })
 
 describe('CaseLogsPanel', () => {
-  const entries: TimelineEntry[] = [
-    { key: 'L42', date: '2025-04-02', text: '收到法院送达的开庭传票', who: '黄某', attN: 0, atts: [], n: 1, dates: ['2025-04-02'] },
-  ]
-
-  it('展示时间轴与编辑/删除入口；编辑保存调 updateCaseLog，删除调 deleteCaseLog', async () => {
+  it('展示时间线 + 事实表，编辑保存调 updateCaseLog，删除调 deleteCaseLog', async () => {
     const onChanged = vi.fn()
     api.updateCaseLog.mockResolvedValue(undefined)
     api.deleteCaseLog.mockResolvedValue(undefined)
-    wrap(<CaseLogsPanel raw={makeCase()} entries={entries} onOpenAttachment={vi.fn()} onChanged={onChanged} />)
+    wrap(<CaseLogsPanel raw={makeCase()} onOpenAttachment={vi.fn()} onChanged={onChanged} />)
+    expect(screen.getByRole('img', { name: '案件日志时间线' })).toBeTruthy()
+    expect(screen.getByText('收到法院送达的开庭传票')).toBeTruthy()
     fireEvent.click(screen.getByTitle('编辑这条日志'))
     fireEvent.change(screen.getByLabelText('日志内容'), { target: { value: '改后的内容' } })
     fireEvent.click(screen.getByRole('button', { name: /保存/ }))
@@ -172,14 +169,14 @@ describe('CaseLogsPanel', () => {
   })
 
   it('编辑态点取消退出编辑，不调接口', () => {
-    wrap(<CaseLogsPanel raw={makeCase()} entries={entries} onOpenAttachment={vi.fn()} onChanged={vi.fn()} />)
+    wrap(<CaseLogsPanel raw={makeCase()} onOpenAttachment={vi.fn()} onChanged={vi.fn()} />)
     fireEvent.click(screen.getByTitle('编辑这条日志'))
     fireEvent.click(screen.getByRole('button', { name: /取消/ }))
     expect(api.updateCaseLog).not.toHaveBeenCalled()
   })
 
-  it('没有日志时只显示空态时间轴', () => {
-    wrap(<CaseLogsPanel raw={makeCase({ logs: [] })} entries={[]} onOpenAttachment={vi.fn()} onChanged={vi.fn()} />)
-    expect(screen.getByText('还没有项目日志')).toBeTruthy()
+  it('没有日志时显示空态提示', () => {
+    wrap(<CaseLogsPanel raw={makeCase({ logs: [] })} onOpenAttachment={vi.fn()} onChanged={vi.fn()} />)
+    expect(screen.getByText(/还没有项目日志/)).toBeTruthy()
   })
 })
