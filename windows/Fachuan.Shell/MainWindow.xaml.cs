@@ -38,6 +38,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         Title = "法穿SI Copilot";
+        TrySetWindowIcon();
 
         _apiBaseUrl = TrimSlash(Environment.GetEnvironmentVariable("FACHUAN_API_BASE_URL") ?? "http://127.0.0.1:8002/api/v1");
         _webUrl = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL") ?? "http://127.0.0.1:5090";
@@ -56,6 +57,23 @@ public sealed partial class MainWindow : Window
     }
 
     private static string TrimSlash(string value) => value.TrimEnd('/');
+
+    /// <summary>Set the titlebar / taskbar icon explicitly (unpackaged WinUI ignores the exe icon in the titlebar).</summary>
+    private void TrySetWindowIcon()
+    {
+        try
+        {
+            var ico = System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "Fachuan.ico");
+            if (File.Exists(ico))
+            {
+                AppWindow.SetIcon(ico);
+            }
+        }
+        catch (Exception)
+        {
+            // icon is cosmetic; fall back to the default
+        }
+    }
 
     private static Brush Res(string key) => (Brush)Application.Current.Resources[key];
 
@@ -110,11 +128,8 @@ public sealed partial class MainWindow : Window
         LoginRoot.Visibility = Visibility.Collapsed;
         MainRoot.Visibility = Visibility.Visible;
         var name = user.RealName ?? user.Username;
-        UserLabel.Text = name;
-        UserAvatarText.Text = Initial(name);
         SidebarAvatar.Text = Initial(name);
         SidebarUserName.Text = name;
-        LogoutButton.Visibility = Visibility.Visible;
         ShowBotTab();
         _ = BootBotAsync();
     }
@@ -131,6 +146,7 @@ public sealed partial class MainWindow : Window
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
         WebPanel.Visibility = Visibility.Collapsed;
+        WebLogoutButton.Visibility = Visibility.Collapsed;
     }
 
     private void ShowWebTab()
@@ -139,6 +155,7 @@ public sealed partial class MainWindow : Window
         WebTabButton.IsChecked = true;
         BotPanel.Visibility = Visibility.Collapsed;
         WebPanel.Visibility = Visibility.Visible;
+        WebLogoutButton.Visibility = _user != null ? Visibility.Visible : Visibility.Collapsed;
         _ = EnsureWebAsync();
     }
 
