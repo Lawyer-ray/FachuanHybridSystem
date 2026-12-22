@@ -33,12 +33,21 @@ public sealed partial class MainWindow : Window
     private bool _dialogOpen;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
+    // Streaming fast path: per-bubble render state, keyed by message id (see PatchStreamingBubble).
+    private readonly Dictionary<string, StackPanel> _bubbleBodies = new();
+    private readonly Dictionary<string, TextBlock> _bubbleThinkingText = new();
+    private readonly Dictionary<string, string> _bubbleRenderedContent = new();
+    private readonly Dictionary<string, bool> _bubbleRenderedStreaming = new();
+    private readonly Dictionary<string, int> _bubbleCitationCount = new();
+    private readonly Dictionary<string, ProgressRing> _bubbleRing = new();
+    private string? _lastStreamingId;
 
     public MainWindow()
     {
         InitializeComponent();
         Title = "法穿SI Copilot";
         TrySetWindowIcon();
+        TryEnableMica();
 
         _apiBaseUrl = TrimSlash(Environment.GetEnvironmentVariable("FACHUAN_API_BASE_URL") ?? "http://127.0.0.1:8002/api/v1");
         _webUrl = Environment.GetEnvironmentVariable("FACHUAN_WEB_URL") ?? "http://127.0.0.1:5090";
@@ -57,6 +66,72 @@ public sealed partial class MainWindow : Window
     }
 
     private static string TrimSlash(string value) => value.TrimEnd('/');
+
+    /// <summary>
+    /// Win11 Fluent: Mica backdrop (Windows 11 22000+), light/dark theme following the
+    /// system, and the app content extending into the titlebar. Degrades silently on
+    /// Windows 10 where MicaBackdrop throws.
+    /// </summary>
+    private static void LogBackdrop(string msg)
+    {
+        try
+        {
+            var dir = System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "top.xlaw.fachuan");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(System.IO.Path.Combine(dir, "shell-crash.log"),
+                $"[{DateTime.Now:HH:mm:ss}] backdrop: {msg}\n");
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private void TryEnableMica()
+    {
+        try
+        {
+            // Follow system light/dark.
+            if (Content is FrameworkElement root)
+            {
+                root.RequestedTheme = ElementTheme.Default;
+            }
+            SystemBackdrop = new MicaBackdrop();
+            LogBackdrop("MicaBackdrop set");
+        }
+        catch (Exception e)
+        {
+            LogBackdrop("Mica failed: " + e.Message);
+        }
+        try
+        {
+            LogBackdrop("IsCustomizationSupported=" + Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported());
+            if (Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported())
+            {
+                var titleBar = AppWindow.TitleBar;
+                titleBar.ExtendsContentIntoTitleBar = true;
+                titleBar.PreferredHeightOption = Microsoft.UI.Windowing.TitleBarHeightOption.Tall;
+                titleBar.ButtonBackgroundColor = Colors.Transparent;
+                titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
+                // Caption buttons follow the system theme.
+                var t = Application.Current.RequestedTheme;
+                var fg = t == ApplicationTheme.Dark ? Colors.White : Colors.Black;
+                titleBar.ButtonForegroundColor = fg;
+                titleBar.ButtonHoverBackgroundColor = t == ApplicationTheme.Dark
+                    ? Windows.UI.Color.FromArgb(0x20, 255, 255, 255)
+                    : Windows.UI.Color.FromArgb(0x18, 0, 0, 0);
+                titleBar.ButtonHoverForegroundColor = fg;
+                // Drag regions: main top bar + login strip. SetTitleBar only accepts one element,
+                // so use the main top bar and let the login screen's strip stay non-draggable (still fine).
+                SetTitleBar(DragRegion);
+            }
+        }
+        catch (Exception)
+        {
+            // TitleBar customization not available; keep the system chrome.
+        }
+    }
 
     /// <summary>Set the titlebar / taskbar icon explicitly (unpackaged WinUI ignores the exe icon in the titlebar).</summary>
     private void TrySetWindowIcon()
@@ -159,6 +234,10 @@ public sealed partial class MainWindow : Window
         _ = EnsureWebAsync();
     }
 
+    private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab();
+
+    private void WebTabButton_Click(object sender, RoutedEventArgs e) => ShowWebTab();
+
     private async Task BootBotAsync()
     {
         await _store.LoadSessionsAsync();
@@ -170,10 +249,6 @@ public sealed partial class MainWindow : Window
         }
         RefreshAll();
     }
-
-    private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab();
-
-    private void WebTabButton_Click(object sender, RoutedEventArgs e) => ShowWebTab();
 
     // MARK: - Login handlers
 
@@ -238,7 +313,7 @@ public sealed partial class MainWindow : Window
         ShowLogin();
     }
 
-    private void DismissError_Click(object sender, RoutedEventArgs e)
+    private void DismissError_Click(InfoBar sender, object args)
     {
         _store.DismissError();
         RenderStatus();
@@ -278,6 +353,7 @@ public sealed partial class MainWindow : Window
         {
             if (evt == StoreEvent.Sessions) { RenderSessions(); RenderBackendCombo(); }
             if (evt == StoreEvent.Messages || evt == StoreEvent.StreamStarted || evt == StoreEvent.StreamFinished) RenderMessages();
+            if (evt == StoreEvent.StreamTick) PatchStreamingBubble();
             if (evt == StoreEvent.Approvals) RenderApprovals();
             if (evt == StoreEvent.Questions) RenderQuestions();
             RenderStatus();
@@ -358,15 +434,16 @@ public sealed partial class MainWindow : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // Active bar / running dot
-        var indicator = new TextBlock
+        // Active bar / running indicator (Fluent small progress ring while running)
+        FrameworkElement indicator;
+        if (session.TaskState is "running" or "pending")
         {
-            Text = session.TaskState is "running" or "pending" ? "●" : "",
-            FontSize = 9,
-            Foreground = Res("FachuanGreen"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-        };
+            indicator = new ProgressRing { IsActive = true, Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        }
+        else
+        {
+            indicator = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(Colors.Transparent), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        }
         Grid.SetColumn(indicator, 0);
         grid.Children.Add(indicator);
 
@@ -495,6 +572,13 @@ public sealed partial class MainWindow : Window
     private void RenderMessages()
     {
         MessagePanel.Children.Clear();
+        _bubbleBodies.Clear();
+        _bubbleThinkingText.Clear();
+        _bubbleRenderedContent.Clear();
+        _bubbleRenderedStreaming.Clear();
+        _bubbleCitationCount.Clear();
+        _bubbleRing.Clear();
+        _lastStreamingId = null;
         var messages = _store.Messages;
         if (messages.Count == 0)
         {
@@ -530,7 +614,78 @@ public sealed partial class MainWindow : Window
         }
 
         MessageScroller.UpdateLayout();
-        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null);
+        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+    }
+
+    /// <summary>Win11 feel: smooth scroll-to-bottom with built-in composition animation.</summary>
+    private void ScrollToBottom(bool animate)
+    {
+        if (MessageScroller.ScrollableHeight <= 0) return;
+        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: !animate);
+    }
+
+    /// <summary>
+    /// Streaming fast path (33ms coalesced): patch only the streaming bubble's markdown text
+    /// (plus thinking text) and scroll to bottom, instead of clearing and rebuilding the whole
+    /// transcript. Falls back to a full render when the bubble is not in the map (new turn,
+    /// completed turn, or first tick after session switch).
+    /// </summary>
+    private void PatchStreamingBubble()
+    {
+        CopilotMessage? streaming = null;
+        for (var i = _store.Messages.Count - 1; i >= 0; i--)
+        {
+            var m = _store.Messages[i];
+            if (m.Role == MessageRole.Assistant && m.Streaming) { streaming = m; break; }
+        }
+        if (streaming == null)
+        {
+            if (_lastStreamingId != null) RenderMessages();
+            return;
+        }
+        if (_lastStreamingId != streaming.Id)
+        {
+            // New turn: full render once, then fast-path the rest.
+            _lastStreamingId = streaming.Id;
+            RenderMessages();
+            return;
+        }
+        if (!_bubbleBodies.TryGetValue(streaming.Id, out var body))
+        {
+            RenderMessages();
+            return;
+        }
+
+        // Thinking text (cheap single-property set).
+        if (_bubbleThinkingText.TryGetValue(streaming.Id, out var thinkText)
+            && thinkText.Text != streaming.Thinking)
+        {
+            thinkText.Text = streaming.Thinking;
+        }
+
+        var rendered = _bubbleRenderedContent.TryGetValue(streaming.Id, out var rc) ? rc : "";
+        if (rendered != streaming.Content
+            || (_bubbleCitationCount.TryGetValue(streaming.Id, out var cc) && cc != streaming.Citations.Count))
+        {
+            if (string.IsNullOrEmpty(streaming.Content))
+            {
+                // Still empty: keep the spinner.
+            }
+            else
+            {
+                body.Children.Clear();
+                body.Children.Add(BuildMarkdownContent(streaming.Content, streaming.Citations, streaming.Streaming));
+                _bubbleRenderedContent[streaming.Id] = streaming.Content;
+                _bubbleCitationCount[streaming.Id] = streaming.Citations.Count;
+            }
+            // Content arrived → hide the initial spinner.
+            if (_bubbleRing.TryGetValue(streaming.Id, out var ring) && ring.Visibility == Visibility.Visible)
+            {
+                ring.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
     }
 
     private FrameworkElement BuildEmptyState()
@@ -567,8 +722,8 @@ public sealed partial class MainWindow : Window
 
         var cards = new (string Icon, string Label, string Prompt)[]
         {
-            ("📋", "今日待跟进", "我今天有哪些需要跟进的事项？"),
-            ("🗓", "到期期限", "近两周有哪些到期的期限？按紧急程度排一下。"),
+            ("\uE7C3", "今日待跟进", "我今天有哪些需要跟进的事项？"),
+            ("\uE787", "到期期限", "近两周有哪些到期的期限？按紧急程度排一下。"),
         };
         var grid = new Grid { MaxWidth = 420, Margin = new Thickness(0, 8, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -602,9 +757,8 @@ public sealed partial class MainWindow : Window
         {
             Content = "新建会话",
             HorizontalAlignment = HorizontalAlignment.Center,
-            Background = Res("FachuanPrimary"),
-            Foreground = Res("FachuanPrimaryForeground"),
-            CornerRadius = new CornerRadius(6),
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+            CornerRadius = new CornerRadius(8),
             Padding = new Thickness(16, 6, 16, 6),
             Margin = new Thickness(0, 4, 0, 0),
         };
@@ -616,7 +770,7 @@ public sealed partial class MainWindow : Window
     private static FrameworkElement BuildQuickCardContent(string icon, string label)
     {
         var sp = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        sp.Children.Add(new TextBlock { Text = icon, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
+        sp.Children.Add(new FontIcon { Glyph = icon, FontSize = 14, Foreground = Res("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center });
         sp.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Res("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center });
         return sp;
     }
@@ -637,7 +791,7 @@ public sealed partial class MainWindow : Window
         }
         if (!string.IsNullOrEmpty(m.PageHint))
         {
-            col.Children.Add(BuildChip($"📍 {m.PageHint}", clear: false, alignRight: true));
+            col.Children.Add(BuildIconChip("\uE707", m.PageHint!, alignRight: true));
         }
         if (m.Quote is { } quote && !string.IsNullOrEmpty(quote.Text))
         {
@@ -663,11 +817,11 @@ public sealed partial class MainWindow : Window
         }
         foreach (var r in m.Refs)
         {
-            col.Children.Add(BuildChip($"{(r.IsFolder ? "📁" : "📄")} {r.Name}", clear: false, alignRight: true));
+            col.Children.Add(BuildIconChip(r.IsFolder ? "\uE8B7" : "\uE7C3", r.Name, alignRight: true));
         }
         foreach (var a in m.AttachmentNames)
         {
-            col.Children.Add(BuildChip($"📎 {a}", clear: false, alignRight: true));
+            col.Children.Add(BuildIconChip("\uE723", a, alignRight: true));
         }
 
         if (!string.IsNullOrWhiteSpace(m.Content))
@@ -726,6 +880,38 @@ public sealed partial class MainWindow : Window
         return outer;
     }
 
+    private FrameworkElement BuildIconChip(string glyph, string text, bool alignRight)
+    {
+        return new Border
+        {
+            Background = Res("FachuanCard"),
+            BorderBrush = Res("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(6, 2, 6, 2),
+            HorizontalAlignment = alignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children =
+                {
+                    new FontIcon { Glyph = glyph, FontSize = 10, Foreground = Res("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock
+                    {
+                        Text = text,
+                        FontSize = 10,
+                        Foreground = Res("FachuanMutedForeground"),
+                        MaxLines = 1,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = 260,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                },
+            },
+        };
+    }
+
     private FrameworkElement BuildChip(string text, bool clear, bool alignRight)
     {
         return new Border
@@ -774,8 +960,17 @@ public sealed partial class MainWindow : Window
         }
 
         // Thinking expander
-        if (!string.IsNullOrEmpty(m.Thinking))
+        if (!string.IsNullOrEmpty(m.Thinking) || (m.Streaming && m.ThinkingDone == false && m.Thinking.Length == 0))
         {
+            var thinkBody = new TextBlock
+            {
+                Text = m.Thinking,
+                FontSize = 12,
+                Foreground = Res("FachuanMutedForeground"),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Padding = new Thickness(0, 4, 0, 0),
+            };
             var exp = new Expander
             {
                 IsExpanded = !m.ThinkingDone,
@@ -787,32 +982,40 @@ public sealed partial class MainWindow : Window
                     FontSize = 11,
                     Foreground = Res("FachuanMutedForeground"),
                 },
-                Content = new TextBlock
-                {
-                    Text = m.Thinking,
-                    FontSize = 12,
-                    Foreground = Res("FachuanMutedForeground"),
-                    TextWrapping = TextWrapping.Wrap,
-                    IsTextSelectionEnabled = true,
-                    Padding = new Thickness(0, 4, 0, 0),
-                },
+                Content = thinkBody,
             };
             col.Children.Add(exp);
+            if (m.Streaming) _bubbleThinkingText[m.Id] = thinkBody;
         }
 
+        // Body container is stable for the whole streaming turn: PatchStreamingBubble
+        // swaps only its child instead of rebuilding the transcript.
+        var bodyPanel = new StackPanel { Spacing = 6 };
+        ProgressRing? leadRing = null;
         if (!string.IsNullOrEmpty(m.Content))
         {
-            col.Children.Add(BuildMarkdownContent(m.Content, m.Citations, m.Streaming));
+            bodyPanel.Children.Add(BuildMarkdownContent(m.Content, m.Citations, m.Streaming));
+            _bubbleRenderedContent[m.Id] = m.Content;
+            _bubbleCitationCount[m.Id] = m.Citations.Count;
         }
-        else if (m.Streaming && string.IsNullOrEmpty(m.Thinking))
+        else if (m.Streaming)
         {
-            col.Children.Add(new TextBlock
+            leadRing = new ProgressRing
             {
-                Text = "● ● ●",
-                FontSize = 12,
-                Foreground = Res("FachuanMutedForeground"),
+                IsActive = true,
+                Width = 16,
+                Height = 16,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 4, 0, 4),
-            });
+            };
+            bodyPanel.Children.Add(leadRing);
+        }
+        col.Children.Add(bodyPanel);
+        if (m.Streaming)
+        {
+            _bubbleBodies[m.Id] = bodyPanel;
+            _bubbleRenderedStreaming[m.Id] = true;
+            if (leadRing != null) _bubbleRing[m.Id] = leadRing;
         }
 
         if (m.Failed)
@@ -1236,13 +1439,21 @@ public sealed partial class MainWindow : Window
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
         Button IconButton(string glyph, string tip, Action onClick, bool active = false)
         {
+            var icon = new FontIcon
+            {
+                Glyph = glyph,
+                FontSize = 13,
+                Foreground = active ? Res("FachuanBlueFg") : Res("FachuanMutedForeground"),
+            };
             var b = new Button
             {
-                Content = new TextBlock { Text = glyph, FontSize = 12, Foreground = active ? Res("FachuanBlueFg") : Res("FachuanMutedForeground") },
+                Content = icon,
                 Background = new SolidColorBrush(Colors.Transparent),
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(6, 3, 6, 3),
+                Padding = new Thickness(7, 4, 7, 4),
                 CornerRadius = new CornerRadius(4),
+                MinWidth = 0,
+                MinHeight = 0,
             };
             ToolTipService.SetToolTip(b, tip);
             b.Click += (_, _) => onClick();
@@ -1254,26 +1465,26 @@ public sealed partial class MainWindow : Window
             var canRegenerate = m.FinishReason is null or "ok" or "degraded";
             if (canRegenerate)
             {
-                row.Children.Add(IconButton("↻", "重生成", () => _ = _store.RegenerateAsync(sid, "regenerate")));
+                row.Children.Add(IconButton("\uE72C", "重生成", () => _ = _store.RegenerateAsync(sid, "regenerate")));
             }
             var canContinue = m.Truncated || m.FinishReason is "cancelled" or "error";
             if (canContinue)
             {
-                row.Children.Add(IconButton("↪", "继续写", () => _ = _store.RegenerateAsync(sid, "continue")));
+                row.Children.Add(IconButton("\uE72A", "继续写", () => _ = _store.RegenerateAsync(sid, "continue")));
             }
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-            row.Children.Add(IconButton("⧉", "复制 Markdown", () =>
+            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () =>
             {
                 CopyText(m.Content);
             }));
-            row.Children.Add(IconButton("T", "复制纯文本", () => CopyText(MarkdownInline.ToPlainText(m.Content))));
+            row.Children.Add(IconButton("\uE77F", "复制纯文本", () => CopyText(MarkdownInline.ToPlainText(m.Content))));
         }
         if (m.ServerId is { } rateId)
         {
-            row.Children.Add(IconButton("👍", "赞", () => _ = _store.RateAsync(rateId, m.Rating == "up" ? "none" : "up"), m.Rating == "up"));
-            row.Children.Add(IconButton("👎", "踩", () => _ = _store.RateAsync(rateId, m.Rating == "down" ? "none" : "down"), m.Rating == "down"));
+            row.Children.Add(IconButton("\uE8E1", "赞", () => _ = _store.RateAsync(rateId, m.Rating == "up" ? "none" : "up"), m.Rating == "up"));
+            row.Children.Add(IconButton("\uE8E0", "踩", () => _ = _store.RateAsync(rateId, m.Rating == "down" ? "none" : "down"), m.Rating == "down"));
         }
         row.Children.Add(new TextBlock
         {
@@ -1297,9 +1508,9 @@ public sealed partial class MainWindow : Window
         var expanded = state is ToolState.Running or ToolState.Paused;
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-        var chevron = new TextBlock { Text = expanded ? "▾" : "▸", FontSize = 10, Foreground = Res("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center };
+        var chevron = new FontIcon { Glyph = expanded ? "\uE70D" : "\uE76C", FontSize = 10, Foreground = Res("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center };
         header.Children.Add(chevron);
-        header.Children.Add(new TextBlock { Text = StateGlyph(state), FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = ToneBrush(tone) });
+        header.Children.Add(new FontIcon { Glyph = StateGlyph(state), FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Foreground = ToneBrush(tone) });
         header.Children.Add(new TextBlock { Text = name, FontSize = 11, FontWeight = FontWeights.Medium, Foreground = Res("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 280, TextTrimming = TextTrimming.CharacterEllipsis });
         header.Children.Add(new TextBlock { Text = stateText, FontSize = 10, Foreground = ToneBrush(tone), VerticalAlignment = VerticalAlignment.Center });
         if (!string.IsNullOrEmpty(duration))
@@ -1366,20 +1577,20 @@ public sealed partial class MainWindow : Window
         {
             expanded = !expanded;
             body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            chevron.Text = expanded ? "▾" : "▸";
+            chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
         };
         return container;
     }
 
     private static string StateGlyph(ToolState state) => state switch
     {
-        ToolState.Preparing => "◌",
-        ToolState.Running => "◐",
-        ToolState.Paused => "⏸",
-        ToolState.Ok => "✓",
-        ToolState.Error => "✕",
-        ToolState.Stopped => "⊘",
-        _ => "•",
+        ToolState.Preparing => "\uE9D5",   // Clock
+        ToolState.Running => "\uE9D5",     // Clock (running)
+        ToolState.Paused => "\uE769",      // Pause
+        ToolState.Ok => "\uE73E",          // CheckMark
+        ToolState.Error => "\uE711",       // Cancel
+        ToolState.Stopped => "\uE71A",     // Stop
+        _ => "\uE915",
     };
 
     private Brush ToneBrush(string tone) => tone switch
@@ -1405,24 +1616,21 @@ public sealed partial class MainWindow : Window
         foreach (var m in run) list.Children.Add(BuildToolRow(m));
 
         var panel = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 700 };
+        var groupChevron = new FontIcon { Glyph = "\uE76C", FontSize = 10, Foreground = Res("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center };
+        var groupLabel = new TextBlock { Text = summary, FontSize = 11, Foreground = Res("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center };
         var header = new Button
         {
-            Content = new TextBlock
-            {
-                Text = $"▸ {summary}",
-                FontSize = 11,
-                Foreground = Res("FachuanMutedForeground"),
-            },
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { groupChevron, groupLabel } },
             Background = new SolidColorBrush(Colors.Transparent),
             BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
+            Padding = new Thickness(2, 2, 2, 2),
         };
         var expanded = false;
         header.Click += (_, _) =>
         {
             expanded = !expanded;
             list.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-            if (header.Content is TextBlock tb) tb.Text = $"{(expanded ? "▾" : "▸")} {summary}";
+            groupChevron.Glyph = expanded ? "\uE70D" : "\uE76C";
         };
         panel.Children.Add(header);
         panel.Children.Add(list);
@@ -1440,8 +1648,8 @@ public sealed partial class MainWindow : Window
         var total = _store.ContextTotalTokens;
         ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
         var err = _store.LastError;
-        ErrorLabel.Text = err ?? "";
-        ErrorBanner.Visibility = string.IsNullOrEmpty(err) ? Visibility.Collapsed : Visibility.Visible;
+        ErrorBanner.Message = err ?? "";
+        ErrorBanner.IsOpen = !string.IsNullOrEmpty(err);
         StreamingIndicator.Visibility = _store.IsStreaming ? Visibility.Visible : Visibility.Collapsed;
         SendButton.Content = _store.IsStreaming ? "停止" : "发送";
         CompactButton.IsEnabled = !_store.IsStreaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
