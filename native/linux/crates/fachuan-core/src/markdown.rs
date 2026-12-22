@@ -764,7 +764,7 @@ fn main() {}
     }
 
     #[test]
-    fn inline_unbalanced_and_quadruple_delimiters_keep_legacy_output() {
+    fn inline_unbalanced_triple_delimiter_keeps_legacy_output() {
         // 边界固化：未配对的 `***a** b*` 保持现状（不误判成整段粗斜体）。
         let spans = parse_inline("***a** b*", None);
         assert_eq!(
@@ -774,9 +774,20 @@ fn main() {}
                 InlineSpan::plain(" b*", InlineStyle::Normal),
             ]
         );
-        // 边界固化：`****x****` 不得 panic 或死循环。
+    }
+
+    #[test]
+    fn inline_quadruple_delimiters_terminate_without_panicking() {
+        // 边界固化：4 连分隔符语义未定义（改前是整段字面量），只要求不 panic/不死循环：
+        // 三连分支命中后首段为粗斜体，最后一个 `*` 落为正文。
         let spans = parse_inline("****x****", None);
-        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("*x", InlineStyle::BoldItalic),
+                InlineSpan::plain("*", InlineStyle::Normal),
+            ]
+        );
     }
 
     #[test]
