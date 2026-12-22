@@ -841,7 +841,8 @@ impl MessageList {
             }
         }
 
-        let citations_changed = live.citations.borrow().len() != message.citations.len();
+        // 整段比较（Citation 已实现 PartialEq）：同长度换引用也算变化，chip 与块基线才会刷新（UX-221）。
+        let citations_changed = *live.citations.borrow() != message.citations;
         if citations_changed {
             live.citations.replace(message.citations.clone());
             self.fill_citations(&live.citations_box, &message.citations);
@@ -1939,12 +1940,18 @@ fn content_fingerprint(text: &str) -> u64 {
 }
 
 fn message_digest(message: &CopilotMessage) -> String {
-    // 引用按 `(cite_no, name)` 拼串再取指纹：同长度换一条引用也要触发重绘（UX-220）。
+    // 引用按 `(cite_no, kind, name, page, clause)` 拼串再取指纹：同长度换引用或只换定位信息
+    // （页码/条款）也要触发重绘（UX-220 / UX-221）。
     let citations_fingerprint = content_fingerprint(
         &message
             .citations
             .iter()
-            .map(|citation| format!("{}:{};", citation.cite_no, citation.name))
+            .map(|citation| {
+                format!(
+                    "{}:{}:{}:{:?}:{:?};",
+                    citation.cite_no, citation.kind, citation.name, citation.page, citation.clause
+                )
+            })
             .collect::<String>(),
     );
     format!(
@@ -2127,6 +2134,23 @@ mod tests {
             message_digest(&with_citation),
             message_digest(&citation_replaced)
         );
+
+        // 同 cite_no / name，只换定位信息（page）也必须让 digest 变化（UX-221）。
+        let citation_page = |page: Option<i32>| Citation {
+            cite_no: 1,
+            name: "民法典".to_string(),
+            page,
+            ..Citation::default()
+        };
+        let page_one = CopilotMessage {
+            citations: vec![citation_page(Some(1))],
+            ..base.clone()
+        };
+        let page_two = CopilotMessage {
+            citations: vec![citation_page(Some(2))],
+            ..base.clone()
+        };
+        assert_ne!(message_digest(&page_one), message_digest(&page_two));
 
         // 无变化时 digest 保持稳定，避免无谓重绘。
         assert_eq!(message_digest(&base), message_digest(&base.clone()));
