@@ -188,8 +188,14 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<SessionStats> SessionStatsAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromResult(new SessionStats { OutputTokens = 10, InputTokens = 20 });
 
-    public Task<CompactReceipt> CompactAsync(string sessionId, CancellationToken ct = default) =>
-        Task.FromResult(new CompactReceipt { Compacted = true });
+    public TaskCompletionSource? CompactGate { get; set; }
+    public CompactReceipt? CompactReceiptOverride { get; set; }
+
+    public async Task<CompactReceipt> CompactAsync(string sessionId, CancellationToken ct = default)
+    {
+        if (CompactGate is { } gate) await gate.Task.WaitAsync(ct);
+        return CompactReceiptOverride ?? new CompactReceipt { Compacted = true };
+    }
 
     public async IAsyncEnumerable<SseFrame> RegenerateAsync(string sessionId, long fromMessageId, string mode, string? agent,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)

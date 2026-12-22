@@ -1,3 +1,4 @@
+using System.Reflection;
 using Fachuan.Core;
 using Xunit;
 
@@ -751,5 +752,340 @@ public class CopilotStoreTests
         Assert.Equal("s-1", store.ActiveSessionId);
         Assert.Null(store.LastError);
         Assert.Equal(200, store.Messages.Count);
+    }
+
+    [Fact]
+    public async Task Send_CreateSessionAwait_UserSwitches_AbandonsSendAndKeepsUserSession()
+    {
+        var api = new FakeCopilotApi();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "S1历史" },
+        };
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, auth, new DraftStorage(path));
+        await store.LoadSessionsAsync();
+        store.SetDraftText("待发内容");
+        store.FlushDraft();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.CreateSessionGate = gate;
+        var send = store.SendAsync("待发内容");
+        await WaitUntil(() => api.CreateSessionCalled);
+        Assert.True(store.IsSubmitting);
+        // User picks an existing session while CreateSession is still awaiting.
+        await store.SelectSessionAsync("s-1");
+        gate.SetResult();
+        Assert.False(await send);
+        Assert.Equal("s-1", store.ActiveSessionId);
+        Assert.False(store.IsStreaming);
+        Assert.False(store.IsSubmitting);
+        Assert.Equal("S1历史", Assert.Single(store.Messages).Content);
+        Assert.DoesNotContain(store.Messages, m => m.Content.Contains("待发内容"));
+        Assert.Null(api.LastSentMessage);
+        Assert.Equal("待发内容", new DraftStorage(path).Get(null));
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task Upload_CreateSessionAwait_UserSwitches_KeepsSelectionAndDropsAttachment()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.CreateSessionGate = gate;
+        var upload = store.UploadAttachmentAsync("a.pdf", "application/pdf", new byte[] { 1 });
+        await WaitUntil(() => api.CreateSessionCalled);
+        await store.SelectSessionAsync("s-1");
+        gate.SetResult();
+        Assert.Null(await upload);
+        Assert.Equal("s-1", store.ActiveSessionId);
+        Assert.False(store.IsUploadingAttachment);
+        Assert.Empty(store.GetAttachmentsSnapshot());
+        lock (api.UploadGates) Assert.Empty(api.UploadCalls);
+    }
+
+    [Fact]
+    public async Task Send_WhileUploadInFlight_ReturnsFalseAndKeepsDraft()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        await store.SelectSessionAsync("s-1");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.UploadGate = gate;
+        var upload = store.UploadAttachmentAsync("a.pdf", "application/pdf", new byte[] { 1 });
+        await WaitUntil(() => { lock (api.UploadGates) return api.UploadCalls.Count == 1; });
+        store.SetDraftText("hello");
+        Assert.False(await store.SendAsync("hello"));
+        Assert.True(store.IsUploadingAttachment);
+        Assert.Equal("hello", store.DraftText);
+        Assert.Null(api.LastSentMessage);
+        gate.SetResult();
+        Assert.NotNull(await upload);
+        Assert.Single(store.GetAttachmentsSnapshot());
+    }
+
+    [Fact]
+    public async Task Send_ConcurrentCallers_OnlyOneEntersGate()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Stream.Add(Frame("done", e => { e.MessageId = 1; e.FinishReason = "ok"; }));
+        await store.SelectSessionAsync("s-1");
+        using var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8).Select(i => Task.Run(async () =>
+        {
+            start.Wait();
+            return await store.SendAsync("msg-" + i);
+        })).ToArray();
+        start.Set();
+        var results = await Task.WhenAll(tasks);
+        Assert.Equal(1, results.Count(x => x));
+        Assert.True(store.IsStreaming);
+        api.StreamGate.TrySetResult();
+        await WaitUntil(() => !store.IsStreaming);
+        Assert.Equal(2, store.Messages.Count); // one accepted turn only (user + assistant)
+    }
+
+    [Fact]
+    public async Task Regenerate_ConcurrentCallers_OnlyOneEntersGate()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 1, Role = "user", Content = "原问题" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 2, Role = "assistant", Content = "旧回答" });
+        api.RegenerateStream.Add(Frame("done", e => { e.MessageId = 3; e.FinishReason = "ok"; }));
+        await store.SelectSessionAsync("s-1");
+        using var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        {
+            start.Wait();
+            return await store.RegenerateAsync(2);
+        })).ToArray();
+        start.Set();
+        var results = await Task.WhenAll(tasks);
+        Assert.Equal(1, results.Count(x => x));
+        await WaitUntil(() => !store.IsStreaming);
+        Assert.Single(api.RegenerateCalls);
+    }
+
+    [Fact]
+    public async Task Compact_ConcurrentCallers_OnlyOneEntersGate()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        await store.SelectSessionAsync("s-1");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.CompactGate = gate;
+        using var start = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+        {
+            start.Wait();
+            return await store.CompactAsync();
+        })).ToArray();
+        start.Set();
+        await WaitUntil(() => store.IsCompacting);
+        Assert.False(await store.CompactAsync());
+        gate.SetResult();
+        var results = await Task.WhenAll(tasks);
+        Assert.Equal(1, results.Count(x => x));
+        Assert.False(store.IsCompacting);
+    }
+
+    [Fact]
+    public async Task ApplyFrame_StaleGeneration_DoesNotMutateNewerStream()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 2, Role = "user", Content = "B1" },
+        };
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("old-Q"));
+        var oldGen = (long)typeof(CopilotStore).GetField("_streamGeneration", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(store)!;
+        var oldBubble = store.Messages.Last().Id;
+        await store.SelectSessionAsync("s-2");
+        Assert.False(store.IsStreaming);
+        var newGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.StreamGate = newGate;
+        api.Stream.Clear();
+        Assert.True(await store.SendAsync("new-Q"));
+        Assert.True(store.IsStreaming);
+        // Invoke ApplyFrame directly with the superseded generation + old session id: it must
+        // re-check under the lock and drop the frame instead of writing into s-2's live turn.
+        var staleDone = Frame("done", e => { e.FinishReason = "ok"; e.ContextUsedTokens = 999; e.ContextTotalTokens = 1000; });
+        var apply = typeof(CopilotStore).GetMethod("ApplyFrame", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        apply.Invoke(store, new object[] { staleDone, "s-1", oldBubble, oldGen });
+        Assert.True(store.IsStreaming);
+        Assert.Equal("", store.LastTurnOutcome);
+        Assert.Null(store.ContextUsedTokens);
+        Assert.Null(store.ContextTotalTokens);
+        newGate.SetResult();
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task PumpFinally_StaleSessionId_DoesNotClearNewerStream()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 2, Role = "user", Content = "B1" },
+        };
+        await store.SelectSessionAsync("s-2");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.StreamGate = gate;
+        api.Stream.Clear();
+        Assert.True(await store.SendAsync("new-Q"));
+        // Wait until the real pump is parked on the gate before clearing it for the stale pump.
+        await WaitUntil(() => api.LastSentMessage == "new-Q");
+        await Task.Delay(30);
+        var gen = (long)typeof(CopilotStore).GetField("_streamGeneration", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(store)!;
+        var ctsField = typeof(CopilotStore).GetField("_streamCts", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var currentCts = (CancellationTokenSource)ctsField.GetValue(store)!;
+        api.StreamGate = null;
+        var pump = typeof(CopilotStore).GetMethod("PumpStreamAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var staleCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken.None);
+        var task = (Task)pump.Invoke(store, new object?[] { "s-1", "old", null, "k", Guid.NewGuid().ToString(), gen, staleCts })!;
+        await task;
+        // Same generation value but a non-active session must not clear the newer stream's flags.
+        Assert.True(store.IsStreaming);
+        Assert.Same(currentCts, ctsField.GetValue(store));
+        Assert.Equal("", store.LastTurnOutcome);
+        gate.SetResult();
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task Delete_ActiveStreamingSession_FencesOldPumpAndSelectsNext()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 3, Role = "user", Content = "B1" },
+        };
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.StreamGate = gate;
+        Assert.True(await store.SendAsync("hello"));
+        Assert.True(store.IsStreaming);
+        await store.DeleteSessionAsync("s-1");
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.False(store.IsStreaming);
+        Assert.Equal("B1", Assert.Single(store.Messages).Content);
+        gate.TrySetResult();
+        await Task.Delay(30);
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.Equal("B1", Assert.Single(store.Messages).Content);
+        Assert.False(store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task Dispose_WhileCreateSessionPending_DoesNotStartPumpOrTouchDraft()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        var store = new CopilotStore(api, auth, new DraftStorage(path));
+        store.SetDraftText("草稿");
+        store.FlushDraft();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.CreateSessionGate = gate;
+        var send = store.SendAsync("hello");
+        await WaitUntil(() => api.CreateSessionCalled);
+        store.Dispose();
+        gate.SetResult();
+        Assert.False(await send);
+        Assert.Null(store.ActiveSessionId);
+        Assert.False(store.IsStreaming);
+        Assert.False(store.IsSubmitting);
+        Assert.Null(api.LastSentMessage);
+        Assert.Equal("草稿", new DraftStorage(path).Get(null));
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task Dispose_DuringHistoryLoad_DoesNotApplyHistory()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "A1" },
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-1"] = gate;
+        var select = store.SelectSessionAsync("s-1");
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-1"); });
+        store.Dispose();
+        gate.SetResult();
+        await select;
+        Assert.Empty(store.Messages);
+    }
+
+    [Fact]
+    public void Dispose_IgnoresLaterDraftWritesFromOldStore()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        var store = new CopilotStore(api, auth, new DraftStorage(path));
+        store.SetDraftText("before");
+        store.FlushDraft();
+        store.Dispose();
+        store.SetDraftText("after");
+        store.FlushDraft();
+        Assert.Equal("before", new DraftStorage(path).Get(null));
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task Stress_SwitchingSessionWhileStreaming_DoesNotLeakOldTurnState()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "A1" },
+        };
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 2, Role = "user", Content = "B1" },
+        };
+        for (var i = 0; i < 40; i++)
+        {
+            api.Stream.Clear();
+            api.Stream.Add(Frame("delta", e => e.Content = "X"));
+            api.Stream.Add(Frame("done", e =>
+            {
+                e.FinishReason = "ok";
+                e.ContextUsedTokens = 999;
+                e.ContextTotalTokens = 1000;
+            }));
+            await store.SelectSessionAsync("s-1");
+            Assert.True(await store.SendAsync("q" + i));
+            var switchTask = Task.Run(() => store.SelectSessionAsync("s-2"));
+            await switchTask;
+            await WaitUntil(() => !store.IsStreaming && store.ActiveSessionId == "s-2");
+            await Task.Delay(5);
+            Assert.Equal("s-2", store.ActiveSessionId);
+            Assert.Equal("B1", Assert.Single(store.Messages).Content);
+            Assert.Null(store.ContextUsedTokens);
+            Assert.Null(store.ContextTotalTokens);
+        }
     }
 }
