@@ -31,6 +31,8 @@ public static class WebBridge
 
     private const string Template = """
     (function () {
+      // Only the top-level document may install the auth bridge (don't run inside iframes).
+      try { if (window.top !== window) { return; } } catch (e) { return; }
       try { localStorage.setItem('api_base_url', __API_BASE_LITERAL__); } catch (e) {}
       try {
         var cookies = document.cookie.split('; ');

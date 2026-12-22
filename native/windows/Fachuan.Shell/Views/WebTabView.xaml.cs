@@ -27,6 +27,7 @@ public sealed partial class WebTabView : UserControl
     private bool _autoReloadedAfterCrash;
     private string? _bootstrapScriptId;
     private string? _pendingUrl;
+    private CoreWebView2Environment? _environment;
 
     public event Action? LogoutFromWebRequested;
 
@@ -77,11 +78,12 @@ public sealed partial class WebTabView : UserControl
         try
         {
             if (WebView.CoreWebView2 == null) return;
+            // Mark first: even if the script/cookie calls throw, the next login must navigate home.
+            _needsNavigate = true;
             WebView.CoreWebView2.CookieManager.DeleteAllCookies();
             await WebView.CoreWebView2.ExecuteScriptAsync(
                 "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
             WebView.CoreWebView2.Navigate("about:blank");
-            _needsNavigate = true;
         }
         catch (Exception ex)
         {
@@ -136,30 +138,29 @@ public sealed partial class WebTabView : UserControl
             {
                 runtimeVersion = CoreWebView2Environment.GetAvailableBrowserVersionString();
             }
-            catch (WebView2RuntimeNotFoundException)
+            catch (Exception ex)
             {
-                ShowError("未检测到 WebView2 Runtime，请安装 Microsoft Edge WebView2 Runtime 后重试。");
-                return;
-            }
-            catch (Exception)
-            {
+                // The WinRT projection has no WebView2RuntimeNotFoundException type; missing runtime
+                // surfaces as an HRESULT (ERROR_FILE_NOT_FOUND / REGDB_E_CLASSNOTREG).
+                if (ex.HResult == unchecked((int)0x80070002) || ex.HResult == unchecked((int)0x80040154))
+                {
+                    ShowError("未检测到 WebView2 Runtime，请安装 Microsoft Edge WebView2 Runtime 后重试。");
+                    return;
+                }
                 runtimeVersion = "";
             }
 
             var userDataDir = Path.Combine(AppLogger.AppDataDirectory, "webview2");
             Directory.CreateDirectory(userDataDir);
-            // A browser-process crash leaves the old WebView2 dead; Microsoft.UI.Xaml.Controls.WebView2.Close()
-            // releases the controller so EnsureCoreWebView2Async can create a fresh one.
-            try
+            // Reuse one Environment across retries: EnsureCoreWebView2Async rejects a different
+            // Environment instance once the control is initialized, and WebView2.Close() would make
+            // the control permanently unusable (RO_E_CLOSED). After BrowserProcessExited the control
+            // nulls CoreWebView2 itself and re-creates with the same Environment.
+            _environment ??= await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
+            if (WebView.CoreWebView2 == null)
             {
-                if (!_eventsAttached && WebView.CoreWebView2 != null) WebView.Close();
+                await WebView.EnsureCoreWebView2Async(_environment);
             }
-            catch (Exception)
-            {
-                // Best-effort cleanup.
-            }
-            var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, userDataDir, null);
-            await WebView.EnsureCoreWebView2Async(env);
 
             var core = WebView.CoreWebView2;
             core.Settings.IsStatusBarEnabled = false;
@@ -173,6 +174,13 @@ public sealed partial class WebTabView : UserControl
                 _eventsAttached = true;
             }
 
+            // Re-registering after a partial failure would leave two copies of the bootstrap script.
+            if (!string.IsNullOrEmpty(_bootstrapScriptId))
+            {
+                try { core.RemoveScriptToExecuteOnDocumentCreated(_bootstrapScriptId); }
+                catch (Exception) { }
+                _bootstrapScriptId = null;
+            }
             _bootstrapScriptId = await core.AddScriptToExecuteOnDocumentCreatedAsync(WebBridge.BootstrapScript(_apiBaseUrl));
             await PushTokensAsync();
             _ready = true;
@@ -185,7 +193,8 @@ public sealed partial class WebTabView : UserControl
         catch (Exception ex)
         {
             _ready = false;
-            _eventsAttached = false;
+            // Do NOT clear _eventsAttached: events subscribed on an existing CoreWebView2 stay
+            // valid, and clearing the flag would double-subscribe on the next retry.
             AppLogger.Error("web", "WebView2 init failed", ex);
             ShowError($"WebView2 初始化失败：{ex.Message}");
         }
@@ -205,7 +214,6 @@ public sealed partial class WebTabView : UserControl
         var tokens = await _auth.CurrentTokensAsync();
         if (tokens == null) return;
         _needsNavigate = false;
-        _autoReloadedAfterCrash = false;
         await NavigateAsync(_webUrl);
     }
 
@@ -213,7 +221,13 @@ public sealed partial class WebTabView : UserControl
     {
         if (_ready && WebView.CoreWebView2 != null)
         {
-            _needsNavigate = true;
+            var source = WebView.CoreWebView2.Source;
+            if (!_needsNavigate && !string.IsNullOrEmpty(source) && source != "about:blank")
+            {
+                // Reload the current route instead of dropping the user back to the web home page.
+                try { WebView.CoreWebView2.Reload(); } catch (Exception) { }
+                return;
+            }
             await NavigateHomeIfNeededAsync();
             if (_needsNavigate)
             {
@@ -298,6 +312,7 @@ public sealed partial class WebTabView : UserControl
         if (args.IsSuccess)
         {
             _autoReloadedAfterCrash = false;
+            WebErrorPanel.Visibility = Visibility.Collapsed;
             return;
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
@@ -315,6 +330,10 @@ public sealed partial class WebTabView : UserControl
             {
                 case CoreWebView2ProcessFailedKind.RenderProcessExited:
                 case CoreWebView2ProcessFailedKind.FrameRenderProcessExited:
+                    if (kind == CoreWebView2ProcessFailedKind.FrameRenderProcessExited && !FailedFrameIsAppOrigin(args))
+                    {
+                        break; // third-party iframe crash: don't reload the whole page
+                    }
                     if (_autoReloadedAfterCrash)
                     {
                         ShowError("Web 内容进程反复异常退出，请点击重试。");
@@ -333,6 +352,22 @@ public sealed partial class WebTabView : UserControl
                     break;
             }
         });
+    }
+
+    private bool FailedFrameIsAppOrigin(CoreWebView2ProcessFailedEventArgs args)
+    {
+        try
+        {
+            foreach (var frame in args.FrameInfosForFailedProcess)
+            {
+                if (IsAllowedWebUrl(frame.Source)) return true;
+            }
+            return false;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private void ShowError(string message)
@@ -386,6 +421,13 @@ public sealed partial class WebTabView : UserControl
     /// <summary>Process bridge messages in arrival order (WebView2 guarantees order per page).</summary>
     private async Task HandleWebMessageSerializedAsync(string rawJson)
     {
+        // A refresh can wait on a slow network; don't hold the gate so logout/tokenUpdate aren't
+        // head-of-line blocked behind it.
+        if (IsRefreshMessage(rawJson))
+        {
+            await HandleWebMessageAsync(rawJson);
+            return;
+        }
         await _messageGate.WaitAsync();
         try
         {
@@ -394,6 +436,23 @@ public sealed partial class WebTabView : UserControl
         finally
         {
             _messageGate.Release();
+        }
+    }
+
+    private static bool IsRefreshMessage(string rawJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("type", out var t)
+                && t.ValueKind == JsonValueKind.String
+                && t.GetString() == "refresh";
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
