@@ -1,4 +1,5 @@
 mod a11y;
+mod actions;
 mod app;
 mod bot_tab;
 mod composer;

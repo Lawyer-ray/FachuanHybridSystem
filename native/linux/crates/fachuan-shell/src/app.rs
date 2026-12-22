@@ -19,6 +19,7 @@ use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
 
+use crate::actions;
 use crate::bot_tab::BotTab;
 use crate::dialogs;
 use crate::login_view::LoginView;
@@ -790,6 +791,35 @@ fn open_settings_for_ui(ui: &Rc<UiRefs>) {
     });
 }
 
+/// 执行窗口级快捷键动作：键位解析在 `actions`，这里只落到 UI 副作用上。
+fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
+    use actions::AppAction;
+    match action {
+        AppAction::NewDraft => {
+            ui.main_stack.set_visible_child_name("bot");
+            ui.bot_tab.new_draft_in_current_scope();
+        }
+        AppAction::FocusSearch => {
+            ui.main_stack.set_visible_child_name("bot");
+            ui.bot_tab.focus_search();
+        }
+        AppAction::ToggleSidebar => {
+            ui.main_stack.set_visible_child_name("bot");
+            ui.bot_tab.toggle_sidebar();
+        }
+        AppAction::ShowBot => {
+            ui.main_stack.set_visible_child_name("bot");
+        }
+        AppAction::ShowWeb => {
+            ui.main_stack.set_visible_child_name("web");
+            ui.ensure_web_tab();
+        }
+        AppAction::OpenSettings => open_settings_for_ui(ui),
+        AppAction::ShowShortcuts => dialogs::open_shortcuts_dialog(&ui.window),
+        AppAction::Quit => ui.window.close(),
+    }
+}
+
 fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let window = libadwaita::ApplicationWindow::new(app);
     window.set_title(Some("法穿SI Copilot"));
@@ -1001,7 +1031,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             });
     }
 
-    // Keyboard shortcuts: Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+1/2, Ctrl+,, Ctrl+?/F1, Ctrl+Q.
+    // 窗口级快捷键：键位表与解析都在 `actions`（单一真源），这里只做分发。
     {
         let weak = Rc::downgrade(&ui);
         let key_controller = gtk4::EventControllerKey::new();
@@ -1010,54 +1040,15 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             let Some(ui) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if key == gtk4::gdk::Key::F1 {
-                dialogs::open_shortcuts_dialog(&ui.window);
-                return glib::Propagation::Stop;
-            }
-            if !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-                || state.contains(gtk4::gdk::ModifierType::ALT_MASK)
-            {
+            // 模态 AdwDialog 打开时抑制窗口级快捷键（对话框内 Esc/关闭仍可用）。
+            if ui.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
-            match key {
-                gtk4::gdk::Key::n | gtk4::gdk::Key::N if ui.in_main.get() => {
-                    ui.main_stack.set_visible_child_name("bot");
-                    ui.bot_tab.new_draft_in_current_scope();
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::k | gtk4::gdk::Key::K if ui.in_main.get() => {
-                    ui.main_stack.set_visible_child_name("bot");
-                    ui.bot_tab.focus_search();
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::b | gtk4::gdk::Key::B if ui.in_main.get() => {
-                    ui.main_stack.set_visible_child_name("bot");
-                    ui.bot_tab.toggle_sidebar();
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::_1 if ui.in_main.get() => {
-                    ui.main_stack.set_visible_child_name("bot");
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::_2 if ui.in_main.get() => {
-                    ui.main_stack.set_visible_child_name("web");
-                    ui.ensure_web_tab();
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::comma => {
-                    open_settings_for_ui(&ui);
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::question => {
-                    dialogs::open_shortcuts_dialog(&ui.window);
-                    glib::Propagation::Stop
-                }
-                gtk4::gdk::Key::q | gtk4::gdk::Key::Q => {
-                    ui.window.close();
-                    glib::Propagation::Stop
-                }
-                _ => glib::Propagation::Proceed,
-            }
+            let Some(action) = actions::dispatch_key(key, state, ui.in_main.get()) else {
+                return glib::Propagation::Proceed;
+            };
+            dispatch_action(&ui, action);
+            glib::Propagation::Stop
         });
         window.add_controller(key_controller);
     }

@@ -8,6 +8,7 @@ use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 use libadwaita::prelude::*;
 
+use crate::actions;
 use crate::app::AppContext;
 use crate::settings::Appearance;
 
@@ -371,19 +372,10 @@ pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
     toolbar.add_top_bar(&libadwaita::HeaderBar::new());
 
     let page = libadwaita::PreferencesPage::new();
-    let sections: [(&str, &[(&str, &str)]); 3] = [
-        (
-            "导航与窗口",
-            &[
-                ("新建对话", "Ctrl + N"),
-                ("搜索会话", "Ctrl + K"),
-                ("折叠 / 展开侧栏", "Ctrl + B"),
-                ("切换到 Bot / Web", "Ctrl + 1 / Ctrl + 2"),
-                ("打开设置", "Ctrl + ,"),
-                ("快捷键帮助", "Ctrl + ? 或 F1"),
-                ("退出应用", "Ctrl + Q"),
-            ],
-        ),
+
+    // 「导航与窗口」直接由 `actions::ACCELS` 生成（与窗口级按键控制器同一真源，不在这里重复字面量）。
+    // 下面两组是输入框/附件级快捷键：不经过窗口级按键控制器，因此未纳入 ACCELS，保留本地字面量。
+    let local_sections: [(&str, &[(&str, &str)]); 2] = [
         (
             "输入框",
             &[
@@ -401,13 +393,26 @@ pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
         ),
     ];
 
-    for (title, rows) in sections {
+    let mut sections: Vec<(&str, Vec<(&str, String)>)> = vec![(
+        actions::GROUP_NAVIGATION,
+        actions::shortcut_rows(actions::GROUP_NAVIGATION),
+    )];
+    for (title, rows) in local_sections {
+        sections.push((
+            title,
+            rows.iter()
+                .map(|(action, keys)| (*action, keys.to_string()))
+                .collect(),
+        ));
+    }
+
+    for (title, rows) in &sections {
         let group = libadwaita::PreferencesGroup::new();
         group.set_title(title);
         for (action, keys) in rows {
             let row = libadwaita::ActionRow::new();
             row.set_title(action);
-            let badge = gtk4::Label::new(Some(keys));
+            let badge = gtk4::Label::new(Some(keys.as_str()));
             badge.add_css_class("chip");
             badge.add_css_class("chip-meta");
             badge.set_valign(Align::Center);
