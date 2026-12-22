@@ -35,6 +35,8 @@ public sealed class AppSettings
     public bool NotificationsEnabled { get; set; } = true;
     public string? LastServerUrl { get; set; }
     public bool SidebarCollapsed { get; set; }
+    /// <summary>Last visible tab ("bot" or "web"); null = default Bot.</summary>
+    public string? ActiveTab { get; set; }
     public WindowPlacementState? WindowPlacement { get; set; }
 
     /// <summary>Loads settings on a worker thread so the caller can overlap the disk read with XAML parsing.</summary>
@@ -57,6 +59,17 @@ public sealed class AppSettings
         catch (Exception ex)
         {
             AppLogger.Warn("settings", $"Failed to load settings.json: {ex.GetType().Name}");
+            // Keep the broken file for diagnostics instead of silently overwriting it on next Save.
+            try
+            {
+                var backup = SettingsPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Move(SettingsPath, backup, overwrite: true);
+                AppLogger.Warn("settings", $"Backed up corrupt settings to {Path.GetFileName(backup)}");
+            }
+            catch (Exception)
+            {
+                // Best-effort backup.
+            }
         }
 
         // Migrate legacy files if present.

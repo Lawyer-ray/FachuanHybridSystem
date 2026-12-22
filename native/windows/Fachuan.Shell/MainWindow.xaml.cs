@@ -396,7 +396,9 @@ public sealed partial class MainWindow : Window
 
         var name = string.IsNullOrWhiteSpace(user.RealName) ? user.Username : user.RealName!;
         SidebarView.SetUser(name, Initial(name));
-        ShowBotTab();
+        // Restore the last-used tab (WebView host is created lazily on demand; tokens are ready here).
+        if (_settings.ActiveTab == "web") ShowWebTab();
+        else ShowBotTab();
         BotView.FocusComposer();
         AppLogger.Checkpoint("main_shown", Program.ElapsedMs);
         if (_pendingNotification is { } pending)
@@ -430,7 +432,7 @@ public sealed partial class MainWindow : Window
         AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
     }
 
-    private void ShowBotTab()
+    private void ShowBotTab(bool persist = false)
     {
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
@@ -442,9 +444,10 @@ public sealed partial class MainWindow : Window
         }
         AppTitleBar.IsPaneToggleButtonVisible = true;
         try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
+        if (persist) PersistActiveTab("bot");
     }
 
-    private void ShowWebTab()
+    private void ShowWebTab(bool persist = false)
     {
         BotTabButton.IsChecked = false;
         WebTabButton.IsChecked = true;
@@ -454,10 +457,18 @@ public sealed partial class MainWindow : Window
         AppTitleBar.IsPaneToggleButtonVisible = false;
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         web.Activate();
+        if (persist) PersistActiveTab("web");
     }
 
-    private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab();
-    private void WebTabButton_Click(object sender, RoutedEventArgs e) => ShowWebTab();
+    private void PersistActiveTab(string tab)
+    {
+        if (_settings.ActiveTab == tab) return;
+        _settings.ActiveTab = tab;
+        _settings.Save();
+    }
+
+    private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab(persist: true);
+    private void WebTabButton_Click(object sender, RoutedEventArgs e) => ShowWebTab(persist: true);
 
     private void AppTitleBar_PaneToggleRequested(TitleBar sender, object args) => ToggleSidebar();
 
@@ -674,13 +685,13 @@ public sealed partial class MainWindow : Window
     private void AccelTabBot_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible) ShowBotTab();
+        if (MainRoot.Visibility == Visibility.Visible) ShowBotTab(persist: true);
     }
 
     private void AccelTabWeb_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         args.Handled = true;
-        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab();
+        if (MainRoot.Visibility == Visibility.Visible) ShowWebTab(persist: true);
     }
 
     private void AccelSettings_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
