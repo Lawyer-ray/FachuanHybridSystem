@@ -8,23 +8,48 @@
             <ResourceDictionary.MergedDictionaries>
                 <controls:XamlControlsResources />
             </ResourceDictionary.MergedDictionaries>
-            <!-- Design tokens mapped from frontend/src/index.css (light theme). -->
+
+            <!-- Design tokens mapped from frontend/src/index.css + apple Theme.swift (light theme). -->
             <SolidColorBrush x:Key="FachuanBackground" Color="#FAFAFA" />
             <SolidColorBrush x:Key="FachuanForeground" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanCard" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanCardForeground" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanMuted" Color="#F4F4F5" />
             <SolidColorBrush x:Key="FachuanMutedForeground" Color="#71717A" />
             <SolidColorBrush x:Key="FachuanBorder" Color="#E4E4E7" />
+            <SolidColorBrush x:Key="FachuanBorderLight" Color="#F4F4F5" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanSecondary" Color="#F4F4F5" />
             <SolidColorBrush x:Key="FachuanDestructive" Color="#EF4444" />
-            <SolidColorBrush x:Key="FachuanUserBubble" Color="#E8E8EC" />
+            <SolidColorBrush x:Key="FachuanSidebar" Color="#F6F6F7" />
+            <SolidColorBrush x:Key="FachuanSidebarHover" Color="#ECECEE" />
+            <SolidColorBrush x:Key="FachuanSidebarActive" Color="#E6E6E9" />
+
+            <!-- Status tones: main / bg / fg (light) -->
+            <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
+            <SolidColorBrush x:Key="FachuanGreenBg" Color="#F0FDF4" />
+            <SolidColorBrush x:Key="FachuanGreenFg" Color="#15803D" />
+            <SolidColorBrush x:Key="FachuanYellow" Color="#EAB308" />
+            <SolidColorBrush x:Key="FachuanYellowBg" Color="#FEFCE8" />
+            <SolidColorBrush x:Key="FachuanYellowFg" Color="#A16207" />
+            <SolidColorBrush x:Key="FachuanRed" Color="#EF4444" />
+            <SolidColorBrush x:Key="FachuanRedBg" Color="#FEF2F2" />
+            <SolidColorBrush x:Key="FachuanRedFg" Color="#B91C1C" />
+            <SolidColorBrush x:Key="FachuanBlue" Color="#2563EB" />
+            <SolidColorBrush x:Key="FachuanBlueBg" Color="#EFF6FF" />
+            <SolidColorBrush x:Key="FachuanBlueFg" Color="#1D4ED8" />
+            <SolidColorBrush x:Key="FachuanPurple" Color="#7C3AED" />
+            <SolidColorBrush x:Key="FachuanPurpleBg" Color="#F3E8FF" />
+            <SolidColorBrush x:Key="FachuanPurpleFg" Color="#6D28D9" />
+
+            <!-- Legacy aliases used by earlier code -->
+            <SolidColorBrush x:Key="FachuanUserBubble" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanAssistantBubble" Color="#FFFFFF" />
             <SolidColorBrush x:Key="FachuanToolBubble" Color="#F4F4F5" />
-            <SolidColorBrush x:Key="FachuanSidebar" Color="#F4F4F5" />
-            <SolidColorBrush x:Key="FachuanSidebarActive" Color="#E4E4E7" />
-            <SolidColorBrush x:Key="FachuanSuccess" Color="#16A34A" />
+            <SolidColorBrush x:Key="FachuanSuccess" Color="#22C55E" />
             <SolidColorBrush x:Key="FachuanWarning" Color="#D97706" />
+
             <FontFamily x:Key="FachuanMono">Cascadia Mono,Consolas,monospace</FontFamily>
         </ResourceDictionary>
     </Application.Resources>

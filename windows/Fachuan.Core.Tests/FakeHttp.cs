@@ -123,4 +123,27 @@ internal sealed class FakeCopilotApi : ICopilotApi
 
     public Task<CompactReceipt> CompactAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromResult(new CompactReceipt { Compacted = true });
+
+    public async IAsyncEnumerable<SseFrame> RegenerateAsync(string sessionId, long fromMessageId, string mode, string? agent,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+    {
+        RegenerateCalls.Add((fromMessageId, mode));
+        foreach (var frame in RegenerateStream)
+        {
+            ct.ThrowIfCancellationRequested();
+            yield return frame;
+            await Task.Yield();
+        }
+    }
+
+    public List<(long FromMessageId, string Mode)> RegenerateCalls { get; } = new();
+    public List<SseFrame> RegenerateStream { get; } = new();
+
+    public Task<AbortReceipt> SteerAsync(string sessionId, string message, CancellationToken ct = default)
+    {
+        SteerCalls.Add(message);
+        return Task.FromResult(new AbortReceipt { Success = true, Disposition = "queued" });
+    }
+
+    public List<string> SteerCalls { get; } = new();
 }

@@ -24,6 +24,8 @@ public interface ICopilotApi
     Task<AttachmentReceipt> UploadAttachmentAsync(string sessionId, string filename, string mime, byte[] data, CancellationToken ct = default);
     Task<SessionStats> SessionStatsAsync(string sessionId, CancellationToken ct = default);
     Task<CompactReceipt> CompactAsync(string sessionId, CancellationToken ct = default);
+    IAsyncEnumerable<SseFrame> RegenerateAsync(string sessionId, long fromMessageId, string mode, string? agent, CancellationToken ct = default);
+    Task<AbortReceipt> SteerAsync(string sessionId, string message, CancellationToken ct = default);
 }
 
 public sealed class LiveCopilotApi : ICopilotApi
@@ -133,6 +135,53 @@ public sealed class LiveCopilotApi : ICopilotApi
         await _client.PostEmptyAsync<CompactReceipt>($"agent/sessions/{sessionId}/compact", ct)
         ?? throw FachuanException.InvalidResponse("compact 响应为空");
 
+    public async Task<AbortReceipt> SteerAsync(string sessionId, string message, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?> { ["message"] = message };
+        return await _client.PostAsync<AbortReceipt>($"agent/sessions/{sessionId}/steer", body, ct)
+               ?? throw FachuanException.InvalidResponse("steer 响应为空");
+    }
+
+    public async IAsyncEnumerable<SseFrame> RegenerateAsync(
+        string sessionId, long fromMessageId, string mode, string? agent,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?>
+        {
+            ["from_message_id"] = fromMessageId,
+            ["mode"] = mode,
+        };
+        if (!string.IsNullOrEmpty(agent)) body["agents"] = new[] { agent };
+        var json = JsonSerializer.Serialize(body, FachuanJson.Options);
+        var url = _client.BuildUrl($"agent/sessions/{sessionId}/regenerate");
+        var access = await _client.TokenStore.AccessTokenAsync(ct);
+        using var response = await OpenStreamAsync(url, json, access, ct);
+        var stream = await response.Content.ReadAsStreamAsync(ct);
+        var decoder = new SseDecoder();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            int read;
+            try
+            {
+                read = await stream.ReadAsync(buffer, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e) when (e is IOException or HttpRequestException)
+            {
+                throw FachuanException.Network(e.Message);
+            }
+            if (read == 0) break;
+            var chunk = new byte[read];
+            Buffer.BlockCopy(buffer, 0, chunk, 0, read);
+            foreach (var frame in decoder.Push(chunk)) yield return frame;
+        }
+        foreach (var frame in decoder.Finish()) yield return frame;
+    }
+
     // MARK: - SSE
 
     public async IAsyncEnumerable<SseFrame> SendMessageAsync(
@@ -223,5 +272,83 @@ public sealed class LiveCopilotApi : ICopilotApi
             return resp;
         }
         throw FachuanException.Unauthorized();
+    }
+}
+
+/// <summary>Scope options (contracts + cases) for the session sidebar scope picker.</summary>
+public sealed class ScopeOptionsApi
+{
+    private sealed class ContractListPage
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("items")]
+        public List<ContractItem> Items { get; set; } = new();
+    }
+
+    private sealed class ContractItem
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("id")] public long? Id { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("name")] public string Name { get; set; } = "";
+        [System.Text.Json.Serialization.JsonPropertyName("status")] public string? Status { get; set; }
+    }
+
+    private sealed class CaseItem
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("id")] public long? Id { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("name")] public string Name { get; set; } = "";
+        [System.Text.Json.Serialization.JsonPropertyName("status")] public string? Status { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("contract_id")] public long? ContractId { get; set; }
+    }
+
+    public static async Task<List<ScopeOption>> FetchAsync(ApiClient client, CancellationToken ct = default)
+    {
+        var options = new List<ScopeOption>();
+        try
+        {
+            var page = await client.GetAsync<ContractListPage>("contracts/contracts",
+                new Dictionary<string, string>
+                {
+                    ["page_size"] = "200",
+                    ["slim"] = "true",
+                    ["include_facets"] = "false",
+                }, ct);
+            foreach (var item in page?.Items ?? new List<ContractItem>())
+            {
+                if (item.Id is not { } id) continue;
+                options.Add(new ScopeOption
+                {
+                    Id = $"contract:{id}",
+                    Kind = "contract",
+                    Name = item.Name,
+                    ContractId = id,
+                    Status = item.Status,
+                });
+            }
+        }
+        catch (FachuanException)
+        {
+            // Failure of one endpoint must not block the other.
+        }
+        try
+        {
+            var cases = await client.GetAsync<List<CaseItem>>("cases/cases",
+                new Dictionary<string, string> { ["slim"] = "true", ["limit"] = "200" }, ct);
+            foreach (var item in cases ?? new List<CaseItem>())
+            {
+                if (item.Id is not { } id) continue;
+                options.Add(new ScopeOption
+                {
+                    Id = $"case:{id}",
+                    Kind = "case",
+                    Name = item.Name,
+                    ContractId = item.ContractId,
+                    Status = item.Status,
+                });
+            }
+        }
+        catch (FachuanException)
+        {
+            // ignore
+        }
+        return options;
     }
 }
