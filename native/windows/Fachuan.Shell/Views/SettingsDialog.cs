@@ -380,8 +380,21 @@ public static class SettingsDialog
             DefaultButton = ContentDialogButton.Close,
         };
         dialog.ActualThemeChanged += (_, _) => RefreshThemeBrushes();
+        // High-contrast toggles don't change ActualTheme; listen to the system theme event too so
+        // code-built brushes inside an open Settings dialog repaint instead of keeping stale colors.
+        Action systemThemeHandler = RefreshThemeBrushes;
+        theme.SystemThemeChanged += systemThemeHandler;
         dialogRef = dialog;
-        if (await dialogs.ShowAsync(dialog, focusFallback) != ContentDialogResult.Secondary) return;
+        ContentDialogResult result;
+        try
+        {
+            result = await dialogs.ShowAsync(dialog, focusFallback);
+        }
+        finally
+        {
+            theme.SystemThemeChanged -= systemThemeHandler;
+        }
+        if (result != ContentDialogResult.Secondary) return;
 
         // Confirm only after the settings dialog has closed: DialogService holds its semaphore for
         // the whole lifetime of a dialog, so nesting ShowAsync here would show the confirm late.

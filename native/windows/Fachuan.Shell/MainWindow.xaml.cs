@@ -855,6 +855,16 @@ public sealed partial class MainWindow : Window
             // Clicking an approval toast re-opens a dialog the user deferred earlier.
             BotView.ReopenPendingDialogs();
         }
+        else if (activation.Kind == "chat" && _store != null
+            && !string.IsNullOrEmpty(activation.SessionId)
+            && activation.SessionId != _store.ActiveSessionId)
+        {
+            // A completion toast refers to a specific session: jump back to it so "已生成完成"
+            // lands on the right transcript instead of whatever session is currently open.
+            if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+            var sessionId = activation.SessionId;
+            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
+        }
         App.ActivateExistingWindow();
     }
 
