@@ -24,6 +24,7 @@ pub fn js_string_literal(value: &str) -> String {
 ///    the native `AuthManager` single-flight refresh via the `nativeAuth` bridge.
 /// `nonce` 是原生生成、每次主框架导航轮换的 per-document nonce：脚本先把它包进
 /// `nativeAuth.postMessage`，原生侧校验不符即丢弃消息（UX-208）。
+/// nonce 对主框架脚本可见（同源即信任边界），只挡跨源子帧。
 pub fn bootstrap_script(api_base: &str, nonce: &str) -> String {
     let template = r#"(function () {
   var __fachuanNonce = __NONCE_LITERAL__;
@@ -240,6 +241,8 @@ mod tests {
         assert!(script.contains("\"nonce-abc\""));
         assert!(script.contains("msg.__nonce = __fachuanNonce"));
         assert!(script.contains("Object.defineProperty(__bridge, 'postMessage'"));
+        assert!(script.contains("configurable: false"));
+        assert!(script.contains("writable: false"));
         assert!(script.contains("http://127.0.0.1:8002/api/v1"));
     }
 
