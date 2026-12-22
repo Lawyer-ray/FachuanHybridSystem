@@ -104,6 +104,8 @@ public sealed class CopilotStore : IDisposable
     public SessionStats? Stats { get; private set; }
     public bool IsCompacting { get; private set; }
     private int _uploadingCount;
+    private volatile bool _disposed;
+    private readonly HashSet<string> _inflightDecisions = new(StringComparer.Ordinal);
     private bool _draftDirty;
     public bool IsUploadingAttachment => Volatile.Read(ref _uploadingCount) > 0;
     public string? RegeneratingId { get; private set; }
@@ -196,6 +198,7 @@ public sealed class CopilotStore : IDisposable
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
                 sessionId = created.SessionId;
+                if (sessionId != ActiveSessionId && ActiveSessionId != null) return null; // user switched while creating
                 ActiveSessionId = sessionId;
                 await LoadSessionsAsync(ct);
             }
@@ -278,6 +281,13 @@ public sealed class CopilotStore : IDisposable
         // Always persist any pending draft first: a same-session reload (Reload button / duplicate
         // click) must not overwrite the in-memory dirty draft with the older on-disk copy.
         FlushDraft();
+        if (previous == sessionId && IsStreaming)
+        {
+            // Reloading the session that is currently streaming would clear Messages and orphan the
+            // live bubble (old pump would keep streaming into nothing, then announce completion).
+            // Defer the reload until the turn ends instead of destroying the in-flight answer.
+            return;
+        }
         if (previous != sessionId)
         {
             // Always bump the generation on a real switch (even if the done frame already cleared
@@ -320,7 +330,16 @@ public sealed class CopilotStore : IDisposable
             if (request != Interlocked.Read(ref _historyRequest)) return;
             lock (_lock)
             {
-                Messages = Transcript.HistoryToMessages(rows);
+                var fresh = Transcript.HistoryToMessages(rows);
+                // A send started while history was loading already appended optimistic bubbles
+                // (ServerId == null): keep them at the tail instead of overwriting them with the
+                // stale server transcript.
+                var local = Messages.Where(m => m.ServerId == null).ToList();
+                if (local.Count > 0)
+                {
+                    fresh.AddRange(local);
+                }
+                Messages = fresh;
                 HasMoreHistory = rows.Count >= 200;
                 var session = Sessions.FirstOrDefault(x => x.SessionId == sessionId);
                 if (session != null)
@@ -630,8 +649,17 @@ public sealed class CopilotStore : IDisposable
             var active = ActiveSessionId;
             lock (_lock)
             {
-                Approvals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
-                Questions = questions.Where(q => active == null || q.SessionId == active).ToList();
+                // Keep cards delivered by the live SSE stream while this pull was in flight: merge
+                // the snapshot with any existing pending ids instead of replacing them.
+                var fetchedApprovals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
+                var fetchedIds = fetchedApprovals.Select(a => a.ApprovalId).ToHashSet(StringComparer.Ordinal);
+                fetchedApprovals.AddRange(Approvals.Where(a => !fetchedIds.Contains(a.ApprovalId)));
+                Approvals = fetchedApprovals;
+
+                var fetchedQuestions = questions.Where(q => active == null || q.SessionId == active).ToList();
+                var fetchedQuestionIds = fetchedQuestions.Select(q => q.QuestionId).ToHashSet(StringComparer.Ordinal);
+                fetchedQuestions.AddRange(Questions.Where(q => !fetchedQuestionIds.Contains(q.QuestionId)));
+                Questions = fetchedQuestions;
             }
             Raise(StoreEvent.Approvals);
             Raise(StoreEvent.Questions);
@@ -649,6 +677,10 @@ public sealed class CopilotStore : IDisposable
 
     public async Task ApproveAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
     {
+        lock (_lock)
+        {
+            if (!_inflightDecisions.Add("a:" + approvalId)) return; // double-click / duplicate submit
+        }
         try
         {
             var result = await _api.DecideApprovalAsync(approvalId, approved, reason, ct);
@@ -669,10 +701,18 @@ public sealed class CopilotStore : IDisposable
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
+        finally
+        {
+            lock (_lock) _inflightDecisions.Remove("a:" + approvalId);
+        }
     }
 
     public async Task AnswerAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
     {
+        lock (_lock)
+        {
+            if (!_inflightDecisions.Add("q:" + questionId)) return; // double-click / duplicate submit
+        }
         try
         {
             var result = await _api.AnswerQuestionAsync(questionId, answers, skipped, ct);
@@ -692,6 +732,10 @@ public sealed class CopilotStore : IDisposable
         {
             SetError(e.Message);
             Raise(StoreEvent.Error);
+        }
+        finally
+        {
+            lock (_lock) _inflightDecisions.Remove("q:" + questionId);
         }
     }
 
@@ -724,7 +768,7 @@ public sealed class CopilotStore : IDisposable
         {
             attachments = PendingAttachments.ToList();
         }
-        if ((trimmed.Length == 0 && attachments.Count == 0) || IsStreaming || IsSubmitting) return false;
+        if ((trimmed.Length == 0 && attachments.Count == 0) || IsStreaming || IsSubmitting || IsUploadingAttachment) return false;
 
         IsSubmitting = true;
         SetError(null);
@@ -735,8 +779,13 @@ public sealed class CopilotStore : IDisposable
             if (string.IsNullOrEmpty(sessionId))
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
+                if (_disposed)
+                {
+                    IsSubmitting = false;
+                    return false;
+                }
                 sessionId = created.SessionId;
-                ActiveSessionId = sessionId;
+                if (ActiveSessionId == null) ActiveSessionId = sessionId; // don't override a session the user picked while awaiting
                 // The message is being sent: drop any leftover no-session draft so it cannot
                 // resurface later on a fresh account or empty session list.
                 _drafts.Clear(null);
@@ -828,12 +877,13 @@ public sealed class CopilotStore : IDisposable
         }
         catch (OperationCanceledException)
         {
-            // User stopped or navigated: settle the bubble without an error.
-            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
+            // User stopped or navigated: settle the bubble without an error. A done frame may have
+            // already set the terminal outcome; never flip a completed turn back to cancelled.
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e)
         {
@@ -1048,11 +1098,11 @@ public sealed class CopilotStore : IDisposable
         }
         catch (OperationCanceledException)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration)) LastTurnOutcome = "cancelled";
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
         }
         catch (FachuanException e)
         {
@@ -1115,14 +1165,18 @@ public sealed class CopilotStore : IDisposable
     public async Task<bool> CompactAsync(CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
-        if (string.IsNullOrEmpty(sessionId) || IsCompacting) return false;
+        if (string.IsNullOrEmpty(sessionId) || IsCompacting || IsStreaming) return false;
         IsCompacting = true;
         Raise(StoreEvent.Status);
         try
         {
             var receipt = await _api.CompactAsync(sessionId, ct);
-            if (receipt.ContextUsedTokens is { } used) ContextUsedTokens = used;
-            if (receipt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+            // Drop a stale compaction result if the user switched sessions while it was running.
+            if (ActiveSessionId == sessionId)
+            {
+                if (receipt.ContextUsedTokens is { } used) ContextUsedTokens = used;
+                if (receipt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+            }
             return receipt.Compacted;
         }
         catch (FachuanException e)
@@ -1159,6 +1213,7 @@ public sealed class CopilotStore : IDisposable
         try
         {
             var stats = await _api.SessionStatsAsync(sessionId, ct);
+            if (ActiveSessionId != sessionId) return; // switched sessions while loading
             Stats = stats;
             Raise(StoreEvent.Status);
         }
@@ -1203,6 +1258,7 @@ public sealed class CopilotStore : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         FlushDraft();
         Interlocked.Increment(ref _streamGeneration);
         try { _tickTimer?.Dispose(); } catch (ObjectDisposedException) { }

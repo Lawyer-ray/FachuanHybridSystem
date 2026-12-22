@@ -109,6 +109,73 @@ public class AuthTests
     }
 
     [Fact]
+    public async Task SingleFlight_NonRotatingRefresh_StillSendsOneRequest()
+    {
+        // Server returns the SAME refresh token (no rotation): waiting callers must still reuse the
+        // result instead of issuing a second refresh request.
+        long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = Jwt(exp - 10), Refresh = "r1" });
+        var refreshCount = 0;
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var http = new FakeHttp(async (req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/token/refresh"))
+            {
+                Interlocked.Increment(ref refreshCount);
+                await gate.Task;
+                return FakeHttp.Json(200, $"{{\"access\":\"{Jwt(exp)}\",\"refresh\":\"r1\"}}");
+            }
+            return FakeHttp.Json(404, "{}");
+        });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+        var tasks = Enumerable.Range(0, 4).Select(_ => auth.RefreshTokensAsync()).ToArray();
+        await Task.Delay(50);
+        gate.SetResult();
+        var results = await Task.WhenAll(tasks);
+        Assert.Equal(1, refreshCount);
+        Assert.All(results, p => Assert.Equal("r1", p.Refresh));
+    }
+
+    [Fact]
+    public async Task LogoutAndRefreshCommit_AreOrdered_TokenNeverResurrects()
+    {
+        // Slow Save on the credential store: refresh commits (Save) while logout runs in between;
+        // after both finish the store must be empty and the last notification must be null.
+        long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+        var store = new SlowSaveCredentialStore();
+        store.Save(new TokenPair { Access = Jwt(exp - 10), Refresh = "r1" });
+        var http = new FakeHttp((req, _) => FakeHttp.Json(200, $"{{\"access\":\"{Jwt(exp)}\",\"refresh\":\"r2\"}}"));
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+        var pairs = new List<TokenPair?>();
+        auth.TokenChanged += pair => pairs.Add(pair);
+        var refresh = auth.RefreshTokensAsync();
+        store.BlockNextSave();
+        await Task.Delay(30);
+        await auth.LogoutAsync();
+        store.ReleaseSave();
+        try { await refresh; } catch (FachuanException) { }
+        Assert.Null(store.Load());
+        Assert.NotEmpty(pairs);
+        Assert.Null(pairs[^1]);
+    }
+
+    private sealed class SlowSaveCredentialStore : ICredentialStore
+    {
+        private readonly MemoryCredentialStore _inner = new();
+        private TaskCompletionSource? _saveGate;
+        public void BlockNextSave() => _saveGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void ReleaseSave() => _saveGate?.TrySetResult();
+        public TokenPair? Load() => _inner.Load();
+        public void Save(TokenPair tokens)
+        {
+            if (_saveGate is { } gate) { gate.Task.Wait(2000); _saveGate = null; }
+            _inner.Save(tokens);
+        }
+        public void Clear() => _inner.Clear();
+    }
+
+    [Fact]
     public async Task UnauthorizedRefreshClearsStoreOnlyWhenSameRefresh()
     {
         long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;

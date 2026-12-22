@@ -76,8 +76,11 @@ public sealed class DraftStorage
     private void EnsureLoadedLocked()
     {
         if (_loaded) return;
-        _loaded = true;
-        if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath)) return;
+        if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath))
+        {
+            _loaded = true;
+            return;
+        }
         try
         {
             var json = File.ReadAllText(_filePath);
@@ -86,10 +89,12 @@ public sealed class DraftStorage
             {
                 _drafts = new Dictionary<string, string>(parsed, StringComparer.Ordinal);
             }
+            _loaded = true;
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
-            // Corrupt/unreadable drafts file must never break startup.
+            // Corrupt/unreadable drafts file must never break startup — but keep _loaded=false so a
+            // later Set() does not overwrite the (possibly recoverable) file with an empty dict.
         }
     }
 
@@ -100,7 +105,7 @@ public sealed class DraftStorage
         {
             var dir = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            var tmp = _filePath + ".tmp";
+            var tmp = _filePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(_drafts, FachuanJson.Options));
             File.Move(tmp, _filePath, overwrite: true);
         }

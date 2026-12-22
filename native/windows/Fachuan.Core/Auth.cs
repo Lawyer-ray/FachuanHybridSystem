@@ -107,7 +107,7 @@ public sealed class FileCredentialStore : ICredentialStore
                 var data = OperatingSystem.IsWindows()
                     ? ProtectedData.Protect(json, null, DataProtectionScope.CurrentUser)
                     : json;
-                var tmp = _filePath + ".tmp";
+                var tmp = _filePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllBytes(tmp, data);
                 File.Move(tmp, _filePath, overwrite: true);
             }
@@ -252,9 +252,16 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     public Task LogoutAsync()
     {
-        BumpEpoch();
-        _store.Clear();
-        Notify(null);
+        // Commit epoch bump + store clear + notification atomically with respect to a concurrent
+        // refresh/login commit, so a late refresh Save can never resurrect tokens after logout
+        // (and subscribers never see pair-after-null out of order). Handlers must not call back
+        // into AuthManager synchronously (they enqueue to the UI thread).
+        lock (_stateLock)
+        {
+            _epoch = unchecked(_epoch + 1);
+            _store.Clear();
+            Notify(null);
+        }
         return Task.CompletedTask;
     }
 
@@ -315,8 +322,12 @@ public sealed class AuthManager : ITokenStore, IDisposable
             }
             if (RefreshAttempt() != joinAttempt)
             {
+                // Another caller finished a refresh while we waited. If it failed, surface the same
+                // error to every waiter; if it succeeded (even without rotating the refresh token)
+                // reuse the new pair instead of issuing a second refresh request.
                 var last = LastRefreshError();
                 if (last != null) throw last;
+                if (!string.IsNullOrEmpty(current.Access)) return current;
             }
 
             var startEpoch = Epoch();
@@ -328,22 +339,23 @@ public sealed class AuthManager : ITokenStore, IDisposable
             catch (FachuanException e)
             {
                 RecordRefreshResult(e);
-                if (Epoch() == startEpoch && e.Kind == ErrorKind.Unauthorized)
+                if (e.Kind == ErrorKind.Unauthorized)
                 {
-                    var stillSame = _store.Load() is { } now && now.Refresh == observed.Refresh;
-                    if (stillSame)
+                    lock (_stateLock)
                     {
-                        _store.Clear();
-                        Notify(null);
+                        // Re-check under the commit lock: logout/login could have happened while the
+                        // request was in flight; never clear a newer epoch's tokens.
+                        if (_epoch == startEpoch && _store.Load() is { } now && now.Refresh == observed.Refresh)
+                        {
+                            _epoch = unchecked(_epoch + 1);
+                            _store.Clear();
+                            Notify(null);
+                        }
                     }
                 }
                 throw;
             }
 
-            if (Epoch() != startEpoch)
-            {
-                throw FachuanException.Cancelled();
-            }
             var pair = refreshed ?? throw FachuanException.InvalidResponse("token/refresh 响应为空");
             if (string.IsNullOrEmpty(pair.Access))
             {
@@ -351,9 +363,16 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 throw FachuanException.InvalidResponse("token/refresh 缺少 access");
             }
             if (string.IsNullOrEmpty(pair.Refresh)) pair.Refresh = current.Refresh;
-            _store.Save(pair);
-            RecordRefreshResult(null);
-            Notify(pair);
+            lock (_stateLock)
+            {
+                // Commit under the same lock LogoutAsync uses: either logout wins (epoch changed →
+                // discard the refreshed pair without saving) or this commit wins and a later
+                // logout clears it afterwards.
+                if (_epoch != startEpoch) throw FachuanException.Cancelled();
+                _store.Save(pair);
+                RecordRefreshResult(null);
+                Notify(pair);
+            }
             return pair;
         }
         finally
@@ -431,7 +450,15 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     private static async Task<T?> ReadJsonAsync<T>(HttpResponseMessage resp, CancellationToken ct) where T : class
     {
-        var text = await resp.Content.ReadAsStringAsync(ct);
+        string text;
+        try
+        {
+            text = await resp.Content.ReadAsStringAsync(ct);
+        }
+        catch (ObjectDisposedException)
+        {
+            throw FachuanException.Cancelled();
+        }
         try
         {
             return JsonSerializer.Deserialize<T>(text, FachuanJson.Options);
@@ -444,9 +471,12 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     private void SaveAndNotify(TokenPair pair)
     {
-        BumpEpoch();
-        _store.Save(pair);
-        Notify(pair);
+        lock (_stateLock)
+        {
+            _epoch = unchecked(_epoch + 1);
+            _store.Save(pair);
+            Notify(pair);
+        }
     }
 
     private void Notify(TokenPair? pair)

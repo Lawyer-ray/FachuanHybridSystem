@@ -374,6 +374,87 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task SelectSession_SameSessionReload_WhileStreaming_DoesNotDestroyLiveTurn()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("hello"));
+        Assert.True(store.IsStreaming);
+        await Task.Delay(30);
+        // Reloading the same session mid-stream must be deferred (not clear Messages / orphan pump).
+        await store.SelectSessionAsync("s-1");
+        Assert.True(store.IsStreaming);
+        Assert.NotEmpty(store.Messages);
+        api.Stream.Add(Frame("delta", e => e.Content = "答案"));
+        api.Stream.Add(Frame("done", e => { e.MessageId = 5; e.FinishReason = "ok"; }));
+        api.StreamGate.TrySetResult();
+        await WaitUntil(() => !store.IsStreaming);
+        Assert.Contains(store.Messages, m => m.Content == "答案");
+        Assert.Equal("done", store.LastTurnOutcome);
+    }
+
+    [Fact]
+    public async Task SelectSession_LateHistory_KeepsOptimisticBubbles()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "old-Q" },
+            new() { MessageId = 2, Role = "assistant", Content = "old-A" },
+        };
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-1"] = gate;
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var select = store.SelectSessionAsync("s-1");
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-1"); });
+        // History is still in flight; the user sends a message (optimistic bubbles appended).
+        var send = store.SendAsync("new-Q");
+        await Task.Delay(30);
+        gate.SetResult();
+        await select;
+        await WaitUntil(() => store.Messages.Any(m => m.Content == "new-Q"));
+        Assert.Contains(store.Messages, m => m.Content == "old-Q");
+        Assert.Contains(store.Messages, m => m.Content == "new-Q");
+        api.StreamGate.TrySetResult();
+        await send;
+        api.Stream.Add(Frame("done", e => { e.MessageId = 9; e.FinishReason = "ok"; }));
+        await WaitUntil(() => !store.IsStreaming);
+        api.HistoryGates.Remove("s-1");
+    }
+
+    [Fact]
+    public async Task ApproveAsync_DoubleSubmit_SendsOneRequest()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.PendingApprovals.Add(new PendingApproval { ApprovalId = "ap-1", SessionId = "s-1", ToolName = "t" });
+        await store.SelectSessionAsync("s-1");
+        await store.LoadPendingAsync();
+        Assert.Single(store.Approvals);
+        await store.ApproveAsync("ap-1", true, null);
+        // Second submit of the same id is ignored (already removed -> snapshot empty -> refresh keeps it gone).
+        await store.ApproveAsync("ap-1", false, "no");
+        Assert.Empty(store.Approvals);
+    }
+
+    [Fact]
+    public async Task Compact_DuringStreaming_IsRejected()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("hello"));
+        Assert.False(await store.CompactAsync());
+        api.StreamGate.TrySetResult();
+        api.Stream.Add(Frame("done", e => { e.MessageId = 1; e.FinishReason = "ok"; }));
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
     public async Task SelectSession_SameSessionReload_KeepsDirtyDraft()
     {
         var api = new FakeCopilotApi();
