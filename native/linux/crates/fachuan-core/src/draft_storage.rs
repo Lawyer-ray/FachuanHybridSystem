@@ -241,6 +241,8 @@ impl DraftStorage for FileDraftStorage {
             let _ = std::fs::remove_file(&temp);
             return Err(DraftStorageError::Io(format!("替换草稿存档失败：{error}")));
         }
+        // rename 只保证原子替换，目录项本身仍需 fsync 才落盘（UX-204）。
+        sync_dir(&self.root);
         Ok(())
     }
 }
@@ -454,6 +456,23 @@ fn decode_hex_key(hex: &str) -> Option<[u8; KEY_LEN]> {
     }
     Some(out)
 }
+
+/// 把目录项刷到盘：`rename` 后不 fsync 目录，掉电可能回退到旧文件名；
+/// 这里只做持久性加固，失败不影响本次写入的成功语义，只记告警。
+#[cfg(unix)]
+fn sync_dir(path: &Path) {
+    match std::fs::File::open(path) {
+        Ok(dir) => {
+            if let Err(error) = dir.sync_all() {
+                tracing::warn!(%error, "草稿目录 fsync 失败");
+            }
+        }
+        Err(error) => tracing::warn!(%error, "打开草稿目录以 fsync 失败"),
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_path: &Path) {}
 
 #[cfg(unix)]
 fn restrict_dir_permissions(path: &Path) {
