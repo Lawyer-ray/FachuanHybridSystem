@@ -32,7 +32,7 @@ public sealed class MarkdownRenderer
     {
         public MarkdownBlockCache Cache { get; } = new();
         public IReadOnlyList<MarkdownBlock> LastBlocks { get; set; } = Array.Empty<MarkdownBlock>();
-        public int LastCitationCount { get; set; }
+        public HashSet<int> LastKnownCitations { get; set; } = new();
     }
 
     public StackPanel RenderFull(string text, IReadOnlyList<Citation> citations, bool streaming, Action<int>? onCite)
@@ -57,8 +57,10 @@ public sealed class MarkdownRenderer
     {
         var known = citations.Where(c => c.CiteNo > 0).Select(c => c.CiteNo).ToHashSet();
         var blocks = state.Cache.Parse(text, streaming);
-        var citationsChanged = state.LastCitationCount != citations.Count;
-        var keep = citationsChanged ? 0 : MarkdownBlockCache.StablePrefixCount(state.LastBlocks, blocks);
+        // A citation set change only affects blocks containing a changed [K<n>] token; keep the
+        // stable prefix up to the first such block instead of rebuilding the whole message.
+        var keep = MarkdownIncremental.CitationAwareKeepCount(
+            state.LastBlocks, blocks, state.LastKnownCitations, known);
 
         // Trim divergent tail nodes.
         while (panel.Children.Count > keep)
@@ -73,7 +75,7 @@ public sealed class MarkdownRenderer
         }
 
         state.LastBlocks = blocks;
-        state.LastCitationCount = citations.Count;
+        state.LastKnownCitations = known;
     }
 
     private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite)

@@ -306,9 +306,14 @@ public sealed partial class BotChatView : UserControl
                 }
 
                 var citationsSnapshot = streaming.Citations.ToList();
+                var bubbleId = streaming.Id;
                 void OnCite(int citeNo)
                 {
-                    var found = citationsSnapshot.FirstOrDefault(c => c.CiteNo == citeNo);
+                    // Kept prefix blocks still bind this closure; look up the live message on click
+                    // so newly arrived or updated citation metadata is shown (not the old snapshot).
+                    var live = _store?.GetMessagesSnapshot().FirstOrDefault(x => x.Id == bubbleId) ?? streaming;
+                    var found = live.Citations.FirstOrDefault(c => c.CiteNo == citeNo)
+                        ?? citationsSnapshot.FirstOrDefault(c => c.CiteNo == citeNo);
                     if (found != null) AppLogger.RunSafe(() => ShowCitationDialogAsync(found), "bot");
                 }
 
