@@ -528,6 +528,7 @@ public sealed partial class BotChatView : UserControl
 
     private void FullRebuild(List<RowSpec> specs)
     {
+        var rebuildStart = Stopwatch.GetTimestamp();
         MessagePanel.Children.Clear();
         _rowEntries.Clear();
         _streamingHandles.Clear();
@@ -540,6 +541,8 @@ public sealed partial class BotChatView : UserControl
             MessagePanel.Children.Add(entry.Row);
         }
         RegisterStreamingHandles(resetThrottle: true);
+        AppDiagnostics.SlowOp("chat.full_rebuild", rebuildStart, 50, $"rows={specs.Count}");
+        AppDiagnostics.Memory("chat", "full_rebuild", specs.Count);
     }
 
     private bool TryReconcile(List<RowSpec> specs)
@@ -628,6 +631,7 @@ public sealed partial class BotChatView : UserControl
     private void PatchStreamingBubble()
     {
         if (_store == null || _markdown == null) return;
+        var patchStart = Stopwatch.GetTimestamp();
         var messages = _store.GetMessagesSnapshot();
         CopilotMessage? streaming = null;
         for (var i = messages.Count - 1; i >= 0; i--)
@@ -716,6 +720,7 @@ public sealed partial class BotChatView : UserControl
         {
             UpdateScrollChrome();
         }
+        AppDiagnostics.SlowOp("stream.patch", patchStart, 16, $"chars={visible.Length}");
     }
 
     private void EnsureSmoothTimer(bool needed)

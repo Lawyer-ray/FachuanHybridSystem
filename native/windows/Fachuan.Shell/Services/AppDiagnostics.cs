@@ -44,6 +44,49 @@ internal static class AppDiagnostics
     public static Activity? StartStartupActivity()
         => ActivitySource.StartActivity("app.startup", ActivityKind.Internal);
 
+    private static readonly bool DiagEnabled =
+        Environment.GetEnvironmentVariable("FACHUAN_DIAG") == "1";
+
+    /// <summary>
+    /// Optional opt-in (FACHUAN_DIAG=1) memory/lifecycle snapshot written to shell.log so long-run
+    /// leaks (e.g. discarded native subtrees) can be measured instead of guessed. Off by default;
+    /// never throws; pool-thread safe.
+    /// </summary>
+    public static void Memory(string thing, string what, int rows = 0)
+    {
+        if (!DiagEnabled) return;
+        try
+        {
+            using var p = Process.GetCurrentProcess();
+            AppLogger.Info("memory",
+                $"thing={thing} what={what} private_mb={p.PrivateMemorySize64 / 1048576} " +
+                $"ws_mb={p.WorkingSet64 / 1048576} heap_mb={GC.GetTotalMemory(false) / 1048576} " +
+                $"threads={p.Threads.Count} handles={p.HandleCount} rows={rows}");
+        }
+        catch (Exception)
+        {
+            // Diagnostics must never affect behaviour.
+        }
+    }
+
+    /// <summary>
+    /// Optional opt-in (FACHUAN_DIAG=1) elapsed-time log for hot paths (stream patch / row diff),
+    /// only emitted when a single operation exceeds the given threshold so normal logs stay quiet.
+    /// </summary>
+    public static void SlowOp(string what, long startTimestamp, double thresholdMs, string extra = "")
+    {
+        if (!DiagEnabled) return;
+        try
+        {
+            var ms = Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+            if (ms < thresholdMs) return;
+            AppLogger.Info("perf", $"op={what} ms={ms:0.0}" + (extra.Length > 0 ? " " + extra : ""));
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     public static void Checkpoint(string name, double elapsedMs, string run)
     {
         try
