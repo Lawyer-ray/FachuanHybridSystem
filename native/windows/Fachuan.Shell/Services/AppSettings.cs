@@ -83,8 +83,6 @@ public sealed class AppSettings
         }
     }
 
-    private static void BackupCorruptSettings(string reason) => _ = BackupSettingsFile(reason, "corrupt");
-
     /// <summary>
     /// Validates a deserialized settings object: backs up files from a newer schema and falls back
     /// to defaults (conservative), upgrades pre-versioning files, and clamps fields.
@@ -154,6 +152,7 @@ public sealed class AppSettings
                     // JSON literal `null`: keep the file for diagnostics too (next Save would overwrite it).
                     var bk = BackupSettingsFile("null payload", "corrupt");
                     notice = new SettingsLoadNotice("corrupt", 0, bk);
+                    if (bk == null && File.Exists(SettingsPath)) ioLoadFailed = true;
                 }
             }
         }
@@ -162,6 +161,8 @@ public sealed class AppSettings
             AppLogger.Warn("settings", $"Failed to parse settings.json: {ex.GetType().Name}");
             var bk = BackupSettingsFile("parse error", "corrupt");
             notice = new SettingsLoadNotice("corrupt", 0, bk);
+            // If the backup could not be made, remember to copy before the next Save overwrites it.
+            if (bk == null && File.Exists(SettingsPath)) ioLoadFailed = true;
         }
         catch (Exception ex)
         {

@@ -259,6 +259,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
+            _lastRefreshError = null; // stale errors from the previous session must not leak into waiters
             try
             {
                 _store.Clear();
@@ -355,14 +356,14 @@ public sealed class AuthManager : ITokenStore, IDisposable
             }
             catch (FachuanException e)
             {
-                RecordRefreshResult(e);
-                if (e.Kind == ErrorKind.Unauthorized)
+                lock (_stateLock)
                 {
-                    lock (_stateLock)
+                    // Only record the error for waiters of THIS epoch: a login/logout that happened
+                    // while the request was in flight supersedes it.
+                    if (_epoch == startEpoch)
                     {
-                        // Re-check under the commit lock: logout/login could have happened while the
-                        // request was in flight; never clear a newer epoch's tokens.
-                        if (_epoch == startEpoch && _store.Load() is { } now && now.Refresh == observed.Refresh)
+                        RecordRefreshResult(e);
+                        if (e.Kind == ErrorKind.Unauthorized && _store.Load() is { } now && now.Refresh == observed.Refresh)
                         {
                             _epoch = unchecked(_epoch + 1);
                             _store.Clear();
@@ -502,6 +503,7 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
+            _lastRefreshError = null;
             try
             {
                 _store.Save(pair);
@@ -535,15 +537,6 @@ public sealed class AuthManager : ITokenStore, IDisposable
     private long Epoch()
     {
         lock (_stateLock) return _epoch;
-    }
-
-    private long BumpEpoch()
-    {
-        lock (_stateLock)
-        {
-            _epoch = unchecked(_epoch + 1);
-            return _epoch;
-        }
     }
 
     private long RefreshAttempt()

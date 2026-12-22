@@ -194,6 +194,7 @@ public sealed class CopilotStore : IDisposable
         try
         {
             var sessionId = ActiveSessionId;
+            var previousSessionId = sessionId;
             if (string.IsNullOrEmpty(sessionId))
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
@@ -518,8 +519,10 @@ public sealed class CopilotStore : IDisposable
                 // Deleting the session that is currently streaming must fence/cancel the old pump
                 // (otherwise generation would still match and the next session's select would be
                 // deferred by the streaming guard, leaving no transcript).
-                if (IsStreaming)
+                if (IsStreaming || _streamCts != null)
                 {
+                    // Also covers the window where a done frame already cleared IsStreaming but
+                    // the old pump's finally has not run yet.
                     Interlocked.Increment(ref _streamGeneration);
                     var orphan = _streamCts;
                     _streamCts = null;
@@ -793,6 +796,7 @@ public sealed class CopilotStore : IDisposable
         try
         {
             var sessionId = ActiveSessionId;
+            var previousSessionId = sessionId;
             if (string.IsNullOrEmpty(sessionId))
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
@@ -808,9 +812,6 @@ public sealed class CopilotStore : IDisposable
                 {
                     ActiveSessionId = sessionId;
                 }
-                // The message is being sent: drop any leftover no-session draft so it cannot
-                // resurface later on a fresh account or empty session list.
-                _drafts.Clear(null);
                 await LoadSessionsAsync(ct);
                 Raise(StoreEvent.Sessions);
             }
@@ -823,9 +824,16 @@ public sealed class CopilotStore : IDisposable
             if (ActiveSessionId != sessionId)
             {
                 // The user switched to another session while we were creating/loading one: do not
-                // append this message to the wrong transcript or clear the composer/draft.
+                // append this message to the wrong transcript or clear the composer/draft (the
+                // __new__ draft is still intact for them to resend).
                 IsSubmitting = false;
                 return false;
+            }
+            if (string.IsNullOrEmpty(previousSessionId) && sessionId == ActiveSessionId)
+            {
+                // The message is being sent: drop any leftover no-session draft so it cannot
+                // resurface later on a fresh account or empty session list.
+                _drafts.Clear(null);
             }
 
             var wireText = trimmed;
@@ -1137,7 +1145,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0)
             {
                 LastTurnOutcome = "error";
                 SetError(e.Message);
@@ -1146,7 +1154,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (Exception e)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0)
             {
                 LastTurnOutcome = "error";
                 SetError("内部错误，请重试");

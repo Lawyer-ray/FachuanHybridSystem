@@ -116,6 +116,18 @@ public sealed class DraftStorage
         if (string.IsNullOrEmpty(_filePath)) return;
         try
         {
+            // Never overwrite an existing file we failed to parse/read: back it up first (once).
+            if (!_loaded && File.Exists(_filePath))
+            {
+                try
+                {
+                    File.Copy(_filePath, _filePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff"), overwrite: true);
+                }
+                catch (Exception)
+                {
+                }
+                _loaded = true;
+            }
             var dir = Path.GetDirectoryName(_filePath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             var tmp = _filePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
