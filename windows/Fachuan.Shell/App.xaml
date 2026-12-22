@@ -23,6 +23,35 @@
                  the OS accent color and the Mica/Acrylic layers underneath. -->
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Light">
+                    <!-- Win11 Accent -> app's Zinc monochrome primary. Overriding the system accent
+                         colors here makes WinUI's own AccentButtonStyle / ToggleButton / RadioButton /
+                         ListView selection / ContentDialog primary buttons follow the app's design
+                         tokens (frontend primary #18181b, macOS FachuanColor.primary 0x18181B)
+                         instead of the bright system blue. -->
+                    <Color x:Key="SystemAccentColor">#18181B</Color>
+                    <Color x:Key="SystemAccentColorLight1">#27272A</Color>
+                    <Color x:Key="SystemAccentColorLight2">#3F3F46</Color>
+                    <Color x:Key="SystemAccentColorLight3">#52525B</Color>
+                    <Color x:Key="SystemAccentColorDark1">#111113</Color>
+                    <Color x:Key="SystemAccentColorDark2">#09090B</Color>
+                    <Color x:Key="SystemAccentColorDark3">#000000</Color>
+                    <!-- WinUI control brushes overridden to our Zinc monochrome palette so
+                         AccentButtonStyle / ToggleButton(checked) / RadioButton / ListView selection
+                         match the React + macOS design tokens instead of system blue. -->
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#18181B" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#27272A" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#3F3F46" />
+                    <SolidColorBrush x:Key="AccentFillColorDisabledBrush" Color="#3F3F3F" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#E6FFFFFF" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorDisabledBrush" Color="#A6FFFFFF" />
+                    <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#18181B" />
+                    <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#27272A" />
+                    <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#3F3F46" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#18181B" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAltAccentBrush" Color="#18181B" />
+                    <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#18181B" />
+                    <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#18181B" />
                     <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
                     <SolidColorBrush x:Key="FachuanForeground" Color="#E4000000" />
                     <SolidColorBrush x:Key="FachuanCard" Color="#CCFFFFFF" />
@@ -31,12 +60,12 @@
                     <SolidColorBrush x:Key="FachuanMutedForeground" Color="#9E000000" />
                     <SolidColorBrush x:Key="FachuanBorder" Color="#0F000000" />
                     <SolidColorBrush x:Key="FachuanBorderLight" Color="#0A000000" />
-                    <SolidColorBrush x:Key="FachuanPrimary" Color="{ThemeResource SystemAccentColor}" />
+                    <SolidColorBrush x:Key="FachuanPrimary" Color="#18181B" />
                     <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
                     <SolidColorBrush x:Key="FachuanSecondary" Color="#09000000" />
                     <SolidColorBrush x:Key="FachuanSidebarHover" Color="#09000000" />
                     <SolidColorBrush x:Key="FachuanSidebarActive" Color="#12000000" />
-                    <SolidColorBrush x:Key="FachuanBlueFg" Color="{ThemeResource SystemAccentColor}" />
+                    <SolidColorBrush x:Key="FachuanBlueFg" Color="#1D4ED8" />
                     <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
                     <SolidColorBrush x:Key="FachuanDestructive" Color="#EF4444" />
                     <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
@@ -65,20 +94,43 @@
                                         TintLuminosityOpacity="0.95" FallbackColor="#F6F6F7" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Dark">
+                    <Color x:Key="SystemAccentColor">#ECECF0</Color>
+                    <Color x:Key="SystemAccentColorLight1">#F4F4F5</Color>
+                    <Color x:Key="SystemAccentColorLight2">#FAFAFA</Color>
+                    <Color x:Key="SystemAccentColorLight3">#FFFFFF</Color>
+                    <Color x:Key="SystemAccentColorDark1">#D4D4D8</Color>
+                    <Color x:Key="SystemAccentColorDark2">#A1A1AA</Color>
+                    <Color x:Key="SystemAccentColorDark3">#71717A</Color>
+                    <!-- Dark mode primary is a light zinc pill with dark text (frontend .dark primary
+                         oklch(0.93); macOS FachuanColor.primary 0xECECF0), never a blue accent fill. -->
+                    <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#D4D4D8" />
+                    <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#A1A1AA" />
+                    <SolidColorBrush x:Key="AccentFillColorDisabledBrush" Color="#3F3F46" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="#111114" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="#D9111114" />
+                    <SolidColorBrush x:Key="TextOnAccentFillColorDisabledBrush" Color="#66111114" />
+                    <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="#D4D4D8" />
+                    <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="#A1A1AA" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="SystemControlHighlightAltAccentBrush" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#ECECF0" />
                     <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
                     <SolidColorBrush x:Key="FachuanForeground" Color="#F2FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanCard" Color="#CC2B2B2B" />
+                    <SolidColorBrush x:Key="FachuanCard" Color="#212126" />
                     <SolidColorBrush x:Key="FachuanCardForeground" Color="#F2FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanMuted" Color="#14FFFFFF" />
+                    <SolidColorBrush x:Key="FachuanMuted" Color="#26262B" />
                     <SolidColorBrush x:Key="FachuanMutedForeground" Color="#A6FFFFFF" />
                     <SolidColorBrush x:Key="FachuanBorder" Color="#1FFFFFFF" />
                     <SolidColorBrush x:Key="FachuanBorderLight" Color="#12FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanPrimary" Color="{ThemeResource SystemAccentColorLight2}" />
-                    <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
+                    <SolidColorBrush x:Key="FachuanPrimary" Color="#ECECF0" />
+                    <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#111114" />
                     <SolidColorBrush x:Key="FachuanSecondary" Color="#14FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanSidebarHover" Color="#14FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanSidebarActive" Color="#24FFFFFF" />
-                    <SolidColorBrush x:Key="FachuanBlueFg" Color="{ThemeResource SystemAccentColorLight2}" />
+                    <SolidColorBrush x:Key="FachuanSidebarHover" Color="#1F1F24" />
+                    <SolidColorBrush x:Key="FachuanSidebarActive" Color="#2C2C32" />
+                    <SolidColorBrush x:Key="FachuanBlueFg" Color="#60A5FA" />
                     <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
                     <SolidColorBrush x:Key="FachuanDestructive" Color="#E05A5A" />
                     <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
