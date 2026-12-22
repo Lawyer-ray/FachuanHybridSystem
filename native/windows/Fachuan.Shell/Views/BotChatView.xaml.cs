@@ -1454,6 +1454,7 @@ public sealed partial class BotChatView : UserControl
     {
         var store = _store;
         if (store == null) return;
+        AppLogger.Breadcrumb("chat", "send");
         if (_composerIme.IsComposing) return; // compositions can't be sent half-typed (Ctrl+Enter path too)
         var text = ComposerBox.Text;
 

@@ -38,6 +38,15 @@ public partial class App : Application
         UnhandledException += (_, args) =>
         {
             AppLogger.Error("crash", $"XAML UnhandledException: {args.Message}", args.Exception, includeStack: true);
+            var trail = AppLogger.DumpBreadcrumbs();
+            if (trail.Length > 0)
+            {
+                AppLogger.Error("crash", "recent actions:\n" + trail);
+            }
+            // Do not set args.Handled (the process is expected to terminate); show the log path
+            // with a native message box when interactive so the user knows where to look.
+            Program.ShowFatalMessage(
+                $"法穿SI Copilot 遇到严重错误，日志已写入：\n{AppLogger.LogDirectory}\n\n{args.Message}");
         };
     }
 

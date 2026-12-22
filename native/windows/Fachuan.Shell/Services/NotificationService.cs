@@ -20,6 +20,7 @@ public sealed class NotificationService : IDisposable
 
     private readonly AppSettings _settings;
     private readonly Action<NotificationActivation> _onActivated;
+    private Action<string, string>? _balloonFallback;
     private readonly object _gate = new();
     private bool _registered;
     private bool _disposed;
@@ -30,6 +31,15 @@ public sealed class NotificationService : IDisposable
     {
         _settings = settings;
         _onActivated = onActivated;
+    }
+
+    /// <summary>
+    /// Optional fallback when the Windows notification platform is unavailable or disabled:
+    /// shows a tray balloon instead of silently dropping background completion/approval alerts.
+    /// </summary>
+    public void SetBalloonFallback(Action<string, string>? showBalloon)
+    {
+        _balloonFallback = showBalloon;
     }
 
     /// <summary>
@@ -123,13 +133,19 @@ public sealed class NotificationService : IDisposable
     public void Show(string title, string body, bool windowActive,
         string kind = "chat", string action = "open", string approvalId = "", string sessionId = "")
     {
-        if (!_registered || windowActive) return;
+        if (windowActive) return;
+        if (!_registered)
+        {
+            if (_settings.NotificationsEnabled) TryBalloon(title, body, "not registered");
+            return;
+        }
         try
         {
             if (!_settings.NotificationsEnabled) return;
             if (AppNotificationManager.Default.Setting != AppNotificationSetting.Enabled)
             {
                 AppLogger.Info("notify", $"Toast skipped: system setting={AppNotificationManager.Default.Setting}");
+                TryBalloon(title, body, "system setting disabled");
                 return;
             }
             var isApproval = kind == "approval";
@@ -197,6 +213,22 @@ public sealed class NotificationService : IDisposable
         catch (Exception ex)
         {
             AppLogger.Warn("notify", $"Toast show failed: {ex.GetType().Name}");
+            TryBalloon(title, body, "show failed");
+        }
+    }
+
+    private void TryBalloon(string title, string body, string reason)
+    {
+        var fallback = _balloonFallback;
+        if (fallback == null) return;
+        try
+        {
+            AppLogger.Info("notify", $"Toast fallback to tray balloon ({reason})");
+            fallback(title, body);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("notify", $"Balloon fallback failed: {ex.GetType().Name}");
         }
     }
 

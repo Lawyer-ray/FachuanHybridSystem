@@ -577,6 +577,7 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void SessionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        AppLogger.Breadcrumb("nav", "session_selected");
         // Guard programmatic selection from ApplyFilter so active-session sync never re-fires a switch.
         if (_syncingSelection) return;
         if (SessionList.SelectedItem is SessionRowVm vm && vm.SessionId != _activeSessionId)

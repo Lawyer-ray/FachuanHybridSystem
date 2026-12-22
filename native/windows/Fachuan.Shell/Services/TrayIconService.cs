@@ -13,7 +13,8 @@ namespace Fachuan.Shell.Services;
 public sealed class TrayIconService : IDisposable
 {
     private const uint NimAdd = 0x0, NimModify = 0x1, NimDelete = 0x2, NimSetFocus = 0x3, NimSetVersion = 0x4;
-    private const uint NifMessage = 0x1, NifIcon = 0x2, NifTip = 0x4, NifGuid = 0x20, NifShowTip = 0x80;
+    private const uint NifMessage = 0x1, NifIcon = 0x2, NifTip = 0x4, NifGuid = 0x20, NifShowTip = 0x80, NifInfo = 0x10;
+    private const uint NiifInfo = 0x1, NiifWarning = 0x2;
     private const uint WmNull = 0x0, WmContextMenu = 0x7B, WmLeftButtonDblClk = 0x203, NinSelect = 0x400, NinKeySelect = 0x401;
     private const uint MfString = 0x0, MfSeparator = 0x800, TpmRightButton = 0x2, TpmNoNotify = 0x80, TpmReturnCmd = 0x100;
     private const uint ImageIcon = 1, LrLoadFromFile = 0x10, SmCxSmIcon = 49u, NotifyVersion4 = 4u;
@@ -136,6 +137,37 @@ public sealed class TrayIconService : IDisposable
     {
         var tip = string.IsNullOrWhiteSpace(_status) ? Tooltip : _status!.Trim();
         return tip.Length > 127 ? tip[..127] : tip;
+    }
+
+    /// <summary>
+    /// Shows a tray balloon (fallback when Windows toast notifications are unavailable/disabled).
+    /// Best-effort: returns false when the icon is not registered.
+    /// </summary>
+    public bool ShowBalloon(string title, string body)
+    {
+        if (_disposed || _hwnd == IntPtr.Zero || !_registered) return false;
+        try
+        {
+            var d = NewData(NifInfo | NifGuid);
+            d.uVersion = 4;
+            d.szInfo = TrimTo(body, 255);
+            d.szInfoTitle = TrimTo(title, 63);
+            d.dwInfoFlags = NiifInfo;
+            var ok = Shell_NotifyIconW(NimModify, ref d);
+            if (!ok) AppLogger.Warn("tray", "NIM_MODIFY balloon failed");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("tray", $"Balloon failed: {ex.GetType().Name}");
+            return false;
+        }
+    }
+
+    private static string TrimTo(string? text, int max)
+    {
+        var t = (text ?? "").Trim();
+        return t.Length > max ? t[..max] : t;
     }
 
     /// <summary>Updates the taskbar tooltip (e.g. "正在生成…"); null restores the app name. No icon rebuild.

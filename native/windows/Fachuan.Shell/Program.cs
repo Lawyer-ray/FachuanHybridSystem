@@ -48,20 +48,12 @@ public static class Program
             {
                 AppLogger.Error("crash", $"Non-Exception crash object: {e.ExceptionObject.GetType().FullName}");
             }
-            if (e.IsTerminating && Environment.UserInteractive)
+            if (e.IsTerminating)
             {
                 // Last-resort native notice (no WinUI dependency): tell the user where the crash log
                 // went instead of vanishing silently. Best-effort only.
-                try
-                {
-                    MessageBoxW(IntPtr.Zero,
-                        $"法穿SI Copilot 遇到严重错误，日志已写入：\n{AppLogger.LogDirectory}\n\n{(ex != null ? $"{ex.GetType().Name}: {ex.Message}" : "未知错误")}",
-                        "法穿SI Copilot", 0x10);
-                }
-                catch (Exception)
-                {
-                    // A diagnostic notice must never crash the crash handler.
-                }
+                ShowFatalMessage(
+                    $"法穿SI Copilot 遇到严重错误，日志已写入：\n{AppLogger.LogDirectory}\n\n{(ex != null ? $"{ex.GetType().Name}: {ex.Message}" : "未知错误")}");
             }
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
@@ -120,6 +112,20 @@ public static class Program
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+    /// <summary>Best-effort native message box for fatal errors (never throws).</summary>
+    internal static void ShowFatalMessage(string text)
+    {
+        try
+        {
+            if (!Environment.UserInteractive) return;
+            MessageBoxW(IntPtr.Zero, text, "法穿SI Copilot", 0x10);
+        }
+        catch (Exception)
+        {
+            // A diagnostic notice must never crash the handler.
+        }
+    }
 
     private static bool EnsureSingleInstance()
     {

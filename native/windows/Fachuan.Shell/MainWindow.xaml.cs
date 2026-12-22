@@ -92,6 +92,9 @@ public sealed partial class MainWindow : Window
 
         RegisterExtraAccelerators();
         _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
+        // When the toast platform is unavailable/disabled, fall back to a tray balloon so
+        // background completions/approvals are not silently dropped.
+        _notifications.SetBalloonFallback((title, body) => _tray.ShowBalloon(title, body));
         try { AppWindow.Closing += OnAppWindowClosing; } catch (Exception) { }
         if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
 
@@ -675,6 +678,7 @@ public sealed partial class MainWindow : Window
     private void EnterMain(LawyerUser user)
     {
         if (_closed) return;
+        AppLogger.Breadcrumb("nav", "enter_main");
         _user = user;
         LoginView.Visibility = Visibility.Collapsed;
         MainRoot.Visibility = Visibility.Visible;
@@ -983,6 +987,7 @@ public sealed partial class MainWindow : Window
 
     private void ApplyNotificationActivation(NotificationActivation activation)
     {
+        AppLogger.Breadcrumb("notify", $"activate kind={activation.Kind}");
         if (activation.Kind == "approval" && activation.Action == "open-approval" && _store != null)
         {
             // The approval dialog lives in the Bot panel; bring it back even if the session already matches.
