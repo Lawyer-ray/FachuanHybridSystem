@@ -20,7 +20,8 @@ namespace Fachuan.Shell.Views;
 
 public sealed partial class BotChatView : UserControl
 {
-    private const long MaxUploadBytes = 25 * 1024 * 1024; // 25 MiB guard
+    // Matches the backend attachment limit (20 MiB) so oversized files fail fast locally.
+    private const long MaxUploadBytes = 20 * 1024 * 1024;
 
     private CopilotStore? _store;
     private Window? _hostWindow;
@@ -610,20 +611,32 @@ public sealed partial class BotChatView : UserControl
     {
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        e.Handled = true;
         var deferral = e.GetDeferral();
+        var dataView = e.DataView;
         AppLogger.RunSafe(async () =>
         {
+            IReadOnlyList<IStorageItem> items;
             try
             {
-                var items = await e.DataView.GetStorageItemsAsync();
-                foreach (var item in items)
-                {
-                    if (item is StorageFile file) await UploadStorageFileAsync(file);
-                }
+                items = await dataView.GetStorageItemsAsync();
             }
             finally
             {
                 deferral.Complete();
+            }
+            foreach (var item in items)
+            {
+                if (item is not StorageFile file) continue;
+                try
+                {
+                    await UploadStorageFileAsync(file);
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("upload", $"Attachment upload failed: {ex.GetType().Name}", ex);
+                    ShowTransientStatus($"「{file.Name}」添加失败，请重试");
+                }
             }
         }, "upload");
     }
@@ -632,10 +645,14 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store == null) return;
         var props = await file.GetBasicPropertiesAsync();
-        if (props.Size == 0) return;
+        if (props.Size == 0)
+        {
+            ShowTransientStatus($"文件「{file.Name}」为空，已跳过");
+            return;
+        }
         if (props.Size > (ulong)MaxUploadBytes)
         {
-            ShowTransientStatus($"文件「{file.Name}」超过 25 MB 限制，已跳过");
+            ShowTransientStatus($"文件「{file.Name}」超过 20 MB 限制，已跳过");
             return;
         }
         using var stream = await file.OpenStreamForReadAsync();
@@ -652,7 +669,11 @@ public sealed partial class BotChatView : UserControl
         if (!content.Contains(StandardDataFormats.Bitmap)) return;
         var streamRef = await content.GetBitmapAsync();
         using var randomStream = await streamRef.OpenReadAsync();
-        if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes) return;
+        if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes)
+        {
+            ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
+            return;
+        }
         var bytes = new byte[randomStream.Size];
         await randomStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
         var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
@@ -676,7 +697,19 @@ public sealed partial class BotChatView : UserControl
                     if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
                     {
                         e.Handled = true;
-                        AppLogger.RunSafe(TryPasteClipboardImageAsync, "upload");
+                        // Clipboard reads can block/throw inside a XAML key event; defer to the queue.
+                        DispatcherQueue.TryEnqueue(() =>
+                        {
+                            AppLogger.RunSafe(async () =>
+                            {
+                                try { await TryPasteClipboardImageAsync(); }
+                                catch (Exception ex)
+                                {
+                                    AppLogger.Warn("upload", $"Clipboard paste failed: {ex.GetType().Name}");
+                                    ShowTransientStatus("粘贴图片失败，请重试");
+                                }
+                            }, "upload");
+                        });
                     }
                 }
                 catch (Exception)

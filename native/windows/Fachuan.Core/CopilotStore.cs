@@ -100,7 +100,8 @@ public sealed class CopilotStore : IDisposable
     public List<PendingAttachment> PendingAttachments { get; private set; } = new();
     public SessionStats? Stats { get; private set; }
     public bool IsCompacting { get; private set; }
-    public bool IsUploadingAttachment { get; private set; }
+    private int _uploadingCount;
+    public bool IsUploadingAttachment => _uploadingCount > 0;
     public string? RegeneratingId { get; private set; }
 
     /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>
@@ -170,7 +171,7 @@ public sealed class CopilotStore : IDisposable
     public async Task<PendingAttachment?> UploadAttachmentAsync(string filename, string mime, byte[] data, CancellationToken ct = default)
     {
         if (data.Length == 0) return null;
-        IsUploadingAttachment = true;
+        Interlocked.Increment(ref _uploadingCount);
         Raise(StoreEvent.Status);
         try
         {
@@ -185,6 +186,7 @@ public sealed class CopilotStore : IDisposable
             if (string.IsNullOrEmpty(sessionId)) return null;
 
             var receipt = await _api.UploadAttachmentAsync(sessionId, filename, mime, data, ct);
+            if (sessionId != ActiveSessionId) return null; // switched sessions mid-upload: don't leak across
             var item = new PendingAttachment
             {
                 AttachmentId = receipt.AttachmentId,
@@ -207,7 +209,7 @@ public sealed class CopilotStore : IDisposable
         }
         finally
         {
-            IsUploadingAttachment = false;
+            Interlocked.Decrement(ref _uploadingCount);
             Raise(StoreEvent.Status);
         }
     }

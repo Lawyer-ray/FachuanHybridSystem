@@ -3,7 +3,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="DropTargetGrid" AllowDrop="True" DragOver="DropTarget_DragOver"
-          DragLeave="DropTarget_DragLeave" Drop="DropTarget_Drop">
+          DragLeave="DropTarget_DragLeave" Drop="DropTarget_Drop" Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
