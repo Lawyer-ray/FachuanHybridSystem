@@ -77,10 +77,14 @@ const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重�
 
 /// Native `AdwPreferencesDialog`: server URLs (restart required), appearance,
 /// notifications and default backend. Environment overrides are read-only.
+///
+/// `on_before_restart`：点「立即重启」时在设置写盘之后、`restart_self` 之前调用；
+/// 调用方用它把输入框里的草稿先同步进 store，否则重启会丢掉未发送的文字。
 pub fn open_settings_dialog(
     window: &libadwaita::ApplicationWindow,
     ctx: &Arc<AppContext>,
     on_saved: impl Fn() + 'static,
+    on_before_restart: impl Fn() + 'static,
 ) {
     let (
         api_base,
@@ -252,11 +256,16 @@ pub fn open_settings_dialog(
     }
 
     // URL 落盘的唯一入口：行内「应用」、关窗、重启按钮共用；值没变就不重复写盘。
+    // 行对象只持弱引用：`save_urls` 会被挂在行自己的信号闭包上，强持有行会成环。
     let save_urls: Rc<dyn Fn() -> bool> = {
         let ctx = ctx.clone();
-        let api_row = api_row.clone();
-        let web_row = web_row.clone();
+        let api_row = api_row.downgrade();
+        let web_row = web_row.downgrade();
         Rc::new(move || {
+            // 行已销毁（对话框关闭后）就没有可落盘的输入，直接视为未改动。
+            let (Some(api_row), Some(web_row)) = (api_row.upgrade(), web_row.upgrade()) else {
+                return false;
+            };
             let mut changed = false;
             let mut settings = ctx.settings.borrow_mut();
             if api_row.is_sensitive() {
@@ -280,25 +289,42 @@ pub fn open_settings_dialog(
         })
     };
 
+    // 「应用」成功后的统一反馈：分组说明改成「已保存…」并给读屏播报一次（不弹窗打断）。
+    // 分组只持弱引用：回调被挂在分组子树的信号上，强引用会与行构成引用环。
+    let notify_applied: Rc<dyn Fn()> = {
+        let server_group = server_group.downgrade();
+        Rc::new(move || {
+            let Some(group) = server_group.upgrade() else {
+                return;
+            };
+            group.set_description(Some(SERVER_GROUP_DESCRIPTION_APPLIED));
+            crate::a11y::announce_status(
+                &group,
+                SERVER_GROUP_DESCRIPTION_APPLIED,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+        })
+    };
+
     // 行内「应用」：落盘后在分组说明里提示需重启（不弹窗打断）。
     {
         let save_urls = save_urls.clone();
-        let server_group = server_group.clone();
+        let notify_applied = notify_applied.clone();
         let on_saved = on_saved.clone();
         api_row.connect_apply(move |_| {
             if save_urls() {
-                server_group.set_description(Some(SERVER_GROUP_DESCRIPTION_APPLIED));
+                notify_applied();
                 on_saved();
             }
         });
     }
     {
         let save_urls = save_urls.clone();
-        let server_group = server_group.clone();
+        let notify_applied = notify_applied.clone();
         let on_saved = on_saved.clone();
         web_row.connect_apply(move |_| {
             if save_urls() {
-                server_group.set_description(Some(SERVER_GROUP_DESCRIPTION_APPLIED));
+                notify_applied();
                 on_saved();
             }
         });
@@ -313,6 +339,8 @@ pub fn open_settings_dialog(
             if save_urls() {
                 on_saved();
             }
+            // 输入框文本此时还在 composer 里，先同步进 store 再落盘（与关窗路径一致）。
+            on_before_restart();
             ctx.store.flush_drafts();
             restart_self(&ctx);
         });

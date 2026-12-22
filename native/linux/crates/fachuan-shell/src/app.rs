@@ -928,11 +928,22 @@ fn open_settings_for_ui(ui: &Rc<UiRefs>) {
     let window = ui.window.clone();
     let ctx = ui.ctx.clone();
     let weak = Rc::downgrade(ui);
-    dialogs::open_settings_dialog(&window, &ctx, move || {
-        if let Some(ui) = weak.upgrade() {
-            ui.bot_tab.refresh_backends();
-        }
-    });
+    // 「立即重启」前也要先把输入框文本同步进 store（与关窗路径 `bot_tab.flush_drafts()` 一致）。
+    let weak_before_restart = Rc::downgrade(ui);
+    dialogs::open_settings_dialog(
+        &window,
+        &ctx,
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.bot_tab.refresh_backends();
+            }
+        },
+        move || {
+            if let Some(ui) = weak_before_restart.upgrade() {
+                ui.bot_tab.flush_drafts();
+            }
+        },
+    );
 }
 
 /// 执行窗口级快捷键动作：键位解析在 `actions`，这里只落到 UI 副作用上。
