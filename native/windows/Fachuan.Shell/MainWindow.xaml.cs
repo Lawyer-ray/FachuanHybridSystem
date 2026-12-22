@@ -95,7 +95,8 @@ public sealed partial class MainWindow : Window
         _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
         // When the toast platform is unavailable/disabled, fall back to a tray balloon so
         // background completions/approvals are not silently dropped.
-        _notifications.SetBalloonFallback((title, body) => _tray.ShowBalloon(title, body));
+        _notifications.SetBalloonFallback((title, body, activation) =>
+            _tray.ShowBalloon(title, body, () => HandleNotificationActivation(activation)));
         try { AppWindow.Closing += OnAppWindowClosing; } catch (Exception) { }
         if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
 
@@ -148,6 +149,9 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closed = true;
+            // Release the single-instance key first so a launch racing with a slow shutdown is not
+            // redirected to a dying process (everything below is best-effort cleanup).
+            try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); } catch (Exception) { }
             try { AppWindow.Closing -= OnAppWindowClosing; } catch (Exception) { }
             _tray.Dispose();
             _frameSampler?.Dispose();
@@ -179,9 +183,6 @@ public sealed partial class MainWindow : Window
             _notifications.Dispose();
             _dialogs.Dispose();
             TaskbarProgress.Clear(this);
-            // Release the single-instance key on normal exit so a launch racing with shutdown is not
-            // redirected to a dying process (AppLifecycle "Unregister for redirection" guidance).
-            try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); } catch (Exception) { }
             App.ClearWindowReference(this);
         };
 
@@ -229,6 +230,9 @@ public sealed partial class MainWindow : Window
     {
         if (_exiting || !_settings.CloseToTray || TrayIconService.IsSessionShuttingDown())
         {
+            // Really exiting (explicit exit / CloseToTray off / OS shutdown): arm a last-resort
+            // watchdog so a wedged WebView2/native cleanup cannot leave a zombie process.
+            App.BeginExitWatchdog(TimeSpan.FromSeconds(15));
             // Dispose before the HWND goes away so the shell icon cannot be left behind.
             _tray.Dispose();
             return;
@@ -273,6 +277,7 @@ public sealed partial class MainWindow : Window
     {
         if (_closed || _exiting) return;
         _exiting = true;
+        App.BeginExitWatchdog(TimeSpan.FromSeconds(15));
         _tray.Dispose();
         Close();
     }

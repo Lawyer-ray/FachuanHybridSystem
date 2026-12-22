@@ -10,6 +10,29 @@ public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
 
+    private static int _exitWatchdogArmed;
+
+    /// <summary>
+    /// Last-resort exit watchdog: armed only once we are actually exiting (never when hiding to
+    /// the tray). Forces Environment.Exit if WinUI/WebView2/native cleanup wedges the shutdown.
+    /// </summary>
+    public static void BeginExitWatchdog(TimeSpan timeout)
+    {
+        if (Interlocked.Exchange(ref _exitWatchdogArmed, 1) != 0) return;
+        try
+        {
+            var timer = new System.Threading.Timer(_ =>
+            {
+                AppLogger.Warn("app", "Exit watchdog fired; forcing process exit");
+                Environment.Exit(0);
+            }, null, timeout, Timeout.InfiniteTimeSpan);
+            GC.KeepAlive(timer);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     /// <summary>Clears the static window reference when the last window closes so it can be collected.</summary>
     public static void ClearWindowReference(MainWindow window)
     {

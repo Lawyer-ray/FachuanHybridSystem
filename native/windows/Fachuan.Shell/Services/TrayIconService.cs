@@ -15,7 +15,7 @@ public sealed class TrayIconService : IDisposable
     private const uint NimAdd = 0x0, NimModify = 0x1, NimDelete = 0x2, NimSetFocus = 0x3, NimSetVersion = 0x4;
     private const uint NifMessage = 0x1, NifIcon = 0x2, NifTip = 0x4, NifGuid = 0x20, NifShowTip = 0x80, NifInfo = 0x10;
     private const uint NiifInfo = 0x1, NiifWarning = 0x2;
-    private const uint WmNull = 0x0, WmContextMenu = 0x7B, WmLeftButtonDblClk = 0x203, NinSelect = 0x400, NinKeySelect = 0x401;
+    private const uint WmNull = 0x0, WmContextMenu = 0x7B, WmLeftButtonDblClk = 0x203, NinSelect = 0x400, NinKeySelect = 0x401, NinBalloonUserClick = 0x405;
     private const uint MfString = 0x0, MfSeparator = 0x800, TpmRightButton = 0x2, TpmNoNotify = 0x80, TpmReturnCmd = 0x100;
     private const uint ImageIcon = 1, LrLoadFromFile = 0x10, SmCxSmIcon = 49u, NotifyVersion4 = 4u;
     private const int MenuOpen = 1, MenuExit = 2;
@@ -31,6 +31,7 @@ public sealed class TrayIconService : IDisposable
     private IntPtr _hIcon;
     private bool _ownsIcon, _subclassInstalled, _registered, _enabled, _disposed;
     private string? _status;
+    private Action? _balloonClick;
 
     public TrayIconService(Window window, Action open, Action exit)
     {
@@ -78,6 +79,7 @@ public sealed class TrayIconService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _balloonClick = null;
         if (_enabled || _registered) RemoveIcon();
         _enabled = false;
         if (_subclassInstalled && _hwnd != IntPtr.Zero)
@@ -143,9 +145,10 @@ public sealed class TrayIconService : IDisposable
     /// Shows a tray balloon (fallback when Windows toast notifications are unavailable/disabled).
     /// Best-effort: returns false when the icon is not registered.
     /// </summary>
-    public bool ShowBalloon(string title, string body)
+    public bool ShowBalloon(string title, string body, Action? onClick = null)
     {
         if (_disposed || _hwnd == IntPtr.Zero || !_registered) return false;
+        _balloonClick = onClick;
         try
         {
             var d = NewData(NifInfo | NifGuid);
@@ -247,6 +250,26 @@ public sealed class TrayIconService : IDisposable
                 case WmContextMenu:
                     ShowContextMenu();
                     break;
+                case NinBalloonUserClick:
+                {
+                    // Balloon fallback click: run the most recent notification's activation route
+                    // (same entry as a toast click), never inside the subclass proc.
+                    var click = _balloonClick;
+                    _balloonClick = null;
+                    if (click != null)
+                    {
+                        if (_dispatcher == null || !_dispatcher.TryEnqueue(() =>
+                            {
+                                if (_disposed) return;
+                                try { click(); }
+                                catch (Exception ex) { AppLogger.Warn("tray", $"Balloon click failed: {ex.GetType().Name}"); }
+                            }))
+                        {
+                            AppLogger.Warn("tray", "Balloon click dropped (dispatcher unavailable)");
+                        }
+                    }
+                    break;
+                }
             }
             return IntPtr.Zero;
         }

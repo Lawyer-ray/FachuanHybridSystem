@@ -250,6 +250,8 @@ public static class SettingsDialog
         var dialogClosed = false;
         checkUpdateBtn.Click += async (_, _) =>
         {
+            var check = checkForUpdate;
+            if (check == null) return;
             // Keep the button enabled (disabling drops focus for keyboard/screen-reader users);
             // guard re-entry with a local flag instead and reflect busy state via text + Name.
             if (checkUpdateBtn.Tag as string == "busy") return;
@@ -260,7 +262,7 @@ public static class SettingsDialog
             ScreenReaderService.Announce("正在检查更新");
             try
             {
-                var r = await checkForUpdate();
+                var r = await check();
                 if (dialogClosed) return; // dialog was dismissed while the 8s check ran: don't touch old controls
                 if (r.Status == UpdateCheckStatus.Failed)
                 {

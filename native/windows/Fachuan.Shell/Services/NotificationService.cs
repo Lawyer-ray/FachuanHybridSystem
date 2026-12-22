@@ -20,7 +20,7 @@ public sealed class NotificationService : IDisposable
 
     private readonly AppSettings _settings;
     private readonly Action<NotificationActivation> _onActivated;
-    private Action<string, string>? _balloonFallback;
+    private Action<string, string, NotificationActivation>? _balloonFallback;
     private readonly object _gate = new();
     private bool _registered;
     private bool _disposed;
@@ -37,7 +37,7 @@ public sealed class NotificationService : IDisposable
     /// Optional fallback when the Windows notification platform is unavailable or disabled:
     /// shows a tray balloon instead of silently dropping background completion/approval alerts.
     /// </summary>
-    public void SetBalloonFallback(Action<string, string>? showBalloon)
+    public void SetBalloonFallback(Action<string, string, NotificationActivation>? showBalloon)
     {
         _balloonFallback = showBalloon;
     }
@@ -134,9 +134,10 @@ public sealed class NotificationService : IDisposable
         string kind = "chat", string action = "open", string approvalId = "", string sessionId = "")
     {
         if (windowActive) return;
+        var activation = new NotificationActivation(kind, action, approvalId, sessionId, "");
         if (!_registered)
         {
-            if (_settings.NotificationsEnabled) TryBalloon(title, body, "not registered");
+            if (_settings.NotificationsEnabled) TryBalloon(title, body, "not registered", activation);
             return;
         }
         try
@@ -145,7 +146,7 @@ public sealed class NotificationService : IDisposable
             if (AppNotificationManager.Default.Setting != AppNotificationSetting.Enabled)
             {
                 AppLogger.Info("notify", $"Toast skipped: system setting={AppNotificationManager.Default.Setting}");
-                TryBalloon(title, body, "system setting disabled");
+                TryBalloon(title, body, "system setting disabled", activation);
                 return;
             }
             var isApproval = kind == "approval";
@@ -222,18 +223,18 @@ public sealed class NotificationService : IDisposable
         catch (Exception ex)
         {
             AppLogger.Warn("notify", $"Toast show failed: {ex.GetType().Name}");
-            TryBalloon(title, body, "show failed");
+            TryBalloon(title, body, "show failed", activation);
         }
     }
 
-    private void TryBalloon(string title, string body, string reason)
+    private void TryBalloon(string title, string body, string reason, NotificationActivation activation)
     {
         var fallback = _balloonFallback;
         if (fallback == null) return;
         try
         {
             AppLogger.Info("notify", $"Toast fallback to tray balloon ({reason})");
-            fallback(title, body);
+            fallback(title, body, activation);
         }
         catch (Exception ex)
         {
