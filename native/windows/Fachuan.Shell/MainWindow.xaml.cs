@@ -486,6 +486,14 @@ public sealed partial class MainWindow : Window
             LoginView.SetBusy(false);
             ShowLogin();
         }
+        catch (Exception ex) when (ex is not FachuanException)
+        {
+            // Malformed server URL etc. used to escape to RunSafe and vanish silently.
+            AppLogger.Error("auth", "Login failed (unexpected)", ex, includeStack: true);
+            LoginView.SetError("登录失败，请检查服务器地址与网络后重试");
+            LoginView.SetBusy(false);
+            ShowLogin();
+        }
         finally
         {
             LoginView.SetBusy(false);
