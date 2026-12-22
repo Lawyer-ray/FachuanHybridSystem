@@ -254,6 +254,10 @@ pub fn probe_keyring_status() -> (KeyringStatus, String) {
             Ok(entry) => match entry.get_password() {
                 // 探测条目本不该有值：真有值同样说明密钥环可读，按可用处理。
                 Ok(_) => KeyringStatus::Available,
+                // `NoEntry` 是探测不存在的条目的**正常**返回（= 密钥环可用），不是失败，不打 warn（UX-219）。
+                Err(error) if matches!(error, keyring::Error::NoEntry) => {
+                    classify_probe_error(error)
+                }
                 Err(error) => {
                     // 只记录错误类别名，不落 inner 文本与条目名（UX-205c）。
                     tracing::warn!(error = %probe_error_kind(&error), "系统密钥环探测失败");
@@ -933,6 +937,7 @@ mod tests {
     }
 
     /// 探测三态归类：`NoEntry` 可用、`NoStorageAccess` 已锁定、其余不可用（UX-205）。
+    /// `NoEntry` 不是失败（探测的条目本就不存在），因而不应打 WARN（UX-219）。
     /// 只验证纯归类逻辑，不调用 `probe_keyring_status`，避免单测依赖真实 D-Bus。
     #[test]
     fn keyring_status_probe_classifies_errors_without_touching_dbus() {

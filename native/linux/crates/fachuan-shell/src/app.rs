@@ -466,6 +466,8 @@ struct UiRefs {
     bot_tab: BotTab,
     web_holder: gtk4::Box,
     user_label: gtk4::Label,
+    /// 顶部栏「退出登录」：只在主界面显示，登录页没有会话可退出（UX-218）。
+    logout_button: gtk4::Button,
     error_banner: libadwaita::Banner,
     /// 出错时 banner 按钮当前是「详情」还是「关闭」（有结构化错误码/细节时走详情）。
     error_banner_shows_details: Cell<bool>,
@@ -498,6 +500,7 @@ impl UiRefs {
         self.in_main.set(true);
         self.gate_stack.set_visible_child_name("main");
         self.switcher.set_visible(true);
+        self.logout_button.set_visible(true);
         self.header.set_title_widget(Some(&self.switcher));
         // 进入主界面后补处理登录期间排队的深链（会话未加载完的会留在队列里）。
         drain_pending_deep_links(self);
@@ -507,6 +510,7 @@ impl UiRefs {
         self.in_main.set(false);
         self.gate_stack.set_visible_child_name("login");
         self.switcher.set_visible(false);
+        self.logout_button.set_visible(false);
         self.header.set_title_widget(None::<&gtk4::Widget>);
         self.user_label.set_visible(false);
         self.user_label.set_text("");
@@ -1044,6 +1048,8 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 
     let logout_button = gtk4::Button::with_label("退出登录");
     logout_button.add_css_class("flat");
+    // 首屏是 loading，随后是 login 或 main：显式先隐藏，避免 loading/login 期间闪出（UX-218）。
+    logout_button.set_visible(false);
     {
         let auth = ctx.auth.clone();
         let runtime = ctx.runtime.handle().clone();
@@ -1202,6 +1208,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         bot_tab,
         web_holder,
         user_label,
+        logout_button,
         error_banner: error_banner.clone(),
         error_banner_shows_details: Cell::new(false),
         dismissed_error: RefCell::new(None),
