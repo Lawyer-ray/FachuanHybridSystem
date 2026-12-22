@@ -530,7 +530,7 @@ public class CopilotStoreTests
     }
 
     [Fact]
-    public async Task ApproveAsync_AfterRemoval_DoesNotCallApiAgain()
+    public async Task ApproveAsync_ConcurrentDoubleSubmit_SecondIsIgnored()
     {
         var (store, api, _) = Make();
         api.Sessions.Add(new AgentSession { SessionId = "s-1" });

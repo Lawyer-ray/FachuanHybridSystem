@@ -71,7 +71,7 @@
             <SolidColorBrush x:Key="FachuanBlueFg" Color="#1D4ED8" />
             <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
             <!-- Status foreground tokens: theme-specific shades tuned for WCAG contrast on light
-                 surfaces (vs #FFFFFF 6.5/7.1/6.9:1); do not copy Dark values here. -->
+                 surfaces (Destructive/Success/Warning vs #FFFFFF 6.5/7.1/6.9:1); do not copy Dark values here. -->
             <SolidColorBrush x:Key="FachuanDestructive" Color="#B91C1C" />
             <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
             <SolidColorBrush x:Key="FachuanGreenBg" Color="#F0FDF4" />
@@ -159,7 +159,7 @@
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="#2C2C32" />
             <SolidColorBrush x:Key="FachuanBlueFg" Color="#60A5FA" />
             <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
-            <!-- Status foreground tokens: brighter shades for dark surfaces (vs #111114 5.2/8.3/8.8:1). -->
+            <!-- Status foreground tokens: brighter shades (Destructive/Success/Warning vs #111114 5.2/8.3/8.8:1). -->
             <SolidColorBrush x:Key="FachuanDestructive" Color="#E05A5A" />
             <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
             <SolidColorBrush x:Key="FachuanGreenBg" Color="#1C3527" />

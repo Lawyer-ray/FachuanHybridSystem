@@ -637,6 +637,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool _loggingOut;
+    private string? _logoutCredentialWarning;
 
     private async Task LogoutAsync()
     {
@@ -667,6 +668,12 @@ public sealed partial class MainWindow : Window
             catch (Exception ex)
             {
                 AppLogger.Error("auth", "Auth logout failed", ex, includeStack: true);
+                if (ex is FachuanException { Kind: ErrorKind.Storage })
+                {
+                    // Credential file could not be removed: warn after the login form is shown.
+                    _logoutCredentialWarning = "已退出登录，但本机凭证未能清除；请检查配置目录权限，避免下次启动自动登录";
+                    AppLogger.Breadcrumb("auth", "logout credential clear failed");
+                }
             }
             if (_closed) return;
         }
@@ -692,6 +699,11 @@ public sealed partial class MainWindow : Window
                     LoginView.SetError("服务暂时不可用，请重试");
                 }
                 ShowLogin();
+                if (_logoutCredentialWarning is { } warning)
+                {
+                    _logoutCredentialWarning = null;
+                    LoginView.SetError(warning);
+                }
             }
         }
     }

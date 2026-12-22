@@ -73,11 +73,15 @@ public sealed class FileCredentialStore : ICredentialStore
         return "tokens-" + Convert.ToHexString(hash).ToLowerInvariant() + ".bin";
     }
 
+    private bool _diskClearFailed;
+
     public TokenPair? Load()
     {
         lock (_lock)
         {
             if (_memory != null) return Clone(_memory);
+            // A failed Clear() must not be undone by reading the leftover file back this session.
+            if (_diskClearFailed) return null;
             if (_filePath == null || !File.Exists(_filePath)) return null;
             try
             {
@@ -102,6 +106,7 @@ public sealed class FileCredentialStore : ICredentialStore
         lock (_lock)
         {
             _memory = Clone(tokens);
+            _diskClearFailed = false;
             if (_filePath == null) return;
             try
             {
@@ -129,10 +134,15 @@ public sealed class FileCredentialStore : ICredentialStore
             try
             {
                 if (File.Exists(_filePath)) File.Delete(_filePath);
+                _diskClearFailed = false;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // ignore
+                // Security-critical: a leftover credential file would silently restore the session
+                // on the next launch. Surface the failure so LogoutAsync reports Storage and the
+                // Shell can warn the user; also block Load() from reading it back this session.
+                _diskClearFailed = true;
+                throw new IOException("credential file delete failed", e);
             }
         }
     }
@@ -268,9 +278,9 @@ public sealed class AuthManager : ITokenStore, IDisposable
         }
         if (clearError != null)
         {
-            // The credential file could not be removed: tell the caller so it can warn the user
-            // (a leftover file would silently restore the session on next launch).
-            throw clearError;
+            // Return a faulted task (not a synchronous throw) so callers that capture the Task
+            // before awaiting still observe it through await/Task.WhenAll.
+            return Task.FromException(clearError);
         }
         return Task.CompletedTask;
     }

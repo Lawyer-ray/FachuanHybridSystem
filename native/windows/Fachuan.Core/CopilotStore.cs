@@ -235,7 +235,11 @@ public sealed class CopilotStore : IDisposable
     public async Task<PendingAttachment?> UploadAttachmentAsync(string filename, string mime, byte[] data, CancellationToken ct = default)
     {
         if (data.Length == 0 || _disposed) return null;
-        Interlocked.Increment(ref _uploadingCount);
+        lock (_lock)
+        {
+            // Same lock as SendAsync's gate: upload-in-flight and send are mutually exclusive.
+            _uploadingCount++;
+        }
         Raise(StoreEvent.Status);
         try
         {
@@ -598,6 +602,8 @@ public sealed class CopilotStore : IDisposable
                     nextId = Sessions.FirstOrDefault()?.SessionId;
                     ActiveSessionId = nextId;
                     Messages = new List<CopilotMessage>();
+                    Approvals = new List<PendingApproval>();
+                    Questions = new List<PendingQuestion>();
                     SetContextUsage(null, null);
                 }
                 try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
@@ -864,7 +870,6 @@ public sealed class CopilotStore : IDisposable
             IsSubmitting = true;
         }
         SetError(null);
-        LastTurnOutcome = "";
         try
         {
             var sessionId = ActiveSessionId;
@@ -1168,7 +1173,6 @@ public sealed class CopilotStore : IDisposable
             IsSubmitting = true;
         }
         SetError(null);
-        LastTurnOutcome = "";
         try
         {
             // Mark the target and anything after it as superseded.
