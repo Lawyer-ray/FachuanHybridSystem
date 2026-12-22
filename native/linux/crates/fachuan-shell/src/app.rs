@@ -278,6 +278,52 @@ fn task_notification_id(session_id: &str) -> String {
     format!("fachuan-task-{sanitized}")
 }
 
+/// 登录/恢复期暂存的深链上限；超出时丢弃最旧的，避免未就绪期无限堆积。
+const MAX_PENDING_DEEP_LINKS: usize = 8;
+
+/// `fachuan://` 深链解析结果。
+#[derive(Debug, PartialEq, Eq)]
+enum DeepLink {
+    /// 跳转到指定会话。
+    Session(String),
+    /// 跳转到 Web 页内路径（含 query，已规范化为 `/` 开头）。
+    Web(String),
+}
+
+/// session id 白名单：1..=128 个 ASCII 字母数字、`-` 或 `_`；
+/// 因此 `..`、`/`、空白与 `%` 一律被拒绝。
+fn is_valid_session_id(id: &str) -> bool {
+    (1..=128).contains(&id.chars().count())
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+}
+
+/// 解析 `fachuan://` 深链并做白名单校验：`session/<id>` 走 id 白名单，
+/// `web/<path>` 保留 query、仅拒绝 `..` 路径穿越。
+fn parse_deep_link(uri: &str) -> Option<DeepLink> {
+    let rest = uri.strip_prefix("fachuan://")?;
+    if let Some(session_id) = rest.strip_prefix("session/") {
+        return is_valid_session_id(session_id).then(|| DeepLink::Session(session_id.to_string()));
+    }
+    if let Some(path) = rest.strip_prefix("web/") {
+        if path.contains("..") {
+            return None;
+        }
+        return Some(DeepLink::Web(format!("/{}", path.trim_start_matches('/'))));
+    }
+    None
+}
+
+/// 把一条已校验的深链压入待处理队列，超过上限时丢弃最旧的。
+fn push_pending_deep_link(pending: &mut Vec<String>, uri: String) {
+    if pending.len() >= MAX_PENDING_DEEP_LINKS {
+        let overflow = pending.len() + 1 - MAX_PENDING_DEEP_LINKS;
+        pending.drain(..overflow);
+    }
+    pending.push(uri);
+}
+
 struct UiRefs {
     ctx: Arc<AppContext>,
     app: libadwaita::Application,
@@ -301,6 +347,8 @@ struct UiRefs {
     task_states: RefCell<HashMap<String, String>>,
     /// 当前未撤回的任务通知 id（按会话唯一），供登出时逐条撤回。
     active_notifications: RefCell<Vec<String>>,
+    /// 登录/会话加载完成前收到的深链（或通知点击）原样排队，就绪后补处理。
+    pending_deep_links: RefCell<Vec<String>>,
     draft_storage: Arc<dyn DraftStorage>,
 }
 
@@ -310,6 +358,8 @@ impl UiRefs {
         self.gate_stack.set_visible_child_name("main");
         self.switcher.set_visible(true);
         self.header.set_title_widget(Some(&self.switcher));
+        // 进入主界面后补处理登录期间排队的深链（会话未加载完的会留在队列里）。
+        drain_pending_deep_links(self);
     }
 
     fn show_login(&self, error: Option<&str>) {
@@ -572,25 +622,71 @@ impl UiRefs {
         gio::prelude::ApplicationExt::send_notification(&self.app, Some(&id), &notification);
     }
 
-    fn handle_deep_link(&self, uri: &str) {
-        if !self.in_main.get() {
-            return;
-        }
+    /// 应用一条已通过白名单校验的深链：呈现窗口并切到目标会话 / Web 路径。
+    fn apply_deep_link(&self, link: &DeepLink) {
         self.window.present();
-        let trimmed = uri.trim_start_matches("fachuan://");
-        if let Some(session_id) = trimmed.strip_prefix("session/") {
-            let id = session_id.trim_matches('/');
-            if !id.is_empty() {
+        match link {
+            DeepLink::Session(id) => {
                 self.main_stack.set_visible_child_name("bot");
                 self.bot_tab.select_session_by_id(id);
             }
-        } else if let Some(path) = trimmed.strip_prefix("web/") {
-            self.main_stack.set_visible_child_name("web");
-            self.ensure_web_tab();
-            if let Some(web_tab) = self.web_tab.borrow().as_ref() {
-                web_tab.navigate_path(&format!("/{}", path.trim_start_matches('/')));
+            DeepLink::Web(path) => {
+                self.main_stack.set_visible_child_name("web");
+                self.ensure_web_tab();
+                if let Some(web_tab) = self.web_tab.borrow().as_ref() {
+                    web_tab.navigate_path(path);
+                }
             }
         }
+    }
+
+    /// 处理 `fachuan://` 深链：校验失败丢弃；主界面未就绪时先排队。
+    fn handle_deep_link(&self, uri: &str) {
+        let Some(link) = parse_deep_link(uri) else {
+            tracing::warn!("忽略无效的 fachuan:// 深链");
+            return;
+        };
+        if !self.in_main.get() {
+            push_pending_deep_link(&mut self.pending_deep_links.borrow_mut(), uri.to_string());
+            return;
+        }
+        self.apply_deep_link(&link);
+    }
+}
+
+/// 在主界面/会话列表就绪后补处理排队深链。会话尚不在列表里的条目留在队列，
+/// 等下一次 `StoreEvent::Sessions` 再 drain，避免 `select_session_by_id` 落空。
+fn drain_pending_deep_links(ui: &UiRefs) {
+    if !ui.in_main.get() {
+        return;
+    }
+    let queued: Vec<String> = ui.pending_deep_links.borrow_mut().drain(..).collect();
+    if queued.is_empty() {
+        return;
+    }
+    let sessions = ui.ctx.store.sessions();
+    let mut deferred: Vec<String> = Vec::new();
+    for uri in queued {
+        let Some(link) = parse_deep_link(&uri) else {
+            continue;
+        };
+        if let DeepLink::Session(id) = &link {
+            if !sessions.iter().any(|session| &session.session_id == id) {
+                deferred.push(uri);
+                continue;
+            }
+        }
+        ui.apply_deep_link(&link);
+    }
+    if !deferred.is_empty() {
+        // 尚未就绪的旧条目放回队首；处理期间新入队的条目排在后面（超出上限丢最旧）。
+        let mut pending = ui.pending_deep_links.borrow_mut();
+        let mut merged = deferred;
+        merged.append(&mut *pending);
+        while merged.len() > MAX_PENDING_DEEP_LINKS {
+            merged.remove(0);
+        }
+        *pending = merged;
     }
 }
 
@@ -741,6 +837,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         current_user: RefCell::new(None),
         task_states: RefCell::new(HashMap::new()),
         active_notifications: RefCell::new(Vec::new()),
+        pending_deep_links: RefCell::new(Vec::new()),
         draft_storage,
     });
 
@@ -908,6 +1005,8 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                 if sessions_dirty {
                     ui_for_store.bot_tab.reload_sessions();
                     ui_for_store.observe_task_states();
+                    // 会话列表已更新：补处理登录/恢复期排队的深链。
+                    drain_pending_deep_links(&ui_for_store);
                 }
                 if approvals_dirty {
                     ui_for_store.bot_tab.handle_approvals();
@@ -1012,11 +1111,8 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             ui.show_toast(&message);
         }
         UiEvent::FocusSession(session_id) => {
-            ui.window.present();
-            if ui.in_main.get() {
-                ui.main_stack.set_visible_child_name("bot");
-                ui.bot_tab.select_session_by_id(&session_id);
-            }
+            // 通知点击与 `fachuan://session/<id>` 深链共用白名单校验与就绪后补处理。
+            ui.handle_deep_link(&format!("fachuan://session/{session_id}"));
         }
         UiEvent::OpenDeepLink(uri) => {
             ui.handle_deep_link(&uri);
@@ -1036,5 +1132,53 @@ mod tests {
         assert_ne!(first, second);
         // 非 alnum/-/_ 的字符（路径分隔符、空白、中文）一律降为 `_`。
         assert_eq!(task_notification_id("a/b c案"), "fachuan-task-a_b_c_");
+    }
+
+    #[test]
+    fn parse_deep_link_rejects_invalid_session_ids() {
+        assert_eq!(parse_deep_link("fachuan://session/../x"), None);
+        assert_eq!(parse_deep_link("fachuan://session/"), None);
+        assert_eq!(parse_deep_link("fachuan://session/a b"), None);
+        assert_eq!(parse_deep_link("fachuan://session/a/b"), None);
+        assert_eq!(parse_deep_link("fachuan://session/%2e%2e"), None);
+        let too_long = "a".repeat(129);
+        assert_eq!(
+            parse_deep_link(&format!("fachuan://session/{too_long}")),
+            None
+        );
+        assert_eq!(parse_deep_link("fachuan://web/../admin"), None);
+        assert_eq!(parse_deep_link("fachuan://unknown/x"), None);
+    }
+
+    #[test]
+    fn parse_deep_link_accepts_session_and_web_paths() {
+        assert_eq!(
+            parse_deep_link("fachuan://session/abc-123_x"),
+            Some(DeepLink::Session("abc-123_x".to_string()))
+        );
+        // web 路径保留 query，并规范化为 `/` 开头。
+        assert_eq!(
+            parse_deep_link("fachuan://web/cases?x=1"),
+            Some(DeepLink::Web("/cases?x=1".to_string()))
+        );
+        let max_id = "a".repeat(128);
+        assert_eq!(
+            parse_deep_link(&format!("fachuan://session/{max_id}")),
+            Some(DeepLink::Session(max_id))
+        );
+    }
+
+    #[test]
+    fn pending_deep_link_queue_drops_oldest_over_cap() {
+        let mut pending = Vec::new();
+        for index in 0..MAX_PENDING_DEEP_LINKS + 3 {
+            push_pending_deep_link(&mut pending, format!("fachuan://session/s{index}"));
+        }
+        assert_eq!(pending.len(), MAX_PENDING_DEEP_LINKS);
+        assert_eq!(pending[0], "fachuan://session/s3");
+        assert_eq!(
+            pending[MAX_PENDING_DEEP_LINKS - 1],
+            "fachuan://session/s10"
+        );
     }
 }
