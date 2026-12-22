@@ -80,6 +80,29 @@ public sealed class AppSettings
         }
     }
 
+    /// <summary>
+    /// Clamps hand-edited/corrupt numeric or string fields to sane ranges. Called after Load and
+    /// before Save so bad settings.json values never reach window placement / URL / tab logic.
+    /// </summary>
+    public void Normalize()
+    {
+        Appearance = Math.Clamp(Appearance, 0, 2);
+        if (ActiveTab is not ("bot" or "web")) ActiveTab = null;
+        if (LastBackend is { Length: > 128 }) LastBackend = null;
+        if (LastModel is { Length: > 256 }) LastModel = null;
+        if (LastThinking is { Length: > 128 }) LastThinking = null;
+        if (LastSessionId is { Length: > 128 }) LastSessionId = null;
+        if (LastServerUrl is { Length: > 2048 }) LastServerUrl = null;
+        if (WindowPlacement is { } p)
+        {
+            p.Width = Math.Clamp(p.Width, 0, 16384);
+            p.Height = Math.Clamp(p.Height, 0, 16384);
+            p.X = Math.Clamp(p.X, -32768, 32768);
+            p.Y = Math.Clamp(p.Y, -32768, 32768);
+            p.Dpi = Math.Clamp(p.Dpi, 0, 960);
+        }
+    }
+
     /// <summary>Loads settings on a worker thread so the caller can overlap the disk read with XAML parsing.</summary>
     public static Task<AppSettings> LoadAsync() => Task.Run(Load);
 
@@ -93,7 +116,7 @@ public sealed class AppSettings
                 var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
                 if (loaded != null)
                 {
-                    loaded.Appearance = Math.Clamp(loaded.Appearance, 0, 2);
+                    loaded.Normalize();
                     return loaded;
                 }
                 // JSON literal `null`: keep the file for diagnostics too (next Save would overwrite it).
@@ -114,7 +137,7 @@ public sealed class AppSettings
             var retried = TryReadSettingsAfterRetry();
             if (retried != null)
             {
-                retried.Appearance = Math.Clamp(retried.Appearance, 0, 2);
+                retried.Normalize();
                 return retried;
             }
             ioLoadFailed = true;
@@ -160,6 +183,7 @@ public sealed class AppSettings
     {
         try
         {
+            Normalize();
             Directory.CreateDirectory(AppLogger.AppDataDirectory);
             if (_ioLoadFailed)
             {
