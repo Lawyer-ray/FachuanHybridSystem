@@ -168,4 +168,19 @@ public class HelperTests
         Assert.Equal($"{jan5.Year}/{jan5.Month}/{jan5.Day}", TimeText.ShortDate("2025-01-05T09:30:00+08:00", now));
         Assert.Equal("", TimeText.ShortDate("", now));
     }
+
+    [Fact]
+    public void TableRetainsColumnAlignmentFromSeparatorRow()
+    {
+        var blocks = MarkdownParser.Parse("| 名称 | 金额 | 备注 |\n| :--- | ---: | :---: |\n| A | 10 | x |");
+        var table = Assert.IsType<MarkdownBlock.Table>(Assert.Single(blocks));
+        Assert.Equal(new[] { TableAlign.Left, TableAlign.Right, TableAlign.Center }, table.Align);
+        // Table equality must include alignment so incremental diffs pick up alignment changes.
+        var right = MarkdownParser.Parse("| 名称 | 金额 | 备注 |\n| :---: | ---: | :---: |\n| A | 10 | x |");
+        Assert.False(MarkdownBlockCache.BlockEquals(table, right[0]));
+        // Streaming tail tables without a separator row keep Align == null.
+        var tail = MarkdownParser.Parse("| 名称 | 金额 |\n| A | 10 |", streaming: true);
+        var tailTable = Assert.IsType<MarkdownBlock.Table>(Assert.Single(tail));
+        Assert.Null(tailTable.Align);
+    }
 }

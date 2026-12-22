@@ -152,7 +152,8 @@ public sealed class MarkdownRenderer
         Brush foreground,
         double lineHeight = 0,
         double maxWidth = double.PositiveInfinity,
-        bool selectable = true)
+        bool selectable = true,
+        TextAlignment alignment = TextAlignment.Left)
     {
         var spans = cache.GetOrParse(source, known);
         if (spans.Count == 1 && spans[0].Style == InlineStyle.Normal && spans[0].CiteNo == null)
@@ -165,6 +166,7 @@ public sealed class MarkdownRenderer
                 Foreground = foreground,
                 IsTextSelectionEnabled = selectable,
                 TextWrapping = TextWrapping.Wrap,
+                TextAlignment = alignment,
             };
             if (lineHeight > 0) tb.LineHeight = lineHeight;
             if (!double.IsPositiveInfinity(maxWidth)) tb.MaxWidth = maxWidth;
@@ -178,6 +180,7 @@ public sealed class MarkdownRenderer
             Foreground = foreground,
             IsTextSelectionEnabled = selectable,
             TextWrapping = TextWrapping.Wrap,
+            TextAlignment = alignment,
         };
         if (lineHeight > 0) rtb.LineHeight = lineHeight;
         if (!double.IsPositiveInfinity(maxWidth)) rtb.MaxWidth = maxWidth;
@@ -492,7 +495,15 @@ public sealed class MarkdownRenderer
                 var cellHost = BuildTextHost(
                     cellText, known, onCite, cache, 12,
                     header ? FontWeights.SemiBold : FontWeights.Normal,
-                    _theme.Brush("FachuanForeground"), maxWidth: 300);
+                    _theme.Brush("FachuanForeground"), maxWidth: 300,
+                    alignment: table.Align is { } aligns && c < aligns.Count
+                        ? aligns[c] switch
+                        {
+                            TableAlign.Center => TextAlignment.Center,
+                            TableAlign.Right => TextAlignment.Right,
+                            _ => TextAlignment.Left,
+                        }
+                        : TextAlignment.Left);
 
                 var cellBorder = new Border
                 {

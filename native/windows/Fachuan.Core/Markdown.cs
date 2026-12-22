@@ -2,13 +2,17 @@ namespace Fachuan.Core;
 
 public sealed record MarkdownListItem(string Text, int Indent = 0, bool? Checked = null);
 
+/// <summary>Column alignment for pipe tables (from the separator row's colons).</summary>
+public enum TableAlign { Left, Center, Right }
+
 /// <summary>Block-level Markdown blocks, mirroring the macOS <c>MarkdownBlock</c>.</summary>
 public abstract record MarkdownBlock
 {
     public sealed record Heading(int Level, string Text) : MarkdownBlock;
     public sealed record Paragraph(string Text) : MarkdownBlock;
     public sealed record Code(string Language, string Text) : MarkdownBlock;
-    public sealed record Table(IReadOnlyList<string> Header, IReadOnlyList<IReadOnlyList<string>> Rows) : MarkdownBlock;
+    public sealed record Table(IReadOnlyList<string> Header, IReadOnlyList<IReadOnlyList<string>> Rows,
+        IReadOnlyList<TableAlign>? Align = null) : MarkdownBlock;
     public sealed record Bullet(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
     public sealed record Numbered(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
     public sealed record Quote(string Text) : MarkdownBlock;
@@ -98,6 +102,14 @@ public sealed class MarkdownBlockCache
         {
             if (!ListEquals(a.Rows[i], b.Rows[i])) return false;
         }
+        var aa = a.Align;
+        var ba = b.Align;
+        if (aa == null && ba == null) return true;
+        if (aa == null || ba == null || aa.Count != ba.Count) return false;
+        for (var i = 0; i < aa.Count; i++)
+        {
+            if (aa[i] != ba[i]) return false;
+        }
         return true;
     }
 }
@@ -139,6 +151,20 @@ public static class MarkdownParser
             if (v.StartsWith('|')) v = v[1..];
             if (v.EndsWith('|')) v = v[..^1];
             return v.Split('|').Select(c => c.Trim()).ToList();
+        }
+
+        static List<TableAlign> ParseAlign(string separatorLine)
+        {
+            var cells = SplitRow(separatorLine);
+            var aligns = new List<TableAlign>(cells.Count);
+            foreach (var cell in cells)
+            {
+                var c = cell.Trim();
+                var left = c.StartsWith(':');
+                var right = c.EndsWith(':');
+                aligns.Add(left && right ? TableAlign.Center : right ? TableAlign.Right : TableAlign.Left);
+            }
+            return aligns;
         }
 
         bool IsStreamingTableTail(int start)
@@ -199,6 +225,7 @@ public static class MarkdownParser
             if (trimmed.Contains('|') && index + 1 < lines.Length && IsTableSeparator(lines[index + 1]))
             {
                 var header = SplitRow(line);
+                var align = ParseAlign(lines[index + 1]);
                 var rows = new List<IReadOnlyList<string>>();
                 index += 2;
                 while (index < lines.Length)
@@ -208,7 +235,7 @@ public static class MarkdownParser
                     rows.Add(SplitRow(lines[index]));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Table(header, rows));
+                blocks.Add(new MarkdownBlock.Table(header, rows, align));
                 continue;
             }
 
