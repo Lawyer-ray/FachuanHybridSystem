@@ -40,10 +40,13 @@ impl LoginView {
 
         let username = gtk4::Entry::new();
         username.set_placeholder_text(Some("用户名"));
+        // 本视图无可作 Relation::LabelledBy 目标的可见 Label，先补 a11y 名称（读屏念「用户名」）。
+        username.update_property(&[gtk4::accessible::Property::Label("用户名")]);
         username.set_hexpand(true);
 
         let password = gtk4::Entry::new();
         password.set_placeholder_text(Some("密码"));
+        password.update_property(&[gtk4::accessible::Property::Label("密码")]);
         password.set_visibility(false);
         password.set_hexpand(true);
 

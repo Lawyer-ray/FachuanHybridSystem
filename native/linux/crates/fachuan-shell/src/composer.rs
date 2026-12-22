@@ -158,10 +158,17 @@ impl Composer {
         attach_button.set_icon_name("mail-attachment-symbolic");
         attach_button.add_css_class("flat");
         attach_button.set_tooltip_text(Some("添加附件（PDF/Word/图片，单件 ≤20MB，或直接拖入）"));
+        // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+        attach_button.update_property(&[gtk4::accessible::Property::Label(
+            "添加附件（PDF/Word/图片，单件 ≤20MB，或直接拖入）",
+        )]);
         let folder_button = gtk4::Button::new();
         folder_button.set_icon_name("folder-symbolic");
         folder_button.add_css_class("flat");
         folder_button.set_tooltip_text(Some("浏览本案/本项目材料"));
+        folder_button.update_property(&[gtk4::accessible::Property::Label(
+            "浏览本案/本项目材料",
+        )]);
 
         let agent_dropdown = gtk4::DropDown::from_strings(&[]);
         agent_dropdown.set_tooltip_text(Some("Agent 后端"));

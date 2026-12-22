@@ -28,6 +28,8 @@ pub fn install_header_menu(
     let menu_button = gtk4::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
     menu_button.set_tooltip_text(Some("主菜单"));
+    // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+    menu_button.update_property(&[gtk4::accessible::Property::Label("主菜单")]);
     menu_button.add_css_class("flat");
 
     let popover = gtk4::Popover::new();

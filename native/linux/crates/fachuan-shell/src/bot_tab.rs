@@ -173,6 +173,11 @@ impl BotTab {
         sidebar_toggle.set_icon_name("sidebar-show-symbolic");
         sidebar_toggle.add_css_class("flat");
         sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B）"));
+        // 图标按钮无可见文字：补 a11y 名称（沿用 tooltip 文案）与快捷键属性。
+        sidebar_toggle.update_property(&[
+            gtk4::accessible::Property::Label("折叠 / 展开会话列表（Ctrl+B）"),
+            gtk4::accessible::Property::KeyShortcuts("Ctrl+B"),
+        ]);
         sidebar_toggle.set_active(root.shows_sidebar());
         session_bar.append(&sidebar_toggle);
 
@@ -197,6 +202,7 @@ impl BotTab {
         export_button.set_icon_name("document-save-symbolic");
         export_button.add_css_class("flat");
         export_button.set_tooltip_text(Some("导出 / 复制会话"));
+        export_button.update_property(&[gtk4::accessible::Property::Label("导出 / 复制会话")]);
         session_bar.append(&export_button);
         chat_column.append(&session_bar);
 

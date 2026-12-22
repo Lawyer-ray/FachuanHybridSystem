@@ -624,6 +624,8 @@ impl SessionSidebar {
         menu_button.add_css_class("flat");
         menu_button.set_valign(Align::Center);
         menu_button.set_tooltip_text(Some("会话操作"));
+        // 图标菜单按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+        menu_button.update_property(&[gtk4::accessible::Property::Label("会话操作")]);
         menu_button.set_visible(false);
         let menu_open = Rc::new(Cell::new(false));
         let popover = gtk4::Popover::new();
