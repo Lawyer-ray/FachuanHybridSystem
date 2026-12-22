@@ -161,6 +161,7 @@ public sealed partial class MainWindow : Window
                 }
             }
             catch (Exception) { }
+            WindowService.StopTrackingMinimumSize(this);
             WindowService.SavePlacement(this, _settings);
             _theme.Detach();
             ScreenReaderService.Detach();
@@ -174,6 +175,7 @@ public sealed partial class MainWindow : Window
             // Release the single-instance key on normal exit so a launch racing with shutdown is not
             // redirected to a dying process (AppLifecycle "Unregister for redirection" guidance).
             try { Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().UnregisterKey(); } catch (Exception) { }
+            App.ClearWindowReference(this);
         };
 
         WireViews();
@@ -242,6 +244,7 @@ public sealed partial class MainWindow : Window
         }
         _windowActive = false; // background completions/approvals must still raise toasts
         _webViewHost?.SetActive(false);
+        BotView.SuspendForTray();
         BotView.ResetImeState();
         SidebarView.ResetImeState();
         LoginView.ResetImeState();
@@ -265,6 +268,7 @@ public sealed partial class MainWindow : Window
     {
         if (_closed) return;
         // The user is back in the window: don't leave stale completion toasts behind.
+        BotView.ResumeFromTray();
         _notifications.RemoveChatToasts();
         if (_webViewHost is { Visibility: Visibility.Visible } && MainRoot.Visibility == Visibility.Visible)
         {

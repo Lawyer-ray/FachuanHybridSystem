@@ -149,7 +149,7 @@ public static class WindowService
                 presenter.PreferredMinimumWidth = plan.MinWidthPx;
                 presenter.PreferredMinimumHeight = plan.MinHeightPx;
                 if (plan.Maximize) presenter.Maximize();
-                TrackMinimumSize(hwnd, appWindow, scale);
+                TrackMinimumSize(window, hwnd, appWindow, scale);
             }
         }
         catch (Exception ex)
@@ -163,10 +163,39 @@ public static class WindowService
     /// different scale keeps a stale DIP floor. Re-apply it when the monitor DPI changes; never
     /// move/resize here to avoid fighting the user's drag.
     /// </summary>
-    private static void TrackMinimumSize(IntPtr hwnd, AppWindow appWindow, double initialScale)
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Window, AppWindowChangedHandler> MinSizeHandlers = new();
+
+    private sealed class AppWindowChangedHandler
+    {
+        public AppWindow? AppWindow;
+        public Windows.Foundation.TypedEventHandler<AppWindow, AppWindowChangedEventArgs>? Handler;
+    }
+
+    /// <summary>Detaches the minimum-size AppWindow.Changed subscription added by RestorePlacement.</summary>
+    public static void StopTrackingMinimumSize(Window window)
+    {
+        try
+        {
+            if (MinSizeHandlers.TryGetValue(window, out var tracked))
+            {
+                if (tracked.AppWindow != null && tracked.Handler != null)
+                {
+                    tracked.AppWindow.Changed -= tracked.Handler;
+                }
+                tracked.AppWindow = null;
+                tracked.Handler = null;
+                MinSizeHandlers.Remove(window);
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static void TrackMinimumSize(Window window, IntPtr hwnd, AppWindow appWindow, double initialScale)
     {
         var lastScale = initialScale;
-        appWindow.Changed += (sender, args) =>
+        Windows.Foundation.TypedEventHandler<AppWindow, AppWindowChangedEventArgs> handler = (sender, args) =>
         {
             if (!args.DidPositionChange && !args.DidSizeChange && !args.DidPresenterChange) return;
             try
@@ -201,6 +230,9 @@ public static class WindowService
                 AppLogger.Warn("window", $"TrackMinimumSize failed: {ex.GetType().Name}");
             }
         };
+        appWindow.Changed += handler;
+        MinSizeHandlers.Remove(window);
+        MinSizeHandlers.Add(window, new AppWindowChangedHandler { AppWindow = appWindow, Handler = handler });
     }
 
     public static void SavePlacement(Window window, AppSettings settings)

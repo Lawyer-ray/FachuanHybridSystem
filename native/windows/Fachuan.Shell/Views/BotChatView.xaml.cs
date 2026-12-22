@@ -46,6 +46,7 @@ public sealed partial class BotChatView : UserControl
     private const double FollowThreshold = 8;
     private const double TopLoadThreshold = 8;
     private bool _suppressDraftSync;
+    private bool _hiddenForTray;
     private readonly ImeGuard _composerIme = new();
     private bool _stickToBottom = true;
     private bool _isProgrammaticScroll;
@@ -190,6 +191,26 @@ public sealed partial class BotChatView : UserControl
         FlushDraft();
     }
 
+    /// <summary>
+    /// Stops per-frame streaming rendering while the window is hidden in the tray. The store keeps
+    /// receiving frames and tokens; Resuming rebuilds the visible rows from the store snapshot.
+    /// </summary>
+    public void SuspendForTray()
+    {
+        _hiddenForTray = true;
+        _smoothTimer?.Stop();
+        _transientTimer?.Stop();
+        FlushDraft();
+    }
+
+    /// <summary>Resumes rendering after the window is shown again (reconciles rows from the store).</summary>
+    public void ResumeFromTray()
+    {
+        if (!_hiddenForTray) return;
+        _hiddenForTray = false;
+        RefreshAll();
+    }
+
     /// <summary>Persists the pending composer draft (debounced typing, window deactivate/close).</summary>
     public void FlushDraft()
     {
@@ -212,6 +233,12 @@ public sealed partial class BotChatView : UserControl
     public void OnStoreEvent(StoreEvent evt)
     {
         if (_store == null) return;
+        if (_hiddenForTray)
+        {
+            // Hidden in tray: skip all per-frame rendering work; ResumeFromTray reconciles rows
+            // from the store snapshot when the window is shown again.
+            return;
+        }
         switch (evt)
         {
             case StoreEvent.Sessions:

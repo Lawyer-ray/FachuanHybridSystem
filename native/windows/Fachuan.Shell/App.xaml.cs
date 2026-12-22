@@ -9,6 +9,12 @@ namespace Fachuan.Shell;
 public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
+
+    /// <summary>Clears the static window reference when the last window closes so it can be collected.</summary>
+    public static void ClearWindowReference(MainWindow window)
+    {
+        if (ReferenceEquals(Window, window)) Window = null;
+    }
     private static bool _pendingActivation;
     private static NotificationActivation? _pendingNotificationArgs;
     private static AppLaunchRequest? _initialLaunch;
