@@ -690,9 +690,13 @@ impl BotTab {
             self.last_announced_recovery.replace(None);
             return;
         }
-        let title = format!("有 {count} 条消息可能未发出，是否恢复？");
+        // 按钮只恢复最近一条快照，标题就按「最近一条」口径，不能承诺全部恢复（UX-107c）。
+        let title = format!("有 {count} 条消息可能未发出，是否恢复最近一条？");
         let was_revealed = self.recovery_banner.is_revealed();
-        self.recovery_banner.set_title(&title);
+        // 文案未变时不重设标题，避免每次 refresh_ui 都触发一次属性通知（UX-107c）。
+        if self.recovery_banner.title().as_str() != title.as_str() {
+            self.recovery_banner.set_title(&title);
+        }
         self.recovery_banner.set_revealed(true);
         // banner 由隐藏变显示，或显示中但条数（文案）变了，都要播报；重复 refresh 不打扰。
         let announced = self.last_announced_recovery.borrow().clone();

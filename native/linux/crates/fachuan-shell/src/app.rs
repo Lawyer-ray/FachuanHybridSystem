@@ -362,6 +362,17 @@ fn task_notification_id(session_id: &str) -> String {
     format!("fachuan-task-{sanitized}")
 }
 
+/// 合并活跃通知 id 与会话派生 id（去重、保持先出现顺序，UX-104c）。
+fn merge_notification_ids(active: &[String], derived: &[String]) -> Vec<String> {
+    let mut merged: Vec<String> = active.to_vec();
+    for id in derived {
+        if !merged.iter().any(|existing| existing == id) {
+            merged.push(id.clone());
+        }
+    }
+    merged
+}
+
 /// `fachuan://` scheme 前缀（10 字节），匹配时按大小写不敏感处理。
 const DEEP_LINK_SCHEME: &str = "fachuan://";
 
@@ -419,6 +430,7 @@ fn parse_deep_link(uri: &str) -> Option<DeepLink> {
 
 /// 合并两段待处理深链：`deferred`（旧）在前、`pending`（新）在后，去重后
 /// 截断到 `max` 条并保留最新的（超出上限丢最旧）。
+/// 重复项保留先出现的位置（`deferred` 侧优先）。
 fn merge_pending_links(deferred: Vec<String>, pending: Vec<String>, max: usize) -> Vec<String> {
     let mut merged: Vec<String> = Vec::with_capacity(deferred.len() + pending.len());
     for uri in deferred.into_iter().chain(pending) {
@@ -433,6 +445,7 @@ fn merge_pending_links(deferred: Vec<String>, pending: Vec<String>, max: usize) 
 }
 
 /// 把一条已校验的深链压入待处理队列，超过上限时丢弃最旧的。
+/// 重复入队不刷新位置（保先出现）。
 fn push_pending_deep_link(pending: &mut Vec<String>, uri: String) {
     let current = std::mem::take(pending);
     *pending = merge_pending_links(current, vec![uri], MAX_PENDING_DEEP_LINKS);
@@ -535,6 +548,8 @@ impl UiRefs {
     }
 
     /// 带动作按钮的 toast：点击按钮执行 `cb`（如归档后的「撤销」）。
+    ///
+    /// 播报串只说『可点』，不假定按钮语义是撤销。
     fn show_toast_with_action(&self, message: &str, button_label: &str, cb: impl Fn() + 'static) {
         let trimmed = message.trim();
         if trimmed.is_empty() {
@@ -546,8 +561,8 @@ impl UiRefs {
         toast.set_button_label(Some(button_label));
         toast.connect_button_clicked(move |_| cb());
         self.toast_overlay.add_toast(toast);
-        // Toast 不抢焦点，补一次读屏播报；带动作时要念出按钮，否则读屏用户不知道有撤销入口。
-        let announcement = format!("{trimmed}，按「{button_label}」可撤销");
+        // Toast 不抢焦点，补一次读屏播报；带动作时要念出按钮，否则读屏用户不知道有动作入口。
+        let announcement = format!("{trimmed}，可点「{button_label}」");
         crate::a11y::announce_status(
             &self.toast_overlay,
             &announcement,
@@ -579,15 +594,20 @@ impl UiRefs {
 
     /// 撤回任务通知：先把 store 里已知会话的通知 id 并入活跃表，
     /// 覆盖上一次进程运行残留（仍在通知中心）的通知，再逐条撤回并清空表。
+    ///
+    /// 依赖前提：必须在 `store.sessions()` 被清空之前调用（当前唯一清理点
+    /// `Store::invalidate()` 尚未接入登出路径，UX-104c）。
     fn withdraw_notifications(&self) {
         let mut active = self.active_notifications.borrow_mut();
-        for session in self.ctx.store.sessions() {
-            let id = task_notification_id(&session.session_id);
-            if !active.iter().any(|existing| existing == &id) {
-                active.push(id);
-            }
-        }
-        for id in active.iter() {
+        let derived: Vec<String> = self
+            .ctx
+            .store
+            .sessions()
+            .iter()
+            .map(|session| task_notification_id(&session.session_id))
+            .collect();
+        let merged = merge_notification_ids(&active, &derived);
+        for id in &merged {
             gio::prelude::ApplicationExt::withdraw_notification(&self.app, id);
         }
         active.clear();
@@ -1128,8 +1148,8 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         breakpoint.add_setters(&[(&bot_tab.root, "collapsed", true)]);
         window.add_breakpoint(breakpoint);
     } else {
-        // 常量固定为 `max-width: <N>sp`，正常不会失败；将来改格式写错时在调试构建里立刻暴露。
-        debug_assert!(false, "NARROW_BREAKPOINT_WIDTH 生成的断点条件应始终可解析");
+        // 常量固定为 `max-width: <N>sp`，正常不会失败；将来改格式写错时在发布构建也能观测（UX-210c）。
+        tracing::warn!("NARROW_BREAKPOINT_WIDTH 生成的断点条件不可解析，窄窗自动折叠未启用");
     }
     let main_stack = libadwaita::ViewStack::new();
     main_stack.add_titled_with_icon(
@@ -1397,7 +1417,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 /// 判断一条 `RestoreDone` 是否应被丢弃（不改任何状态，便于单测）。
 ///
 /// 两条规则（UX-216c）：
-/// 1. 只有被取消的那次**启动**恢复结果可以被吞；WebBridge 的 `RestoreDone` 永不吞。
+/// 1. 只有被取消的那次**启动**恢复结果可以被吞；WebBridge 的结果不因取消标志被吞。
 /// 2. 兜底：已进入主界面后，迟到的失败恢复（`user=None`）不得把已登录用户踢回登录页。
 fn restore_done_is_dropped(
     origin: RestoreOrigin,
@@ -1470,6 +1490,7 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
                 // 只把 token 交给 Web 页，`restore_cancelled` 留给下一次显式登录动作清。
                 // 只需看 `restore_cancelled`：不变量 `restore_cancelled ⇒ !in_main`
                 // （`show_main` 清标志并置 `in_main`，`show_login` 清 `in_main`），`!in_main` 是死条件。
+                // `restore_cancelled` 唯一置 true 处是 `cancel_restore`，它随后立即 `show_login`。
                 if ui.restore_cancelled.get() {
                     ui.apply_web_tokens_if_any();
                     return;
@@ -1505,8 +1526,8 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
             ui.show_toast_with_action(&message, &button_label, move || {
                 // 先把动作取出来再执行，避免 `RefMut` 跨 `apply_toast_action` 存活。
                 let pending = action.borrow_mut().take();
-                if let Some(action) = pending {
-                    bot_tab.apply_toast_action(action);
+                if let Some(pending_action) = pending {
+                    bot_tab.apply_toast_action(pending_action);
                 }
             });
         }
@@ -1554,6 +1575,21 @@ mod tests {
         assert_eq!(task_notification_id("a/b c案"), "fachuan-task-a_b_c_");
     }
 
+    /// 登出撤回通知时，会话派生 id 并入活跃表要去重且保持先出现顺序（UX-104c）。
+    #[test]
+    fn merge_notification_ids_dedups_preserving_order() {
+        let active = vec!["fachuan-task-a".to_string()];
+        let derived = vec![
+            "fachuan-task-a".to_string(),
+            "fachuan-task-b".to_string(),
+        ];
+        assert_eq!(
+            merge_notification_ids(&active, &derived),
+            vec!["fachuan-task-a".to_string(), "fachuan-task-b".to_string()]
+        );
+        assert!(merge_notification_ids(&[], &[]).is_empty());
+    }
+
     #[test]
     fn parse_deep_link_rejects_invalid_session_ids() {
         assert_eq!(parse_deep_link("fachuan://session/../x"), None);
@@ -1569,6 +1605,10 @@ mod tests {
         assert_eq!(parse_deep_link("fachuan://web/../admin"), None);
         assert_eq!(parse_deep_link("fachuan://web//evil.example"), None);
         assert_eq!(parse_deep_link("fachuan://unknown/x"), None);
+        // `web` 路径必须紧跟单个 `/`：反斜杠、裸 `web`、缺一斜杠的 scheme 均拒绝（UX-104c）。
+        assert_eq!(parse_deep_link("fachuan://web/a\\b"), None);
+        assert_eq!(parse_deep_link("fachuan://web"), None);
+        assert_eq!(parse_deep_link("fachuan:/web/x"), None);
     }
 
     #[test]
@@ -1591,6 +1631,11 @@ mod tests {
         assert_eq!(
             parse_deep_link("fachuan://web/search?q=a..b"),
             Some(DeepLink::Web("/search?q=a..b".to_string()))
+        );
+        // fragment 一并保留（与 query 同等对待，UX-104c）。
+        assert_eq!(
+            parse_deep_link("fachuan://web/search?q=a#b"),
+            Some(DeepLink::Web("/search?q=a#b".to_string()))
         );
         let max_id = "a".repeat(128);
         assert_eq!(

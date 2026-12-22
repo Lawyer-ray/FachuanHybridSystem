@@ -75,7 +75,7 @@ pub struct ComposerInner {
     attachment_tx: async_channel::Sender<DraftAttachment>,
     candidate_tx: async_channel::Sender<MentionCandidatesMessage>,
     mention_ticket: Cell<u64>,
-    /// 待触发的 `@` 查询去抖计时器；重复调度/离开 token 时取消。
+    /// 待触发的 `@` 查询去抖计时器；重复调度/离开 token、含外部 set_text 换稿时取消。
     mention_debounce: Cell<Option<glib::SourceId>>,
     /// `@` 浮层里当前键盘高亮的候选下标。
     mention_highlight: Cell<usize>,
@@ -366,6 +366,9 @@ impl Composer {
     }
 
     pub fn set_text(&self, text: &str) {
+        // 外部换稿（切换会话/新建草稿/恢复）也要撕掉挂起的 @ 去抖，并让在途响应票据作废（UX-110c）。
+        self.cancel_mention_debounce();
+        self.mention_ticket.set(self.mention_ticket.get().wrapping_add(1));
         self.updating.set(true);
         self.input_view.buffer().set_text(text);
         self.updating.set(false);
@@ -699,6 +702,12 @@ impl Composer {
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
+            // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+            crate::a11y::announce_status(
+                &self.input_view,
+                notice,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
             // 无候选时提示就是全部内容；有候选时提示只做首行，仍渲染候选。
             if candidates.is_empty() {
                 self.mention_highlight.set(0);
@@ -713,6 +722,14 @@ impl Composer {
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
+            // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+            if let Some(notice) = empty.notice() {
+                crate::a11y::announce_status(
+                    &self.input_view,
+                    notice,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+            }
             self.mention_highlight.set(0);
             return;
         }
@@ -730,6 +747,8 @@ impl Composer {
             button.set_halign(Align::Fill);
             if index == highlight {
                 button.add_css_class("suggested-action");
+                // 高亮只体现为配色变化，同步给读屏选中态（其余按钮不写 Selected）。
+                button.update_state(&[gtk4::accessible::State::Selected(Some(true))]);
             }
             if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
                 inner.set_xalign(0.0);
@@ -764,14 +783,16 @@ impl Composer {
         if buttons.is_empty() {
             return false;
         }
-        let next = (self.mention_highlight.get() as isize + delta)
-            .rem_euclid(buttons.len() as isize) as usize;
+        let next = Mention::next_highlight(self.mention_highlight.get(), buttons.len(), delta);
         self.mention_highlight.set(next);
         for (index, button) in buttons.iter().enumerate() {
             if index == next {
                 button.add_css_class("suggested-action");
+                // 高亮只体现为配色变化：切换时同步读屏选中态（UX-110c）。
+                button.update_state(&[gtk4::accessible::State::Selected(Some(true))]);
             } else {
                 button.remove_css_class("suggested-action");
+                button.update_state(&[gtk4::accessible::State::Selected(None)]);
             }
         }
         true
@@ -936,6 +957,14 @@ impl Composer {
         label.add_css_class("dim-label");
         label.set_xalign(0.0);
         self.mention_list.append(&label);
+        // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+        if let Some(notice) = loading.notice() {
+            crate::a11y::announce_status(
+                &self.input_view,
+                notice,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+        }
     }
 
     fn caret_text_offset(&self) -> usize {

@@ -649,6 +649,8 @@ impl WebTab {
                             .and_then(|response| response.suggested_filename())
                             .map(|name| name.to_string())
                     })
+                    // 空串/空白名不能落地为「下载失败：无法写入 」，统一回退「下载文件」（UX-106c）。
+                    .filter(|name| !name.trim().is_empty())
                     .unwrap_or_else(|| "下载文件".to_string());
                 tracing::warn!("下载失败：无法写入目标文件");
                 notify_download_failed(&ui_tx_by_failed, &filename);
@@ -786,6 +788,8 @@ impl WebTab {
         self.current_tokens.replace(None);
         self.did_reload_for_injected.set(false);
         self.has_loaded.set(false);
+        // 登出后下一个会话不应继承上一个 Web 页的崩溃重载标记（UX-209b）。
+        self.reloaded_after_crash.set(false);
     }
 
     /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存与服务注册（UX-207）。
@@ -1091,8 +1095,13 @@ fn pick_download_dir(
     home: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
     xdg.filter(|dir| !dir.as_os_str().is_empty()).or_else(|| {
-        home.filter(|home| !home.to_string_lossy().trim().is_empty())
-            .map(|home| home.join("Downloads"))
+        // `$HOME` 带首尾空白时先 trim 再拼 `Downloads`，否则会得到无法打开的路径（UX-106c）。
+        home.and_then(|home| {
+            let raw = home.to_string_lossy();
+            let trimmed = raw.trim();
+            (!trimmed.is_empty())
+                .then(|| std::path::PathBuf::from(trimmed).join("Downloads"))
+        })
     })
 }
 
@@ -1214,6 +1223,14 @@ mod tests {
     fn pick_download_dir_treats_empty_xdg_as_none() {
         assert_eq!(
             pick_download_dir(Some(PathBuf::new()), Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_trims_home_whitespace() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from(" /home/u "))),
             Some(PathBuf::from("/home/u/Downloads"))
         );
     }
