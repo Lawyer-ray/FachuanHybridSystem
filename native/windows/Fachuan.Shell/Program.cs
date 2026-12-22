@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
@@ -69,6 +70,9 @@ public static class Program
         try
         {
             LogStartupEnvironment();
+            // Whitelisted launch flags (--session/--approval) also work on a cold first launch.
+            try { App.SetInitialLaunch(LaunchArguments.ParseCommandLine(Environment.CommandLine)); }
+            catch (Exception) { }
             WinRT.ComWrappersSupport.InitializeComWrappers();
 
             if (!EnsureSingleInstance())

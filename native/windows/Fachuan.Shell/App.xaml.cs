@@ -1,3 +1,4 @@
+using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.Windows.AppLifecycle;
@@ -10,6 +11,26 @@ public partial class App : Application
     public static MainWindow? Window { get; private set; }
     private static bool _pendingActivation;
     private static NotificationActivation? _pendingNotificationArgs;
+    private static AppLaunchRequest? _initialLaunch;
+
+    /// <summary>Whitelisted command-line flags for the first (non-redirected) launch.</summary>
+    public static void SetInitialLaunch(AppLaunchRequest request)
+    {
+        if (!request.IsEmpty) _initialLaunch = request;
+    }
+
+    private static NotificationActivation? ToActivation(AppLaunchRequest request)
+    {
+        if (!string.IsNullOrEmpty(request.ApprovalId))
+        {
+            return new NotificationActivation("approval", "open-approval", request.ApprovalId, request.SessionId ?? "", "");
+        }
+        if (!string.IsNullOrEmpty(request.SessionId))
+        {
+            return new NotificationActivation("session", "open-session", "", request.SessionId, "");
+        }
+        return null;
+    }
 
     public App()
     {
@@ -40,6 +61,14 @@ public partial class App : Application
                 _pendingNotificationArgs = null;
                 Window.HandleLaunchNotification(pendingNotification);
             }
+            if (_initialLaunch is { } initialLaunch)
+            {
+                _initialLaunch = null;
+                if (ToActivation(initialLaunch) is { } launchActivation)
+                {
+                    Window.HandleLaunchNotification(launchActivation);
+                }
+            }
             // Cold start from a toast: Register() already ran in MainWindow ctor, so read the args
             // now and hand them to the window (it consumes them after login).
             try
@@ -50,6 +79,7 @@ public partial class App : Application
                 {
                     Window.HandleLaunchNotification(NotificationFromArgs(notificationArgs));
                 }
+
             }
             catch (Exception ex)
             {
@@ -82,6 +112,21 @@ public partial class App : Application
             {
                 _pendingNotificationArgs = NotificationFromArgs(pendingArgs);
             }
+            else if (args?.Kind == ExtendedActivationKind.Launch
+                && args.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs pendingLaunch)
+            {
+                // Read the forwarded command line synchronously here: the COM proxy is only valid
+                // inside the handler (the redirecting process exits right after).
+                try
+                {
+                    _pendingNotificationArgs = ToActivation(
+                        LaunchArguments.ParseCommandLine(pendingLaunch.Arguments)) ?? _pendingNotificationArgs;
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn("lifecycle", $"Launch arguments parse failed: {ex.GetType().Name}");
+                }
+            }
             return;
         }
         if (args?.Kind == ExtendedActivationKind.AppNotification
@@ -89,6 +134,24 @@ public partial class App : Application
         {
             Window.HandleLaunchNotification(NotificationFromArgs(notificationArgs));
             return;
+        }
+        if (args?.Kind == ExtendedActivationKind.Launch
+            && args.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs launchArgs)
+        {
+            // Second instance with command-line flags (--session/--approval): parse the forwarded
+            // command line synchronously here, before the redirecting process exits (COM proxy).
+            try
+            {
+                if (ToActivation(LaunchArguments.ParseCommandLine(launchArgs.Arguments)) is { } launchActivation)
+                {
+                    Window.HandleLaunchNotification(launchActivation);
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("lifecycle", $"Launch arguments parse failed: {ex.GetType().Name}");
+            }
         }
         ActivateExistingWindow();
     }

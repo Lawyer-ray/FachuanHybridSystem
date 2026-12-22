@@ -880,6 +880,13 @@ public sealed partial class MainWindow : Window
             var sessionId = activation.SessionId;
             AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "notify");
         }
+        else if (activation.Kind == "session" && _store != null && !string.IsNullOrEmpty(activation.SessionId))
+        {
+            // --session <id> launch flag: open the Bot panel and select that session.
+            if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+            var sessionId = activation.SessionId;
+            AppLogger.RunSafe(() => _store.SelectSessionAsync(sessionId), "launch");
+        }
         App.ActivateExistingWindow();
     }
 
