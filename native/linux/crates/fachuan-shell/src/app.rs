@@ -254,7 +254,12 @@ pub fn build_application(ctx: Arc<AppContext>) -> libadwaita::Application {
             app.activate();
             for file in files {
                 let uri = file.uri().to_string();
-                if uri.starts_with("fachuan://") {
+                // scheme 大小写不敏感（RFC 3986），`Fachuan://` 同样接收。
+                let is_fachuan = uri
+                    .get(..DEEP_LINK_SCHEME.len())
+                    .map(|scheme| scheme.eq_ignore_ascii_case(DEEP_LINK_SCHEME))
+                    .unwrap_or(false);
+                if is_fachuan {
                     let _ = ui_tx.try_send(UiEvent::OpenDeepLink(uri));
                 }
             }
@@ -305,6 +310,9 @@ fn task_notification_id(session_id: &str) -> String {
     format!("fachuan-task-{sanitized}")
 }
 
+/// `fachuan://` scheme 前缀（10 字节），匹配时按大小写不敏感处理。
+const DEEP_LINK_SCHEME: &str = "fachuan://";
+
 /// 登录/恢复期暂存的深链上限；超出时丢弃最旧的，避免未就绪期无限堆积。
 const MAX_PENDING_DEEP_LINKS: usize = 8;
 
@@ -327,28 +335,51 @@ fn is_valid_session_id(id: &str) -> bool {
 }
 
 /// 解析 `fachuan://` 深链并做白名单校验：`session/<id>` 走 id 白名单，
-/// `web/<path>` 保留 query、仅拒绝 `..` 路径穿越。
+/// `web/<path>` 保留 query、仅拒绝 path 段的 `..` 路径穿越、反斜杠与 `//`。
 fn parse_deep_link(uri: &str) -> Option<DeepLink> {
-    let rest = uri.strip_prefix("fachuan://")?;
+    // scheme 大小写不敏感（与 Apple 端一致）：`Fachuan://` 也接受。
+    uri.get(..DEEP_LINK_SCHEME.len())
+        .filter(|scheme| scheme.eq_ignore_ascii_case(DEEP_LINK_SCHEME))?;
+    let rest = uri.get(DEEP_LINK_SCHEME.len()..)?;
     if let Some(session_id) = rest.strip_prefix("session/") {
         return is_valid_session_id(session_id).then(|| DeepLink::Session(session_id.to_string()));
     }
-    if let Some(path) = rest.strip_prefix("web/") {
-        if path.contains("..") {
+    if let Some(path) = rest.strip_prefix("web") {
+        // 路径必须紧跟单个 `/`：拒绝协议相对 URL（`//`）、裸 `web` 与反斜杠
+        // （与 Apple 端口径一致）。
+        if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
             return None;
         }
-        return Some(DeepLink::Web(format!("/{}", path.trim_start_matches('/'))));
+        // 只判 path 段：query/fragment 里的 `..` 不再误拒。
+        if path.split(['?', '#']).next().unwrap_or("").contains("..") {
+            return None;
+        }
+        // 单次剥离前导 `/`，避免把多余斜杠静默折叠掉。
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        return Some(DeepLink::Web(format!("/{trimmed}")));
     }
     None
 }
 
+/// 合并两段待处理深链：`deferred`（旧）在前、`pending`（新）在后，去重后
+/// 截断到 `max` 条并保留最新的（超出上限丢最旧）。
+fn merge_pending_links(deferred: Vec<String>, pending: Vec<String>, max: usize) -> Vec<String> {
+    let mut merged: Vec<String> = Vec::with_capacity(deferred.len() + pending.len());
+    for uri in deferred.into_iter().chain(pending) {
+        if !merged.iter().any(|existing| existing == &uri) {
+            merged.push(uri);
+        }
+    }
+    if merged.len() > max {
+        merged.drain(..merged.len() - max);
+    }
+    merged
+}
+
 /// 把一条已校验的深链压入待处理队列，超过上限时丢弃最旧的。
 fn push_pending_deep_link(pending: &mut Vec<String>, uri: String) {
-    if pending.len() >= MAX_PENDING_DEEP_LINKS {
-        let overflow = pending.len() + 1 - MAX_PENDING_DEEP_LINKS;
-        pending.drain(..overflow);
-    }
-    pending.push(uri);
+    let current = std::mem::take(pending);
+    *pending = merge_pending_links(current, vec![uri], MAX_PENDING_DEEP_LINKS);
 }
 
 struct UiRefs {
@@ -443,6 +474,8 @@ impl UiRefs {
         self.sessions_loaded.set(false);
         self.current_user.replace(None);
         self.task_states.borrow_mut().clear();
+        // 登出后队列里的深链（含上个账号的通知点击）一律作废，避免跨账号跳转。
+        self.pending_deep_links.borrow_mut().clear();
         self.withdraw_notifications();
         self.ctx
             .store
@@ -459,9 +492,16 @@ impl UiRefs {
         });
     }
 
-    /// 撤回本次登录期间发出的全部任务通知并清空活跃 id 表。
+    /// 撤回任务通知：先把 store 里已知会话的通知 id 并入活跃表，
+    /// 覆盖上一次进程运行残留（仍在通知中心）的通知，再逐条撤回并清空表。
     fn withdraw_notifications(&self) {
         let mut active = self.active_notifications.borrow_mut();
+        for session in self.ctx.store.sessions() {
+            let id = task_notification_id(&session.session_id);
+            if !active.iter().any(|existing| existing == &id) {
+                active.push(id);
+            }
+        }
         for id in active.iter() {
             gio::prelude::ApplicationExt::withdraw_notification(&self.app, id);
         }
@@ -733,12 +773,8 @@ fn drain_pending_deep_links(ui: &UiRefs) {
     if !deferred.is_empty() {
         // 尚未就绪的旧条目放回队首；处理期间新入队的条目排在后面（超出上限丢最旧）。
         let mut pending = ui.pending_deep_links.borrow_mut();
-        let mut merged = deferred;
-        merged.append(&mut *pending);
-        while merged.len() > MAX_PENDING_DEEP_LINKS {
-            merged.remove(0);
-        }
-        *pending = merged;
+        let queued_after = std::mem::take(&mut *pending);
+        *pending = merge_pending_links(deferred, queued_after, MAX_PENDING_DEEP_LINKS);
     }
 }
 
@@ -1214,6 +1250,7 @@ mod tests {
             None
         );
         assert_eq!(parse_deep_link("fachuan://web/../admin"), None);
+        assert_eq!(parse_deep_link("fachuan://web//evil.example"), None);
         assert_eq!(parse_deep_link("fachuan://unknown/x"), None);
     }
 
@@ -1223,10 +1260,20 @@ mod tests {
             parse_deep_link("fachuan://session/abc-123_x"),
             Some(DeepLink::Session("abc-123_x".to_string()))
         );
+        // scheme 大小写不敏感：`Fachuan://` 与 Apple 端口径一致。
+        assert_eq!(
+            parse_deep_link("Fachuan://session/abc-123_x"),
+            Some(DeepLink::Session("abc-123_x".to_string()))
+        );
         // web 路径保留 query，并规范化为 `/` 开头。
         assert_eq!(
             parse_deep_link("fachuan://web/cases?x=1"),
             Some(DeepLink::Web("/cases?x=1".to_string()))
+        );
+        // query 里的 `..` 不误拒（只判 path 段）。
+        assert_eq!(
+            parse_deep_link("fachuan://web/search?q=a..b"),
+            Some(DeepLink::Web("/search?q=a..b".to_string()))
         );
         let max_id = "a".repeat(128);
         assert_eq!(
@@ -1247,5 +1294,32 @@ mod tests {
             pending[MAX_PENDING_DEEP_LINKS - 1],
             "fachuan://session/s10"
         );
+    }
+
+    #[test]
+    fn merge_pending_links_keeps_deferred_first_dedups_and_caps() {
+        let deferred = vec![
+            "fachuan://session/a".to_string(),
+            "fachuan://session/b".to_string(),
+        ];
+        let pending = vec![
+            "fachuan://session/b".to_string(),
+            "fachuan://session/c".to_string(),
+        ];
+        assert_eq!(
+            merge_pending_links(deferred, pending, MAX_PENDING_DEEP_LINKS),
+            vec![
+                "fachuan://session/a".to_string(),
+                "fachuan://session/b".to_string(),
+                "fachuan://session/c".to_string(),
+            ]
+        );
+        // 超出上限时保留最新的，丢最旧。
+        let older: Vec<String> = (0..6).map(|i| format!("fachuan://session/d{i}")).collect();
+        let newer: Vec<String> = (0..6).map(|i| format!("fachuan://session/n{i}")).collect();
+        let merged = merge_pending_links(older, newer, MAX_PENDING_DEEP_LINKS);
+        assert_eq!(merged.len(), MAX_PENDING_DEEP_LINKS);
+        assert_eq!(merged[0], "fachuan://session/d4");
+        assert_eq!(merged[MAX_PENDING_DEEP_LINKS - 1], "fachuan://session/n5");
     }
 }
