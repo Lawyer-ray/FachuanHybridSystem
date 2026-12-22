@@ -184,6 +184,7 @@ public sealed partial class BotChatView : UserControl
     {
         _smoothTimer?.Stop();
         _draftTimer?.Stop();
+        _transientTimer?.Stop();
         FlushDraft();
     }
 
@@ -529,7 +530,7 @@ public sealed partial class BotChatView : UserControl
 
     private void FullRebuild(List<RowSpec> specs)
     {
-        var rebuildStart = Stopwatch.GetTimestamp();
+        var rebuildStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         MessagePanel.Children.Clear();
         _rowEntries.Clear();
         _streamingHandles.Clear();
@@ -542,8 +543,11 @@ public sealed partial class BotChatView : UserControl
             MessagePanel.Children.Add(entry.Row);
         }
         RegisterStreamingHandles(resetThrottle: true);
-        AppDiagnostics.SlowOp("chat.full_rebuild", rebuildStart, 50, $"rows={specs.Count}");
-        AppDiagnostics.Memory("chat", "full_rebuild", specs.Count);
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.SlowOp("chat.full_rebuild", rebuildStart, 50, $"rows={specs.Count}");
+            AppDiagnostics.Memory("chat", "full_rebuild", specs.Count);
+        }
     }
 
     private bool TryReconcile(List<RowSpec> specs)
@@ -632,7 +636,7 @@ public sealed partial class BotChatView : UserControl
     private void PatchStreamingBubble()
     {
         if (_store == null || _markdown == null) return;
-        var patchStart = Stopwatch.GetTimestamp();
+        var patchStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         var messages = _store.GetMessagesSnapshot();
         CopilotMessage? streaming = null;
         for (var i = messages.Count - 1; i >= 0; i--)
@@ -721,7 +725,10 @@ public sealed partial class BotChatView : UserControl
         {
             UpdateScrollChrome();
         }
-        AppDiagnostics.SlowOp("stream.patch", patchStart, 16, $"chars={visible.Length}");
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.SlowOp("stream.patch", patchStart, 16, $"chars={visible.Length}");
+        }
     }
 
     private void EnsureSmoothTimer(bool needed)
@@ -1194,25 +1201,25 @@ public sealed partial class BotChatView : UserControl
     private async Task TryPasteClipboardImageAsync()
     {
         if (_store == null) return;
-        var content = Clipboard.GetContent();
-        if (!content.Contains(StandardDataFormats.Bitmap)) return;
-        var streamRef = await content.GetBitmapAsync();
-        using var randomStream = await streamRef.OpenReadAsync();
-        if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes)
-        {
-            ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
-            return;
-        }
-        // GetBitmapAsync does not guarantee PNG (some apps place BMP/JPEG): always re-encode to
-        // PNG so the backend's content-vs-extension check passes and MIME matches the bytes.
         byte[] bytes;
         try
         {
+            var content = Clipboard.GetContent();
+            if (!content.Contains(StandardDataFormats.Bitmap)) return;
+            var streamRef = await content.GetBitmapAsync();
+            using var randomStream = await streamRef.OpenReadAsync();
+            if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes)
+            {
+                ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
+                return;
+            }
+            // GetBitmapAsync does not guarantee PNG (some apps place BMP/JPEG): always re-encode to
+            // PNG so the backend's content-vs-extension check passes and MIME matches the bytes.
             bytes = await EncodeClipboardBitmapAsPngAsync(randomStream);
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("upload", $"Clipboard image decode failed: {ex.GetType().Name}");
+            AppLogger.Warn("upload", $"Clipboard image read failed: {ex.GetType().Name}");
             ShowTransientStatus("无法读取剪贴板图片，未添加");
             return;
         }

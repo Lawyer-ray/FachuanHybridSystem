@@ -43,9 +43,7 @@ public sealed class FileCredentialStore : ICredentialStore
         _account = AccountFor(baseUrl);
         try
         {
-            var root = rootDir ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                DefaultService, "credentials");
+            var root = rootDir ?? Path.Combine(AppPaths.DataDirectory, "credentials");
             if (OperatingSystem.IsWindows() && !string.IsNullOrEmpty(root))
             {
                 Directory.CreateDirectory(root);

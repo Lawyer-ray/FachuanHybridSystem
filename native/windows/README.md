@@ -58,6 +58,7 @@ $env:FACHUAN_WEB_URL      = "http://127.0.0.1:5090"           # 默认值
 $env:FACHUAN_UPDATE_MANIFEST_URL = "https://<发布域>/latest.json"  # 可选：设置页手动「检查更新」（不设则不显示该区）
 $env:FACHUAN_DEV_LOGIN    = "username:password"               # 可选：启动自动登录（验收免手输）
 $env:FACHUAN_DATA_DIR     = "D:\dev\fachuan-data"          # 可选：覆盖 %LOCALAPPDATA%\top.xlaw.fachuan（隔离开发/测试数据与单实例 key）
+$env:FACHUAN_DIAG         = "1"                              # 可选：shell.log 写 memory/perf（流式 patch >16ms、整表重建 >50ms）诊断行
 .\Fachuan.Shell.exe
 ```
 

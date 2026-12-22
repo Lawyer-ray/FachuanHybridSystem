@@ -60,6 +60,8 @@ public static class ScreenReaderService
         _flushScheduled = false;
         _retryScheduled = false;
         _retryAttempts = 0;
+        try { _retryTimer?.Stop(); } catch (Exception) { }
+        _retryTimer = null;
     }
 
     /// <summary>Announces a status message; null/whitespace is ignored. Safe from any thread.</summary>

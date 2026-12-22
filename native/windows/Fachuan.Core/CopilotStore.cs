@@ -762,6 +762,14 @@ public sealed class CopilotStore : IDisposable
             Raise(StoreEvent.Error);
             return false;
         }
+        catch (Exception e)
+        {
+            // Any unexpected failure must still release the submit lock.
+            IsSubmitting = false;
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return false;
+        }
     }
 
     private async Task PumpStreamAsync(string sessionId, string text, IReadOnlyList<AgentSpec>? agents,

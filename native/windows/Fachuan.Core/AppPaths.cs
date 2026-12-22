@@ -14,17 +14,31 @@ public static class AppPaths
 
     /// <summary>True when FACHUAN_DATA_DIR is set (isolated dev/test instance).</summary>
     public static bool IsIsolated =>
-        Environment.GetEnvironmentVariable(DataDirVariable) is { Length: > 0 };
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(DataDirVariable));
 
     private static string ResolveDataDirectory()
     {
         var over = Environment.GetEnvironmentVariable(DataDirVariable);
-        if (!string.IsNullOrWhiteSpace(over)) return over.Trim();
-        var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(root))
+        if (!string.IsNullOrWhiteSpace(over))
         {
-            root = Path.Combine(Path.GetTempPath(), "fachuan-data");
+            var trimmed = over.Trim();
+            try
+            {
+                return Path.GetFullPath(trimmed);
+            }
+            catch (Exception)
+            {
+                return trimmed;
+            }
         }
-        return Path.Combine(root, DefaultFolderName);
+        return DefaultDataDirectory(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath());
+    }
+
+    /// <summary>Pure resolution used by tests: override, else localAppData/top.xlaw.fachuan, else temp fallback.</summary>
+    public static string DefaultDataDirectory(string? localAppData, string tempPath)
+    {
+        var root = string.IsNullOrEmpty(localAppData) ? Path.Combine(tempPath, "fachuan-data") : localAppData;
+        return Path.Combine(root!, DefaultFolderName);
     }
 }

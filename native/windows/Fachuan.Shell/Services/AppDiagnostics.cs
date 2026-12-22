@@ -47,6 +47,9 @@ internal static class AppDiagnostics
     private static readonly bool DiagEnabled =
         Environment.GetEnvironmentVariable("FACHUAN_DIAG") == "1";
 
+    /// <summary>Fast check for call sites that would otherwise compute timestamps/strings.</summary>
+    public static bool Enabled => DiagEnabled;
+
     /// <summary>
     /// Optional opt-in (FACHUAN_DIAG=1) memory/lifecycle snapshot written to shell.log so long-run
     /// leaks (e.g. discarded native subtrees) can be measured instead of guessed. Off by default;

@@ -100,6 +100,10 @@ public class DisplayHelpersTests
         Assert.Equal("FACHUAN_DATA_DIR", AppPaths.DataDirVariable);
         Assert.False(string.IsNullOrWhiteSpace(AppPaths.DataDirectory));
         Assert.True(Path.IsPathRooted(AppPaths.DataDirectory));
+        Assert.Equal(Path.Combine("/home/u/AppData/Local", "top.xlaw.fachuan"),
+            AppPaths.DefaultDataDirectory("/home/u/AppData/Local", "/tmp"));
+        Assert.Equal(Path.Combine("/tmp", "fachuan-data", "top.xlaw.fachuan"),
+            AppPaths.DefaultDataDirectory(null, "/tmp"));
     }
 
     [Fact]
