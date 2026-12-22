@@ -11,6 +11,7 @@ use fachuan_core::{AgentSession, ScopeOption, SessionScope};
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 
+use crate::actions::SEARCH_KEY_SHORTCUTS;
 use crate::app::{AppContext, ToastAction};
 use crate::bot_tab::BotState;
 use fachuan_core::session_tree::{SessionGroupNode};
@@ -86,13 +87,13 @@ impl SessionSidebar {
 
         // Search entry.
         let search_entry = gtk4::SearchEntry::new();
-        search_entry.set_placeholder_text(Some("搜索会话（Ctrl+K）"));
+        search_entry.set_placeholder_text(Some("搜索会话（Ctrl+K / Ctrl+F）"));
         // 仅有 placeholder、无可见 Label：补 a11y 名称与快捷键（Ctrl+K / Ctrl+F 都在 app.rs
         // 聚焦搜索框）。Label 不带快捷键括号：快捷键只放 KeyShortcuts，否则读屏会念两遍。
+        // KeyShortcuts 属性只有一个值：两组键位合并成空格分隔的单串，写两条会互相覆盖。
         search_entry.update_property(&[
             gtk4::accessible::Property::Label("搜索会话"),
-            gtk4::accessible::Property::KeyShortcuts("Ctrl+K"),
-            gtk4::accessible::Property::KeyShortcuts("Ctrl+F"),
+            gtk4::accessible::Property::KeyShortcuts(SEARCH_KEY_SHORTCUTS),
         ]);
         search_entry.set_margin_start(8);
         search_entry.set_margin_end(8);

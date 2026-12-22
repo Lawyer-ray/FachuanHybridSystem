@@ -142,6 +142,15 @@ pub const ACCELS: &[Accel] = &[
     },
 ];
 
+/// 搜索框的 a11y `KeyShortcuts` 值：同一属性只能存一个字符串，多组快捷键按
+/// WAI-ARIA / GTK 约定用空格分隔（GTK `KEY_SHORTCUTS` 文档；Orca 按空格切分）。
+/// 键位与 `ACCELS` 里 `FocusSearch` 的两条（Ctrl + K / Ctrl + F）一致。
+pub const SEARCH_KEY_SHORTCUTS: &str = "Ctrl+K Ctrl+F";
+
+/// 侧栏折叠按钮的 a11y `KeyShortcuts` 值（空格分隔，同上）；
+/// 键位与 `ACCELS` 里 `ToggleSidebar` 的两条（Ctrl + B / F9）一致。
+pub const SIDEBAR_KEY_SHORTCUTS: &str = "Ctrl+B F9";
+
 /// 该动作是否要求已进入主界面（登录页只响应设置/帮助/退出）。
 pub fn needs_main(action: AppAction) -> bool {
     ACCELS
@@ -344,5 +353,18 @@ mod tests {
         assert_eq!(rows[7], ("快捷键帮助", "F1 / Ctrl + ?".to_string()));
         assert_eq!(rows[8], ("退出应用", "Ctrl + Q".to_string()));
         assert!(shortcut_rows("不存在分组").is_empty());
+    }
+
+    /// a11y 快捷键字符串必须空格分隔：GTK 同一属性只有一个槽，
+    /// 两条 `KeyShortcuts` 并列会让后一条覆盖前一条。
+    #[test]
+    fn a11y_key_shortcuts_are_space_separated_pairs() {
+        let search: Vec<&str> = SEARCH_KEY_SHORTCUTS.split(' ').collect();
+        assert_eq!(search.len(), 2, "搜索框应有空格分隔的两组键位");
+        assert!(search.contains(&"Ctrl+K") && search.contains(&"Ctrl+F"));
+
+        let sidebar: Vec<&str> = SIDEBAR_KEY_SHORTCUTS.split(' ').collect();
+        assert_eq!(sidebar.len(), 2, "侧栏按钮应有空格分隔的两组键位");
+        assert!(sidebar.contains(&"Ctrl+B") && sidebar.contains(&"F9"));
     }
 }

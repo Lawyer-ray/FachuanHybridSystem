@@ -16,6 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
 
+use crate::actions::SIDEBAR_KEY_SHORTCUTS;
 use crate::app::{AppContext, ToastAction};
 use crate::composer::{Composer, ComposerCallbacks};
 use crate::dialogs;
@@ -176,13 +177,13 @@ impl BotTab {
         let sidebar_toggle = gtk4::ToggleButton::new();
         sidebar_toggle.set_icon_name("sidebar-show-symbolic");
         sidebar_toggle.add_css_class("flat");
-        sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B）"));
+        sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B / F9）"));
         // 图标按钮无可见文字：补 a11y 名称与快捷键属性。Label 不带快捷键括号
         // （快捷键只放 KeyShortcuts），否则读屏会把同一组合键念两遍。
+        // KeyShortcuts 属性只有一个值：两组键位合并成空格分隔的单串，写两条会互相覆盖。
         sidebar_toggle.update_property(&[
             gtk4::accessible::Property::Label("折叠 / 展开会话列表"),
-            gtk4::accessible::Property::KeyShortcuts("Ctrl+B"),
-            gtk4::accessible::Property::KeyShortcuts("F9"),
+            gtk4::accessible::Property::KeyShortcuts(SIDEBAR_KEY_SHORTCUTS),
         ]);
         sidebar_toggle.set_active(root.shows_sidebar());
         session_bar.append(&sidebar_toggle);
