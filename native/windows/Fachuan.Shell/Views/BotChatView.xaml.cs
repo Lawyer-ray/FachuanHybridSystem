@@ -47,6 +47,8 @@ public sealed partial class BotChatView : UserControl
     private bool _loadingOlder;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
+    private string? _approvalDismissedId;
+    private string? _questionDismissedId;
     private string _transientStatus = "";
     private string _lastAnnouncedError = "";
     private int _lastScrolledLength = -1;
@@ -1064,7 +1066,13 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store == null || _approvalDialogOpen) return;
         var pending = _store.GetApprovalsSnapshot();
-        if (pending.Count == 0) return;
+        if (pending.Count == 0)
+        {
+            _approvalDismissedId = null;
+            return;
+        }
+        // The user chose "稍后处理" for this approval: don't immediately re-open the same dialog.
+        if (pending[0].ApprovalId == _approvalDismissedId) return;
         ScreenReaderService.Announce($"工具 {pending[0].ToolName} 正在等待确认");
         AppLogger.RunSafe(() => ShowApprovalDialogAsync(pending[0]), "approval");
     }
@@ -1117,12 +1125,21 @@ public sealed partial class BotChatView : UserControl
                 Title = "需要你的审批",
                 Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
                 PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（二次确认）" : "同意",
-                CloseButtonText = "拒绝",
-                DefaultButton = ContentDialogButton.Primary,
+                SecondaryButtonText = "拒绝",
+                CloseButtonText = "稍后处理",
+                // Has a text box: never let Enter trigger the destructive/primary action by accident.
+                DefaultButton = ContentDialogButton.None,
             };
             var result = await _dialogs.ShowAsync(dialog);
+            if (result == ContentDialogResult.None)
+            {
+                // Esc/close = defer, not reject: keep pending and suppress auto re-open of this id.
+                _approvalDismissedId = approval.ApprovalId;
+                return;
+            }
             var approved = result == ContentDialogResult.Primary;
             await _store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
+            ScreenReaderService.Announce(approved ? "已同意工具调用" : "已拒绝工具调用");
         }
         finally
         {
@@ -1136,7 +1153,12 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store == null || _questionDialogOpen) return;
         var pending = _store.GetQuestionsSnapshot();
-        if (pending.Count == 0) return;
+        if (pending.Count == 0)
+        {
+            _questionDismissedId = null;
+            return;
+        }
+        if (pending[0].QuestionId == _questionDismissedId) return; // deferred via Esc/取消
         ScreenReaderService.Announce($"有 {pending.Count} 个问题需要你回答");
         AppLogger.RunSafe(() => ShowQuestionDialogAsync(pending[0]), "question");
     }
@@ -1222,11 +1244,16 @@ public sealed partial class BotChatView : UserControl
                 Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
                 PrimaryButtonText = "提交",
                 SecondaryButtonText = "跳过",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Primary,
+                CloseButtonText = "稍后处理",
+                // Form dialog: Enter must not submit the whole questionnaire by accident.
+                DefaultButton = ContentDialogButton.None,
             };
             var result = await _dialogs.ShowAsync(dialog);
-            if (result == ContentDialogResult.None) return;
+            if (result == ContentDialogResult.None)
+            {
+                _questionDismissedId = pending.QuestionId;
+                return;
+            }
 
             var skipped = result == ContentDialogResult.Secondary;
             var answers = new List<QuestionAnswerItem>();
@@ -1253,6 +1280,7 @@ public sealed partial class BotChatView : UserControl
                 }
             }
             await _store.AnswerAsync(pending.QuestionId, answers, skipped);
+            ScreenReaderService.Announce(skipped ? "已跳过问题" : "已提交回答");
         }
         finally
         {
