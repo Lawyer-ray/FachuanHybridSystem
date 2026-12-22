@@ -64,7 +64,14 @@ public sealed partial class BotChatView : UserControl
         AttachFadeIn(DropOverlay);
         // Track user scrolling so only real user intent may clear _stickToBottom or trigger history loading.
         MessageScroller.AddHandler(UIElement.PointerWheelChangedEvent,
-            new PointerEventHandler((_, _) => _userScrollInFlight = true), handledEventsToo: true);
+            new PointerEventHandler((_, e) =>
+            {
+                // Only count wheel input that can actually move the viewport; a no-op wheel at an
+                // end must not leave a stale user-intent flag for the next programmatic scroll.
+                var delta = e.GetCurrentPoint(MessageScroller).Properties.MouseWheelDelta;
+                if (delta > 0 && MessageScroller.VerticalOffset > TopLoadThreshold) _userScrollInFlight = true;
+                else if (delta < 0 && MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold) _userScrollInFlight = true;
+            }), handledEventsToo: true);
         MessageScroller.DirectManipulationStarted += (_, _) => _userScrollInFlight = true;
         MessageScroller.KeyDown += (_, e) =>
         {
@@ -277,6 +284,8 @@ public sealed partial class BotChatView : UserControl
         if (messages.Count == 0)
         {
             MessagePanel.Children.Add(_rows.BuildEmptyState());
+            MessageScroller.UpdateLayout();
+            UpdateScrollChrome();
             return;
         }
 
@@ -493,7 +502,12 @@ public sealed partial class BotChatView : UserControl
     /// <summary>Single entry point for code-driven scrolling; never treated as user intent.</summary>
     private void ProgrammaticScrollTo(double offset)
     {
-        if (!MessageScroller.IsLoaded) return;
+        if (!MessageScroller.IsLoaded)
+        {
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+            return;
+        }
         var target = Math.Clamp(offset, 0, Math.Max(0, MessageScroller.ScrollableHeight));
         var gen = ++_programmaticScrollGeneration;
         _isProgrammaticScroll = true;
@@ -501,14 +515,21 @@ public sealed partial class BotChatView : UserControl
         {
             // An animation was in flight or the view is not ready: drop the flag and skip this tick.
             _isProgrammaticScroll = false;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
             return;
         }
         _lastSettledOffset = target;
         // Non-animated ChangeView usually raises ViewChanged synchronously; reset on the next loop
-        // iteration too in case the view was already at the target and no event fired.
+        // iteration too in case the view was already at the target and no event fired. Also clear the
+        // one-shot user-intent/cooldown flags so a stale wheel or failed compensation cannot swallow
+        // the next real user scroll.
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (gen == _programmaticScrollGeneration) _isProgrammaticScroll = false;
+            if (gen != _programmaticScrollGeneration) return;
+            _isProgrammaticScroll = false;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
         });
     }
 
@@ -538,10 +559,14 @@ public sealed partial class BotChatView : UserControl
         {
             MessageScroller.UpdateLayout();
             var delta = MessageScroller.ScrollableHeight - beforeHeight;
-            if (delta > 0)
+            _suppressTopLoad = true; // also cool down empty/duplicate pages that did not grow
+            if (delta > 0.5)
             {
-                _suppressTopLoad = true;
-                ProgrammaticScrollTo(beforeOffset + delta);
+                ProgrammaticScrollTo(beforeOffset + delta); // clears the cooldown on completion
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _suppressTopLoad = false);
             }
         }
     }
@@ -948,6 +973,7 @@ public sealed partial class BotChatView : UserControl
         _suppressDraftSync = false;
         _stickToBottom = true;
         _userScrollInFlight = false;
+        _suppressTopLoad = false;
         var agents = _store.BuildAgentSpecs();
         await _store.SendAsync(text, agents);
     }
@@ -961,6 +987,13 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
         {
+            // Same-session reload does not change ActiveSessionId, so reset scroll state explicitly:
+            // it opens at the tail like a fresh selection instead of keeping a stale top position.
+            _stickToBottom = true;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+            _lastScrolledLength = -1;
+            UpdateScrollChrome();
             AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
         }
     }
