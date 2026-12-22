@@ -272,9 +272,33 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
             while i + run < n && chars[i + run] == c {
                 run += 1;
             }
+            // `***粗斜***` / `___粗斜___`：先按 3 个分隔符整体配对，再递归映射成粗斜体。
+            // 否则会落到下面的 2 分隔符路径，把多出的一个 `*` 当正文
+            //（`***重要***` 曾产出 `<b>*重要</b>*`，UX-201）。
+            if run >= 3 {
+                if let Some(close) = find_char_run(&chars, i + 3, c, 3) {
+                    if close > i + 3 {
+                        flush(&mut buf, &mut spans);
+                        let inner_src: String = chars[i + 3..close].iter().collect();
+                        for mut span in parse_inline(&inner_src, known_citations) {
+                            span.style = match span.style {
+                                // 外层已同时给出粗体+斜体：内层的斜体/普通文本/粗体都算粗斜体。
+                                InlineStyle::Italic | InlineStyle::Bold | InlineStyle::Normal => {
+                                    InlineStyle::BoldItalic
+                                }
+                                other => other,
+                            };
+                            spans.push(span);
+                        }
+                        i = close + 3;
+                        continue;
+                    }
+                }
+            }
             if run >= 2 {
-                if let Some(close) = find_char_run(&chars, i + 2, c, 2) {
-                    if close > i + 2 {
+                // 闭合分隔符从当前 run 之后开始找，避免把本 run 的剩余字符当闭合（`***a** b*` 仍走这条兜底）。
+                if let Some(close) = find_char_run(&chars, i + run, c, 2) {
+                    if close > i + run {
                         flush(&mut buf, &mut spans);
                         let inner_src: String = chars[i + 2..close].iter().collect();
                         for mut span in parse_inline(&inner_src, known_citations) {
@@ -706,6 +730,53 @@ fn main() {}
         assert!(markup.contains("<a href=\"https://example.test\">官网</a>"));
         assert!(!markup.contains("javascript:"));
         assert!(markup.contains("坏链"));
+    }
+
+    #[test]
+    fn inline_triple_delimiters_parse_as_bold_italic() {
+        // UX-201：`***重要***` 曾退化成 `<b>*重要</b>*`（漏掉开头一个 `*`）。
+        let spans = parse_inline("***重要***", None);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "重要");
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+        assert_eq!(inline_to_pango_markup("***重要***", None), "<b><i>重要</i></b>");
+
+        // `___粗斜___` 走同一条 3 分隔符分支。
+        let spans = parse_inline("___粗斜___", None);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "粗斜");
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+    }
+
+    #[test]
+    fn inline_two_delimiter_paths_stay_unchanged() {
+        // 3 分隔符分支不得改变既有的粗+斜组合与 PIT-008 中文引号粗体。
+        let spans = parse_inline("**粗**与*斜*", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("粗", InlineStyle::Bold),
+                InlineSpan::plain("与", InlineStyle::Normal),
+                InlineSpan::plain("斜", InlineStyle::Italic),
+            ]
+        );
+        assert!(inline_to_pango_markup("**“民法典”**", None).contains("<b>“民法典”</b>"));
+    }
+
+    #[test]
+    fn inline_unbalanced_and_quadruple_delimiters_keep_legacy_output() {
+        // 边界固化：未配对的 `***a** b*` 保持现状（不误判成整段粗斜体）。
+        let spans = parse_inline("***a** b*", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("*a", InlineStyle::Bold),
+                InlineSpan::plain(" b*", InlineStyle::Normal),
+            ]
+        );
+        // 边界固化：`****x****` 不得 panic 或死循环。
+        let spans = parse_inline("****x****", None);
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
     }
 
     #[test]
