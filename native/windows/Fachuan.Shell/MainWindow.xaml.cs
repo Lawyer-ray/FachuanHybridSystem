@@ -91,6 +91,11 @@ public sealed partial class MainWindow : Window
                 // The user is back in the window: don't leave stale completion toasts behind.
                 _notifications.RemoveChatToasts();
             }
+            else
+            {
+                // Losing focus is a natural save point for the debounced draft.
+                BotView.FlushDraft();
+            }
         };
 
         Closed += (_, _) =>

@@ -43,6 +43,7 @@ public sealed partial class BotChatView : UserControl
     private string _lastAnnouncedError = "";
     private int _lastScrolledLength = -1;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _draftTimer;
 
     public event Action<string>? SessionTitleChanged;
 
@@ -96,6 +97,15 @@ public sealed partial class BotChatView : UserControl
     public void StopTimers()
     {
         _smoothTimer?.Stop();
+        _draftTimer?.Stop();
+        FlushDraft();
+    }
+
+    /// <summary>Persists the pending composer draft (debounced typing, window deactivate/close).</summary>
+    public void FlushDraft()
+    {
+        _draftTimer?.Stop();
+        _store?.FlushDraft();
     }
 
     public void RefreshAll()
@@ -744,10 +754,18 @@ public sealed partial class BotChatView : UserControl
 
     private void ComposerBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_suppressDraftSync && _store != null)
+        if (_suppressDraftSync || _store == null) return;
+        _store.SetDraftText(ComposerBox.Text);
+        // Persist on a short debounce instead of writing drafts.json on every keystroke.
+        if (_draftTimer == null)
         {
-            _store.SetDraftText(ComposerBox.Text);
+            _draftTimer = DispatcherQueue.CreateTimer();
+            _draftTimer.Interval = TimeSpan.FromMilliseconds(400);
+            _draftTimer.IsRepeating = false;
+            _draftTimer.Tick += (_, _) => _store?.FlushDraft();
         }
+        _draftTimer.Stop();
+        _draftTimer.Start();
     }
 
     private void SendButton_Click(object sender, RoutedEventArgs e)

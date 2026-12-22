@@ -101,6 +101,7 @@ public sealed class CopilotStore : IDisposable
     public SessionStats? Stats { get; private set; }
     public bool IsCompacting { get; private set; }
     private int _uploadingCount;
+    private bool _draftDirty;
     public bool IsUploadingAttachment => Volatile.Read(ref _uploadingCount) > 0;
     public string? RegeneratingId { get; private set; }
 
@@ -163,6 +164,16 @@ public sealed class CopilotStore : IDisposable
     public void SetDraftText(string text)
     {
         DraftText = text ?? "";
+        // Defer disk writes: the composer calls this on every keystroke. FlushDraft persists the
+        // latest text (debounced timer in the shell, plus session switch / send / close / dispose).
+        _draftDirty = true;
+    }
+
+    /// <summary>Persists the current composer draft if it changed since the last flush.</summary>
+    public void FlushDraft()
+    {
+        if (!_draftDirty) return;
+        _draftDirty = false;
         _drafts.Set(ActiveSessionId, DraftText);
     }
 
@@ -261,7 +272,7 @@ public sealed class CopilotStore : IDisposable
         var previous = ActiveSessionId;
         if (previous != sessionId)
         {
-            _drafts.Set(previous, DraftText);
+            FlushDraft(); // persist the outgoing session's draft (still under `previous`)
             if (IsStreaming)
             {
                 // Leaving a committed session does not abort the run; the stream
@@ -274,6 +285,7 @@ public sealed class CopilotStore : IDisposable
         SetError(null); // switching sessions must not carry the previous session's error banner
         ActiveSessionId = sessionId;
         DraftText = _drafts.Get(sessionId);
+        _draftDirty = false;
         lock (_lock)
         {
             Messages = new List<CopilotMessage>();
@@ -425,6 +437,7 @@ public sealed class CopilotStore : IDisposable
             }
             if (ActiveSessionId == sessionId)
             {
+                _draftDirty = false;
                 _drafts.Clear(sessionId);
                 string? nextId;
                 lock (_lock)
@@ -662,6 +675,7 @@ public sealed class CopilotStore : IDisposable
                 PendingAttachments = new List<PendingAttachment>();
             }
             DraftText = "";
+            _draftDirty = false;
             _drafts.Clear(sessionId);
             IsSubmitting = false;
             IsStreaming = true;
@@ -1046,6 +1060,7 @@ public sealed class CopilotStore : IDisposable
 
     public void Dispose()
     {
+        FlushDraft();
         Interlocked.Increment(ref _streamGeneration);
         try { _tickTimer?.Dispose(); } catch (ObjectDisposedException) { }
         try
