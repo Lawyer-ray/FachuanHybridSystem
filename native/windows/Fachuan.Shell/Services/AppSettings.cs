@@ -20,6 +20,11 @@ public sealed class AppSettings
     private static string LegacyAppearancePath => Path.Combine(AppLogger.AppDataDirectory, "appearance.txt");
     private static string LegacyPlacementPath => Path.Combine(AppLogger.AppDataDirectory, "window.json");
 
+    /// <summary>Current settings schema version. Missing/0 = pre-versioning file (migrated in Load).</summary>
+    public const int CurrentSchemaVersion = 1;
+
+    public int SchemaVersion { get; set; }
+
     public const int DefaultAppearance = 0;
     public const bool DefaultNotificationsEnabled = true;
     public const bool DefaultCloseToTray = true;
@@ -76,6 +81,10 @@ public sealed class AppSettings
     /// </summary>
     public void Normalize()
     {
+        // Unknown future version (file written by a newer build): keep only known fields clamped
+        // and stamp the current version so we don't try to reinterpret future semantics.
+        if (SchemaVersion < 0 || SchemaVersion > CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
+        if (SchemaVersion == 0) SchemaVersion = CurrentSchemaVersion;
         Appearance = Math.Clamp(Appearance, 0, 2);
         if (ActiveTab is not ("bot" or "web")) ActiveTab = null;
         if (LastBackend is { Length: > 128 }) LastBackend = null;
@@ -187,7 +196,7 @@ public sealed class AppSettings
                 _ioLoadFailed = false; // only clear after the copy actually succeeded
                 AppLogger.Warn("settings", $"Preserved unreadable settings as {Path.GetFileName(keep)}");
             }
-            var tmp = SettingsPath + ".tmp";
+            var tmp = SettingsPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
             File.Move(tmp, SettingsPath, overwrite: true);
         }
