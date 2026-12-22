@@ -1,4 +1,4 @@
-# apple/ —— 法穿 iOS + macOS 原生壳
+# native/apple/ —— 法穿 iOS + macOS 原生壳
 
 > 唯一契约见 [CONTRACT.md](CONTRACT.md)。本目录放 XcodeGen 工程定义、App 壳与构建说明；
 > `FachuanKit/` 是本地 Swift Package（`FachuanKit` 与 `FachuanKitUI` 两个 library），由各 lane 维护。
@@ -11,17 +11,17 @@
 ## 生成工程并打开
 
 ```bash
-cd apple
+cd native/apple
 xcodegen generate
 open Fachuan.xcodeproj
 ```
 
-`Fachuan.xcodeproj/` 是生成物，已在 `apple/.gitignore` 忽略，**不要提交**；修改 `project.yml` 或增删源文件后重新执行 `xcodegen generate`。
+`Fachuan.xcodeproj/` 是生成物，已在 `native/apple/.gitignore` 忽略，**不要提交**；修改 `project.yml` 或增删源文件后重新执行 `xcodegen generate`。
 
 ## 应用图标
 
 iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode 构建不依赖图标生成工具。
-升级「弯弯笑眼」时，在仓库根目录替换 [SVG 母版](../frontend/public/fachuan.svg)，运行
+升级「弯弯笑眼」时，在仓库根目录替换 [SVG 母版](../../frontend/public/fachuan.svg)，运行
 `uv run scripts/generate_brand_icons.py` 同步两端应用图标及 Web、Django 静态资源，再重新生成工程。
 保留 iOS 的不透明满版图和 macOS 的透明外边距，不要把预览截图放进资产目录。
 `FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets` 由 SwiftPM 打包。消息头像使用静态 `FachuanMark`。登录页和侧栏共用母版拆出的 `SquirrelHead`，眼睛、前爪和可舒展的尾巴由 Canvas 绘制。改母版时同步检查 `LoginSquirrel.swift` 的五官、`ForestSquirrelTail.swift` 的轮廓与脚本生成的 Web 角标 `squirrel-layers.svg`。
@@ -31,7 +31,7 @@ iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode �
 macOS：
 
 ```bash
-cd apple
+cd native/apple
 xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 ```
@@ -39,7 +39,7 @@ xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
 iOS（generic device，不签名）：
 
 ```bash
-cd apple
+cd native/apple
 xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
   -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
 ```
@@ -59,8 +59,8 @@ xcodebuild -project Fachuan.xcodeproj -scheme Fachuan \
 export DB_NAME=test_fachuan_dev
 work="$(mktemp -d "${TMPDIR:-/tmp}/bot-check.XXXXXX")"
 # 全量 FachuanKit 包测试（含 A/B/C/D 所有 Suite，当前 476+ 项）
-swift test --package-path apple/FachuanKit --scratch-path "$work/kit" -j 4
-xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
+swift test --package-path native/apple/FachuanKit --scratch-path "$work/kit" -j 4
+xcodebuild -project native/apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   -destination 'platform=macOS' -derivedDataPath "$work/bot-tests" CODE_SIGNING_ALLOWED=NO test
 ```
 
@@ -137,7 +137,7 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
   - 出站引用：`OutgoingBuilder` 按发送快照组装「选段 → 业务提示与正文 → @ 引用 → 附件」。实时与历史用户气泡共用 `Transcript`，分开显示正文、选段、业务归属、引用和上传文件名。
   - 消息行：实时和历史都展示引用、选段及上传文件名；行内 `[Kn]` 与底部来源共用 `CitationPopover`，工具行使用 `ToolRowView`（脱敏入参/输出、RewriteOutcome 尝试修改/写回判定、停止与失败/取消态）。
   - 输入区：`@` 引用菜单（Mention.detectToken / MentionMenuView，含案件/合同/文件夹/文书）、`/` 技能 + 内置命令菜单（SlashMenuView）、QuotedBar / MentionChips、BackgroundRunsBar、FolderTreeSheet、SkillDrawerSheet、草稿按会话持久化、粘贴图片、附件拒绝提示、后台模式、审批/提问倒计时与 waiterDead 提示。
-  - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
+  - macOS 壳：AppIcon（`Apps/Shared/Assets.xcassets` 由 `scripts/generate_brand_icons.py` 生成）、`Settings` 场景（API/Web 地址 / 外观 / 通知）、`FachuanCommands`（⌘N 新建 / ⌘K 搜索）、本地通知桥、Web Tab 文件上传（macOS 完整，iOS 17 受 API 可用性限制）与下载、`fachuan://` URL scheme、appearance 应用、`native/apple/scripts/build-{macos,ios}.sh`、`.github/workflows/apple-ci.yml`。
 - **2026-12-21 macOS 桌面增强与 C/D 接线**（详见 `CONTRACT.md` 末尾）：
   - 三栏工作台：宽屏 `WorkspaceView` 右侧常驻（340–460pt），集成 `NativeFilePreviewView`（`PDFKit` 节选词高亮 + `QuickLook` 安全预览）、助手回复「生成候选稿」与工具改写行「审阅修订」→ `DraftPreviewView`、`WriteConfirmView`（默认关闭，带 `base_mtime` 乐观锁、`applySpan`/`applyBatch` 与 `WriteReceiptInterpreter` 回执自证）及本机核验记录标记。
   - macOS 壳层与快捷键：`⌘N` 新建、`⌘K` 命令面板、`⌘F` 会话查找与滚屏定位、`⌘.` 停止生成、`⌘\` 显示/隐藏成果区、`⌘⇧T` 任务中心、`⌘1`/`⌘2` 切换 Bot/Web；通知点击自动切回 Bot Tab、`fachuan://` 深链、系统锁屏感知遮罩（默认不因失焦遮挡）、`⌘V` 粘贴 Finder 文件与图片、`MenuBarExtra` 菜单栏待办计数/直接发送/带入草稿、独立办案副窗口（主窗口单写者持久化草稿，副窗口内存隔离且换号自动重建）。
@@ -149,7 +149,7 @@ xcodebuild -project apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 ## 目录（本 lane 维护的范围）
 
 ```
-apple/
+native/apple/
 ├── project.yml                     # XcodeGen 工程定义（Fachuan / FachuanMac / FachuanBotTests）
 ├── README.md
 ├── Tests/Bot/                      # macOS 无宿主装配测试

@@ -1,15 +1,15 @@
-# windows/ —— Windows 原生命令行客户端契约（WinUI 3 + WebView2）
+# native/windows/ —— Windows 原生命令行客户端契约（WinUI 3 + WebView2）
 
-> 一句话：与 `apple/`、`linux/` 同构的 Windows 原生实现。
+> 一句话：与 `native/apple/`、`native/linux/` 同构的 Windows 原生实现。
 > **只有 Bot 页是原生（WinUI 3 / Windows App SDK），Web 页用 WebView2 加载现有 React 前端。**
 
 本目录是给 Windows 端实现者的自包含契约；后端契约以 `backend/openapi.json` 与
-`frontend/src/features/copilot/*` 为唯一来源，语义与 `linux/crates/fachuan-core` 保持一致。
+`frontend/src/features/copilot/*` 为唯一来源，语义与 `native/linux/crates/fachuan-core` 保持一致。
 
 ## 1. 目录与归属
 
 ```
-windows/
+native/windows/
 ├── CONTRACT.md                 # 本文件
 ├── README.md                   # 构建 / 运行 / 环境变量说明
 ├── Fachuan.sln
@@ -37,7 +37,7 @@ windows/
 **硬规则**：`Fachuan.Core` 不引用任何 WinUI/Windows 专属 API（DPAPI 用
 `OperatingSystem.IsWindows()` 条件分支，非 Windows 退化为内存存储，便于在 Ubuntu 上跑单测）。
 
-## 2. 后端契约（与 linux/CONTRACT.md 同源）
+## 2. 后端契约（与 native/linux/CONTRACT.md 同源）
 
 基地址可配（默认 `http://127.0.0.1:8002/api/v1`）。所有业务请求带 `Authorization: Bearer <access>`。
 
@@ -114,7 +114,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   `PendingApproval`、`PendingQuestion`、`QuestionOption`、`QuestionSpec`、`QuestionAnswerItem`、
   `QuestionAnswerReceipt`、`ApprovalDecideResult`、`AbortReceipt`、`SessionStats`、`CompactReceipt`、
   `AttachmentReceipt`、`Citation`、`SentRefMeta`、`SelectionQuote`、`BizHint`、`CopilotMessage`、
-  `AgentStreamEvent`、`SseFrame` —— 字段名与 `linux/crates/fachuan-core/src/models.rs` 一一对应
+  `AgentStreamEvent`、`SseFrame` —— 字段名与 `native/linux/crates/fachuan-core/src/models.rs` 一一对应
   （C# 用 PascalCase 属性 + `[JsonPropertyName("snake_case")]`）。
 - `MessageRole { User, Assistant, Tool, System }`，`ToolState { Running, Done, Cancelled, Failed }`。
 - `ScopeKind { Chat, Contract, Case }`，`SessionScope { Kind, RefId, Title; static Chat(); string Origin }`。
@@ -162,7 +162,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
   - `static string AppendAttachmentBlock(string message, string filename, string attachmentId)`
 - `StreamAccumulator`（静态）：
   - `static void Apply(AgentStreamEvent evt, List<CopilotMessage> messages, List<PendingApproval> approvals, List<PendingQuestion> questions)`
-  - 语义照 `linux/crates/fachuan-core/src/stream_accumulator.rs`：
+  - 语义照 `native/linux/crates/fachuan-core/src/stream_accumulator.rs`：
     `delta` 追加到最后一条 assistant（无则新建，`Streaming=true`）；
     `thinking` 追加 `Thinking` 并 `ThinkingDone=false`，首个 `delta` 后 `ThinkingDone=true`；
     `tool_call` 追加 `Role=Tool`（`ToolState=Running`）；`tool_result` 按 `ToolCallId` 回填 `Content` 并置 `Done`/`Failed`；
@@ -198,7 +198,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
     （pretty JSON 截 2000 字）/ 拒绝理由输入框 / 同意+拒绝 → `ApproveAsync`。
   - 提问弹窗：按 `QuestionSpec` 列 options（单选/多选）+ 自由文本 → `AnswerAsync`。
   - 显示上下文水位 `used / total`（有值时）。
-- **Web 页（WebView2 桥，照 linux/CONTRACT.md 第 3 节逐条移植）**：
+- **Web 页（WebView2 桥，照 native/linux/CONTRACT.md 第 3 节逐条移植）**：
   - `CoreWebView2` 用户数据目录 `%LOCALAPPDATA%\top.xlaw.fachuan\webview2`；
   - `AddScriptToExecuteOnDocumentCreatedAsync(bootstrap_script)`：
     1) `localStorage.setItem('api_base_url', <apiBase>)`；
@@ -220,17 +220,17 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
 
 ## 6. 测试与验收
 
-- `dotnet test windows/Fachuan.Core.Tests`（Ubuntu/Windows 均可跑）：Auth 单飞刷新、401 重放、
+- `dotnet test native/windows/Fachuan.Core.Tests`（Ubuntu/Windows 均可跑）：Auth 单飞刷新、401 重放、
   SSE 分帧（跨 chunk 中文 UTF-8 / CRLF / EOF 残帧 / `id:` 行）、Transcript 引用块互逆、
   StreamAccumulator 事件序列、CopilotStore 用 Mock API 测 send/stop/select/approve。
-- `dotnet build windows/Fachuan.Shell/Fachuan.Shell.csproj -p:Platform=x64`（Windows）：0 error。
+- `dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -p:Platform=x64`（Windows）：0 error。
 - 真机冒烟：Windows 11 VM 连接宿主开发栈（`192.168.100.109:8002` + `:5090`）：
   登录 → 会话列表 → 发一条消息看到流式回复 → Web 页加载并已登录态注入。
 - 测试数据全部虚构（禁止真实姓名/案号/手机号/邮箱/公司名）；日志不输出 token/正文/路径。
 
 ## 7. CI
 
-`.github/workflows/windows-ci.yml`（路径过滤 `windows/**` 与本工作流）：
+`.github/workflows/windows-ci.yml`（路径过滤 `native/windows/**` 与本工作流）：
 - `windows-latest` + `actions/setup-dotnet@v4`（8.0.x）
-  - `dotnet test windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release`
-  - `dotnet build windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true`
+  - `dotnet test native/windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release`
+  - `dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 -p:WindowsAppSDKSelfContained=true`

@@ -228,7 +228,7 @@ pub fn fake_jwt(exp: i64) -> String {
 
 fn b64url_encode(data: &[u8]) -> String {
     const TABLE: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; // pragma: allowlist secret
     let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
     let mut index = 0;
     while index < data.len() {

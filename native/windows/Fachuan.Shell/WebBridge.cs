@@ -4,7 +4,7 @@ namespace Fachuan.Shell;
 
 /// <summary>
 /// WebView2 ↔ native bridge constants and the document-start bootstrap script.
-/// Mirrors linux/crates/fachuan-shell/src/web_bridge.rs and the Apple
+/// Mirrors native/linux/crates/fachuan-shell/src/web_bridge.rs and the Apple
 /// WebTabView contract.
 /// </summary>
 public static class WebBridge

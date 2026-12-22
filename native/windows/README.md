@@ -1,6 +1,6 @@
-# windows/ —— 法穿 SI Copilot Windows 原生客户端
+# native/windows/ —— 法穿 SI Copilot Windows 原生客户端
 
-> 定位：与 `apple/`（SwiftUI + WKWebView）、`linux/`（GTK4 + WebKitGTK 6.0）同构的 Windows 实现。
+> 定位：与 `native/apple/`（SwiftUI + WKWebView）、`native/linux/`（GTK4 + WebKitGTK 6.0）同构的 Windows 实现。
 > **只有 Bot 页是原生（WinUI 3 / Windows App SDK），Web 页用 WebView2 加载现有 React 前端。**
 
 契约细节（端点表、SSE 帧、桥协议、模块 API）见 [`CONTRACT.md`](./CONTRACT.md)。
@@ -15,7 +15,7 @@
 ## 目录结构
 
 ```
-windows/
+native/windows/
 ├── Fachuan.sln
 ├── Directory.Build.props
 ├── Fachuan.Core/            # 纯逻辑（net8.0）：模型/Auth/ApiClient/SSE/Transcript/StreamAccumulator/CopilotStore
@@ -27,13 +27,13 @@ windows/
 
 ```powershell
 # 单测（跨平台）
-dotnet test windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj
+dotnet test native/windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj
 
 # 桌面壳（Windows，Release，x64）
-dotnet build windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64
+dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64
 ```
 
-产物：`windows/Fachuan.Shell/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/Fachuan.Shell.exe`
+产物：`native/windows/Fachuan.Shell/bin/x64/Release/net8.0-windows10.0.19041.0/win-x64/Fachuan.Shell.exe`
 
 ## 运行
 

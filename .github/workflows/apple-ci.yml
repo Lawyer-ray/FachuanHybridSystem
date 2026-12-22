@@ -3,11 +3,11 @@ name: Apple CI
 on:
   pull_request:
     paths:
-      - 'apple/**'
+      - 'native/apple/**'
       - '.github/workflows/apple-ci.yml'
   push:
     paths:
-      - 'apple/**'
+      - 'native/apple/**'
       - '.github/workflows/apple-ci.yml'
 
 concurrency:
@@ -28,15 +28,15 @@ jobs:
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
       - name: FachuanKit tests (swift test)
-        working-directory: apple/FachuanKit
+        working-directory: native/apple/FachuanKit
         run: swift test
 
       - name: Build macOS app (FachuanMac)
-        working-directory: apple
+        working-directory: native/apple
         run: |
           xcodegen generate
           xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 
       - name: Test Bot account and draft isolation (no app host)
-        working-directory: apple
+        working-directory: native/apple
         run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
