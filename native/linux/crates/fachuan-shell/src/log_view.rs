@@ -63,18 +63,36 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
 
     {
         let buffer = buffer.clone();
-        refresh_button.connect_clicked(move |_| {
+        refresh_button.connect_clicked(move |button| {
             // 日志是只读快照：重读后整份替换文本，不做增量对账。
             buffer.set_text(&read_log_tail());
+            // 两个按钮都没有可见变化，靠读屏播报确认动作已生效（UX-215b）。
+            crate::a11y::announce_status(
+                button,
+                "日志已刷新",
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
         });
     }
     {
         let buffer = buffer.clone();
-        copy_button.connect_clicked(move |_| {
+        copy_button.connect_clicked(move |button| {
             let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
-            if let Some(display) = gtk4::gdk::Display::default() {
-                display.clipboard().set_text(&text);
-            }
+            // 拿不到显示器（无剪贴板）也播报一句，不静默失败。
+            let Some(display) = gtk4::gdk::Display::default() else {
+                crate::a11y::announce_status(
+                    button,
+                    "无法访问剪贴板",
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+                return;
+            };
+            display.clipboard().set_text(&text);
+            crate::a11y::announce_status(
+                button,
+                "已复制日志（最近 64 KB）",
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
         });
     }
 
