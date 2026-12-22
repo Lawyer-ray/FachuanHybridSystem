@@ -43,8 +43,10 @@ dotnet test native/windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Relea
 # 桌面壳（Windows，Release，x64 或 ARM64）
 dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64
 
-# 生成便携分发包 + SHA256
-pwsh native/windows/scripts/package-portable.ps1 -Platform x64 -Version 1.1.0
+# 生成便携分发包 + SHA256（版本默认读取 Fachuan.Shell.csproj 的 <Version>）
+pwsh native/windows/scripts/package-portable.ps1 -Platform x64
+# 可选：显式覆盖版本（预发布/临时构建）
+pwsh native/windows/scripts/package-portable.ps1 -Platform x64 -Version 1.2.0-rc.1
 ```
 
 ## 运行

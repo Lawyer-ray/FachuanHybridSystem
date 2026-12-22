@@ -8,8 +8,6 @@
     <Product>法穿 SI Copilot</Product>
     <Company>Fachuan</Company>
     <Version>1.1.0</Version>
-    <FileVersion>1.1.0.0</FileVersion>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Fachuan.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>

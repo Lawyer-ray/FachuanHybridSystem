@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.1.0.0" name="Fachuan.Shell" />
+  <!-- assemblyIdentity version 是 Win32/SxS 清单元数据，不随产品版本变化；
+       产品版本唯一来源见 Fachuan.Shell.csproj 的 <Version>。 -->
+  <assemblyIdentity version="1.0.0.0" name="Fachuan.Shell" />
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Windows 10 / Windows 11 -->
