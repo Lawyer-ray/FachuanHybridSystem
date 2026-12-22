@@ -426,6 +426,59 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task Send_CreateSessionAwait_UserSwitchesSession_SendsNothing()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.CreateSessionGate = gate;
+        api.CreateSessionIdOverride = "s-new";
+        var send = store.SendAsync("hello");
+        await Task.Delay(20);
+        await store.SelectSessionAsync("s-1");
+        gate.SetResult();
+        Assert.False(await send);
+        Assert.Equal("s-1", store.ActiveSessionId);
+        Assert.DoesNotContain(store.Messages, m => m.Content == "hello");
+        Assert.False(store.IsSubmitting);
+        Assert.False(store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task StreamErrorAfterDone_DoesNotFlipTerminalOutcome()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("delta", e => e.Content = "ok"));
+        api.Stream.Add(Frame("done", e => { e.MessageId = 3; e.FinishReason = "ok"; }));
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("hi"));
+        await WaitUntil(() => !store.IsStreaming);
+        Assert.Equal("done", store.LastTurnOutcome);
+        Assert.Null(store.LastError);
+    }
+
+    [Fact]
+    public async Task Delete_ActiveStreamingSession_FencesPumpAndLoadsNext()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        api.StreamGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.SendAsync("hello"));
+        Assert.True(store.IsStreaming);
+        await store.DeleteSessionAsync("s-1");
+        Assert.False(store.IsStreaming);
+        Assert.Equal("s-2", store.ActiveSessionId);
+        api.Sessions.RemoveAll(s => s.SessionId == "s-1");
+        api.StreamGate.TrySetResult();
+        await store.SelectSessionAsync("s-2");
+        Assert.Equal("s-2", store.ActiveSessionId);
+    }
+
+    [Fact]
     public async Task ApproveAsync_DoubleSubmit_SendsOneRequest()
     {
         var (store, api, _) = Make();

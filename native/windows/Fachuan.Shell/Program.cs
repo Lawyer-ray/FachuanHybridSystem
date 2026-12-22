@@ -113,12 +113,16 @@ public static class Program
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
 
-    /// <summary>Best-effort native message box for fatal errors (never throws).</summary>
+    private static int _fatalShown;
+
+    /// <summary>Best-effort native message box for fatal errors (never throws). Shown at most once
+    /// per process so a re-entrant crash from the modal loop cannot stack dialogs.</summary>
     internal static void ShowFatalMessage(string text)
     {
         try
         {
             if (!Environment.UserInteractive) return;
+            if (Interlocked.Exchange(ref _fatalShown, 1) != 0) return;
             MessageBoxW(IntPtr.Zero, text, "法穿SI Copilot", 0x10);
         }
         catch (Exception)

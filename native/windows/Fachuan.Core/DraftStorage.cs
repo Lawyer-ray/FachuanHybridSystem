@@ -91,10 +91,23 @@ public sealed class DraftStorage
             }
             _loaded = true;
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        catch (JsonException)
         {
-            // Corrupt/unreadable drafts file must never break startup — but keep _loaded=false so a
-            // later Set() does not overwrite the (possibly recoverable) file with an empty dict.
+            // Persistently corrupt JSON: back up the file once (best-effort) and start with an empty
+            // dict so later Set() calls don't keep re-reading/throwing or silently destroy it.
+            try
+            {
+                var backup = _filePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                File.Copy(_filePath, backup, overwrite: true);
+            }
+            catch (Exception)
+            {
+            }
+            _loaded = true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Transient IO failure: keep _loaded=false to retry on the next access (nothing written).
         }
     }
 

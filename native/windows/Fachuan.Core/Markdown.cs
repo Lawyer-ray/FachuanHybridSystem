@@ -492,6 +492,7 @@ public static class MarkdownInline
         var i = 0;
         var n = source.Length;
         var nextCloseBracket = -1;
+        var noCloseBracket = false;
 
         void Flush(InlineStyle style = InlineStyle.Normal)
         {
@@ -540,7 +541,7 @@ public static class MarkdownInline
                 var run = 1;
                 while (i + run < n && source[i + run] == c) run++;
                 var leftBlocked = c == '_' && i > 0 && char.IsLetterOrDigit(source[i - 1]);
-                if (!leftBlocked && run >= 3)
+                if (!leftBlocked && run == 3)
                 {
                     var marker3 = new string(c, 3);
                     var close3 = source.IndexOf(marker3, i + 3, StringComparison.Ordinal);
@@ -638,8 +639,20 @@ public static class MarkdownInline
                         }
                     }
                 }
-                var closeBracket = nextCloseBracket > i ? nextCloseBracket : source.IndexOf(']', i + 1);
-                if (closeBracket >= 0) nextCloseBracket = closeBracket;
+                var closeBracket = -1;
+                if (!noCloseBracket)
+                {
+                    if (nextCloseBracket > i)
+                    {
+                        closeBracket = nextCloseBracket;
+                    }
+                    else
+                    {
+                        closeBracket = source.IndexOf(']', i + 1);
+                        if (closeBracket < 0) noCloseBracket = true;
+                        else nextCloseBracket = closeBracket;
+                    }
+                }
                 if (closeBracket > i + 1 && closeBracket + 1 < n && source[closeBracket + 1] == '(')
                 {
                     var closeParen = source.IndexOf(')', closeBracket + 2);

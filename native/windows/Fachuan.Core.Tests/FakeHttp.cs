@@ -59,10 +59,13 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public string? CreateSessionIdOverride { get; set; }
     public Exception? CreateSessionError { get; set; }
 
-    public Task<AgentSession> CreateSessionAsync(string? title, string? agentKind, SessionScope scope, CancellationToken ct = default)
+    public TaskCompletionSource? CreateSessionGate { get; set; }
+
+    public async Task<AgentSession> CreateSessionAsync(string? title, string? agentKind, SessionScope scope, CancellationToken ct = default)
     {
         CreateSessionCalled = true;
-        if (CreateSessionError != null) return Task.FromException<AgentSession>(CreateSessionError);
+        if (CreateSessionGate is { } gate) await gate.Task.WaitAsync(ct);
+        if (CreateSessionError != null) throw CreateSessionError;
         var s = new AgentSession
         {
             SessionId = CreateSessionIdOverride ?? "s-new",
@@ -70,7 +73,7 @@ internal sealed class FakeCopilotApi : ICopilotApi
             Origin = scope.Origin,
         };
         if (s.SessionId.Length > 0) Sessions.Add(s);
-        return Task.FromResult(s);
+        return s;
     }
 
     public Task<AgentSession> RenameSessionAsync(string sessionId, string title, CancellationToken ct = default)

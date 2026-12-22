@@ -1476,6 +1476,11 @@ public sealed partial class BotChatView : UserControl
         }
 
         if (string.IsNullOrWhiteSpace(text) && store.GetAttachmentsSnapshot().Count == 0) return;
+        if (store.IsUploadingAttachment)
+        {
+            ShowTransientStatus("正在上传附件，完成后再发送");
+            return;
+        }
 
         _suppressDraftSync = true;
         ComposerBox.Text = "";
@@ -1484,7 +1489,21 @@ public sealed partial class BotChatView : UserControl
         _userScrollInFlight = false;
         _suppressTopLoad = false;
         var agents = store.BuildAgentSpecs();
-        await store.SendAsync(text, agents);
+        var sent = await store.SendAsync(text, agents);
+        if (!sent && !ReferenceEquals(_store, store)) return;
+        if (!sent && !store.IsStreaming)
+        {
+            // The store rejected the send (switched session / still submitting): restore the text
+            // if the composer is still empty so the user doesn't lose their message.
+            if (string.IsNullOrEmpty(ComposerBox.Text))
+            {
+                _suppressDraftSync = true;
+                ComposerBox.Text = text;
+                _suppressDraftSync = false;
+                store.SetDraftText(text);
+            }
+            ShowTransientStatus("消息未发送，请重试");
+        }
     }
 
     private void CompactButton_Click(object sender, RoutedEventArgs e)

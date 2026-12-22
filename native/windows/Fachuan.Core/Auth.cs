@@ -311,7 +311,18 @@ public sealed class AuthManager : ITokenStore, IDisposable
         await _refreshGate.WaitAsync(ct);
         try
         {
-            if (Epoch() != joinEpoch) throw FachuanException.Cancelled();
+            // Snapshot epoch ONCE and use it for both the pre-check and the commit: reading it
+            // again after Load() let a logout that happened in between slip past the commit check.
+            var startEpoch = Epoch();
+            if (startEpoch != joinEpoch)
+            {
+                // A logout or login happened while we waited. If the waiting refresh itself failed
+                // with a stored error (e.g. 401), surface that instead of a misleading "cancelled".
+                var prior = LastRefreshError();
+                if (prior != null) throw prior;
+                if (_store.Load() is { } after && !string.IsNullOrEmpty(after.Access)) return after;
+                throw FachuanException.Cancelled();
+            }
             var current = _store.Load() ?? throw FachuanException.Unauthorized();
             if (string.IsNullOrEmpty(current.Refresh)) throw FachuanException.Unauthorized();
             if (current.Refresh != observed.Refresh)
@@ -330,7 +341,6 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 if (!string.IsNullOrEmpty(current.Access)) return current;
             }
 
-            var startEpoch = Epoch();
             TokenPair? refreshed;
             try
             {

@@ -149,7 +149,6 @@ public sealed class TrayIconService : IDisposable
         try
         {
             var d = NewData(NifInfo | NifGuid);
-            d.uVersion = 4;
             d.szInfo = TrimTo(body, 255);
             d.szInfoTitle = TrimTo(title, 63);
             d.dwInfoFlags = NiifInfo;

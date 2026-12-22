@@ -215,6 +215,11 @@ public sealed class CopilotStore : IDisposable
             };
             lock (_lock)
             {
+                if (ActiveSessionId != sessionId)
+                {
+                    // Switched sessions while the upload request was in flight: drop the attachment.
+                    return null;
+                }
                 PendingAttachments.Add(item);
             }
             Raise(StoreEvent.Attachments);
@@ -331,10 +336,11 @@ public sealed class CopilotStore : IDisposable
             lock (_lock)
             {
                 var fresh = Transcript.HistoryToMessages(rows);
-                // A send started while history was loading already appended optimistic bubbles
-                // (ServerId == null): keep them at the tail instead of overwriting them with the
-                // stale server transcript.
-                var local = Messages.Where(m => m.ServerId == null).ToList();
+                // A send started while history was loading already appended bubbles (ServerId == null
+                // for pending, non-null once the done frame assigns MessageId): keep every local
+                // message whose ServerId is not in the fetched transcript, appended at the tail.
+                var fetchedIds = fresh.Where(m => m.ServerId != null).Select(m => m.ServerId!.Value).ToHashSet();
+                var local = Messages.Where(m => m.ServerId == null || !fetchedIds.Contains(m.ServerId.Value)).ToList();
                 if (local.Count > 0)
                 {
                     fresh.AddRange(local);
@@ -509,6 +515,17 @@ public sealed class CopilotStore : IDisposable
             {
                 _draftDirty = false;
                 _drafts.Clear(sessionId);
+                // Deleting the session that is currently streaming must fence/cancel the old pump
+                // (otherwise generation would still match and the next session's select would be
+                // deferred by the streaming guard, leaving no transcript).
+                if (IsStreaming)
+                {
+                    Interlocked.Increment(ref _streamGeneration);
+                    var orphan = _streamCts;
+                    _streamCts = null;
+                    try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
+                    IsStreaming = false;
+                }
                 string? nextId;
                 lock (_lock)
                 {
@@ -785,7 +802,12 @@ public sealed class CopilotStore : IDisposable
                     return false;
                 }
                 sessionId = created.SessionId;
-                if (ActiveSessionId == null) ActiveSessionId = sessionId; // don't override a session the user picked while awaiting
+                // Don't override a session the user picked while awaiting; an empty id must not
+                // become the stored ActiveSessionId (it would block the next send).
+                if (string.IsNullOrEmpty(ActiveSessionId) && !string.IsNullOrEmpty(sessionId))
+                {
+                    ActiveSessionId = sessionId;
+                }
                 // The message is being sent: drop any leftover no-session draft so it cannot
                 // resurface later on a fresh account or empty session list.
                 _drafts.Clear(null);
@@ -795,6 +817,13 @@ public sealed class CopilotStore : IDisposable
             if (string.IsNullOrEmpty(sessionId))
             {
                 // Never leak IsSubmitting=true: a subsequent send would be silently rejected until restart.
+                IsSubmitting = false;
+                return false;
+            }
+            if (ActiveSessionId != sessionId)
+            {
+                // The user switched to another session while we were creating/loading one: do not
+                // append this message to the wrong transcript or clear the composer/draft.
                 IsSubmitting = false;
                 return false;
             }
@@ -887,7 +916,9 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            // A done frame may already have set the terminal outcome; a late network error after
+            // completion must not flip it to "error" or show a false error banner.
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0)
             {
                 LastTurnOutcome = "error";
                 SetError(e.Message);
@@ -898,7 +929,7 @@ public sealed class CopilotStore : IDisposable
         {
             // Unexpected pump failure: surface as an error turn (instead of an unobserved task that
             // would be misreported as "cancelled") and let the Shell log the exception.
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            if (generation == Interlocked.Read(ref _streamGeneration) && LastTurnOutcome.Length == 0)
             {
                 LastTurnOutcome = "error";
                 SetError("内部错误，请重试");
