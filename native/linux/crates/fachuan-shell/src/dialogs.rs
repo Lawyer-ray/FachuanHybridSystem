@@ -297,13 +297,14 @@ const ERROR_DETAIL_MAX_CHARS: usize = 400;
 
 /// 命中任一敏感字段名或凭据前缀（小写比较）时，整段详情一律省略。
 /// 宁可多遮：漏遮会把凭据送进弹窗与剪贴板，多遮只是一句话不显示。
-const SENSITIVE_DETAIL_MARKERS: [&str; 12] = [
+const SENSITIVE_DETAIL_MARKERS: [&str; 13] = [
     "token",
     "authorization",
     "cookie",
     "password",
     "api_key",
     "apikey",
+    "key=",
     "secret",
     "bearer",
     "session",
@@ -311,6 +312,18 @@ const SENSITIVE_DETAIL_MARKERS: [&str; 12] = [
     "signature",
     "sk-",
 ];
+
+/// 只做 trim + 长度截断（超长补省略号），不走敏感词黑名单：
+/// 供协议枚举字段（`code`/`scope`）使用，避免真实错误码被整段抹掉。
+pub fn truncate_error_field(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() <= ERROR_DETAIL_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let mut cut: String = trimmed.chars().take(ERROR_DETAIL_MAX_CHARS).collect();
+    cut.push('…');
+    cut
+}
 
 /// 清洗要展示给用户的错误细节：截断到 `ERROR_DETAIL_MAX_CHARS`，
 /// 命中敏感字段名则整段替换为「（已省略敏感字段）」。
@@ -555,10 +568,26 @@ mod tests {
             sanitize_error_detail("key=sk-abc123"),
             "（已省略敏感字段）"
         );
+        assert_eq!(
+            sanitize_error_detail("https://host/x?key=abc123"),
+            "（已省略敏感字段）"
+        );
         let long = "案".repeat(ERROR_DETAIL_MAX_CHARS + 20);
         let cleaned = sanitize_error_detail(&long);
         // 截断后恰好 400 字符 + 省略号。
         assert_eq!(cleaned.chars().count(), ERROR_DETAIL_MAX_CHARS + 1);
         assert!(cleaned.ends_with('…'));
+    }
+
+    /// 协议枚举字段只做长度截断：`session_not_found` 这类真实错误码不能被黑名单吃掉。
+    #[test]
+    fn truncate_error_field_keeps_protocol_codes_and_only_truncates() {
+        assert_eq!(truncate_error_field("  session_not_found  "), "session_not_found");
+        assert_eq!(truncate_error_field("   "), "");
+        let long = "案".repeat(ERROR_DETAIL_MAX_CHARS + 20);
+        let cut = truncate_error_field(&long);
+        // 截断后恰好 400 字符 + 省略号。
+        assert_eq!(cut.chars().count(), ERROR_DETAIL_MAX_CHARS + 1);
+        assert!(cut.ends_with('…'));
     }
 }

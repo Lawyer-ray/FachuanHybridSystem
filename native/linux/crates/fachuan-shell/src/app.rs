@@ -695,18 +695,19 @@ impl UiRefs {
             .last_error()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| "请求失败".to_string());
-        // 错误码/范围同样来自服务端 error frame：与细节走同一套脱敏与长度上限。
+        // 错误码/范围来自服务端 error frame 的协议枚举值：只做长度截断，
+        // 不走敏感词黑名单（否则 `session_not_found` 这类真实码会被整段抹掉）。
         let code = self
             .ctx
             .store
             .last_error_code()
-            .map(|value| dialogs::sanitize_error_detail(&value))
+            .map(|value| dialogs::truncate_error_field(&value))
             .filter(|value| !value.is_empty());
         let scope = self
             .ctx
             .store
             .last_error_scope()
-            .map(|value| dialogs::sanitize_error_detail(&value))
+            .map(|value| dialogs::truncate_error_field(&value))
             .filter(|value| !value.is_empty());
         // 细节可能是原始 JSON：进 UI 前先截断并剔除敏感字段。
         let detail = self
@@ -986,7 +987,12 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             let Some(banner) = weak_banner.upgrade() else {
                 return;
             };
-            banner.set_revealed(!available);
+            let revealed = !available;
+            // 连通性未翻转（如 WiFi A→B）时 banner 显隐不变，不重复播报。
+            if banner.is_revealed() == revealed {
+                return;
+            }
+            banner.set_revealed(revealed);
             crate::a11y::announce_status(
                 &banner,
                 if available {
