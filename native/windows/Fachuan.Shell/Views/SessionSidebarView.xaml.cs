@@ -388,6 +388,17 @@ public sealed partial class SessionSidebarView : UserControl
             return;
         }
         if (args.Phase != 0 || args.Item is not SessionRowVm) return;
+        // Explicit row name so Narrator reads one coherent label instead of concatenating the
+        // DataTemplate's ProgressRing + title + scope badge + time TextBlocks.
+        if (args.ItemContainer is DependencyObject container)
+        {
+            var vm = (SessionRowVm)args.Item;
+            var parts = new List<string> { vm.DisplayTitle };
+            if (!string.IsNullOrEmpty(vm.ScopeBadge)) parts.Add(vm.ScopeBadge!);
+            if (vm.IsRunning) parts.Add("运行中");
+            if (!string.IsNullOrEmpty(vm.TimeLabel)) parts.Add(vm.TimeLabel);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(container, string.Join("，", parts));
+        }
         // Phase 1: run after the template's phase-0 text binding has applied the DisplayTitle.
         args.RegisterUpdateCallback(1, (_, e) =>
         {

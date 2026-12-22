@@ -1647,6 +1647,7 @@ public sealed partial class BotChatView : UserControl
             {
                 // Esc/close = defer, not reject: keep pending and suppress auto re-open of this id.
                 _approvalDismissedId = approval.ApprovalId;
+                ShowTransientStatus("审批已稍后处理，将在有新审批或切换会话时再次提示");
                 return;
             }
             var approved = result == ContentDialogResult.Primary;
@@ -1774,6 +1775,7 @@ public sealed partial class BotChatView : UserControl
             if (result == ContentDialogResult.None)
             {
                 _questionDismissedId = pending.QuestionId;
+                ShowTransientStatus("问题已稍后处理，将在有新问题或切换会话时再次提示");
                 return;
             }
 
