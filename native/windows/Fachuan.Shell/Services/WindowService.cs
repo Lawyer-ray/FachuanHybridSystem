@@ -14,6 +14,7 @@ public static class WindowService
 {
     private const int MinWidth = 900;
     private const int MinHeight = 620;
+    private const int SwShow = 5;
     private const int SwRestore = 9;
 
     [DllImport("user32.dll")]
@@ -30,6 +31,27 @@ public static class WindowService
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlashWindowEx(ref FlashWInfo pwfi);
+
+    private const uint FlashTray = 0x00000002;
+    private const uint FlashTimerNoForeground = 0x0000000C;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FlashWInfo
+    {
+        public uint Size;
+        public IntPtr Hwnd;
+        public uint Flags;
+        public uint Count;
+        public uint Timeout;
+    }
 
     private static double DpiScale(IntPtr hwnd)
     {
@@ -201,9 +223,23 @@ public static class WindowService
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             if (hwnd == IntPtr.Zero) return;
+            if (!IsWindowVisible(hwnd)) ShowWindow(hwnd, SwShow);
             if (IsIconic(hwnd)) ShowWindow(hwnd, SwRestore);
-            SetForegroundWindow(hwnd);
+            var foreground = SetForegroundWindow(hwnd);
             window.Activate();
+            if (!foreground)
+            {
+                // Windows may refuse foreground changes from a background process; fall back to a
+                // taskbar flash so the user still notices the redirected activation.
+                var info = new FlashWInfo
+                {
+                    Size = (uint)Marshal.SizeOf<FlashWInfo>(),
+                    Hwnd = hwnd,
+                    Flags = FlashTray | FlashTimerNoForeground,
+                    Count = 3,
+                };
+                FlashWindowEx(ref info);
+            }
         }
         catch (Exception)
         {

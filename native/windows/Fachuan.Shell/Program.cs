@@ -72,11 +72,18 @@ public static class Program
             var mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
             if (!mainInstance.IsCurrent)
             {
+                // Official pattern: never block the STA thread directly on the WinRT async action;
+                // run the redirect on a worker and wait with a bounded timeout so a wedged primary
+                // instance cannot hang the second launch forever.
                 var activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
-                mainInstance.RedirectActivationToAsync(activationArgs).AsTask().GetAwaiter().GetResult();
+                var redirect = Task.Run(() => mainInstance.RedirectActivationToAsync(activationArgs).AsTask());
+                if (!redirect.Wait(TimeSpan.FromSeconds(5)))
+                {
+                    AppLogger.Warn("lifecycle", "RedirectActivationToAsync timed out");
+                }
                 return false;
             }
-            mainInstance.Activated += (_, _) => App.ActivateExistingWindow();
+            mainInstance.Activated += (_, _) => App.HandleRedirectedActivation();
             return true;
         }
         catch (Exception ex)

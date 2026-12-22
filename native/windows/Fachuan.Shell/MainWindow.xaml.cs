@@ -93,7 +93,7 @@ public sealed partial class MainWindow : Window
         };
 
         WireViews();
-        _notifications.InitializeAsync();
+        _notifications.Initialize();
         AppLogger.Info("window", "MainWindow ctor complete");
         AppLogger.RunSafe(InitializeAsync, "init");
     }

@@ -13,7 +13,9 @@ public sealed class NotificationService : IDisposable
 {
     private readonly AppSettings _settings;
     private readonly Action _onActivated;
+    private readonly object _gate = new();
     private bool _registered;
+    private bool _disposed;
 
     public NotificationService(AppSettings settings, Action onActivated)
     {
@@ -22,29 +24,38 @@ public sealed class NotificationService : IDisposable
     }
 
     /// <summary>
-    /// Register asynchronously off the UI startup critical path.
-    /// Unpackaged WinUI 3 apps can block or fail if <see cref="AppNotificationManager.Register"/>
-    /// is invoked synchronously inside <c>MainWindow</c> construction.
+    /// Subscribe and register with the notification platform. Must run on the UI thread before
+    /// <c>AppInstance.GetCurrent().GetActivatedEventArgs()</c> so a cold-start toast activation
+    /// is routed into this process instead of spawning a second one (and before the first
+    /// notification is shown). All failures are swallowed and logged.
     /// </summary>
-    public void InitializeAsync()
+    public void Initialize()
     {
-        _ = Task.Run(TryRegister);
-    }
-
-    private void TryRegister()
-    {
-        try
+        lock (_gate)
         {
-            var mgr = AppNotificationManager.Default;
-            mgr.NotificationInvoked += OnNotificationInvoked;
-            mgr.Register();
-            _registered = true;
-            AppLogger.Info("notify", "AppNotificationManager registered");
-        }
-        catch (Exception ex)
-        {
-            _registered = false;
-            AppLogger.Warn("notify", $"Toast registration unavailable: {ex.GetType().Name}");
+            if (_registered || _disposed) return;
+            try
+            {
+                if (!AppNotificationManager.IsSupported())
+                {
+                    AppLogger.Info("notify", "App notifications not supported on this system");
+                    return;
+                }
+                var mgr = AppNotificationManager.Default;
+                // Subscribe before Register(): otherwise Windows may launch a new process to
+                // handle the activation instead of raising NotificationInvoked here.
+                mgr.NotificationInvoked += OnNotificationInvoked;
+                mgr.Register();
+                _registered = true;
+                AppLogger.Info("notify", "AppNotificationManager registered");
+            }
+            catch (Exception ex)
+            {
+                _registered = false;
+                try { AppNotificationManager.Default.NotificationInvoked -= OnNotificationInvoked; }
+                catch (Exception) { }
+                AppLogger.Warn("notify", $"Toast registration unavailable: {ex.GetType().Name}");
+            }
         }
     }
 
@@ -52,6 +63,8 @@ public sealed class NotificationService : IDisposable
     {
         try
         {
+            // Invoked on a background thread; the callback marshals to the UI thread itself.
+            AppLogger.Info("notify", $"Notification activated (action={GetArgument(args, "action")})");
             _onActivated();
         }
         catch (Exception)
@@ -59,14 +72,29 @@ public sealed class NotificationService : IDisposable
         }
     }
 
-    public void Show(string title, string body, bool windowActive)
+    private static string GetArgument(AppNotificationActivatedEventArgs args, string key)
     {
-        if (!_registered || !_settings.NotificationsEnabled || windowActive) return;
         try
         {
+            return args.Arguments.TryGetValue(key, out var value) ? value : "";
+        }
+        catch (Exception)
+        {
+            return "";
+        }
+    }
+
+    public void Show(string title, string body, bool windowActive)
+    {
+        if (!_registered || windowActive) return;
+        try
+        {
+            if (!_settings.NotificationsEnabled) return;
             var notification = new AppNotificationBuilder()
+                .AddArgument("kind", "fachuan")
                 .AddText(title)
                 .AddText(body)
+                .AddButton(new AppNotificationButton("查看").AddArgument("action", "open"))
                 .BuildNotification();
             AppNotificationManager.Default.Show(notification);
         }
@@ -78,15 +106,20 @@ public sealed class NotificationService : IDisposable
 
     public void Dispose()
     {
-        if (!_registered) return;
-        try
+        lock (_gate)
         {
-            AppNotificationManager.Default.NotificationInvoked -= OnNotificationInvoked;
-            AppNotificationManager.Default.Unregister();
+            if (_disposed) return;
+            _disposed = true;
+            if (!_registered) return;
+            _registered = false;
+            try
+            {
+                AppNotificationManager.Default.NotificationInvoked -= OnNotificationInvoked;
+                AppNotificationManager.Default.Unregister();
+            }
+            catch (Exception)
+            {
+            }
         }
-        catch (Exception)
-        {
-        }
-        _registered = false;
     }
 }

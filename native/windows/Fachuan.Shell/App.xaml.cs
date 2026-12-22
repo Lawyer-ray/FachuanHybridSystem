@@ -6,6 +6,7 @@ namespace Fachuan.Shell;
 public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
+    private static bool _pendingActivation;
 
     public App()
     {
@@ -25,6 +26,11 @@ public partial class App : Application
             Window = new MainWindow();
             Window.Activate();
             AppLogger.Info("app", "MainWindow activated");
+            if (_pendingActivation)
+            {
+                _pendingActivation = false;
+                WindowService.BringToForeground(Window);
+            }
         }
         catch (Exception ex)
         {
@@ -38,5 +44,17 @@ public partial class App : Application
         var window = Window;
         if (window == null) return;
         window.DispatcherQueue?.TryEnqueue(() => WindowService.BringToForeground(window));
+    }
+
+    /// <summary>Called when another launch redirects its activation to this instance.</summary>
+    public static void HandleRedirectedActivation()
+    {
+        if (Window == null)
+        {
+            // Activation arrived while the window is still being constructed; consume after launch.
+            _pendingActivation = true;
+            return;
+        }
+        ActivateExistingWindow();
     }
 }
