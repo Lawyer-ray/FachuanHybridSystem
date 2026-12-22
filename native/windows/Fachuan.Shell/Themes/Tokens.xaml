@@ -190,6 +190,17 @@
 
         <!-- HighContrast accessibility theme -->
         <ResourceDictionary x:Key="HighContrast">
+            <!-- Accent palette parity with Light/Dark (w8 P2-15): no app XAML references these Color
+                 keys directly, but keeping the key set complete avoids framework fallbacks to the
+                 Light/Dark monochrome palette in high contrast. Deliberately still no
+                 HighContrastAdjustment=None (framework contrast fixups remain on). -->
+            <StaticResource x:Key="SystemAccentColor" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight1" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight2" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight3" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark1" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark2" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark3" ResourceKey="SystemColorHighlightColor" />
             <SolidColorBrush x:Key="FachuanBrandBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanBrandForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
