@@ -37,6 +37,9 @@ pub struct WebTab {
     current_tokens: Rc<RefCell<Option<TokenPair>>>,
     did_reload_for_injected: Rc<Cell<bool>>,
     has_loaded: Rc<Cell<bool>>,
+    /// 崩溃后是否已自动重载过一次（`LoadEvent::Finished` 时清零）：
+    /// 第一次崩溃 reload，第二次才出本地错误页，避免无限重载（UX-209）。
+    reloaded_after_crash: Rc<Cell<bool>>,
 }
 
 impl WebTab {
@@ -57,6 +60,7 @@ impl WebTab {
             Rc::new(RefCell::new(initial_tokens.clone()));
         let did_reload_for_injected = Rc::new(Cell::new(false));
         let has_loaded = Rc::new(Cell::new(false));
+        let reloaded_after_crash = Rc::new(Cell::new(false));
         let allowed_origins: Rc<HashSet<String>> =
             Rc::new(web_bridge::allowed_origins(&web_url));
 
@@ -212,6 +216,7 @@ impl WebTab {
             current_tokens: current_tokens.clone(),
             did_reload_for_injected: did_reload_for_injected.clone(),
             has_loaded: has_loaded.clone(),
+            reloaded_after_crash: reloaded_after_crash.clone(),
         };
         tab.wire_access_verification(&verify_done);
         tab.wire_policy();
@@ -430,11 +435,17 @@ impl WebTab {
         let session = self.session.clone();
         let web_url = self.web_url.clone();
         let api_base = self.api_base.clone();
-        let reloaded_after_crash = Rc::new(Cell::new(true));
+        // 与崩溃重载共用同一个「已重载」标记：页面加载完成后清零，
+        // 下一次再崩溃时就轮到错误页，而不是无限 reload（UX-209）。
+        let reloaded_after_crash = self.reloaded_after_crash.clone();
+        // 同一次加载失败只展示一次错误页（`load_changed` 与 `load_failed` 可能成对触发）。
+        let load_failure_shown = Rc::new(Cell::new(false));
+        let load_failure_shown_for_changed = load_failure_shown.clone();
         self.webview.connect_load_changed(move |view, event| {
             if event == webkit6::LoadEvent::Finished {
                 loaded.set(true);
                 reloaded_after_crash.set(false);
+                load_failure_shown_for_changed.set(false);
                 let current = tokens.borrow().clone();
                 apply_tokens_to_view(view, &session, &web_url, &api_base, current.clone());
                 if let Some(pair) = current.as_ref() {
@@ -451,6 +462,28 @@ impl WebTab {
                 }
             }
         });
+        // 主框架加载失败（断网、服务器地址写错、TLS 失败）→ 本地中文错误页，
+        // 给出「下一步怎么办」的出口而不是白屏（UX-209）。
+        self.webview
+            .connect_load_failed(move |view, event, _uri, error| {
+                // `load_failed` 回传的是触发失败的那次 load event：只处理主框架开始加载。
+                if event != webkit6::LoadEvent::Started {
+                    return false;
+                }
+                // 同一失败已出过错误页：返回 true 表示「已处理」，不再重复弹。
+                if load_failure_shown.replace(true) {
+                    return true;
+                }
+                // 隐私：只记错误对象，不写 URI/query（可能带一次性 token）。
+                tracing::warn!(?error, "webview load failed");
+                show_local_error_page(
+                    view,
+                    "无法加载工作台",
+                    "请检查网络连接或服务器地址（FACHUAN_WEB_URL / 设置页）。",
+                    error.message(),
+                );
+                true
+            });
     }
 
     fn wire_file_chooser(&self, parent: gtk4::Window) {
@@ -578,17 +611,29 @@ impl WebTab {
             request.deny();
             true
         });
-        let reloaded = Rc::new(Cell::new(false));
+        // 与 `wire_load_events` 共用同一个标记：第一次崩溃自动 reload，
+        // 第二次（还没加载成功就又崩）不再静默重载，改出本地错误页（UX-209）。
+        let reloaded = self.reloaded_after_crash.clone();
         self.webview
             .connect_web_process_terminated(move |view, reason| {
-                if matches!(
+                if !matches!(
                     reason,
                     WebProcessTerminationReason::Crashed
                         | WebProcessTerminationReason::ExceededMemoryLimit
-                ) && !reloaded.replace(true)
-                {
-                    view.reload();
+                ) {
+                    return;
                 }
+                if !reloaded.replace(true) {
+                    view.reload();
+                    return;
+                }
+                tracing::warn!(?reason, "web process terminated twice");
+                show_local_error_page(
+                    view,
+                    "Web 页已停止响应",
+                    "可点击上方标签或按 Ctrl+R 重新加载；若反复崩溃请尝试重启应用。",
+                    &format!("web process terminated: {reason:?}"),
+                );
             });
     }
 
@@ -878,6 +923,48 @@ fn apply_tokens_to_view(
     );
 }
 
+/// Web 加载失败 / 反复崩溃时的本地中文错误页：无外部资源，直接用内联样式，
+/// 通过 `load_alternate_html` 顶替已失败的主框架内容（UX-209）。
+fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) {
+    let html = format!(
+        concat!(
+            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+            "<title>{title}</title>",
+            "<style>",
+            "body{{margin:0;padding:2.5rem 2rem;font-family:system-ui,sans-serif;",
+            "color:#1d1d1d;background:#ffffff;line-height:1.6;}}",
+            "h2{{margin:0 0 1rem;font-size:1.25rem;}}",
+            "p{{margin:0 0 1.5rem;color:#5e5e5e;}}",
+            "details{{color:#5e5e5e;font-size:0.9rem;}}",
+            "pre{{white-space:pre-wrap;word-break:break-all;}}",
+            "</style></head><body>",
+            "<h2>{title}</h2><p>{hint}</p>",
+            "<details><summary>技术细节</summary><pre>{detail}</pre></details>",
+            "</body></html>"
+        ),
+        title = escape_html(title),
+        hint = escape_html(hint),
+        detail = escape_html(detail)
+    );
+    view.load_alternate_html(&html, "fachuan://error", None);
+}
+
+/// 最小 HTML 转义：错误详情可能含 `<`/`&` 等字符，不能直接拼进 HTML。
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn open_externally(uri: &str) {
     let Ok(url) = Url::parse(uri) else {
         return;
@@ -943,7 +1030,7 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 
 #[cfg(test)]
 mod tests {
-    use super::pick_download_dir;
+    use super::{escape_html, pick_download_dir};
     use std::path::PathBuf;
 
     #[test]
@@ -984,5 +1071,17 @@ mod tests {
             pick_download_dir(None, Some(PathBuf::from("   "))),
             None
         );
+    }
+
+    /// 错误页详情必须转义：`<`/`&` 等字符不能原样拼进 HTML（UX-209）。
+    #[test]
+    fn escape_html_neutralizes_markup_in_error_detail() {
+        assert_eq!(escape_html("a&b"), "a&amp;b");
+        assert_eq!(
+            escape_html("<script>alert('x')\"</script>"),
+            "&lt;script&gt;alert(&#39;x&#39;)&quot;&lt;/script&gt;"
+        );
+        // 中文与普通文案原样保留。
+        assert_eq!(escape_html("无法加载工作台"), "无法加载工作台");
     }
 }
