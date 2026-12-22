@@ -47,6 +47,7 @@ public sealed partial class MainWindow : Window
     // True until BootBotAsync has restored the saved session/backend preferences: Store events raised
     // during the initial loads must not persist their default values over the user's saved ones.
     private bool _restoringBootPrefs = true;
+    private long _lastRepeatSensitiveAccelMs;
 
     public MainWindow()
     {
@@ -893,6 +894,18 @@ public sealed partial class MainWindow : Window
     private bool CanHandleWindowAccelerator() =>
         MainRoot.Visibility == Visibility.Visible && !_dialogs.HasOpenDialog;
 
+    /// <summary>
+    /// Throttles switch-like accelerators (Ctrl+Tab / Ctrl+N / Ctrl+R) so a held key or key-repeat
+    /// cannot spawn a burst of session creations, reloads or tab flips. First press always passes.
+    /// </summary>
+    private bool TryAcceptRepeatSensitiveAccelerator()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastRepeatSensitiveAccelMs < 250) return false;
+        _lastRepeatSensitiveAccelMs = now;
+        return true;
+    }
+
     private void AccelHelp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (!CanHandleWindowAccelerator()) return;
@@ -925,6 +938,11 @@ public sealed partial class MainWindow : Window
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return; // modal dialog open: don't act behind it or swallow the key
+        if (!TryAcceptRepeatSensitiveAccelerator())
+        {
+            args.Handled = true;
+            return;
+        }
         args.Handled = true;
         if (MainRoot.Visibility == Visibility.Visible && _store != null)
         {
@@ -955,6 +973,11 @@ public sealed partial class MainWindow : Window
     private void AccelReload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return;
+        if (!TryAcceptRepeatSensitiveAccelerator())
+        {
+            args.Handled = true;
+            return;
+        }
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         if (_webViewHost is { Visibility: Visibility.Visible })
@@ -985,6 +1008,11 @@ public sealed partial class MainWindow : Window
     {
         // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
         if (_dialogs.HasOpenDialog) return;
+        if (!TryAcceptRepeatSensitiveAccelerator())
+        {
+            args.Handled = true;
+            return;
+        }
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
         if (BotPanel.Visibility == Visibility.Visible) ShowWebTab(persist: true);

@@ -175,8 +175,18 @@ public sealed partial class SessionSidebarView : UserControl
 
     public void FocusSearch()
     {
-        SearchBox.Focus(FocusState.Programmatic);
-        SearchBox.SelectAll();
+        // Defer to Low so it lands after any sidebar-expand layout/animation pass, and verify the
+        // box is actually loaded/visible before focusing (never focus a collapsed search box).
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!SearchBox.IsLoaded || SearchBox.Visibility != Visibility.Visible) return;
+                SearchBox.Focus(FocusState.Programmatic);
+                SearchBox.SelectAll();
+            }))
+        {
+            SearchBox.Focus(FocusState.Programmatic);
+            SearchBox.SelectAll();
+        }
     }
 
     public void UpdateSessions(IReadOnlyList<AgentSession> sessions, string? activeSessionId)
@@ -429,6 +439,14 @@ public sealed partial class SessionSidebarView : UserControl
             if (SearchBox.Text.Length > 0)
             {
                 SearchBox.Text = "";
+            }
+            else if (_items.Count > 0)
+            {
+                // Already empty: Escape hands keyboard focus back to the session list instead of
+                // trapping it in the search box.
+                _searchDebounce?.Stop();
+                ApplyFilter();
+                SessionList.Focus(FocusState.Programmatic);
             }
             e.Handled = true;
             return;
