@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fachuan_core::markdown::{
-    inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv, MarkdownBlock,
+    first_changed_block, inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv,
+    MarkdownBlock,
 };
 use fachuan_core::{
     smooth_stream, Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion,
@@ -61,6 +62,8 @@ struct AssistantLiveHandles {
     marks_label: gtk4::Label,
     actions_box: gtk4::Box,
     rendered_text: RefCell<String>,
+    /// 上一次渲染出的块序列，供块级增量渲染计算可复用前缀（UX-113）。
+    rendered_blocks: RefCell<Vec<MarkdownBlock>>,
     target_text: RefCell<String>,
     rendered_thinking: RefCell<String>,
     citations: RefCell<Vec<Citation>>,
@@ -542,11 +545,15 @@ impl MessageList {
             if next != current {
                 live.rendered_text.replace(next.clone());
                 let citations = live.citations.borrow().clone();
-                render_markdown_into(
+                let streaming_now = live.streaming.get();
+                let mut prev = live.rendered_blocks.borrow_mut();
+                render_markdown_blocks_incremental(
                     &live.content_box,
+                    &mut prev,
                     &next,
                     &citations,
-                    live.streaming.get(),
+                    streaming_now,
+                    false,
                     &on_notice,
                 );
             }
@@ -775,6 +782,7 @@ impl MessageList {
         } else {
             message.content.clone()
         };
+        let initial_blocks = parse_blocks(&initial_visible, message.streaming);
         render_markdown_into(
             &content_box,
             &initial_visible,
@@ -812,6 +820,7 @@ impl MessageList {
             marks_label,
             actions_box,
             rendered_text: RefCell::new(initial_visible),
+            rendered_blocks: RefCell::new(initial_blocks),
             target_text: RefCell::new(message.content.clone()),
             rendered_thinking: RefCell::new(message.thinking.clone()),
             citations: RefCell::new(message.citations.clone()),
@@ -837,6 +846,9 @@ impl MessageList {
         if citations_changed {
             live.citations.replace(message.citations.clone());
             self.fill_citations(&live.citations_box, &message.citations);
+            // 引用集变化会让已渲染块里的 `[Kn]` 是否算引用发生变化，
+            // 清空块基线以强制下一次渲染 keep=0 全量重建（UX-113）。
+            live.rendered_blocks.borrow_mut().clear();
         }
 
         let was_streaming = live.streaming.replace(message.streaming);
@@ -872,6 +884,9 @@ impl MessageList {
                     false,
                     &self.callbacks.on_notice,
                 );
+                // 最终全量重建后同步块基准，避免后续增量 diff 错位（UX-113）。
+                live.rendered_blocks
+                    .replace(parse_blocks(&message.content, false));
             }
             clear_box(&live.actions_box);
             live.actions_box.append(&self.assistant_actions(message));
@@ -880,11 +895,14 @@ impl MessageList {
             // First delta arrives: render immediately so TTFT feels instant.
             let first = smooth_stream::next_visible(&message.content, "").to_string();
             live.rendered_text.replace(first.clone());
-            render_markdown_into(
+            let mut prev = live.rendered_blocks.borrow_mut();
+            render_markdown_blocks_incremental(
                 &live.content_box,
+                &mut prev,
                 &first,
                 &message.citations,
                 true,
+                citations_changed,
                 &self.callbacks.on_notice,
             );
         }
@@ -1585,6 +1603,76 @@ impl MessageList {
 
 // MARK: - Block Markdown renderer
 
+/// 单个 Markdown 块 → GTK widget（块级增量与全量构建共用，UX-113）。
+///
+/// 不变量：一个 `MarkdownBlock` 恰好产出一个 widget，增量渲染依赖这个一一对应。
+fn block_widget(
+    block: &MarkdownBlock,
+    known_opt: Option<&HashSet<i32>>,
+    citations: &[Citation],
+    on_notice: &Rc<dyn Fn(String)>,
+) -> gtk4::Widget {
+    match block {
+        MarkdownBlock::Heading { level, text } => {
+            let label = rich_label(text, known_opt, citations);
+            label.add_css_class(match *level {
+                1 => "md-h1",
+                2 => "md-h2",
+                3 => "md-h3",
+                _ => "md-h4",
+            });
+            label.upcast()
+        }
+        MarkdownBlock::Paragraph(para) => rich_label(para, known_opt, citations).upcast(),
+        MarkdownBlock::Quote(quote) => {
+            let box_ = gtk4::Box::new(Orientation::Vertical, 4);
+            box_.add_css_class("md-quote");
+            let label = rich_label(quote, known_opt, citations);
+            box_.append(&label);
+            box_.upcast()
+        }
+        MarkdownBlock::Bullet(items) => {
+            let list = gtk4::Box::new(Orientation::Vertical, 3);
+            for item in items {
+                let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                let bullet = gtk4::Label::new(Some("•"));
+                bullet.set_yalign(0.0);
+                let content = rich_label(item, known_opt, citations);
+                content.set_hexpand(true);
+                row.append(&bullet);
+                row.append(&content);
+                list.append(&row);
+            }
+            list.upcast()
+        }
+        MarkdownBlock::Numbered(items) => {
+            let list = gtk4::Box::new(Orientation::Vertical, 3);
+            for (i, item) in items.iter().enumerate() {
+                let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                let num = gtk4::Label::new(Some(&format!("{}.", i + 1)));
+                num.add_css_class("dim-label");
+                num.set_yalign(0.0);
+                let content = rich_label(item, known_opt, citations);
+                content.set_hexpand(true);
+                row.append(&num);
+                row.append(&content);
+                list.append(&row);
+            }
+            list.upcast()
+        }
+        MarkdownBlock::Code { language, text } => code_block_widget(language, text, on_notice),
+        MarkdownBlock::Table { header, rows } => {
+            table_block_widget(header, rows, known_opt, citations, on_notice)
+        }
+        MarkdownBlock::Divider => {
+            let sep = gtk4::Separator::new(Orientation::Horizontal);
+            sep.set_margin_top(4);
+            sep.set_margin_bottom(4);
+            sep.upcast()
+        }
+    }
+}
+
 fn render_markdown_into(
     container: &gtk4::Box,
     text: &str,
@@ -1606,78 +1694,63 @@ fn render_markdown_into(
     let known_opt = (!known.is_empty()).then_some(&known);
     let blocks = parse_blocks(text, streaming);
 
-    for block in blocks {
-        match block {
-            MarkdownBlock::Heading { level, text } => {
-                let label = rich_label(&text, known_opt, citations);
-                label.add_css_class(match level {
-                    1 => "md-h1",
-                    2 => "md-h2",
-                    3 => "md-h3",
-                    _ => "md-h4",
-                });
-                container.append(&label);
-            }
-            MarkdownBlock::Paragraph(para) => {
-                let label = rich_label(&para, known_opt, citations);
-                container.append(&label);
-            }
-            MarkdownBlock::Quote(quote) => {
-                let box_ = gtk4::Box::new(Orientation::Vertical, 4);
-                box_.add_css_class("md-quote");
-                let label = rich_label(&quote, known_opt, citations);
-                box_.append(&label);
-                container.append(&box_);
-            }
-            MarkdownBlock::Bullet(items) => {
-                let list = gtk4::Box::new(Orientation::Vertical, 3);
-                for item in items {
-                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    let bullet = gtk4::Label::new(Some("•"));
-                    bullet.set_yalign(0.0);
-                    let content = rich_label(&item, known_opt, citations);
-                    content.set_hexpand(true);
-                    row.append(&bullet);
-                    row.append(&content);
-                    list.append(&row);
-                }
-                container.append(&list);
-            }
-            MarkdownBlock::Numbered(items) => {
-                let list = gtk4::Box::new(Orientation::Vertical, 3);
-                for (i, item) in items.iter().enumerate() {
-                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    let num = gtk4::Label::new(Some(&format!("{}.", i + 1)));
-                    num.add_css_class("dim-label");
-                    num.set_yalign(0.0);
-                    let content = rich_label(item, known_opt, citations);
-                    content.set_hexpand(true);
-                    row.append(&num);
-                    row.append(&content);
-                    list.append(&row);
-                }
-                container.append(&list);
-            }
-            MarkdownBlock::Code { language, text } => {
-                container.append(&code_block_widget(&language, &text, on_notice));
-            }
-            MarkdownBlock::Table { header, rows } => {
-                container.append(&table_block_widget(
-                    &header,
-                    &rows,
-                    known_opt,
-                    citations,
-                    on_notice,
-                ));
-            }
-            MarkdownBlock::Divider => {
-                let sep = gtk4::Separator::new(Orientation::Horizontal);
-                sep.set_margin_top(4);
-                sep.set_margin_bottom(4);
-                container.append(&sep);
-            }
+    for block in &blocks {
+        container.append(&block_widget(block, known_opt, citations, on_notice));
+    }
+}
+
+/// 流式增量渲染：保留与上次相同的前缀块 widget，只重建 `first_changed_block` 之后的块（UX-113）。
+///
+/// 不变量：每个 MarkdownBlock 恰好对应 container 里的一个直接子 widget（见 `block_widget`），
+/// 所以「复用前 keep 个块」等价于「container 只保留前 keep 个子 widget」。
+/// 空文本占位 label 不进 `prev_blocks`；`force_full`（如引用集变化导致 `[Kn]` 需重解析）退回全量重建。
+fn render_markdown_blocks_incremental(
+    container: &gtk4::Box,
+    prev_blocks: &mut Vec<MarkdownBlock>,
+    text: &str,
+    citations: &[Citation],
+    streaming: bool,
+    force_full: bool,
+    on_notice: &Rc<dyn Fn(String)>,
+) {
+    if force_full {
+        render_markdown_into(container, text, citations, streaming, on_notice);
+        *prev_blocks = parse_blocks(text, streaming);
+        return;
+    }
+    if text.is_empty() {
+        clear_box(container);
+        prev_blocks.clear();
+        let placeholder = if streaming { "…" } else { "（无回复内容）" };
+        let label = gtk4::Label::new(Some(placeholder));
+        label.add_css_class("dim-label");
+        label.set_xalign(0.0);
+        container.append(&label);
+        return;
+    }
+
+    let known: HashSet<i32> = citations.iter().map(|c| c.cite_no).collect();
+    let known_opt = (!known.is_empty()).then_some(&known);
+    let blocks = parse_blocks(text, streaming);
+    let keep = first_changed_block(prev_blocks, &blocks).min(prev_blocks.len());
+
+    // 从尾部删掉 keep 之后的旧 widget（每个 block 恰一个 widget）。
+    let mut children = 0usize;
+    let mut child = container.first_child();
+    while let Some(node) = child {
+        children += 1;
+        child = node.next_sibling();
+    }
+    for _ in keep..children {
+        if let Some(last) = container.last_child() {
+            container.remove(&last);
         }
     }
+
+    for block in &blocks[keep..] {
+        container.append(&block_widget(block, known_opt, citations, on_notice));
+    }
+    *prev_blocks = blocks;
 }
 
 fn rich_label(
