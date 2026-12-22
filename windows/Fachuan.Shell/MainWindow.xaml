@@ -73,11 +73,7 @@
                     <ToggleButton x:Name="WebTabButton" Content="Web" Click="WebTabButton_Click" CornerRadius="6" MinWidth="64" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                    <Border x:Name="UserAvatarBorder" Width="24" Height="24" CornerRadius="12" Background="{StaticResource FachuanMuted}" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="1">
-                        <TextBlock x:Name="UserAvatarText" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{StaticResource FachuanMutedForeground}" />
-                    </Border>
-                    <TextBlock x:Name="UserLabel" VerticalAlignment="Center" Foreground="{StaticResource FachuanMutedForeground}" FontSize="12" />
-                    <Button x:Name="LogoutButton" Content="退出" Click="LogoutButton_Click" Visibility="Collapsed" FontSize="12" Padding="8,4" />
+                    <Button x:Name="WebLogoutButton" Content="退出" Click="LogoutButton_Click" Visibility="Collapsed" FontSize="12" Padding="8,4" />
                 </StackPanel>
             </Grid>
 
@@ -110,13 +106,19 @@
                         <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
                                   ItemClick="SessionList_ItemClick" BorderThickness="0" Background="Transparent"
                                   Padding="6,0,6,6" />
-                        <Border Grid.Row="3" Padding="12,8" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="0,1,0,0">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Border Width="26" Height="26" CornerRadius="13" Background="{StaticResource FachuanMuted}" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="1">
+                        <Border Grid.Row="3" Padding="10,8" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="0,1,0,0">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{StaticResource FachuanMuted}" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="1">
                                     <TextBlock x:Name="SidebarAvatar" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{StaticResource FachuanMutedForeground}" />
                                 </Border>
-                                <TextBlock x:Name="SidebarUserName" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource FachuanForeground}" TextTrimming="CharacterEllipsis" MaxWidth="170" />
-                            </StackPanel>
+                                <TextBlock Grid.Column="1" x:Name="SidebarUserName" VerticalAlignment="Center" Margin="8,0,6,0" FontSize="12" Foreground="{StaticResource FachuanForeground}" TextTrimming="CharacterEllipsis" />
+                                <Button Grid.Column="2" x:Name="LogoutButton" Content="退出" Click="LogoutButton_Click" FontSize="11" Padding="6,2" Background="Transparent" BorderThickness="0" Foreground="{StaticResource FachuanMutedForeground}" />
+                            </Grid>
                         </Border>
                     </Grid>
 
@@ -164,38 +166,32 @@
                                         <Button Grid.Column="1" Content="✕" Click="DismissError_Click" Background="Transparent" BorderThickness="0" FontSize="11" Padding="4,0" />
                                     </Grid>
                                 </Border>
-                                <Border Background="{StaticResource FachuanCard}" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="1" CornerRadius="12" Padding="10,8,8,8">
+                                <Border Background="{StaticResource FachuanCard}" BorderBrush="{StaticResource FachuanBorder}" BorderThickness="1" CornerRadius="12" Padding="10,6,8,6">
                                     <Grid>
                                         <Grid.RowDefinitions>
                                             <RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
-                                        <Grid Grid.Row="0">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <TextBox Grid.Column="0" x:Name="ComposerBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                                     PlaceholderText="发消息给法穿 Bot…（Ctrl+Enter 发送）" BorderThickness="0" Background="Transparent"
-                                                     MinHeight="56" MaxHeight="180" KeyDown="ComposerBox_KeyDown" TextChanged="ComposerBox_TextChanged" />
-                                            <Button Grid.Column="1" x:Name="SendButton" VerticalAlignment="Bottom" Height="32" MinWidth="64"
-                                                    Background="{StaticResource FachuanPrimary}" Foreground="{StaticResource FachuanPrimaryForeground}"
-                                                    CornerRadius="6" Click="SendButton_Click" Content="发送" />
-                                        </Grid>
-                                        <Grid Grid.Row="1" Margin="0,6,0,0">
+                                        <TextBox Grid.Row="0" x:Name="ComposerBox" AcceptsReturn="True" TextWrapping="Wrap"
+                                                 PlaceholderText="发消息给法穿 Bot…（Ctrl+Enter 发送）" BorderThickness="0" Background="Transparent"
+                                                 MinHeight="52" MaxHeight="180" KeyDown="ComposerBox_KeyDown" TextChanged="ComposerBox_TextChanged" />
+                                        <Grid Grid.Row="1" Margin="0,4,0,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" x:Name="CompactButton" Content="压缩上下文" FontSize="11" Padding="6,2"
+                                            <Button Grid.Column="0" x:Name="CompactButton" Content="压缩上下文" FontSize="11" Padding="6,2" VerticalAlignment="Center"
                                                     Background="Transparent" BorderThickness="0" Foreground="{StaticResource FachuanMutedForeground}"
                                                     Click="CompactButton_Click" ToolTipService.ToolTip="压缩当前会话上下文" />
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                                                <ComboBox x:Name="BackendCombo" FontSize="11" MinWidth="96" PlaceholderText="默认后端" SelectionChanged="BackendCombo_SelectionChanged" />
-                                            </StackPanel>
-                                            <TextBlock Grid.Column="3" x:Name="ContextLabel" FontSize="11" Foreground="{StaticResource FachuanMutedForeground}" VerticalAlignment="Center" />
+                                            <ComboBox Grid.Column="1" x:Name="BackendCombo" FontSize="11" MinWidth="96" Margin="4,0,0,0" VerticalAlignment="Center"
+                                                      PlaceholderText="默认后端" SelectionChanged="BackendCombo_SelectionChanged" />
+                                            <TextBlock Grid.Column="3" x:Name="ContextLabel" FontSize="11" Foreground="{StaticResource FachuanMutedForeground}" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <Button Grid.Column="4" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
+                                                    Background="{StaticResource FachuanPrimary}" Foreground="{StaticResource FachuanPrimaryForeground}"
+                                                    CornerRadius="6" Click="SendButton_Click" Content="发送" />
                                         </Grid>
                                     </Grid>
                                 </Border>
