@@ -43,8 +43,23 @@ public class OriginPolicyTests
     public void HostNormalization_UserInfo_TrailingDot_AndNonHttpWebUrl()
     {
         Assert.True(OriginPolicy.IsAllowed("http://localhost/", "http://127.0.0.1:80"));
+        Assert.True(OriginPolicy.IsAllowed("https://APP.XLAW.TOP/x", "https://app.xlaw.top"));
+        Assert.True(OriginPolicy.IsAllowed("https://user:pw@app.xlaw.top/x", "https://app.xlaw.top"));
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top./", "https://app.xlaw.top"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "https://app.xlaw.top./"));
+        Assert.False(OriginPolicy.IsAllowed("http://localhost./x", "http://localhost"));
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top@evil.com/", "https://app.xlaw.top"));
         Assert.False(OriginPolicy.IsAllowed("http://127.0.0.1:5090/", "file:///x"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "javascript:alert(1)"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "relative/path"));
+    }
+
+    [Fact]
+    public void SameOrigin_ComparesNormalizedSchemeHostAndPort()
+    {
+        Assert.True(OriginPolicy.SameOrigin(new Uri("https://APP.XLAW.TOP:443/a"), new Uri("https://app.xlaw.top/b")));
+        Assert.False(OriginPolicy.SameOrigin(new Uri("https://app.xlaw.top./"), new Uri("https://app.xlaw.top")));
+        Assert.False(OriginPolicy.SameOrigin(new Uri("https://app.xlaw.top:8443/"), new Uri("https://app.xlaw.top/")));
+        Assert.False(OriginPolicy.SameOrigin(new Uri("http://app.xlaw.top/"), new Uri("https://app.xlaw.top/")));
     }
 }

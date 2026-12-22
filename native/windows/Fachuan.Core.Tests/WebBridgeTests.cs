@@ -99,20 +99,36 @@ public class WebBridgeTests
         Assert.Null(WebBridgeProtocol.MessageType(null));
         Assert.Null(WebBridgeProtocol.MessageType(""));
         Assert.Null(WebBridgeProtocol.MessageType("[]"));
+        Assert.Null(WebBridgeProtocol.MessageType("not json"));
+        Assert.Null(WebBridgeProtocol.MessageType("null"));
         Assert.Null(WebBridgeProtocol.MessageType("{\"type\":123}"));
+        Assert.Null(WebBridgeProtocol.MessageType("{\"type\":true}"));
+        Assert.Null(WebBridgeProtocol.MessageType("{\"type\":null}"));
 
         Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":1.5}").Kind);
         Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":true}").Kind);
         Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":\"\"}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":null}").Kind);
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":9223372036854775808}").Kind);
+        Assert.Equal("-9223372036854775808",
+            WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":-9223372036854775808}").RefreshIdLiteral);
         // Large integer ids keep an exact decimal literal.
         Assert.Equal("9007199254740993",
             WebBridgeProtocol.Parse("{\"type\":\"refresh\",\"id\":9007199254740993}").RefreshIdLiteral);
 
-        var tokens = new TokenPair { Access = "a\"\n</script>", Refresh = "r" };
+        var tokens = new TokenPair { Access = "a\"\n</script>\u2028", Refresh = "r\\q" };
         var script = WebBridgeProtocol.ResolveRefreshScript("\"x\"", tokens);
-        Assert.DoesNotContain("\n", script.Replace("\\n", ""));
-        Assert.DoesNotContain("</script>", script);
-        Assert.StartsWith("window.__fachuanResolveRefresh(\"x\", ", script);
-        Assert.EndsWith("null);", WebBridgeProtocol.ResolveRefreshScript("7", null));
+        const string prefix = "window.__fachuanResolveRefresh(\"x\", ";
+        Assert.StartsWith(prefix, script);
+        Assert.EndsWith(");", script);
+        Assert.DoesNotContain("\n", script);
+        Assert.DoesNotContain("\u2028", script);
+        Assert.DoesNotContain("</script>", script, StringComparison.OrdinalIgnoreCase);
+        var payload = script.Substring(prefix.Length, script.Length - prefix.Length - 2);
+        using var doc = JsonDocument.Parse(payload);
+        Assert.Equal(tokens.Access, doc.RootElement.GetProperty("access").GetString());
+        Assert.Equal(tokens.Refresh, doc.RootElement.GetProperty("refresh").GetString());
+        Assert.Equal("window.__fachuanResolveRefresh(7, null);",
+            WebBridgeProtocol.ResolveRefreshScript("7", null));
     }
 }

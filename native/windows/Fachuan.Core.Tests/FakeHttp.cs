@@ -90,9 +90,11 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Dictionary<string, TaskCompletionSource> HistoryGates { get; } = new();
     public Dictionary<string, Exception> HistoryErrors { get; } = new();
     public Dictionary<string, List<AgentHistoryMessage>> HistoryBySession { get; } = new();
+    public List<string> HistoryCalls { get; } = new();
 
     public async Task<List<AgentHistoryMessage>> FetchHistoryAsync(string sessionId, int limit = 200, long? beforeId = null, CancellationToken ct = default)
     {
+        lock (HistoryCalls) HistoryCalls.Add(sessionId);
         if (HistoryGates.TryGetValue(sessionId, out var gate)) await gate.Task.WaitAsync(ct);
         if (HistoryErrors.TryGetValue(sessionId, out var error)) throw error;
         if (HistoryBySession.TryGetValue(sessionId, out var rows)) return rows.ToList();
@@ -106,15 +108,17 @@ internal sealed class FakeCopilotApi : ICopilotApi
 
     public async Task<AttachmentReceipt> UploadAttachmentAsync(string sessionId, string filename, string mime, byte[] data, CancellationToken ct = default)
     {
-        UploadCalls.Add((sessionId, filename, data));
+        int callIndex;
         TaskCompletionSource? gate;
         lock (UploadGates)
         {
+            UploadCalls.Add((sessionId, filename, data));
+            callIndex = UploadCalls.Count;
             gate = UploadGates.Count > 0 ? UploadGates.Dequeue() : UploadGate;
         }
         if (gate != null) await gate.Task.WaitAsync(ct);
         if (UploadError != null) throw UploadError;
-        return new AttachmentReceipt { AttachmentId = "att-" + UploadCalls.Count, Filename = filename, Size = data.Length, Mime = mime };
+        return new AttachmentReceipt { AttachmentId = "att-" + callIndex, Filename = filename, Size = data.Length, Mime = mime };
     }
 
     public List<BackendOption> Backends { get; } = new()

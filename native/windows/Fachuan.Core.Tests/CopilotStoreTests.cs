@@ -329,12 +329,16 @@ public class CopilotStoreTests
         api.Sessions.Add(new AgentSession { SessionId = "s-2" });
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         api.HistoryGates["s-1"] = gate;
+        api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 9, Role = "user", Content = "A1" },
+        };
         api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
         {
             new() { MessageId = 1, Role = "user", Content = "B1" },
         };
         var s1 = store.SelectSessionAsync("s-1");
-        await Task.Delay(20);
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-1"); });
         await store.SelectSessionAsync("s-2");
         gate.SetResult();
         await s1;
@@ -343,10 +347,25 @@ public class CopilotStoreTests
         Assert.False(store.IsLoadingHistory);
         Assert.Null(store.LastError);
 
-        // A stale failure from the abandoned session must not surface on the newer one.
+        // A superseded failure from the abandoned session must not surface on the newer one.
+        var errorGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-3"] = errorGate;
         api.HistoryErrors["s-3"] = FachuanException.Http(500, "boom");
         api.Sessions.Add(new AgentSession { SessionId = "s-3" });
-        await store.SelectSessionAsync("s-3");
+        var s3 = store.SelectSessionAsync("s-3");
+        await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-3"); });
+        await store.SelectSessionAsync("s-2");
+        errorGate.SetResult();
+        await s3;
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.Equal("B1", Assert.Single(store.Messages).Content);
+        Assert.False(store.IsLoadingHistory);
+        Assert.Null(store.LastError);
+
+        // A current-session failure surfaces, and switching clears LastError.
+        api.HistoryErrors["s-4"] = FachuanException.Http(500, "boom");
+        api.Sessions.Add(new AgentSession { SessionId = "s-4" });
+        await store.SelectSessionAsync("s-4");
         Assert.NotNull(store.LastError);
         await store.SelectSessionAsync("s-2");
         Assert.Null(store.LastError);
@@ -384,8 +403,12 @@ public class CopilotStoreTests
         store.SetDraftText("草稿A");
         store.FlushDraft();
         await store.SelectSessionAsync("s-2");
+        store.SetDraftText("草稿B");
+        store.FlushDraft();
         await store.DeleteSessionAsync("s-1");
         Assert.Equal("", new DraftStorage(path).Get("s-1"));
+        Assert.Equal("草稿B", new DraftStorage(path).Get("s-2"));
+        Assert.Equal("草稿B", store.DraftText);
         Assert.Equal("s-2", store.ActiveSessionId);
         if (File.Exists(path)) File.Delete(path);
     }
@@ -404,7 +427,7 @@ public class CopilotStoreTests
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         api.UploadGate = gate;
         var upload = store.UploadAttachmentAsync("a.pdf", "application/pdf", new byte[] { 1 });
-        await Task.Delay(20);
+        await WaitUntil(() => { lock (api.UploadGates) return api.UploadCalls.Count == 1; });
         Assert.True(store.IsUploadingAttachment);
         await store.SelectSessionAsync("s-2");
         gate.SetResult();
@@ -416,19 +439,24 @@ public class CopilotStoreTests
         api.UploadGate = null;
         var g1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var g2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        api.UploadGates.Enqueue(g1);
-        api.UploadGates.Enqueue(g2);
+        int callsBefore;
+        lock (api.UploadGates)
+        {
+            api.UploadGates.Enqueue(g1);
+            api.UploadGates.Enqueue(g2);
+            callsBefore = api.UploadCalls.Count;
+        }
         var u1 = store.UploadAttachmentAsync("b1.pdf", "application/pdf", new byte[] { 1 });
         var u2 = store.UploadAttachmentAsync("b2.pdf", "application/pdf", new byte[] { 2 });
-        await Task.Delay(20);
+        await WaitUntil(() => { lock (api.UploadGates) return api.UploadCalls.Count == callsBefore + 2; });
         Assert.True(store.IsUploadingAttachment);
         g1.SetResult();
-        await u1;
         Assert.NotNull(await u1);
         Assert.True(store.IsUploadingAttachment); // second still pending
         g2.SetResult();
-        await u2;
+        Assert.NotNull(await u2);
         Assert.False(store.IsUploadingAttachment);
+        Assert.Equal(new[] { "b1.pdf", "b2.pdf" }, store.GetAttachmentsSnapshot().Select(a => a.Filename));
     }
 
     [Fact]
@@ -444,7 +472,24 @@ public class CopilotStoreTests
         await WaitUntil(() => !store.IsStreaming);
         Assert.Equal("[已上传附件：起诉状.pdf (attachment_id=att-1)]\n[已上传附件：证据.docx (attachment_id=att-2)]", api.LastSentMessage);
         var user = store.Messages.First(m => m.Role == MessageRole.User);
-        Assert.Equal(2, user.AttachmentNames.Count);
+        Assert.Equal("", user.Content);
+        Assert.Equal(new[] { "起诉状.pdf", "证据.docx" }, user.AttachmentNames);
         Assert.Empty(store.GetAttachmentsSnapshot());
+        var roundTrip = Transcript.UserBubble("wire", api.LastSentMessage!);
+        Assert.Equal("", roundTrip.Content);
+        Assert.Equal(new[] { "起诉状.pdf", "证据.docx" }, roundTrip.AttachmentNames);
+    }
+
+    [Fact]
+    public async Task UploadAttachment_Failure_SetsErrorAndClearsUploadingFlag()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        await store.SelectSessionAsync("s-1");
+        api.UploadError = FachuanException.Http(500, "upload failed");
+        Assert.Null(await store.UploadAttachmentAsync("fail.pdf", "application/pdf", new byte[] { 1 }));
+        Assert.False(store.IsUploadingAttachment);
+        Assert.Empty(store.GetAttachmentsSnapshot());
+        Assert.Contains("500", store.LastError);
     }
 }
