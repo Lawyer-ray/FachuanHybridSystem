@@ -1043,17 +1043,22 @@ public sealed partial class BotChatView : UserControl
 
     private void DropTarget_DragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        var hasFiles = e.DataView.Contains(StandardDataFormats.StorageItems);
+        var busy = _store?.IsStreaming == true || _store?.IsUploadingAttachment == true;
+        if (hasFiles && !busy && e.AllowedOperations.HasFlag(DataPackageOperation.Copy))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "添加为附件";
+            e.DragUIOverride.Caption = _store == null ? "添加为附件" : "上传为附件";
             e.DragUIOverride.IsCaptionVisible = true;
             DropOverlay.Visibility = Visibility.Visible;
         }
         else
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            DropOverlay.Visibility = Visibility.Collapsed;
         }
+        // Always consume the drag-over so the composer TextBox never sees a stray drop target.
+        e.Handled = true;
     }
 
     private void DropTarget_DragLeave(object sender, DragEventArgs e)
@@ -1065,6 +1070,12 @@ public sealed partial class BotChatView : UserControl
     {
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (_store?.IsStreaming == true || _store?.IsUploadingAttachment == true)
+        {
+            ShowTransientStatus("正在生成或上传附件，完成后再添加");
+            e.Handled = true;
+            return;
+        }
         e.Handled = true;
         var deferral = e.GetDeferral();
         var dataView = e.DataView;
