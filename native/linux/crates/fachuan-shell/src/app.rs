@@ -600,7 +600,8 @@ impl UiRefs {
     /// 依赖前提：必须在 `store.sessions()` 被清空之前调用（当前唯一清理点
     /// `Store::invalidate()` 尚未接入登出路径，UX-104c）。
     fn withdraw_notifications(&self) {
-        let mut active = self.active_notifications.borrow_mut();
+        // 先 take 出来清空活跃表，避免后续取会话列表时全程持着 RefMut。
+        let active_now = std::mem::take(&mut *self.active_notifications.borrow_mut());
         let derived: Vec<String> = self
             .ctx
             .store
@@ -608,11 +609,10 @@ impl UiRefs {
             .iter()
             .map(|session| task_notification_id(&session.session_id))
             .collect();
-        let merged = merge_notification_ids(&active, &derived);
+        let merged = merge_notification_ids(&active_now, &derived);
         for id in &merged {
             gio::prelude::ApplicationExt::withdraw_notification(&self.app, id);
         }
-        active.clear();
     }
 
     fn set_user(&self, user: Option<&LawyerUser>) {
@@ -1645,6 +1645,11 @@ mod tests {
         assert_eq!(
             parse_deep_link("fachuan://web/search?q=a#b"),
             Some(DeepLink::Web("/search?q=a#b".to_string()))
+        );
+        // 空路径规范化为根路径 `/`（review/UX-110c 低-4）。
+        assert_eq!(
+            parse_deep_link("fachuan://web/"),
+            Some(DeepLink::Web("/".to_string()))
         );
         let max_id = "a".repeat(128);
         assert_eq!(

@@ -369,6 +369,9 @@ impl Composer {
         // 外部换稿（切换会话/新建草稿/恢复）也要撤掉挂起的 @ 去抖，并让在途响应票据作废（UX-110c）。
         self.cancel_mention_debounce();
         self.mention_ticket.set(self.mention_ticket.get().wrapping_add(1));
+        // 换稿后旧 token 与旧浮层都失效：Loading 占位的响应已被票据作废，不主动 popdown 会残留（UX-110d）。
+        self.mention_popover.popdown();
+        self.mention_token.replace(None);
         self.updating.set(true);
         self.input_view.buffer().set_text(text);
         self.updating.set(false);
@@ -795,6 +798,12 @@ impl Composer {
                 button.update_state(&[gtk4::accessible::State::Selected(None)]);
             }
         }
+        // 按钮不取焦点，Selected 状态读屏不一定播报；补一条 Low 序数提示（UX-110d）。
+        crate::a11y::announce_status(
+            &self.input_view,
+            &format!("{} / {}", next + 1, buttons.len()),
+            gtk4::AccessibleAnnouncementPriority::Low,
+        );
         true
     }
 
@@ -900,7 +909,9 @@ impl Composer {
                 if query_changed {
                     self.mention_highlight.set(0);
                     self.schedule_mention_candidates(&token.query);
-                    self.mention_list_fill_placeholder();
+                    // 仅在浮层从隐藏→显示时播报「正在搜索…」，逐键连续输入不再重复播（UX-110d）。
+                    let announce = !self.mention_popover.is_visible();
+                    self.mention_list_fill_placeholder(announce);
                 } else if changed {
                     // 同一 query 下光标挪位会重走这里：先撤掉挂起的去抖定时器，避免请求发两次。
                     self.cancel_mention_debounce();
@@ -946,7 +957,8 @@ impl Composer {
         self.mention_debounce.set(Some(source));
     }
 
-    fn mention_list_fill_placeholder(&self) {
+    /// 填 Loading 占位；`announce` 为真时才播报「正在搜索…」（仅浮层首次弹出时，UX-110d）。
+    fn mention_list_fill_placeholder(&self, announce: bool) {
         while let Some(child) = self.mention_list.first_child() {
             self.mention_list.remove(&child);
         }
@@ -958,12 +970,14 @@ impl Composer {
         label.set_xalign(0.0);
         self.mention_list.append(&label);
         // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
-        if let Some(notice) = loading.notice() {
-            crate::a11y::announce_status(
-                &self.input_view,
-                notice,
-                gtk4::AccessibleAnnouncementPriority::Medium,
-            );
+        if announce {
+            if let Some(notice) = loading.notice() {
+                crate::a11y::announce_status(
+                    &self.input_view,
+                    notice,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+            }
         }
     }
 

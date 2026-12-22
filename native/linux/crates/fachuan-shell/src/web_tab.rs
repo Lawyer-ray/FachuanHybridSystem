@@ -804,8 +804,7 @@ impl WebTab {
     /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
     /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
     ///
-    /// 定向清而非 `all()`：清 `LOCAL_STORAGE` / `INDEXEDDB_DATABASES` / `SESSION_STORAGE` /
-    /// `DOM_CACHE` / `SERVICE_WORKER_REGISTRATIONS` / `MEMORY_CACHE` / `DISK_CACHE` 七项（UX-207c）。
+    /// 定向清而非 `all()`：数据掩码见 [`LOGOUT_CLEAR_DATA_TYPES`]（UX-207c/207d）。
     /// **保留 `COOKIES`**，以保留同会话 `verify_view` 上的
     /// Cloudflare Access `CF_Authorization`（同进程重登不必重走 Access 验证）；
     /// 本站 token cookie 已由 `write_cookies(..., None)` 逐域清掉。
@@ -817,13 +816,7 @@ impl WebTab {
             return;
         };
         manager.clear(
-            WebsiteDataTypes::LOCAL_STORAGE
-                | WebsiteDataTypes::INDEXEDDB_DATABASES
-                | WebsiteDataTypes::SESSION_STORAGE
-                | WebsiteDataTypes::DOM_CACHE
-                | WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS
-                | WebsiteDataTypes::MEMORY_CACHE
-                | WebsiteDataTypes::DISK_CACHE,
+            LOGOUT_CLEAR_DATA_TYPES,
             glib::TimeSpan::from_seconds(0),
             webkit6::gio::Cancellable::NONE,
             |result| {
@@ -1096,21 +1089,39 @@ fn open_externally(uri: &str) {
     launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
 }
 
+/// 登出清理的站点数据类型掩码：定向清存储/缓存/服务工作线程，**不含 COOKIES**
+/// （保留同会话 `verify_view` 上的 Cloudflare Access cookie，UX-207c/207d）。
+const LOGOUT_CLEAR_DATA_TYPES: WebsiteDataTypes = WebsiteDataTypes::LOCAL_STORAGE
+    .union(WebsiteDataTypes::INDEXEDDB_DATABASES)
+    .union(WebsiteDataTypes::SESSION_STORAGE)
+    .union(WebsiteDataTypes::DOM_CACHE)
+    .union(WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS)
+    .union(WebsiteDataTypes::MEMORY_CACHE)
+    .union(WebsiteDataTypes::DISK_CACHE);
+
 /// 纯函数挑选下载目录：XDG 下载目录非空则优先，否则 `$HOME/Downloads`，
 /// 两路都拿不到返回 `None`（供 `download_dir` 与环境读取解耦后可测）。
 fn pick_download_dir(
     xdg: Option<std::path::PathBuf>,
     home: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
-    xdg.filter(|dir| !dir.as_os_str().is_empty()).or_else(|| {
-        // `$HOME` 带首尾空白时先 trim 再拼 `Downloads`，否则会得到无法打开的路径（UX-106c）。
-        home.and_then(|home| {
-            let raw = home.to_string_lossy();
-            let trimmed = raw.trim();
-            (!trimmed.is_empty())
-                .then(|| std::path::PathBuf::from(trimmed).join("Downloads"))
+    xdg.filter(|dir| !dir.to_string_lossy().trim().is_empty())
+        .or_else(|| {
+            // `$HOME` 带首尾空白时先 trim 再拼 `Downloads`，否则会得到无法打开的路径（UX-106c）。
+            home.and_then(|home| {
+                let raw = home.to_string_lossy();
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if trimmed.len() == raw.len() {
+                    // 无空白可去：保留原始 OsStr 字节，避免非 UTF-8 路径被有损重建（UX-110d）。
+                    Some(home.join("Downloads"))
+                } else {
+                    Some(std::path::PathBuf::from(trimmed).join("Downloads"))
+                }
+            })
         })
-    })
 }
 
 /// 解析下载目录：优先 XDG 下载目录（`xdg-user-dirs`，中文 locale 下为
@@ -1157,7 +1168,7 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 mod tests {
     use super::{
         bridge_nonce_accepted, bridge_nonce_matches, escape_html, is_error_page_uri,
-        pick_download_dir, should_show_error_page,
+        pick_download_dir, should_show_error_page, WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES,
     };
     use serde_json::json;
     use std::path::PathBuf;
@@ -1252,6 +1263,28 @@ mod tests {
             pick_download_dir(None, Some(PathBuf::from("   "))),
             None
         );
+    }
+
+    /// XDG 与 `$HOME` 两路的首尾空白都要去掉（UX-110d）。
+    #[test]
+    fn pick_download_dir_trims_home_and_xdg_whitespace() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from(" /home/u "))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+        assert_eq!(
+            pick_download_dir(Some(PathBuf::from("   ")), Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    /// 登出清理掩码必须保留 COOKIES 且覆盖会话存储（UX-207d）。
+    #[test]
+    fn logout_clear_mask_keeps_cookies_and_covers_session_storage() {
+        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::COOKIES));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::SESSION_STORAGE));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::LOCAL_STORAGE));
+        assert!(LOGOUT_CLEAR_DATA_TYPES != WebsiteDataTypes::ALL);
     }
 
     /// 错误页详情必须转义：`<`/`&` 等字符不能原样拼进 HTML（UX-209）。
