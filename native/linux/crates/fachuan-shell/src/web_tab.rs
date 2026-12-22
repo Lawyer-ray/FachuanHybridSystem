@@ -470,6 +470,15 @@ impl WebTab {
                 if event != webkit6::LoadEvent::Started {
                     return false;
                 }
+                // 非故障中断：策略下载（decision.download()）/ 外链 ignore（decision.ignore()）
+                // 以及被新导航或 reload() 取消的在途加载 —— 回到 WebKit 默认处理，不能顶掉页面。
+                let interrupted = error
+                    .matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange);
+                let cancelled_or_interrupted =
+                    error.matches(webkit6::NetworkError::Cancelled) || interrupted;
+                if !should_show_error_page(event, cancelled_or_interrupted) {
+                    return false;
+                }
                 // 同一失败已出过错误页：返回 true 表示「已处理」，不再重复弹。
                 if load_failure_shown.replace(true) {
                     return true;
@@ -774,7 +783,19 @@ impl WebTab {
     }
 
     /// 重新加载当前 Web 页（窗口级 Ctrl + R）。
+    ///
+    /// 停在本地错误页时 `reload()` 只会再刷一遍 `fachuan://error` 的内联 HTML，
+    /// 永远回不到真实入口；此时改为重走 `web_url`（UX-209b）。
     pub fn reload(&self) {
+        let on_error_page = self
+            .webview
+            .uri()
+            .map(|uri| uri.starts_with(ERROR_PAGE_URI))
+            .unwrap_or(false);
+        if on_error_page {
+            self.webview.load_uri(self.web_url.as_str());
+            return;
+        }
         self.webview.reload();
     }
 
@@ -923,6 +944,19 @@ fn apply_tokens_to_view(
     );
 }
 
+/// 本地错误页的伪造 base URI：`load_alternate_html` 用它顶替失败页面，
+/// 也用来判断当前是否停在错误页上（UX-209 / UX-209b）。
+const ERROR_PAGE_URI: &str = "fachuan://error";
+
+/// 是否应把这次 load-failed 显示为本地错误页（排除策略中断与取消）。
+///
+/// 只认主框架开始加载（`Started`）的失败；`Cancelled`（被新导航或 `reload()` 取消）
+/// 与 `FrameLoadInterruptedByPolicyChange`（策略下载 / 外链 ignore）都是非故障中断，
+/// 应回到 WebKit 默认处理，不能拿错误页顶掉当前内容（UX-209b）。
+fn should_show_error_page(event: webkit6::LoadEvent, cancelled_or_interrupted: bool) -> bool {
+    event == webkit6::LoadEvent::Started && !cancelled_or_interrupted
+}
+
 /// Web 加载失败 / 反复崩溃时的本地中文错误页：无外部资源，直接用内联样式，
 /// 通过 `load_alternate_html` 顶替已失败的主框架内容（UX-209）。
 fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) {
@@ -946,7 +980,7 @@ fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) 
         hint = escape_html(hint),
         detail = escape_html(detail)
     );
-    view.load_alternate_html(&html, "fachuan://error", None);
+    view.load_alternate_html(&html, ERROR_PAGE_URI, None);
 }
 
 /// 最小 HTML 转义：错误详情可能含 `<`/`&` 等字符，不能直接拼进 HTML。
@@ -1030,8 +1064,16 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, pick_download_dir};
+    use super::{escape_html, pick_download_dir, should_show_error_page};
     use std::path::PathBuf;
+
+    /// 主框架开始加载且不是非故障中断 → 出错误页；其余一律不出（UX-209b）。
+    #[test]
+    fn should_show_error_page_only_for_started_non_interrupted() {
+        assert!(should_show_error_page(webkit6::LoadEvent::Started, false));
+        assert!(!should_show_error_page(webkit6::LoadEvent::Finished, false));
+        assert!(!should_show_error_page(webkit6::LoadEvent::Started, true));
+    }
 
     #[test]
     fn pick_download_dir_prefers_xdg() {
