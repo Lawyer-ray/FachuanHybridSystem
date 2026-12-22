@@ -38,7 +38,9 @@ pub(crate) mod test_util;
 
 pub use api::APIClient;
 pub use auth::{AuthManager, TokenStore};
-pub use draft_storage::{AccountNamespace, DraftStorage, EncryptedDraftStorage, FileDraftStorage};
+pub use draft_storage::{
+    AccountNamespace, DraftStorage, DraftStorageError, EncryptedDraftStorage, FileDraftStorage,
+};
 pub use error::FachuanError;
 pub use live_api::{CopilotAPI, LiveCopilotAPI};
 pub use models::*;

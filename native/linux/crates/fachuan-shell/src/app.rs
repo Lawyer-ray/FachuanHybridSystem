@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
 use fachuan_core::{
-    APIClient, AccountNamespace, AuthManager, CopilotStore, DraftStorage, EncryptedDraftStorage,
-    FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption, StoreEvent,
-    TokenPair,
+    APIClient, AccountNamespace, AuthManager, CopilotStore, DraftStorage, DraftStorageError,
+    EncryptedDraftStorage, FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption,
+    StoreEvent, TokenPair,
 };
 use gio::prelude::NetworkMonitorExt;
 use gtk4::gio;
@@ -180,36 +180,40 @@ impl ResilientDraftStorage {
 }
 
 impl DraftStorage for ResilientDraftStorage {
-    fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, String> {
+    fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, DraftStorageError> {
         match self.encrypted.read(account) {
             Ok(data) => Ok(data),
             Err(err) => {
-                // Only fall back on keyring unavailability, never swallow tampered ciphertext.
-                if err.contains("密钥环") || err.contains("读取草稿密钥失败") {
-                    self.warn_once();
-                    match self.fallback.read(account) {
-                        Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
-                        Ok(None) => Ok(None),
-                        _ => Err(err),
-                    }
-                } else {
-                    Err(err)
+                // 只有密钥环层面的问题才回落到 0600 明文存档；
+                // 篡改/解密失败（Corrupt）与本地 I/O 错误绝不降级。
+                let keyring_issue = matches!(
+                    err,
+                    DraftStorageError::KeyringUnavailable(_)
+                        | DraftStorageError::KeyringLocked(_)
+                        | DraftStorageError::KeyringMissingKey
+                );
+                if !keyring_issue {
+                    return Err(err);
+                }
+                self.warn_once();
+                match self.fallback.read(account) {
+                    Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
+                    Ok(None) => Ok(None),
+                    _ => Err(err),
                 }
             }
         }
     }
 
-    fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String> {
+    fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), DraftStorageError> {
         match self.encrypted.write(data, account) {
             Ok(()) => Ok(()),
-            Err(err) => {
-                if err.contains("密钥环") || err.contains("保存草稿密钥失败") || err.contains("读取草稿密钥失败") {
-                    self.warn_once();
-                    self.fallback.write(data, account)
-                } else {
-                    Err(err)
-                }
+            // 密钥环被锁、密钥缺失、存档损坏都原样上报，绝不静默写明文。
+            Err(DraftStorageError::KeyringUnavailable(_)) => {
+                self.warn_once();
+                self.fallback.write(data, account)
             }
+            Err(err) => Err(err),
         }
     }
 }
@@ -1388,5 +1392,145 @@ mod tests {
         assert_eq!(merged.len(), MAX_PENDING_DEEP_LINKS);
         assert_eq!(merged[0], "fachuan://session/d4");
         assert_eq!(merged[MAX_PENDING_DEEP_LINKS - 1], "fachuan://session/n5");
+    }
+
+    /// 测试用密钥 provider：把密钥存在内存里（保证加解密往返成立），
+    /// 并可注入指定的类型化错误以驱动降级判定。
+    struct FixedKeys {
+        error: Option<DraftStorageError>,
+        key: std::sync::Mutex<Option<[u8; 32]>>,
+    }
+
+    impl FixedKeys {
+        fn new(error: Option<DraftStorageError>) -> Arc<Self> {
+            Arc::new(Self {
+                error,
+                key: std::sync::Mutex::new(None),
+            })
+        }
+    }
+
+    impl fachuan_core::draft_storage::DraftKeyProvider for FixedKeys {
+        fn load_key(
+            &self,
+            _account: &AccountNamespace,
+        ) -> Result<Option<[u8; 32]>, DraftStorageError> {
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
+            Ok(*self.key.lock().unwrap())
+        }
+
+        fn save_key(
+            &self,
+            _account: &AccountNamespace,
+            key: &[u8; 32],
+        ) -> Result<(), DraftStorageError> {
+            if let Some(error) = &self.error {
+                return Err(error.clone());
+            }
+            *self.key.lock().unwrap() = Some(*key);
+            Ok(())
+        }
+    }
+
+    /// 每次调用一个唯一的临时根目录（shell 不依赖 `uuid`）。
+    fn resilient_temp_root(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "fachuan-resilient-{tag}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    /// 指向临时目录的 `ResilientDraftStorage`。
+    /// 与生产一致：加密层内部存储与明文 fallback 共用同一个目录（`FileDraftStorage::new()`）。
+    fn resilient_storage(
+        root: &std::path::Path,
+        error: Option<DraftStorageError>,
+    ) -> ResilientDraftStorage {
+        let (ui_tx, ui_rx) = async_channel::bounded::<UiEvent>(1);
+        drop(ui_rx);
+        ResilientDraftStorage {
+            encrypted: EncryptedDraftStorage::new(
+                FileDraftStorage::with_root(root.to_path_buf()),
+                FixedKeys::new(error),
+            ),
+            fallback: FileDraftStorage::with_root(root.to_path_buf()),
+            ui_tx,
+            warned: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    #[test]
+    fn resilient_storage_never_degrades_corrupt_or_locked_archive_to_plaintext() {
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(21), None);
+
+        // 1. 密文被篡改：报 `Corrupt`，不回落明文。
+        let root = resilient_temp_root("corrupt");
+        let storage = resilient_storage(&root, None);
+        storage
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect("encrypted write");
+        let archive_path = storage.fallback.path_for(&account);
+        let mut raw = std::fs::read(&archive_path).expect("read ciphertext");
+        let last = raw.len() - 1;
+        raw[last] ^= 0xff;
+        std::fs::write(&archive_path, &raw).expect("write tampered");
+
+        let error = storage
+            .read(&account)
+            .expect_err("tampered archive must not fall back");
+        assert!(matches!(error, DraftStorageError::Corrupt(_)));
+        assert_eq!(
+            std::fs::read(&archive_path).expect("still on disk"),
+            raw,
+            "a corrupt archive must never be replaced by plaintext"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        // 2. 密钥环被锁：写入不得静默落明文。
+        let root = resilient_temp_root("locked");
+        let storage = resilient_storage(
+            &root,
+            Some(DraftStorageError::KeyringLocked(
+                "系统密钥环已锁定或未授权：用户取消解锁".to_string(),
+            )),
+        );
+        let error = storage
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect_err("locked keyring must not write plaintext");
+        assert!(matches!(error, DraftStorageError::KeyringLocked(_)));
+        assert!(
+            !storage.fallback.path_for(&account).exists(),
+            "no plaintext archive may be created while the keyring is locked"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resilient_storage_still_degrades_when_keyring_is_unavailable() {
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(22), None);
+        let root = resilient_temp_root("unavailable");
+        let storage = resilient_storage(
+            &root,
+            Some(DraftStorageError::KeyringUnavailable(
+                "初始化系统密钥环失败：无默认密钥环".to_string(),
+            )),
+        );
+
+        storage
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect("unavailable keyring degrades to 0600 plaintext");
+        assert!(storage.fallback.path_for(&account).exists());
+        // legacy 明文可直接读回（不再经过密钥环）。
+        assert_eq!(
+            storage.read(&account).expect("legacy plaintext read"),
+            Some(br#"{"drafts":[]}"#.to_vec())
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

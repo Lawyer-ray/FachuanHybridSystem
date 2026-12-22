@@ -574,13 +574,22 @@ mod tests {
     }
 
     impl DraftStorage for MemoryStorage {
-        fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, String> {
+        fn read(
+            &self,
+            account: &AccountNamespace,
+        ) -> Result<Option<Vec<u8>>, crate::draft_storage::DraftStorageError> {
             if *self.fail_reads.lock().unwrap() {
-                return Err("locked".into());
+                return Err(crate::draft_storage::DraftStorageError::KeyringLocked(
+                    "系统密钥环已锁定或未授权：测试注入".into(),
+                ));
             }
             Ok(self.bytes(account.identifier()))
         }
-        fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String> {
+        fn write(
+            &self,
+            data: &[u8],
+            account: &AccountNamespace,
+        ) -> Result<(), crate::draft_storage::DraftStorageError> {
             *self.writes.lock().unwrap() += 1;
             let mut files = self.files.lock().unwrap();
             files.retain(|(id, _)| id != account.identifier());
