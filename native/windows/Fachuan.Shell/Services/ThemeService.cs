@@ -14,6 +14,7 @@ public sealed class ThemeService
     private readonly FrameworkElement _root;
     private readonly Window _window;
     private readonly Microsoft.UI.System.ThemeSettings? _systemTheme;
+    private Windows.Foundation.TypedEventHandler<Microsoft.UI.System.ThemeSettings, object>? _systemThemeHandler;
 
     /// <summary>Raised when Windows contrast theme / system high-contrast state changes.</summary>
     public event Action? SystemThemeChanged;
@@ -25,7 +26,7 @@ public sealed class ThemeService
         try
         {
             _systemTheme = Microsoft.UI.System.ThemeSettings.CreateForWindowId(window.AppWindow.Id);
-            _systemTheme.Changed += (_, _) =>
+            _systemThemeHandler = (_, _) =>
             {
                 _root.DispatcherQueue.TryEnqueue(() =>
                 {
@@ -33,12 +34,31 @@ public sealed class ThemeService
                     SystemThemeChanged?.Invoke();
                 });
             };
+            _systemTheme.Changed += _systemThemeHandler;
         }
         catch (Exception)
         {
             // ThemeSettings is WinAppSDK 1.4+; fall back to ActualTheme only.
             _systemTheme = null;
+            _systemThemeHandler = null;
         }
+    }
+
+    /// <summary>Unsubscribes from WinRT theme notifications when the window closes.</summary>
+    public void Detach()
+    {
+        try
+        {
+            if (_systemTheme != null && _systemThemeHandler != null)
+            {
+                _systemTheme.Changed -= _systemThemeHandler;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        _systemThemeHandler = null;
+        SystemThemeChanged = null;
     }
 
     /// <summary>True when a Windows contrast theme is active (WinAppSDK ThemeSettings).</summary>
@@ -104,6 +124,20 @@ public sealed class ThemeService
             catch (Exception)
             {
                 // Older runtime: manual colors below still apply.
+            }
+            if (IsHighContrast)
+            {
+                // Under contrast themes, hard-coded black/white buttons can become invisible;
+                // clear any manual colors (nullable Color?) and let the system HC palette apply.
+                bar.ButtonForegroundColor = null;
+                bar.ButtonHoverForegroundColor = null;
+                bar.ButtonHoverBackgroundColor = null;
+                bar.ButtonPressedBackgroundColor = null;
+                bar.ButtonPressedForegroundColor = null;
+                bar.ButtonInactiveForegroundColor = null;
+                bar.ButtonBackgroundColor = null;
+                bar.ButtonInactiveBackgroundColor = null;
+                return;
             }
             var fg = dark ? Colors.White : Colors.Black;
             var inactiveFg = dark
@@ -175,8 +209,12 @@ public sealed class ThemeService
             brush = found;
             return true;
         }
-        foreach (var merged in dict.MergedDictionaries)
+        // Framework lookup gives the last merged dictionary the highest priority; walk in reverse
+        // so App.Resources -> Tokens.xaml is visited first instead of XamlControlsResources.
+        var mergedDictionaries = dict.MergedDictionaries;
+        for (var i = mergedDictionaries.Count - 1; i >= 0; i--)
         {
+            var merged = mergedDictionaries[i];
             if (merged != null && TryLookupInThemeCore(merged, themeKey, key, out brush, depth + 1))
             {
                 return true;

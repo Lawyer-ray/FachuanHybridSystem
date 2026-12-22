@@ -65,19 +65,13 @@ public sealed partial class MainWindow : Window
         {
             _theme.ApplyCaptionButtons();
             ApplyRootBackground();
-            if (_store != null && MainRoot.Visibility == Visibility.Visible)
-            {
-                BotView.RefreshAll();
-            }
+            ScheduleBotRefresh();
         };
         _theme.SystemThemeChanged += () =>
         {
             // Windows contrast theme toggled: rebuild rows so code-built brushes re-resolve.
             ApplyRootBackground();
-            if (_store != null && MainRoot.Visibility == Visibility.Visible)
-            {
-                BotView.RefreshAll();
-            }
+            ScheduleBotRefresh();
         };
 
         Activated += (_, args) =>
@@ -88,6 +82,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             WindowService.SavePlacement(this, _settings);
+            _theme.Detach();
             BotView.StopTimers();
             _webViewHost?.DetachAuth();
             DisposeBackendClients();
@@ -100,6 +95,26 @@ public sealed partial class MainWindow : Window
         _notifications.Initialize();
         AppLogger.Info("window", "MainWindow ctor complete");
         AppLogger.RunSafe(InitializeAsync, "init");
+    }
+
+    private bool _botRefreshScheduled;
+
+    /// <summary>
+    /// Coalesces theme/settings-triggered row rebuilds into one low-priority UI pass so switching
+    /// theme (which fires both ActualThemeChanged and SystemThemeChanged / settings callback) rebuilds once.
+    /// </summary>
+    private void ScheduleBotRefresh()
+    {
+        if (_botRefreshScheduled) return;
+        _botRefreshScheduled = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _botRefreshScheduled = false;
+            if (_store != null && MainRoot.Visibility == Visibility.Visible)
+            {
+                BotView.RefreshAll();
+            }
+        });
     }
 
     /// <summary>
@@ -470,10 +485,7 @@ public sealed partial class MainWindow : Window
     }
 
     private Task ShowSettingsAsync() =>
-        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, () =>
-        {
-            if (_store != null && MainRoot.Visibility == Visibility.Visible) BotView.RefreshAll();
-        });
+        SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh);
 
     // MARK: - Keyboard accelerators
 
