@@ -1685,6 +1685,7 @@ public sealed partial class BotChatView : UserControl
             });
             var reasonBox = new TextBox { PlaceholderText = "拒绝理由（可选）" };
             AutomationProperties.SetName(reasonBox, "拒绝理由（可选）");
+            ImeDialogGuard.Attach(reasonBox);
             panel.Children.Add(reasonBox);
 
             var dialog = new ContentDialog
@@ -1803,6 +1804,7 @@ public sealed partial class BotChatView : UserControl
                 {
                     free = new TextBox { PlaceholderText = "自由文本回答" };
                     AutomationProperties.SetName(free, "自由文本回答");
+                    ImeDialogGuard.Attach(free);
                     panel.Children.Add(free);
                 }
 
@@ -1811,6 +1813,7 @@ public sealed partial class BotChatView : UserControl
                 {
                     comment = new TextBox { PlaceholderText = "补充说明（可选）" };
                     AutomationProperties.SetName(comment, "补充说明（可选）");
+                    ImeDialogGuard.Attach(comment);
                     panel.Children.Add(comment);
                 }
 

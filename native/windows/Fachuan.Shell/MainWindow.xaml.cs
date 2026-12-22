@@ -894,6 +894,7 @@ public sealed partial class MainWindow : Window
         if (_store == null) return;
         var box = new TextBox { Text = session.Title, PlaceholderText = "会话标题" };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "会话标题");
+        Services.ImeDialogGuard.Attach(box);
         var dialog = new ContentDialog
         {
             Title = "重命名会话",
