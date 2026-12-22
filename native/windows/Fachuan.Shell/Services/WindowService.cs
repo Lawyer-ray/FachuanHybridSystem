@@ -28,10 +28,11 @@ public static class WindowService
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
 
-    public static void ConfigureChrome(Window window, TitleBar titleBar, ThemeService theme)
+    /// <summary>Configures icon, backdrop and custom TitleBar. Returns true when a system backdrop (Mica/Acrylic) was applied.</summary>
+    public static bool ConfigureChrome(Window window, TitleBar titleBar, ThemeService theme)
     {
         TrySetIcon(window);
-        TryEnableBackdrop(window);
+        var backdrop = TryEnableBackdrop(window);
         try
         {
             window.ExtendsContentIntoTitleBar = true;
@@ -43,6 +44,7 @@ public static class WindowService
         {
             AppLogger.Warn("window", $"TitleBar setup failed: {ex.Message}");
         }
+        return backdrop;
     }
 
     public static void RestorePlacement(Window window, AppSettings settings)
@@ -121,30 +123,49 @@ public static class WindowService
         }
     }
 
-    private static void TryEnableBackdrop(Window window)
+    private static bool TryEnableBackdrop(Window window)
     {
+        // MicaBackdrop silently degrades to a solid color on Windows 10 instead of throwing,
+        // so probe the controllers first (WinUI-Gallery SampleBuiltInSystemBackdropsWindow).
         try
         {
-            window.SystemBackdrop = new MicaBackdrop
+            if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
             {
-                Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt,
-            };
-            AppLogger.Info("window", "MicaBackdrop (BaseAlt) enabled");
-            return;
+                window.SystemBackdrop = new MicaBackdrop
+                {
+                    Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt,
+                };
+                AppLogger.Info("window", "MicaBackdrop (BaseAlt) enabled");
+                return true;
+            }
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("window", $"Mica unavailable ({ex.GetType().Name}), falling back to Acrylic");
+            AppLogger.Warn("window", $"Mica probe failed ({ex.GetType().Name})");
         }
         try
         {
-            window.SystemBackdrop = new DesktopAcrylicBackdrop();
-            AppLogger.Info("window", "DesktopAcrylicBackdrop enabled");
+            if (Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported())
+            {
+                window.SystemBackdrop = new DesktopAcrylicBackdrop();
+                AppLogger.Info("window", "DesktopAcrylicBackdrop enabled (Mica unsupported)");
+                return true;
+            }
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("window", $"DesktopAcrylic unavailable ({ex.GetType().Name})");
+            AppLogger.Warn("window", $"Acrylic probe failed ({ex.GetType().Name})");
         }
+        try
+        {
+            window.SystemBackdrop = null;
+        }
+        catch (Exception)
+        {
+            // Best-effort.
+        }
+        AppLogger.Info("window", "No system backdrop supported; using solid theme background");
+        return false;
     }
 
     private static void TrySetIcon(Window window)

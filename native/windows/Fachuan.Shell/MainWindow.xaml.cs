@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private bool _sidebarCollapsed;
     private bool _taskbarStreaming;
     private bool _windowActive = true;
+    private bool _hasSystemBackdrop;
     private string _sessionSubtitle = "";
 
     public MainWindow()
@@ -52,12 +53,23 @@ public sealed partial class MainWindow : Window
         _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
 
         _theme.ApplyAppearanceIndex(_settings.Appearance);
-        WindowService.ConfigureChrome(this, AppTitleBar, _theme);
+        _hasSystemBackdrop = WindowService.ConfigureChrome(this, AppTitleBar, _theme);
+        ApplyRootBackground();
         WindowService.RestorePlacement(this, _settings);
 
         RootGrid.ActualThemeChanged += (_, _) =>
         {
             _theme.ApplyCaptionButtons();
+            ApplyRootBackground();
+            if (_store != null && MainRoot.Visibility == Visibility.Visible)
+            {
+                BotView.RefreshAll();
+            }
+        };
+        _theme.SystemThemeChanged += () =>
+        {
+            // Windows contrast theme toggled: rebuild rows so code-built brushes re-resolve.
+            ApplyRootBackground();
             if (_store != null && MainRoot.Visibility == Visibility.Visible)
             {
                 BotView.RefreshAll();
@@ -84,6 +96,20 @@ public sealed partial class MainWindow : Window
         _notifications.InitializeAsync();
         AppLogger.Info("window", "MainWindow ctor complete");
         AppLogger.RunSafe(InitializeAsync, "init");
+    }
+
+    /// <summary>
+    /// RootGrid stays transparent so Mica/Acrylic shows through; when no system backdrop
+    /// is supported (e.g. Windows 10 without Acrylic), paint an opaque themed fallback.
+    /// </summary>
+    private void ApplyRootBackground()
+    {
+        if (_hasSystemBackdrop)
+        {
+            RootGrid.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            return;
+        }
+        RootGrid.Background = _theme.Brush("FachuanWindowBackground");
     }
 
     private void WireViews()

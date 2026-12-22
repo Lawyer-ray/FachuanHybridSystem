@@ -39,6 +39,8 @@
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#18181B" />
 
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
+            <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="#F3F3F3" />
             <SolidColorBrush x:Key="FachuanForeground" Color="#E4000000" />
             <SolidColorBrush x:Key="FachuanCard" Color="#CCFFFFFF" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="#E4000000" />
@@ -112,6 +114,8 @@
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#ECECF0" />
 
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
+            <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="#1C1C20" />
             <SolidColorBrush x:Key="FachuanForeground" Color="#F2FFFFFF" />
             <SolidColorBrush x:Key="FachuanCard" Color="#212126" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="#F2FFFFFF" />
@@ -163,6 +167,7 @@
         <!-- HighContrast accessibility theme -->
         <ResourceDictionary x:Key="HighContrast">
             <SolidColorBrush x:Key="FachuanBackground" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanCard" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
