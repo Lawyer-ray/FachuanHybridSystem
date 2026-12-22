@@ -2,7 +2,7 @@
 //! message list and modern composer. Uses `Weak<BotTabInner>` in child callbacks
 //! (no reference cycles) and `glib::spawn_future_local` (no polling).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
@@ -397,16 +397,24 @@ impl BotTab {
         chat_column.append(&clamp);
 
         // Two-way sync between toggle button, OverlaySplitView and Settings.
+        // 折叠态（窄窗断点自动 collapsed）下开合侧栏是瞬态，不得写回偏好（UX-210）。
+        let suppress_persist = Rc::new(Cell::new(false));
         {
             let root_ref = root.clone();
             let ctx_ref = ctx.clone();
+            let suppress_persist = suppress_persist.clone();
             sidebar_toggle.connect_toggled(move |btn| {
+                // 下面是程序同步 toggle 状态，不是用户操作：不反推侧栏也不写偏好。
+                if suppress_persist.get() {
+                    return;
+                }
                 let visible = btn.is_active();
                 if root_ref.shows_sidebar() != visible {
                     root_ref.set_show_sidebar(visible);
                 }
+                // collapsed 时侧栏是覆盖层：开合状态不持久化，避免拖窄窗口改掉偏好。
                 let mut settings = ctx_ref.settings.borrow_mut();
-                if settings.sidebar_visible != visible {
+                if !root_ref.is_collapsed() && settings.sidebar_visible != visible {
                     settings.sidebar_visible = visible;
                     settings.save();
                 }
@@ -414,10 +422,25 @@ impl BotTab {
         }
         {
             let toggle = sidebar_toggle.clone();
+            let suppress_persist_ref = suppress_persist.clone();
             root.connect_show_sidebar_notify(move |split| {
                 let visible = split.shows_sidebar();
                 if toggle.is_active() != visible {
+                    suppress_persist_ref.set(true);
                     toggle.set_active(visible);
+                    suppress_persist_ref.set(false);
+                }
+            });
+        }
+        {
+            let ctx_ref = ctx.clone();
+            root.connect_collapsed_notify(move |split| {
+                // 取消折叠（回到并排布局）时 libadwaita 会默认打开侧栏；按持久化偏好修正。
+                if !split.is_collapsed() {
+                    let want = ctx_ref.settings.borrow().sidebar_visible;
+                    if split.shows_sidebar() != want {
+                        split.set_show_sidebar(want);
+                    }
                 }
             });
         }

@@ -1115,6 +1115,19 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 
     // Main Bot / Web AdwViewStack.
     let bot_tab = BotTab::new(&window, ctx.clone());
+
+    // 窄窗自适应（UX-210）：≤ 700sp 时把 OverlaySplitView 切到 collapsed（侧栏变覆盖层），
+    // 不改变 settings.sidebar_visible 偏好。AdwApplicationWindow::add_breakpoint 为 libadwaita 1.4 API
+    // （本仓 v1_5 已启用）。condition parse 失败时静默跳过（常量固定，实际不会失败）。
+    if let Ok(condition) = libadwaita::BreakpointCondition::parse(&format!(
+        "max-width: {}sp",
+        crate::settings::NARROW_BREAKPOINT_WIDTH
+    )) {
+        let breakpoint = libadwaita::Breakpoint::new(condition);
+        let collapsed = true.to_value();
+        breakpoint.add_setter(&bot_tab.root, "collapsed", Some(&collapsed));
+        window.add_breakpoint(breakpoint);
+    }
     let main_stack = libadwaita::ViewStack::new();
     main_stack.add_titled_with_icon(
         &bot_tab.root,

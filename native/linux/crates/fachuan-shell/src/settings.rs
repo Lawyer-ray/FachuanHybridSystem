@@ -13,8 +13,11 @@ pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8002/api/v1";
 pub const DEFAULT_WEB_URL: &str = "http://127.0.0.1:5090";
 pub const DEFAULT_WINDOW_WIDTH: i32 = 1280;
 pub const DEFAULT_WINDOW_HEIGHT: i32 = 840;
-pub const MIN_WINDOW_WIDTH: i32 = 860;
+pub const MIN_WINDOW_WIDTH: i32 = 640;
 pub const MIN_WINDOW_HEIGHT: i32 = 580;
+/// 窄窗断点宽度（单位 sp）：窗口宽度 ≤ 此值时侧栏自动折叠为覆盖层（UX-210）。
+/// 与 `app.rs` 里的 `AdwBreakpoint` 条件同源，避免两处字面量漂移。
+pub const NARROW_BREAKPOINT_WIDTH: u32 = 700;
 
 /// Root config directory for this app (`$XDG_CONFIG_HOME/top.xlaw.fachuan`).
 pub fn config_dir() -> Option<PathBuf> {
