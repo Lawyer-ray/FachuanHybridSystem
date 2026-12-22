@@ -140,6 +140,10 @@ public class UpdateCheckTests
         Assert.DoesNotContain("\u0007", r.Notes, StringComparison.Ordinal);
         Assert.DoesNotContain("\u2066", r.Notes, StringComparison.Ordinal);
         Assert.Contains("line1", r.Notes);
+        Assert.Contains("\n", r.Notes, StringComparison.Ordinal);
+        m.Notes = "a\u200Eb\u200Fc\u061Cd\uFEFFe";
+        var r2 = UpdateChecker.Check(ManifestUrl, m, "1.1.0", "win-x64");
+        Assert.Equal("abcde", r2.Notes);
     }
 
     [Fact]

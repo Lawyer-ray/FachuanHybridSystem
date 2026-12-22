@@ -273,6 +273,9 @@ public static class SettingsDialog
                 {
                     "timeout" => "检查更新超时，请检查网络后重试",
                     "更新清单过大" => "更新清单过大，已取消检查",
+                    var e when e.StartsWith("HTTP ", StringComparison.Ordinal) => $"检查更新失败（{e}），请稍后重试",
+                    "无效的更新清单" or "更新清单版本号无效" or "当前版本号无效" => "更新清单或当前版本号无效，无法检查更新",
+                    "更新下载地址无效" or "更新清单缺少有效 SHA256" => "更新清单校验失败，请检查更新源配置",
                     _ => "检查更新失败，请稍后重试",
                 };
                 updateStatus.Text = r.Status switch
@@ -378,6 +381,7 @@ public static class SettingsDialog
                     catch (Exception ex)
                     {
                         AppLogger.Warn("settings", $"Failed to open notification settings: {ex.GetType().Name}");
+                        ScreenReaderService.AnnounceError("无法打开 Windows 通知设置");
                     }
                 };
                 notifyBody.Children.Add(openNotifySettings);

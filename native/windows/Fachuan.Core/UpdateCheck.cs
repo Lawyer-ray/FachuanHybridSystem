@@ -79,7 +79,7 @@ public static class UpdateChecker
         {
             if (c == '\n' || c == '\r') { sb.Append(c); continue; }
             if (char.IsControl(c)) continue;
-            if (c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069')) continue;
+            if (c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069') or '\u200E' or '\u200F' or '\u061C' or '\uFEFF') continue;
             sb.Append(c);
         }
         return sb.ToString();

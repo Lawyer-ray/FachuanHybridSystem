@@ -238,7 +238,8 @@ public sealed class CopilotStore : IDisposable
         lock (_lock)
         {
             // Same lock as SendAsync's gate: upload-in-flight and send are mutually exclusive.
-            _uploadingCount++;
+            // Interlocked (not ++): the finally below decrements outside the lock.
+            Interlocked.Increment(ref _uploadingCount);
         }
         Raise(StoreEvent.Status);
         try
@@ -616,6 +617,8 @@ public sealed class CopilotStore : IDisposable
                     // No session left: drop the deleted session's text from the composer too.
                     DraftText = "";
                 }
+                Raise(StoreEvent.Approvals);
+                Raise(StoreEvent.Questions);
             }
             else
             {

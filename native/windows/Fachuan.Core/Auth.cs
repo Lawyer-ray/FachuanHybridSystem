@@ -136,7 +136,7 @@ public sealed class FileCredentialStore : ICredentialStore
                 if (File.Exists(_filePath)) File.Delete(_filePath);
                 _diskClearFailed = false;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e)
             {
                 // Security-critical: a leftover credential file would silently restore the session
                 // on the next launch. Surface the failure so LogoutAsync reports Storage and the

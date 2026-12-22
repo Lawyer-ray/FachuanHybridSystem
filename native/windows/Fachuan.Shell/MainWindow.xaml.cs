@@ -713,12 +713,14 @@ public sealed partial class MainWindow : Window
                     // login form must still be usable (DoLogin retries CreateBackendClients if needed).
                     AppLogger.Error("auth", "Recreate clients after logout failed", ex, includeStack: true);
                     LoginView.SetError("服务暂时不可用，请重试");
+                    ShowLogin();
+                    return; // keep the rebuild-failure message; don't overwrite with a stale warning
                 }
                 ShowLogin();
                 if (_logoutCredentialWarning is { } warning)
                 {
                     _logoutCredentialWarning = null;
-                    LoginView.SetError(warning);
+                    LoginView.SetError(warning, announcePrefix: "");
                 }
             }
         }

@@ -148,7 +148,6 @@ public sealed class TrayIconService : IDisposable
     public bool ShowBalloon(string title, string body, Action? onClick = null)
     {
         if (_disposed || _hwnd == IntPtr.Zero || !_registered) return false;
-        _balloonClick = onClick;
         try
         {
             var d = NewData(NifInfo | NifGuid);
@@ -156,8 +155,13 @@ public sealed class TrayIconService : IDisposable
             d.szInfoTitle = TrimTo(title, 63);
             d.dwInfoFlags = NiifInfo;
             var ok = Shell_NotifyIconW(NimModify, ref d);
-            if (!ok) AppLogger.Warn("tray", "NIM_MODIFY balloon failed");
-            return ok;
+            if (!ok)
+            {
+                AppLogger.Warn("tray", "NIM_MODIFY balloon failed");
+                return false;
+            }
+            _balloonClick = onClick;
+            return true;
         }
         catch (Exception ex)
         {

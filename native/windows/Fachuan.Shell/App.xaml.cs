@@ -20,17 +20,21 @@ public partial class App : Application
     /// </summary>
     public static void BeginExitWatchdog(TimeSpan timeout)
     {
+        if (Volatile.Read(ref _exitWatchdogArmed) != 0) return;
         if (Interlocked.Exchange(ref _exitWatchdogArmed, 1) != 0) return;
         try
         {
             _exitWatchdogTimer = new System.Threading.Timer(_ =>
             {
-                AppLogger.Warn("app", "Exit watchdog fired; forcing process exit");
+                try { AppLogger.Warn("app", "Exit watchdog fired; forcing process exit"); } catch (Exception) { }
+                // Hard exit: process teardown is wedged (WebView2/native cleanup); don't wait for
+                // finalizers/ProcessExit handlers (which may be what is hanging).
                 Environment.Exit(0);
             }, null, timeout, Timeout.InfiniteTimeSpan);
         }
         catch (Exception)
         {
+            Volatile.Write(ref _exitWatchdogArmed, 0); // timer failed: allow a later arm attempt
         }
     }
 
