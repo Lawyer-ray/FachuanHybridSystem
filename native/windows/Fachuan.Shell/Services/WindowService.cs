@@ -53,6 +53,10 @@ public static class WindowService
     [DllImport("kernel32.dll")]
     private static extern uint GetCurrentThreadId();
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsHungAppWindow(IntPtr hWnd);
+
     private const uint FlashTray = 0x00000002;
     private const uint FlashTimerNoForeground = 0x0000000C;
 
@@ -361,8 +365,12 @@ public static class WindowService
         {
             var fg = GetForegroundWindow();
             if (fg == IntPtr.Zero || fg == hwnd) return;
-            var fgThread = GetWindowThreadProcessId(fg, out _);
+            // Attaching to a hung foreground thread can block our UI thread; skip to the flash fallback.
+            if (IsHungAppWindow(fg)) return;
             var ourThread = GetCurrentThreadId();
+            // AttachThreadInput only makes sense when we are the UI thread owning hwnd.
+            if (GetWindowThreadProcessId(hwnd, out _) != ourThread) return;
+            var fgThread = GetWindowThreadProcessId(fg, out _);
             if (fgThread == 0 || fgThread == ourThread) return;
             if (!AttachThreadInput(ourThread, fgThread, true)) return;
             try

@@ -295,6 +295,16 @@ public sealed partial class SessionSidebarView : UserControl
     private void SearchBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
         => _searchComposing = true;
 
+    private void SearchBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Safety net: if IME composition is interrupted by focus loss the Ended event may never
+        // fire; reset the flag and apply whatever text is committed so search never sticks.
+        if (!_searchComposing) return;
+        _searchComposing = false;
+        _searchQuery = (SearchBox.Text ?? "").Trim();
+        ScheduleFilter();
+    }
+
     private void SearchBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
     {
         _searchComposing = false;
@@ -316,6 +326,8 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // Never steal Down/Escape while the IME candidate window is composing.
+        if (_searchComposing) return;
         if (e.Key == Windows.System.VirtualKey.Escape)
         {
             if (SearchBox.Text.Length > 0)

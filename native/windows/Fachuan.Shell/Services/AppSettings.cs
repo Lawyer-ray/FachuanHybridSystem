@@ -51,6 +51,21 @@ public sealed class AppSettings
     public string? ActiveTab { get; set; }
     public WindowPlacementState? WindowPlacement { get; set; }
 
+    private static void BackupCorruptSettings(string reason)
+    {
+        // Keep the broken file for diagnostics instead of silently overwriting it on next Save.
+        try
+        {
+            var backup = SettingsPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            File.Move(SettingsPath, backup, overwrite: true);
+            AppLogger.Warn("settings", $"Backed up corrupt settings ({reason}) to {Path.GetFileName(backup)}");
+        }
+        catch (Exception)
+        {
+            // Best-effort backup.
+        }
+    }
+
     /// <summary>Loads settings on a worker thread so the caller can overlap the disk read with XAML parsing.</summary>
     public static Task<AppSettings> LoadAsync() => Task.Run(Load);
 
@@ -66,22 +81,19 @@ public sealed class AppSettings
                     loaded.Appearance = Math.Clamp(loaded.Appearance, 0, 2);
                     return loaded;
                 }
+                // JSON literal `null`: keep the file for diagnostics too (next Save would overwrite it).
+                BackupCorruptSettings("null payload");
             }
+        }
+        catch (JsonException ex)
+        {
+            AppLogger.Warn("settings", $"Failed to parse settings.json: {ex.GetType().Name}");
+            BackupCorruptSettings("parse error");
         }
         catch (Exception ex)
         {
-            AppLogger.Warn("settings", $"Failed to load settings.json: {ex.GetType().Name}");
-            // Keep the broken file for diagnostics instead of silently overwriting it on next Save.
-            try
-            {
-                var backup = SettingsPath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                File.Move(SettingsPath, backup, overwrite: true);
-                AppLogger.Warn("settings", $"Backed up corrupt settings to {Path.GetFileName(backup)}");
-            }
-            catch (Exception)
-            {
-                // Best-effort backup.
-            }
+            // Transient IO (antivirus/backup holding the file) must never move a good file away.
+            AppLogger.Warn("settings", $"Failed to read settings.json: {ex.GetType().Name}");
         }
 
         // Migrate legacy files if present.

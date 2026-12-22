@@ -38,6 +38,7 @@
                  FontSize="12" TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown"
                  TextCompositionStarted="SearchBox_TextCompositionStarted"
                  TextCompositionEnded="SearchBox_TextCompositionEnded"
+                 LostFocus="SearchBox_LostFocus"
                  AutomationProperties.Name="搜索会话" />
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
