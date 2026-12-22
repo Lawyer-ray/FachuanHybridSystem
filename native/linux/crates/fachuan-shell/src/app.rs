@@ -27,6 +27,13 @@ use crate::web_tab::WebTab;
 
 pub const APP_ID: &str = "top.xlaw.fachuan";
 
+/// Toast 动作按钮对应的本地操作。用数据而非闭包跨通道传递：`UiEvent` 必须
+/// `Send`，而撤销要改的 `BotState` 只存在于 GTK 主线程。
+pub enum ToastAction {
+    TogglePinned(String),
+    ToggleArchived(String),
+}
+
 pub enum UiEvent {
     RestoreDone {
         user: Option<LawyerUser>,
@@ -37,6 +44,12 @@ pub enum UiEvent {
     ScopeOptions(Vec<ScopeOption>),
     BackendsLoaded,
     Notice(String),
+    /// 带动作按钮的通知（如「已归档 · 撤销」）。
+    NoticeAction {
+        message: String,
+        button_label: String,
+        action: ToastAction,
+    },
     FocusSession(String),
     OpenDeepLink(String),
 }
@@ -94,6 +107,20 @@ impl AppContext {
     /// Fire-and-forget UI toast notification.
     pub fn notify(&self, text: impl Into<String>) {
         let _ = self.ui_tx.try_send(UiEvent::Notice(text.into()));
+    }
+
+    /// 带动作按钮的 toast：点击按钮后由主线程执行 `action`（如归档后的「撤销」）。
+    pub fn notify_action(
+        &self,
+        message: impl Into<String>,
+        button_label: impl Into<String>,
+        action: ToastAction,
+    ) {
+        let _ = self.ui_tx.try_send(UiEvent::NoticeAction {
+            message: message.into(),
+            button_label: button_label.into(),
+            action,
+        });
     }
 
     /// Refresh contract/case scope options in the background.
@@ -381,6 +408,26 @@ impl UiRefs {
         }
         let toast = libadwaita::Toast::new(trimmed);
         toast.set_timeout(4);
+        self.toast_overlay.add_toast(toast);
+        // Toast 不抢焦点，补一次读屏播报。
+        crate::a11y::announce_status(
+            &self.toast_overlay,
+            trimmed,
+            gtk4::AccessibleAnnouncementPriority::Medium,
+        );
+    }
+
+    /// 带动作按钮的 toast：点击按钮执行 `cb`（如归档后的「撤销」）。
+    fn show_toast_with_action(&self, message: &str, button_label: &str, cb: impl Fn() + 'static) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let toast = libadwaita::Toast::new(trimmed);
+        // 留出 5 秒供用户决定是否撤销。
+        toast.set_timeout(5);
+        toast.set_button_label(Some(button_label));
+        toast.connect_button_clicked(move |_| cb());
         self.toast_overlay.add_toast(toast);
         // Toast 不抢焦点，补一次读屏播报。
         crate::a11y::announce_status(
@@ -1109,6 +1156,20 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
         }
         UiEvent::Notice(message) => {
             ui.show_toast(&message);
+        }
+        UiEvent::NoticeAction {
+            message,
+            button_label,
+            action,
+        } => {
+            let bot_tab = ui.bot_tab.clone();
+            // 按钮信号是 `Fn`：动作只能消费一次，重复点击不重复切换。
+            let action = RefCell::new(Some(action));
+            ui.show_toast_with_action(&message, &button_label, move || {
+                if let Some(action) = action.borrow_mut().take() {
+                    bot_tab.apply_toast_action(action);
+                }
+            });
         }
         UiEvent::FocusSession(session_id) => {
             // 通知点击与 `fachuan://session/<id>` 深链共用白名单校验与就绪后补处理。

@@ -16,7 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
 
-use crate::app::AppContext;
+use crate::app::{AppContext, ToastAction};
 use crate::composer::{Composer, ComposerCallbacks};
 use crate::dialogs;
 use crate::export_dialog::{self, ExportKind};
@@ -226,6 +226,12 @@ impl BotTab {
             }),
             on_delete: weak_cb(&slot, |bot, session: AgentSession| {
                 bot.delete_session(session)
+            }),
+            on_toggle_pinned: weak_cb(&slot, |bot, session_id: String| {
+                bot.toggle_pinned(&session_id)
+            }),
+            on_toggle_archived: weak_cb(&slot, |bot, session_id: String| {
+                bot.toggle_archived(&session_id)
             }),
         };
         let sidebar = Rc::new(SessionSidebar::new(
@@ -795,6 +801,36 @@ impl BotTab {
                 }
             },
         );
+    }
+
+    /// 置顶 / 取消置顶：本地偏好落盘后刷新侧栏。菜单点击与 Toast 「撤销」共用。
+    pub fn toggle_pinned(&self, session_id: &str) {
+        let (local, account) = {
+            let mut state = self.state.borrow_mut();
+            state.local.toggle_pinned(session_id);
+            (state.local.clone(), state.account_key.clone())
+        };
+        session_local::save(&account, &local);
+        self.refresh_ui();
+    }
+
+    /// 归档 / 取消归档：本地偏好落盘后刷新侧栏。菜单点击与 Toast 「撤销」共用。
+    pub fn toggle_archived(&self, session_id: &str) {
+        let (local, account) = {
+            let mut state = self.state.borrow_mut();
+            state.local.toggle_archived(session_id);
+            (state.local.clone(), state.account_key.clone())
+        };
+        session_local::save(&account, &local);
+        self.refresh_ui();
+    }
+
+    /// 执行 Toast 动作按钮：撤销即对同一会话再切换一次本地置顶/归档状态。
+    pub fn apply_toast_action(&self, action: ToastAction) {
+        match action {
+            ToastAction::TogglePinned(session_id) => self.toggle_pinned(&session_id),
+            ToastAction::ToggleArchived(session_id) => self.toggle_archived(&session_id),
+        }
     }
 
     // MARK: - Composer actions

@@ -11,11 +11,10 @@ use fachuan_core::{AgentSession, ScopeOption, SessionScope};
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
 
-use crate::app::AppContext;
+use crate::app::{AppContext, ToastAction};
 use crate::bot_tab::BotState;
 use fachuan_core::session_tree::{SessionGroupNode};
 use crate::parity::{self, QuickFilter};
-use crate::session_local;
 
 const GROUP_PAGE_SIZE: usize = 8;
 
@@ -26,10 +25,13 @@ pub struct SidebarCallbacks {
     pub on_logout: Rc<dyn Fn()>,
     pub on_rename: Rc<dyn Fn(AgentSession)>,
     pub on_delete: Rc<dyn Fn(AgentSession)>,
+    pub on_toggle_pinned: Rc<dyn Fn(String)>,
+    pub on_toggle_archived: Rc<dyn Fn(String)>,
 }
 
 pub struct SessionSidebar {
     pub root: gtk4::Box,
+    ctx: Arc<AppContext>,
     state: Rc<RefCell<BotState>>,
     callbacks: SidebarCallbacks,
     search_entry: gtk4::SearchEntry,
@@ -46,7 +48,7 @@ pub struct SessionSidebar {
 
 impl SessionSidebar {
     pub fn new(
-        _ctx: Arc<AppContext>,
+        ctx: Arc<AppContext>,
         state: Rc<RefCell<BotState>>,
         callbacks: SidebarCallbacks,
     ) -> Self {
@@ -139,6 +141,7 @@ impl SessionSidebar {
 
         Self {
             root,
+            ctx,
             state,
             callbacks,
             search_entry,
@@ -655,38 +658,38 @@ impl SessionSidebar {
             (
                 if pinned { "取消置顶" } else { "置顶" },
                 {
-                    let state = self.state.clone();
-                    let on_changed = self.callbacks.on_changed.clone();
+                    let on_toggle = self.callbacks.on_toggle_pinned.clone();
+                    let ctx = self.ctx.clone();
                     let session_id = session.session_id.clone();
                     let popover = popover.clone();
                     Box::new(move || {
                         popover.popdown();
-                        let mut state = state.borrow_mut();
-                        state.local.toggle_pinned(&session_id);
-                        let local = state.local.clone();
-                        let account = state.account_key.clone();
-                        drop(state);
-                        session_local::save(&account, &local);
-                        on_changed();
+                        on_toggle(session_id.clone());
+                        // 变更后给带「撤销」的 toast：撤销 = 再切换一次，回到原状态。
+                        ctx.notify_action(
+                            if pinned { "已取消置顶" } else { "已置顶" },
+                            "撤销",
+                            ToastAction::TogglePinned(session_id.clone()),
+                        );
                     })
                 },
             ),
             (
                 if archived { "取消归档" } else { "归档" },
                 {
-                    let state = self.state.clone();
-                    let on_changed = self.callbacks.on_changed.clone();
+                    let on_toggle = self.callbacks.on_toggle_archived.clone();
+                    let ctx = self.ctx.clone();
                     let session_id = session.session_id.clone();
                     let popover = popover.clone();
                     Box::new(move || {
                         popover.popdown();
-                        let mut state = state.borrow_mut();
-                        state.local.toggle_archived(&session_id);
-                        let local = state.local.clone();
-                        let account = state.account_key.clone();
-                        drop(state);
-                        session_local::save(&account, &local);
-                        on_changed();
+                        on_toggle(session_id.clone());
+                        // 变更后给带「撤销」的 toast：撤销 = 再切换一次，回到原位置。
+                        ctx.notify_action(
+                            if archived { "已取消归档" } else { "已归档" },
+                            "撤销",
+                            ToastAction::ToggleArchived(session_id.clone()),
+                        );
                     })
                 },
             ),
