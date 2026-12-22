@@ -35,10 +35,19 @@ pub enum ToastAction {
     ToggleArchived(String),
 }
 
+/// `RestoreDone` 的来源，决定它能否被「取消恢复」标志吞掉（UX-216c）。
+/// 启动恢复可被用户取消；WebView `tokenUpdate` 触发的恢复是显式登录的延续，永不吞。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreOrigin {
+    Startup,
+    WebBridge,
+}
+
 pub enum UiEvent {
     RestoreDone {
         user: Option<LawyerUser>,
         tokens: Option<TokenPair>,
+        origin: RestoreOrigin,
     },
     LoginDone(Result<LawyerUser, String>),
     TokensChanged(Option<TokenPair>),
@@ -451,8 +460,8 @@ struct UiRefs {
     latest_tokens: RefCell<Option<TokenPair>>,
     web_tab: RefCell<Option<WebTab>>,
     in_main: Cell<bool>,
-    /// 用户点过「取消」放弃自动恢复；只吞掉取消后迟到的 `RestoreDone` / `TokensChanged`，
-    /// 下一次显式登录动作（`show_main`）清掉。
+    /// 用户点过「取消」放弃自动恢复；只吞掉取消后迟到的启动恢复 `RestoreDone`
+    /// （WebBridge 来源的永不吞，UX-216c）/ `TokensChanged`，下一次显式登录动作（`show_main`）清掉。
     restore_cancelled: Cell<bool>,
     sessions_loaded: Cell<bool>,
     current_user: RefCell<Option<LawyerUser>>,
@@ -468,6 +477,8 @@ impl UiRefs {
     fn show_main(&self) {
         // 进入主界面即视为已经过显式登录路径（表单登录 / Web 登录 / tokenUpdate），
         // 「取消恢复」语义到此结束，后续事件不再被吞（UX-216b）。
+        // 显式登录后标志被清掉，迟到的启动恢复失败结果（`user=None`）由
+        // `handle_ui_event` 里的 `in_main` 兜底守卫丢弃（UX-216c）。
         self.restore_cancelled.set(false);
         self.in_main.set(true);
         self.gate_stack.set_visible_child_name("main");
@@ -1331,19 +1342,53 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         ctx.runtime.spawn(async move {
             let user = auth.restore_session().await;
             let tokens = auth.current_tokens().await;
-            let _ = ui_tx.send(UiEvent::RestoreDone { user, tokens }).await;
+            let _ = ui_tx
+                .send(UiEvent::RestoreDone {
+                    user,
+                    tokens,
+                    origin: RestoreOrigin::Startup,
+                })
+                .await;
         });
     }
 }
 
+/// 判断一条 `RestoreDone` 是否应被丢弃（不改任何状态，便于单测）。
+///
+/// 两条规则（UX-216c）：
+/// 1. 只有被取消的那次**启动**恢复结果可以被吞；WebBridge 的 `RestoreDone` 永不吞。
+/// 2. 兜底：已进入主界面后，迟到的失败恢复（`user=None`）不得把已登录用户踢回登录页。
+fn restore_done_is_dropped(
+    origin: RestoreOrigin,
+    cancelled: bool,
+    user_present: bool,
+    in_main: bool,
+) -> bool {
+    let cancelled_startup = origin == RestoreOrigin::Startup && cancelled;
+    let late_failure = !user_present && in_main;
+    cancelled_startup || late_failure
+}
+
 fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
     match event {
-        UiEvent::RestoreDone { user, tokens } => {
-            // 用户已取消恢复时丢弃迟到的结果（UX-216）。判据必须是显式标志，
+        UiEvent::RestoreDone {
+            user,
+            tokens,
+            origin,
+        } => {
+            // 用户已取消启动恢复时丢弃迟到的结果（UX-216）。判据必须是显式标志 + 来源，
             // 不能用当前页：WebView `tokenUpdate` 发来的合法 `RestoreDone` 发生在
             // `open_web_login` 之后（gate 已是 `main`），按页判断会把那次身份/会话加载吞掉。
-            if ui.restore_cancelled.get() {
-                ui.restore_cancelled.set(false); // 只吞掉被取消后的那一条迟到结果
+            if restore_done_is_dropped(
+                origin,
+                ui.restore_cancelled.get(),
+                user.is_some(),
+                ui.in_main.get(),
+            ) {
+                // 标志只在吞掉被取消的那条启动恢复结果时复位；WebBridge 结果不影响标志。
+                if origin == RestoreOrigin::Startup && ui.restore_cancelled.get() {
+                    ui.restore_cancelled.set(false);
+                }
                 return;
             }
             if let Some(tokens) = tokens {
@@ -1433,6 +1478,26 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `RestoreDone` 丢弃判据（UX-216c）：取消后迟到的启动恢复结果被吞；
+    /// WebBridge 的永不因取消标志被吞；已进主界面后迟到的失败结果一律丢弃。
+    #[test]
+    fn restore_done_is_dropped_only_for_cancelled_startup_or_late_failure() {
+        // 取消后的启动恢复结果：成与败都被吞。
+        assert!(restore_done_is_dropped(RestoreOrigin::Startup, true, false, false));
+        assert!(restore_done_is_dropped(RestoreOrigin::Startup, true, true, false));
+        // 未取消的启动恢复：放行。
+        assert!(!restore_done_is_dropped(RestoreOrigin::Startup, false, false, false));
+        assert!(!restore_done_is_dropped(RestoreOrigin::Startup, false, true, false));
+        // Web 桥的恢复不因取消标志被吞（它紧跟在显式 Web 登录之后）。
+        assert!(!restore_done_is_dropped(RestoreOrigin::WebBridge, true, true, false));
+        // 已进主界面后迟到的失败恢复（user=None）：两个来源都丢弃，不踢回登录页。
+        assert!(restore_done_is_dropped(RestoreOrigin::Startup, false, false, true));
+        assert!(restore_done_is_dropped(RestoreOrigin::WebBridge, false, false, true));
+        // 已进主界面且带 user：放行（重复 on_authenticated 幂等）。
+        assert!(!restore_done_is_dropped(RestoreOrigin::Startup, false, true, true));
+        assert!(!restore_done_is_dropped(RestoreOrigin::WebBridge, false, true, true));
+    }
 
     #[test]
     fn task_notification_id_is_unique_per_session_and_sanitized() {

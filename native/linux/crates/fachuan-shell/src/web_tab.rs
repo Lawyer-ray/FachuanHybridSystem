@@ -18,7 +18,7 @@ use webkit6::{
     UserScriptInjectionTime, WebProcessTerminationReason, WebView,
 };
 
-use crate::app::{AppContext, UiEvent};
+use crate::app::{AppContext, RestoreOrigin, UiEvent};
 use crate::web_bridge;
 
 struct RefreshResult {
@@ -120,8 +120,14 @@ impl WebTab {
                                 // reload sessions/scopes/backends with the shared tokens.
                                 let user = auth.restore_session().await;
                                 let tokens = auth.current_tokens().await;
+                                // 这里的恢复是显式 Web 登录的延续，标记来源为 WebBridge，
+                                // 不会「取消恢复」标志吞掉（UX-216c）。
                                 let _ = ui_tx
-                                    .send(UiEvent::RestoreDone { user, tokens })
+                                    .send(UiEvent::RestoreDone {
+                                        user,
+                                        tokens,
+                                        origin: RestoreOrigin::WebBridge,
+                                    })
                                     .await;
                             });
                         }
