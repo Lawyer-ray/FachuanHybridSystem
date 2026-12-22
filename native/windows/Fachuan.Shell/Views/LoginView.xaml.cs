@@ -34,6 +34,8 @@ public sealed partial class LoginView : UserControl
 
     public void FocusFirst() => UsernameBox.Focus(FocusState.Programmatic);
 
+    public void FocusServer() => ServerBox.Focus(FocusState.Programmatic);
+
     public void SetBusy(bool busy)
     {
         LoginProgress.IsActive = busy;

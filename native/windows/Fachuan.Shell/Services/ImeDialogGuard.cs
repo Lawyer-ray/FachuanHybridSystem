@@ -23,8 +23,11 @@ internal static class ImeDialogGuard
         box.LostFocus += (_, _) => guard.OnLostFocus(Now());
         box.KeyDown += (_, e) =>
         {
+            // Only swallow keys that could confirm/close the dialog (Enter/Escape) or the IME
+            // process key itself; Tab/arrows/Backspace during composition must still work.
+            var isProcessKey = (int)e.Key == ImeGuard.VkProcessKey || (int)e.OriginalKey == ImeGuard.VkProcessKey;
             var sensitive = e.Key is VirtualKey.Enter or VirtualKey.Escape;
-            if (guard.ShouldIgnoreKey(Now(), (int)e.Key, (int)e.OriginalKey, sensitive))
+            if (isProcessKey || (sensitive && guard.ShouldIgnoreKey(Now(), (int)e.Key, (int)e.OriginalKey, sensitive)))
             {
                 e.Handled = true;
             }

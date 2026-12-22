@@ -509,8 +509,8 @@ public sealed partial class MainWindow : Window
                 // Malformed server URL used to escape to RunSafe and vanish silently.
                 AppLogger.Error("auth", "CreateBackendClients failed", ex, includeStack: true);
                 LoginView.SetError("登录失败，请检查服务器地址与网络后重试");
-                LoginView.SetBusy(false);
                 ShowLogin();
+                LoginView.FocusServer();
                 return;
             }
         }
@@ -530,16 +530,23 @@ public sealed partial class MainWindow : Window
         catch (FachuanException ex)
         {
             LoginView.SetError(ex.Kind == ErrorKind.Unauthorized ? "用户名或密码错误" : ex.Message);
-            LoginView.SetBusy(false);
             ShowLogin();
         }
-        catch (Exception ex) when (ex is not FachuanException and not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            // Cancellation must not leave the form permanently busy: cleanup lives in finally.
+            AppLogger.Info("auth", "Login cancelled");
+        }
+        catch (Exception ex)
         {
             // Malformed server URL etc. used to escape to RunSafe and vanish silently.
             AppLogger.Error("auth", "Login failed (unexpected)", ex, includeStack: true);
             LoginView.SetError("登录失败，请检查服务器地址与网络后重试");
-            LoginView.SetBusy(false);
             ShowLogin();
+        }
+        finally
+        {
+            LoginView.SetBusy(false);
         }
         if (user != null)
         {
@@ -549,7 +556,6 @@ public sealed partial class MainWindow : Window
             _settings.Save();
             LoginView.ClearPassword();
             EnterMain(user);
-            LoginView.SetBusy(false);
         }
     }
 

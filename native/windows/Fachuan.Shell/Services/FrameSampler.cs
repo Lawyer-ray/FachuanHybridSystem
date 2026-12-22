@@ -10,7 +10,9 @@ namespace Fachuan.Shell.Services;
 /// CompositionTarget.Rendering, accumulates intervals O(1) per frame (no I/O, no logging), and
 /// writes one aggregate "frame.summary" line every 5s (plus on Dispose) with p50/p95/p99/max,
 /// jank (&gt;1.5 periods), dropped and hitch (&gt;50ms) counts. Idle gaps (&gt;200ms, e.g. occluded
-/// window) are ignored. Aggregate logging keeps logging itself from polluting frame times.
+/// window) are excluded from the interval stats but counted as stale; aggregate logging keeps
+/// logging itself from polluting frame times (the line is logged via the UI queue, except on
+/// dispose or when no queue is available).
 /// </summary>
 internal sealed class FrameSampler : IDisposable
 {
@@ -73,7 +75,14 @@ internal sealed class FrameSampler : IDisposable
     {
         if (_intervals.Count == 0)
         {
-            _stale = 0; // a gap-only window has no frame stats to report
+            // Gap-only window: no frame stats, but keep a dispose-time line if gaps were seen so
+            // the count isn't silently dropped when the window closes while occluded.
+            if (reason == "dispose" && _stale > 0)
+            {
+                try { AppLogger.Info("perf", $"op=frame.summary reason=dispose period_ms={_periodMs:0.0} frames=0 stale={_stale}"); }
+                catch (Exception) { }
+            }
+            _stale = 0;
             return;
         }
         var line = "";
@@ -101,9 +110,16 @@ internal sealed class FrameSampler : IDisposable
         // Never do disk I/O inside CompositionTarget.Rendering: enqueue the single log line, and
         // only fall back to synchronous logging when the queue is gone (dispose/close) so the
         // final summary isn't lost.
-        if (reason != "dispose" && _queue != null && _queue.TryEnqueue(() => AppLogger.Info("perf", line)))
+        if (reason != "dispose" && _queue != null)
         {
-            return;
+            try
+            {
+                if (_queue.TryEnqueue(() => AppLogger.Info("perf", line))) return;
+            }
+            catch (Exception)
+            {
+                // Queue closing: fall through to the synchronous path below.
+            }
         }
         try { AppLogger.Info("perf", line); } catch (Exception) { }
     }

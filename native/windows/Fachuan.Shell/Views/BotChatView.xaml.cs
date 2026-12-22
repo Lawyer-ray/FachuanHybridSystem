@@ -1475,18 +1475,18 @@ public sealed partial class BotChatView : UserControl
 
         // Persistent re-entry for deferred approvals/questions: the 3s transient notice vanishes, so a
         // visible status-row button keeps them reachable without relying on toast or session switch.
-        var pendingApprovals = _store.GetApprovalsSnapshot().Count;
-        var pendingQuestions = _store.GetQuestionsSnapshot().Count;
-        var deferredCount =
-            (_approvalDismissedId != null ? pendingApprovals : 0) +
-            (_questionDismissedId != null ? pendingQuestions : 0);
+        // Only take the (locked, copying) store snapshots when something is actually deferred;
+        // the common no-deferred case stays allocation-free.
+        var pendingApprovals = _approvalDismissedId != null ? _store.GetApprovalsSnapshot().Count : 0;
+        var pendingQuestions = _questionDismissedId != null ? _store.GetQuestionsSnapshot().Count : 0;
+        var deferredCount = pendingApprovals + pendingQuestions;
         if (deferredCount > 0)
         {
             PendingEntryButton.Content = _approvalDismissedId != null && _questionDismissedId != null
                 ? $"待处理（{pendingApprovals + pendingQuestions}）"
                 : _approvalDismissedId != null ? $"待审批（{pendingApprovals}）" : $"待回答（{pendingQuestions}）";
-            AutomationProperties.SetName(PendingEntryButton,
-                $"有 {deferredCount} 项已稍后处理，按 Enter 重新打开");
+            AutomationProperties.SetName(PendingEntryButton, $"有 {deferredCount} 项已稍后处理，重新打开");
+            AutomationProperties.SetHelpText(PendingEntryButton, "按 Enter 或空格重新打开已稍后处理的审批或问题");
             PendingEntryButton.Visibility = Visibility.Visible;
         }
         else
