@@ -479,6 +479,14 @@ impl UiRefs {
         self.login.set_error(error);
     }
 
+    /// 取消登录状态恢复（UX-216）：切回登录页并提示可重新登录。
+    ///
+    /// 恢复任务无句柄可 abort，迟到的 `RestoreDone` 在 `handle_ui_event` 里
+    /// 按当前页丢弃，不会把刚取消的登录状态又拉回来。
+    fn cancel_restore(&self) {
+        self.show_login(Some("已取消恢复，请重新登录"));
+    }
+
     fn show_toast(&self, message: &str) {
         let trimmed = message.trim();
         if trimmed.is_empty() {
@@ -1021,8 +1029,15 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let loading_spinner = gtk4::Spinner::new();
     loading_spinner.start();
     let loading_label = gtk4::Label::new(Some("正在恢复登录状态…"));
+    // 恢复登录可能卡在慢网络/挂住的 keyring 上，给一个退路（UX-216）。
+    let cancel_restore_button = gtk4::Button::with_label("取消");
+    cancel_restore_button.add_css_class("flat");
+    cancel_restore_button.set_halign(Align::Center);
+    // 调试登录（`dev_login`）走 `LoginDone`，取消按钮无意义，只在真实恢复路径上显示。
+    cancel_restore_button.set_visible(ctx.dev_login.is_none());
     loading_box.append(&loading_spinner);
     loading_box.append(&loading_label);
+    loading_box.append(&cancel_restore_button);
     gate_stack.add_named(&loading_box, Some("loading"));
 
     // Login gate.
@@ -1174,6 +1189,15 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             }
         });
     }
+    // 取消正在进行的登录恢复：切回登录页，迟到的 `RestoreDone` 会被丢弃。
+    {
+        let weak = Rc::downgrade(&ui);
+        cancel_restore_button.connect_clicked(move |_| {
+            if let Some(ui) = weak.upgrade() {
+                ui.cancel_restore();
+            }
+        });
+    }
     {
         let weak = Rc::downgrade(&ui);
         ui.main_stack
@@ -1294,6 +1318,10 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
     match event {
         UiEvent::RestoreDone { user, tokens } => {
+            // 用户已取消恢复（切回登录页或已进主界面）时丢弃迟到结果（UX-216）。
+            if ui.gate_stack.visible_child_name().as_deref() != Some("loading") {
+                return;
+            }
             if let Some(tokens) = tokens {
                 ui.latest_tokens.replace(Some(tokens));
             }
