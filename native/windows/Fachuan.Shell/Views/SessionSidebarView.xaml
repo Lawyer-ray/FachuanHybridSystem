@@ -111,7 +111,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{ThemeResource FachuanMuted}"
-                        BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
+                        BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1"
+                        AutomationProperties.AccessibilityView="Raw">
                     <TextBlock x:Name="SidebarAvatar" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"
                                IsTextScaleFactorEnabled="False"
                                Foreground="{ThemeResource FachuanMutedForeground}" />

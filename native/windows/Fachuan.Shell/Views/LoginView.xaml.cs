@@ -1,3 +1,4 @@
+using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -55,6 +56,19 @@ public sealed partial class LoginView : UserControl
     private void Submit()
     {
         if (!LoginButton.IsEnabled) return;
-        LoginSubmitted?.Invoke(ServerBox.Text.Trim(), UsernameBox.Text.Trim(), PasswordBox.Password);
+        var check = LoginForm.Validate(ServerBox.Text, UsernameBox.Text, PasswordBox.Password);
+        if (check.Error is not null)
+        {
+            SetError(check.Error);
+            var target = check.Field switch
+            {
+                LoginField.Server => (Control)ServerBox,
+                LoginField.Username => UsernameBox,
+                _ => PasswordBox,
+            };
+            target.Focus(FocusState.Programmatic);
+            return;
+        }
+        LoginSubmitted?.Invoke(check.Server, check.Username, PasswordBox.Password);
     }
 }

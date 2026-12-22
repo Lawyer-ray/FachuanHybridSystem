@@ -39,6 +39,14 @@
             <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#18181B" />
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#18181B" />
 
+            <LinearGradientBrush x:Key="FachuanBrandBackground" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#2B1B45" Offset="0" />
+                <GradientStop Color="#3F2A63" Offset="0.6" />
+                <GradientStop Color="#5A3E86" Offset="1" />
+            </LinearGradientBrush>
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="#D8CFF0" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
             <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
             <SolidColorBrush x:Key="FachuanWindowBackground" Color="#F3F3F3" />
@@ -114,6 +122,14 @@
             <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#ECECF0" />
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#ECECF0" />
 
+            <LinearGradientBrush x:Key="FachuanBrandBackground" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#2B1B45" Offset="0" />
+                <GradientStop Color="#3F2A63" Offset="0.6" />
+                <GradientStop Color="#5A3E86" Offset="1" />
+            </LinearGradientBrush>
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="#D8CFF0" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
             <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
             <SolidColorBrush x:Key="FachuanWindowBackground" Color="#1C1C20" />
@@ -167,6 +183,10 @@
 
         <!-- HighContrast accessibility theme -->
         <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="FachuanBrandBackground" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanWindowBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanForeground" Color="{ThemeResource SystemColorWindowTextColor}" />

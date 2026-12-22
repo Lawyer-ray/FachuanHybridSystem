@@ -9,19 +9,15 @@
         </Grid.ColumnDefinitions>
 
         <!-- Brand panel -->
-        <Grid Grid.Column="0">
-            <Grid.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#2B1B45" Offset="0" />
-                    <GradientStop Color="#3F2A63" Offset="0.6" />
-                    <GradientStop Color="#5A3E86" Offset="1" />
-                </LinearGradientBrush>
-            </Grid.Background>
+        <Grid Grid.Column="0" Background="{ThemeResource FachuanBrandBackground}">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16">
                 <Image Source="ms-appx:///Assets/FachuanMark.png" Width="96" Height="96"
                        AutomationProperties.Name="法穿标志" />
-                <TextBlock Text="法穿SI Copilot" FontSize="26" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
-                <TextBlock Text="案件、合同与文书，问一句就够" FontSize="14" Foreground="#D8CFF0" HorizontalAlignment="Center" />
+                <TextBlock Text="法穿SI Copilot" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{ThemeResource FachuanBrandForeground}" HorizontalAlignment="Center" />
+                <TextBlock Text="案件、合同与文书，问一句就够" FontSize="14"
+                           Foreground="{ThemeResource FachuanBrandMutedForeground}"
+                           HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="320" />
             </StackPanel>
         </Grid>
 
@@ -35,10 +31,12 @@
 
                     <TextBlock Text="服务器地址" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
                     <TextBox x:Name="ServerBox" PlaceholderText="http://127.0.0.1:8002/api/v1"
-                             AutomationProperties.Name="服务器地址" />
+                             AutomationProperties.Name="服务器地址" KeyDown="Input_KeyDown"
+                             IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="用户名" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
-                    <TextBox x:Name="UsernameBox" AutomationProperties.Name="用户名" KeyDown="Input_KeyDown" />
+                    <TextBox x:Name="UsernameBox" AutomationProperties.Name="用户名" KeyDown="Input_KeyDown"
+                             IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="密码" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
                     <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown" />
