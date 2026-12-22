@@ -314,7 +314,7 @@ public sealed class MarkdownRenderer
                 case InlineStyle.Link:
                 {
                     if (Uri.TryCreate(span.Href, UriKind.Absolute, out var u)
-                        && (u.Scheme == "http" || u.Scheme == "https"))
+                        && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "mailto"))
                     {
                         var link = new Hyperlink { NavigateUri = u };
                         link.Inlines.Add(new Run { Text = span.Text });
@@ -391,44 +391,75 @@ public sealed class MarkdownRenderer
                 ShowBriefCopyFeedback(copyBtn, "复制");
                 ScreenReaderService.Announce("已复制");
             }
+            else
+            {
+                ScreenReaderService.AnnounceError("复制失败，请重试");
+            }
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyBtn, "复制代码");
         Grid.SetColumn(copyBtn, 1);
         headerRow.Children.Add(copyBtn);
         dock.Children.Add(headerRow);
 
+        // Bounded streaming cost: beyond 8k chars skip per-token coloring (single run); a single
+        // line over 4k chars switches to Wrap to avoid the NoWrap long-line layout crash.
+        const int HighlightMaxChars = 8_000;
+        const int NoWrapMaxLineChars = 4_000;
+        var longestLine = 0;
+        var lineLen = 0;
+        foreach (var ch in code.Text)
+        {
+            if (ch == '\n')
+            {
+                if (lineLen > longestLine) longestLine = lineLen;
+                lineLen = 0;
+            }
+            else
+            {
+                lineLen++;
+            }
+        }
+        if (lineLen > longestLine) longestLine = lineLen;
         var rtb = new RichTextBlock
         {
             FontFamily = _theme.MonoFont,
             FontSize = 12,
             Foreground = _theme.Brush("FachuanForeground"),
             IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.NoWrap,
+            TextWrapping = longestLine > NoWrapMaxLineChars ? TextWrapping.Wrap : TextWrapping.NoWrap,
         };
         var para = new Paragraph();
-        foreach (var token in CodeHighlighter.Tokenize(code.Text, code.Language))
+        if (code.Text.Length <= HighlightMaxChars)
         {
-            var run = new Run { Text = token.Text };
-            switch (token.Kind)
+            foreach (var token in CodeHighlighter.Tokenize(code.Text, code.Language))
             {
-                case CodeTokenKind.Keyword:
-                    run.Foreground = _theme.Brush("FachuanCodeKeyword");
-                    run.FontWeight = FontWeights.SemiBold;
-                    break;
-                case CodeTokenKind.String:
-                    run.Foreground = _theme.Brush("FachuanCodeString");
-                    break;
-                case CodeTokenKind.Comment:
-                    run.Foreground = _theme.Brush("FachuanCodeComment");
-                    run.FontStyle = FontStyle.Italic;
-                    break;
-                case CodeTokenKind.Number:
-                    run.Foreground = _theme.Brush("FachuanCodeNumber");
-                    break;
-                case CodeTokenKind.TypeName:
-                    run.Foreground = _theme.Brush("FachuanCodeType");
-                    break;
+                var run = new Run { Text = token.Text };
+                switch (token.Kind)
+                {
+                    case CodeTokenKind.Keyword:
+                        run.Foreground = _theme.Brush("FachuanCodeKeyword");
+                        run.FontWeight = FontWeights.SemiBold;
+                        break;
+                    case CodeTokenKind.String:
+                        run.Foreground = _theme.Brush("FachuanCodeString");
+                        break;
+                    case CodeTokenKind.Comment:
+                        run.Foreground = _theme.Brush("FachuanCodeComment");
+                        run.FontStyle = FontStyle.Italic;
+                        break;
+                    case CodeTokenKind.Number:
+                        run.Foreground = _theme.Brush("FachuanCodeNumber");
+                        break;
+                    case CodeTokenKind.TypeName:
+                        run.Foreground = _theme.Brush("FachuanCodeType");
+                        break;
+                }
+                para.Inlines.Add(run);
             }
-            para.Inlines.Add(run);
+        }
+        else
+        {
+            para.Inlines.Add(new Run { Text = code.Text });
         }
         rtb.Blocks.Add(para);
 
@@ -472,7 +503,12 @@ public sealed class MarkdownRenderer
                 ShowBriefCopyFeedback(copyTsv, "复制表格");
                 ScreenReaderService.Announce("已复制");
             }
+            else
+            {
+                ScreenReaderService.AnnounceError("复制失败，请重试");
+            }
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyTsv, "复制表格");
         Grid.SetColumn(copyTsv, 1);
         topRow.Children.Add(copyTsv);
         outer.Children.Add(topRow);

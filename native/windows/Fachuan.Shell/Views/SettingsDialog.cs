@@ -244,6 +244,7 @@ public static class SettingsDialog
             }
             checkUpdateBtn.IsEnabled = false;
             updateStatus.Text = "正在检查更新…";
+            ScreenReaderService.Announce("正在检查更新");
             try
             {
                 var r = await checkForUpdate();
@@ -266,6 +267,7 @@ public static class SettingsDialog
             catch (Exception)
             {
                 updateStatus.Text = "检查更新失败，请检查网络后重试";
+                ScreenReaderService.AnnounceError(updateStatus.Text);
             }
             finally
             {
