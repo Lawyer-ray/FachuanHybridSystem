@@ -19,10 +19,11 @@ pub enum HeaderMenuAction {
     OpenSkills,
     OpenUsage,
     OpenShortcuts,
+    OpenLogs,
     OpenAbout,
 }
 
-/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量 / 快捷键 / 关于).
+/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量 / 快捷键 / 运行日志 / 关于).
 pub fn install_header_menu(
     header: &libadwaita::HeaderBar,
     on_action: impl Fn(HeaderMenuAction) + 'static,
@@ -48,6 +49,7 @@ pub fn install_header_menu(
         ("技能…", HeaderMenuAction::OpenSkills),
         ("用量…", HeaderMenuAction::OpenUsage),
         ("快捷键…", HeaderMenuAction::OpenShortcuts),
+        ("运行日志…", HeaderMenuAction::OpenLogs),
         ("关于…", HeaderMenuAction::OpenAbout),
     ] {
         let button = gtk4::Button::with_label(label);

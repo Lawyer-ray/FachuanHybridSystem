@@ -1220,6 +1220,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                 dialogs::HeaderMenuAction::OpenShortcuts => {
                     dialogs::open_shortcuts_dialog(&ui.window)
                 }
+                dialogs::HeaderMenuAction::OpenLogs => crate::log_view::open_log_dialog(&ui.window),
                 dialogs::HeaderMenuAction::OpenAbout => dialogs::open_about_dialog(&ui.window),
             }
         });
