@@ -88,7 +88,7 @@ public static class WindowService
     public static bool ConfigureChrome(Window window, TitleBar titleBar, ThemeService theme)
     {
         TrySetIcon(window);
-        var backdrop = TryEnableBackdrop(window);
+        var backdrop = TryEnableBackdrop(window, theme);
         try
         {
             window.ExtendsContentIntoTitleBar = true;
@@ -415,14 +415,27 @@ public static class WindowService
         return true;
     }
 
-    /// <summary>Re-evaluates the backdrop after a system transparency / power-saver change.</summary>
-    public static bool RefreshBackdrop(Window window) => TryEnableBackdrop(window);
+    /// <summary>Re-evaluates the backdrop after a system transparency / power-saver / contrast change.</summary>
+    public static bool RefreshBackdrop(Window window, ThemeService? theme = null) => TryEnableBackdrop(window, theme);
 
-    private static bool TryEnableBackdrop(Window window)
+    private static bool TryEnableBackdrop(Window window, ThemeService? theme = null)
     {
+        // High contrast themes require an opaque window: never layer Mica/Acrylic under them.
+        if (theme?.IsHighContrast == true)
+        {
+            if (window.SystemBackdrop != null)
+            {
+                try { window.SystemBackdrop = null; } catch (Exception) { }
+            }
+            AppLogger.Info("window", "High contrast active; using solid theme background");
+            return false;
+        }
         if (!IsTransparencyAllowed())
         {
-            try { window.SystemBackdrop = null; } catch (Exception) { }
+            if (window.SystemBackdrop != null)
+            {
+                try { window.SystemBackdrop = null; } catch (Exception) { }
+            }
             AppLogger.Info("window", "Transparency disabled (effects off / battery saver); using solid theme background");
             return false;
         }
@@ -432,6 +445,14 @@ public static class WindowService
         {
             if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported())
             {
+                // Idempotent: repeated system events must not rebuild the controller (avoids flicker).
+                if (window.SystemBackdrop is MicaBackdrop
+                    {
+                        Kind: Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt,
+                    })
+                {
+                    return true;
+                }
                 window.SystemBackdrop = new MicaBackdrop
                 {
                     Kind = Microsoft.UI.Composition.SystemBackdrops.MicaKind.BaseAlt,
@@ -448,6 +469,7 @@ public static class WindowService
         {
             if (Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported())
             {
+                if (window.SystemBackdrop is DesktopAcrylicBackdrop) return true;
                 window.SystemBackdrop = new DesktopAcrylicBackdrop();
                 AppLogger.Info("window", "DesktopAcrylicBackdrop enabled (Mica unsupported)");
                 return true;

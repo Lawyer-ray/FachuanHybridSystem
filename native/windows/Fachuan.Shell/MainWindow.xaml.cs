@@ -32,6 +32,7 @@ public sealed partial class MainWindow : Window
     private bool _taskbarStreaming;
     private bool _windowActive = true;
     private bool _hasSystemBackdrop;
+    private bool _backdropRefreshQueued;
     private WebTabView? _webViewHost;
     private string? _lastSidebarActiveId;
     private string _sessionSubtitle = "";
@@ -88,7 +89,9 @@ public sealed partial class MainWindow : Window
         };
         _theme.SystemThemeChanged += () =>
         {
-            // Windows contrast theme toggled: rebuild rows so code-built brushes re-resolve.
+            // Windows contrast theme toggled: drop/restore backdrop and rebuild rows so code-built
+            // brushes re-resolve.
+            _hasSystemBackdrop = WindowService.RefreshBackdrop(this, _theme);
             ApplyRootBackground();
             ScheduleBotRefresh();
         };
@@ -243,9 +246,19 @@ public sealed partial class MainWindow : Window
             DispatcherQueue.TryEnqueue(OnSystemBackdropSettingChanged);
             return;
         }
-        if (_closed) return;
-        _hasSystemBackdrop = WindowService.RefreshBackdrop(this);
-        ApplyRootBackground();
+        if (_closed || _backdropRefreshQueued) return;
+        // UISettings + PowerManager can fire back-to-back; coalesce to one probe per dispatcher turn.
+        _backdropRefreshQueued = true;
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            _backdropRefreshQueued = false;
+            if (_closed) return;
+            _hasSystemBackdrop = WindowService.RefreshBackdrop(this, _theme);
+            ApplyRootBackground();
+        }))
+        {
+            _backdropRefreshQueued = false;
+        }
     }
 
     /// <summary>
