@@ -212,16 +212,19 @@ impl DraftStorage for ResilientDraftStorage {
             Err(err) => {
                 // 只有密钥环层面的问题才回落到 0600 明文存档；
                 // 篡改/解密失败（Corrupt）与本地 I/O 错误绝不降级。
-                let keyring_issue = matches!(
+                let unavailable = matches!(err, DraftStorageError::KeyringUnavailable(_));
+                let locked_or_missing = matches!(
                     err,
-                    DraftStorageError::KeyringUnavailable(_)
-                        | DraftStorageError::KeyringLocked(_)
-                        | DraftStorageError::KeyringMissingKey
+                    DraftStorageError::KeyringLocked(_) | DraftStorageError::KeyringMissingKey
                 );
-                if !keyring_issue {
+                if !(unavailable || locked_or_missing) {
                     return Err(err);
                 }
-                self.warn_once();
+                // 只有「密钥环不可用」才是真降级写 0600 明文那一档，才提示降级；
+                // 锁定 / 缺密钥不写明文，先报「已降级为本地文件」会与随后的「仅内存」提示自相矛盾（UX-108c）。
+                if unavailable {
+                    self.warn_once();
+                }
                 match self.fallback.read(account) {
                     Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
                     Ok(None) => Ok(None),
@@ -229,11 +232,7 @@ impl DraftStorage for ResilientDraftStorage {
                     _ => {
                         // 读不到可读明文：密钥环被锁 / 缺密钥时提示一次，
                         // 免得 `DraftBook::new` 因 `Err` 把 storage 置空后整会话静默不落盘。
-                        if matches!(
-                            err,
-                            DraftStorageError::KeyringLocked(_)
-                                | DraftStorageError::KeyringMissingKey
-                        ) {
+                        if locked_or_missing {
                             self.notice_once_locked();
                         }
                         Err(err)
@@ -1810,6 +1809,11 @@ mod tests {
                 .count(),
             1,
             "unexpected notices: {notices:?}"
+        );
+        // 锁定 / 缺密钥不降级写明文，不该同时弹出「已降级为本地文件」的相反提示（UX-108c）。
+        assert!(
+            !notices.iter().any(|text| text.contains("降级")),
+            "unexpected degradation notice: {notices:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
     }

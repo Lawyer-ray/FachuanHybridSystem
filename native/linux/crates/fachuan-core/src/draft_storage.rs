@@ -141,7 +141,8 @@ impl std::error::Error for DraftStorageError {}
 /// 把 `keyring` 错误归类为类型化错误：
 /// 被锁（`NoStorageAccess`）与平台操作失败（`PlatformFailure`）绝不允许降级；
 /// 密钥数据类 → `Corrupt`；
-/// 其余（无默认 store / 不支持 / 未来新增变体）→ `KeyringUnavailable`。
+/// 确认本机无可用密钥环（`NoDefaultStore` / `NotSupportedByStore`）→ `KeyringUnavailable`；
+/// 未知变体（`NoEntry` 已在读取路径单独处理）→ 归不降级档 `KeyringLocked`。
 /// `unavailable_prefix` 保留原有中文文案前缀（如「读取草稿密钥失败」）。
 fn map_keyring_error(error: keyring::Error, unavailable_prefix: &str) -> DraftStorageError {
     match error {
@@ -162,7 +163,13 @@ fn map_keyring_error(error: keyring::Error, unavailable_prefix: &str) -> DraftSt
             // 中性前缀：这些是 store / 属性级异常，说「格式损坏」会把排障指向错误方向。
             DraftStorageError::Corrupt(format!("草稿密钥读取异常：{error}"))
         }
-        other => DraftStorageError::KeyringUnavailable(format!("{unavailable_prefix}：{other}")),
+        // 只有「根本没有默认 store / 后端不支持」才是「本机没有可用密钥环」，
+        // 允许降级到 0600 明文；未来新增变体一律归不降级档，
+        // 避免在已有加密存档上莫名静默覆盖写明文（UX-108c）。
+        keyring::Error::NoDefaultStore | keyring::Error::NotSupportedByStore(_) => {
+            DraftStorageError::KeyringUnavailable(format!("{unavailable_prefix}：{error}"))
+        }
+        other => DraftStorageError::KeyringLocked(format!("系统密钥环异常：{other}")),
     }
 }
 
@@ -812,6 +819,24 @@ mod tests {
         assert!(
             unavailable.to_string().starts_with("读取草稿密钥失败："),
             "unexpected message: {unavailable}"
+        );
+
+        // 后端不支持同样属于「本机没有可用密钥环」，允许降级（UX-108c）。
+        let unsupported = map_keyring_error(
+            keyring::Error::NotSupportedByStore("no secret service".to_string()),
+            "读取草稿密钥失败",
+        );
+        assert!(matches!(
+            unsupported,
+            DraftStorageError::KeyringUnavailable(_)
+        ));
+
+        // 未显式列举的变体一律归不降级档，不得默认成「可降级写明文」（UX-108c）。
+        let unknown = map_keyring_error(keyring::Error::NoEntry, "读取草稿密钥失败");
+        assert!(matches!(unknown, DraftStorageError::KeyringLocked(_)));
+        assert!(
+            unknown.to_string().starts_with("系统密钥环异常："),
+            "unexpected message: {unknown}"
         );
     }
 
