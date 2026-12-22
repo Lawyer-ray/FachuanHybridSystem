@@ -5007,15 +5007,22 @@ mod tests {
         store.start_draft(SessionScope::chat());
         let owner = store.draft_owner();
         store.set_draft_text("A 账号旧稿", &owner);
+        // 旧 job 快照 = "A 账号旧稿"；随后把 A 稿改成新内容再让 configure_account 落盘，
+        // 这样「旧 job 若落盘」会把文件从新内容回退成旧稿，字节对比断言才有区分力（UX-110f）。
         let job = store.begin_flush_drafts().expect("有脏数据");
+        store.set_draft_text("A 账号终稿", &owner);
         store.configure_account(account_b.clone(), Some(storage.clone()));
-        // configure 已把 A 的脏数据落盘，故不能断言文件不含旧稿；改为证明旧 job 未再改写文件。
-        let after_switch = storage.bytes(&account_a);
+        let after_switch = storage
+            .bytes(&account_a)
+            .expect("configure_account 已把 A 的脏数据落盘");
+        let after_raw = String::from_utf8(after_switch.clone()).expect("utf8");
+        assert!(after_raw.contains("A 账号终稿"), "configure 应落盘最新稿");
+        assert!(!after_raw.contains("A 账号旧稿"), "旧 job 快照不应覆盖终稿");
         assert!(job.run(), "过期 job 跳过仍算成功");
         assert_eq!(
             storage.bytes(&account_a),
-            after_switch,
-            "换账号后的旧 job 不得再改写旧账号文件"
+            Some(after_switch),
+            "换账号后的旧 job 不得再写旧账号文件"
         );
     }
 

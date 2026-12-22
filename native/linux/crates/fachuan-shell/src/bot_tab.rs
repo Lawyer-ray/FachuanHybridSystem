@@ -554,6 +554,10 @@ impl BotTab {
         self.composer.clear_text();
         self.sidebar.clear_search();
         self.cached_title.replace(String::new());
+        // 登出立即收起「生成中」指示并取消待触发的延迟定时器（UX-217b）。
+        self.cancel_streaming_spinner();
+        self.streaming_spinner.stop();
+        self.streaming_box.set_visible(false);
         self.refresh_ui();
     }
 

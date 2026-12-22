@@ -374,6 +374,8 @@ impl Composer {
         self.mention_ticket.set(self.mention_ticket.get().wrapping_add(1));
         // 换稿后旧 token 与旧浮层都失效：Loading 占位的响应已被票据作废，不主动 popdown 会残留（UX-110d）。
         self.mention_popover.popdown();
+        // `/` 命令浮层同理：换稿后旧命令列表不应残留（UX-110d 中-2）。
+        self.slash_popover.popdown();
         self.mention_token.replace(None);
         self.updating.set(true);
         self.input_view.buffer().set_text(text);
