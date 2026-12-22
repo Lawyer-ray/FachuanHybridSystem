@@ -28,6 +28,21 @@ public static class Program
             {
                 AppLogger.Error("crash", $"Non-Exception crash object: {e.ExceptionObject.GetType().FullName}");
             }
+            if (e.IsTerminating && Environment.UserInteractive)
+            {
+                // Last-resort native notice (no WinUI dependency): tell the user where the crash log
+                // went instead of vanishing silently. Best-effort only.
+                try
+                {
+                    MessageBoxW(IntPtr.Zero,
+                        $"法穿SI Copilot 遇到严重错误，日志已写入：\n{AppLogger.LogDirectory}\n\n{(ex != null ? $"{ex.GetType().Name}: {ex.Message}" : "未知错误")}",
+                        "法穿SI Copilot", 0x10);
+                }
+                catch (Exception)
+                {
+                    // A diagnostic notice must never crash the crash handler.
+                }
+            }
         };
         TaskScheduler.UnobservedTaskException += (_, e) =>
         {
@@ -78,6 +93,9 @@ public static class Program
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool AllowSetForegroundWindow(uint dwProcessId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
 
     private static bool EnsureSingleInstance()
     {
