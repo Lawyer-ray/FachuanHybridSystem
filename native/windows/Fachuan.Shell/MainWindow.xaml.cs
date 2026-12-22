@@ -536,14 +536,17 @@ public sealed partial class MainWindow : Window
             store.LoadBackendsAsync(),
             store.LoadScopeOptionsAsync());
         if (!ReferenceEquals(_store, store)) return;
+        store.ApplySavedPreferences(_settings.LastBackend, _settings.LastModel, _settings.LastThinking);
         var sessions = store.GetSessionsSnapshot();
         if (store.ActiveSessionId == null && sessions.Count > 0)
         {
-            await store.SelectSessionAsync(sessions[0].SessionId);
+            var target = sessions.FirstOrDefault(s => s.SessionId == _settings.LastSessionId) ?? sessions[0];
+            await store.SelectSessionAsync(target.SessionId);
         }
         if (!ReferenceEquals(_store, store)) return;
         SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
         _lastSidebarActiveId = store.ActiveSessionId;
+        PersistLastSession(store.ActiveSessionId);
         SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
         BotView.RefreshAll();
         AppLogger.Checkpoint("bootbot_done", Program.ElapsedMs);
@@ -641,10 +644,15 @@ public sealed partial class MainWindow : Window
             {
                 SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), activeId);
                 _lastSidebarActiveId = activeId;
+                PersistLastSession(activeId);
             }
             if (evt == StoreEvent.ScopeOptions)
             {
                 SidebarView.UpdateScopeOptions(_store.GetScopeOptionsSnapshot());
+            }
+            if (evt == StoreEvent.Backends)
+            {
+                PersistBackendPreferences(_store);
             }
 
             BotView.OnStoreEvent(evt);
@@ -736,6 +744,27 @@ public sealed partial class MainWindow : Window
             BotView.ReopenPendingDialogs();
         }
         App.ActivateExistingWindow();
+    }
+
+    private void PersistLastSession(string? sessionId)
+    {
+        if (_settings.LastSessionId == sessionId) return;
+        _settings.LastSessionId = sessionId;
+        _settings.Save();
+    }
+
+    private void PersistBackendPreferences(CopilotStore store)
+    {
+        if (_settings.LastBackend == store.SelectedBackend
+            && _settings.LastModel == store.SelectedModel
+            && _settings.LastThinking == store.SelectedThinkingLevel)
+        {
+            return;
+        }
+        _settings.LastBackend = store.SelectedBackend;
+        _settings.LastModel = store.SelectedModel;
+        _settings.LastThinking = store.SelectedThinkingLevel;
+        _settings.Save();
     }
 
     private void UpdateTaskbarProgress(bool streaming)

@@ -40,6 +40,12 @@ public sealed class AppSettings
     /// <summary>Hide the window to the tray on close instead of exiting (default on).</summary>
     public bool CloseToTray { get; set; } = DefaultCloseToTray;
     public string? LastServerUrl { get; set; }
+    /// <summary>Last selected backend/model/thinking (names only, never secrets).</summary>
+    public string? LastBackend { get; set; }
+    public string? LastModel { get; set; }
+    public string? LastThinking { get; set; }
+    /// <summary>Last opened session id; missing/archived sessions fall back to the newest.</summary>
+    public string? LastSessionId { get; set; }
     public bool SidebarCollapsed { get; set; }
     /// <summary>Last visible tab ("bot" or "web"); null = default Bot.</summary>
     public string? ActiveTab { get; set; }

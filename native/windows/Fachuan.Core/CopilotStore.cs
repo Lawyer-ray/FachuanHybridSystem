@@ -484,6 +484,26 @@ public sealed class CopilotStore : IDisposable
     }
 
     /// <summary>
+    /// Re-applies persisted preferences after the backend list has loaded. Unknown/unavailable
+    /// backends, models or thinking levels fall back to the existing defaults so a removed
+    /// gateway option never breaks sending.
+    /// </summary>
+    public void ApplySavedPreferences(string? backend, string? model, string? thinking)
+    {
+        var b = Backends.FirstOrDefault(x => x.Available && x.Kind == backend);
+        if (b == null) return;
+        SelectedBackend = b.Kind;
+        SelectedModel = model is { Length: > 0 } && (model == b.DefaultModel || b.Models.Contains(model))
+            ? model
+            : (b.DefaultModel ?? "");
+        SelectedThinkingLevel = thinking is { Length: > 0 }
+            && (b.ThinkingLevels.Count == 0 || b.ThinkingLevels.Contains(thinking))
+            ? thinking
+            : "";
+        Raise(StoreEvent.Backends);
+    }
+
+    /// <summary>
     /// Change the backend for the next turn. Mirrors macOS <c>selectBackend</c>:
     /// reset the model to the backend's default and drop a thinking level the new
     /// backend does not support (some gateways reject e.g. <c>medium</c> with 400).
