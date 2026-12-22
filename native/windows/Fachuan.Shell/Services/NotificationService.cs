@@ -25,6 +25,7 @@ public sealed class NotificationService : IDisposable
     private readonly object _gate = new();
     private bool _registered;
     private bool _disposed;
+    private static NotificationService? _active;
 
     public NotificationService(AppSettings settings, Action<NotificationActivation> onActivated)
     {
@@ -56,6 +57,8 @@ public sealed class NotificationService : IDisposable
                 mgr.NotificationInvoked += OnNotificationInvoked;
                 mgr.Register();
                 _registered = true;
+                _active = this;
+                AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
                 AppLogger.Info("notify", "AppNotificationManager registered");
             }
             catch (Exception ex)
@@ -144,6 +147,18 @@ public sealed class NotificationService : IDisposable
                     .AddArgument("action", action)
                     .AddArgument("approval_id", approvalId)
                     .AddArgument("session_id", sessionId));
+            // Brand avatar (Android-style circle) for unpackaged toasts; best-effort if asset missing.
+            try
+            {
+                var logo = Path.Combine(AppContext.BaseDirectory, "Assets", "FachuanMark.png");
+                if (File.Exists(logo))
+                {
+                    builder.SetAppLogoOverride(new Uri(logo), AppNotificationImageCrop.Circle);
+                }
+            }
+            catch (Exception)
+            {
+            }
             var notification = builder.BuildNotification();
             // Toasts are time-sensitive: don't leave stale approvals/replies in the notification center.
             try
@@ -191,6 +206,12 @@ public sealed class NotificationService : IDisposable
         }
     }
 
+    private static void OnProcessExit(object? sender, EventArgs e)
+    {
+        // Fail-safe unregister on abnormal exit paths that never reach MainWindow.Closed.
+        try { _active?.Dispose(); } catch (Exception) { }
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -199,6 +220,8 @@ public sealed class NotificationService : IDisposable
             _disposed = true;
             if (!_registered) return;
             _registered = false;
+            if (ReferenceEquals(_active, this)) _active = null;
+            try { AppDomain.CurrentDomain.ProcessExit -= OnProcessExit; } catch (Exception) { }
             try
             {
                 AppNotificationManager.Default.NotificationInvoked -= OnNotificationInvoked;
