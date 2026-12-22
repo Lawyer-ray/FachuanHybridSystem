@@ -71,7 +71,7 @@ public static class ScreenReaderService
         var text = message.Trim();
         if (!_queue.HasThreadAccess)
         {
-            _queue.TryEnqueue(() => Announce(text));
+            _queue.SafeEnqueue(() => Announce(text));
             return;
         }
 
@@ -96,7 +96,7 @@ public static class ScreenReaderService
         var text = message.Trim();
         if (!_queue.HasThreadAccess)
         {
-            _queue.TryEnqueue(() => AnnounceError(text));
+            _queue.SafeEnqueue(() => AnnounceError(text));
             return;
         }
 
@@ -108,7 +108,7 @@ public static class ScreenReaderService
     {
         if (_flushScheduled || _queue == null) return;
         _flushScheduled = true;
-        if (!_queue.TryEnqueue(priority, Flush))
+        if (!_queue.SafeEnqueue(priority, Flush))
         {
             _flushScheduled = false;
         }

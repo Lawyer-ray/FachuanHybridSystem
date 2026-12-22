@@ -486,16 +486,25 @@ public sealed partial class MainWindow : Window
         var queue = DispatcherQueue;
         _ = Task.Delay(1500).ContinueWith(_ =>
         {
-            if (!queue.TryEnqueue(() =>
+            try
             {
-                if (done) return;
-                done = true;
-                AppLogger.Checkpoint("first_frame", Program.ElapsedMs, "frame=timeout");
-                Cleanup();
-                tcs.TrySetResult();
-            }))
+                if (!queue.TryEnqueue(() =>
+                {
+                    if (done) return;
+                    done = true;
+                    AppLogger.Checkpoint("first_frame", Program.ElapsedMs, "frame=timeout");
+                    Cleanup();
+                    tcs.TrySetResult();
+                }))
+                {
+                    // Queue already shut down: complete anyway so startup never hangs.
+                    tcs.TrySetResult();
+                }
+            }
+            catch (Exception ex)
             {
-                // Queue already shut down: complete anyway so startup never hangs.
+                // Never leave the startup await hanging on a closed dispatcher.
+                AppLogger.Warn("startup", $"first-frame fallback failed: {ex.GetType().Name}");
                 tcs.TrySetResult();
             }
         }, TaskScheduler.Default);
