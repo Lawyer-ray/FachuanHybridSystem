@@ -35,6 +35,9 @@ public sealed class CopilotStore : IDisposable
     private readonly object _lock = new();
     private readonly SynchronizationContext? _sync;
     private CancellationTokenSource? _streamCts;
+
+    /// <summary>Raised when a stream pump hits an unexpected exception (logged by the Shell).</summary>
+    public event Action<Exception>? PumpFaulted;
     private long _streamGeneration;
     private int _tickPending;
     private System.Threading.Timer? _tickTimer;
@@ -349,6 +352,14 @@ public sealed class CopilotStore : IDisposable
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
+        catch (Exception e)
+        {
+            if (request != Interlocked.Read(ref _historyRequest)) return;
+            IsLoadingHistory = false;
+            SetError("内部错误，请重试");
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+            Raise(StoreEvent.Error);
+        }
     }
 
     public async Task LoadOlderHistoryAsync(CancellationToken ct = default)
@@ -623,6 +634,11 @@ public sealed class CopilotStore : IDisposable
         {
             // Pending pull is best-effort; the stream still delivers live cards.
         }
+        catch (Exception e)
+        {
+            // Fire-and-forget caller: never let an unexpected failure become an unobserved task.
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+        }
     }
 
     public async Task ApproveAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
@@ -822,6 +838,18 @@ public sealed class CopilotStore : IDisposable
                 Raise(StoreEvent.Error);
             }
         }
+        catch (Exception e)
+        {
+            // Unexpected pump failure: surface as an error turn (instead of an unobserved task that
+            // would be misreported as "cancelled") and let the Shell log the exception.
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                LastTurnOutcome = "error";
+                SetError("内部错误，请重试");
+                try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+                Raise(StoreEvent.Error);
+            }
+        }
         finally
         {
             cts.Dispose();
@@ -990,6 +1018,15 @@ public sealed class CopilotStore : IDisposable
             Raise(StoreEvent.Error);
             return Task.FromResult(false);
         }
+        catch (Exception e)
+        {
+            // Never leave IsSubmitting stuck on an unexpected failure (e.g. disposed token source).
+            IsSubmitting = false;
+            SetError("内部错误，请重试");
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+            Raise(StoreEvent.Error);
+            return Task.FromResult(false);
+        }
     }
 
     private async Task PumpRegenerateAsync(string sessionId, long fromMessageId, string mode,
@@ -1017,6 +1054,16 @@ public sealed class CopilotStore : IDisposable
             {
                 LastTurnOutcome = "error";
                 SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
+        }
+        catch (Exception e)
+        {
+            if (generation == Interlocked.Read(ref _streamGeneration))
+            {
+                LastTurnOutcome = "error";
+                SetError("内部错误，请重试");
+                try { PumpFaulted?.Invoke(e); } catch (Exception) { }
                 Raise(StoreEvent.Error);
             }
         }
@@ -1120,8 +1167,16 @@ public sealed class CopilotStore : IDisposable
         var sessionId = ActiveSessionId;
         if (string.IsNullOrEmpty(sessionId)) return;
         var cts = _streamCts;
-        // Cancelling the local SSE read stops UI updates; a server-side abort
-        // is still requested so the turn does not keep running.
+        // Cancel the local SSE read first so the UI settles immediately even if the server-side
+        // abort request is slow or fails; the abort is still requested so the turn doesn't keep running.
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // already settled
+        }
         try
         {
             await _api.AbortAsync(sessionId, ct);
@@ -1138,14 +1193,6 @@ public sealed class CopilotStore : IDisposable
                 Raise(StoreEvent.Error);
             }
         }
-        try
-        {
-            cts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // already settled
-        }
     }
 
     public void Dispose()
@@ -1157,9 +1204,10 @@ public sealed class CopilotStore : IDisposable
         {
             _streamCts?.Cancel();
         }
-        catch (ObjectDisposedException)
+        catch (Exception)
         {
+            // Never let a cancellation callback abort orderly teardown.
         }
-        _streamCts?.Dispose();
+        try { _streamCts?.Dispose(); } catch (Exception) { }
     }
 }
