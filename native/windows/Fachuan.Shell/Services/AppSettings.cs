@@ -51,6 +51,20 @@ public sealed class AppSettings
     public string? ActiveTab { get; set; }
     public WindowPlacementState? WindowPlacement { get; set; }
 
+    private static AppSettings? TryReadSettingsAfterRetry()
+    {
+        try
+        {
+            Thread.Sleep(50);
+            if (!File.Exists(SettingsPath)) return null;
+            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static void BackupCorruptSettings(string reason)
     {
         // Keep the broken file for diagnostics instead of silently overwriting it on next Save.
@@ -71,6 +85,7 @@ public sealed class AppSettings
 
     public static AppSettings Load()
     {
+        var ioLoadFailed = false;
         try
         {
             if (File.Exists(SettingsPath))
@@ -92,12 +107,21 @@ public sealed class AppSettings
         }
         catch (Exception ex)
         {
-            // Transient IO (antivirus/backup holding the file) must never move a good file away.
+            // Transient IO (antivirus/backup holding the file) must never move a good file away:
+            // retry once, and if it still fails fall back to defaults while remembering to keep a
+            // backup copy of the unreadable file before the next Save overwrites it.
             AppLogger.Warn("settings", $"Failed to read settings.json: {ex.GetType().Name}");
+            var retried = TryReadSettingsAfterRetry();
+            if (retried != null)
+            {
+                retried.Appearance = Math.Clamp(retried.Appearance, 0, 2);
+                return retried;
+            }
+            ioLoadFailed = true;
         }
 
         // Migrate legacy files if present.
-        var migrated = new AppSettings();
+        var migrated = new AppSettings { _ioLoadFailed = ioLoadFailed };
         try
         {
             if (File.Exists(LegacyAppearancePath) && int.TryParse(File.ReadAllText(LegacyAppearancePath).Trim(), out var idx))
@@ -129,11 +153,24 @@ public sealed class AppSettings
         CloseToTray = DefaultCloseToTray;
     }
 
+    // True when settings.json could not be read (IO error): keep a copy before the first overwrite.
+    private bool _ioLoadFailed;
+
     public void Save()
     {
         try
         {
             Directory.CreateDirectory(AppLogger.AppDataDirectory);
+            if (_ioLoadFailed)
+            {
+                _ioLoadFailed = false;
+                if (File.Exists(SettingsPath))
+                {
+                    var keep = SettingsPath + ".io-failed-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                    File.Copy(SettingsPath, keep, overwrite: true);
+                    AppLogger.Warn("settings", $"Preserved unreadable settings as {Path.GetFileName(keep)}");
+                }
+            }
             var tmp = SettingsPath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
             File.Move(tmp, SettingsPath, overwrite: true);

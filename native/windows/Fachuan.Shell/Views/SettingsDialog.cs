@@ -242,7 +242,7 @@ public static class SettingsDialog
         {
             Title = "恢复默认设置？",
             Content = "外观将恢复为“跟随系统”，后台桌面通知与关闭到托盘将恢复为“开启”。"
-                    + "服务器地址、窗口位置、侧栏与当前标签页不会被重置。",
+                    + "服务器地址、窗口位置、侧栏、当前标签页以及上次后端/模型/会话记忆不会被重置。",
             PrimaryButtonText = "恢复",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,

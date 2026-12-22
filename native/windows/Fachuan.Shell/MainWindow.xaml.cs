@@ -583,6 +583,9 @@ public sealed partial class MainWindow : Window
     private void ShowBotTab(bool persist = false)
     {
         var wasInWeb = _webViewHost != null && IsFocusWithin(FocusedElement(), _webViewHost);
+        // WebView2 focus may live in a child HWND and not be reported by FocusManager; fall back
+        // to the tab state so switching back to Bot always lands in the composer.
+        if (WebTabButton.IsChecked == true) wasInWeb = true;
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
@@ -653,8 +656,23 @@ public sealed partial class MainWindow : Window
 
     private void FocusWebTabContent()
     {
-        if (_webViewHost is { } web && web.FocusContent()) return;
+        if (_webViewHost is not { } web)
+        {
+            WebTabButton.Focus(FocusState.Programmatic);
+            return;
+        }
+        if (web.FocusContent()) return;
         WebTabButton.Focus(FocusState.Programmatic);
+        // First Web visit creates the host lazy (IsLoaded=false); retry once after layout unless
+        // the user has already moved focus elsewhere.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_closed || web.Visibility != Visibility.Visible || !web.IsLoaded) return;
+            var focused = FocusedElement();
+            if (focused != null && !ReferenceEquals(focused, WebTabButton)) return;
+            if (web.FocusContent()) return;
+            WebTabButton.Focus(FocusState.Programmatic);
+        });
     }
 
     // MARK: - Store events & desktop integration

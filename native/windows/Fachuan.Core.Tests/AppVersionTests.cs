@@ -120,9 +120,10 @@ public class AppVersionTests
     public void CurrentReadsVersionFromTheGivenAssembly()
     {
         // SettingsDialog passes typeof(SettingsDialog).Assembly; reading a non-Core assembly must
-        // not silently fall back to Fachuan.Core's default 1.0.0.
-        var explicitVersion = AppVersion.Current(typeof(AppVersionTests).Assembly);
-        Assert.True(explicitVersion.Major >= 0);
+        // not silently fall back to Fachuan.Core's default 1.0.0. System.Private.CoreLib reports
+        // major 8 on .NET 8, which differs from both Fachuan.Core and the test assembly (1.0.0).
+        var coreLib = AppVersion.Current(typeof(object).Assembly);
+        Assert.Equal(Environment.Version.Major, coreLib.Major);
         Assert.Equal("0.0.0", default(AppVersion).ToNormalizedString());
         // No explicit assembly: must not throw even if the test host has no version metadata.
         _ = AppVersion.Current().ToNormalizedString();
