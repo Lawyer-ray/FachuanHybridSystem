@@ -818,6 +818,10 @@ public sealed partial class WebTabView : UserControl
                 TokenPair? tokens = null;
                 var auth = _auth;
                 using var cts = new CancellationTokenSource();
+                // Answer inside ky's 10s fetch timeout: without a bound a slow refresh could still
+                // be running (and later land tokens) after the frontend already timed out and
+                // logged out. 8s keeps the native answer deterministic and logged.
+                try { cts.CancelAfter(TimeSpan.FromSeconds(8)); } catch (ObjectDisposedException) { }
                 _webRefreshCts = cts;
                 try
                 {
