@@ -9,6 +9,8 @@ public enum StoreEvent
     StreamStarted,
     StreamFinished,
     Error,
+    /// <summary>Streaming text/silent update for a single bubble: the UI patches just that bubble (33ms coalescing).</summary>
+    StreamTick,
 }
 
 /// <summary>
@@ -25,6 +27,8 @@ public sealed class CopilotStore : IDisposable
     private readonly SynchronizationContext? _sync;
     private CancellationTokenSource? _streamCts;
     private long _streamGeneration;
+    private int _tickPending;
+    private System.Threading.Timer? _tickTimer;
     private long _sessionsRequest;
     private long _historyRequest;
 
@@ -35,6 +39,25 @@ public sealed class CopilotStore : IDisposable
         _api = api;
         _auth = auth;
         _sync = SynchronizationContext.Current;
+        _tickTimer = new System.Threading.Timer(_ =>
+        {
+            if (Interlocked.Exchange(ref _tickPending, 0) != 0)
+            {
+                Raise(StoreEvent.StreamTick);
+            }
+        }, null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    /// <summary>
+    /// Coalesce streaming updates: at most one StreamTick per 33ms (30fps), matching the macOS
+    /// RunRegistry 33ms flush. The last delta always flushes because the timer fires after it.
+    /// </summary>
+    private void RaiseStreamTick()
+    {
+        if (Interlocked.Exchange(ref _tickPending, 1) == 0)
+        {
+            _tickTimer?.Change(33, Timeout.Infinite);
+        }
     }
 
     // MARK: - Snapshot state
@@ -473,7 +496,8 @@ public sealed class CopilotStore : IDisposable
                 foreach (var msg in streaming) msg.Streaming = false;
                 IsStreaming = false;
                 _streamCts = null;
-                Raise(StoreEvent.Messages);
+                // done frame already raised Messages; only raise StreamFinished here to avoid a
+                // duplicate full rebuild at the end of every turn.
                 Raise(StoreEvent.StreamFinished);
             }
         }
@@ -517,14 +541,39 @@ public sealed class CopilotStore : IDisposable
         {
             IsStreaming = false;
         }
-        Raise(evt.EventType switch
+        switch (evt.EventType)
         {
-            "approval_request" => StoreEvent.Approvals,
-            "question_request" => StoreEvent.Questions,
-            "done" => StoreEvent.Messages,
-            "error" => StoreEvent.Error,
-            _ => StoreEvent.Messages,
-        });
+            case "delta":
+            case "thinking":
+            case "tool_call":
+            case "tool_result":
+            case "tool_cancelled":
+            case "citations":
+                // Coalesced: the UI patches the affected bubble only, not the whole transcript.
+                RaiseStreamTick();
+                break;
+            case "approval_request":
+                Raise(StoreEvent.Approvals);
+                break;
+            case "question_request":
+                Raise(StoreEvent.Questions);
+                break;
+            case "done":
+                Raise(StoreEvent.Messages);
+                break;
+            case "error":
+                Raise(StoreEvent.Error);
+                break;
+            case "meta":
+            case "activity":
+            case "compaction":
+            case "usage":
+            case "ui_action":
+            case "ui_snapshot_request":
+                break;
+            default:
+                break;
+        }
         _ = needsReload;
     }
 
@@ -621,7 +670,6 @@ public sealed class CopilotStore : IDisposable
                 foreach (var msg in Messages.Where(m => m.Streaming)) msg.Streaming = false;
                 IsStreaming = false;
                 _streamCts = null;
-                Raise(StoreEvent.Messages);
                 Raise(StoreEvent.StreamFinished);
             }
         }
@@ -739,6 +787,7 @@ public sealed class CopilotStore : IDisposable
     public void Dispose()
     {
         Interlocked.Increment(ref _streamGeneration);
+        try { _tickTimer?.Dispose(); } catch (ObjectDisposedException) { }
         try
         {
             _streamCts?.Cancel();
