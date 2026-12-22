@@ -359,6 +359,10 @@ const DEEP_LINK_SCHEME: &str = "fachuan://";
 /// 登录/恢复期暂存的深链上限；超出时丢弃最旧的，避免未就绪期无限堆积。
 const MAX_PENDING_DEEP_LINKS: usize = 8;
 
+/// 取消自动恢复后的提示文案（错误标签与读屏播报共用一份，避免两处漂移）。
+/// 措辞不承诺 token 已清除：取消只切 UI，keyring 内已有 token 仍在。
+const CANCEL_RESTORE_MESSAGE: &str = "已取消自动恢复。如需继续使用，请重新登录。";
+
 /// `fachuan://` 深链解析结果。
 #[derive(Debug, PartialEq, Eq)]
 enum DeepLink {
@@ -447,6 +451,9 @@ struct UiRefs {
     latest_tokens: RefCell<Option<TokenPair>>,
     web_tab: RefCell<Option<WebTab>>,
     in_main: Cell<bool>,
+    /// 用户点过「取消」放弃自动恢复；只吞掉取消后迟到的 `RestoreDone` / `TokensChanged`，
+    /// 下一次显式登录动作（`show_main`）清掉。
+    restore_cancelled: Cell<bool>,
     sessions_loaded: Cell<bool>,
     current_user: RefCell<Option<LawyerUser>>,
     task_states: RefCell<HashMap<String, String>>,
@@ -459,6 +466,9 @@ struct UiRefs {
 
 impl UiRefs {
     fn show_main(&self) {
+        // 进入主界面即视为已经过显式登录路径（表单登录 / Web 登录 / tokenUpdate），
+        // 「取消恢复」语义到此结束，后续事件不再被吞（UX-216b）。
+        self.restore_cancelled.set(false);
         self.in_main.set(true);
         self.gate_stack.set_visible_child_name("main");
         self.switcher.set_visible(true);
@@ -481,10 +491,20 @@ impl UiRefs {
 
     /// 取消登录状态恢复（UX-216）：切回登录页并提示可重新登录。
     ///
-    /// 恢复任务无句柄可 abort，迟到的 `RestoreDone` 在 `handle_ui_event` 里
-    /// 按当前页丢弃，不会把刚取消的登录状态又拉回来。
+    /// 恢复任务无句柄可 abort，迟到的 `RestoreDone` / `TokensChanged` 在 `handle_ui_event` 里
+    /// 按显式标志 `restore_cancelled` 丢弃，不会把刚取消的登录状态又拉回来。
     fn cancel_restore(&self) {
-        self.show_login(Some("已取消恢复，请重新登录"));
+        // 先立标志再切页：切页后紧接到达的迟到事件必须被吞。
+        self.restore_cancelled.set(true);
+        self.show_login(Some(CANCEL_RESTORE_MESSAGE));
+        // 取消按钮随 `loading` 页一起被隐藏，键盘焦点会落在窗口上：回落到用户名框。
+        self.login.focus_first();
+        // 错误标签的文案变化读屏不会主动播报，补一次 Medium 状态播报。
+        crate::a11y::announce_status(
+            &self.login.root,
+            CANCEL_RESTORE_MESSAGE,
+            gtk4::AccessibleAnnouncementPriority::Medium,
+        );
     }
 
     fn show_toast(&self, message: &str) {
@@ -1116,6 +1136,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         latest_tokens: RefCell::new(None),
         web_tab: RefCell::new(None),
         in_main: Cell::new(false),
+        restore_cancelled: Cell::new(false),
         sessions_loaded: Cell::new(false),
         current_user: RefCell::new(None),
         task_states: RefCell::new(HashMap::new()),
@@ -1318,8 +1339,11 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
 fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
     match event {
         UiEvent::RestoreDone { user, tokens } => {
-            // 用户已取消恢复（切回登录页或已进主界面）时丢弃迟到结果（UX-216）。
-            if ui.gate_stack.visible_child_name().as_deref() != Some("loading") {
+            // 用户已取消恢复时丢弃迟到的结果（UX-216）。判据必须是显式标志，
+            // 不能用当前页：WebView `tokenUpdate` 发来的合法 `RestoreDone` 发生在
+            // `open_web_login` 之后（gate 已是 `main`），按页判断会把那次身份/会话加载吞掉。
+            if ui.restore_cancelled.get() {
+                ui.restore_cancelled.set(false); // 只吞掉被取消后的那一条迟到结果
                 return;
             }
             if let Some(tokens) = tokens {
@@ -1354,6 +1378,12 @@ fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
                 .unwrap_or(false);
             ui.latest_tokens.replace(tokens);
             if signed_in {
+                // 取消恢复后迟到的签入通知（access 过期刷新成功）不得把用户拉回主界面（UX-216）；
+                // 只把 token 交给 Web 页，`restore_cancelled` 留给下一次显式登录动作清。
+                if ui.restore_cancelled.get() && !ui.in_main.get() {
+                    ui.apply_web_tokens_if_any();
+                    return;
+                }
                 ui.login.set_busy(false);
                 ui.login.set_error(None);
                 if !ui.in_main.get() {

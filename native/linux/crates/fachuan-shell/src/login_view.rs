@@ -144,6 +144,11 @@ impl LoginView {
         }
     }
 
+    /// 把键盘焦点放回用户名框（取消恢复后，被点的按钮随加载页一起隐藏，焦点需回位）。
+    pub fn focus_first(&self) {
+        self.username.grab_focus();
+    }
+
     pub fn clear_inputs(&self) {
         self.username.set_text("");
         self.password.set_text("");
