@@ -133,8 +133,17 @@ public static class WindowService
             var work = new PixelRect(area.X, area.Y, area.Width, area.Height);
             // Phase 1: move with the DPI-agnostic probe/saved rect so GetDpiForWindow reports the
             // target monitor's DPI (multi-monitor mixed-DPI restore needs the real scale).
-            var probe = WindowPlacementEngine.Restore(work, saved, 1.0);
-            appWindow.MoveAndResize(RectOf(probe.InitialRect), display);
+            if (saved == null)
+            {
+                // First run / placeholder-only record: no need to probe another monitor first, and
+                // the window is already on its target display so the real DPI is available now.
+                appWindow.MoveAndResize(RectOf(WindowPlacementEngine.Restore(work, null, DpiScale(hwnd)).FinalRect), display);
+            }
+            else
+            {
+                var probe = WindowPlacementEngine.Restore(work, saved, 1.0);
+                appWindow.MoveAndResize(RectOf(probe.InitialRect), display);
+            }
             var scale = DpiScale(hwnd);
             // Phase 2: re-run with the actual monitor scale (legacy Dpi<=0 entries are not scaled).
             var plan = WindowPlacementEngine.Restore(work, saved, scale) with
@@ -143,7 +152,10 @@ public static class WindowService
                 // the flag; `saved` filters them out for geometry, so read Maximize from the raw state.
                 Maximize = settings.WindowPlacement?.Maximized == true,
             };
-            appWindow.MoveAndResize(RectOf(plan.FinalRect), display);
+            if (saved != null)
+            {
+                appWindow.MoveAndResize(RectOf(plan.FinalRect), display);
+            }
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
                 presenter.PreferredMinimumWidth = plan.MinWidthPx;
@@ -386,7 +398,7 @@ public static class WindowService
     {
         try
         {
-            if (!new Windows.UI.ViewManagement.UISettings().AdvancedEffectsEnabled) return false;
+            if (!SystemUi.UiSettings.AdvancedEffectsEnabled) return false;
         }
         catch (Exception)
         {

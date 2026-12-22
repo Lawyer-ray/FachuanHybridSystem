@@ -42,7 +42,8 @@ public sealed class TrayIconService : IDisposable
         {
             _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             _dispatcher = window.DispatcherQueue;
-            _hIcon = LoadTrayIcon();
+            // Icon loading (File.Exists + LoadImageW) is deferred to the first Show() so it does not
+            // run before the first frame.
         }
         catch (Exception ex)
         {
@@ -58,6 +59,7 @@ public sealed class TrayIconService : IDisposable
     {
         if (_disposed || _hwnd == IntPtr.Zero) return false;
         _enabled = true;
+        if (_hIcon == IntPtr.Zero) _hIcon = LoadTrayIcon();
         if (!_subclassInstalled && !InstallSubclass()) return false;
         return _registered || TryAddIcon();
     }

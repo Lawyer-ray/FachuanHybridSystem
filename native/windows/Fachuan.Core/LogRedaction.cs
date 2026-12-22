@@ -15,22 +15,22 @@ public static class LogRedaction
 
     private static readonly Regex SecretRx = new(
         @"(?i)(bearer\s+[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+|(?:access_token|refresh_token|password|token|ticket)\s*[=:]\s*(?:""(?:[^""\\]|\\.)*""?|'(?:[^'\\]|\\.)*'?|[^&""\s,}]+)|""(?:access_token|refresh_token|password|token|ticket)""\s*:\s*(?:""(?:[^""\\]|\\.)*""?|[^,}\s]+)|sk-[A-Za-z0-9_\-]{16,})",
-        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex EmailRx = new(
         @"[A-Za-z0-9._+\-]+(?:@|%40)[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
-        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     // A Windows drive path: not preceded by an identifier character (CJK letters count as \w for
     // \b, which used to miss "读取C:\Users\alice\…"), allowing spaces until a quote/pipe/EOL.
     private static readonly Regex WinPathRx = new(
-        @"(?i)(?<![A-Za-z0-9_])[a-z]:\\(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        @"(?i)(?<![A-Za-z0-9_])[a-z]:\\(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex UncRx = new(
-        @"\\\\(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        @"\\\\(?:(?!:(?:\s|$))[^""'<>|\r\n])*", RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     private static readonly Regex UserSegmentRx = new(
-        @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        @"(?i)(?<=[\\/]users[\\/])[^\\/\s""'<>]+", RegexOptions.None, TimeSpan.FromMilliseconds(100));
 
     /// <summary>
     /// Sanitizes text before logging. Never throws; null/empty becomes "".

@@ -59,7 +59,7 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         // Start the settings disk read off the UI thread and overlap it with XAML parsing.
-        var settingsTask = AppSettings.LoadAsync();
+        var settingsTask = Program.SettingsTask ?? AppSettings.LoadAsync();
         AppLogger.Checkpoint("window_ctor_begin", Program.ElapsedMs);
         InitializeComponent();
         ScreenReaderService.Attach(LiveRegion);
@@ -68,7 +68,10 @@ public sealed partial class MainWindow : Window
         AppLogger.Checkpoint("window_xaml_loaded", Program.ElapsedMs);
         Title = "法穿SI Copilot";
 
+        var settingsWaitStart = Stopwatch.GetTimestamp();
         _settings = settingsTask.GetAwaiter().GetResult();
+        AppLogger.Checkpoint("settings_ready", Program.ElapsedMs,
+            $"wait_ms={Stopwatch.GetElapsedTime(settingsWaitStart).TotalMilliseconds:F1}");
         _theme = new ThemeService(this, RootGrid);
         _dialogs = new DialogService(RootGrid);
         _notifications = new NotificationService(_settings, HandleNotificationActivation);
@@ -84,9 +87,12 @@ public sealed partial class MainWindow : Window
         _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
 
         _theme.ApplyAppearanceIndex(_settings.Appearance);
+        AppLogger.Checkpoint("theme_ready", Program.ElapsedMs);
         _hasSystemBackdrop = WindowService.ConfigureChrome(this, AppTitleBar, _theme);
+        AppLogger.Checkpoint("chrome_ready", Program.ElapsedMs);
         ApplyRootBackground();
         WindowService.RestorePlacement(this, _settings);
+        AppLogger.Checkpoint("placement_ready", Program.ElapsedMs);
         // Restore the persisted sidebar state before the main shell becomes visible.
         _sidebarCollapsed = _settings.SidebarCollapsed;
         SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
@@ -98,7 +104,8 @@ public sealed partial class MainWindow : Window
         _notifications.SetBalloonFallback((title, body, activation) =>
             _tray.ShowBalloon(title, body, () => HandleNotificationActivation(activation)));
         try { AppWindow.Closing += OnAppWindowClosing; } catch (Exception) { }
-        if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
+        // Tray icon registration (Shell_NotifyIconW to Explorer) is deferred to after the first frame
+        // (see InitializeAsync); EnsureVisible() still registers synchronously before hiding.
 
         RootGrid.ActualThemeChanged += (_, _) =>
         {
@@ -117,7 +124,7 @@ public sealed partial class MainWindow : Window
         try
         {
             // UISettings must be created on the UI thread; keep the instance for event unsubscribe.
-            _uiSettings = new Windows.UI.ViewManagement.UISettings();
+            _uiSettings = SystemUi.UiSettings;
             _uiSettingsHandler = (_, _) => OnSystemBackdropSettingChanged();
             _uiSettings.AdvancedEffectsEnabledChanged += _uiSettingsHandler;
             _energySaverHandler = (_, _) => OnSystemBackdropSettingChanged();
@@ -202,6 +209,7 @@ public sealed partial class MainWindow : Window
             _frameSampler = new Services.FrameSampler(hz, DispatcherQueue);
         }
         _notifications.Initialize();
+        AppLogger.Checkpoint("notify_ready", Program.ElapsedMs);
         AppLogger.Checkpoint("window_ctor_complete", Program.ElapsedMs);
         AppLogger.RunSafe(InitializeAsync, "init");
     }
@@ -444,6 +452,16 @@ public sealed partial class MainWindow : Window
         await WaitForFirstFrameAsync();
         if (_closed) return;
 
+        // Defer tray registration (cross-process Shell_NotifyIconW) until after the first frame.
+        if (DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_closed) return;
+            if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
+            AppLogger.Checkpoint("tray_ready", Program.ElapsedMs);
+        }))
+        {
+        }
+
         // A corrupt or newer-version settings.json was backed up during Load: tell the user once
         // (non-blocking/queued through DialogService so login is not delayed).
         if (_settings.LoadNotice is { } loadNotice)
@@ -461,6 +479,7 @@ public sealed partial class MainWindow : Window
             ShowLogin();
             return;
         }
+        AppLogger.Checkpoint("clients_ready", Program.ElapsedMs);
 
         if (!string.IsNullOrEmpty(_devLogin))
         {
@@ -477,6 +496,7 @@ public sealed partial class MainWindow : Window
         var auth = _auth;
         // FileCredentialStore.Load (ReadAllBytes + DPAPI Unprotect + JSON) moves off the UI thread.
         var restored = auth != null ? await Task.Run(() => auth.RestoreSessionAsync()) : null;
+        AppLogger.Checkpoint("restore_session_done", Program.ElapsedMs, $"outcome={(restored != null ? "restored" : "login")}");
         if (_closed) return;
         if (restored != null && ReferenceEquals(_auth, auth))
         {
@@ -783,6 +803,19 @@ public sealed partial class MainWindow : Window
         AppLogger.RunSafe(BootBotAsync, "bot");
     }
 
+    private static async Task LoadScopeOptionsQuietAsync(CopilotStore store)
+    {
+        try
+        {
+            await store.LoadScopeOptionsAsync();
+            AppLogger.Checkpoint("scope_options_done", Program.ElapsedMs);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("boot", $"Scope options load failed: {ex.GetType().Name}");
+        }
+    }
+
     private async Task BootBotAsync()
     {
         var store = _store;
@@ -796,12 +829,15 @@ public sealed partial class MainWindow : Window
         var savedThinking = _settings.LastThinking;
         try
         {
-            // Three independent GETs run in parallel; SelectSessionAsync still runs afterwards
+            // Scope options are not needed to pick/load a session: fetch them off the critical path
+            // (the existing ScopeOptions store event fills the menu when they arrive).
+            _ = LoadScopeOptionsQuietAsync(store);
+            // Two independent GETs run in parallel; SelectSessionAsync still runs afterwards
             // because it depends on Backends being loaded.
             await Task.WhenAll(
                 store.LoadSessionsAsync(),
-                store.LoadBackendsAsync(),
-                store.LoadScopeOptionsAsync());
+                store.LoadBackendsAsync());
+            AppLogger.Checkpoint("bootbot_requests_done", Program.ElapsedMs);
             if (!ReferenceEquals(_store, store)) return;
             store.ApplySavedPreferences(savedBackend, savedModel, savedThinking);
             var sessions = store.GetSessionsSnapshot();
@@ -813,7 +849,7 @@ public sealed partial class MainWindow : Window
             if (!ReferenceEquals(_store, store)) return;
             SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
             _lastSidebarActiveId = store.ActiveSessionId;
-            SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
+            AppLogger.Checkpoint("bootbot_selected", Program.ElapsedMs);
             BotView.RefreshAll();
             // Persist the effective state once restore is done (also covers notification-selected sessions).
             _restoringBootPrefs = false;

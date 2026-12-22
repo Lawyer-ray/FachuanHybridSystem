@@ -33,6 +33,9 @@ public static class Program
     /// <summary>Whitelisted launch flags parsed from Environment.CommandLine before WinUI starts.</summary>
     public static Fachuan.Core.AppLaunchRequest? InitialLaunch { get; set; }
 
+    /// <summary>Settings file load started before Application.Start so it overlaps DXaml init.</summary>
+    public static Task<Services.AppSettings>? SettingsTask;
+
     public static double ElapsedMs => Stopwatch.GetElapsedTime(StartupT0).TotalMilliseconds;
 
     [STAThread]
@@ -75,6 +78,9 @@ public static class Program
             {
                 return;
             }
+            AppLogger.Checkpoint("single_instance_done", ElapsedMs);
+            // Start the settings.json read before WinUI initializes so it overlaps DXaml startup.
+            SettingsTask = Services.AppSettings.LoadAsync();
 
             Application.Start(p =>
             {

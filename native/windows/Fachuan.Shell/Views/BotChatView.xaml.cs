@@ -106,7 +106,7 @@ public sealed partial class BotChatView : UserControl
             // handling (unlike OpacityTransition); respect Settings > Accessibility > Animations.
             try
             {
-                if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+                if (!Services.SystemUi.UiSettings.AnimationsEnabled) return;
             }
             catch (Exception)
             {
