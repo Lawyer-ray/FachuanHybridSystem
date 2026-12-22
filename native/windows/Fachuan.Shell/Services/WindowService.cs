@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Fachuan.Core;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -70,6 +71,8 @@ public static class WindowService
         public uint Timeout;
     }
 
+    private static Windows.Graphics.RectInt32 RectOf(PixelRect r) => new(r.X, r.Y, r.Width, r.Height);
+
     private static double DpiScale(IntPtr hwnd)
     {
         try
@@ -126,60 +129,21 @@ public static class WindowService
                 }
             }
             var display = target ?? ResolveFallbackArea(appWindow);
-            var work = display.WorkArea;
-            var w = Math.Min(1320, (int)(work.Width * 0.84));
-            var h = Math.Min(880, (int)(work.Height * 0.86));
-            var x = work.X + (work.Width - w) / 2;
-            var y = work.Y + (work.Height - h) / 2;
-            // Even Width/Height=0 placeholder records (first run closed maximized) carry the flag.
-            var restoreMax = settings.WindowPlacement?.Maximized == true;
-            var savedDpi = 0;
-
-            if (saved != null)
-            {
-                w = Math.Min(saved.Width, work.Width);
-                h = Math.Min(saved.Height, work.Height);
-                x = Math.Clamp(saved.X, work.X, work.X + Math.Max(0, work.Width - w));
-                y = Math.Clamp(saved.Y, work.Y, work.Y + Math.Max(0, work.Height - h));
-                // <= 0 means a legacy entry captured before DPI was recorded: keep its raw
-                // physical size (do not scale) until the next save stamps the current DPI.
-                savedDpi = saved.Dpi;
-            }
-
-            // First move so GetDpiForWindow reports the DPI of the target monitor.
-            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h), display);
+            var area = display.WorkArea;
+            var work = new PixelRect(area.X, area.Y, area.Width, area.Height);
+            // Phase 1: move with the DPI-agnostic probe/saved rect so GetDpiForWindow reports the
+            // target monitor's DPI (multi-monitor mixed-DPI restore needs the real scale).
+            var probe = WindowPlacementEngine.Restore(work, saved, 1.0);
+            appWindow.MoveAndResize(RectOf(probe.InitialRect), display);
             var scale = DpiScale(hwnd);
-            if (saved != null)
-            {
-                if (savedDpi > 0)
-                {
-                    var ratio = scale / (savedDpi / 96.0);
-                    if (Math.Abs(ratio - 1.0) > 0.01)
-                    {
-                        w = (int)Math.Round(w * ratio);
-                        h = (int)Math.Round(h * ratio);
-                    }
-                }
-            }
-            else
-            {
-                // Default 1320x880 is expressed in DIP, so scale it to the target monitor's DPI.
-                w = Math.Min((int)Math.Round(1320 * scale), (int)Math.Round(work.Width * 0.84));
-                h = Math.Min((int)Math.Round(880 * scale), (int)Math.Round(work.Height * 0.86));
-                x = work.X + (work.Width - w) / 2;
-                y = work.Y + (work.Height - h) / 2;
-            }
-            // Always enforce the DIP minimum in physical pixels (unless the work area is smaller).
-            w = Math.Min(Math.Max(w, (int)Math.Round(MinWidth * scale)), work.Width);
-            h = Math.Min(Math.Max(h, (int)Math.Round(MinHeight * scale)), work.Height);
-            x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
-            y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
-            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h), display);
+            // Phase 2: re-run with the actual monitor scale (legacy Dpi<=0 entries are not scaled).
+            var plan = WindowPlacementEngine.Restore(work, saved, scale);
+            appWindow.MoveAndResize(RectOf(plan.FinalRect), display);
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
-                presenter.PreferredMinimumWidth = (int)Math.Round(MinWidth * scale);
-                presenter.PreferredMinimumHeight = (int)Math.Round(MinHeight * scale);
-                if (restoreMax) presenter.Maximize();
+                presenter.PreferredMinimumWidth = plan.MinWidthPx;
+                presenter.PreferredMinimumHeight = plan.MinHeightPx;
+                if (plan.Maximize) presenter.Maximize();
                 TrackMinimumSize(hwnd, appWindow, scale);
             }
         }
@@ -243,51 +207,20 @@ public static class WindowService
             var presenter = appWindow.Presenter as OverlappedPresenter;
             var state = presenter?.State ?? OverlappedPresenterState.Restored;
             var dpi = (int)Math.Round(DpiScale(hwnd) * 96);
-            var prev = settings.WindowPlacement;
+            var mode = state switch
+            {
+                OverlappedPresenterState.Maximized => WindowPlacementMode.Maximized,
+                OverlappedPresenterState.Minimized => WindowPlacementMode.Minimized,
+                _ => WindowPlacementMode.Restored,
+            };
+            PixelRect? bounds = null;
             if (state == OverlappedPresenterState.Restored)
             {
                 var size = appWindow.Size;
                 var pos = appWindow.Position;
-                settings.WindowPlacement = new WindowPlacementState
-                {
-                    X = pos.X,
-                    Y = pos.Y,
-                    Width = size.Width,
-                    Height = size.Height,
-                    Dpi = dpi,
-                    Maximized = false,
-                };
+                bounds = new PixelRect(pos.X, pos.Y, size.Width, size.Height);
             }
-            else if (prev is { Width: > 0, Height: > 0 } p)
-            {
-                // Maximized/minimized AppWindow bounds are not the restored geometry; keep the last
-                // restored rect and only update the maximized flag (minimized does not lose it).
-                settings.WindowPlacement = new WindowPlacementState
-                {
-                    X = p.X,
-                    Y = p.Y,
-                    Width = p.Width,
-                    Height = p.Height,
-                    Dpi = p.Dpi > 0 ? p.Dpi : dpi,
-                    Maximized = state == OverlappedPresenterState.Minimized
-                        ? p.Maximized
-                        : state == OverlappedPresenterState.Maximized,
-                };
-            }
-            else
-            {
-                // First run ever closed while maximized/minimized: don't persist those bounds as the
-                // restored rect; Width/Height=0 makes RestorePlacement use the centered default size.
-                settings.WindowPlacement = new WindowPlacementState
-                {
-                    X = 0,
-                    Y = 0,
-                    Width = 0,
-                    Height = 0,
-                    Dpi = dpi,
-                    Maximized = state == OverlappedPresenterState.Maximized,
-                };
-            }
+            settings.WindowPlacement = WindowPlacementEngine.Capture(settings.WindowPlacement, mode, bounds, dpi);
             settings.Save();
         }
         catch (Exception)
