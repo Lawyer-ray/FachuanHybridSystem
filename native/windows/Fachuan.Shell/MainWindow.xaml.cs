@@ -479,7 +479,19 @@ public sealed partial class MainWindow : Window
         var normalized = TrimSlash(serverUrl);
         if (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl)
         {
-            CreateBackendClients(normalized);
+            try
+            {
+                CreateBackendClients(normalized);
+            }
+            catch (Exception ex)
+            {
+                // Malformed server URL used to escape to RunSafe and vanish silently.
+                AppLogger.Error("auth", "CreateBackendClients failed", ex, includeStack: true);
+                LoginView.SetError("登录失败，请检查服务器地址与网络后重试");
+                LoginView.SetBusy(false);
+                ShowLogin();
+                return;
+            }
         }
         await DoLoginAsync(username, password);
     }
@@ -489,13 +501,10 @@ public sealed partial class MainWindow : Window
         if (_auth == null) return;
         LoginView.SetError(null);
         LoginView.SetBusy(true);
+        LawyerUser? user = null;
         try
         {
-            var user = await _auth.LoginAsync(username, password);
-            _settings.LastServerUrl = _apiBaseUrl;
-            _settings.Save();
-            LoginView.ClearPassword();
-            EnterMain(user);
+            user = await _auth.LoginAsync(username, password);
         }
         catch (FachuanException ex)
         {
@@ -503,7 +512,7 @@ public sealed partial class MainWindow : Window
             LoginView.SetBusy(false);
             ShowLogin();
         }
-        catch (Exception ex) when (ex is not FachuanException)
+        catch (Exception ex) when (ex is not FachuanException and not OperationCanceledException)
         {
             // Malformed server URL etc. used to escape to RunSafe and vanish silently.
             AppLogger.Error("auth", "Login failed (unexpected)", ex, includeStack: true);
@@ -511,8 +520,14 @@ public sealed partial class MainWindow : Window
             LoginView.SetBusy(false);
             ShowLogin();
         }
-        finally
+        if (user != null)
         {
+            // Post-login steps run outside the catch: only the network/auth call can produce a
+            // login-error banner; a failure while saving settings/entering main surfaces as-is.
+            _settings.LastServerUrl = _apiBaseUrl;
+            _settings.Save();
+            LoginView.ClearPassword();
+            EnterMain(user);
             LoginView.SetBusy(false);
         }
     }

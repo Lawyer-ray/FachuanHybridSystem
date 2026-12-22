@@ -22,14 +22,14 @@ public sealed partial class LoginView : UserControl
         set => ServerBox.Text = value;
     }
 
-    public void SetError(string? message)
+    public void SetError(string? message, string announcePrefix = "登录失败：")
     {
         var text = message ?? "";
         // Show first, then assign: changing Text while Collapsed may not raise LiveRegionChanged.
         LoginError.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
         LoginError.Text = "";
         LoginError.Text = text;
-        if (text.Length > 0) ScreenReaderService.AnnounceError($"登录失败：{text}");
+        if (text.Length > 0) ScreenReaderService.AnnounceError($"{announcePrefix}{text}");
     }
 
     public void FocusFirst() => UsernameBox.Focus(FocusState.Programmatic);
@@ -58,6 +58,17 @@ public sealed partial class LoginView : UserControl
 
     private void Input_LostFocus(object sender, RoutedEventArgs e) => _ime.OnLostFocus(NowMs);
 
+    // Typing/edit after a validation or login error clears the stale banner (no announcement).
+    private void Input_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (LoginError.Visibility == Visibility.Visible) SetError(null);
+    }
+
+    private void PasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
+    {
+        if (LoginError.Visibility == Visibility.Visible) SetError(null);
+    }
+
     /// <summary>Resets IME state before the window deactivates/hides.</summary>
     public void ResetImeState() => _ime.Reset();
 
@@ -75,7 +86,9 @@ public sealed partial class LoginView : UserControl
         var check = LoginForm.Validate(ServerBox.Text, UsernameBox.Text, PasswordBox.Password);
         if (check.Error is not null)
         {
-            SetError(check.Error);
+            // Field validation messages already read as instructions ("请输入用户名…"), not a
+            // failed login attempt: announce without the "登录失败：" prefix.
+            SetError(check.Error, announcePrefix: "");
             var target = check.Field switch
             {
                 LoginField.Server => (Control)ServerBox,

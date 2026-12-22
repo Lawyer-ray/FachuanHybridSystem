@@ -37,6 +37,7 @@
                              TextCompositionStarted="Input_TextCompositionStarted"
                              TextCompositionEnded="Input_TextCompositionEnded"
                              LostFocus="Input_LostFocus"
+                             TextChanged="Input_TextChanged"
                              IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="用户名" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
@@ -44,11 +45,12 @@
                              TextCompositionStarted="Input_TextCompositionStarted"
                              TextCompositionEnded="Input_TextCompositionEnded"
                              LostFocus="Input_LostFocus"
+                             TextChanged="Input_TextChanged"
                              IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="密码" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
                     <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown"
-                                 LostFocus="Input_LostFocus" />
+                                 LostFocus="Input_LostFocus" PasswordChanged="PasswordBox_PasswordChanged" />
 
                     <TextBlock x:Name="LoginError" Foreground="{ThemeResource FachuanRedFg}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
 
