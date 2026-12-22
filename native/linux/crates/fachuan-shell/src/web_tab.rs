@@ -15,7 +15,7 @@ use webkit6::glib;
 use webkit6::prelude::*;
 use webkit6::{
     NetworkSession, PolicyDecisionType, UserContentInjectedFrames, UserScript,
-    UserScriptInjectionTime, WebProcessTerminationReason, WebView,
+    UserScriptInjectionTime, WebProcessTerminationReason, WebView, WebsiteDataTypes,
 };
 
 use crate::app::{AppContext, RestoreOrigin, UiEvent};
@@ -671,7 +671,7 @@ impl WebTab {
         }
     }
 
-    /// Clear cookies, localStorage tokens and the loaded page on logout.
+    /// Clear cookies, localStorage tokens, WebView site data and the loaded page on logout.
     pub fn clear_browser_state(&self) {
         write_cookies(&self.session, &self.web_url, None);
         let script = build_localstorage_script(None, &self.api_base);
@@ -686,9 +686,31 @@ impl WebTab {
         self.webview.set_visible(true);
         self.verify_view.load_uri("about:blank");
         self.webview.load_uri("about:blank");
+        self.clear_website_data();
         self.current_tokens.replace(None);
         self.did_reload_for_injected.set(false);
         self.has_loaded.set(false);
+    }
+
+    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、缓存与服务注册（UX-207）。
+    ///
+    /// 只动 `self.session`：它是 `new_ephemeral()` 建的临时会话，仅本 WebTab 的两个
+    /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
+    /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
+    fn clear_website_data(&self) {
+        let Some(manager) = self.session.website_data_manager() else {
+            return;
+        };
+        manager.clear(
+            WebsiteDataTypes::all(),
+            glib::TimeSpan::from_seconds(0),
+            webkit6::gio::Cancellable::NONE,
+            |result| {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "登出清理：删除站点数据失败");
+                }
+            },
+        );
     }
 
     /// 重新加载当前 Web 页（窗口级 Ctrl + R）。
