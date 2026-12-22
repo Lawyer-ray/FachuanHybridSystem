@@ -47,6 +47,9 @@ public sealed class ImeGuard
     /// short interrupted window so an immediate click on Send is rejected.</summary>
     public void OnLostFocus(long nowMs)
     {
+        // Focus left the control: a trailing window from a composition that ended just before the
+        // blur no longer applies once the user comes back to the input.
+        _endedAt = -1;
         if (_composing)
         {
             _composing = false;

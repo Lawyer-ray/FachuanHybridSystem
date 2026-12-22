@@ -71,7 +71,11 @@ internal sealed class FrameSampler : IDisposable
 
     private void Flush(string reason)
     {
-        if (_intervals.Count == 0) return;
+        if (_intervals.Count == 0)
+        {
+            _stale = 0; // a gap-only window has no frame stats to report
+            return;
+        }
         var line = "";
         try
         {

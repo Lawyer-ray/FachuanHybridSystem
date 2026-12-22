@@ -49,6 +49,17 @@ public class ImeGuardTests
     }
 
     [Fact]
+    public void LostFocus_ClearsTrailingWindowFromCompositionEnd()
+    {
+        var g = new ImeGuard();
+        g.OnStarted();
+        g.OnEnded(1000);
+        Assert.True(g.ShouldIgnoreKey(1050, 13, 13, imeSensitiveKey: true));
+        g.OnLostFocus(1060); // blur clears the trailing window
+        Assert.False(g.ShouldIgnoreKey(1061, 13, 13, imeSensitiveKey: true));
+    }
+
+    [Fact]
     public void LostFocusMidComposition_MarksInterruptedWindow()
     {
         var g = new ImeGuard();
