@@ -63,6 +63,7 @@ public sealed partial class BotChatView : UserControl
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _draftTimer;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _transientTimer;
+    private string _transientTimerMessage = "";
 
     public event Action<string>? SessionTitleChanged;
 
@@ -1478,17 +1479,22 @@ public sealed partial class BotChatView : UserControl
         _transientStatus = message;
         RenderStatus();
         ScreenReaderService.Announce(message);
-        _transientTimer ??= DispatcherQueue.CreateTimer();
-        _transientTimer.OnTick(_ =>
+        // Wire the tick once (OnTick appends a handler; rewiring per call would accumulate).
+        _transientTimerMessage = message;
+        if (_transientTimer == null)
         {
-            if (_transientStatus == message)
+            _transientTimer = DispatcherQueue.CreateTimer();
+            _transientTimer.IsRepeating = false;
+            _transientTimer.OnTick(_ =>
             {
-                _transientStatus = "";
-                RenderStatus();
-            }
-        });
+                if (_transientStatus == _transientTimerMessage)
+                {
+                    _transientStatus = "";
+                    RenderStatus();
+                }
+            });
+        }
         _transientTimer.Interval = TimeSpan.FromSeconds(3);
-        _transientTimer.IsRepeating = false;
         _transientTimer.Stop();
         _transientTimer.Start();
     }

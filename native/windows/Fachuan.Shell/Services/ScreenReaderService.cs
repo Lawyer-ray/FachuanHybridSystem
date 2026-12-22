@@ -165,22 +165,25 @@ public static class ScreenReaderService
                 return;
             }
             _retryScheduled = true;
-            _retryTimer ??= _queue.CreateTimer();
-            _retryTimer.OnTick(_ =>
+            if (_retryTimer == null)
             {
-                _retryScheduled = false;
-                if (_region is { IsLoaded: true, XamlRoot: not null })
+                _retryTimer = _queue.CreateTimer();
+                _retryTimer.IsRepeating = false;
+                _retryTimer.OnTick(_ =>
                 {
-                    _retryAttempts = 0;
-                    ScheduleFlush(DispatcherQueuePriority.Normal);
-                }
-                else if (!string.IsNullOrEmpty(_pendingUrgent ?? _pending))
-                {
-                    ScheduleFlush(DispatcherQueuePriority.Normal); // re-enters the bounded retry path
-                }
-            });
+                    _retryScheduled = false;
+                    if (_region is { IsLoaded: true, XamlRoot: not null })
+                    {
+                        _retryAttempts = 0;
+                        ScheduleFlush(DispatcherQueuePriority.Normal);
+                    }
+                    else if (!string.IsNullOrEmpty(_pendingUrgent ?? _pending))
+                    {
+                        ScheduleFlush(DispatcherQueuePriority.Normal); // re-enters the bounded retry path
+                    }
+                });
+            }
             _retryTimer.Interval = TimeSpan.FromMilliseconds(100);
-            _retryTimer.IsRepeating = false;
             _retryTimer.Stop();
             _retryTimer.Start();
             return;
