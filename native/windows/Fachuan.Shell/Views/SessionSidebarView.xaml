@@ -42,8 +42,8 @@
                  AutomationProperties.Name="搜索会话" />
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
-        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
-                  ItemClick="SessionList_ItemClick" BorderThickness="0" Background="Transparent"
+        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single"
+                  SelectionChanged="SessionList_SelectionChanged" BorderThickness="0" Background="Transparent"
                   Padding="6,0,6,6" AutomationProperties.Name="会话列表">
             <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">

@@ -99,6 +99,7 @@ public sealed partial class SessionSidebarView : UserControl
     private string? _activeSessionId;
     private string _searchQuery = "";
     private bool _searchComposing;
+    private bool _syncingSelection;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _searchDebounce;
 
     public event Action<string>? SessionSelected;
@@ -121,11 +122,13 @@ public sealed partial class SessionSidebarView : UserControl
         // ContextRequested so mouse right-click, Shift+F10/Menu key and touch long-press all work.
         _rowMenu = new MenuFlyout();
         var rename = new MenuFlyoutItem { Text = "重命名…" };
+        rename.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2 });
         rename.Click += (_, _) =>
         {
             if (_menuTarget != null) RenameRequested?.Invoke(_menuTarget.Session);
         };
         var delete = new MenuFlyoutItem { Text = "删除会话" };
+        delete.KeyboardAccelerators.Add(new KeyboardAccelerator { Key = Windows.System.VirtualKey.Delete });
         delete.Click += (_, _) =>
         {
             if (_menuTarget != null) DeleteRequested?.Invoke(_menuTarget.Session);
@@ -219,6 +222,14 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void ApplyFilter()
     {
+        // Remember whether keyboard focus was on a row so reconcile can restore it if the
+        // container was recycled/moved (virtualized ListView loses focus when items shuffle).
+        var focused = XamlRoot != null ? FocusManager.GetFocusedElement(XamlRoot) : null;
+        var hadListFocus = IsFocusWithin(focused, SessionList);
+        var focusedSessionId = hadListFocus && (focused as FrameworkElement)?.DataContext is SessionRowVm focusedVm
+            ? focusedVm.SessionId
+            : null;
+
         var query = _searchQuery;
         var hits = SessionSearch.Rank(_allSessions, query);
         var desiredIds = new HashSet<string>(hits.Count, StringComparer.Ordinal);
@@ -269,10 +280,47 @@ public sealed partial class SessionSidebarView : UserControl
         var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
         if (!ReferenceEquals(SessionList.SelectedItem, selected))
         {
-            SessionList.SelectedItem = selected;
+            _syncingSelection = true;
+            try
+            {
+                SessionList.SelectedItem = selected;
+            }
+            finally
+            {
+                _syncingSelection = false;
+            }
         }
 
         UpdateEmptyState();
+
+        if (hadListFocus && focusedSessionId != null)
+        {
+            var nowFocused = XamlRoot != null ? FocusManager.GetFocusedElement(XamlRoot) : null;
+            var keep = _items.FirstOrDefault(vm => vm.SessionId == focusedSessionId);
+            if (keep != null && !IsFocusWithin(nowFocused, SessionList))
+            {
+                try
+                {
+                    SessionList.ScrollIntoView(keep);
+                    if (SessionList.ContainerFromItem(keep) is Control container)
+                    {
+                        container.Focus(FocusState.Programmatic);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
+
+    private static bool IsFocusWithin(object? focused, DependencyObject ancestor)
+    {
+        for (var cur = focused as DependencyObject; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+        }
+        return false;
     }
 
     private void UpdateEmptyState()
@@ -347,9 +395,11 @@ public sealed partial class SessionSidebarView : UserControl
         }
     }
 
-    private void SessionList_ItemClick(object sender, ItemClickEventArgs e)
+    private void SessionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (e.ClickedItem is SessionRowVm vm)
+        // Guard programmatic selection from ApplyFilter so active-session sync never re-fires a switch.
+        if (_syncingSelection) return;
+        if (SessionList.SelectedItem is SessionRowVm vm)
         {
             SessionSelected?.Invoke(vm.SessionId);
         }
