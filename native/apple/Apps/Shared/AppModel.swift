@@ -1,3 +1,4 @@
+import CoreSpotlight
 import Foundation
 import Observation
 import WebKit
@@ -46,6 +47,9 @@ final class LoginCredentials: RequestCredentials {
 @Observable
 final class AppModel {
     let settings: SettingsStore
+    let biometricLock: BiometricLockController
+    let cacheStore: any CopilotCacheStore
+    private let spotlightIndexer = SpotlightIndexer()
     // 一次运行使用固定的服务对，避免修改设置时把凭证发到另一台服务器。
     let apiURL: URL
     let webURL: URL
@@ -95,8 +99,12 @@ final class AppModel {
 
     init(settings: SettingsStore, session: URLSession = URLSession(configuration: .ephemeral),
          auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil,
+         cacheStore: (any CopilotCacheStore)? = nil,
+         biometricLock: BiometricLockController? = nil,
          notificationSink: (any AppNotificationSink)? = nil) {
         self.settings = settings
+        self.biometricLock = biometricLock ?? BiometricLockController()
+        self.cacheStore = cacheStore ?? EncryptedSQLiteCacheStore()
         apiURL = settings.apiBaseURLValue
         webURL = settings.webURLValue
         self.session = session
@@ -104,17 +112,37 @@ final class AppModel {
         // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
         let account = apiURL.absoluteString == "https://app.xlaw.top/api/v1"
             ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
-        authManager = auth ?? AuthManager(store: KeychainStore(account: account), baseURL: apiURL, session: session)
+        #if os(macOS)
+        let useDP = true
+        #else
+        let useDP = false
+        #endif
+        authManager = auth ?? AuthManager(
+            store: KeychainStore(account: account, useDataProtectionKeychain: useDP),
+            baseURL: apiURL,
+            session: session
+        )
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
         #if os(macOS)
         let center = DistributedNotificationCenter.default()
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isMacScreenLocked = true }
+            Task { @MainActor in
+                guard let self else { return }
+                self.isMacScreenLocked = true
+                self.biometricLock.noteBackgrounded(enabled: self.settings.biometricLockEnabled, immediateLock: true)
+            }
         })
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.isMacScreenLocked = false }
         })
         #endif
+        PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
+            self?.taskMonitor?.requestRefresh()
+        }
+        PushNotificationManager.shared.onRemoteRoute = { [weak self] info in
+            self?.handleNotificationTap(userInfo: info)
+        }
+        AppGroupHandoff.purgeExpired()
     }
 
     // MARK: - Session lifecycle
@@ -192,6 +220,12 @@ final class AppModel {
         isRestoring = false
         notificationSink.withdraw(notificationIDs)
         notificationIDs = []
+        biometricLock.bindAccount(nil, enabled: false)
+        spotlightIndexer.clearAll()
+        PushNotificationManager.shared.unbindAndRevoke()
+        #if os(iOS)
+        LiveActivityCoordinator.shared.endAll()
+        #endif
     }
 
     func logout() async {
@@ -302,8 +336,88 @@ final class AppModel {
         case "wechat-intake":
             requestedTab = (UUID(), true)
             requestedOpenTaskCenter = UUID()
+        case "new-chat":
+            requestedTab = (UUID(), true)
+            store?.startDraft(scope: .chat)
+        case "share-intake":
+            guard let batchID = parts.first,
+                  let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
+            requestedTab = (UUID(), true)
+            if !batch.attachments.isEmpty {
+                ingestEcosystemAttachments(batch.attachments)
+            }
+            if let text = batch.text, !text.isEmpty {
+                ingestEcosystemPrompt(text, autoSend: false)
+            }
         default:
             break
+        }
+    }
+
+    /// 供全局热键悬浮窗 / Siri 快捷指令 / macOS Services / Share Extension 统一带入提问。
+    func ingestEcosystemPrompt(_ text: String, autoSend: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let store else { return }
+        let owner = store.draftOwner
+        let existing = store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let merged = existing.isEmpty ? trimmed : existing + "\n" + trimmed
+        store.setDraftText(merged, for: owner)
+        if autoSend, store.isScopeConfirmed, !store.isStreaming, !store.isSubmitting, !store.isCreatingSession {
+            store.submit(store.intent())
+        }
+        requestedTab = (UUID(), true)
+        #if os(macOS)
+        NSApp?.activate(ignoringOtherApps: true)
+        #endif
+    }
+
+    /// 供 Share Extension / macOS Services 带入受检附件。
+    func ingestEcosystemAttachments(_ attachments: [OutgoingAttachment]) {
+        guard !attachments.isEmpty, let store else { return }
+        store.addAttachments(attachments, for: store.draftOwner)
+        requestedTab = (UUID(), true)
+        #if os(macOS)
+        NSApp?.activate(ignoringOtherApps: true)
+        #endif
+    }
+
+    func clearOfflineCache() async {
+        if let account = currentAccount {
+            await cacheStore.clear(for: account)
+        }
+        await store?.clearOfflineCache()
+    }
+
+    func spotlightSettingChanged(_ enabled: Bool) {
+        guard let accountID = monitorAccountID, let rows = store?.sessions else {
+            spotlightIndexer.clearAll()
+            return
+        }
+        spotlightIndexer.sync(sessions: rows, accountID: accountID, enabled: enabled)
+    }
+
+    func handleSpotlightActivity(_ activity: NSUserActivity) {
+        guard activity.activityType == CSSearchableItemActionType,
+              let raw = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+              let parsed = SpotlightIndexer.parseIdentifier(raw) else { return }
+        handleNotificationTap(userInfo: ["accountID": parsed.accountID, "sessionId": parsed.sessionID])
+    }
+
+    func handleHandoffActivity(_ activity: NSUserActivity) {
+        guard let route = HandoffCoordinator.extractSessionRoute(from: activity) else { return }
+        handleNotificationTap(userInfo: ["accountID": route.accountID, "sessionId": route.sessionID])
+    }
+
+    func checkForUpdates(currentVersion: String) async -> String {
+        let feedURL = webURL.appending(path: "releases/apple-appcast.json")
+        let checker = AppUpdateChecker(feedURL: feedURL, session: session)
+        switch await checker.check(currentVersion: currentVersion) {
+        case .upToDate(let current):
+            return "已是最新版本（v\(current)）"
+        case .updateAvailable(_, let release):
+            return "发现新版本 v\(release.version)"
+        case .unavailable(let reason):
+            return reason
         }
     }
 
@@ -373,9 +487,21 @@ final class AppModel {
         credentials = source
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session)
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
-        let created = CopilotStore(api: api, account: account, storage: account.isPersistent ? makeDraftStorage() : nil)
+        let activeCache: (any CopilotCacheStore)? = (account.isPersistent && settings.offlineCacheEnabled) ? cacheStore : nil
+        let created = CopilotStore(
+            api: api,
+            account: account,
+            storage: account.isPersistent ? makeDraftStorage() : nil,
+            cache: activeCache
+        )
         let monitor = TaskMonitor(api: api, account: account)
         currentAccount = account
+        biometricLock.bindAccount(account.identifier, enabled: settings.biometricLockEnabled)
+        let pushClient = APIClient(baseURL: apiURL, tokenStore: source, session: session)
+        PushNotificationManager.shared.bind(registrar: LivePushDeviceRegistrar(client: pushClient))
+        if settings.notificationsEnabled {
+            PushNotificationManager.shared.registerForRemoteNotifications()
+        }
         memoryNoteAPI = LiveMemoryNoteAPI(baseURL: apiURL, tokenStore: source, session: session)
         reviewSynthesisAPI = LiveReviewSynthesisAPI(baseURL: apiURL, tokenStore: source, session: session)
         docWorkspaceAPI = LiveDocWorkspaceAPI(baseURL: apiURL, tokenStore: source, session: session)
@@ -419,8 +545,11 @@ final class AppModel {
             monitor?.requestRefresh()
         }
         store.onTaskMutation = { [weak monitor] in monitor?.requestRefresh() }
-        store.onSessionsRefreshed = { [weak monitor] rows in
+        store.onSessionsRefreshed = { [weak self, weak monitor] rows in
             monitor?.registerSessionIDs(rows.map(\.sessionId))
+            if let self, self.loginEpoch == epoch {
+                self.spotlightIndexer.sync(sessions: rows, accountID: accountID, enabled: self.settings.spotlightIndexingEnabled)
+            }
         }
         monitor.onNotice = { [weak self] notice in
             guard let self, self.loginEpoch == epoch, self.taskMonitor === monitor,

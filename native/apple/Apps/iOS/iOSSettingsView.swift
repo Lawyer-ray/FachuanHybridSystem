@@ -1,0 +1,154 @@
+#if os(iOS)
+import SwiftUI
+import FachuanKit
+
+/// iOS 原生设置面板（补齐 iOS 端缺失的设置入口：连接、外观、Face ID 锁、离线缓存、写回门禁、更新检查与脱敏诊断导出）。
+struct iOSSettingsView: View {
+    @Bindable var settings: SettingsStore
+    let model: AppModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var cacheCleared = false
+    @State private var updateStatusText: String?
+    @State private var isCheckingUpdate = false
+    @State private var diagnosticExportURL: URL?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("API 地址", text: $settings.apiBaseURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Web 地址", text: $settings.webURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("服务器连接")
+                } footer: {
+                    Text("修改连接地址后，重新启动应用生效。不同地址的登录凭据与加密缓存相互隔离。")
+                }
+
+                Section("外观") {
+                    Picker("主题外观", selection: $settings.appearance) {
+                        Text("跟随系统").tag("system")
+                        Text("浅色").tag("light")
+                        Text("深色").tag("dark")
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Section {
+                    Toggle("任务完成与审批通知", isOn: $settings.notificationsEnabled)
+                        .onChange(of: settings.notificationsEnabled) { _, enabled in
+                            model.notificationsSettingChanged(enabled)
+                        }
+                    Toggle("切入后台时自动遮挡画面", isOn: $settings.lockOnInactive)
+                    Toggle("启用 Face ID / Touch ID 解锁", isOn: $settings.biometricLockEnabled)
+                    if settings.biometricLockEnabled {
+                        Picker("后台锁定超时", selection: $settings.biometricLockTimeoutMinutes) {
+                            Text("立即锁定").tag(0)
+                            Text("1 分钟").tag(1)
+                            Text("5 分钟").tag(5)
+                            Text("15 分钟").tag(15)
+                        }
+                    }
+                    Toggle("允许 Spotlight 索引会话标题", isOn: $settings.spotlightIndexingEnabled)
+                        .onChange(of: settings.spotlightIndexingEnabled) { _, enabled in
+                            model.spotlightSettingChanged(enabled)
+                        }
+                } header: {
+                    Text("通知与隐私安全")
+                } footer: {
+                    Text("Spotlight 索引仅包含标题、不含对话正文，退登时自动清空。")
+                }
+
+                Section {
+                    Toggle("启用本地加密离线缓存", isOn: $settings.offlineCacheEnabled)
+                    Button(role: .destructive) {
+                        Task {
+                            await model.clearOfflineCache()
+                            cacheCleared = true
+                        }
+                    } label: {
+                        HStack {
+                            Text("清除本地加密缓存")
+                            Spacer()
+                            if cacheCleared {
+                                Text("已清除").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("离线与缓存")
+                } footer: {
+                    Text("使用每账号独立 AES-256-GCM 密钥在本地加密存储最近会话与历史页，方便高铁与法庭弱网离线查阅。")
+                }
+
+                Section {
+                    Toggle("允许候选稿经确认后写回原 DOCX", isOn: $settings.docWriteBackEnabled)
+                } header: {
+                    Text("文书工作区")
+                } footer: {
+                    Text("默认关闭。开启后仍须通过文件锚、base_mtime 乐观锁与冲突检查，并逐次人工确认。")
+                }
+
+                Section("诊断与版本") {
+                    Toggle("启动时自动检查更新", isOn: $settings.autoCheckUpdates)
+                    Button {
+                        Task { await checkUpdates() }
+                    } label: {
+                        HStack {
+                            Text("检查新版本")
+                            Spacer()
+                            if isCheckingUpdate {
+                                ProgressView()
+                            } else if let updateStatusText {
+                                Text(updateStatusText).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .disabled(isCheckingUpdate)
+
+                    if let url = diagnosticExportURL {
+                        ShareLink(item: url) {
+                            Label("分享脱敏诊断包（JSON）", systemImage: "square.and.arrow.up")
+                        }
+                    } else {
+                        Button("生成脱敏诊断包") {
+                            prepareDiagnosticBundle()
+                        }
+                    }
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func checkUpdates() async {
+        isCheckingUpdate = true
+        defer { isCheckingUpdate = false }
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let status = await model.checkForUpdates(currentVersion: version)
+        updateStatusText = status
+    }
+
+    private func prepareDiagnosticBundle() {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        guard let data = try? DiagnosticLogStore.shared.exportJSON(appVersion: version) else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fachuan-diagnostics-\(Int(Date().timeIntervalSince1970)).json")
+        if (try? data.write(to: url, options: .atomic)) != nil {
+            diagnosticExportURL = url
+        }
+    }
+}
+#endif

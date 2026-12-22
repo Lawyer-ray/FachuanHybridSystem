@@ -1,0 +1,187 @@
+import Foundation
+
+/// App Group 跨扩展交接（iOS Share Extension / macOS Services → 主 App）。
+///
+/// 共享扩展将用户从微信/邮件/Safari 分享的文本或材料暂存到 App Group 私有目录，
+/// 通过 `fachuan://share-intake/<batchID>` 唤起主 App，主 App 导入草稿后立即销毁暂存批次。
+public enum AppGroupHandoff {
+    public static let suiteName = "group.top.xlaw.fachuan"
+    public static let inboxFolderName = "SharedInbox"
+
+    public struct SharedFileItem: Codable, Equatable, Sendable {
+        public let storedName: String
+        public let originalFilename: String
+        public let mime: String
+        public let byteCount: Int
+
+        public init(storedName: String, originalFilename: String, mime: String, byteCount: Int) {
+            self.storedName = storedName
+            self.originalFilename = originalFilename
+            self.mime = mime
+            self.byteCount = byteCount
+        }
+    }
+
+    public struct SharedBatchManifest: Codable, Equatable, Sendable {
+        public let batchID: String
+        public let createdAt: Date
+        public let text: String?
+        public let files: [SharedFileItem]
+
+        public init(batchID: String, createdAt: Date = Date(), text: String?, files: [SharedFileItem]) {
+            self.batchID = batchID
+            self.createdAt = createdAt
+            self.text = text
+            self.files = files
+        }
+    }
+
+    public struct LoadedBatch: Sendable {
+        public let batchID: String
+        public let text: String?
+        public let attachments: [OutgoingAttachment]
+
+        public init(batchID: String, text: String?, attachments: [OutgoingAttachment]) {
+            self.batchID = batchID
+            self.text = text
+            self.attachments = attachments
+        }
+    }
+
+    public static func defaultContainerURL() -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
+    }
+
+    /// 校验批次 ID 仅允许 UUID / 字母数字与连字符，杜绝目录穿越。
+    public static func isValidBatchID(_ id: String) -> Bool {
+        guard !id.isEmpty, id.count <= 64 else { return false }
+        return id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+    }
+
+    /// 清洗文件名：仅保留末段且去除控制字符。
+    public static func sanitizedFilename(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if base.isEmpty || base == "." || base == ".." {
+            return "shared-file.bin"
+        }
+        return base
+    }
+
+    /// 扩展侧写入一个共享批次，返回可传入 `fachuan://share-intake/<batchID>` 的批次 ID。
+    @discardableResult
+    public static func stageBatch(
+        text: String?,
+        attachments: [OutgoingAttachment],
+        containerURL: URL? = defaultContainerURL()
+    ) throws -> String {
+        guard let root = containerURL else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let batchID = UUID().uuidString.lowercased()
+        let dir = root
+            .appending(path: inboxFolderName, directoryHint: .isDirectory)
+            .appending(path: batchID, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        var items: [SharedFileItem] = []
+        for (idx, att) in attachments.prefix(10).enumerated() {
+            guard !att.data.isEmpty, att.data.count <= DraftAttachment.maxBytes else { continue }
+            let cleanName = sanitizedFilename(att.filename)
+            let ext = URL(fileURLWithPath: cleanName).pathExtension.lowercased()
+            guard ext.isEmpty || DraftAttachment.allowedExtensions.contains(ext) else { continue }
+            let stored = "item-\(idx)-\(UUID().uuidString.prefix(8))"
+            let fileURL = dir.appending(path: stored)
+            #if os(iOS)
+            try att.data.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            #else
+            try att.data.write(to: fileURL, options: [.atomic])
+            #endif
+            items.append(SharedFileItem(
+                storedName: stored,
+                originalFilename: cleanName,
+                mime: att.mime,
+                byteCount: att.data.count
+            ))
+        }
+
+        let trimmedText = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let manifest = SharedBatchManifest(
+            batchID: batchID,
+            text: (trimmedText?.isEmpty == false) ? trimmedText : nil,
+            files: items
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(manifest)
+        let manifestURL = dir.appending(path: "manifest.json")
+        #if os(iOS)
+        try data.write(to: manifestURL, options: [.atomic, .completeFileProtection])
+        #else
+        try data.write(to: manifestURL, options: [.atomic])
+        #endif
+        return batchID
+    }
+
+    /// 主 App 读取并立即销毁指定批次（一次消费，不残留敏感材料）。
+    public static func consumeBatch(
+        batchID: String,
+        containerURL: URL? = defaultContainerURL()
+    ) -> LoadedBatch? {
+        guard isValidBatchID(batchID), let root = containerURL else { return nil }
+        let dir = root
+            .appending(path: inboxFolderName, directoryHint: .isDirectory)
+            .appending(path: batchID, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let manifestURL = dir.appending(path: "manifest.json")
+        guard let manifestData = try? Data(contentsOf: manifestURL) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        guard let manifest = try? decoder.decode(SharedBatchManifest.self, from: manifestData) else {
+            return nil
+        }
+
+        var loaded: [OutgoingAttachment] = []
+        for item in manifest.files {
+            guard !item.storedName.contains("/"), !item.storedName.contains("..") else { continue }
+            let fileURL = dir.appending(path: item.storedName)
+            guard let data = try? Data(contentsOf: fileURL),
+                  !data.isEmpty,
+                  data.count <= DraftAttachment.maxBytes else { continue }
+            loaded.append(OutgoingAttachment(
+                filename: sanitizedFilename(item.originalFilename),
+                mime: item.mime,
+                data: data
+            ))
+        }
+        return LoadedBatch(batchID: manifest.batchID, text: manifest.text, attachments: loaded)
+    }
+
+    /// 清理超过 24 小时未被消费的过期共享批次。
+    public static func purgeExpired(
+        olderThan seconds: TimeInterval = 86_400,
+        containerURL: URL? = defaultContainerURL()
+    ) {
+        guard let root = containerURL else { return }
+        let inbox = root.appending(path: inboxFolderName, directoryHint: .isDirectory)
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: inbox,
+            includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-seconds)
+        for child in children {
+            let values = try? child.resourceValues(forKeys: [.contentModificationDateKey])
+            if let modified = values?.contentModificationDate, modified < cutoff {
+                try? FileManager.default.removeItem(at: child)
+            }
+        }
+    }
+}

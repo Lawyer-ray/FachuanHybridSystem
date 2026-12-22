@@ -45,7 +45,28 @@
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>用于从相册选择案件材料或附件，上传给法穿 Bot。</string>
 	<key>NSCameraUsageDescription</key>
-	<string>用于拍摄案件材料或附件，上传给法穿 Bot。</string>
+	<string>用于扫描纸质合同、传票与证据材料，自动纠偏后上传给法穿 Bot。</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于通过 Face ID 保护您的案件对话与文书草稿隐私。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将口述案情与审查指令转为文字输入法穿 Bot。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于语音听写输入案件问题与审查要求。</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>top.xlaw.fachuan.refresh</string>
+	</array>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>top.xlaw.fachuan.view-session</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>remote-notification</string>
+	</array>
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>

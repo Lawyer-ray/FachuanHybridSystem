@@ -14,25 +14,51 @@ public struct KeychainStore: Sendable {
 
     public let service: String
     public let account: String
+    /// 启用 Apple Data Protection Keychain（macOS 签名/沙盒环境消除旧版钥匙串授权弹窗；
+    /// iOS 始终为 Data Protection；未签名 CLI/单测环境传 false 避免 errSecMissingEntitlement）。
+    public let useDataProtectionKeychain: Bool
 
-    public init(service: String = KeychainStore.defaultService, account: String = KeychainStore.defaultAccount) {
+    public init(
+        service: String = KeychainStore.defaultService,
+        account: String = KeychainStore.defaultAccount,
+        useDataProtectionKeychain: Bool = false
+    ) {
         self.service = service
         self.account = account
+        self.useDataProtectionKeychain = useDataProtectionKeychain
     }
 
-    private var baseQuery: [String: Any] {
-        // 统一走默认 keychain（iOS = Data Protection keychain；macOS = login keychain）。
-        // 实测 macOS 上带 kSecUseDataProtectionKeychain 时，无对应 entitlement 的
-        // 未签名 CLI/测试会报 errSecMissingEntitlement(-34018)，所以不加。
-        [
+    private func queryDictionary(dataProtection: Bool) -> [String: Any] {
+        var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
+        #if os(macOS)
+        if dataProtection {
+            q[kSecUseDataProtectionKeychain as String] = true
+        }
+        #endif
+        return q
+    }
+
+    private var baseQuery: [String: Any] {
+        queryDictionary(dataProtection: useDataProtectionKeychain)
     }
 
     public func load() -> TokenPair? {
-        var query = baseQuery
+        if let pair = load(query: baseQuery) { return pair }
+        #if os(macOS)
+        // 兼容升级路径：开启 Data Protection Keychain 后首次读取若未命中，回读旧 login keychain。
+        if useDataProtectionKeychain {
+            return load(query: queryDictionary(dataProtection: false))
+        }
+        #endif
+        return nil
+    }
+
+    private func load(query base: [String: Any]) -> TokenPair? {
+        var query = base
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
@@ -49,18 +75,28 @@ public struct KeychainStore: Sendable {
             throw KeychainStoreError.encodingFailed
         }
 
+        do {
+            try save(data, query: baseQuery)
+        } catch KeychainStoreError.unexpectedStatus(errSecMissingEntitlement) where useDataProtectionKeychain {
+            // 未签名/无 entitlement 运行时（如本地 Debug 无签名构建）自动回退，不阻塞登录。
+            FachuanLog.record(.auth, level: .warning, event: "keychain_dp_fallback_missing_entitlement")
+            try save(data, query: queryDictionary(dataProtection: false))
+        }
+    }
+
+    private func save(_ data: Data, query base: [String: Any]) throws {
         let updateAttributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
         let updateStatus = SecItemUpdate(
-            baseQuery as CFDictionary,
+            base as CFDictionary,
             updateAttributes as CFDictionary
         )
         if updateStatus == errSecSuccess { return }
 
         if updateStatus == errSecItemNotFound {
-            var addQuery = baseQuery
+            var addQuery = base
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
@@ -74,5 +110,10 @@ public struct KeychainStore: Sendable {
 
     public func clear() {
         SecItemDelete(baseQuery as CFDictionary)
+        #if os(macOS)
+        if useDataProtectionKeychain {
+            SecItemDelete(queryDictionary(dataProtection: false) as CFDictionary)
+        }
+        #endif
     }
 }

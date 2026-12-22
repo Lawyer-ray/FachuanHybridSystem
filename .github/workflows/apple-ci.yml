@@ -27,16 +27,22 @@ jobs:
       - name: Ensure xcodegen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
 
-      - name: FachuanKit tests (swift test)
+      - name: FachuanKit tests (swift test — XCTest + Swift Testing)
         working-directory: native/apple/FachuanKit
         run: swift test
 
-      - name: Build macOS app (FachuanMac)
+      - name: Generate Xcode project
         working-directory: native/apple
-        run: |
-          xcodegen generate
-          xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+        run: xcodegen generate
 
-      - name: Test Bot account and draft isolation (no app host)
+      - name: Build macOS app (FachuanMac, Swift 6)
+        working-directory: native/apple
+        run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Build iOS app + Share & Widget extensions (Fachuan, Swift 6)
+        working-directory: native/apple
+        run: xcodebuild -project Fachuan.xcodeproj -scheme Fachuan -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
+
+      - name: Test Bot account, biometric, cache, and draft isolation (no app host)
         working-directory: native/apple
         run: xcodebuild -project Fachuan.xcodeproj -scheme FachuanBotTests -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test

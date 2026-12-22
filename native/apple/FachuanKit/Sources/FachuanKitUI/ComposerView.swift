@@ -2,13 +2,14 @@
 // 中文输入法 PIT-006：不把裸 Enter 当发送（iOS 只点按钮；macOS 用 ⌘↩）。
 // 菜单打开时 Enter 归菜单（选中高亮项）、上下键移动、Esc 关闭——裸 Enter 仍不会发送。
 import SwiftUI
-import Combine
+import Observation
 import UniformTypeIdentifiers
 import Network
 import FachuanKit
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
+import PhotosUI
 import UIKit
 #endif
 
@@ -63,7 +64,14 @@ public struct ComposerView: View {
     @State private var editorSelection = ComposerSelection.zero
     @State private var editorHeight: CGFloat = 22
     @State private var editorBridge = ComposerEditorBridge()
-    @StateObject private var reachability = ComposerReachability()
+    @State private var reachability = ComposerReachability()
+    @State private var dictation = SpeechDictationController()
+    @State private var sendHapticTick = 0
+    #if os(iOS)
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var showDocumentScanner = false
+    @State private var scannerNotice: String?
+    #endif
 
     public init(
         text: Binding<String>,
@@ -155,9 +163,14 @@ public struct ComposerView: View {
 
     /// 按钮与 ⌘↩ 只表达意图。校验、快照交接和失败恢复都由同一个所有者处理。
     private func submit() {
+        if dictation.isRecording { dictation.stop() }
         if isStreaming {
-            if canSteerNow { onSubmit(.steer) }
+            if canSteerNow {
+                sendHapticTick &+= 1
+                onSubmit(.steer)
+            }
         } else if canSend {
+            sendHapticTick &+= 1
             onSubmit(bgMode ? .background : .message)
         }
     }
@@ -180,9 +193,36 @@ public struct ComposerView: View {
         .onChange(of: reachability.isOffline) { _, _ in refreshMenus() }
         .onChange(of: mentionDraftGeneration) { _, _ in queryGate.invalidate(); refreshMenus() }
         .onDisappear {
+            dictation.stop()
             mentionQueryTask?.cancel()
             queryGate.invalidate()
         }
+        #if os(iOS)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: sendHapticTick)
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let batch = items
+            pickedPhotos = []
+            loadPickedPhotos(batch)
+        }
+        .fullScreenCover(isPresented: $showDocumentScanner) {
+            DocumentScannerSheet(
+                onScanned: { attachment in
+                    showDocumentScanner = false
+                    scannerNotice = nil
+                    onPasteAttachment?(attachment)
+                },
+                onError: { message in
+                    showDocumentScanner = false
+                    scannerNotice = message
+                },
+                onCancel: {
+                    showDocumentScanner = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        #endif
         .background { EmptyView() }
         #if os(macOS)
         // 保留 SwiftUI 级粘贴兜底（如编辑器外聚焦时），主路径已由 ComposerNSTextView.paste(_:) 拦截。
@@ -620,6 +660,10 @@ public struct ComposerView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 4) {
                     attachmentButtons
+                    #if os(iOS)
+                    iosCaptureButtons
+                    #endif
+                    voiceDictationButton
                     agentMenu
                     modelMenu
                     thinkingMenu
@@ -639,6 +683,71 @@ public struct ComposerView: View {
             actionButton
         }
     }
+
+    private var voiceDictationButton: some View {
+        Button {
+            dictation.toggle(currentText: text) { transcript in
+                text = transcript
+            }
+        } label: {
+            Image(systemName: dictation.isRecording ? "mic.fill" : "mic")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(dictation.isRecording ? FachuanColor.statusRedFg : FachuanColor.mutedForeground)
+                .frame(width: 24, height: 24)
+                .background(
+                    dictation.isRecording ? FachuanColor.statusRedBg : Color.clear,
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled || isStreaming)
+        .accessibilityLabel(dictation.isRecording ? "停止语音听写" : "语音听写")
+        .help(dictation.isRecording ? "点击停止语音听写" : "语音听写输入（优先端侧离线识别）")
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var iosCaptureButtons: some View {
+        if onPasteAttachment != nil {
+            PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 5, matching: .images) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(controlsDisabled)
+            .accessibilityLabel("从相册选择图片")
+
+            if DocumentScannerSheet.isSupported {
+                Button {
+                    showDocumentScanner = true
+                } label: {
+                    Image(systemName: "doc.viewfinder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .disabled(controlsDisabled)
+                .accessibilityLabel("扫描纸质合同或证据")
+            }
+        }
+    }
+
+    private func loadPickedPhotos(_ items: [PhotosPickerItem]) {
+        guard let onPasteAttachment else { return }
+        Task { @MainActor in
+            for (idx, item) in items.enumerated() {
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      !data.isEmpty,
+                      data.count <= DraftAttachment.maxBytes else { continue }
+                let filename = "photo-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg"
+                onPasteAttachment(OutgoingAttachment(filename: filename, mime: "image/jpeg", data: data))
+            }
+        }
+    }
+    #endif
 
     private func pillLabel(_ text: String, icon: String? = nil) -> some View {
         HStack(spacing: 3) {
@@ -1009,15 +1118,18 @@ public struct ComposerView: View {
 
 // MARK: - 原生输入适配（PIT-006）
 
-/// 菜单态/离线态的轻量观察；只影响 `@` 查询提示，不参与发送校验。
-final class ComposerReachability: ObservableObject, @unchecked Sendable {
-    @Published private(set) var isOffline = false
+/// 菜单态/离线态的轻量观察（Swift 6 Observation）；只影响 `@` 查询提示，不参与发送校验。
+@MainActor
+@Observable
+final class ComposerReachability {
+    private(set) var isOffline = false
+    @ObservationIgnored
     private let monitor = NWPathMonitor()
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let offline = path.status != .satisfied
-            DispatchQueue.main.async {
+            Task { @MainActor [weak self] in
                 guard let self, self.isOffline != offline else { return }
                 self.isOffline = offline
             }

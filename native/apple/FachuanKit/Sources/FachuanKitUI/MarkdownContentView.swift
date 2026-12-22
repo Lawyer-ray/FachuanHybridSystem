@@ -14,16 +14,20 @@ public struct MarkdownContentView: View {
     /// 消息稳定 ID：接入 `MarkdownRenderCache`，流式追加时复用已闭合块。
     public let stableID: String?
     public let onCitationTap: ((Int) -> Void)?
+    /// 跨段落划词右键/菜单「引用选段到输入框」回调（流式完成后启用统一 TextKit 文本视图）。
+    public let onQuoteSelection: ((String) -> Void)?
 
     @Environment(\.markdownRenderCache) private var renderCache
 
     public init(text: String, citations: [Citation] = [], streaming: Bool = false,
-                stableID: String? = nil, onCitationTap: ((Int) -> Void)? = nil) {
+                stableID: String? = nil, onCitationTap: ((Int) -> Void)? = nil,
+                onQuoteSelection: ((String) -> Void)? = nil) {
         self.text = text
         self.citations = citations
         self.streaming = streaming
         self.stableID = stableID
         self.onCitationTap = onCitationTap
+        self.onQuoteSelection = onQuoteSelection
     }
 
     private var knownCitations: Set<Int> {
@@ -34,8 +38,27 @@ public struct MarkdownContentView: View {
         let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
         let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                blockView(block, blockIndex: index)
+            if !streaming, onQuoteSelection != nil {
+                ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .prose(let slice):
+                        SelectableMarkdownView(
+                            attributedText: UnifiedMarkdownDocumentBuilder.build(
+                                blocks: slice,
+                                knownCitations: knownCitations
+                            ),
+                            knownCitations: knownCitations,
+                            onCitationTap: onCitationTap,
+                            onQuoteSelection: onQuoteSelection
+                        )
+                    case .card(let block, let index):
+                        blockView(block, blockIndex: index)
+                    }
+                }
+            } else {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                    blockView(block, blockIndex: index)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -49,6 +72,33 @@ public struct MarkdownContentView: View {
             if let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme) { return .systemAction }
             return .discarded
         })
+    }
+
+    private enum RenderSegment {
+        case prose([MarkdownBlock])
+        case card(MarkdownBlock, Int)
+    }
+
+    /// 把连续的段落/标题/列表/引用/公式合为统一可跨段拖选段，保留代码卡与表格卡的独立交互。
+    private static func groupedSegments(_ blocks: [MarkdownBlock]) -> [RenderSegment] {
+        var result: [RenderSegment] = []
+        var buffer: [MarkdownBlock] = []
+        for (idx, block) in blocks.enumerated() {
+            switch block {
+            case .code, .table:
+                if !buffer.isEmpty {
+                    result.append(.prose(buffer))
+                    buffer.removeAll(keepingCapacity: true)
+                }
+                result.append(.card(block, idx))
+            default:
+                buffer.append(block)
+            }
+        }
+        if !buffer.isEmpty {
+            result.append(.prose(buffer))
+        }
+        return result
     }
 
     @ViewBuilder
@@ -88,9 +138,7 @@ public struct MarkdownContentView: View {
                     .accessibilityLabel("复制代码")
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(content)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(FachuanColor.foreground)
+                    Text(MarkdownSyntaxHighlighter.highlight(content, language: language))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -104,18 +152,26 @@ public struct MarkdownContentView: View {
 
         case .bullet(let items):
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(Array(items.enumerated()), id: \.offset) { _, rawItem in
+                    let parsed = ParsedListItem.parse(rawItem)
                     HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
-                        Text("•")
-                            .font(FachuanType.body)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                        Text(inline(item))
+                        if let checked = parsed.taskChecked {
+                            Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 12))
+                                .foregroundStyle(checked ? FachuanColor.statusGreenFg : FachuanColor.mutedForeground)
+                        } else {
+                            Text(parsed.indentLevel == 0 ? "•" : "◦")
+                                .font(FachuanType.body)
+                                .foregroundStyle(FachuanColor.mutedForeground)
+                        }
+                        Text(inline(parsed.text))
                             .font(FachuanType.body)
                             .foregroundStyle(FachuanColor.foreground)
                             .lineSpacing(4)
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    .padding(.leading, CGFloat(parsed.indentLevel) * 14)
                 }
             }
 
@@ -148,6 +204,17 @@ public struct MarkdownContentView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+        case .math(let formula):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(formula)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .textSelection(.enabled)
+            }
+            .padding(FachuanSpacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FachuanColor.muted.opacity(0.6), in: RoundedRectangle(cornerRadius: FachuanRadius.card))
 
         case .divider:
             Rectangle()
@@ -269,6 +336,7 @@ enum MarkdownBlock: Equatable {
     case bullet([String])
     case numbered([String])
     case quote(String)
+    case math(String)
     case divider
 }
 
@@ -468,14 +536,55 @@ enum MarkdownParser {
                 continue
             }
 
-            // 无序列表
+            // 块级公式 $$ ... $$
+            if trimmed.hasPrefix("$$") {
+                let start = index
+                if trimmed.count > 4, trimmed.hasSuffix("$$") {
+                    let inner = String(trimmed.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+                    blocks.append(MarkdownParsedBlock(
+                        block: .math(inner),
+                        startLine: lineOffset + start,
+                        endLine: lineOffset + index + 1
+                    ))
+                    index += 1
+                    continue
+                }
+                var body: [String] = []
+                let rest = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
+                if !rest.isEmpty { body.append(rest) }
+                index += 1
+                var closed = false
+                while index < lines.count {
+                    let candidateTrimmed = lines[index].trimmingCharacters(in: .whitespaces)
+                    if candidateTrimmed.hasSuffix("$$") {
+                        let before = String(candidateTrimmed.dropLast(2)).trimmingCharacters(in: .whitespaces)
+                        if !before.isEmpty { body.append(before) }
+                        index += 1
+                        closed = true
+                        break
+                    }
+                    body.append(lines[index])
+                    index += 1
+                }
+                blocks.append(MarkdownParsedBlock(
+                    block: .math(body.joined(separator: "\n")),
+                    startLine: lineOffset + start,
+                    endLine: lineOffset + index,
+                    closedFence: closed
+                ))
+                continue
+            }
+
+            // 无序列表（保留缩进深度以支持嵌套列表与 GFM 任务复选框）
             if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") {
                 let start = index
                 var items: [String] = []
                 while index < lines.count {
-                    let candidate = lines[index].trimmingCharacters(in: .whitespaces)
+                    let rawLine = lines[index]
+                    let leadingSpaces = rawLine.prefix(while: { $0 == " " || $0 == "\t" })
+                    let candidate = rawLine.dropFirst(leadingSpaces.count)
                     guard candidate.hasPrefix("- ") || candidate.hasPrefix("* ") || candidate.hasPrefix("+ ") else { break }
-                    items.append(String(candidate.dropFirst(2)))
+                    items.append(String(leadingSpaces) + String(candidate.dropFirst(2)))
                     index += 1
                 }
                 blocks.append(MarkdownParsedBlock(

@@ -179,20 +179,35 @@ public struct APIClient: Sendable {
     }
 
     func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
+        let signpost = FachuanLog.beginInterval("api_request")
+        let started = ContinuousClock.now
+        defer { FachuanLog.endInterval("api_request", signpost) }
+
         var attempt = try await authorizedRequest(request)
         var (data, http) = try await perform(attempt)
 
         if http.statusCode == 401 {
+            FachuanLog.record(.auth, level: .info, event: "api_401_refresh_retry", metadata: [
+                "method": request.httpMethod ?? "GET"
+            ])
             // refresh 轮换 + 黑名单：只由 TokenStore 单飞刷新一次，然后原样重放一次。
             let refreshed = try await tokenStore.refreshTokens()
             attempt = authorizedRequest(request, accessToken: refreshed.access)
             (data, http) = try await perform(attempt)
             if http.statusCode == 401 {
+                FachuanLog.record(.auth, level: .warning, event: "api_401_after_refresh")
                 throw FachuanAPIError.unauthorized
             }
         }
 
+        let elapsedMs = Int((ContinuousClock.now - started).components.seconds * 1000)
+            + Int((ContinuousClock.now - started).components.attoseconds / 1_000_000_000_000_000)
         guard (200..<300).contains(http.statusCode) else {
+            FachuanLog.record(.net, level: .warning, event: "api_http_error", metadata: [
+                "method": request.httpMethod ?? "GET",
+                "status": "\(http.statusCode)",
+                "ms": "\(elapsedMs)"
+            ])
             throw FachuanAPIError.http(
                 status: http.statusCode,
                 body: String(decoding: data.prefix(2000), as: UTF8.self)
@@ -201,6 +216,11 @@ public struct APIClient: Sendable {
         do {
             return try FachuanJSON.decoder().decode(T.self, from: data)
         } catch {
+            FachuanLog.record(.net, level: .error, event: "api_decode_failed", metadata: [
+                "method": request.httpMethod ?? "GET",
+                "status": "\(http.statusCode)",
+                "bytes": "\(data.count)"
+            ])
             throw FachuanAPIError.decoding("响应解析失败：\(error.localizedDescription)")
         }
     }

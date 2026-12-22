@@ -43,6 +43,34 @@
 	<string>NSApplication</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将口述案情与审查指令转为文字输入法穿 Bot。</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于语音听写输入案件问题与审查要求。</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>top.xlaw.fachuan.view-session</string>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>发送到法穿SI Copilot 审阅</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>handleFachuanService</string>
+			<key>NSPortName</key>
+			<string>FachuanMac</string>
+			<key>NSSendTypes</key>
+			<array>
+				<string>NSStringPboardType</string>
+				<string>public.utf8-plain-text</string>
+				<string>public.file-url</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

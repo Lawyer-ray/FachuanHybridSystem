@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 
 /// 通知投递出口：生产走 `UNUserNotificationCenter`，测试注入替身验证授权/去重/撤回。
-protocol AppNotificationSink {
+protocol AppNotificationSink: Sendable {
     func requestAuthorization() async
     func post(title: String, body: String, identifier: String, userInfo: [String: String])
     func withdraw(_ identifiers: [String])
@@ -12,7 +12,7 @@ protocol AppNotificationSink {
 ///
 /// 只在用户开着「系统通知」开关时由 `AppModel` 闸控后调用；
 /// 授权被拒 / 通知发送失败一律静默——提醒只是增强，不能打断主流程。
-final class SystemNotificationSink: AppNotificationSink {
+final class SystemNotificationSink: AppNotificationSink, @unchecked Sendable {
     /// 请求通知授权（已授权/已拒绝时系统会立即返回，不弹窗）。
     func requestAuthorization() async {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
@@ -39,7 +39,7 @@ final class SystemNotificationSink: AppNotificationSink {
 }
 
 /// 通知点击转发：只把 userInfo 交给 AppModel 校验账号/会话所有权后导航，不直接审批或执行。
-final class NotificationTapDelegate: NSObject, UNUserNotificationCenterDelegate {
+final class NotificationTapDelegate: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
         var strings: [String: String] = [:]
