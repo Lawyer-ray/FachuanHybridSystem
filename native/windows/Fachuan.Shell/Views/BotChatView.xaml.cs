@@ -913,6 +913,7 @@ public sealed partial class BotChatView : UserControl
                 },
             });
             var reasonBox = new TextBox { PlaceholderText = "拒绝理由（可选）" };
+            AutomationProperties.SetName(reasonBox, "拒绝理由（可选）");
             panel.Children.Add(reasonBox);
 
             var dialog = new ContentDialog
@@ -991,6 +992,7 @@ public sealed partial class BotChatView : UserControl
                     else
                     {
                         radio = new RadioButtons { MaxColumns = 1 };
+                        AutomationProperties.SetName(radio, spec.Question);
                         foreach (var option in spec.Options)
                         {
                             radio.Items.Add(OptionDisplay(option));
@@ -1003,6 +1005,7 @@ public sealed partial class BotChatView : UserControl
                 if (spec.AllowFreeform)
                 {
                     free = new TextBox { PlaceholderText = "自由文本回答" };
+                    AutomationProperties.SetName(free, "自由文本回答");
                     panel.Children.Add(free);
                 }
 
@@ -1010,6 +1013,7 @@ public sealed partial class BotChatView : UserControl
                 if (spec.AllowComment)
                 {
                     comment = new TextBox { PlaceholderText = "补充说明（可选）" };
+                    AutomationProperties.SetName(comment, "补充说明（可选）");
                     panel.Children.Add(comment);
                 }
 

@@ -492,6 +492,8 @@ public sealed class MessageRowFactory
             BorderThickness = new Thickness(0),
             Padding = new Thickness(2, 2, 2, 2),
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(header, summary);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(header, "展开或折叠工具调用详情");
         header.Click += (_, _) =>
         {
             expanded = !expanded;
@@ -534,6 +536,7 @@ public sealed class MessageRowFactory
                     },
                 },
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, $"来源 K{citation.CiteNo} {CitationView.DisplayName(citation)}");
             btn.Click += (_, _) => _callbacks.OnOpenCitation(citation);
             row.Children.Add(btn);
         }
