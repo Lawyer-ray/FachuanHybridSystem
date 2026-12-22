@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
         _devLogin = Environment.GetEnvironmentVariable("FACHUAN_DEV_LOGIN");
 
         ServerBox.Text = _apiBaseUrl;
-        WebUrlLabel.Text = _webUrl;
+        _sessionSubtitle = "";
         RootGrid.RequestedTheme = LoadAppearance() switch
         {
             1 => ElementTheme.Light,
@@ -542,7 +542,6 @@ public sealed partial class MainWindow : Window
         BotTabButton.Visibility = Visibility.Collapsed;
         WebTabButton.Visibility = Visibility.Collapsed;
         StreamingIndicator.Visibility = Visibility.Collapsed;
-        WebLogoutButton.Visibility = Visibility.Collapsed;
     }
 
     private void EnterMain(LawyerUser user)
@@ -566,13 +565,17 @@ public sealed partial class MainWindow : Window
         return t.Length == 0 ? "律" : t[..1].ToUpperInvariant();
     }
 
+    private string _sessionSubtitle = "";
+
     private void ShowBotTab()
     {
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
         WebPanel.Visibility = Visibility.Collapsed;
-        WebLogoutButton.Visibility = Visibility.Collapsed;
+        // The Bot tab owns the session sidebar, so the pane toggle belongs to it only.
+        AppTitleBar.IsPaneToggleButtonVisible = true;
+        try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
     }
 
     private void ShowWebTab()
@@ -581,7 +584,10 @@ public sealed partial class MainWindow : Window
         WebTabButton.IsChecked = true;
         BotPanel.Visibility = Visibility.Collapsed;
         WebPanel.Visibility = Visibility.Visible;
-        WebLogoutButton.Visibility = _user != null ? Visibility.Visible : Visibility.Collapsed;
+        // Web tab has no native sidebar; hide the hamburger and clear the session subtitle
+        // (same as macOS, where the tab switcher is the only chrome around the WKWebView).
+        AppTitleBar.IsPaneToggleButtonVisible = false;
+        try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
         _ = EnsureWebAsync();
     }
 
@@ -752,7 +758,11 @@ public sealed partial class MainWindow : Window
             ? "新会话"
             : (string.IsNullOrEmpty(current.Title) ? "新会话" : current.Title);
         SessionTitle.Text = sessionTitle;
-        try { AppTitleBar.Subtitle = TitleBarSubtitle(sessionTitle); } catch (Exception) { }
+        _sessionSubtitle = TitleBarSubtitle(sessionTitle);
+        if (BotPanel.Visibility == Visibility.Visible)
+        {
+            try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
+        }
     }
 
     private FrameworkElement BuildSessionRow(AgentSession session, bool active)
@@ -2360,7 +2370,8 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception e)
         {
-            WebUrlLabel.Text = $"WebView2 初始化失败：{e.Message}";
+            WebErrorLabel.Text = $"WebView2 初始化失败：{e.Message}";
+            WebErrorPanel.Visibility = Visibility.Visible;
         }
     }
 
