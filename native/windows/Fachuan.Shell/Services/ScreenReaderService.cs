@@ -217,6 +217,10 @@ public static class ScreenReaderService
             {
                 _lastText = text;
                 _lastAtMs = Environment.TickCount64;
+                if (AppDiagnostics.Enabled)
+                {
+                    AppLogger.Info("a11y", $"announce urgent={urgent} channel=notification len={text.Length}");
+                }
                 return;
             }
 
@@ -229,6 +233,10 @@ public static class ScreenReaderService
             var peer = FrameworkElementAutomationPeer.FromElement(region)
                 ?? FrameworkElementAutomationPeer.CreatePeerForElement(region);
             peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+            if (AppDiagnostics.Enabled)
+            {
+                AppLogger.Info("a11y", $"announce urgent={urgent} channel=liveregion len={text.Length}");
+            }
             _lastText = text;
             _lastAtMs = Environment.TickCount64;
         }

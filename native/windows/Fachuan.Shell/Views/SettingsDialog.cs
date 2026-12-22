@@ -250,7 +250,12 @@ public static class SettingsDialog
                 updateStatus.Text = "未配置更新源（FACHUAN_UPDATE_MANIFEST_URL）";
                 return;
             }
-            checkUpdateBtn.IsEnabled = false;
+            // Keep the button enabled (disabling drops focus for keyboard/screen-reader users);
+            // guard re-entry with a local flag instead and reflect busy state via text + Name.
+            if (checkUpdateBtn.Tag as string == "busy") return;
+            checkUpdateBtn.Tag = "busy";
+            checkUpdateBtn.Content = "检查中…";
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(checkUpdateBtn, "正在检查更新");
             updateStatus.Text = "正在检查更新…";
             ScreenReaderService.Announce("正在检查更新");
             try
@@ -270,7 +275,15 @@ public static class SettingsDialog
                 };
                 openReleaseBtn.Tag = r.DownloadUrl;
                 openReleaseBtn.Visibility = showRelease ? Visibility.Visible : Visibility.Collapsed;
-                ScreenReaderService.Announce(updateStatus.Text);
+                // Announce a single line: the visible text may carry Notes + SHA256 (multi-line).
+                ScreenReaderService.Announce(r.Status switch
+                {
+                    UpdateCheckStatus.UpdateAvailable => $"发现新版本 v{r.LatestVersion}（当前 v{r.CurrentVersion}）",
+                    UpdateCheckStatus.UpToDate => $"已是最新版本 v{r.CurrentVersion}",
+                    UpdateCheckStatus.NoAssetForRid => "暂无适用于当前架构的安装包",
+                    UpdateCheckStatus.NotConfigured => "未配置更新源",
+                    _ => "检查更新失败，请检查网络后重试",
+                });
             }
             catch (Exception)
             {
@@ -281,7 +294,9 @@ public static class SettingsDialog
             }
             finally
             {
-                checkUpdateBtn.IsEnabled = true;
+                checkUpdateBtn.Tag = null;
+                checkUpdateBtn.Content = "检查更新";
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(checkUpdateBtn, "检查更新");
             }
         };
         openReleaseBtn.Click += (_, _) =>

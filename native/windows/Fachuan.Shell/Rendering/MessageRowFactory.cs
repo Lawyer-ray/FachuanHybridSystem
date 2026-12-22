@@ -60,13 +60,16 @@ public sealed class MessageRowFactory
             HorizontalAlignment = HorizontalAlignment.Center,
             Padding = new Thickness(24, 60, 24, 24),
         };
-        panel.Children.Add(new Image
+        var emptyMark = new Image
         {
             Source = MarkImage,
             Width = 48,
             Height = 48,
             HorizontalAlignment = HorizontalAlignment.Center,
-        });
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+            emptyMark, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        panel.Children.Add(emptyMark);
         panel.Children.Add(new TextBlock
         {
             Text = "你好，我是法穿 Bot",
@@ -264,6 +267,9 @@ public sealed class MessageRowFactory
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 1, 8, 0),
         };
+        // Decorative: the row text already conveys the speaker; keep the logo out of the UIA tree.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+            orb, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         Grid.SetColumn(orb, 0);
         outer.Children.Add(orb);
 
@@ -467,11 +473,22 @@ public sealed class MessageRowFactory
         var headerLabel = string.IsNullOrEmpty(duration) ? $"{name}，{stateText}" : $"{name}，{stateText}，{duration}";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(headerButton, headerLabel);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(headerButton, "展开或折叠工具调用详情");
+        // Expose current expand state in the accessible name so screen readers announce what a
+        // press will do (this is a plain Button, not a ToggleButton, so no ToggleState exists).
+        void SyncHeaderState()
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+                headerButton, $"{headerLabel}，{(expanded ? "已展开" : "已折叠")}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(
+                headerButton, expanded ? "按 Enter 折叠工具调用详情" : "按 Enter 展开工具调用详情");
+        }
+        SyncHeaderState();
         headerButton.Click += (_, _) =>
         {
             expanded = !expanded;
             body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+            SyncHeaderState();
         };
 
         var stack = new StackPanel();
@@ -517,13 +534,20 @@ public sealed class MessageRowFactory
             BorderThickness = new Thickness(0),
             Padding = new Thickness(2, 2, 2, 2),
         };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(header, summary);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(header, "展开或折叠工具调用详情");
+        void SyncGroupState()
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+                header, $"{summary}，{(expanded ? "已展开" : "已折叠")}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(
+                header, expanded ? "按 Enter 折叠工具调用列表" : "按 Enter 展开工具调用列表");
+        }
+        SyncGroupState();
         header.Click += (_, _) =>
         {
             expanded = !expanded;
             list.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             groupChevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+            SyncGroupState();
         };
         panel.Children.Add(header);
         panel.Children.Add(list);

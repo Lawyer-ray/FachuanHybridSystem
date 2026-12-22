@@ -47,6 +47,7 @@
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
         <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
+                  AutomationProperties.LandmarkType="Navigation"
                   ItemClick="SessionList_ItemClick"
                   SelectionChanged="SessionList_SelectionChanged" KeyDown="SessionList_KeyDown"
                   BorderThickness="0" Background="Transparent"

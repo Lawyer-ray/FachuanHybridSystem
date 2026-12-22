@@ -38,6 +38,7 @@ public sealed partial class LoginView : UserControl
     {
         LoginProgress.IsActive = busy;
         LoginButtonText.Text = busy ? "正在登录…" : "登录";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LoginButton, busy ? "正在登录" : "登录");
         LoginButton.IsEnabled = !busy;
         ServerBox.IsEnabled = !busy;
         UsernameBox.IsEnabled = !busy;

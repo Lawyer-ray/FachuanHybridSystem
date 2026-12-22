@@ -19,7 +19,8 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" x:Name="SessionTitle" Text="新会话" FontSize="13" FontWeight="SemiBold"
-                           Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                           Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           AutomationProperties.HeadingLevel="Level1" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
                     <Button x:Name="ReloadButton" FontSize="11" Padding="6,4" Click="ReloadButton_Click"
                             ToolTipService.ToolTip="重新加载当前会话（Ctrl+R）" AutomationProperties.Name="重新加载当前会话"
@@ -34,7 +35,8 @@
         <Grid Grid.Row="1">
             <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged"
                           IsTabStop="True" IsVerticalScrollChainingEnabled="True"
-                          AutomationProperties.Name="消息列表">
+                          AutomationProperties.Name="消息列表"
+                          AutomationProperties.LandmarkType="Main">
                 <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center" />
             </ScrollViewer>
 
@@ -155,10 +157,14 @@
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="0" x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
                                VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                    <TextBlock Grid.Column="1" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                    <Button Grid.Column="1" x:Name="PendingEntryButton" Visibility="Collapsed" FontSize="11" Padding="8,2"
+                            VerticalAlignment="Center" Click="PendingEntryButton_Click"
+                            ToolTipService.ToolTip="重新打开已稍后处理的审批或问题" />
+                    <TextBlock Grid.Column="2" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
                                VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                MaxWidth="320" HorizontalAlignment="Right" />
                 </Grid>
