@@ -161,9 +161,30 @@ pub fn open_export_dialog(
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            let filename = SessionExporter::filename(now);
+            // 扩展名兜底：`SessionExporter::filename` 恒定 `.md`，
+            // 纯文本导出要换成 `.txt`，否则对话框会把存盘名建议成 `.md`（UX-211）。
+            let filename = match kind {
+                ExportKind::Markdown => SessionExporter::filename(now),
+                ExportKind::PlainText => format!(
+                    "{}.txt",
+                    SessionExporter::filename(now).trim_end_matches(".md")
+                ),
+            };
             let file_dialog = gtk4::FileDialog::new();
             file_dialog.set_initial_name(Some(&filename));
+            file_dialog.set_accept_label(Some("导出"));
+            // 文件类型过滤器：按导出格式限定扩展名，避免存成其它后缀。
+            let (filter_name, filter_pattern) = match kind {
+                ExportKind::Markdown => ("Markdown (*.md)", "*.md"),
+                ExportKind::PlainText => ("纯文本 (*.txt)", "*.txt"),
+            };
+            let extension_filter = gtk4::FileFilter::new();
+            extension_filter.set_name(Some(filter_name));
+            extension_filter.add_pattern(filter_pattern);
+            let filters = gtk4::gio::ListStore::new::<gtk4::FileFilter>();
+            filters.append(&extension_filter);
+            file_dialog.set_filters(Some(&filters));
+            file_dialog.set_default_filter(Some(&extension_filter));
             let on_notice = on_notice.clone();
             let dialog_ref = dialog.clone();
             file_dialog.save(
