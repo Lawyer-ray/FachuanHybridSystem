@@ -58,8 +58,8 @@
                 <views:BotChatView x:Name="BotView" Grid.Column="1" />
             </Grid>
 
-            <!-- Web panel: edge-to-edge WebView2 -->
-            <views:WebTabView x:Name="WebViewHost" Visibility="Collapsed" />
+            <!-- Web panel (edge-to-edge WebView2) is created lazily in code-behind so its XAML
+                 is not parsed before the first frame. -->
         </Grid>
     </Grid>
 </Window>

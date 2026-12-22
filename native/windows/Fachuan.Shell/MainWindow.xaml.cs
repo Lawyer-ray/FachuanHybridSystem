@@ -4,6 +4,7 @@ using Fachuan.Shell.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace Fachuan.Shell;
 
@@ -29,16 +30,19 @@ public sealed partial class MainWindow : Window
     private bool _taskbarStreaming;
     private bool _windowActive = true;
     private bool _hasSystemBackdrop;
+    private WebTabView? _webViewHost;
     private string _sessionSubtitle = "";
 
     public MainWindow()
     {
+        // Start the settings disk read off the UI thread and overlap it with XAML parsing.
+        var settingsTask = AppSettings.LoadAsync();
         AppLogger.Info("window", "MainWindow ctor begin");
         InitializeComponent();
         AppLogger.Info("window", "MainWindow InitializeComponent done");
         Title = "法穿SI Copilot";
 
-        _settings = AppSettings.Load();
+        _settings = settingsTask.GetAwaiter().GetResult();
         _theme = new ThemeService(this, RootGrid);
         _dialogs = new DialogService(RootGrid);
         _notifications = new NotificationService(_settings, App.ActivateExistingWindow);
@@ -85,7 +89,7 @@ public sealed partial class MainWindow : Window
         {
             WindowService.SavePlacement(this, _settings);
             BotView.StopTimers();
-            WebViewHost.DetachAuth();
+            _webViewHost?.DetachAuth();
             DisposeBackendClients();
             _notifications.Dispose();
             _dialogs.Dispose();
@@ -141,7 +145,21 @@ public sealed partial class MainWindow : Window
         SidebarView.SettingsRequested += () => AppLogger.RunSafe(ShowSettingsAsync, "settings");
         SidebarView.LogoutRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
 
-        WebViewHost.LogoutFromWebRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
+    }
+
+    /// <summary>
+    /// Creates the WebView2 host lazily on first use. Its XAML (including a WebView2 control)
+    /// is otherwise parsed during <see cref="InitializeComponent"/> before the first frame.
+    /// </summary>
+    private WebTabView EnsureWebViewHost()
+    {
+        if (_webViewHost != null) return _webViewHost;
+        var host = new WebTabView { Visibility = Visibility.Collapsed };
+        _webViewHost = host;
+        host.LogoutFromWebRequested += () => AppLogger.RunSafe(LogoutAsync, "auth");
+        MainRoot.Children.Add(host);
+        if (_auth != null) host.Configure(_auth, _apiBaseUrl, _webUrl);
+        return host;
     }
 
     private void CreateBackendClients(string baseUrl)
@@ -152,7 +170,7 @@ public sealed partial class MainWindow : Window
         _api = new LiveCopilotApi(_apiBaseUrl, _auth);
         _store = new CopilotStore(_api, _auth);
         _store.Changed += OnStoreChanged;
-        WebViewHost.Configure(_auth, _apiBaseUrl, _webUrl);
+        _webViewHost?.Configure(_auth, _apiBaseUrl, _webUrl);
         BotView.BindStore(_store);
     }
 
@@ -172,6 +190,9 @@ public sealed partial class MainWindow : Window
 
     private async Task InitializeAsync()
     {
+        // Let the window paint its first frame before any backend client / credential disk work.
+        await WaitForFirstFrameAsync();
+
         try
         {
             CreateBackendClients(_apiBaseUrl);
@@ -193,13 +214,53 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        var restored = _auth != null ? await _auth.RestoreSessionAsync() : null;
-        if (restored != null)
+        var auth = _auth;
+        // FileCredentialStore.Load (ReadAllBytes + DPAPI Unprotect + JSON) moves off the UI thread.
+        var restored = auth != null ? await Task.Run(() => auth.RestoreSessionAsync()) : null;
+        if (restored != null && ReferenceEquals(_auth, auth))
         {
             EnterMain(restored);
             return;
         }
         ShowLogin();
+    }
+
+    /// <summary>
+    /// Resolves after the first rendered frame (or a 1.5s fallback for occluded windows, or when
+    /// the window closes during startup).
+    /// </summary>
+    private Task WaitForFirstFrameAsync()
+    {
+        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool done = false;
+        void Cleanup()
+        {
+            CompositionTarget.Rendered -= OnRendered;
+            Closed -= OnClosed;
+        }
+        void OnRendered(object? sender, RenderedEventArgs args)
+        {
+            if (done || !RootGrid.IsLoaded) return;
+            done = true;
+            Cleanup();
+            tcs.TrySetResult();
+        }
+        void OnClosed(object sender, WindowEventArgs args)
+        {
+            done = true;
+            Cleanup();
+            tcs.TrySetCanceled();
+        }
+        CompositionTarget.Rendered += OnRendered;
+        Closed += OnClosed;
+        _ = Task.Delay(1500).ContinueWith(_ =>
+        {
+            if (done) return;
+            done = true;
+            Cleanup();
+            tcs.TrySetResult();
+        }, TaskScheduler.Default);
+        return tcs.Task;
     }
 
     // MARK: - Auth flow
@@ -241,7 +302,7 @@ public sealed partial class MainWindow : Window
     private async Task LogoutAsync()
     {
         BotView.StopTimers();
-        await WebViewHost.ClearSessionAsync();
+        if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
         if (_auth != null) await _auth.LogoutAsync();
         CreateBackendClients(_apiBaseUrl);
         _user = null;
@@ -279,17 +340,23 @@ public sealed partial class MainWindow : Window
 
     private async Task BootBotAsync()
     {
-        if (_store == null) return;
-        await _store.LoadSessionsAsync();
-        await _store.LoadBackendsAsync();
-        await _store.LoadScopeOptionsAsync();
-        var sessions = _store.GetSessionsSnapshot();
-        if (_store.ActiveSessionId == null && sessions.Count > 0)
+        var store = _store;
+        if (store == null) return;
+        // Three independent GETs run in parallel; SelectSessionAsync still runs afterwards
+        // because it depends on Backends being loaded.
+        await Task.WhenAll(
+            store.LoadSessionsAsync(),
+            store.LoadBackendsAsync(),
+            store.LoadScopeOptionsAsync());
+        if (!ReferenceEquals(_store, store)) return;
+        var sessions = store.GetSessionsSnapshot();
+        if (store.ActiveSessionId == null && sessions.Count > 0)
         {
-            await _store.SelectSessionAsync(sessions[0].SessionId);
+            await store.SelectSessionAsync(sessions[0].SessionId);
         }
-        SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), _store.ActiveSessionId);
-        SidebarView.UpdateScopeOptions(_store.GetScopeOptionsSnapshot());
+        if (!ReferenceEquals(_store, store)) return;
+        SidebarView.UpdateSessions(store.GetSessionsSnapshot(), store.ActiveSessionId);
+        SidebarView.UpdateScopeOptions(store.GetScopeOptionsSnapshot());
         BotView.RefreshAll();
     }
 
@@ -298,7 +365,7 @@ public sealed partial class MainWindow : Window
         BotTabButton.IsChecked = true;
         WebTabButton.IsChecked = false;
         BotPanel.Visibility = Visibility.Visible;
-        WebViewHost.Visibility = Visibility.Collapsed;
+        if (_webViewHost != null) _webViewHost.Visibility = Visibility.Collapsed;
         AppTitleBar.IsPaneToggleButtonVisible = true;
         try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
     }
@@ -308,10 +375,11 @@ public sealed partial class MainWindow : Window
         BotTabButton.IsChecked = false;
         WebTabButton.IsChecked = true;
         BotPanel.Visibility = Visibility.Collapsed;
-        WebViewHost.Visibility = Visibility.Visible;
+        var web = EnsureWebViewHost();
+        web.Visibility = Visibility.Visible;
         AppTitleBar.IsPaneToggleButtonVisible = false;
         try { AppTitleBar.Subtitle = ""; } catch (Exception) { }
-        WebViewHost.Activate();
+        web.Activate();
     }
 
     private void BotTabButton_Click(object sender, RoutedEventArgs e) => ShowBotTab();
@@ -438,9 +506,9 @@ public sealed partial class MainWindow : Window
     {
         args.Handled = true;
         if (MainRoot.Visibility != Visibility.Visible) return;
-        if (WebViewHost.Visibility == Visibility.Visible)
+        if (_webViewHost is { Visibility: Visibility.Visible })
         {
-            WebViewHost.Reload();
+            _webViewHost.Reload();
         }
         else if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
         {

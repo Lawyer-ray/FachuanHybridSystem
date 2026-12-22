@@ -36,6 +36,9 @@ public sealed class AppSettings
     public string? LastServerUrl { get; set; }
     public WindowPlacementState? WindowPlacement { get; set; }
 
+    /// <summary>Loads settings on a worker thread so the caller can overlap the disk read with XAML parsing.</summary>
+    public static Task<AppSettings> LoadAsync() => Task.Run(Load);
+
     public static AppSettings Load()
     {
         try
