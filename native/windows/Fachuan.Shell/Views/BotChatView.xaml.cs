@@ -367,6 +367,7 @@ public sealed partial class BotChatView : UserControl
         public bool Streaming, Failed, Truncated, ThinkingDone;
         public string? FinishReason, Rating, Model;
         public long? ServerId;
+        public DateTime? CreatedAt;
         public object? ContentRef, ThinkingRef, CitationsRef;
         public int CitationCount;
         public List<ToolSnap>? RunSnaps;
@@ -393,7 +394,8 @@ public sealed partial class BotChatView : UserControl
             if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
             if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
                 || FinishReason != m.FinishReason
-                || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId)
+                || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId
+                || CreatedAt != m.CreatedAt)
             {
                 return false;
             }
@@ -499,6 +501,7 @@ public sealed partial class BotChatView : UserControl
         entry.Rating = m.Rating;
         entry.Model = m.Model;
         entry.ServerId = m.ServerId;
+        entry.CreatedAt = m.CreatedAt;
         entry.ContentRef = m.Content;
         entry.ThinkingRef = m.Thinking;
         entry.CitationsRef = m.Citations;
