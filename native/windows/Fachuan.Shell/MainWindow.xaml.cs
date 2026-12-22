@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Fachuan.Shell.Views;
@@ -427,6 +428,13 @@ public sealed partial class MainWindow : Window
         await WaitForFirstFrameAsync();
         if (_closed) return;
 
+        // A corrupt or newer-version settings.json was backed up during Load: tell the user once
+        // (non-blocking/queued through DialogService so login is not delayed).
+        if (_settings.LoadNotice is { } loadNotice)
+        {
+            AppLogger.RunSafe(() => ShowSettingsNoticeAsync(loadNotice), "settings");
+        }
+
         try
         {
             CreateBackendClients(_apiBaseUrl);
@@ -460,6 +468,38 @@ public sealed partial class MainWindow : Window
             return;
         }
         ShowLogin();
+    }
+
+    private async Task ShowSettingsNoticeAsync(AppSettings.SettingsLoadNotice notice)
+    {
+        if (_closed) return;
+        var future = notice.Kind == "future";
+        var backup = notice.BackupFileName ?? "（备份失败）";
+        var dialog = new ContentDialog
+        {
+            Title = future ? "设置文件来自更新版本" : "设置文件已损坏",
+            Content = new TextBlock
+            {
+                TextWrapping = TextWrapping.Wrap,
+                Text = future
+                    ? $"检测到更新版本（v{notice.FutureVersion}）写入的设置，已备份为 {backup}，本次使用默认设置。"
+                    : $"设置文件无法读取，已备份为 {backup}，本次使用默认设置。",
+            },
+            PrimaryButtonText = "打开配置目录",
+            CloseButtonText = "知道了",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await _dialogs.ShowAsync(dialog, FocusPrimarySurface) == ContentDialogResult.Primary)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo { FileName = AppLogger.AppDataDirectory, UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("settings", $"Open data dir failed: {ex.GetType().Name}");
+            }
+        }
     }
 
     /// <summary>
