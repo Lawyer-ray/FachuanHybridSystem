@@ -490,6 +490,11 @@ public sealed partial class WebTabView : UserControl
                 case CoreWebView2ProcessFailedKind.BrowserProcessExited:
                     _ready = false;
                     _eventsAttached = false;
+                    // The old core (and its document-start script) is gone with the browser process;
+                    // clear the script id so the retry registers a fresh one. Keep _environment: the
+                    // control re-creates CoreWebView2 with the same Environment (a different instance
+                    // is rejected once the control is initialized).
+                    _bootstrapScriptId = null;
                     ShowError("Web 浏览器进程异常退出，请点击重试。");
                     break;
             }
