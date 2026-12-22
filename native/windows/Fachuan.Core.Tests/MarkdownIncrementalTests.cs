@@ -31,10 +31,11 @@ public class MarkdownIncrementalTests
                 new[] { "列" },
                 new IReadOnlyList<string>[] { new[] { "[K2] 单元格" } }));
 
-        Assert.Equal(1, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, new HashSet<int> { 2 }));
+        // Paragraph cites K1 only; the first K2 hit is the table cell (the Code block is invisible).
+        Assert.Equal(3, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, new HashSet<int> { 2 }));
         Assert.Equal(1, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, new HashSet<int> { 1 }));
-        // Code block mentioning [K2] is invisible to inline parsing, so only the table cell matches.
-        Assert.Equal(3, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, null));
+        // null = any number: the Paragraph's [K1] matches first; Code's [K2] is never seen.
+        Assert.Equal(1, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, null));
         Assert.Equal(blocks.Count, MarkdownIncremental.FirstCitationSensitiveBlock(blocks, new HashSet<int> { 9 }));
     }
 

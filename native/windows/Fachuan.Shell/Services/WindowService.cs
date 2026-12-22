@@ -202,11 +202,25 @@ public static class WindowService
                 if (Math.Abs(next - lastScale) < 0.01) return;
                 if (sender.Presenter is OverlappedPresenter p)
                 {
-                    p.PreferredMinimumWidth = (int)Math.Round(MinWidth * next);
-                    p.PreferredMinimumHeight = (int)Math.Round(MinHeight * next);
+                    // Claim the new scale before the setters: if they synchronously raise Changed
+                    // again, the early-return guard above stops the recursion. Roll back on failure.
+                    var prev = lastScale;
+                    lastScale = next;
+                    try
+                    {
+                        p.PreferredMinimumWidth = (int)Math.Round(MinWidth * next);
+                        p.PreferredMinimumHeight = (int)Math.Round(MinHeight * next);
+                    }
+                    catch (Exception)
+                    {
+                        lastScale = prev;
+                        throw;
+                    }
                 }
-                // Update only after applying: the early-return guard above prevents re-entrancy loops.
-                lastScale = next;
+                else
+                {
+                    lastScale = next;
+                }
             }
             catch (Exception ex)
             {

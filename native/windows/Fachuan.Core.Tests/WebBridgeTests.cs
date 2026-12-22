@@ -37,9 +37,13 @@ public class WebBridgeTests
     {
         const string apiBase = "http://x/\");globalThis.__pwn=1;//\nnext";
         var script = WebBridge.BootstrapScript(apiBase);
-        // The literal is escaped, so the injected statement never appears as executable code.
-        Assert.DoesNotContain(");globalThis.__pwn=1;//", script);
-        Assert.Contains("globalThis.__pwn=1", script);
+        // The payload only survives inside an escaped JSON string literal: both placeholders use
+        // the same literal, and the raw quote/newline sequences never appear unescaped.
+        var literal = WebBridge.JsStringLiteral(apiBase);
+        Assert.DoesNotContain("__API_BASE_LITERAL__", script);
+        Assert.Contains(literal, script);
+        Assert.DoesNotContain("\nnext", script);
+        Assert.DoesNotContain("\");globalThis", script);
     }
 
     [Fact]

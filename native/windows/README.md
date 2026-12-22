@@ -18,7 +18,7 @@
 native/windows/
 ├── Fachuan.sln
 ├── Directory.Build.props        # Nullable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / CodeHighlighter / DraftStorage / CopilotStore
+├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / MarkdownIncremental / MarkdownInlineCache / CodeHighlighter / DraftStorage / CopilotStore / AppVersion / LogRedaction / SessionSearch / WebBridge / WebBridgeProtocol
 ├── Fachuan.Core.Tests/          # xUnit 单测（net8.0，跨平台可跑）
 ├── scripts/
 │   └── package-portable.ps1     # 一键发布自包含 zip + SHA256
@@ -30,7 +30,8 @@ native/windows/
     ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService
     ├── Rendering/               # MarkdownRenderer (增量块复用 + 语法高亮) / MessageRowFactory
     ├── Views/                   # LoginView / SessionSidebarView (虚拟化) / BotChatView / WebTabView / SettingsDialog
-    ├── WebBridgeProtocol.cs     # (Fachuan.Core) WebView2 bootstrap 脚本与桥消息解析（跨平台可测）
+    ├── WebBridge.cs             # (Fachuan.Core) WebView2 bootstrap 脚本与常量
+    ├── WebBridgeProtocol.cs     # (Fachuan.Core) 桥消息解析与 refresh 回执脚本（跨平台可测）
     └── TaskbarProgress.cs       # Win32 ITaskbarList3 任务栏流式进度
 ```
 

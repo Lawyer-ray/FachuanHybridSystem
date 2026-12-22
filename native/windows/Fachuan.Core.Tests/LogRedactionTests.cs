@@ -68,10 +68,24 @@ public class LogRedactionTests
         Assert.DoesNotContain("b\"", LogRedaction.Redact("X-Token: \"a b\""));
         Assert.DoesNotContain("12345", LogRedaction.Redact("{\"password\": 12345}"));
         Assert.DoesNotContain("hunter2", LogRedaction.Redact("{\"password\": \"hunter2\"}"));
-        // Path masking stops at ':' so trailing diagnostics survive.
+        // Path masking stops at ': ' so trailing diagnostics survive.
         var diag = LogRedaction.Redact("Failed to read C:\\Program Files\\App\\config.json: access denied");
         Assert.DoesNotContain("Program Files", diag);
         Assert.Contains("access denied", diag);
+    }
+
+    [Fact]
+    public void Redact_UnclosedAndEscapedQuotesFailClosed()
+    {
+        // Unclosed quotes must not leak the tail.
+        Assert.DoesNotContain("hunter2", LogRedaction.Redact("password=\"hunter2"));
+        Assert.DoesNotContain("secret", LogRedaction.Redact("password=\"my secret"));
+        // Escaped quotes inside a value are consumed as part of the value.
+        Assert.DoesNotContain("b\"", LogRedaction.Redact("password=\"a\\\"b\""));
+        Assert.DoesNotContain("b\"", LogRedaction.Redact("{\"password\": \"a\\\"b\"}"));
+        // Two paths on one line: the second path is masked too.
+        var two = LogRedaction.Redact("copy C:\\a to D:\\Users\\alice\\secret.txt");
+        Assert.DoesNotContain("secret.txt", two);
     }
 
     [Fact]
