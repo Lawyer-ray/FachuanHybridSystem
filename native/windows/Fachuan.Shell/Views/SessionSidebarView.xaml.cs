@@ -114,7 +114,7 @@ public sealed partial class SessionSidebarView : UserControl
         InitializeComponent();
         SessionList.ItemsSource = _items;
         _searchDebounce = DispatcherQueue.CreateTimer();
-        _searchDebounce.Interval = TimeSpan.FromMilliseconds(120);
+        _searchDebounce.Interval = TimeSpan.FromMilliseconds(50);
         _searchDebounce.IsRepeating = false;
         _searchDebounce.Tick += (_, _) => ApplyFilter();
 
@@ -362,9 +362,11 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void ScheduleFilter()
     {
-        // Debounce typing so fast input doesn't re-rank and reconcile the list on every keystroke.
-        if (_searchDebounce == null)
+        // Debounce typing so fast input doesn't re-rank and reconcile the list on every keystroke;
+        // empty/single-character queries apply immediately (clearing search must feel instant).
+        if (_searchDebounce == null || _searchQuery.Length <= 1)
         {
+            _searchDebounce?.Stop();
             ApplyFilter();
             return;
         }
@@ -374,13 +376,27 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        // Never steal Down/Escape while the IME candidate window is composing.
+        // Never steal Down/Up/Enter/Escape while the IME candidate window is composing.
         if (_searchComposing) return;
         if (e.Key == Windows.System.VirtualKey.Escape)
         {
             if (SearchBox.Text.Length > 0)
             {
                 SearchBox.Text = "";
+            }
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Windows.System.VirtualKey.Enter)
+        {
+            // Commit the pending filter first so Enter acts on what the user sees, not a stale list.
+            _searchDebounce?.Stop();
+            ApplyFilter();
+            var target = SessionList.SelectedItem as SessionRowVm ?? _items.FirstOrDefault();
+            if (target != null)
+            {
+                SessionList.SelectedItem = target;
+                SessionSelected?.Invoke(target.SessionId);
             }
             e.Handled = true;
             return;
@@ -393,6 +409,14 @@ public sealed partial class SessionSidebarView : UserControl
             if (SessionList.SelectedIndex < 0) SessionList.SelectedIndex = 0;
             e.Handled = true;
         }
+        else if (e.Key == Windows.System.VirtualKey.Up && _items.Count > 0)
+        {
+            _searchDebounce?.Stop();
+            ApplyFilter();
+            SessionList.Focus(FocusState.Programmatic);
+            SessionList.SelectedIndex = _items.Count - 1;
+            e.Handled = true;
+        }
     }
 
     private void SessionList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -402,6 +426,18 @@ public sealed partial class SessionSidebarView : UserControl
         if (SessionList.SelectedItem is SessionRowVm vm)
         {
             SessionSelected?.Invoke(vm.SessionId);
+        }
+    }
+
+    private void SessionList_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Re-selecting the already-active row would not raise SelectionChanged; Enter re-opens it
+        // explicitly (e.g. to reload a stuck session from the keyboard).
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        if (SessionList.SelectedItem is SessionRowVm vm)
+        {
+            SessionSelected?.Invoke(vm.SessionId);
+            e.Handled = true;
         }
     }
 
