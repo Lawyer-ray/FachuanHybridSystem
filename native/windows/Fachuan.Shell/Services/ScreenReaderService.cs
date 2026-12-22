@@ -31,6 +31,8 @@ public static class ScreenReaderService
     private static string? _pendingUrgent;
     private static bool _flushScheduled;
     private static bool _retryScheduled;
+    private static int _retryAttempts;
+    private const int MaxRetryAttempts = 30; // ~3s at 100ms: bounded so a never-loaded window drops the message
 
     /// <summary>Call once from MainWindow after InitializeComponent().</summary>
     public static void Attach(TextBlock region)
@@ -56,6 +58,7 @@ public static class ScreenReaderService
         _pendingUrgent = null;
         _flushScheduled = false;
         _retryScheduled = false;
+        _retryAttempts = 0;
     }
 
     /// <summary>Announces a status message; null/whitespace is ignored. Safe from any thread.</summary>
@@ -149,10 +152,17 @@ public static class ScreenReaderService
         if (region == null || string.IsNullOrEmpty(text)) return;
         if (!region.IsLoaded || region.XamlRoot == null)
         {
-            // Region not in the tree yet (e.g. window still loading): keep the message and retry
-            // after a short delay, but only re-queue once the region is actually loaded (so this
-            // never becomes an unbounded ~100ms loop while the window is hidden/not loaded).
+            // Region not in the tree yet (e.g. window still loading): keep the message and poll up
+            // to ~3s, re-queuing only once it is loaded (no unbounded 100ms loop, and a message
+            // that never becomes deliverable is dropped rather than stuck forever).
             if (_retryScheduled || _queue == null) return;
+            if (++_retryAttempts > MaxRetryAttempts)
+            {
+                _retryAttempts = 0;
+                _pendingUrgent = null;
+                _pending = null;
+                return;
+            }
             _retryScheduled = true;
             var timer = _queue.CreateTimer();
             timer.Interval = TimeSpan.FromMilliseconds(100);
@@ -162,12 +172,18 @@ public static class ScreenReaderService
                 _retryScheduled = false;
                 if (_region is { IsLoaded: true, XamlRoot: not null })
                 {
+                    _retryAttempts = 0;
                     ScheduleFlush(DispatcherQueuePriority.Normal);
+                }
+                else if (!string.IsNullOrEmpty(_pendingUrgent ?? _pending))
+                {
+                    ScheduleFlush(DispatcherQueuePriority.Normal); // re-enters the bounded retry path
                 }
             };
             timer.Start();
             return;
         }
+        _retryAttempts = 0;
         _pendingUrgent = null;
         _pending = null;
 
