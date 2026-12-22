@@ -18,6 +18,7 @@ public sealed class StreamingBubbleHandles
     public required StackPanel BodyPanel { get; init; }
     public required MarkdownRenderer.IncrementalState MarkdownState { get; init; }
     public TextBlock? ThinkingText { get; set; }
+    public TextBlock? ThinkingHeader { get; set; }
     public ProgressRing? LeadRing { get; set; }
     public string VisibleContent { get; set; } = "";
     public string RenderedContent { get; set; } = "";
@@ -282,6 +283,7 @@ public sealed class MessageRowFactory
         }
 
         TextBlock? thinkText = null;
+        TextBlock? thinkHeader = null;
         if (!string.IsNullOrEmpty(m.Thinking) || (m.Streaming && !m.ThinkingDone && m.Thinking.Length == 0))
         {
             thinkText = new TextBlock
@@ -298,7 +300,7 @@ public sealed class MessageRowFactory
                 IsExpanded = !m.ThinkingDone,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Padding = new Thickness(0),
-                Header = new TextBlock
+                Header = thinkHeader = new TextBlock
                 {
                     Text = m.ThinkingDone ? "思考过程" : "正在思考…",
                     FontSize = 11,
@@ -345,6 +347,7 @@ public sealed class MessageRowFactory
                 BodyPanel = bodyPanel,
                 MarkdownState = mdState,
                 ThinkingText = thinkText,
+                ThinkingHeader = thinkHeader,
                 LeadRing = leadRing,
                 VisibleContent = m.Content,
                 RenderedContent = m.Content,
@@ -554,6 +557,34 @@ public sealed class MessageRowFactory
         return panel;
     }
 
+    private sealed class IconFlashState
+    {
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer? Timer;
+    }
+
+    // Weak keys: rows are replaced during streaming; a strong dictionary would keep old buttons alive.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FontIcon, IconFlashState> IconFlashes = new();
+
+    /// <summary>Restores a copy button's glyph after 1.4s using a CWT-held timer (guarded tick).</summary>
+    private static Task FlashIconBackAsync(FontIcon icon, string glyph)
+    {
+        var state = IconFlashes.GetOrCreateValue(icon);
+        if (state.Timer == null)
+        {
+            state.Timer = icon.DispatcherQueue?.CreateTimer();
+            if (state.Timer == null) return Task.CompletedTask;
+            state.Timer.IsRepeating = false;
+            state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
+            state.Timer.OnTick(_ =>
+            {
+                try { icon.Glyph = glyph; } catch (Exception) { }
+            });
+        }
+        state.Timer.Stop();
+        state.Timer.Start();
+        return Task.CompletedTask;
+    }
+
     private FrameworkElement BuildCitationsRow(CopilotMessage m)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -626,16 +657,31 @@ public sealed class MessageRowFactory
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () =>
+            Button CopyBtn(string glyph, string tip, Func<string> payload)
             {
-                if (MarkdownRenderer.CopyText(m.Content)) ScreenReaderService.Announce("已复制");
-                else ScreenReaderService.AnnounceError("复制失败，请重试");
-            }));
-            row.Children.Add(IconButton("\uE77F", "复制纯文本", () =>
-            {
-                if (MarkdownRenderer.CopyText(MarkdownInline.ToPlainText(m.Content))) ScreenReaderService.Announce("已复制");
-                else ScreenReaderService.AnnounceError("复制失败，请重试");
-            }));
+                var b = IconButton(glyph, tip, () => { });
+                b.Click += (_, _) =>
+                {
+                    if (MarkdownRenderer.CopyText(payload()))
+                    {
+                        ScreenReaderService.Announce("已复制");
+                        // Brief glyph check so sighted users see the copy succeeded (same pattern as
+                        // the code-block copy button).
+                        if (b.Content is FontIcon fi)
+                        {
+                            fi.Glyph = "\uE73E";
+                            _ = FlashIconBackAsync(fi, glyph);
+                        }
+                    }
+                    else
+                    {
+                        ScreenReaderService.AnnounceError("复制失败，请重试");
+                    }
+                };
+                return b;
+            }
+            row.Children.Add(CopyBtn("\uE8C8", "复制 Markdown", () => m.Content));
+            row.Children.Add(CopyBtn("\uE77F", "复制纯文本", () => MarkdownInline.ToPlainText(m.Content)));
         }
         if (m.ServerId is { } rateId)
         {

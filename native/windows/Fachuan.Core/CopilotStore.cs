@@ -327,6 +327,30 @@ public sealed class CopilotStore : IDisposable
 
     // MARK: - Sessions
 
+    /// <summary>
+    /// Best-effort session list refresh (e.g. to pick up the auto-generated title after the first
+    /// turn). Never sets LastError / raises Error: a failed refresh must not disturb a just-finished
+    /// answer. Shares _sessionsRequest with LoadSessionsAsync so stale responses are dropped.
+    /// </summary>
+    public async Task RefreshSessionsQuietAsync(CancellationToken ct = default)
+    {
+        var request = Interlocked.Increment(ref _sessionsRequest);
+        try
+        {
+            var sessions = await _api.ListSessionsAsync(null, ct);
+            if (_disposed || request != Interlocked.Read(ref _sessionsRequest)) return;
+            lock (_lock)
+            {
+                Sessions = sessions;
+            }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (Exception)
+        {
+            // Title refresh is an enhancement; stay silent on failure.
+        }
+    }
+
     public async Task LoadSessionsAsync(CancellationToken ct = default)
     {
         var request = Interlocked.Increment(ref _sessionsRequest);
@@ -605,6 +629,7 @@ public sealed class CopilotStore : IDisposable
                     Messages = new List<CopilotMessage>();
                     Approvals = new List<PendingApproval>();
                     Questions = new List<PendingQuestion>();
+                    PendingAttachments = new List<PendingAttachment>();
                     SetContextUsage(null, null);
                 }
                 try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
@@ -617,6 +642,7 @@ public sealed class CopilotStore : IDisposable
                     // No session left: drop the deleted session's text from the composer too.
                     DraftText = "";
                 }
+                Raise(StoreEvent.Attachments);
                 Raise(StoreEvent.Approvals);
                 Raise(StoreEvent.Questions);
             }
@@ -1031,7 +1057,17 @@ public sealed class CopilotStore : IDisposable
             if (LastTurnOutcome.Length == 0) LastTurnOutcome = "cancelled";
             foreach (var msg in Messages)
             {
-                if (msg.Streaming) msg.Streaming = false;
+                if (msg.Streaming)
+                {
+                    msg.Streaming = false;
+                    if (LastTurnOutcome is "cancelled" or "error")
+                    {
+                        // Surface the terminal state on the bubble like the server's cancelled/error
+                        // frames do (otherwise a user-stopped turn shows no badge).
+                        msg.FinishReason ??= LastTurnOutcome;
+                        if (LastTurnOutcome == "error") msg.Failed = true;
+                    }
+                }
             }
             IsStreaming = false;
             if (ReferenceEquals(Volatile.Read(ref _streamCts), cts)) Volatile.Write(ref _streamCts, null);
@@ -1094,6 +1130,7 @@ public sealed class CopilotStore : IDisposable
         var evt = frame.Event;
         var raiseTick = false;
         StoreEvent? raise = null;
+        var refreshSessionsAfterRaise = false;
         lock (_lock)
         {
             if (!IsCurrentStreamLocked(generation, sessionId)) return;
@@ -1143,6 +1180,7 @@ public sealed class CopilotStore : IDisposable
                     break;
                 case "done":
                     raise = StoreEvent.Messages;
+                    refreshSessionsAfterRaise = true;
                     break;
                 case "error":
                     raise = StoreEvent.Error;
@@ -1159,6 +1197,7 @@ public sealed class CopilotStore : IDisposable
         }
         if (raiseTick) RaiseStreamTick();
         if (raise is { } r) Raise(r);
+        if (refreshSessionsAfterRaise) _ = RefreshSessionsQuietAsync();
     }
 
     // MARK: - Regenerate / continue / steer / compact

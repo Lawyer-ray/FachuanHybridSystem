@@ -703,6 +703,7 @@ public sealed partial class MainWindow : Window
             _user = null;
             if (!_closed)
             {
+                var rebuildFailed = false;
                 try
                 {
                     CreateBackendClients(_apiBaseUrl);
@@ -712,12 +713,16 @@ public sealed partial class MainWindow : Window
                     // Never leave the user on a dead shell with null clients: rebuild failed, but the
                     // login form must still be usable (DoLogin retries CreateBackendClients if needed).
                     AppLogger.Error("auth", "Recreate clients after logout failed", ex, includeStack: true);
+                    rebuildFailed = true;
                     LoginView.SetError("服务暂时不可用，请重试");
-                    ShowLogin();
-                    return; // keep the rebuild-failure message; don't overwrite with a stale warning
                 }
                 ShowLogin();
-                if (_logoutCredentialWarning is { } warning)
+                if (rebuildFailed)
+                {
+                    // Keep the rebuild-failure message; don't overwrite it with a stale credential warning.
+                    _logoutCredentialWarning = null;
+                }
+                else if (_logoutCredentialWarning is { } warning)
                 {
                     _logoutCredentialWarning = null;
                     LoginView.SetError(warning, announcePrefix: "");
@@ -847,6 +852,8 @@ public sealed partial class MainWindow : Window
         AppTitleBar.IsPaneToggleButtonVisible = true;
         try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
         if (persist) PersistActiveTab("bot");
+        // Re-apply the pinned-to-bottom scroll now that the Bot panel participates in layout again.
+        BotView.EnsureTailVisible();
         if (wasInWeb) BotView.FocusComposer();
     }
 

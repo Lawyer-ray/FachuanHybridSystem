@@ -179,6 +179,8 @@
                 <FontIcon Glyph="&#xE898;" FontSize="32" Foreground="{ThemeResource FachuanBlueFg}" />
                 <TextBlock Text="松开鼠标即可上传为当前会话附件" FontSize="14" FontWeight="SemiBold"
                            Foreground="{ThemeResource FachuanForeground}" />
+                <TextBlock Text="支持 PDF / Word / 图片，单件 ≤20 MB" FontSize="12"
+                           Foreground="{ThemeResource FachuanMutedForeground}" HorizontalAlignment="Center" />
             </StackPanel>
         </Border>
     </Grid>

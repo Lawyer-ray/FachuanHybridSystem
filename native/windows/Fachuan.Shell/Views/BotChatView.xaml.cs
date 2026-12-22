@@ -57,8 +57,10 @@ public sealed partial class BotChatView : UserControl
     private bool _loadingOlder;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
-    private string? _approvalDismissedId;
-    private string? _questionDismissedId;
+    // Deferred ("稍后处理") dialog ids: a single id made two pending items reopen each other in a
+    // loop; a set lets the user defer any number independently.
+    private readonly HashSet<string> _approvalDismissed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _questionDismissed = new(StringComparer.Ordinal);
     private string _transientStatus = "";
     private string _lastAnnouncedError = "";
     private int _lastScrolledLength = -1;
@@ -182,8 +184,8 @@ public sealed partial class BotChatView : UserControl
         _forceFullRender = true;
         // New store = new login/server: don't let a previous account's deferred-dialog id suppress
         // its approvals, and don't let the dedup of the last error message hide a new identical error.
-        _approvalDismissedId = null;
-        _questionDismissedId = null;
+        _approvalDismissed.Clear();
+        _questionDismissed.Clear();
         _lastAnnouncedError = "";
         RefreshAll();
     }
@@ -215,10 +217,27 @@ public sealed partial class BotChatView : UserControl
         if (!_hiddenForTray) return;
         _hiddenForTray = false;
         RefreshAll();
+        EnsureTailVisible();
         // Approvals/Questions events raised while hidden were skipped: reconcile them now so a
         // pending approval dialog still opens when the window comes back from the tray.
         RenderApprovals();
         RenderQuestions();
+    }
+
+    /// <summary>
+    /// Re-applies the pinned-to-bottom scroll after the panel becomes visible again (a Collapsed
+    /// ScrollViewer has ScrollableHeight 0, so a previous ProgrammaticScrollTo was a no-op).
+    /// </summary>
+    public void EnsureTailVisible()
+    {
+        if (Visibility != Visibility.Visible || !IsLoaded) return;
+        if (!_stickToBottom)
+        {
+            UpdateScrollChrome();
+            return;
+        }
+        MessageScroller.UpdateLayout();
+        ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
     }
 
     /// <summary>Persists the pending composer draft (debounced typing, window deactivate/close).</summary>
@@ -324,6 +343,9 @@ public sealed partial class BotChatView : UserControl
             _userScrollInFlight = false;
             _lastSettledOffset = 0;
             _suppressTopLoad = false;
+            // Switching sessions re-arms deferred approvals/questions for the new session.
+            _approvalDismissed.Clear();
+            _questionDismissed.Clear();
             UpdateScrollChrome();
             _suppressDraftSync = true;
             try
@@ -346,6 +368,16 @@ public sealed partial class BotChatView : UserControl
         var renderStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         _rowsBuilt = 0;
         var messages = _store.GetMessagesSnapshot();
+        // Same-session reload (Ctrl+R / sidebar re-click / error-bar reload): Messages briefly go
+        // non-empty -> empty; treat it like an explicit reload so we land back at the tail.
+        if (_renderedSessionId == _store.ActiveSessionId && _rowEntries.Count > 0 && messages.Count == 0)
+        {
+            _stickToBottom = true;
+            _lastScrolledLength = -1;
+            _lastSettledOffset = 0;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+        }
         var specs = BuildRowSpecs(messages);
         var full = _forceFullRender
             || _renderedSessionId != _store.ActiveSessionId
@@ -734,6 +766,11 @@ public sealed partial class BotChatView : UserControl
         if (handles.ThinkingText != null && handles.ThinkingText.Text != streaming.Thinking)
         {
             handles.ThinkingText.Text = streaming.Thinking;
+        }
+        if (handles.ThinkingHeader != null)
+        {
+            var header = streaming.ThinkingDone ? "思考过程" : "正在思考…";
+            if (handles.ThinkingHeader.Text != header) handles.ThinkingHeader.Text = header;
         }
 
         var full = streaming.Content;
@@ -1246,20 +1283,25 @@ public sealed partial class BotChatView : UserControl
             {
                 deferral.Complete();
             }
-            foreach (var item in items)
-            {
-                if (item is not StorageFile file) continue;
-                try
-                {
-                    await UploadStorageFileAsync(file);
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Error("upload", $"Attachment upload failed: {ex.GetType().Name}", ex);
-                    ShowTransientStatus($"「{file.Name}」添加失败，请重试");
-                }
-            }
+            await AttachStorageItemsAsync(items);
         }, "upload");
+    }
+
+    private async Task AttachStorageItemsAsync(IReadOnlyList<IStorageItem> items)
+    {
+        foreach (var item in items)
+        {
+            if (item is not StorageFile file) continue;
+            try
+            {
+                await UploadStorageFileAsync(file);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("upload", $"Attachment upload failed: {ex.GetType().Name}", ex);
+                ShowTransientStatus($"「{file.Name}」添加失败，请重试");
+            }
+        }
     }
 
     private async Task UploadStorageFileAsync(StorageFile file)
@@ -1291,6 +1333,11 @@ public sealed partial class BotChatView : UserControl
     private async Task TryPasteClipboardImageAsync()
     {
         if (_store == null) return;
+        if (_store.IsStreaming)
+        {
+            ShowTransientStatus("正在生成，完成后再添加");
+            return;
+        }
         byte[] bytes;
         try
         {
@@ -1351,7 +1398,26 @@ public sealed partial class BotChatView : UserControl
                 try
                 {
                     var clip = Clipboard.GetContent();
-                    if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
+                    if (clip.Contains(StandardDataFormats.StorageItems))
+                    {
+                        // Files copied in Explorer: paste as attachments (same validation as drag-drop).
+                        if (_store?.IsStreaming == true || _store?.IsUploadingAttachment == true)
+                        {
+                            ShowTransientStatus("正在生成或上传附件，完成后再添加");
+                        }
+                        else if (DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+                        {
+                            AppLogger.RunSafe(async () =>
+                            {
+                                var items = await clip.GetStorageItemsAsync();
+                                await AttachStorageItemsAsync(items);
+                            }, "upload");
+                        }))
+                        {
+                            e.Handled = true;
+                        }
+                    }
+                    else if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
                     {
                         // Clipboard reads can block/throw inside a XAML key event; defer to the queue.
                         // Only swallow the key when the work was actually queued.
@@ -1433,11 +1499,16 @@ public sealed partial class BotChatView : UserControl
         _draftTimer.Start();
     }
 
+    private long _streamStartedAtMs;
+
     private void SendButton_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
         if (_store.IsStreaming)
         {
+            // A fast double-click on Send hits the second click right after the first started the
+            // stream: don't let it turn into an immediate Stop.
+            if (Environment.TickCount64 - _streamStartedAtMs < 350) return;
             AppLogger.RunSafe(() => _store.StopAsync(), "bot");
             return;
         }
@@ -1464,13 +1535,19 @@ public sealed partial class BotChatView : UserControl
             if (string.IsNullOrWhiteSpace(text)) return;
             var (ok, disposition) = await store.SteerAsync(text);
             if (!ReferenceEquals(_store, store)) return;
-            if (ok && disposition is "queued" or "follow_up")
+            if (ok)
             {
+                // success covers queued/follow_up (queued for next segment) and handled (the model
+                // picked it up immediately) as well as unknown dispositions from newer backends.
                 _suppressDraftSync = true;
                 ComposerBox.Text = "";
                 _suppressDraftSync = false;
                 store.SetDraftText("");
-                ShowTransientStatus("已加入本轮插话队列");
+                ShowTransientStatus(disposition is "queued" or "follow_up" ? "已加入本轮插话队列" : "插话已送达");
+            }
+            else
+            {
+                ShowTransientStatus("插话未送达，文字已保留，请重试");
             }
             return;
         }
@@ -1481,6 +1558,11 @@ public sealed partial class BotChatView : UserControl
             ShowTransientStatus("正在上传附件，完成后再发送");
             return;
         }
+        if (store.IsCompacting)
+        {
+            ShowTransientStatus("正在压缩上下文，完成后再发送");
+            return;
+        }
 
         _suppressDraftSync = true;
         ComposerBox.Text = "";
@@ -1489,13 +1571,16 @@ public sealed partial class BotChatView : UserControl
         _userScrollInFlight = false;
         _suppressTopLoad = false;
         var agents = store.BuildAgentSpecs();
+        var sendSession = store.ActiveSessionId;
         var sent = await store.SendAsync(text, agents);
+        if (sent) _streamStartedAtMs = Environment.TickCount64;
         if (!sent && !ReferenceEquals(_store, store)) return;
         if (!sent && !store.IsStreaming)
         {
             // The store rejected the send (switched session / still submitting): restore the text
-            // if the composer is still empty so the user doesn't lose their message.
-            if (string.IsNullOrEmpty(ComposerBox.Text))
+            // if the composer is still empty AND we are still on the same session, so a message
+            // composed for session A never lands in session B's composer or draft.
+            if (store.ActiveSessionId == sendSession && string.IsNullOrEmpty(ComposerBox.Text))
             {
                 _suppressDraftSync = true;
                 ComposerBox.Text = text;
@@ -1570,14 +1655,18 @@ public sealed partial class BotChatView : UserControl
         // visible status-row button keeps them reachable without relying on toast or session switch.
         // Only take the (locked, copying) store snapshots when something is actually deferred;
         // the common no-deferred case stays allocation-free.
-        var pendingApprovals = _approvalDismissedId != null ? _store.GetApprovalsSnapshot().Count : 0;
-        var pendingQuestions = _questionDismissedId != null ? _store.GetQuestionsSnapshot().Count : 0;
+        var pendingApprovals = _approvalDismissed.Count > 0
+            ? _store.GetApprovalsSnapshot().Count(a => _approvalDismissed.Contains(a.ApprovalId))
+            : 0;
+        var pendingQuestions = _questionDismissed.Count > 0
+            ? _store.GetQuestionsSnapshot().Count(q => _questionDismissed.Contains(q.QuestionId))
+            : 0;
         var deferredCount = pendingApprovals + pendingQuestions;
         if (deferredCount > 0)
         {
-            PendingEntryButton.Content = _approvalDismissedId != null && _questionDismissedId != null
-                ? $"待处理（{pendingApprovals + pendingQuestions}）"
-                : _approvalDismissedId != null ? $"待审批（{pendingApprovals}）" : $"待回答（{pendingQuestions}）";
+            PendingEntryButton.Content = pendingApprovals > 0 && pendingQuestions > 0
+                ? $"待处理（{deferredCount}）"
+                : pendingApprovals > 0 ? $"待审批（{pendingApprovals}）" : $"待回答（{pendingQuestions}）";
             AutomationProperties.SetName(PendingEntryButton, $"有 {deferredCount} 项已稍后处理，重新打开");
             AutomationProperties.SetHelpText(PendingEntryButton, "按 Enter 或空格重新打开已稍后处理的审批或问题");
             PendingEntryButton.Visibility = Visibility.Visible;
@@ -1630,6 +1719,9 @@ public sealed partial class BotChatView : UserControl
             ErrorActionButton.Visibility = Visibility.Collapsed;
         }
         SendButton.Content = streaming ? "停止" : "发送";
+        // Streaming must keep the button enabled (it becomes "停止"); otherwise disable while an
+        // upload/compaction is in flight so Send is not a misleading dead click.
+        SendButton.IsEnabled = streaming || (!_store.IsUploadingAttachment && !_store.IsCompacting);
         AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
         // While streaming Ctrl+Enter queues a steer message instead of stopping: don't advertise
         // the chord on the stop button.
@@ -1725,8 +1817,8 @@ public sealed partial class BotChatView : UserControl
     /// <summary>Re-opens a deferred approval/question dialog (e.g. after clicking its toast).</summary>
     public void ReopenPendingDialogs()
     {
-        _approvalDismissedId = null;
-        _questionDismissedId = null;
+        _approvalDismissed.Clear();
+        _questionDismissed.Clear();
         RenderApprovals();
         RenderQuestions();
         RenderStatus();
@@ -1738,16 +1830,13 @@ public sealed partial class BotChatView : UserControl
         var pending = _store.GetApprovalsSnapshot();
         if (pending.Count == 0)
         {
-            _approvalDismissedId = null;
+            _approvalDismissed.Clear();
             return;
         }
-        // The user chose "稍后处理" for an approval: don't immediately re-open that exact one, but
-        // do not let it block a newer approval that arrived while it was deferred.
-        if (_approvalDismissedId != null && pending.All(a => a.ApprovalId != _approvalDismissedId))
-        {
-            _approvalDismissedId = null;
-        }
-        var next = pending.FirstOrDefault(a => a.ApprovalId != _approvalDismissedId);
+        // Drop ids that no longer exist; every still-pending deferred id stays suppressed so two
+        // deferred approvals do not reopen each other.
+        _approvalDismissed.RemoveWhere(id => pending.All(a => a.ApprovalId != id));
+        var next = pending.FirstOrDefault(a => !_approvalDismissed.Contains(a.ApprovalId));
         if (next == null) return;
         ScreenReaderService.Announce($"工具 {next.ToolName} 正在等待确认");
         AppLogger.RunSafe(() => ShowApprovalDialogAsync(next), "approval");
@@ -1813,7 +1902,7 @@ public sealed partial class BotChatView : UserControl
             if (result == ContentDialogResult.None)
             {
                 // Esc/close = defer, not reject: keep pending and suppress auto re-open of this id.
-                _approvalDismissedId = approval.ApprovalId;
+                _approvalDismissed.Add(approval.ApprovalId);
                 ShowTransientStatus("审批已稍后处理，将在有新审批或切换会话时再次提示");
                 return;
             }
@@ -1843,14 +1932,11 @@ public sealed partial class BotChatView : UserControl
         var pending = _store.GetQuestionsSnapshot();
         if (pending.Count == 0)
         {
-            _questionDismissedId = null;
+            _questionDismissed.Clear();
             return;
         }
-        if (_questionDismissedId != null && pending.All(q => q.QuestionId != _questionDismissedId))
-        {
-            _questionDismissedId = null;
-        }
-        var next = pending.FirstOrDefault(q => q.QuestionId != _questionDismissedId);
+        _questionDismissed.RemoveWhere(id => pending.All(q => q.QuestionId != id));
+        var next = pending.FirstOrDefault(q => !_questionDismissed.Contains(q.QuestionId));
         if (next == null) return;
         ScreenReaderService.Announce($"有 {pending.Count} 个问题需要你回答");
         AppLogger.RunSafe(() => ShowQuestionDialogAsync(next), "question");
@@ -1947,7 +2033,7 @@ public sealed partial class BotChatView : UserControl
             var result = await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
             if (result == ContentDialogResult.None)
             {
-                _questionDismissedId = pending.QuestionId;
+                _questionDismissed.Add(pending.QuestionId);
                 ShowTransientStatus("问题已稍后处理，将在有新问题或切换会话时再次提示");
                 return;
             }
