@@ -1,0 +1,30 @@
+app-id: top.xlaw.fachuan
+runtime: org.gnome.Platform
+runtime-version: '47'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: fachuan-shell
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --talk-name=org.freedesktop.secrets
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/fachuan-shell/cargo
+modules:
+  - name: fachuan-shell
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --manifest-path native/linux/Cargo.toml -p fachuan-shell
+      - install -Dm755 native/linux/target/release/fachuan-shell /app/bin/fachuan-shell
+      - install -Dm644 native/linux/packaging/top.xlaw.fachuan.desktop /app/share/applications/top.xlaw.fachuan.desktop
+      - install -Dm644 native/linux/packaging/top.xlaw.fachuan.metainfo.xml /app/share/metainfo/top.xlaw.fachuan.metainfo.xml
+      - install -Dm644 native/linux/fachuan-icon.png /app/share/icons/hicolor/256x256/apps/top.xlaw.fachuan.png
+    sources:
+      - type: dir
+        path: ../../../..

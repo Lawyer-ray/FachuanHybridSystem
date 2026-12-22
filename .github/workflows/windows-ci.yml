@@ -30,5 +30,8 @@ jobs:
       - name: Core tests
         run: dotnet test native/windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release --nologo
 
-      - name: Build WinUI shell
+      - name: Build WinUI shell (x64)
         run: dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 --nologo
+
+      - name: Build WinUI shell (ARM64)
+        run: dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=ARM64 --nologo

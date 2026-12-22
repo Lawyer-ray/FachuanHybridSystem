@@ -1,30 +1,28 @@
-//! Device-private persistence for the composer draft book.
+//! Device-private, encrypted persistence for the composer draft book.
 //!
-//! Apple's `DraftStorage` keeps the draft archive behind an app-provided,
-//! device-private store. On Linux the archive is a JSON file under
-//! `$XDG_DATA_HOME/top.xlaw.fachuan/drafts/<account-id>.json` (falling back to
-//! `~/.local/share/...`), written atomically (temp file + rename) so a crash
-//! cannot leave a half-written archive that would later be read back as emptier
-//! than it was.
-//!
-//! **Deviation from Apple:** Apple encrypts the archive with AES-GCM
-//! (`CryptoKit`) before writing it. `fachuan-core` has no crypto dependency, so
-//! this module stores **plain JSON**. Two properties are preserved regardless:
-//!
-//! * the namespace is isolated per account ([`AccountNamespace`]) and per user
-//!   data directory, and
-//! * nothing here (and nothing in the archive itself) ever contains tokens or
-//!   credentials, and no draft text is ever written to a log.
-//!
-//! The account identifier is derived with a small built-in FNV-1a hash of
-//! `origin + path + "\n" + user_id + "\n" + tenant` instead of Apple's SHA-256.
-//! It is stable across runs but **not** cryptographic; it only has to keep two
-//! accounts' archives from colliding, never to authenticate anything.
+//! Parity with Apple's `ProtectedDraftStorage.swift`:
+//! - Account identifiers are derived with SHA-256 over
+//!   `origin + path + "\n" + user_id + "\n" + tenant`.
+//! - Files live under `$XDG_DATA_HOME/top.xlaw.fachuan/drafts/<account-id>.bin`
+//!   (directory mode `0700`, file mode `0600`, written atomically via temp file +
+//!   rename).
+//! - [`EncryptedDraftStorage`] seals the archive with `AES-256-GCM` (`ring`)
+//!   bound to the account identifier as AAD, using a per-account 256-bit key
+//!   stored in the OS keyring. Corrupted or tampered archives return `Err` so
+//!   the caller preserves in-memory state instead of silently overwriting disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use url::Url;
+
+const MAGIC_V1: &[u8; 4] = b"FCD1";
+const KEY_LEN: usize = 32;
+const KEYRING_SERVICE: &str = "top.xlaw.fachuan.drafts";
 
 /// Namespace of a persisted draft archive: one identity + one API deployment.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -64,15 +62,13 @@ impl AccountNamespace {
             Some(port) => format!("{scheme}://{host}:{port}"),
             None => format!("{scheme}://{host}"),
         };
-        // Matches the path the network layer actually concatenates: the base
-        // path with a single trailing slash, no prefix collapsing.
         let path = format!("{}/", url.path().trim_end_matches('/'));
         let identity = format!(
             "{origin}{path}\n{user_id}\n{}",
             tenant_id.unwrap_or_default()
         );
         Self {
-            identifier: fnv1a_x2_hex(&identity),
+            identifier: sha256_hex_32(&identity),
             is_persistent: true,
         }
     }
@@ -94,21 +90,16 @@ impl AccountNamespace {
     }
 }
 
-/// Two seeded FNV-1a 64-bit passes rendered as 32 hex characters. Stable,
-/// dependency-free, deliberately non-cryptographic (see module docs).
-fn fnv1a_x2_hex(identity: &str) -> String {
-    const OFFSET_PRIMARY: u64 = 0xcbf2_9ce4_8422_2325;
-    const OFFSET_SECONDARY: u64 = 0xcbf2_9ce4_8422_2325 ^ 0x9e37_79b9_7f4a_7c15;
-    const PRIME: u64 = 0x0000_0100_0000_01b3;
-    let pass = |offset: u64| -> u64 {
-        let mut hash = offset;
-        for byte in identity.as_bytes() {
-            hash ^= u64::from(*byte);
-            hash = hash.wrapping_mul(PRIME);
-        }
-        hash
-    };
-    format!("{:016x}{:016x}", pass(OFFSET_PRIMARY), pass(OFFSET_SECONDARY))
+/// First 16 bytes (32 lowercase hex chars) of SHA-256 — matches filesystem-safe
+/// fixed-length identifier expectations while using a cryptographic digest.
+fn sha256_hex_32(identity: &str) -> String {
+    let digest = Sha256::digest(identity.as_bytes());
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
 }
 
 /// Synchronous read/write of the per-account draft archive.
@@ -123,7 +114,7 @@ pub trait DraftStorage: Send + Sync {
     fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String>;
 }
 
-/// File-backed storage: one JSON file per account, atomic writes.
+/// File-backed storage: one file per account, `0700` dir / `0600` file, atomic rename.
 #[derive(Debug, Clone)]
 pub struct FileDraftStorage {
     root: PathBuf,
@@ -171,14 +162,16 @@ impl DraftStorage for FileDraftStorage {
         if !account.is_persistent() {
             return Err("临时账号不写入磁盘".to_string());
         }
-        std::fs::create_dir_all(&self.root).map_err(|error| format!("创建草稿目录失败：{error}"))?;
+        std::fs::create_dir_all(&self.root)
+            .map_err(|error| format!("创建草稿目录失败：{error}"))?;
+        restrict_dir_permissions(&self.root);
         let target = self.path_for(account);
         let temp = self.root.join(format!(
             "{}.tmp-{}",
             account.identifier(),
             uuid::Uuid::new_v4()
         ));
-        std::fs::write(&temp, data).map_err(|error| format!("写入草稿存档失败：{error}"))?;
+        write_private_file(&temp, data).map_err(|error| format!("写入草稿存档失败：{error}"))?;
         if let Err(error) = std::fs::rename(&temp, &target) {
             let _ = std::fs::remove_file(&temp);
             return Err(format!("替换草稿存档失败：{error}"));
@@ -187,11 +180,234 @@ impl DraftStorage for FileDraftStorage {
     }
 }
 
+/// Provides a 32-byte per-account symmetric key for [`EncryptedDraftStorage`].
+pub trait DraftKeyProvider: Send + Sync {
+    /// Load existing key if present (`Ok(None)` if not yet generated).
+    fn load_key(&self, account: &AccountNamespace) -> Result<Option<[u8; KEY_LEN]>, String>;
+    /// Persist a newly generated key.
+    fn save_key(&self, account: &AccountNamespace, key: &[u8; KEY_LEN]) -> Result<(), String>;
+}
+
+/// OS keyring backed key provider (with per-process cache to avoid repeated
+/// Secret Service round-trips).
+pub struct KeyringDraftKeyProvider {
+    cache: Mutex<std::collections::HashMap<String, [u8; KEY_LEN]>>,
+}
+
+impl KeyringDraftKeyProvider {
+    pub fn new() -> Self {
+        Self {
+            cache: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
+
+impl Default for KeyringDraftKeyProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DraftKeyProvider for KeyringDraftKeyProvider {
+    fn load_key(&self, account: &AccountNamespace) -> Result<Option<[u8; KEY_LEN]>, String> {
+        if let Ok(guard) = self.cache.lock() {
+            if let Some(key) = guard.get(account.identifier()) {
+                return Ok(Some(*key));
+            }
+        }
+        let entry = keyring::Entry::new(KEYRING_SERVICE, account.identifier())
+            .map_err(|e| format!("初始化系统密钥环失败：{e}"))?;
+        match entry.get_password() {
+            Ok(hex) => {
+                let key = decode_hex_key(&hex).ok_or_else(|| "草稿密钥格式损坏".to_string())?;
+                if let Ok(mut guard) = self.cache.lock() {
+                    guard.insert(account.identifier().to_string(), key);
+                }
+                Ok(Some(key))
+            }
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("读取草稿密钥失败：{e}")),
+        }
+    }
+
+    fn save_key(&self, account: &AccountNamespace, key: &[u8; KEY_LEN]) -> Result<(), String> {
+        let entry = keyring::Entry::new(KEYRING_SERVICE, account.identifier())
+            .map_err(|e| format!("初始化系统密钥环失败：{e}"))?;
+        let hex = encode_hex_key(key);
+        entry
+            .set_password(&hex)
+            .map_err(|e| format!("保存草稿密钥失败：{e}"))?;
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.insert(account.identifier().to_string(), *key);
+        }
+        Ok(())
+    }
+}
+
+/// AES-256-GCM encrypted wrapper around any [`DraftStorage`].
+///
+/// Format: `FCD1` (4B) || `nonce` (12B) || `ciphertext + tag` (N + 16B),
+/// authenticated with `account.identifier()` as AAD.
+/// Legacy plaintext JSON files (starting with `{`) are still readable so
+/// existing drafts migrate transparently on the next save.
+pub struct EncryptedDraftStorage<S: DraftStorage> {
+    inner: S,
+    keys: Arc<dyn DraftKeyProvider>,
+    rng: SystemRandom,
+}
+
+impl<S: DraftStorage> EncryptedDraftStorage<S> {
+    pub fn new(inner: S, keys: Arc<dyn DraftKeyProvider>) -> Self {
+        Self {
+            inner,
+            keys,
+            rng: SystemRandom::new(),
+        }
+    }
+
+    fn ensure_key(&self, account: &AccountNamespace) -> Result<[u8; KEY_LEN], String> {
+        if let Some(existing) = self.keys.load_key(account)? {
+            return Ok(existing);
+        }
+        let mut key = [0u8; KEY_LEN];
+        self.rng
+            .fill(&mut key)
+            .map_err(|_| "生成随机草稿密钥失败".to_string())?;
+        self.keys.save_key(account, &key)?;
+        Ok(key)
+    }
+}
+
+impl EncryptedDraftStorage<FileDraftStorage> {
+    /// Standard Linux storage: `$XDG_DATA_HOME/top.xlaw.fachuan/drafts` encrypted
+    /// with per-account keys stored in the OS keyring.
+    pub fn system_default() -> Self {
+        Self::new(
+            FileDraftStorage::new(),
+            Arc::new(KeyringDraftKeyProvider::new()),
+        )
+    }
+}
+
+impl<S: DraftStorage> DraftStorage for EncryptedDraftStorage<S> {
+    fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, String> {
+        let Some(raw) = self.inner.read(account)? else {
+            return Ok(None);
+        };
+        if raw.starts_with(MAGIC_V1) {
+            let min_len = MAGIC_V1.len() + NONCE_LEN + AES_256_GCM.tag_len();
+            if raw.len() < min_len {
+                return Err("加密草稿存档长度无效".to_string());
+            }
+            let key_bytes = self
+                .keys
+                .load_key(account)?
+                .ok_or_else(|| "缺少草稿解密密钥（系统密钥环不可用或已更换）".to_string())?;
+            let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+                .map_err(|_| "初始化解密密钥失败".to_string())?;
+            let key = LessSafeKey::new(unbound);
+            let nonce = Nonce::try_assume_unique_for_key(
+                &raw[MAGIC_V1.len()..MAGIC_V1.len() + NONCE_LEN],
+            )
+            .map_err(|_| "草稿随机数无效".to_string())?;
+            let mut in_out = raw[MAGIC_V1.len() + NONCE_LEN..].to_vec();
+            let plain = key
+                .open_in_place(nonce, Aad::from(account.identifier().as_bytes()), &mut in_out)
+                .map_err(|_| "草稿存档解密或校验失败".to_string())?;
+            Ok(Some(plain.to_vec()))
+        } else if raw.first().copied() == Some(b'{') {
+            // Legacy unencrypted JSON draft: accept on read, next write seals it.
+            Ok(Some(raw))
+        } else {
+            Err("无法识别的草稿存档格式".to_string())
+        }
+    }
+
+    fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String> {
+        if !account.is_persistent() {
+            return Err("临时账号不写入磁盘".to_string());
+        }
+        let key_bytes = self.ensure_key(account)?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
+            .map_err(|_| "初始化加密密钥失败".to_string())?;
+        let key = LessSafeKey::new(unbound);
+        let mut nonce_bytes = [0u8; NONCE_LEN];
+        self.rng
+            .fill(&mut nonce_bytes)
+            .map_err(|_| "生成随机 nonce 失败".to_string())?;
+        let nonce = Nonce::assume_unique_for_key(nonce_bytes);
+        let mut in_out = data.to_vec();
+        key.seal_in_place_append_tag(
+            nonce,
+            Aad::from(account.identifier().as_bytes()),
+            &mut in_out,
+        )
+        .map_err(|_| "加密草稿存档失败".to_string())?;
+
+        let mut payload = Vec::with_capacity(MAGIC_V1.len() + NONCE_LEN + in_out.len());
+        payload.extend_from_slice(MAGIC_V1);
+        payload.extend_from_slice(&nonce_bytes);
+        payload.extend_from_slice(&in_out);
+        self.inner.write(&payload, account)
+    }
+}
+
+fn encode_hex_key(key: &[u8; KEY_LEN]) -> String {
+    let mut out = String::with_capacity(KEY_LEN * 2);
+    for byte in key {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+fn decode_hex_key(hex: &str) -> Option<[u8; KEY_LEN]> {
+    let trimmed = hex.trim();
+    if trimmed.len() != KEY_LEN * 2 {
+        return None;
+    }
+    let mut out = [0u8; KEY_LEN];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+#[cfg(unix)]
+fn restrict_dir_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir_permissions(_path: &Path) {}
+
+#[cfg(unix)]
+fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
 fn default_data_root() -> PathBuf {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
+        })
         .unwrap_or_else(std::env::temp_dir);
     base.join("top.xlaw.fachuan").join("drafts")
 }
@@ -199,9 +415,35 @@ fn default_data_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn temp_root(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!("fachuan-draft-test-{tag}-{}", uuid::Uuid::new_v4()))
+    }
+
+    struct MemoryKeys {
+        map: Mutex<HashMap<String, [u8; KEY_LEN]>>,
+    }
+
+    impl MemoryKeys {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                map: Mutex::new(HashMap::new()),
+            })
+        }
+    }
+
+    impl DraftKeyProvider for MemoryKeys {
+        fn load_key(&self, account: &AccountNamespace) -> Result<Option<[u8; KEY_LEN]>, String> {
+            Ok(self.map.lock().unwrap().get(account.identifier()).copied())
+        }
+        fn save_key(&self, account: &AccountNamespace, key: &[u8; KEY_LEN]) -> Result<(), String> {
+            self.map
+                .lock()
+                .unwrap()
+                .insert(account.identifier().to_string(), *key);
+            Ok(())
+        }
     }
 
     #[test]
@@ -215,13 +457,15 @@ mod tests {
         let other_user = AccountNamespace::new("https://demo.example.test/api/v1", Some(8), None);
         assert_ne!(a.identifier(), other_user.identifier());
 
-        let other_tenant = AccountNamespace::new("https://demo.example.test/api/v1", Some(7), Some("t-1"));
+        let other_tenant =
+            AccountNamespace::new("https://demo.example.test/api/v1", Some(7), Some("t-1"));
         assert_ne!(a.identifier(), other_tenant.identifier());
 
         let other_host = AccountNamespace::new("https://other.example.test/api/v1", Some(7), None);
         assert_ne!(a.identifier(), other_host.identifier());
 
-        let other_prefix = AccountNamespace::new("https://demo.example.test/other/v1", Some(7), None);
+        let other_prefix =
+            AccountNamespace::new("https://demo.example.test/other/v1", Some(7), None);
         assert_ne!(a.identifier(), other_prefix.identifier());
     }
 
@@ -242,24 +486,76 @@ mod tests {
     }
 
     #[test]
-    fn file_storage_round_trips_and_reports_missing_archive() {
+    fn file_storage_round_trips_and_sets_private_permissions() {
         let root = temp_root("roundtrip");
         let storage = FileDraftStorage::with_root(root.clone());
         let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(3), None);
 
-        assert_eq!(storage.read(&account).expect("missing is not an error"), None);
-        storage.write(br#"{"drafts":[]}"#, &account).expect("write");
+        assert_eq!(
+            storage.read(&account).expect("missing is not an error"),
+            None
+        );
+        storage
+            .write(br#"{"drafts":[]}"#, &account)
+            .expect("write");
         assert_eq!(
             storage.read(&account).expect("read"),
             Some(br#"{"drafts":[]}"#.to_vec())
         );
-        // The atomic temp file must be gone after the rename.
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(storage.path_for(&account))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
         let leftovers: Vec<_> = std::fs::read_dir(&root)
             .expect("read dir")
             .filter_map(|entry| entry.ok())
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn encrypted_storage_seals_detects_tampering_and_migrates_legacy_json() {
+        let root = temp_root("encrypted");
+        let inner = FileDraftStorage::with_root(root.clone());
+        let keys = MemoryKeys::new();
+        let storage = EncryptedDraftStorage::new(inner.clone(), keys);
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(11), None);
+
+        // Legacy plaintext JSON is readable.
+        inner.write(br#"{"legacy":true}"#, &account).expect("legacy write");
+        assert_eq!(
+            storage.read(&account).expect("legacy read"),
+            Some(br#"{"legacy":true}"#.to_vec())
+        );
+
+        // Next write encrypts with FCD1 header and never stores plaintext on disk.
+        let secret = br#"{"text":"confidential-legal-draft"}"#;
+        storage.write(secret, &account).expect("encrypted write");
+        let on_disk = std::fs::read(inner.path_for(&account)).expect("read raw");
+        assert!(on_disk.starts_with(MAGIC_V1));
+        assert!(!String::from_utf8_lossy(&on_disk).contains("confidential-legal-draft"));
+        assert_eq!(
+            storage.read(&account).expect("decrypt"),
+            Some(secret.to_vec())
+        );
+
+        // Tampering fails authentication.
+        let mut tampered = on_disk;
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xff;
+        inner.write(&tampered, &account).expect("write tampered");
+        assert!(storage.read(&account).is_err());
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -1,10 +1,14 @@
 [Desktop Entry]
+Version=1.5
 Type=Application
 Name=法穿SI Copilot
-Comment=法穿 SI Copilot —— 原生 Bot + Web
-Exec=%h/Downloads/Coding/AI/FachuanHybridSystem/native/linux/scripts/run.sh
-Icon=%h/Downloads/Coding/AI/FachuanHybridSystem/native/linux/fachuan-icon.png
+GenericName=Legal AI Copilot
+Comment=法穿 SI Copilot —— 原生 Bot + Web 工作台
+Exec=fachuan-shell %u
+Icon=top.xlaw.fachuan
 Terminal=false
-Categories=Office;Legal;
+Categories=Office;
 StartupNotify=true
+StartupWMClass=top.xlaw.fachuan
 MimeType=x-scheme-handler/fachuan;
+Keywords=legal;copilot;ai;fachuan;法穿;

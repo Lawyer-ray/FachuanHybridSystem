@@ -7,23 +7,24 @@ namespace Fachuan.Core;
 /// <summary>
 /// JSON API client with Bearer injection and one-shot 401 refresh/replay.
 /// </summary>
-public sealed class ApiClient
+public sealed class ApiClient : IDisposable
 {
     private readonly string _baseUrl;
     private readonly ITokenStore _tokenStore;
     private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
 
     public ApiClient(string baseUrl, ITokenStore tokenStore, HttpClient? http = null)
     {
         _baseUrl = baseUrl.TrimEnd('/');
         _tokenStore = tokenStore;
-        _http = http ?? CreateHttp();
+        _ownsHttp = http == null;
+        _http = http ?? FachuanHttp.CreateClient(TimeSpan.FromMinutes(5));
     }
 
-    private static HttpClient CreateHttp()
+    public void Dispose()
     {
-        var handler = new HttpClientHandler { UseProxy = false };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(5) };
+        if (_ownsHttp) _http.Dispose();
     }
 
     public string BaseUrl => _baseUrl;

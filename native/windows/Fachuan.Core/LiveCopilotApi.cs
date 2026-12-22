@@ -26,9 +26,10 @@ public interface ICopilotApi
     Task<CompactReceipt> CompactAsync(string sessionId, CancellationToken ct = default);
     IAsyncEnumerable<SseFrame> RegenerateAsync(string sessionId, long fromMessageId, string mode, string? agent, CancellationToken ct = default);
     Task<AbortReceipt> SteerAsync(string sessionId, string message, CancellationToken ct = default);
+    Task<List<ScopeOption>> FetchScopeOptionsAsync(CancellationToken ct = default) => Task.FromResult(new List<ScopeOption>());
 }
 
-public sealed class LiveCopilotApi : ICopilotApi
+public sealed class LiveCopilotApi : ICopilotApi, IDisposable
 {
     private readonly ApiClient _client;
 
@@ -36,6 +37,11 @@ public sealed class LiveCopilotApi : ICopilotApi
     {
         _client = new ApiClient(baseUrl, auth, http);
     }
+
+    public void Dispose() => _client.Dispose();
+
+    public Task<List<ScopeOption>> FetchScopeOptionsAsync(CancellationToken ct = default) =>
+        ScopeOptionsApi.FetchAsync(_client, ct);
 
     private static Dictionary<string, string> Query(params (string Key, string? Value)[] pairs)
     {

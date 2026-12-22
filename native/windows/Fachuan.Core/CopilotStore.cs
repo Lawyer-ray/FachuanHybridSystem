@@ -11,6 +11,14 @@ public enum StoreEvent
     Error,
     /// <summary>Streaming text/silent update for a single bubble: the UI patches just that bubble (33ms coalescing).</summary>
     StreamTick,
+    /// <summary>Backend / model / thinking selection or backend list changed.</summary>
+    Backends,
+    /// <summary>Pending attachments for the composer changed.</summary>
+    Attachments,
+    /// <summary>Available contract/case scope options changed.</summary>
+    ScopeOptions,
+    /// <summary>Non-list status changed (loading, compacting, stats, draft).</summary>
+    Status,
 }
 
 /// <summary>
@@ -23,6 +31,7 @@ public sealed class CopilotStore : IDisposable
 {
     private readonly ICopilotApi _api;
     private readonly AuthManager _auth;
+    private readonly DraftStorage _drafts;
     private readonly object _lock = new();
     private readonly SynchronizationContext? _sync;
     private CancellationTokenSource? _streamCts;
@@ -34,11 +43,13 @@ public sealed class CopilotStore : IDisposable
 
     public event Action<StoreEvent>? Changed;
 
-    public CopilotStore(ICopilotApi api, AuthManager auth)
+    public CopilotStore(ICopilotApi api, AuthManager auth, DraftStorage? drafts = null)
     {
         _api = api;
         _auth = auth;
+        _drafts = drafts ?? new DraftStorage();
         _sync = SynchronizationContext.Current;
+        DraftText = _drafts.Get(null);
         _tickTimer = new System.Threading.Timer(_ =>
         {
             if (Interlocked.Exchange(ref _tickPending, 0) != 0)
@@ -84,12 +95,46 @@ public sealed class CopilotStore : IDisposable
     public string SelectedThinkingLevel { get; private set; } = "";
     public bool HasMoreHistory { get; private set; } = true;
     public List<ScopeOption> ScopeOptions { get; private set; } = new();
+    public List<PendingAttachment> PendingAttachments { get; private set; } = new();
     public SessionStats? Stats { get; private set; }
     public bool IsCompacting { get; private set; }
+    public bool IsUploadingAttachment { get; private set; }
     public string? RegeneratingId { get; private set; }
 
     /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>
     public (long Output, long Input, long CacheRead, long CacheWrite) TurnUsage { get; private set; }
+
+    // MARK: - Thread-safe snapshots for UI reads
+
+    public IReadOnlyList<AgentSession> GetSessionsSnapshot()
+    {
+        lock (_lock) return Sessions.ToList();
+    }
+
+    public IReadOnlyList<CopilotMessage> GetMessagesSnapshot()
+    {
+        lock (_lock) return Messages.ToList();
+    }
+
+    public IReadOnlyList<PendingApproval> GetApprovalsSnapshot()
+    {
+        lock (_lock) return Approvals.ToList();
+    }
+
+    public IReadOnlyList<PendingQuestion> GetQuestionsSnapshot()
+    {
+        lock (_lock) return Questions.ToList();
+    }
+
+    public IReadOnlyList<PendingAttachment> GetAttachmentsSnapshot()
+    {
+        lock (_lock) return PendingAttachments.ToList();
+    }
+
+    public IReadOnlyList<ScopeOption> GetScopeOptionsSnapshot()
+    {
+        lock (_lock) return ScopeOptions.ToList();
+    }
 
     // MARK: - Sync helpers
 
@@ -112,7 +157,77 @@ public sealed class CopilotStore : IDisposable
         ErrorMessage = null;
     }
 
-    public void SetDraftText(string text) => DraftText = text;
+    public void SetDraftText(string text)
+    {
+        DraftText = text ?? "";
+        _drafts.Set(ActiveSessionId, DraftText);
+    }
+
+    public string GetDraftForSession(string? sessionId) => _drafts.Get(sessionId);
+
+    public async Task<PendingAttachment?> UploadAttachmentAsync(string filename, string mime, byte[] data, CancellationToken ct = default)
+    {
+        if (data.Length == 0) return null;
+        IsUploadingAttachment = true;
+        Raise(StoreEvent.Status);
+        try
+        {
+            var sessionId = ActiveSessionId;
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
+                sessionId = created.SessionId;
+                ActiveSessionId = sessionId;
+                await LoadSessionsAsync(ct);
+            }
+            if (string.IsNullOrEmpty(sessionId)) return null;
+
+            var receipt = await _api.UploadAttachmentAsync(sessionId, filename, mime, data, ct);
+            var item = new PendingAttachment
+            {
+                AttachmentId = receipt.AttachmentId,
+                Filename = string.IsNullOrEmpty(receipt.Filename) ? filename : receipt.Filename,
+                Size = receipt.Size > 0 ? receipt.Size : data.Length,
+                Mime = string.IsNullOrEmpty(receipt.Mime) ? mime : receipt.Mime,
+            };
+            lock (_lock)
+            {
+                PendingAttachments.Add(item);
+            }
+            Raise(StoreEvent.Attachments);
+            return item;
+        }
+        catch (FachuanException e)
+        {
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return null;
+        }
+        finally
+        {
+            IsUploadingAttachment = false;
+            Raise(StoreEvent.Status);
+        }
+    }
+
+    public void RemoveAttachment(string attachmentId)
+    {
+        lock (_lock)
+        {
+            PendingAttachments = PendingAttachments.Where(a => a.AttachmentId != attachmentId).ToList();
+        }
+        Raise(StoreEvent.Attachments);
+    }
+
+    public void ClearAttachments()
+    {
+        lock (_lock)
+        {
+            if (PendingAttachments.Count == 0) return;
+            PendingAttachments = new List<PendingAttachment>();
+        }
+        Raise(StoreEvent.Attachments);
+    }
 
     // MARK: - Sessions
 
@@ -140,22 +255,34 @@ public sealed class CopilotStore : IDisposable
     {
         if (string.IsNullOrEmpty(sessionId)) return;
         var previous = ActiveSessionId;
-        if (previous != sessionId && IsStreaming)
+        if (previous != sessionId)
         {
-            // Leaving a committed session does not abort the run; the stream
-            // keeps targeting the old session and its events are discarded
-            // when they no longer match.
-            _streamGeneration++;
+            _drafts.Set(previous, DraftText);
+            if (IsStreaming)
+            {
+                // Leaving a committed session does not abort the run; the stream
+                // keeps targeting the old session and its events are discarded
+                // when they no longer match.
+                Interlocked.Increment(ref _streamGeneration);
+                IsStreaming = false;
+            }
         }
         ActiveSessionId = sessionId;
-        Messages = new List<CopilotMessage>();
-        Approvals = new List<PendingApproval>();
-        Questions = new List<PendingQuestion>();
+        DraftText = _drafts.Get(sessionId);
+        lock (_lock)
+        {
+            Messages = new List<CopilotMessage>();
+            Approvals = new List<PendingApproval>();
+            Questions = new List<PendingQuestion>();
+            PendingAttachments = new List<PendingAttachment>();
+        }
         ContextUsedTokens = null;
         ContextTotalTokens = null;
         HasMoreHistory = true;
         IsLoadingHistory = true;
         Raise(StoreEvent.Messages);
+        Raise(StoreEvent.Attachments);
+        Raise(StoreEvent.Status);
 
         var request = Interlocked.Increment(ref _historyRequest);
         try
@@ -186,6 +313,8 @@ public sealed class CopilotStore : IDisposable
             }
             IsLoadingHistory = false;
             Raise(StoreEvent.Messages);
+            Raise(StoreEvent.Backends);
+            _ = LoadPendingAsync(ct);
         }
         catch (FachuanException e)
         {
@@ -290,9 +419,15 @@ public sealed class CopilotStore : IDisposable
             }
             if (ActiveSessionId == sessionId)
             {
-                ActiveSessionId = Sessions.FirstOrDefault()?.SessionId;
-                Messages = ActiveSessionId == null ? new List<CopilotMessage>() : new List<CopilotMessage>();
-                if (ActiveSessionId != null) await SelectSessionAsync(ActiveSessionId, ct);
+                _drafts.Clear(sessionId);
+                string? nextId;
+                lock (_lock)
+                {
+                    nextId = Sessions.FirstOrDefault()?.SessionId;
+                    ActiveSessionId = nextId;
+                    Messages = new List<CopilotMessage>();
+                }
+                if (nextId != null) await SelectSessionAsync(nextId, ct);
             }
             Raise(StoreEvent.Sessions);
             Raise(StoreEvent.Messages);
@@ -319,7 +454,7 @@ public sealed class CopilotStore : IDisposable
                     if (string.IsNullOrEmpty(SelectedModel)) SelectedModel = firstAvailable.DefaultModel ?? "";
                 }
             }
-            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.Backends);
         }
         catch (FachuanException)
         {
@@ -346,14 +481,14 @@ public sealed class CopilotStore : IDisposable
                 SelectedThinkingLevel = "";
             }
         }
-        Raise(StoreEvent.Sessions);
+        Raise(StoreEvent.Backends);
     }
 
     /// <summary>Change the model for the next turn. Empty string = backend default.</summary>
     public void SelectModel(string model)
     {
         SelectedModel = model ?? "";
-        Raise(StoreEvent.Sessions);
+        Raise(StoreEvent.Backends);
     }
 
     /// <summary>Change the thinking level; unsupported levels are ignored (macOS parity).</summary>
@@ -364,11 +499,11 @@ public sealed class CopilotStore : IDisposable
             && !backend.ThinkingLevels.Contains(level))
         {
             SelectedThinkingLevel = "";
-            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.Backends);
             return;
         }
         SelectedThinkingLevel = level ?? "";
-        Raise(StoreEvent.Sessions);
+        Raise(StoreEvent.Backends);
     }
 
     /// <summary>Agent specs for the next send, mirroring macOS <c>agentSpecs</c>.</summary>
@@ -476,7 +611,12 @@ public sealed class CopilotStore : IDisposable
     public async Task<bool> SendAsync(string text, IReadOnlyList<AgentSpec>? agents = null, CancellationToken ct = default)
     {
         var trimmed = text.Trim();
-        if (trimmed.Length == 0 || IsStreaming || IsSubmitting) return false;
+        List<PendingAttachment> attachments;
+        lock (_lock)
+        {
+            attachments = PendingAttachments.ToList();
+        }
+        if ((trimmed.Length == 0 && attachments.Count == 0) || IsStreaming || IsSubmitting) return false;
 
         IsSubmitting = true;
         SetError(null);
@@ -493,23 +633,33 @@ public sealed class CopilotStore : IDisposable
             }
             if (string.IsNullOrEmpty(sessionId)) return false;
 
-            var userMessage = Transcript.UserBubble(Guid.NewGuid().ToString(), trimmed);
+            var wireText = trimmed;
+            foreach (var att in attachments)
+            {
+                wireText = Transcript.AppendAttachmentBlock(wireText, att.Filename, att.AttachmentId);
+            }
+
+            var userMessage = Transcript.UserBubble(Guid.NewGuid().ToString(), wireText);
             userMessage.Streaming = false;
             var assistantPlaceholder = new CopilotMessage
             {
                 Id = Guid.NewGuid().ToString(),
                 Role = MessageRole.Assistant,
                 Streaming = true,
+                CreatedAt = DateTime.Now,
             };
             lock (_lock)
             {
                 Messages.Add(userMessage);
                 Messages.Add(assistantPlaceholder);
+                PendingAttachments = new List<PendingAttachment>();
             }
             DraftText = "";
+            _drafts.Clear(sessionId);
             IsSubmitting = false;
             IsStreaming = true;
             TurnUsage = default;
+            Raise(StoreEvent.Attachments);
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.StreamStarted);
 
@@ -521,7 +671,7 @@ public sealed class CopilotStore : IDisposable
 
             _ = Task.Run(async () =>
             {
-                await PumpStreamAsync(sendSessionId, trimmed, agents, idempotencyKey, assistantPlaceholder.Id, generation, cts);
+                await PumpStreamAsync(sendSessionId, wireText, agents, idempotencyKey, assistantPlaceholder.Id, generation, cts);
             }, CancellationToken.None);
             return true;
         }
@@ -566,8 +716,13 @@ public sealed class CopilotStore : IDisposable
             cts.Dispose();
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
-                var streaming = Messages.Where(m => m.Streaming).ToList();
-                foreach (var msg in streaming) msg.Streaming = false;
+                lock (_lock)
+                {
+                    foreach (var msg in Messages)
+                    {
+                        if (msg.Streaming) msg.Streaming = false;
+                    }
+                }
                 IsStreaming = false;
                 _streamCts = null;
                 // done frame already raised Messages; only raise StreamFinished here to avoid a
@@ -619,12 +774,16 @@ public sealed class CopilotStore : IDisposable
         {
             case "delta":
             case "thinking":
-            case "tool_call":
-            case "tool_result":
-            case "tool_cancelled":
             case "citations":
                 // Coalesced: the UI patches the affected bubble only, not the whole transcript.
                 RaiseStreamTick();
+                break;
+            case "tool_call":
+            case "tool_result":
+            case "tool_cancelled":
+                // Tool messages add or update rows outside the assistant text body;
+                // raise Messages so live tool cards appear immediately during streaming.
+                Raise(StoreEvent.Messages);
                 break;
             case "approval_request":
                 Raise(StoreEvent.Approvals);
@@ -668,6 +827,7 @@ public sealed class CopilotStore : IDisposable
                 Id = Guid.NewGuid().ToString(),
                 Role = MessageRole.Assistant,
                 Streaming = true,
+                CreatedAt = DateTime.Now,
             };
             lock (_lock)
             {
@@ -741,7 +901,13 @@ public sealed class CopilotStore : IDisposable
             cts.Dispose();
             if (generation == Interlocked.Read(ref _streamGeneration))
             {
-                foreach (var msg in Messages.Where(m => m.Streaming)) msg.Streaming = false;
+                lock (_lock)
+                {
+                    foreach (var msg in Messages)
+                    {
+                        if (msg.Streaming) msg.Streaming = false;
+                    }
+                }
                 IsStreaming = false;
                 _streamCts = null;
                 Raise(StoreEvent.StreamFinished);
@@ -773,7 +939,7 @@ public sealed class CopilotStore : IDisposable
         var sessionId = ActiveSessionId;
         if (string.IsNullOrEmpty(sessionId) || IsCompacting) return false;
         IsCompacting = true;
-        Raise(StoreEvent.Sessions);
+        Raise(StoreEvent.Status);
         try
         {
             var receipt = await _api.CompactAsync(sessionId, ct);
@@ -790,7 +956,7 @@ public sealed class CopilotStore : IDisposable
         finally
         {
             IsCompacting = false;
-            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.Status);
         }
     }
 
@@ -798,10 +964,9 @@ public sealed class CopilotStore : IDisposable
     {
         try
         {
-            var client = new ApiClient(_auth.BaseUrl, _auth);
-            var options = await ScopeOptionsApi.FetchAsync(client, ct);
+            var options = await _api.FetchScopeOptionsAsync(ct);
             lock (_lock) { ScopeOptions = options; }
-            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.ScopeOptions);
         }
         catch (FachuanException)
         {
@@ -817,7 +982,7 @@ public sealed class CopilotStore : IDisposable
         {
             var stats = await _api.SessionStatsAsync(sessionId, ct);
             Stats = stats;
-            Raise(StoreEvent.Sessions);
+            Raise(StoreEvent.Status);
         }
         catch (FachuanException)
         {
@@ -838,7 +1003,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            if (e.Kind != ErrorKind.Http || e.Status != 409)
+            if (e.Kind == ErrorKind.Http && e.Status == 409)
             {
                 // 409 not_running is expected when the turn already finished.
             }

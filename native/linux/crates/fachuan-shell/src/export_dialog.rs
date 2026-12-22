@@ -1,14 +1,15 @@
-//! Export dialog: range/sensitivity preflight, thinking/tool toggles and
-//! save-to-file (Markdown or plain text) or copy-plain-text.
+//! Export dialog (`AdwDialog`): range/sensitivity preflight, thinking/tool
+//! toggles and portal-safe save-to-file (`gio::File::replace_contents_async`)
+//! or copy-plain-text.
 
 use std::rc::Rc;
 use std::time::SystemTime;
 
+use fachuan_core::session_export::{SessionExportOptions as ExportOptions, SessionExporter};
 use fachuan_core::CopilotMessage;
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
-
-use fachuan_core::session_export::{SessionExportOptions as ExportOptions, SessionExporter};
+use libadwaita::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportKind {
@@ -39,37 +40,39 @@ pub fn open_export_dialog(
     kind: ExportKind,
     on_notice: Rc<dyn Fn(String)>,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("导出会话"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(560, 420);
-    dialog.set_resizable(true);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title(match kind {
+        ExportKind::Markdown => "导出 Markdown",
+        ExportKind::PlainText => "导出纯文本",
+    });
+    dialog.set_content_width(540);
 
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    let toolbar = libadwaita::ToolbarView::new();
+    toolbar.add_top_bar(&libadwaita::HeaderBar::new());
+
+    let root = gtk4::Box::new(Orientation::Vertical, 12);
     root.set_margin_top(16);
     root.set_margin_bottom(16);
     root.set_margin_start(16);
     root.set_margin_end(16);
 
-    let heading = gtk4::Label::new(Some(match kind {
-        ExportKind::Markdown => "导出 Markdown",
-        ExportKind::PlainText => "导出纯文本",
-    }));
-    heading.add_css_class("title-3");
-    heading.set_xalign(0.0);
-    root.append(&heading);
-
-    let range_notice = gtk4::Label::new(Some(&SessionExporter::range_notice(messages.len(), fachuan_core::message_actions::ExportCompleteness::Partial)));
+    let range_notice = gtk4::Label::new(Some(&SessionExporter::range_notice(
+        messages.len(),
+        fachuan_core::message_actions::ExportCompleteness::Partial,
+    )));
     range_notice.add_css_class("dim-label");
     range_notice.set_wrap(true);
     range_notice.set_xalign(0.0);
     root.append(&range_notice);
 
-    let thinking_check = gtk4::CheckButton::with_label("包含思考过程（敏感）");
-    let tools_check = gtk4::CheckButton::with_label("包含工具调用记录（敏感）");
-    root.append(&thinking_check);
-    root.append(&tools_check);
+    let options_group = libadwaita::PreferencesGroup::new();
+    let thinking_row = libadwaita::SwitchRow::new();
+    thinking_row.set_title("包含思考过程（敏感）");
+    let tools_row = libadwaita::SwitchRow::new();
+    tools_row.set_title("包含工具调用记录（敏感）");
+    options_group.add(&thinking_row);
+    options_group.add(&tools_row);
+    root.append(&options_group);
 
     let sensitivity_label = gtk4::Label::new(None);
     sensitivity_label.add_css_class("tone-warn");
@@ -95,16 +98,17 @@ pub fn open_export_dialog(
     button_row.append(&save_button);
     root.append(&button_row);
 
-    dialog.set_child(Some(&root));
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
 
-    let refresh_notice = {
-        let thinking_check = thinking_check.clone();
-        let tools_check = tools_check.clone();
+    let refresh_rc = Rc::new({
+        let thinking_row = thinking_row.clone();
+        let tools_row = tools_row.clone();
         let sensitivity_label = sensitivity_label.clone();
         move || {
             let notice = SessionExporter::sensitivity_notice(
-                thinking_check.is_active(),
-                tools_check.is_active(),
+                thinking_row.is_active(),
+                tools_row.is_active(),
             );
             match notice {
                 Some(text) => {
@@ -117,20 +121,20 @@ pub fn open_export_dialog(
                 }
             }
         }
-    };
-    let refresh_rc = Rc::new(refresh_notice);
+    });
     {
         let refresh = refresh_rc.clone();
-        thinking_check.connect_toggled(move |_| refresh());
+        thinking_row.connect_active_notify(move |_| refresh());
     }
     {
         let refresh = refresh_rc.clone();
-        tools_check.connect_toggled(move |_| refresh());
+        tools_row.connect_active_notify(move |_| refresh());
     }
-
     {
         let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
+        cancel_button.connect_clicked(move |_| {
+            dialog.close();
+        });
     }
     {
         let dialog = dialog.clone();
@@ -138,14 +142,14 @@ pub fn open_export_dialog(
         let messages = Rc::new(messages);
         let title = title.clone();
         let on_notice = on_notice.clone();
-        let thinking_check = thinking_check.clone();
-        let tools_check = tools_check.clone();
+        let thinking_row = thinking_row.clone();
+        let tools_row = tools_row.clone();
         let refresh = refresh_rc.clone();
         save_button.connect_clicked(move |_| {
             refresh();
             let options = ExportOptions {
-                include_thinking: thinking_check.is_active(),
-                include_tools: tools_check.is_active(),
+                include_thinking: thinking_row.is_active(),
+                include_tools: tools_row.is_active(),
                 title: title.clone(),
                 ..ExportOptions::default()
             };
@@ -153,7 +157,11 @@ pub fn open_export_dialog(
                 ExportKind::Markdown => SessionExporter::to_markdown(&messages, &options),
                 ExportKind::PlainText => SessionExporter::to_plain_text(&messages, &options),
             };
-            let filename = SessionExporter::filename(SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0));
+            let now = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let filename = SessionExporter::filename(now);
             let file_dialog = gtk4::FileDialog::new();
             file_dialog.set_initial_name(Some(&filename));
             let on_notice = on_notice.clone();
@@ -165,19 +173,30 @@ pub fn open_export_dialog(
                     let Ok(file) = result else {
                         return;
                     };
-                    let Some(path) = file.path() else {
-                        on_notice("导出失败：无法写入目标路径".to_string());
-                        return;
-                    };
-                    match std::fs::write(&path, content.as_bytes()) {
-                        Ok(_) => on_notice("已导出到文件".to_string()),
-                        Err(_) => on_notice("导出失败：无法写入目标文件".to_string()),
-                    }
-                    dialog_ref.close();
+                    // Use GIO async write so Flatpak Document Portal and GVFS
+                    // destinations work seamlessly without requiring a raw path.
+                    let on_notice_write = on_notice.clone();
+                    let dialog_close = dialog_ref.clone();
+                    file.replace_contents_async(
+                        content.into_bytes(),
+                        None,
+                        false,
+                        gtk4::gio::FileCreateFlags::REPLACE_DESTINATION,
+                        None::<&gtk4::gio::Cancellable>,
+                        move |write_result| match write_result {
+                            Ok(_) => {
+                                on_notice_write("已导出到文件".to_string());
+                                dialog_close.close();
+                            }
+                            Err(_) => {
+                                on_notice_write("导出失败：无法写入目标文件".to_string());
+                            }
+                        },
+                    );
                 },
             );
         });
     }
 
-    dialog.present();
+    dialog.present(Some(window));
 }

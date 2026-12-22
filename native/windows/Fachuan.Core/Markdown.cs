@@ -1,5 +1,7 @@
 namespace Fachuan.Core;
 
+public sealed record MarkdownListItem(string Text, int Indent = 0, bool? Checked = null);
+
 /// <summary>Block-level Markdown blocks, mirroring the macOS <c>MarkdownBlock</c>.</summary>
 public abstract record MarkdownBlock
 {
@@ -7,10 +9,97 @@ public abstract record MarkdownBlock
     public sealed record Paragraph(string Text) : MarkdownBlock;
     public sealed record Code(string Language, string Text) : MarkdownBlock;
     public sealed record Table(IReadOnlyList<string> Header, IReadOnlyList<IReadOnlyList<string>> Rows) : MarkdownBlock;
-    public sealed record Bullet(IReadOnlyList<string> Items) : MarkdownBlock;
-    public sealed record Numbered(IReadOnlyList<string> Items) : MarkdownBlock;
+    public sealed record Bullet(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
+    public sealed record Numbered(IReadOnlyList<string> Items, IReadOnlyList<MarkdownListItem>? RichItems = null) : MarkdownBlock;
     public sealed record Quote(string Text) : MarkdownBlock;
     public sealed record Divider : MarkdownBlock;
+}
+
+/// <summary>
+/// Incremental block-level parse cache (mirrors Apple <c>MarkdownBlockCache.swift</c>).
+/// During streaming, all blocks before the active trailing block are immutable once the
+/// text grows monotonically; callers can keep previously constructed UI nodes for the
+/// stable prefix and only rebuild the trailing block.
+/// </summary>
+public sealed class MarkdownBlockCache
+{
+    private string _lastText = "";
+    private bool _lastStreaming;
+    private IReadOnlyList<MarkdownBlock> _lastBlocks = Array.Empty<MarkdownBlock>();
+
+    public IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming)
+    {
+        if (_lastText == text && _lastStreaming == streaming)
+        {
+            return _lastBlocks;
+        }
+        _lastBlocks = MarkdownParser.Parse(text, streaming);
+        _lastText = text;
+        _lastStreaming = streaming;
+        return _lastBlocks;
+    }
+
+    /// <summary>
+    /// Number of leading blocks identical to the previous parse result.
+    /// The UI renderer can keep existing visual nodes for indices <c>[0, count)</c>
+    /// and only patch/append from <c>count</c> onwards.
+    /// </summary>
+    public static int StablePrefixCount(IReadOnlyList<MarkdownBlock> previous, IReadOnlyList<MarkdownBlock> current)
+    {
+        var limit = Math.Min(previous.Count, current.Count);
+        var i = 0;
+        while (i < limit && BlockEquals(previous[i], current[i])) i++;
+        return i;
+    }
+
+    public static bool BlockEquals(MarkdownBlock a, MarkdownBlock b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.GetType() != b.GetType()) return false;
+        return (a, b) switch
+        {
+            (MarkdownBlock.Heading ha, MarkdownBlock.Heading hb) => ha.Level == hb.Level && ha.Text == hb.Text,
+            (MarkdownBlock.Paragraph pa, MarkdownBlock.Paragraph pb) => pa.Text == pb.Text,
+            (MarkdownBlock.Code ca, MarkdownBlock.Code cb) => ca.Language == cb.Language && ca.Text == cb.Text,
+            (MarkdownBlock.Quote qa, MarkdownBlock.Quote qb) => qa.Text == qb.Text,
+            (MarkdownBlock.Divider, MarkdownBlock.Divider) => true,
+            (MarkdownBlock.Bullet ba, MarkdownBlock.Bullet bb) => ListEquals(ba.Items, bb.Items) && RichListEquals(ba.RichItems, bb.RichItems),
+            (MarkdownBlock.Numbered na, MarkdownBlock.Numbered nb) => ListEquals(na.Items, nb.Items) && RichListEquals(na.RichItems, nb.RichItems),
+            (MarkdownBlock.Table ta, MarkdownBlock.Table tb) => TableEquals(ta, tb),
+            _ => false,
+        };
+    }
+
+    private static bool ListEquals(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
+
+    private static bool RichListEquals(IReadOnlyList<MarkdownListItem>? a, IReadOnlyList<MarkdownListItem>? b)
+    {
+        if (a == null && b == null) return true;
+        if (a == null || b == null || a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
+
+    private static bool TableEquals(MarkdownBlock.Table a, MarkdownBlock.Table b)
+    {
+        if (!ListEquals(a.Header, b.Header) || a.Rows.Count != b.Rows.Count) return false;
+        for (var i = 0; i < a.Rows.Count; i++)
+        {
+            if (!ListEquals(a.Rows[i], b.Rows[i])) return false;
+        }
+        return true;
+    }
 }
 
 /// <summary>
@@ -180,29 +269,33 @@ public static class MarkdownParser
                 continue;
             }
 
-            // Bullet list (-, *, +)
-            if (IsBulletLine(trimmed, out _))
+            // Bullet list (-, *, +, with optional leading indentation and [ ]/[x] task checkboxes)
+            if (IsBulletLine(line, out _, out _, out _))
             {
                 var items = new List<string>();
-                while (index < lines.Length && IsBulletLine(lines[index].Trim(), out var item))
+                var rich = new List<MarkdownListItem>();
+                while (index < lines.Length && IsBulletLine(lines[index], out var item, out var indent, out var check))
                 {
                     items.Add(item);
+                    rich.Add(new MarkdownListItem(item, indent, check));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Bullet(items));
+                blocks.Add(new MarkdownBlock.Bullet(items, rich));
                 continue;
             }
 
-            // Numbered list (1. / 1))
-            if (IsNumberedLine(trimmed, out _))
+            // Numbered list (1. / 1), with optional leading indentation)
+            if (IsNumberedLine(line, out _, out _))
             {
                 var items = new List<string>();
-                while (index < lines.Length && IsNumberedLine(lines[index].Trim(), out var item))
+                var rich = new List<MarkdownListItem>();
+                while (index < lines.Length && IsNumberedLine(lines[index], out var item, out var indent))
                 {
                     items.Add(item);
+                    rich.Add(new MarkdownListItem(item, indent));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Numbered(items));
+                blocks.Add(new MarkdownBlock.Numbered(items, rich));
                 continue;
             }
 
@@ -231,26 +324,54 @@ public static class MarkdownParser
         if (t.StartsWith('#')) return true;
         if (t is "---" or "***" or "___") return true;
         if (t.StartsWith('>')) return true;
-        if (IsBulletLine(t, out _)) return true;
-        if (IsNumberedLine(t, out _)) return true;
+        if (IsBulletLine(lines[index], out _, out _, out _)) return true;
+        if (IsNumberedLine(lines[index], out _, out _)) return true;
         if (t.Contains('|') && index + 1 < lines.Length && tableSep(lines[index + 1])) return true;
         return false;
     }
 
-    private static bool IsBulletLine(string trimmed, out string item)
+    private static int LeadingIndentLevel(string rawLine)
+    {
+        var spaces = 0;
+        foreach (var ch in rawLine)
+        {
+            if (ch == ' ') spaces++;
+            else if (ch == '\t') spaces += 2;
+            else break;
+        }
+        return Math.Min(spaces / 2, 4);
+    }
+
+    private static bool IsBulletLine(string rawLine, out string item, out int indent, out bool? check)
     {
         item = "";
+        indent = LeadingIndentLevel(rawLine);
+        check = null;
+        var trimmed = rawLine.Trim();
         if (trimmed.Length < 2) return false;
         var c = trimmed[0];
         if (c is not ('-' or '*' or '+')) return false;
         if (trimmed[1] != ' ') return false;
-        item = trimmed[2..].Trim();
+        var body = trimmed[2..].Trim();
+        if (body.StartsWith("[ ] ", StringComparison.Ordinal))
+        {
+            check = false;
+            body = body[4..].Trim();
+        }
+        else if (body.StartsWith("[x] ", StringComparison.OrdinalIgnoreCase))
+        {
+            check = true;
+            body = body[4..].Trim();
+        }
+        item = body;
         return true;
     }
 
-    private static bool IsNumberedLine(string trimmed, out string item)
+    private static bool IsNumberedLine(string rawLine, out string item, out int indent)
     {
         item = "";
+        indent = LeadingIndentLevel(rawLine);
+        var trimmed = rawLine.Trim();
         var i = 0;
         while (i < trimmed.Length && char.IsAsciiDigit(trimmed[i])) i++;
         if (i == 0 || i >= trimmed.Length) return false;
@@ -322,36 +443,48 @@ public static class MarkdownInline
             }
 
             // bold / italic with * or _
+            // Note: '*' follows PIT-008 (works adjacent to CJK punctuation like **原告：**张三),
+            // while '_' enforces ASCII word boundaries so snake_case identifiers (foo_bar_baz)
+            // are never mangled into italics.
             if (c is '*' or '_')
             {
                 var run = 1;
                 while (i + run < n && source[i + run] == c) run++;
-                if (run >= 2)
+                var leftBlocked = c == '_' && i > 0 && char.IsLetterOrDigit(source[i - 1]);
+                if (!leftBlocked && run >= 2)
                 {
                     var marker = new string(c, 2);
                     var close = source.IndexOf(marker, i + 2, StringComparison.Ordinal);
-                    if (close > i + 2)
+                    var rightBlocked = close >= 0 && c == '_' && close + 2 < n && char.IsLetterOrDigit(source[close + 2]);
+                    if (close > i + 2 && !rightBlocked)
                     {
                         Flush();
-                        var inner = Parse(source[(i + 2)..close], null);
+                        var inner = Parse(source[(i + 2)..close], knownCitations);
                         foreach (var s in inner)
                         {
-                            spans.Add(s with { Style = s.Style == InlineStyle.Italic ? InlineStyle.BoldItalic : InlineStyle.Bold });
+                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                spans.Add(s);
+                            else
+                                spans.Add(s with { Style = s.Style == InlineStyle.Italic ? InlineStyle.BoldItalic : InlineStyle.Bold });
                         }
                         i = close + 2;
                         continue;
                     }
                 }
-                if (run == 1)
+                if (!leftBlocked && run == 1)
                 {
                     var close = source.IndexOf(c, i + 1);
-                    if (close > i + 1 && !char.IsWhiteSpace(source[i + 1]) && !char.IsWhiteSpace(source[close - 1]))
+                    var rightBlocked = close >= 0 && c == '_' && close + 1 < n && char.IsLetterOrDigit(source[close + 1]);
+                    if (close > i + 1 && !rightBlocked && !char.IsWhiteSpace(source[i + 1]) && !char.IsWhiteSpace(source[close - 1]))
                     {
                         Flush();
-                        var inner = Parse(source[(i + 1)..close], null);
+                        var inner = Parse(source[(i + 1)..close], knownCitations);
                         foreach (var s in inner)
                         {
-                            spans.Add(s with { Style = s.Style == InlineStyle.Bold ? InlineStyle.BoldItalic : InlineStyle.Italic });
+                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                spans.Add(s);
+                            else
+                                spans.Add(s with { Style = s.Style == InlineStyle.Bold ? InlineStyle.BoldItalic : InlineStyle.Italic });
                         }
                         i = close + 1;
                         continue;

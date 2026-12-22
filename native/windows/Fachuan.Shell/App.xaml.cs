@@ -1,3 +1,4 @@
+using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 
 namespace Fachuan.Shell;
@@ -6,47 +7,36 @@ public partial class App : Application
 {
     public static MainWindow? Window { get; private set; }
 
-    private static void Log(string message)
-    {
-        try
-        {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "top.xlaw.fachuan");
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(Path.Combine(dir, "shell-crash.log"),
-                $"[{DateTime.Now:HH:mm:ss}] {message}\n");
-        }
-        catch (Exception)
-        {
-        }
-    }
-
     public App()
     {
-        Log("App ctor begin");
+        AppLogger.Info("app", "App ctor begin");
         InitializeComponent();
-        Log("App InitializeComponent done");
         UnhandledException += (_, args) =>
         {
-            Log($"UnhandledException: {args.Message}\n{args.Exception}");
+            AppLogger.Error("crash", $"XAML UnhandledException: {args.Message}", args.Exception);
         };
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        Log("OnLaunched begin");
+        AppLogger.Info("app", "OnLaunched begin");
         try
         {
             Window = new MainWindow();
-            Log("MainWindow constructed");
             Window.Activate();
-            Log("MainWindow activated");
+            AppLogger.Info("app", "MainWindow activated");
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
-            Log($"OnLaunched error: {e}");
+            AppLogger.Error("app", "OnLaunched error", ex);
             throw;
         }
+    }
+
+    public static void ActivateExistingWindow()
+    {
+        var window = Window;
+        if (window == null) return;
+        window.DispatcherQueue?.TryEnqueue(() => WindowService.BringToForeground(window));
     }
 }

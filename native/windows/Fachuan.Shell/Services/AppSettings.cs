@@ -1,0 +1,91 @@
+using System.Text.Json;
+
+namespace Fachuan.Shell.Services;
+
+public sealed class WindowPlacementState
+{
+    public int X { get; set; }
+    public int Y { get; set; }
+    public int Width { get; set; }
+    public int Height { get; set; }
+    public bool Maximized { get; set; }
+}
+
+/// <summary>
+/// Centralized persisted shell settings stored atomically in
+/// %LOCALAPPDATA%\top.xlaw.fachuan\settings.json (with migration from legacy
+/// appearance.txt and window.json).
+/// </summary>
+public sealed class AppSettings
+{
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    private static string SettingsPath => Path.Combine(AppLogger.AppDataDirectory, "settings.json");
+    private static string LegacyAppearancePath => Path.Combine(AppLogger.AppDataDirectory, "appearance.txt");
+    private static string LegacyPlacementPath => Path.Combine(AppLogger.AppDataDirectory, "window.json");
+
+    /// <summary>0 = System, 1 = Light, 2 = Dark.</summary>
+    public int Appearance { get; set; }
+    public bool NotificationsEnabled { get; set; } = true;
+    public string? LastServerUrl { get; set; }
+    public WindowPlacementState? WindowPlacement { get; set; }
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(SettingsPath))
+            {
+                var loaded = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(SettingsPath), JsonOpts);
+                if (loaded != null)
+                {
+                    loaded.Appearance = Math.Clamp(loaded.Appearance, 0, 2);
+                    return loaded;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("settings", $"Failed to load settings.json: {ex.GetType().Name}");
+        }
+
+        // Migrate legacy files if present.
+        var migrated = new AppSettings();
+        try
+        {
+            if (File.Exists(LegacyAppearancePath) && int.TryParse(File.ReadAllText(LegacyAppearancePath).Trim(), out var idx))
+            {
+                migrated.Appearance = Math.Clamp(idx, 0, 2);
+            }
+            if (File.Exists(LegacyPlacementPath))
+            {
+                migrated.WindowPlacement = JsonSerializer.Deserialize<WindowPlacementState>(
+                    File.ReadAllText(LegacyPlacementPath), JsonOpts);
+            }
+        }
+        catch (Exception)
+        {
+            // Legacy migration is best-effort.
+        }
+        return migrated;
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppLogger.AppDataDirectory);
+            var tmp = SettingsPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+            File.Move(tmp, SettingsPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("settings", $"Failed to save settings.json: {ex.GetType().Name}");
+        }
+    }
+}

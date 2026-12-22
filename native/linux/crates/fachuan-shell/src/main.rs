@@ -4,6 +4,7 @@ mod composer;
 mod dialogs;
 mod export_dialog;
 mod folder_sheet;
+mod logging;
 mod login_view;
 mod message_view;
 mod parity;
@@ -23,6 +24,9 @@ use gtk4::glib;
 use gtk4::prelude::*;
 
 fn main() -> glib::ExitCode {
+    logging::init();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "starting Fachuan Linux client");
+
     let settings = settings::Settings::load();
     let api_base = settings.api_base_url.clone();
     let web_url = settings.web_url.clone();

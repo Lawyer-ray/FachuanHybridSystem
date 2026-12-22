@@ -1,23 +1,23 @@
-//! Composer: growing text input, draft chips, control row (agent / model /
-//! thinking / context usage / background mode / attach / folder browse),
-//! `@` mention and `/` slash menus, and the streaming run-status bar.
-
-#![allow(deprecated)]
+//! Composer: growing text input, drag-and-drop files & clipboard image paste,
+//! draft chips, modern GTK4 `DropDown` selectors (agent / model / thinking),
+//! `@` mention and `/` slash menus, and event-driven async channels.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use fachuan_core::mention::{Mention, MentionCandidate, MentionToken};
+use fachuan_core::slash_command::{SlashCommand, SlashItem};
 use fachuan_core::SessionScope;
 use gtk4::prelude::*;
-use gtk4::{glib, Align, Orientation};
+use gtk4::{gdk, glib, Align, Orientation};
 use serde_json::Value;
 
 use crate::app::AppContext;
 use crate::bot_tab::BotState;
-use fachuan_core::mention::{Mention, MentionCandidate, MentionToken};
-use fachuan_core::slash_command::{SlashCommand, SlashItem};
 
 const MAX_ATTACHMENT_BYTES: usize = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS: [&str; 8] = ["pdf", "docx", "doc", "png", "jpg", "jpeg", "tif", "tiff"];
@@ -40,6 +40,7 @@ pub use fachuan_core::draft::DraftAttachment;
 
 pub struct ComposerInner {
     pub root: gtk4::Box,
+    composer_box: gtk4::Box,
     ctx: Arc<AppContext>,
     state: Rc<RefCell<BotState>>,
     callbacks: ComposerCallbacks,
@@ -48,15 +49,18 @@ pub struct ComposerInner {
     send_button: gtk4::Button,
     steer_button: gtk4::Button,
     follow_up_button: gtk4::Button,
+    chips_scroll: gtk4::ScrolledWindow,
     chips_row: gtk4::Box,
     status_row: gtk4::Box,
     status_spinner: gtk4::Spinner,
     status_label: gtk4::Label,
-    #[allow(dead_code)]
     revoke_button: gtk4::Button,
-    agent_combo: gtk4::ComboBoxText,
-    model_combo: gtk4::ComboBoxText,
-    thinking_combo: gtk4::ComboBoxText,
+    agent_dropdown: gtk4::DropDown,
+    agent_ids: RefCell<Vec<String>>,
+    model_dropdown: gtk4::DropDown,
+    model_ids: RefCell<Vec<String>>,
+    thinking_dropdown: gtk4::DropDown,
+    thinking_ids: RefCell<Vec<String>>,
     context_button: gtk4::Button,
     background_check: gtk4::CheckButton,
     attach_button: gtk4::Button,
@@ -66,9 +70,7 @@ pub struct ComposerInner {
     slash_popover: gtk4::Popover,
     slash_list: gtk4::Box,
     attachment_tx: async_channel::Sender<DraftAttachment>,
-    attachment_rx: async_channel::Receiver<DraftAttachment>,
-    candidate_tx: async_channel::Sender<MentionCandidate>,
-    candidate_rx: async_channel::Receiver<MentionCandidate>,
+    candidate_tx: async_channel::Sender<(u64, Vec<MentionCandidate>)>,
     mention_ticket: Cell<u64>,
     updating: Cell<bool>,
     controls_fingerprint: RefCell<String>,
@@ -100,7 +102,7 @@ impl Composer {
     ) -> Self {
         let root = gtk4::Box::new(Orientation::Vertical, 6);
 
-        // Run status row (streaming / stop requested).
+        // Run status row (streaming / queued steers / ui_action).
         let status_row = gtk4::Box::new(Orientation::Horizontal, 6);
         status_row.set_visible(false);
         let status_spinner = gtk4::Spinner::new();
@@ -117,12 +119,16 @@ impl Composer {
         status_row.append(&revoke_button);
         root.append(&status_row);
 
-        // Draft chips row (quote / mentions / attachments).
+        // Draft chips row inside a horizontal scroller so many chips never widen the window.
         let chips_row = gtk4::Box::new(Orientation::Horizontal, 6);
-        chips_row.set_visible(false);
-        root.append(&chips_row);
+        let chips_scroll = gtk4::ScrolledWindow::new();
+        chips_scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+        chips_scroll.set_propagate_natural_height(true);
+        chips_scroll.set_child(Some(&chips_row));
+        chips_scroll.set_visible(false);
+        root.append(&chips_scroll);
 
-        // Input box.
+        // Input box (also acts as Drag-and-Drop target for attachments).
         let composer_box = gtk4::Box::new(Orientation::Vertical, 4);
         composer_box.add_css_class("composer-box");
 
@@ -151,18 +157,18 @@ impl Composer {
         let attach_button = gtk4::Button::new();
         attach_button.set_icon_name("mail-attachment-symbolic");
         attach_button.add_css_class("flat");
-        attach_button.set_tooltip_text(Some("添加附件（PDF/Word/图片，单件 ≤20MB）"));
+        attach_button.set_tooltip_text(Some("添加附件（PDF/Word/图片，单件 ≤20MB，或直接拖入）"));
         let folder_button = gtk4::Button::new();
         folder_button.set_icon_name("folder-symbolic");
         folder_button.add_css_class("flat");
         folder_button.set_tooltip_text(Some("浏览本案/本项目材料"));
 
-        let agent_combo = gtk4::ComboBoxText::new();
-        agent_combo.set_tooltip_text(Some("Agent 后端"));
-        let model_combo = gtk4::ComboBoxText::new();
-        model_combo.set_tooltip_text(Some("模型"));
-        let thinking_combo = gtk4::ComboBoxText::new();
-        thinking_combo.set_tooltip_text(Some("思考档位"));
+        let agent_dropdown = gtk4::DropDown::from_strings(&[]);
+        agent_dropdown.set_tooltip_text(Some("Agent 后端"));
+        let model_dropdown = gtk4::DropDown::from_strings(&["默认模型"]);
+        model_dropdown.set_tooltip_text(Some("模型"));
+        let thinking_dropdown = gtk4::DropDown::from_strings(&["默认思考档位"]);
+        thinking_dropdown.set_tooltip_text(Some("思考档位"));
 
         let background_check = gtk4::CheckButton::with_label("后台");
         background_check.set_tooltip_text(Some("后台模式发送：任务在服务端持续运行"));
@@ -188,9 +194,9 @@ impl Composer {
 
         controls.append(&attach_button);
         controls.append(&folder_button);
-        controls.append(&agent_combo);
-        controls.append(&model_combo);
-        controls.append(&thinking_combo);
+        controls.append(&agent_dropdown);
+        controls.append(&model_dropdown);
+        controls.append(&thinking_dropdown);
         controls.append(&background_check);
         controls.append(&context_button);
         controls.append(&spacer);
@@ -220,11 +226,13 @@ impl Composer {
         slash_popover.set_parent(&input_scroll);
 
         let (attachment_tx, attachment_rx) = async_channel::unbounded::<DraftAttachment>();
-        let (candidate_tx, candidate_rx) = async_channel::unbounded::<MentionCandidate>();
+        let (candidate_tx, candidate_rx) =
+            async_channel::unbounded::<(u64, Vec<MentionCandidate>)>();
 
         let composer = Self {
             inner: Rc::new(ComposerInner {
                 root,
+                composer_box,
                 ctx,
                 state,
                 callbacks,
@@ -233,14 +241,18 @@ impl Composer {
                 send_button,
                 steer_button,
                 follow_up_button,
+                chips_scroll,
                 chips_row,
                 status_row,
                 status_spinner,
                 status_label,
                 revoke_button,
-                agent_combo,
-                model_combo,
-                thinking_combo,
+                agent_dropdown,
+                agent_ids: RefCell::new(Vec::new()),
+                model_dropdown,
+                model_ids: RefCell::new(vec![String::new()]),
+                thinking_dropdown,
+                thinking_ids: RefCell::new(vec![String::new()]),
                 context_button,
                 background_check,
                 attach_button,
@@ -250,9 +262,7 @@ impl Composer {
                 slash_popover,
                 slash_list,
                 attachment_tx,
-                attachment_rx,
                 candidate_tx,
-                candidate_rx,
                 mention_ticket: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
@@ -264,8 +274,72 @@ impl Composer {
             }),
         };
         composer.wire_input();
+        composer.wire_drop_target();
         composer.wire_controls(window);
+        composer.spawn_async_receivers(attachment_rx, candidate_rx);
         composer
+    }
+
+    fn spawn_async_receivers(
+        &self,
+        attachment_rx: async_channel::Receiver<DraftAttachment>,
+        candidate_rx: async_channel::Receiver<(u64, Vec<MentionCandidate>)>,
+    ) {
+        {
+            let weak = Rc::downgrade(&self.inner);
+            glib::spawn_future_local(async move {
+                while let Ok(attachment) = attachment_rx.recv().await {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let composer = Composer { inner };
+                    composer.accept_attachment(attachment);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&self.inner);
+            glib::spawn_future_local(async move {
+                while let Ok((ticket, candidates)) = candidate_rx.recv().await {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    if inner.mention_ticket.get() != ticket || !inner.mention_popover.is_visible() {
+                        continue;
+                    }
+                    let composer = Composer { inner };
+                    composer.rebuild_mention_list(&candidates, None);
+                }
+            });
+        }
+    }
+
+    fn accept_attachment(&self, attachment: DraftAttachment) {
+        if attachment
+            .data
+            .as_ref()
+            .map(|data| data.is_empty())
+            .unwrap_or(true)
+            && attachment.mime.is_empty()
+        {
+            (self.callbacks.on_notice)(attachment.filename);
+            return;
+        }
+        let owner = self.ctx.store.draft_owner();
+        let duplicate = self
+            .ctx
+            .store
+            .draft()
+            .attachments
+            .iter()
+            .any(|existing| existing.filename == attachment.filename);
+        if !duplicate {
+            self.ctx.store.add_attachment(attachment, &owner);
+        } else {
+            (self.callbacks.on_notice)("已添加同名附件".to_string());
+        }
+        self.refresh_chips();
+        (self.callbacks.on_changed)();
     }
 
     // MARK: - Public text API
@@ -301,23 +375,38 @@ impl Composer {
     fn wire_input(&self) {
         let buffer = self.input_view.buffer();
         {
-            let composer = self.clone();
-            buffer.connect_changed(move |_| composer.on_text_changed());
+            let weak = Rc::downgrade(&self.inner);
+            buffer.connect_changed(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.on_text_changed();
+                }
+            });
         }
 
         let key_controller = gtk4::EventControllerKey::new();
         key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             key_controller.connect_key_pressed(move |_, key, _, state| {
-                if key == gtk4::gdk::Key::Escape {
+                let Some(inner) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                let composer = Composer { inner };
+                if key == gdk::Key::Escape {
                     composer.escape();
                     return glib::Propagation::Stop;
                 }
-                if state.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-                    && (key == gtk4::gdk::Key::Return || key == gtk4::gdk::Key::KP_Enter)
+                if state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
                 {
                     composer.submit();
+                    return glib::Propagation::Stop;
+                }
+                if state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && !state.contains(gdk::ModifierType::ALT_MASK)
+                    && (key == gdk::Key::v || key == gdk::Key::V)
+                    && composer.try_paste_clipboard_image()
+                {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
@@ -326,10 +415,92 @@ impl Composer {
         self.input_view.add_controller(key_controller);
     }
 
+    /// If the clipboard currently holds an image (and no text), read it as PNG
+    /// and attach it directly to the draft.
+    fn try_paste_clipboard_image(&self) -> bool {
+        let Some(display) = gdk::Display::default() else {
+            return false;
+        };
+        let clipboard = display.clipboard();
+        let formats = clipboard.formats();
+        if formats.contains_type(glib::Type::STRING)
+            || !formats.contains_type(gdk::Texture::static_type())
+        {
+            return false;
+        }
+        let tx = self.attachment_tx.clone();
+        clipboard.read_texture_async(None::<&gtk4::gio::Cancellable>, move |result| {
+            let Ok(Some(texture)) = result else {
+                return;
+            };
+            let png_bytes = texture.save_to_png_bytes();
+            let data = png_bytes.to_vec();
+            if data.is_empty() || data.len() > MAX_ATTACHMENT_BYTES {
+                return;
+            }
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let filename = format!("clipboard-{ts}.png");
+            let attachment = DraftAttachment {
+                id: uuid_like(&filename),
+                mime: "image/png".to_string(),
+                size: data.len() as i64,
+                filename,
+                data: Some(data),
+            };
+            let _ = tx.try_send(attachment);
+        });
+        true
+    }
+
+    /// Drag-and-drop files onto the composer to add them as attachments.
+    fn wire_drop_target(&self) {
+        let target = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        {
+            let box_ref = self.composer_box.clone();
+            target.connect_enter(move |_, _, _| {
+                box_ref.add_css_class("drop-active");
+                gdk::DragAction::COPY
+            });
+        }
+        {
+            let box_ref = self.composer_box.clone();
+            target.connect_leave(move |_| {
+                box_ref.remove_css_class("drop-active");
+            });
+        }
+        {
+            let box_ref = self.composer_box.clone();
+            let tx = self.attachment_tx.clone();
+            let runtime = self.ctx.runtime.handle().clone();
+            target.connect_drop(move |_, value, _, _| {
+                box_ref.remove_css_class("drop-active");
+                let Ok(file_list) = value.get::<gdk::FileList>() else {
+                    return false;
+                };
+                let paths: Vec<PathBuf> = file_list
+                    .files()
+                    .into_iter()
+                    .filter_map(|f| f.path())
+                    .collect();
+                if paths.is_empty() {
+                    return false;
+                }
+                enqueue_attachment_paths(paths, tx.clone(), &runtime);
+                true
+            });
+        }
+        self.composer_box.add_controller(target);
+    }
+
     fn wire_controls(&self, window: &libadwaita::ApplicationWindow) {
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.send_button.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
                 if composer.ctx.store.is_streaming() {
                     (composer.callbacks.on_stop)();
                 } else {
@@ -338,8 +509,10 @@ impl Composer {
             });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.steer_button.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
                 let text = composer.text().trim().to_string();
                 if !text.is_empty() {
                     (composer.callbacks.on_steer)(text);
@@ -347,8 +520,10 @@ impl Composer {
             });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.follow_up_button.connect_clicked(move |_| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
                 let text = composer.text().trim().to_string();
                 if !text.is_empty() {
                     (composer.callbacks.on_follow_up)(text);
@@ -356,12 +531,15 @@ impl Composer {
             });
         }
         {
-            let composer = self.clone();
-            self.agent_combo.connect_changed(move |combo| {
+            let weak = Rc::downgrade(&self.inner);
+            self.agent_dropdown.connect_selected_notify(move |dropdown| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
                 if composer.updating.get() {
                     return;
                 }
-                let Some(kind) = combo.active_id().map(|id| id.to_string()) else {
+                let idx = dropdown.selected() as usize;
+                let Some(kind) = composer.agent_ids.borrow().get(idx).cloned() else {
                     return;
                 };
                 {
@@ -382,70 +560,91 @@ impl Composer {
             });
         }
         {
-            let composer = self.clone();
-            self.model_combo.connect_changed(move |combo| {
+            let weak = Rc::downgrade(&self.inner);
+            self.model_dropdown.connect_selected_notify(move |dropdown| {
+                let Some(inner) = weak.upgrade() else { return };
+                let composer = Composer { inner };
                 if composer.updating.get() {
                     return;
                 }
-                let value = combo.active_id().map(|id| id.to_string()).unwrap_or_default();
-                composer.state.borrow_mut().draft.model = if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                };
+                let idx = dropdown.selected() as usize;
+                let value = composer
+                    .model_ids
+                    .borrow()
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_default();
+                composer.state.borrow_mut().draft.model =
+                    if value.is_empty() { None } else { Some(value) };
                 (composer.callbacks.on_changed)();
             });
         }
         {
-            let composer = self.clone();
-            self.thinking_combo.connect_changed(move |combo| {
-                if composer.updating.get() {
-                    return;
-                }
-                let value = combo.active_id().map(|id| id.to_string()).unwrap_or_default();
-                composer.state.borrow_mut().draft.thinking = if value.is_empty() {
-                    None
-                } else {
-                    Some(value)
-                };
-                (composer.callbacks.on_changed)();
-            });
+            let weak = Rc::downgrade(&self.inner);
+            self.thinking_dropdown
+                .connect_selected_notify(move |dropdown| {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let composer = Composer { inner };
+                    if composer.updating.get() {
+                        return;
+                    }
+                    let idx = dropdown.selected() as usize;
+                    let value = composer
+                        .thinking_ids
+                        .borrow()
+                        .get(idx)
+                        .cloned()
+                        .unwrap_or_default();
+                    composer.state.borrow_mut().draft.thinking =
+                        if value.is_empty() { None } else { Some(value) };
+                    (composer.callbacks.on_changed)();
+                });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.background_check.connect_toggled(move |check| {
-                if composer.updating.get() {
+                let Some(inner) = weak.upgrade() else { return };
+                if inner.updating.get() {
                     return;
                 }
-                composer.state.borrow_mut().draft.background = check.is_active();
+                inner.state.borrow_mut().draft.background = check.is_active();
             });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.context_button.connect_clicked(move |_| {
-                (composer.callbacks.on_compact)();
+                if let Some(inner) = weak.upgrade() {
+                    (inner.callbacks.on_compact)();
+                }
             });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             self.revoke_button.connect_clicked(move |_| {
-                let store = composer.ctx.store.clone();
-                composer.ctx.runtime.spawn(async move {
+                let Some(inner) = weak.upgrade() else { return };
+                let store = inner.ctx.store.clone();
+                inner.ctx.runtime.spawn(async move {
                     store.revoke_queued_steers().await;
                 });
             });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             let window = window.clone();
-            self.attach_button
-                .connect_clicked(move |_| composer.pick_attachments(&window));
+            self.attach_button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.pick_attachments(&window);
+                }
+            });
         }
         {
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             let window = window.clone();
-            self.folder_button
-                .connect_clicked(move |_| composer.open_folder_sheet(&window));
+            self.folder_button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.open_folder_sheet(&window);
+                }
+            });
         }
     }
 
@@ -482,9 +681,13 @@ impl Composer {
             if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
                 inner.set_xalign(0.0);
             }
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             let candidate = candidate.clone();
-            button.connect_clicked(move |_| composer.pick_mention(&candidate));
+            button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.pick_mention(&candidate);
+                }
+            });
             self.mention_list.append(&button);
         }
     }
@@ -520,9 +723,13 @@ impl Composer {
                 item.description.as_str()
             }));
             button.set_sensitive(!item.disabled);
-            let composer = self.clone();
+            let weak = Rc::downgrade(&self.inner);
             let item = item.clone();
-            button.connect_clicked(move |_| composer.pick_slash(&item));
+            button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.pick_slash(&item);
+                }
+            });
             self.slash_list.append(&button);
         }
     }
@@ -537,12 +744,12 @@ impl Composer {
         let text = self.text();
         self.refresh_send_state(&text);
 
-        // Slash menu: single-line text starting with `/`.
         if let Some(query) = SlashCommand::query(&text) {
             self.mention_popover.popdown();
             self.mention_token.replace(None);
             let skills = self.ctx.store.skills();
-            let items = SlashCommand::items(&skills, self.ctx.store.active_session_id().is_some(), true);
+            let items =
+                SlashCommand::items(&skills, self.ctx.store.active_session_id().is_some(), true);
             let filtered = SlashCommand::filter(&items, &query);
             self.rebuild_slash_list(&filtered);
             if !self.slash_popover.is_visible() {
@@ -554,7 +761,6 @@ impl Composer {
             self.slash_popover.popdown();
         }
 
-        // Mention menu: `@` token ending at the caret.
         let cursor = self.caret_text_offset();
         match Mention::detect_token(&text, cursor) {
             Some(token) => {
@@ -628,7 +834,6 @@ impl Composer {
         let query = query.trim().to_string();
         self.ctx.runtime.spawn(async move {
             let mut out: Vec<MentionCandidate> = Vec::new();
-            // Bound folder entries of the current scope come first.
             if let Some(path) = folder_entries_path(&scope) {
                 let params: Vec<(&str, String)> = Vec::new();
                 if let Ok(value) = client.get::<Value>(&path, &params).await {
@@ -659,11 +864,7 @@ impl Composer {
                     out.extend(global_search_candidates(&value));
                 }
             }
-            for candidate in out {
-                if tx.send(candidate).await.is_err() {
-                    break;
-                }
-            }
+            let _ = tx.send((ticket, out)).await;
         });
     }
 
@@ -672,13 +873,13 @@ impl Composer {
         let token = self.mention_token.borrow().clone();
         let insert = mention_insert_token(candidate);
         let (next, cursor_utf16) = match token {
-            Some(token) => {
-                let (text, caret) = Mention::insert(&text, &token, &insert);
-                (text, caret)
-            }
+            Some(token) => Mention::insert(&text, &token, &insert),
             None => {
                 let next = format!("{text}{insert} ");
-                (next, text.encode_utf16().count() + insert.encode_utf16().count() + 1)
+                (
+                    next,
+                    text.encode_utf16().count() + insert.encode_utf16().count() + 1,
+                )
             }
         };
         self.set_text(&next);
@@ -726,7 +927,6 @@ impl Composer {
             return;
         }
         if self.ctx.store.is_streaming() {
-            // Ctrl+Enter while streaming steers the running turn.
             (self.callbacks.on_steer)(text.trim().to_string());
             return;
         }
@@ -737,7 +937,7 @@ impl Composer {
 
     fn pick_attachments(&self, window: &libadwaita::ApplicationWindow) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("支持的附件（PDF/Word/图片/文本）"));
+        filter.set_name(Some("支持的附件（PDF/Word/图片）"));
         for extension in ALLOWED_EXTENSIONS {
             filter.add_suffix(extension);
         }
@@ -755,7 +955,7 @@ impl Composer {
                 let Ok(files) = result else {
                     return;
                 };
-                let mut paths: Vec<std::path::PathBuf> = Vec::new();
+                let mut paths: Vec<PathBuf> = Vec::new();
                 for index in 0..files.n_items() {
                     if let Some(file) = files.item(index).and_downcast::<gtk4::gio::File>() {
                         if let Some(path) = file.path() {
@@ -763,70 +963,7 @@ impl Composer {
                         }
                     }
                 }
-                let tx = tx.clone();
-                runtime.spawn(async move {
-                    for path in paths {
-                        let filename = path
-                            .file_name()
-                            .map(|name| name.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        let extension = path
-                            .extension()
-                            .map(|ext| ext.to_string_lossy().to_lowercase())
-                            .unwrap_or_default();
-                        if filename.is_empty() || !ALLOWED_EXTENSIONS.contains(&extension.as_str())
-                        {
-                            let _ = tx
-                                .send(DraftAttachment {
-                                    id: format!("notice:{filename}"),
-                                    filename: format!("附件格式不支持：{filename}"),
-                                    mime: String::new(),
-                                    size: 0,
-                                    data: None,
-                                })
-                                .await;
-                            continue;
-                        }
-                        let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
-                        if size as usize > MAX_ATTACHMENT_BYTES {
-                            let _ = tx
-                                .send(DraftAttachment {
-                                    id: format!("notice:{filename}"),
-                                    filename: format!("附件超过 20MB 上限：{filename}"),
-                                    mime: String::new(),
-                                    size: 0,
-                                    data: None,
-                                })
-                                .await;
-                            continue;
-                        }
-                        match std::fs::read(&path) {
-                            Ok(data) if !data.is_empty() => {
-                                let attachment = DraftAttachment {
-                                    id: uuid_like(&filename),
-                                    mime: mime_for_extension(&extension).to_string(),
-                                    filename,
-                                    size: data.len() as i64,
-                                    data: Some(data),
-                                };
-                                if tx.send(attachment).await.is_err() {
-                                    break;
-                                }
-                            }
-                            _ => {
-                                let _ = tx
-                                    .send(DraftAttachment {
-                                        id: format!("notice:{filename}"),
-                                        filename: format!("无法读取附件：{filename}"),
-                                        mime: String::new(),
-                                        size: 0,
-                                        data: None,
-                                    })
-                                    .await;
-                            }
-                        }
-                    }
-                });
+                enqueue_attachment_paths(paths, tx.clone(), &runtime);
             },
         );
     }
@@ -857,13 +994,15 @@ impl Composer {
             );
             return;
         }
-        let composer = self.clone();
+        let weak = Rc::downgrade(&self.inner);
         crate::folder_sheet::open_folder_sheet(
             window,
             self.ctx.clone(),
             scope,
             Rc::new(move |candidate| {
-                composer.add_mention(&candidate);
+                if let Some(inner) = weak.upgrade() {
+                    Composer { inner }.add_mention(&candidate);
+                }
             }),
         );
     }
@@ -886,49 +1025,7 @@ impl Composer {
 
     // MARK: - State refresh
 
-    /// Drain async results (attachments, mention candidates) and refresh the
-    /// button/control/context/status widgets from the store snapshots.
     pub fn update_state(&self) {
-        let mut attachments_dirty = false;
-        while let Ok(attachment) = self.attachment_rx.try_recv() {
-            if attachment.data.as_ref().map(|data| data.is_empty()).unwrap_or(true)
-                && attachment.mime.is_empty()
-            {
-                // Validation notice encoded by the picker task.
-                (self.callbacks.on_notice)(attachment.filename);
-                continue;
-            }
-            let owner = self.ctx.store.draft_owner();
-            let duplicate = self
-                .ctx
-                .store
-                .draft()
-                .attachments
-                .iter()
-                .any(|existing| existing.filename == attachment.filename);
-            if !duplicate {
-                self.ctx.store.add_attachment(attachment, &owner);
-            } else {
-                (self.callbacks.on_notice)("已添加同名附件".to_string());
-            }
-            attachments_dirty = true;
-        }
-        if attachments_dirty {
-            (self.callbacks.on_changed)();
-        }
-
-        if self.mention_popover.is_visible() {
-            let mut candidates: Vec<MentionCandidate> = Vec::new();
-            while let Ok(candidate) = self.candidate_rx.try_recv() {
-                candidates.push(candidate);
-            }
-            if !candidates.is_empty() {
-                self.rebuild_mention_list(&candidates, None);
-            }
-        } else {
-            while self.candidate_rx.try_recv().is_ok() {}
-        }
-
         self.refresh_chips();
         self.refresh_controls();
         let text = self.text();
@@ -1003,7 +1100,8 @@ impl Composer {
             self.status_label.set_text(&text);
         }
         self.status_row.set_visible(!text.is_empty());
-        self.revoke_button.set_visible(!self.ctx.store.queued_steers().is_empty());
+        self.revoke_button
+            .set_visible(!self.ctx.store.queued_steers().is_empty());
         if streaming {
             if !self.status_spinner.is_spinning() {
                 self.status_spinner.start();
@@ -1015,11 +1113,10 @@ impl Composer {
         }
     }
 
-    /// Rebuild agent/model/thinking combos when backends or selection changed.
+    /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
     pub fn refresh_controls(&self) {
         let backends = self.ctx.store.backends();
         let default_backend = self.ctx.settings.borrow().default_backend.clone();
-        // Ensure a backend is selected (settings default → first available).
         {
             let mut state = self.state.borrow_mut();
             let known = backends
@@ -1064,12 +1161,15 @@ impl Composer {
         fingerprint.push_str(&format!("{selected:?}"));
 
         if *self.controls_fingerprint.borrow() == fingerprint {
-            self.agent_combo.set_sensitive(!backends.is_empty());
+            self.agent_dropdown.set_sensitive(!backends.is_empty());
             return;
         }
         self.controls_fingerprint.replace(fingerprint);
         self.updating.set(true);
-        self.agent_combo.remove_all();
+
+        // Agent dropdown
+        let mut agent_ids = Vec::with_capacity(backends.len());
+        let mut agent_labels = Vec::with_capacity(backends.len());
         for backend in &backends {
             let label = if backend.label.is_empty() {
                 backend.kind.clone()
@@ -1078,11 +1178,11 @@ impl Composer {
             } else {
                 format!("{}（不可用）", backend.label)
             };
-            self.agent_combo.append(Some(&backend.kind), &label);
+            agent_ids.push(backend.kind.clone());
+            agent_labels.push(label);
         }
-        if !selected.0.is_empty() {
-            self.agent_combo.set_active_id(Some(&selected.0));
-        }
+        set_dropdown_items(&self.agent_dropdown, &agent_labels, &agent_ids, &selected.0);
+        *self.agent_ids.borrow_mut() = agent_ids;
 
         let chosen = backends
             .iter()
@@ -1097,39 +1197,54 @@ impl Composer {
             .map(|backend| backend.thinking_levels.clone())
             .unwrap_or_default();
 
-        self.model_combo.remove_all();
-        self.model_combo.append(Some(""), "默认模型");
+        // Model dropdown
+        let mut model_ids = vec![String::new()];
+        let mut model_labels = vec!["默认模型".to_string()];
         for model in &models {
-            self.model_combo.append(Some(model), model);
+            model_ids.push(model.clone());
+            model_labels.push(model.clone());
         }
         if let Some(model) = selected.1.as_deref() {
-            if !models.iter().any(|existing| existing == model) {
-                self.model_combo.append(Some(model), model);
+            if !model.is_empty() && !model_ids.iter().any(|existing| existing == model) {
+                model_ids.push(model.to_string());
+                model_labels.push(model.to_string());
             }
-            self.model_combo.set_active_id(Some(model));
-        } else {
-            self.model_combo.set_active_id(Some(""));
         }
+        set_dropdown_items(
+            &self.model_dropdown,
+            &model_labels,
+            &model_ids,
+            selected.1.as_deref().unwrap_or(""),
+        );
+        *self.model_ids.borrow_mut() = model_ids;
 
-        self.thinking_combo.remove_all();
-        self.thinking_combo.append(Some(""), "默认思考档位");
+        // Thinking dropdown
+        let mut thinking_ids = vec![String::new()];
+        let mut thinking_labels = vec!["默认思考档位".to_string()];
         for level in &thinking_levels {
-            self.thinking_combo.append(Some(level), level);
+            thinking_ids.push(level.clone());
+            thinking_labels.push(level.clone());
         }
         if let Some(thinking) = selected.2.as_deref() {
-            if !thinking_levels.iter().any(|existing| existing == thinking) {
-                self.thinking_combo.append(Some(thinking), thinking);
+            if !thinking.is_empty() && !thinking_ids.iter().any(|existing| existing == thinking) {
+                thinking_ids.push(thinking.to_string());
+                thinking_labels.push(thinking.to_string());
             }
-            self.thinking_combo.set_active_id(Some(thinking));
-        } else {
-            self.thinking_combo.set_active_id(Some(""));
         }
+        set_dropdown_items(
+            &self.thinking_dropdown,
+            &thinking_labels,
+            &thinking_ids,
+            selected.2.as_deref().unwrap_or(""),
+        );
+        *self.thinking_ids.borrow_mut() = thinking_ids;
+
         self.background_check.set_active(selected.3);
         self.updating.set(false);
 
-        self.agent_combo.set_sensitive(!backends.is_empty());
-        self.model_combo.set_sensitive(!selected.0.is_empty());
-        self.thinking_combo.set_sensitive(!selected.0.is_empty());
+        self.agent_dropdown.set_sensitive(!backends.is_empty());
+        self.model_dropdown.set_sensitive(!selected.0.is_empty());
+        self.thinking_dropdown.set_sensitive(!selected.0.is_empty());
     }
 
     pub fn refresh_mentions_display(&self) {
@@ -1160,7 +1275,7 @@ impl Composer {
         while let Some(child) = self.chips_row.first_child() {
             self.chips_row.remove(&child);
         }
-        self.chips_row.set_visible(!fingerprint.is_empty());
+        self.chips_scroll.set_visible(!fingerprint.is_empty());
 
         if let Some(quote) = quote {
             let label = format!("选段：{}", quote.name);
@@ -1209,6 +1324,85 @@ impl Composer {
             ));
         }
     }
+}
+
+fn set_dropdown_items(dropdown: &gtk4::DropDown, labels: &[String], ids: &[String], active_id: &str) {
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let model = gtk4::StringList::new(&refs);
+    dropdown.set_model(Some(&model));
+    if !ids.is_empty() {
+        let idx = ids.iter().position(|id| id == active_id).unwrap_or(0) as u32;
+        dropdown.set_selected(idx);
+    }
+}
+
+fn enqueue_attachment_paths(
+    paths: Vec<PathBuf>,
+    tx: async_channel::Sender<DraftAttachment>,
+    runtime: &tokio::runtime::Handle,
+) {
+    runtime.spawn(async move {
+        for path in paths {
+            let filename = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let extension = path
+                .extension()
+                .map(|ext| ext.to_string_lossy().to_lowercase())
+                .unwrap_or_default();
+            if filename.is_empty() || !ALLOWED_EXTENSIONS.contains(&extension.as_str()) {
+                let _ = tx
+                    .send(DraftAttachment {
+                        id: format!("notice:{filename}"),
+                        filename: format!("附件格式不支持：{filename}"),
+                        mime: String::new(),
+                        size: 0,
+                        data: None,
+                    })
+                    .await;
+                continue;
+            }
+            let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            if size as usize > MAX_ATTACHMENT_BYTES {
+                let _ = tx
+                    .send(DraftAttachment {
+                        id: format!("notice:{filename}"),
+                        filename: format!("附件超过 20MB 上限：{filename}"),
+                        mime: String::new(),
+                        size: 0,
+                        data: None,
+                    })
+                    .await;
+                continue;
+            }
+            match std::fs::read(&path) {
+                Ok(data) if !data.is_empty() => {
+                    let attachment = DraftAttachment {
+                        id: uuid_like(&filename),
+                        mime: mime_for_extension(&extension).to_string(),
+                        filename,
+                        size: data.len() as i64,
+                        data: Some(data),
+                    };
+                    if tx.send(attachment).await.is_err() {
+                        break;
+                    }
+                }
+                _ => {
+                    let _ = tx
+                        .send(DraftAttachment {
+                            id: format!("notice:{filename}"),
+                            filename: format!("无法读取附件：{filename}"),
+                            mime: String::new(),
+                            size: 0,
+                            data: None,
+                        })
+                        .await;
+                }
+            }
+        }
+    });
 }
 
 fn removable_chip(
@@ -1278,8 +1472,12 @@ fn mention_insert_token(candidate: &MentionCandidate) -> String {
     format!("@{}", candidate.label.replace(char::is_whitespace, "_"))
 }
 
-fn folder_entry_candidates(scope: &SessionScope, value: &serde_json::Value) -> Vec<MentionCandidate> {
-    let owner_kind = if scope.kind == fachuan_core::ScopeKind::Case { "case" } else { "contract" };
+fn folder_entry_candidates(scope: &SessionScope, value: &Value) -> Vec<MentionCandidate> {
+    let owner_kind = if scope.kind == fachuan_core::ScopeKind::Case {
+        "case"
+    } else {
+        "contract"
+    };
     let owner_id = scope.ref_id.unwrap_or(0);
     let mut out = Vec::new();
     if let Some(folders) = value.get("folders").and_then(|v| v.as_array()) {
@@ -1321,14 +1519,24 @@ fn folder_entry_candidates(scope: &SessionScope, value: &serde_json::Value) -> V
     out
 }
 
-fn global_search_candidates(value: &serde_json::Value) -> Vec<MentionCandidate> {
+fn global_search_candidates(value: &Value) -> Vec<MentionCandidate> {
     let mut out = Vec::new();
     for (key, kind) in [("cases", "case"), ("contracts", "contract")] {
         if let Some(items) = value.get(key).and_then(|v| v.as_array()) {
             for item in items {
-                let Some(id) = item.get("id").and_then(|v| v.as_i64()) else { continue };
-                let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let subtitle = item.get("subtitle").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let Some(id) = item.get("id").and_then(|v| v.as_i64()) else {
+                    continue;
+                };
+                let title = item
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let subtitle = item
+                    .get("subtitle")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 out.push(MentionCandidate {
                     kind: kind.to_string(),
                     ref_id: Some(id),

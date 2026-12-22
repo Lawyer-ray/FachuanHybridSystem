@@ -50,6 +50,7 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public string? LastIdempotencyKey { get; private set; }
     public TaskCompletionSource? StreamGate { get; set; }
     public Exception? StreamError { get; set; }
+    public Exception? AbortError { get; set; }
 
     public Task<List<AgentSession>> ListSessionsAsync(string? origin = null, CancellationToken ct = default) =>
         Task.FromResult(Sessions.ToList());
@@ -107,6 +108,7 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<AbortReceipt> AbortAsync(string sessionId, CancellationToken ct = default)
     {
         AbortCalled = true;
+        if (AbortError != null) return Task.FromException<AbortReceipt>(AbortError);
         return Task.FromResult(new AbortReceipt { Success = true, Disposition = "aborted" });
     }
 

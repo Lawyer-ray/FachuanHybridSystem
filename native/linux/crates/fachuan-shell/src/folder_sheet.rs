@@ -1,19 +1,20 @@
-//! Folder browse sheet: list the contract/case binding folder entries and add a
-//! picked document/folder as a `@` reference candidate.
+//! Folder browse sheet (`AdwDialog`): list the contract/case binding folder
+//! entries and add a picked document/folder as a `@` reference candidate.
+//! Pure event-driven async via `glib::spawn_future_local`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
+use fachuan_core::mention::MentionCandidate;
 use fachuan_core::SessionScope;
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
+use libadwaita::prelude::*;
 use serde_json::Value;
 
 use crate::app::AppContext;
 use crate::composer::folder_entries_path;
-use fachuan_core::mention::MentionCandidate;
 use crate::parity;
 
 struct FolderListing {
@@ -31,31 +32,30 @@ pub fn open_folder_sheet(
     scope: SessionScope,
     on_pick: Rc<dyn Fn(MentionCandidate)>,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("浏览材料"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(520, 520);
-    dialog.set_resizable(true);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("浏览材料");
+    dialog.set_content_width(540);
+    dialog.set_content_height(520);
+
+    let toolbar = libadwaita::ToolbarView::new();
+    let header = libadwaita::HeaderBar::new();
+    let back_button = gtk4::Button::from_icon_name("go-previous-symbolic");
+    back_button.set_tooltip_text(Some("返回上级"));
+    back_button.set_sensitive(false);
+    header.pack_start(&back_button);
+    toolbar.add_top_bar(&header);
 
     let root = gtk4::Box::new(Orientation::Vertical, 8);
-    root.set_margin_top(16);
+    root.set_margin_top(12);
     root.set_margin_bottom(16);
     root.set_margin_start(16);
     root.set_margin_end(16);
 
-    let header_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let back_button = gtk4::Button::with_label("返回上级");
-    back_button.add_css_class("flat");
-    back_button.set_sensitive(false);
     let path_label = gtk4::Label::new(Some(&parity::scope_label(&scope)));
     path_label.add_css_class("heading");
     path_label.set_xalign(0.0);
-    path_label.set_hexpand(true);
     path_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
-    header_row.append(&back_button);
-    header_row.append(&path_label);
-    root.append(&header_row);
+    root.append(&path_label);
 
     let hint = gtk4::Label::new(Some("点击文件将添加到输入框引用；点击文件夹继续浏览。"));
     hint.add_css_class("dim-label");
@@ -71,11 +71,11 @@ pub fn open_folder_sheet(
     scroll.set_child(Some(&list_box));
     root.append(&scroll);
 
-    dialog.set_child(Some(&root));
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
 
     let (tx, rx) = async_channel::unbounded::<Result<FolderListing, String>>();
     let current_subpath = Rc::new(RefCell::new(String::new()));
-    let closed = Rc::new(Cell::new(false));
 
     let load: Rc<dyn Fn(String)> = {
         let ctx = ctx.clone();
@@ -102,9 +102,7 @@ pub fn open_folder_sheet(
         })
     };
 
-    load(String::new());
-
-    let set_entries = {
+    let set_entries = Rc::new({
         let list_box = list_box.clone();
         let path_label = path_label.clone();
         let back_button = back_button.clone();
@@ -120,7 +118,8 @@ pub fn open_folder_sheet(
                 path_label.set_text(&listing.path_display);
             }
             *current_subpath.borrow_mut() = listing.subpath.clone();
-            back_button.set_sensitive(!listing.parent_subpath.is_empty() || !listing.subpath.is_empty());
+            back_button
+                .set_sensitive(!listing.parent_subpath.is_empty() || !listing.subpath.is_empty());
             if !listing.browsable {
                 let message = listing
                     .message
@@ -144,13 +143,24 @@ pub fn open_folder_sheet(
                 return;
             }
             for candidate in listing.candidates {
-                let prefix = if candidate.kind == "folder" { "📁 " } else { "📄 " };
-                let button = gtk4::Button::with_label(&format!("{prefix}{}", candidate.label));
+                let row_box = gtk4::Box::new(Orientation::Horizontal, 8);
+                let icon_name = if candidate.kind == "folder" {
+                    "folder-symbolic"
+                } else {
+                    "text-x-generic-symbolic"
+                };
+                let icon = gtk4::Image::from_icon_name(icon_name);
+                let label = gtk4::Label::new(Some(&candidate.label));
+                label.set_xalign(0.0);
+                label.set_hexpand(true);
+                label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+                row_box.append(&icon);
+                row_box.append(&label);
+
+                let button = gtk4::Button::new();
+                button.set_child(Some(&row_box));
                 button.add_css_class("flat");
                 button.set_halign(Align::Fill);
-                if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
-                    inner.set_xalign(0.0);
-                }
                 if candidate.kind == "folder" {
                     let subpath = candidate.subpath.clone().unwrap_or_default();
                     let load = load.clone();
@@ -166,7 +176,7 @@ pub fn open_folder_sheet(
                 list_box.append(&button);
             }
         }
-    };
+    });
 
     {
         let load = load.clone();
@@ -180,30 +190,22 @@ pub fn open_folder_sheet(
             load(parent);
         });
     }
-    {
-        let closed = closed.clone();
-        dialog.connect_close_request(move |_| {
-            closed.set(true);
-            glib::Propagation::Proceed
-        });
-    }
 
-    let set_entries = Rc::new(set_entries);
-    {
-        let closed = closed.clone();
-        let set_entries = set_entries.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            if closed.get() {
-                return glib::ControlFlow::Break;
+    let weak_list = list_box.downgrade();
+    let weak_dialog = dialog.downgrade();
+    glib::spawn_future_local(async move {
+        while let Ok(result) = rx.recv().await {
+            if weak_dialog.upgrade().is_none() {
+                break;
             }
-            while let Ok(result) = rx.try_recv() {
-                match result {
-                    Ok(listing) => set_entries(listing),
-                    Err(error) => {
+            match result {
+                Ok(listing) => set_entries(listing),
+                Err(error) => {
+                    if let Some(list_box) = weak_list.upgrade() {
                         while let Some(child) = list_box.first_child() {
                             list_box.remove(&child);
                         }
-                        let label = gtk4::Label::new(Some(&format!("加载失败：{error}")));
+                        let label = gtk4::Label::new(Some(&format!("读取目录失败：{error}")));
                         label.add_css_class("tone-error");
                         label.set_wrap(true);
                         label.set_xalign(0.0);
@@ -211,14 +213,18 @@ pub fn open_folder_sheet(
                     }
                 }
             }
-            glib::ControlFlow::Continue
-        });
-    }
+        }
+    });
 
-    dialog.present();
+    load(String::new());
+    dialog.present(Some(window));
 }
 
 fn parse_listing(scope: &SessionScope, value: &Value, requested_subpath: &str) -> FolderListing {
+    let browsable = value
+        .get("browsable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     let subpath = value
         .get("subpath")
         .and_then(Value::as_str)
@@ -227,58 +233,66 @@ fn parse_listing(scope: &SessionScope, value: &Value, requested_subpath: &str) -
     let parent_subpath = value
         .get("parent_subpath")
         .and_then(Value::as_str)
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            subpath
-                .rsplit_once('/')
-                .map(|(parent, _)| parent.to_string())
-                .unwrap_or_default()
-        });
+        .unwrap_or("")
+        .to_string();
     let path_display = value
         .get("path_display")
         .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| parity::scope_label(scope));
+        .unwrap_or("")
+        .to_string();
+    let message = value
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let owner_kind = if scope.kind == fachuan_core::ScopeKind::Case {
+        "case"
+    } else {
+        "contract"
+    };
+    let owner_id = scope.ref_id.unwrap_or(0);
+    let mut candidates = Vec::new();
+    if let Some(folders) = value.get("folders").and_then(Value::as_array) {
+        for folder in folders {
+            let name = folder.get("name").and_then(Value::as_str).unwrap_or("");
+            let sp = folder.get("subpath").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() || sp.is_empty() {
+                continue;
+            }
+            candidates.push(MentionCandidate {
+                kind: "folder".to_string(),
+                ref_id: None,
+                label: name.to_string(),
+                sublabel: Some(sp.to_string()),
+                subpath: Some(sp.to_string()),
+                owner_kind: owner_kind.to_string(),
+                owner_id,
+            });
+        }
+    }
+    if let Some(files) = value.get("files").and_then(Value::as_array) {
+        for file in files {
+            let name = file.get("name").and_then(Value::as_str).unwrap_or("");
+            let sp = file.get("subpath").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() || sp.is_empty() {
+                continue;
+            }
+            candidates.push(MentionCandidate {
+                kind: "document".to_string(),
+                ref_id: None,
+                label: name.to_string(),
+                sublabel: Some(sp.to_string()),
+                subpath: Some(sp.to_string()),
+                owner_kind: owner_kind.to_string(),
+                owner_id,
+            });
+        }
+    }
     FolderListing {
         subpath,
         parent_subpath,
         path_display,
-        browsable: value
-            .get("browsable")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        message: value
-            .get("message")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        candidates: folder_entry_candidates(scope, value),
+        browsable,
+        message,
+        candidates,
     }
-}
-
-fn folder_entry_candidates(scope: &SessionScope, value: &serde_json::Value) -> Vec<MentionCandidate> {
-    let owner_kind = if scope.kind == fachuan_core::ScopeKind::Case { "case" } else { "contract" };
-    let owner_id = scope.ref_id.unwrap_or(0);
-    let mut out = Vec::new();
-    for key in ["folders", "files"] {
-        if let Some(items) = value.get(key).and_then(|v| v.as_array()) {
-            for item in items {
-                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let subpath = item.get("subpath").and_then(|v| v.as_str()).unwrap_or("");
-                if name.is_empty() || subpath.is_empty() {
-                    continue;
-                }
-                out.push(MentionCandidate {
-                    kind: if key == "folders" { "folder".to_string() } else { "document".to_string() },
-                    ref_id: None,
-                    label: name.to_string(),
-                    sublabel: Some(subpath.to_string()),
-                    subpath: Some(subpath.to_string()),
-                    owner_kind: owner_kind.to_string(),
-                    owner_id,
-                });
-            }
-        }
-    }
-    out
 }

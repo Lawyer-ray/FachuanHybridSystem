@@ -1,0 +1,53 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.System;
+
+namespace Fachuan.Shell.Views;
+
+public sealed partial class LoginView : UserControl
+{
+    public event Action<string, string, string>? LoginSubmitted;
+
+    public LoginView()
+    {
+        InitializeComponent();
+    }
+
+    public string ServerUrl
+    {
+        get => ServerBox.Text.Trim();
+        set => ServerBox.Text = value;
+    }
+
+    public void SetError(string? message)
+    {
+        LoginError.Text = message ?? "";
+        LoginError.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    public void SetBusy(bool busy)
+    {
+        LoginProgress.IsActive = busy;
+        LoginButtonText.Text = busy ? "正在登录…" : "登录";
+        LoginButton.IsEnabled = !busy;
+        ServerBox.IsEnabled = !busy;
+        UsernameBox.IsEnabled = !busy;
+        PasswordBox.IsEnabled = !busy;
+    }
+
+    public void ClearPassword() => PasswordBox.Password = "";
+
+    private void LoginButton_Click(object sender, RoutedEventArgs e) => Submit();
+
+    private void Input_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter) Submit();
+    }
+
+    private void Submit()
+    {
+        if (!LoginButton.IsEnabled) return;
+        LoginSubmitted?.Invoke(ServerBox.Text.Trim(), UsernameBox.Text.Trim(), PasswordBox.Password);
+    }
+}

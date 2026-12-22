@@ -1,0 +1,62 @@
+name: Linux CI
+
+on:
+  pull_request:
+    paths:
+      - 'native/linux/**'
+      - '.github/workflows/linux-ci.yml'
+  push:
+    paths:
+      - 'native/linux/**'
+      - '.github/workflows/linux-ci.yml'
+
+concurrency:
+  group: linux-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install GTK4 / Libadwaita / WebKitGTK 6.0 dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-4-dev \
+            libadwaita-1-dev \
+            libwebkitgtk-6.0-dev
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            native/linux/target/
+          key: ${{ runner.os }}-linux-native-${{ hashFiles('native/linux/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-linux-native-
+
+      - name: Run workspace tests
+        working-directory: native/linux
+        run: cargo test --workspace
+
+      - name: Run clippy (deny warnings)
+        working-directory: native/linux
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build release binary
+        working-directory: native/linux
+        run: cargo build --release -p fachuan-shell

@@ -1,0 +1,687 @@
+using System.Text.Json;
+using Fachuan.Core;
+using Fachuan.Shell.Services;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+
+namespace Fachuan.Shell.Rendering;
+
+/// <summary>
+/// Per-bubble live handles used by the 33ms incremental streaming fast path.
+/// </summary>
+public sealed class StreamingBubbleHandles
+{
+    public required StackPanel BodyPanel { get; init; }
+    public required MarkdownRenderer.IncrementalState MarkdownState { get; init; }
+    public TextBlock? ThinkingText { get; set; }
+    public ProgressRing? LeadRing { get; set; }
+    public string VisibleContent { get; set; } = "";
+    public string RenderedContent { get; set; } = "";
+    public int CitationCount { get; set; }
+}
+
+public sealed class MessageRowCallbacks
+{
+    public required Func<string> GetUserInitial { get; init; }
+    public required Action<string> OnQuickPrompt { get; init; }
+    public required Action OnNewChat { get; init; }
+    public required Action<Citation> OnOpenCitation { get; init; }
+    public required Action<long, string> OnRegenerate { get; init; }
+    public required Action<long, string> OnRate { get; init; }
+}
+
+/// <summary>
+/// Builds message rows (empty state, user bubbles, assistant bubbles, tool rows/groups)
+/// with accurate persisted timestamps and incremental Markdown state handles.
+/// </summary>
+public sealed class MessageRowFactory
+{
+    private readonly ThemeService _theme;
+    private readonly MarkdownRenderer _markdown;
+    private readonly MessageRowCallbacks _callbacks;
+
+    public MessageRowFactory(ThemeService theme, MarkdownRenderer markdown, MessageRowCallbacks callbacks)
+    {
+        _theme = theme;
+        _markdown = markdown;
+        _callbacks = callbacks;
+    }
+
+    public FrameworkElement BuildEmptyState()
+    {
+        var panel = new StackPanel
+        {
+            Spacing = 12,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Padding = new Thickness(24, 60, 24, 24),
+        };
+        panel.Children.Add(new Image
+        {
+            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Width = 48,
+            Height = 48,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "你好，我是法穿 Bot",
+            FontSize = 18,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = _theme.Brush("FachuanForeground"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "可以帮你检索合同、案件材料，或起草文书。支持拖拽文件或粘贴图片直接上传。",
+            FontSize = 12,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        var cards = new (string Icon, string Label, string Prompt)[]
+        {
+            ("\uE7C3", "今日待跟进", "我今天有哪些需要跟进的事项？"),
+            ("\uE787", "到期期限", "近两周有哪些到期的期限？按紧急程度排一下。"),
+        };
+        var grid = new Grid { MaxWidth = 440, Margin = new Thickness(0, 8, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        for (var idx = 0; idx < cards.Length; idx++)
+        {
+            var card = cards[idx];
+            var btn = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(12, 8, 12, 8),
+                Background = _theme.Brush("FachuanCard"),
+                BorderBrush = _theme.Brush("FachuanBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children =
+                    {
+                        new FontIcon { Glyph = card.Icon, FontSize = 14, Foreground = _theme.Brush("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center },
+                        new TextBlock { Text = card.Label, FontSize = 12, Foreground = _theme.Brush("FachuanForeground"), VerticalAlignment = VerticalAlignment.Center },
+                    },
+                },
+            };
+            btn.Click += (_, _) => _callbacks.OnQuickPrompt(card.Prompt);
+            Grid.SetColumn(btn, idx * 2);
+            grid.Children.Add(btn);
+        }
+        panel.Children.Add(grid);
+
+        var newBtn = new Button
+        {
+            Content = "新建会话",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(16, 6, 16, 6),
+            Margin = new Thickness(0, 4, 0, 0),
+        };
+        newBtn.Click += (_, _) => _callbacks.OnNewChat();
+        panel.Children.Add(newBtn);
+        return panel;
+    }
+
+    public FrameworkElement BuildUserRow(CopilotMessage m)
+    {
+        var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 640 };
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var col = new StackPanel { Spacing = 4, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 0, 8, 0) };
+        Grid.SetColumn(col, 0);
+
+        if (m.BizHint is { } biz)
+        {
+            col.Children.Add(BuildChip($"{(biz.Kind == "case" ? "本案" : "本委托")} · {biz.Title} #{biz.RefId}", alignRight: true));
+        }
+        if (!string.IsNullOrEmpty(m.PageHint))
+        {
+            col.Children.Add(BuildIconChip("\uE707", m.PageHint!, alignRight: true));
+        }
+        if (m.Quote is { } quote && !string.IsNullOrEmpty(quote.Text))
+        {
+            col.Children.Add(new Border
+            {
+                Background = _theme.Brush("FachuanCard"),
+                BorderBrush = _theme.Brush("FachuanBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 4, 8, 4),
+                MaxWidth = 320,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Child = new TextBlock
+                {
+                    Text = $"“{quote.Text}”",
+                    FontSize = 11,
+                    Foreground = _theme.Brush("FachuanMutedForeground"),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxLines = 2,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            });
+        }
+        foreach (var r in m.Refs)
+        {
+            col.Children.Add(BuildIconChip(r.IsFolder ? "\uE8B7" : "\uE7C3", r.Name, alignRight: true));
+        }
+        foreach (var a in m.AttachmentNames)
+        {
+            col.Children.Add(BuildIconChip("\uE723", a, alignRight: true));
+        }
+
+        if (!string.IsNullOrWhiteSpace(m.Content))
+        {
+            var bubble = new Border
+            {
+                Background = _theme.Brush("FachuanPrimary"),
+                CornerRadius = new CornerRadius(12, 12, 4, 12),
+                Padding = new Thickness(12, 8, 12, 8),
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Child = new TextBlock
+                {
+                    Text = m.Content,
+                    FontSize = 13,
+                    Foreground = _theme.Brush("FachuanPrimaryForeground"),
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                },
+            };
+            col.Children.Add(bubble);
+        }
+
+        var timeStr = FormatMessageTime(m.CreatedAt);
+        if (!string.IsNullOrEmpty(timeStr))
+        {
+            col.Children.Add(new TextBlock
+            {
+                Text = timeStr,
+                FontSize = 10,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                HorizontalAlignment = HorizontalAlignment.Right,
+            });
+        }
+
+        outer.Children.Add(col);
+
+        var avatar = new Border
+        {
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            Background = _theme.Brush("FachuanMuted"),
+            BorderBrush = _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Child = new TextBlock
+            {
+                Text = _callbacks.GetUserInitial(),
+                FontSize = 10,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+        Grid.SetColumn(avatar, 1);
+        outer.Children.Add(avatar);
+        return outer;
+    }
+
+    public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(CopilotMessage m)
+    {
+        var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 780 };
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        outer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var orb = new Image
+        {
+            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Width = 24,
+            Height = 24,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 1, 8, 0),
+        };
+        Grid.SetColumn(orb, 0);
+        outer.Children.Add(orb);
+
+        var col = new StackPanel { Spacing = 6 };
+        Grid.SetColumn(col, 1);
+
+        if (!string.IsNullOrEmpty(m.Model))
+        {
+            col.Children.Add(new TextBlock { Text = m.Model, FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground") });
+        }
+
+        TextBlock? thinkText = null;
+        if (!string.IsNullOrEmpty(m.Thinking) || (m.Streaming && !m.ThinkingDone && m.Thinking.Length == 0))
+        {
+            thinkText = new TextBlock
+            {
+                Text = m.Thinking,
+                FontSize = 12,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                TextWrapping = TextWrapping.Wrap,
+                IsTextSelectionEnabled = true,
+                Padding = new Thickness(0, 4, 0, 0),
+            };
+            var exp = new Expander
+            {
+                IsExpanded = !m.ThinkingDone,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(0),
+                Header = new TextBlock
+                {
+                    Text = m.ThinkingDone ? "思考过程" : "正在思考…",
+                    FontSize = 11,
+                    Foreground = _theme.Brush("FachuanMutedForeground"),
+                },
+                Content = thinkText,
+            };
+            col.Children.Add(exp);
+        }
+
+        void OnCiteClick(int citeNo)
+        {
+            var found = m.Citations.FirstOrDefault(c => c.CiteNo == citeNo);
+            if (found != null) _callbacks.OnOpenCitation(found);
+        }
+
+        var mdState = new MarkdownRenderer.IncrementalState();
+        var bodyPanel = new StackPanel { Spacing = 10 };
+        ProgressRing? leadRing = null;
+
+        if (!string.IsNullOrEmpty(m.Content))
+        {
+            _markdown.Patch(bodyPanel, mdState, m.Content, m.Citations, m.Streaming, OnCiteClick);
+        }
+        else if (m.Streaming)
+        {
+            leadRing = new ProgressRing
+            {
+                IsActive = true,
+                Width = 16,
+                Height = 16,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 4, 0, 4),
+            };
+            bodyPanel.Children.Add(leadRing);
+        }
+        col.Children.Add(bodyPanel);
+
+        StreamingBubbleHandles? handles = null;
+        if (m.Streaming)
+        {
+            handles = new StreamingBubbleHandles
+            {
+                BodyPanel = bodyPanel,
+                MarkdownState = mdState,
+                ThinkingText = thinkText,
+                LeadRing = leadRing,
+                VisibleContent = m.Content,
+                RenderedContent = m.Content,
+                CitationCount = m.Citations.Count,
+            };
+        }
+
+        if (m.Failed) col.Children.Add(StatusBadge("本轮未完成", "FachuanRedBg", "FachuanRedFg"));
+        if (m.Truncated) col.Children.Add(StatusBadge("回答已中断", "FachuanYellowBg", "FachuanYellowFg"));
+        if (!string.IsNullOrEmpty(m.FinishReason) && m.FinishReason is not "ok")
+        {
+            col.Children.Add(StatusBadge(m.FinishReason == "cancelled" ? "已取消" : m.FinishReason!, "FachuanYellowBg", "FachuanYellowFg"));
+        }
+
+        if (m.Citations.Count > 0) col.Children.Add(BuildCitationsRow(m));
+        if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m));
+
+        outer.Children.Add(col);
+        return (outer, handles);
+    }
+
+    public FrameworkElement BuildToolRow(CopilotMessage m)
+    {
+        var state = ToolView.StateOf(m);
+        var (stateText, tone) = ToolView.Label(state);
+        var name = ToolView.ShortName(m.ToolName);
+        var duration = ToolView.DurationText(m);
+        var expanded = state is ToolState.Running or ToolState.Paused;
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var chevron = new FontIcon
+        {
+            Glyph = expanded ? "\uE70D" : "\uE76C",
+            FontSize = 10,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        header.Children.Add(chevron);
+        header.Children.Add(new FontIcon { Glyph = StateGlyph(state), FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Foreground = ToneBrush(tone) });
+        header.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            Foreground = _theme.Brush("FachuanForeground"),
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 280,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        header.Children.Add(new TextBlock { Text = stateText, FontSize = 10, Foreground = ToneBrush(tone), VerticalAlignment = VerticalAlignment.Center });
+        if (!string.IsNullOrEmpty(duration))
+        {
+            header.Children.Add(new TextBlock { Text = duration, FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center });
+        }
+
+        var body = new StackPanel
+        {
+            Spacing = 6,
+            Margin = new Thickness(16, 6, 0, 0),
+            Visibility = expanded ? Visibility.Visible : Visibility.Collapsed,
+        };
+        if (m.ToolArgs is { } args && args.ValueKind != JsonValueKind.Undefined && args.ValueKind != JsonValueKind.Null)
+        {
+            body.Children.Add(new TextBlock { Text = "入参", FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground") });
+            body.Children.Add(new Border
+            {
+                Background = _theme.Brush("FachuanMuted"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6),
+                Child = new TextBlock
+                {
+                    Text = ToolView.FormatArgs(args, 2000),
+                    FontFamily = _theme.MonoFont,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                    Foreground = _theme.Brush("FachuanForeground"),
+                },
+            });
+        }
+        if (!string.IsNullOrEmpty(m.Content))
+        {
+            body.Children.Add(new TextBlock { Text = "返回", FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground") });
+            body.Children.Add(new Border
+            {
+                Background = _theme.Brush("FachuanMuted"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6),
+                Child = new TextBlock
+                {
+                    Text = ToolView.TruncateContent(m.Content, 2000),
+                    FontFamily = _theme.MonoFont,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                    Foreground = _theme.Brush("FachuanForeground"),
+                },
+            });
+        }
+
+        var container = new Border
+        {
+            Background = _theme.Brush("FachuanMuted"),
+            BorderBrush = state == ToolState.Error ? _theme.Brush("FachuanRed") : _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = 700,
+        };
+        var stack = new StackPanel();
+        stack.Children.Add(header);
+        stack.Children.Add(body);
+        container.Child = stack;
+
+        container.PointerPressed += (_, _) =>
+        {
+            expanded = !expanded;
+            body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+        };
+        return container;
+    }
+
+    public FrameworkElement BuildToolGroup(List<CopilotMessage> run)
+    {
+        var running = run.Count(m => ToolView.StateOf(m) is ToolState.Running or ToolState.Paused or ToolState.Preparing);
+        var failed = run.Count(m => ToolView.StateOf(m) == ToolState.Error);
+        var summary = running > 0
+            ? $"正在调用 {run.Count} 个工具…"
+            : failed > 0
+                ? $"调用 {run.Count} 个工具，{failed} 个失败"
+                : $"已完成 {run.Count} 个工具调用";
+
+        var expanded = running > 0;
+        var list = new StackPanel { Spacing = 6, Visibility = expanded ? Visibility.Visible : Visibility.Collapsed };
+        foreach (var m in run) list.Children.Add(BuildToolRow(m));
+
+        var panel = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 700 };
+        var groupChevron = new FontIcon
+        {
+            Glyph = expanded ? "\uE70D" : "\uE76C",
+            FontSize = 10,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var groupLabel = new TextBlock
+        {
+            Text = summary,
+            FontSize = 11,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        var header = new Button
+        {
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { groupChevron, groupLabel } },
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 2, 2, 2),
+        };
+        header.Click += (_, _) =>
+        {
+            expanded = !expanded;
+            list.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            groupChevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+        };
+        panel.Children.Add(header);
+        panel.Children.Add(list);
+        return panel;
+    }
+
+    private FrameworkElement BuildCitationsRow(CopilotMessage m)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        foreach (var c in m.Citations)
+        {
+            var citation = c;
+            var btn = new Button
+            {
+                Padding = new Thickness(6, 2, 6, 2),
+                Background = _theme.Brush("FachuanMuted"),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(4),
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 3,
+                    Children =
+                    {
+                        new TextBlock { Text = $"K{citation.CiteNo}", FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground") },
+                        new TextBlock
+                        {
+                            Text = CitationView.DisplayName(citation),
+                            FontSize = 10,
+                            Foreground = _theme.Brush("FachuanForeground"),
+                            MaxLines = 1,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            MaxWidth = 200,
+                        },
+                    },
+                },
+            };
+            btn.Click += (_, _) => _callbacks.OnOpenCitation(citation);
+            row.Children.Add(btn);
+        }
+        return row;
+    }
+
+    private FrameworkElement BuildActionRow(CopilotMessage m)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
+        Button IconButton(string glyph, string tip, Action onClick, bool active = false)
+        {
+            var icon = new FontIcon
+            {
+                Glyph = glyph,
+                FontSize = 13,
+                Foreground = active ? _theme.Brush("FachuanBlueFg") : _theme.Brush("FachuanMutedForeground"),
+            };
+            var b = new Button
+            {
+                Content = icon,
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(7, 4, 7, 4),
+                CornerRadius = new CornerRadius(4),
+                MinWidth = 0,
+                MinHeight = 0,
+            };
+            ToolTipService.SetToolTip(b, tip);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, tip);
+            b.Click += (_, _) => onClick();
+            return b;
+        }
+
+        if (m.ServerId is { } sid)
+        {
+            var canRegenerate = m.FinishReason is null or "ok" or "degraded";
+            if (canRegenerate) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
+            var canContinue = m.Truncated || m.FinishReason is "cancelled" or "error";
+            if (canContinue) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
+        }
+        if (!string.IsNullOrEmpty(m.Content))
+        {
+            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () => MarkdownRenderer.CopyText(m.Content)));
+            row.Children.Add(IconButton("\uE77F", "复制纯文本", () => MarkdownRenderer.CopyText(MarkdownInline.ToPlainText(m.Content))));
+        }
+        if (m.ServerId is { } rateId)
+        {
+            row.Children.Add(IconButton("\uE8E1", "赞", () => _callbacks.OnRate(rateId, m.Rating == "up" ? "none" : "up"), m.Rating == "up"));
+            row.Children.Add(IconButton("\uE8E0", "踩", () => _callbacks.OnRate(rateId, m.Rating == "down" ? "none" : "down"), m.Rating == "down"));
+        }
+
+        var timeStr = FormatMessageTime(m.CreatedAt);
+        if (!string.IsNullOrEmpty(timeStr))
+        {
+            row.Children.Add(new TextBlock
+            {
+                Text = timeStr,
+                FontSize = 10,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 0, 0),
+            });
+        }
+        return row;
+    }
+
+    private FrameworkElement StatusBadge(string text, string bgKey, string fgKey) =>
+        new Border
+        {
+            Background = _theme.Brush(bgKey),
+            CornerRadius = new CornerRadius(999),
+            Padding = new Thickness(8, 2, 8, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Child = new TextBlock { Text = text, FontSize = 10, Foreground = _theme.Brush(fgKey) },
+        };
+
+    private FrameworkElement BuildIconChip(string glyph, string text, bool alignRight) =>
+        new Border
+        {
+            Background = _theme.Brush("FachuanCard"),
+            BorderBrush = _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(6, 2, 6, 2),
+            HorizontalAlignment = alignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Child = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 4,
+                Children =
+                {
+                    new FontIcon { Glyph = glyph, FontSize = 10, Foreground = _theme.Brush("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center },
+                    new TextBlock
+                    {
+                        Text = text,
+                        FontSize = 10,
+                        Foreground = _theme.Brush("FachuanMutedForeground"),
+                        MaxLines = 1,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = 260,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                },
+            },
+        };
+
+    private FrameworkElement BuildChip(string text, bool alignRight) =>
+        new Border
+        {
+            Background = _theme.Brush("FachuanCard"),
+            BorderBrush = _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(6, 2, 6, 2),
+            HorizontalAlignment = alignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+            Child = new TextBlock
+            {
+                Text = text,
+                FontSize = 10,
+                Foreground = _theme.Brush("FachuanMutedForeground"),
+                MaxLines = 1,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                MaxWidth = 280,
+            },
+        };
+
+    private static string StateGlyph(ToolState state) => state switch
+    {
+        ToolState.Preparing => "\uE9D5",
+        ToolState.Running => "\uE9D5",
+        ToolState.Paused => "\uE769",
+        ToolState.Ok => "\uE73E",
+        ToolState.Error => "\uE711",
+        ToolState.Stopped => "\uE71A",
+        _ => "\uE915",
+    };
+
+    private Brush ToneBrush(string tone) => tone switch
+    {
+        "ok" => _theme.Brush("FachuanGreenFg"),
+        "warn" => _theme.Brush("FachuanYellowFg"),
+        "error" => _theme.Brush("FachuanRedFg"),
+        _ => _theme.Brush("FachuanMutedForeground"),
+    };
+
+    private static string FormatMessageTime(DateTime? dt)
+    {
+        if (dt is not { } value) return "";
+        return value.Date == DateTime.Now.Date
+            ? value.ToString("HH:mm")
+            : value.ToString("M/d HH:mm");
+    }
+}

@@ -310,6 +310,24 @@ impl CopilotStore {
         let _ = self.runtime.set(handle);
     }
 
+    /// Switch the draft book to a new account namespace and persistence storage
+    /// (called after authentication succeeds and again on logout with a
+    /// temporary namespace). Flushes the previous account's drafts first.
+    pub fn configure_account(
+        &self,
+        account: AccountNamespace,
+        storage: Option<Arc<dyn crate::draft_storage::DraftStorage>>,
+    ) {
+        let mut state = self.write_state();
+        state.drafts.flush();
+        if let Some(handle) = state.stream_abort.take() {
+            handle.abort();
+        }
+        state.drafts = DraftBook::new(account, storage);
+        state.current_scope = None;
+        state.runs = RunRegistry::new();
+    }
+
     /// Spawn a task on the bound runtime (or the current test runtime).
     fn spawn_task<F>(&self, future: F)
     where
@@ -3805,6 +3823,7 @@ mod tests {
         list_error: Mutex<Option<FachuanError>>,
         created: Mutex<Vec<AgentSession>>,
         regenerate_stream: Mutex<Option<BoxStream<'static, Result<SSEFrame, FachuanError>>>>,
+        #[allow(dead_code)]
         style: Mutex<u8>,
     }
 

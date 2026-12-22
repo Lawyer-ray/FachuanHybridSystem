@@ -1,0 +1,258 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using Fachuan.Core;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Windows.UI.Text;
+
+namespace Fachuan.Shell.Views;
+
+/// <summary>
+/// Bindable row ViewModel for virtualized ListView session items.
+/// </summary>
+public sealed class SessionRowVm : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string SessionId { get; }
+    public AgentSession Session { get; private set; }
+
+    private bool _isActive;
+
+    public SessionRowVm(AgentSession session, bool isActive)
+    {
+        SessionId = session.SessionId;
+        Session = session;
+        _isActive = isActive;
+    }
+
+    public string DisplayTitle => string.IsNullOrEmpty(Session.Title) ? "未命名会话" : Session.Title;
+    public string TimeLabel => TimeText.ShortDate(Session.UpdatedAt);
+    public bool IsRunning => Session.TaskState is "running" or "pending";
+    public Visibility RunningVisibility => IsRunning ? Visibility.Visible : Visibility.Collapsed;
+    public FontWeight TitleWeight => _isActive ? FontWeights.SemiBold : FontWeights.Normal;
+
+    public string ScopeBadge
+    {
+        get
+        {
+            if (string.IsNullOrEmpty(Session.ScopeName)) return "";
+            var prefix = Session.Origin switch
+            {
+                "case" => "案件",
+                "contract" => "合同",
+                _ => "",
+            };
+            return string.IsNullOrEmpty(prefix) ? Session.ScopeName : $"{prefix} · {Session.ScopeName}";
+        }
+    }
+
+    public Visibility ScopeVisibility => string.IsNullOrEmpty(ScopeBadge) ? Visibility.Collapsed : Visibility.Visible;
+
+    public void Update(AgentSession session, bool isActive)
+    {
+        var changed = Session.Title != session.Title
+            || Session.UpdatedAt != session.UpdatedAt
+            || Session.TaskState != session.TaskState
+            || Session.ScopeName != session.ScopeName
+            || _isActive != isActive;
+        Session = session;
+        _isActive = isActive;
+        if (changed)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(string.Empty));
+        }
+    }
+}
+
+public sealed partial class SessionSidebarView : UserControl
+{
+    private readonly ObservableCollection<SessionRowVm> _items = new();
+    private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
+    private string? _activeSessionId;
+    private string _searchQuery = "";
+
+    public event Action<string>? SessionSelected;
+    public event Action<SessionScope>? NewSessionRequested;
+    public event Action<AgentSession>? RenameRequested;
+    public event Action<AgentSession>? DeleteRequested;
+    public event Action? SettingsRequested;
+    public event Action? LogoutRequested;
+
+    public SessionSidebarView()
+    {
+        InitializeComponent();
+        SessionList.ItemsSource = _items;
+    }
+
+    public void SetUser(string name, string initial)
+    {
+        SidebarUserName.Text = name;
+        SidebarAvatar.Text = initial;
+    }
+
+    public void FocusSearch() => SearchBox.Focus(FocusState.Programmatic);
+
+    public void UpdateSessions(IReadOnlyList<AgentSession> sessions, string? activeSessionId)
+    {
+        _allSessions = sessions;
+        _activeSessionId = activeSessionId;
+        ApplyFilter();
+    }
+
+    public void UpdateScopeOptions(IReadOnlyList<ScopeOption> options)
+    {
+        if (options.Count == 0)
+        {
+            NewScopedButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        var menu = new MenuFlyout();
+        var chatItem = new MenuFlyoutItem { Text = "普通对话" };
+        chatItem.Click += (_, _) => NewSessionRequested?.Invoke(SessionScope.Chat());
+        menu.Items.Add(chatItem);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var cases = options.Where(o => o.Kind == "case").Take(15).ToList();
+        if (cases.Count > 0)
+        {
+            var caseSub = new MenuFlyoutSubItem { Text = "按案件新建…" };
+            foreach (var c in cases)
+            {
+                if (!TryParseOptionId(c.Id, out var id)) continue;
+                var item = new MenuFlyoutItem { Text = c.Name };
+                var title = c.Name;
+                item.Click += (_, _) => NewSessionRequested?.Invoke(new SessionScope
+                {
+                    Kind = ScopeKind.Case,
+                    RefId = id,
+                    Title = title,
+                });
+                caseSub.Items.Add(item);
+            }
+            if (caseSub.Items.Count > 0) menu.Items.Add(caseSub);
+        }
+
+        var contracts = options.Where(o => o.Kind == "contract").Take(15).ToList();
+        if (contracts.Count > 0)
+        {
+            var contractSub = new MenuFlyoutSubItem { Text = "按合同新建…" };
+            foreach (var c in contracts)
+            {
+                if (!TryParseOptionId(c.Id, out var id)) continue;
+                var item = new MenuFlyoutItem { Text = c.Name };
+                var title = c.Name;
+                item.Click += (_, _) => NewSessionRequested?.Invoke(new SessionScope
+                {
+                    Kind = ScopeKind.Contract,
+                    RefId = id,
+                    Title = title,
+                });
+                contractSub.Items.Add(item);
+            }
+            if (contractSub.Items.Count > 0) menu.Items.Add(contractSub);
+        }
+
+        NewScopedButton.Flyout = menu;
+        NewScopedButton.Visibility = Visibility.Visible;
+    }
+
+    private static bool TryParseOptionId(string rawId, out long id)
+    {
+        var colon = rawId.IndexOf(':');
+        return long.TryParse(colon >= 0 ? rawId[(colon + 1)..] : rawId, out id);
+    }
+
+    private void ApplyFilter()
+    {
+        var query = _searchQuery;
+        var filtered = _allSessions
+            .Where(s => query.Length == 0
+                || (s.Title ?? "").Contains(query, StringComparison.OrdinalIgnoreCase)
+                || (s.ScopeName ?? "").Contains(query, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // In-place reconciliation to preserve ListView UI virtualization & scroll position.
+        var existingById = _items.ToDictionary(vm => vm.SessionId, StringComparer.Ordinal);
+        var desiredIds = filtered.Select(s => s.SessionId).ToHashSet(StringComparer.Ordinal);
+
+        for (var i = _items.Count - 1; i >= 0; i--)
+        {
+            if (!desiredIds.Contains(_items[i].SessionId)) _items.RemoveAt(i);
+        }
+
+        for (var i = 0; i < filtered.Count; i++)
+        {
+            var session = filtered[i];
+            var isActive = session.SessionId == _activeSessionId;
+            if (existingById.TryGetValue(session.SessionId, out var vm))
+            {
+                vm.Update(session, isActive);
+                var currentIdx = _items.IndexOf(vm);
+                if (currentIdx >= 0 && currentIdx != i) _items.Move(currentIdx, i);
+            }
+            else
+            {
+                _items.Insert(i, new SessionRowVm(session, isActive));
+            }
+        }
+
+        var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
+        if (!ReferenceEquals(SessionList.SelectedItem, selected))
+        {
+            SessionList.SelectedItem = selected;
+        }
+    }
+
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        _searchQuery = SearchBox.Text.Trim();
+        ApplyFilter();
+    }
+
+    private void SessionList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is SessionRowVm vm)
+        {
+            SessionSelected?.Invoke(vm.SessionId);
+        }
+    }
+
+    private void SessionRow_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement el || el.Tag is not string sessionId) return;
+        var session = _allSessions.FirstOrDefault(s => s.SessionId == sessionId);
+        if (session == null) return;
+
+        var menu = new MenuFlyout();
+        var rename = new MenuFlyoutItem { Text = "重命名…" };
+        rename.Click += (_, _) => RenameRequested?.Invoke(session);
+        menu.Items.Add(rename);
+
+        var delete = new MenuFlyoutItem { Text = "删除会话" };
+        delete.Click += (_, _) => DeleteRequested?.Invoke(session);
+        menu.Items.Add(delete);
+
+        menu.ShowAt(el, e.GetPosition(el));
+        e.Handled = true;
+    }
+
+    private void NewChatButton_Click(object sender, RoutedEventArgs e) =>
+        NewSessionRequested?.Invoke(SessionScope.Chat());
+
+    private void SettingsButton_Click(object sender, RoutedEventArgs e) => SettingsRequested?.Invoke();
+
+    private void LogoutButton_Click(object sender, RoutedEventArgs e) => LogoutRequested?.Invoke();
+
+    private void SettingsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        try { AnimatedIcon.SetState(SettingsAnimatedIcon, "PointerOver"); } catch (Exception) { }
+    }
+
+    private void SettingsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        try { AnimatedIcon.SetState(SettingsAnimatedIcon, "Normal"); } catch (Exception) { }
+    }
+}
