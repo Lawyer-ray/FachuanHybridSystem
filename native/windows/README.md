@@ -18,7 +18,7 @@
 native/windows/
 ├── Fachuan.sln
 ├── Directory.Build.props        # Nullable / LangVersion latest / TreatWarningsAsErrors
-├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / MarkdownIncremental / MarkdownInlineCache / CodeHighlighter / DraftStorage / CopilotStore / AppVersion / LogRedaction / SessionSearch / WebBridge / WebBridgeProtocol
+├── Fachuan.Core/                # 纯逻辑（net8.0）：Auth / FachuanHttp / ApiClient / SSE / Transcript / MarkdownBlockCache / MarkdownIncremental / MarkdownInlineCache / CodeHighlighter / DraftStorage / CopilotStore / AppVersion / LogRedaction / SessionSearch / WebBridge / WebBridgeProtocol / OriginPolicy / WindowPlacementEngine / DisplayHelpers / SessionListSync / UpdateCheck / LoginForm / AppPaths
 ├── Fachuan.Core.Tests/          # xUnit 单测（net8.0，跨平台可跑）
 ├── scripts/
 │   └── package-portable.ps1     # 一键发布自包含 zip + SHA256
@@ -27,9 +27,9 @@ native/windows/
     ├── App.xaml(.cs)
     ├── MainWindow.xaml(.cs)     # 顶层外壳协调器
     ├── Themes/Tokens.xaml       # Light / Dark / HighContrast 三套 Fluent 令牌
-    ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService / TrayIconService / AppDiagnostics / ScreenReaderService
+    ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService / TrayIconService / AppDiagnostics / ScreenReaderService / Ui / ShortcutCatalog
     ├── Rendering/               # MarkdownRenderer (增量块复用 + 语法高亮) / MessageRowFactory
-    ├── Views/                   # LoginView / SessionSidebarView (虚拟化) / BotChatView / WebTabView / SettingsDialog
+    ├── Views/                   # LoginView / SessionSidebarView (虚拟化) / BotChatView / WebTabView / SettingsDialog / ShortcutTableView
     ├── WebBridge.cs             # (Fachuan.Core) WebView2 bootstrap 脚本与常量
     ├── WebBridgeProtocol.cs     # (Fachuan.Core) 桥消息解析与 refresh 回执脚本（跨平台可测）
     └── TaskbarProgress.cs       # Win32 ITaskbarList3 任务栏流式进度
@@ -62,7 +62,7 @@ $env:FACHUAN_DIAG         = "1"                              # 可选：shell.lo
 .\Fachuan.Shell.exe
 ```
 
-凭据用 DPAPI（`CurrentUser`）加密存于 `%LOCALAPPDATA%\top.xlaw.fachuan\credentials\tokens-<hash>.bin`；
+凭据用 DPAPI（`CurrentUser`）加密存于 `%LOCALAPPDATA%\top.xlaw.fachuan\credentials\tokens-<hash>.bin`（设置 `FACHUAN_DATA_DIR` 时随数据根一起隔离）；
 不同 API 地址相互隔离；网络层遵循系统代理并对 loopback / 内网地址自动绕过。
 
 ## 核心能力
