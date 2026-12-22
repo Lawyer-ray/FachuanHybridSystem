@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use zeroize::Zeroize;
 
 use crate::error::FachuanError;
 
@@ -63,12 +64,32 @@ pub(crate) fn default_json_object() -> Value {
 
 // MARK: - Auth
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// 登录令牌对。`Debug` 手写脱敏，绝不把凭据打出去；`Drop` 清零两段令牌缓冲。
+#[derive(Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TokenPair {
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub access: String,
     #[serde(default, deserialize_with = "de_string_or_empty")]
     pub refresh: String,
+}
+
+/// 手写 `Debug`：一律输出 `<redacted>`，连长度/前缀也不泄（避免侧信道），
+/// 让 `{:?}` / `tracing` 记录令牌对象时不会把凭据带进日志。
+impl std::fmt::Debug for TokenPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenPair")
+            .field("access", &"<redacted>")
+            .field("refresh", &"<redacted>")
+            .finish()
+    }
+}
+
+/// 离开作用域时清零两段令牌缓冲，缩短凭据在进程内存里的寿命。
+impl Drop for TokenPair {
+    fn drop(&mut self) {
+        self.access.zeroize();
+        self.refresh.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1020,6 +1041,25 @@ pub struct GlobalSearchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 令牌对的 `Debug` 不得泄露凭据（包括长度/前缀），只能出 `<redacted>`。
+    #[test]
+    fn token_pair_debug_redacts_secrets() {
+        let pair = TokenPair {
+            access: "secret-access-token".to_string(),
+            refresh: "secret-refresh-token".to_string(),
+        };
+        let rendered = format!("{pair:?}");
+        assert!(!rendered.contains("secret-access-token"), "{rendered}");
+        assert!(!rendered.contains("secret-refresh-token"), "{rendered}");
+        // 不暴露长度：脱敏后的文本里不应该出现任何数字。
+        assert!(
+            !rendered.chars().any(|ch| ch.is_ascii_digit()),
+            "不应暴露长度：{rendered}"
+        );
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+        assert_eq!(rendered.matches("<redacted>").count(), 2, "{rendered}");
+    }
 
     #[test]
     fn agent_stream_event_parse_maps_type_and_ignores_unknown_fields() {
