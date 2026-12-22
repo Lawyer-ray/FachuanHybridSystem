@@ -366,6 +366,8 @@ struct UiRefs {
     user_label: gtk4::Label,
     error_banner: libadwaita::Banner,
     dismissed_error: RefCell<Option<String>>,
+    /// 上一次已播报的错误文案，用于「banner 已显示但换成新错误」时仍能播报。
+    last_announced_error: RefCell<Option<String>>,
     latest_tokens: RefCell<Option<TokenPair>>,
     web_tab: RefCell<Option<WebTab>>,
     in_main: Cell<bool>,
@@ -553,13 +555,16 @@ impl UiRefs {
                 let was_revealed = self.error_banner.is_revealed();
                 self.error_banner.set_title(&message);
                 self.error_banner.set_revealed(true);
-                // 只在 banner 由隐藏变显示（跃变）时播报，避免每次 refresh 重复打扰。
-                if !was_revealed {
+                // banner 由隐藏变显示，或显示中但错误文案换了新的，都要播报；
+                // 同一条错误重复 refresh 不重复打扰。
+                let announced = self.last_announced_error.borrow().clone();
+                if !was_revealed || announced.as_deref() != Some(message.as_str()) {
                     crate::a11y::announce_status(
                         &self.error_banner,
                         &message,
                         gtk4::AccessibleAnnouncementPriority::High,
                     );
+                    self.last_announced_error.replace(Some(message));
                 }
             }
             _ => {
@@ -877,6 +882,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         user_label,
         error_banner: error_banner.clone(),
         dismissed_error: RefCell::new(None),
+        last_announced_error: RefCell::new(None),
         latest_tokens: RefCell::new(None),
         web_tab: RefCell::new(None),
         in_main: Cell::new(false),
