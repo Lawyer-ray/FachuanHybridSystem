@@ -356,6 +356,7 @@ public sealed class CopilotStore : IDisposable
         {
             if (request != Interlocked.Read(ref _historyRequest)) return;
             IsLoadingHistory = false;
+            Raise(StoreEvent.Status); // let the status row leave "加载中…"
         }
         catch (Exception e)
         {

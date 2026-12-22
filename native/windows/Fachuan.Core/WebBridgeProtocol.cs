@@ -46,6 +46,11 @@ public static class WebBridgeProtocol
         {
             return null;
         }
+        catch (InvalidOperationException)
+        {
+            // Lone surrogate string in raw JSON: JsonDocument parses, GetString throws.
+            return null;
+        }
     }
 
     public static WebBridgeMessage Parse(string? rawJson)
@@ -88,6 +93,11 @@ public static class WebBridgeProtocol
         }
         catch (ArgumentException)
         {
+            return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument accepts lone surrogates in raw JSON but GetString() throws for them.
             return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
         }
     }

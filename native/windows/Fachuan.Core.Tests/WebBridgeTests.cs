@@ -101,6 +101,17 @@ public class WebBridgeTests
     }
 
     [Fact]
+    public void LoneSurrogateJson_IsInvalidNotThrow()
+    {
+        const string raw = "{\"type\":\"refresh\",\"id\":\"\\ud800\"}";
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse(raw).Kind);
+        Assert.Equal("refresh", WebBridgeProtocol.MessageType(raw)); // type itself is valid
+        Assert.Null(WebBridgeProtocol.MessageType("{\"type\":\"\\ud800\"}"));
+        const string raw2 = "{\"type\":\"tokenUpdate\",\"access\":\"\\ud800\",\"refresh\":\"r\"}";
+        Assert.Equal(WebBridgeMessageKind.Invalid, WebBridgeProtocol.Parse(raw2).Kind);
+    }
+
+    [Fact]
     public void MessageTypeAndRefreshIdEdgeCases()
     {
         Assert.Equal("logout", WebBridgeProtocol.MessageType("{\"type\":\"logout\"}"));

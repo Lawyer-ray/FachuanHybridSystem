@@ -524,7 +524,8 @@ public sealed partial class MainWindow : Window
     private async Task DoLoginFromFormAsync(string serverUrl, string username, string password)
     {
         var normalized = TrimSlash(serverUrl);
-        if (_auth == null || (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl))
+        if (_auth == null || _api == null || _store == null
+            || (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl))
         {
             try
             {

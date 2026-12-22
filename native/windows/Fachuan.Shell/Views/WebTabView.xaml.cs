@@ -259,11 +259,50 @@ public sealed partial class WebTabView : UserControl
         });
     }
 
+    /// <summary>Consumes deferred cookie/localStorage wipe flags (set when ClearSession failed).</summary>
+    private async Task FlushDeferredWipesAsync()
+    {
+        var core = WebView.CoreWebView2;
+        if (core == null) return;
+        if (_needsClearCookiesOnInit)
+        {
+            try
+            {
+                core.CookieManager.DeleteAllCookies();
+                // Cookies are gone: clear the flag before the script so a script failure cannot
+                // make a later browser-process reinit wipe a freshly logged-in session.
+                _needsClearCookiesOnInit = false;
+                _needsClearLocalStorageOnInit = true;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("web", $"Deferred cookie clear failed: {ex.GetType().Name}");
+            }
+        }
+        if (_needsClearLocalStorageOnInit)
+        {
+            try
+            {
+                await core.ExecuteScriptAsync(
+                    "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                _needsClearLocalStorageOnInit = false;
+            }
+            catch (Exception ex)
+            {
+                // Retry the storage wipe on the next init without touching fresh cookies.
+                AppLogger.Warn("web", $"Deferred storage clear failed: {ex.GetType().Name}");
+            }
+        }
+    }
+
     private async Task EnsureInitializedAsync()
     {
         if (_closed) return;
         if (_ready)
         {
+            // A ClearSession failure while the core is still alive sets the deferred-wipe flags;
+            // consume them here too, not only in the full (re)init path.
+            await FlushDeferredWipesAsync();
             await PushTokensAsync();
             await NavigateHomeIfNeededAsync();
             return;
@@ -274,6 +313,7 @@ public sealed partial class WebTabView : UserControl
             if (_closed) return;
             if (_ready)
             {
+                await FlushDeferredWipesAsync();
                 await PushTokensAsync();
                 await NavigateHomeIfNeededAsync();
                 return;
@@ -323,36 +363,7 @@ public sealed partial class WebTabView : UserControl
                 ShowError("WebView2 初始化失败：请确认 WebView2 Runtime 可用后重试。");
                 return;
             }
-            if (_needsClearCookiesOnInit)
-            {
-                // The previous core died (browser process exit) after logout requested a cookie wipe.
-                try
-                {
-                    core.CookieManager.DeleteAllCookies();
-                    // Cookies are gone: clear the flag before the script so a script failure cannot
-                    // make a later browser-process reinit wipe a freshly logged-in session.
-                    _needsClearCookiesOnInit = false;
-                    _needsClearLocalStorageOnInit = true;
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("web", $"Deferred cookie clear failed: {ex.GetType().Name}");
-                }
-            }
-            if (_needsClearLocalStorageOnInit)
-            {
-                try
-                {
-                    await core.ExecuteScriptAsync(
-                        "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
-                    _needsClearLocalStorageOnInit = false;
-                }
-                catch (Exception ex)
-                {
-                    // Retry the storage wipe on the next init without touching fresh cookies.
-                    AppLogger.Warn("web", $"Deferred storage clear failed: {ex.GetType().Name}");
-                }
-            }
+            await FlushDeferredWipesAsync();
             core.Settings.IsStatusBarEnabled = false;
             // Security baseline (Release): no DevTools / Inspect entry points (tokens live in
             // localStorage + non-HttpOnly cookies). Host objects are unused -> disallow; autofill
