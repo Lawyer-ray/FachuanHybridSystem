@@ -532,6 +532,21 @@ impl BotTab {
             state.expanded_groups.clear();
             state.archived_expanded = false;
         }
+        // 登录/重启后按 last_draft_key 恢复上次本地草稿（UX-226；对标 Apple AppModel.swift:520-529）。
+        // 仅当该 key 是本地草稿（session_id 为 None）且确实在 local_drafts 里（非当前新空书）才恢复；
+        // `select_local_draft` 内部已校验 active/存在/scope 可解析，失败静默保持新草稿。
+        if let Some(preferred) = self.ctx.store.last_draft_key() {
+            if preferred.session_id().is_none()
+                && self
+                    .ctx
+                    .store
+                    .local_drafts()
+                    .iter()
+                    .any(|draft| draft.key == preferred)
+            {
+                self.ctx.store.select_local_draft(&preferred);
+            }
+        }
         self.sync_composer_from_store();
         self.composer.refresh_controls();
         self.refresh_ui();
