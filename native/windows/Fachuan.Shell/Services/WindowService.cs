@@ -329,6 +329,10 @@ public static class WindowService
     /// <summary>
     /// Windows "Transparency effects" (Settings &gt; Personalization &gt; Colors) and Battery Saver:
     /// when either is off/on, fall back to the opaque theme background instead of Mica/Acrylic.
+    /// WIN11-24H2/25H2 (26100+): Energy Saver is 3-state (Off/Standard/HighSavings) and the legacy
+    /// EnergySaverStatus reports On only in HighSavings (WindowsAppSDK #6483); Standard therefore
+    /// keeps Mica. Accepted trade-off: EnergySaverStatus2 is not in WASDK 1.7 and the new
+    /// GUID_ENERGY_SAVER_STATUS is still documented with a placeholder UUID (prerelease).
     /// </summary>
     private static bool IsTransparencyAllowed()
     {

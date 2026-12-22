@@ -25,6 +25,7 @@ public sealed class NotificationService : IDisposable
     private readonly object _gate = new();
     private bool _registered;
     private bool _disposed;
+    private bool _loggedFirstShow;
     private static NotificationService? _active;
 
     public NotificationService(AppSettings settings, Action<NotificationActivation> onActivated)
@@ -59,7 +60,9 @@ public sealed class NotificationService : IDisposable
                 _registered = true;
                 _active = this;
                 AppDomain.CurrentDomain.ProcessExit += OnProcessExit;
-                AppLogger.Info("notify", "AppNotificationManager registered");
+                // 25H2 (#6821): Register/Show/Setting can all look fine while Shell never displays it;
+                // log setting + OS build so a field report can tell "not registered" from "delivered but hidden".
+                AppLogger.Info("notify", $"AppNotificationManager registered (setting={mgr.Setting}, build={Environment.OSVersion.Version.Build})");
             }
             catch (Exception ex)
             {
@@ -180,6 +183,11 @@ public sealed class NotificationService : IDisposable
             if (notification.Id == 0)
             {
                 AppLogger.Warn("notify", "Toast not shown (Id=0; elevated session or OS notifications disabled)");
+            }
+            else if (!_loggedFirstShow)
+            {
+                _loggedFirstShow = true; // one per process so streaming turns don't spam the log
+                AppLogger.Info("notify", $"First toast accepted by platform (id={notification.Id}, kind={kind}); if nothing appears on build 26100/26200 see WindowsAppSDK #6821");
             }
         }
         catch (Exception ex)
