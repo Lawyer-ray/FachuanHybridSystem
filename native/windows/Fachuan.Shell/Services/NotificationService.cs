@@ -15,8 +15,8 @@ public sealed record NotificationActivation(
 /// </summary>
 public sealed class NotificationService : IDisposable
 {
-    private const string ApprovalGroup = "approvals";
-    private const string ChatGroup = "chat";
+    private const string ApprovalGroup = Fachuan.Core.ToastIdentity.ApprovalGroup;
+    private const string ChatGroup = Fachuan.Core.ToastIdentity.ChatGroup;
 
     private readonly AppSettings _settings;
     private readonly Action<NotificationActivation> _onActivated;

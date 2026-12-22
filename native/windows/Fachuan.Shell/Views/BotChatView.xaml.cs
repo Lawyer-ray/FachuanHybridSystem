@@ -203,6 +203,7 @@ public sealed partial class BotChatView : UserControl
     public void SuspendForTray()
     {
         _hiddenForTray = true;
+        _transientStatus = "";
         _smoothTimer?.Stop();
         _transientTimer?.Stop();
         FlushDraft();
@@ -214,6 +215,10 @@ public sealed partial class BotChatView : UserControl
         if (!_hiddenForTray) return;
         _hiddenForTray = false;
         RefreshAll();
+        // Approvals/Questions events raised while hidden were skipped: reconcile them now so a
+        // pending approval dialog still opens when the window comes back from the tray.
+        RenderApprovals();
+        RenderQuestions();
     }
 
     /// <summary>Persists the pending composer draft (debounced typing, window deactivate/close).</summary>

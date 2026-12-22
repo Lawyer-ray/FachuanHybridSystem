@@ -177,8 +177,9 @@ public static class UpdateChecker
             var manifest = JsonSerializer.Deserialize<UpdateManifest>(buf.AsSpan(0, total), JsonOpts);
             return Check(manifestUrl, manifest, currentVersion, rid);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
+            // Covers both the linked CTS firing and HttpClient.Timeout racing it (same 8s bound).
             return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "timeout");
         }
         catch (Exception ex)

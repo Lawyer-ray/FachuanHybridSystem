@@ -260,6 +260,9 @@ public sealed partial class MainWindow : Window
     {
         if (_closed || _exiting) return;
         WindowService.BringToForeground(this);
+        // Same reconciliation as ActivateExistingWindow: if Activated did not fire, still resume
+        // rendering and refresh the window-active state.
+        SyncActivationState();
     }
 
     private void OnTrayExit()
@@ -413,7 +416,6 @@ public sealed partial class MainWindow : Window
         var auth = _auth;
         _auth = null;
         try { auth?.Dispose(); } catch (Exception ex) { AppLogger.Warn("auth", $"Auth dispose failed: {ex.GetType().Name}"); }
-        _auth = null;
     }
 
     private async Task InitializeAsync()
@@ -522,7 +524,7 @@ public sealed partial class MainWindow : Window
     private async Task DoLoginFromFormAsync(string serverUrl, string username, string password)
     {
         var normalized = TrimSlash(serverUrl);
-        if (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl)
+        if (_auth == null || (!string.IsNullOrEmpty(normalized) && normalized != _apiBaseUrl))
         {
             try
             {
@@ -595,9 +597,26 @@ public sealed partial class MainWindow : Window
             _approvalToastSessionId = null;
             _notifications.RemoveApprovalToast();
             _notifications.RemoveChatToasts();
-            if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
+            // Clear the Web session and the local credentials in separate try blocks: a WebView2
+            // failure must never skip wiping the DPAPI token file (otherwise the next start
+            // would silently restore the logged-in session).
+            try
+            {
+                if (_webViewHost != null) await _webViewHost.ClearSessionAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("auth", "Clear web session failed", ex, includeStack: true);
+            }
             if (_closed) return;
-            if (_auth != null) await _auth.LogoutAsync();
+            try
+            {
+                if (_auth != null) await _auth.LogoutAsync();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("auth", "Auth logout failed", ex, includeStack: true);
+            }
             if (_closed) return;
         }
         catch (Exception ex)
@@ -861,65 +880,64 @@ public sealed partial class MainWindow : Window
 
     private void HandleCore(StoreEvent evt)
     {
-            if (_store == null) return;
-            var activeId = _store.ActiveSessionId;
-            // Update the sidebar on session-list changes, or on Messages only when the active
-            // session actually moved (streaming/tool events shouldn't reconcile O(n) every tick).
-            if (evt is StoreEvent.Sessions
-                || (evt is StoreEvent.Messages && activeId != _lastSidebarActiveId))
-            {
-                SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), activeId);
-                _lastSidebarActiveId = activeId;
-                if (!_restoringBootPrefs) PersistLastSession(activeId);
-            }
-            if (evt == StoreEvent.ScopeOptions)
-            {
-                SidebarView.UpdateScopeOptions(_store.GetScopeOptionsSnapshot());
-            }
-            if (evt == StoreEvent.Backends && !_restoringBootPrefs)
-            {
-                PersistBackendPreferences(_store);
-            }
+        if (_store == null) return;
+        var activeId = _store.ActiveSessionId;
+        // Update the sidebar on session-list changes, or on Messages only when the active
+        // session actually moved (streaming/tool events shouldn't reconcile O(n) every tick).
+        if (evt is StoreEvent.Sessions
+            || (evt is StoreEvent.Messages && activeId != _lastSidebarActiveId))
+        {
+            SidebarView.UpdateSessions(_store.GetSessionsSnapshot(), activeId);
+            _lastSidebarActiveId = activeId;
+            if (!_restoringBootPrefs) PersistLastSession(activeId);
+        }
+        if (evt == StoreEvent.ScopeOptions)
+        {
+            SidebarView.UpdateScopeOptions(_store.GetScopeOptionsSnapshot());
+        }
+        if (evt == StoreEvent.Backends && !_restoringBootPrefs)
+        {
+            PersistBackendPreferences(_store);
+        }
 
-            BotView.OnStoreEvent(evt);
+        BotView.OnStoreEvent(evt);
 
-            var streaming = _store.IsStreaming;
-            StreamingIndicator.Visibility = streaming ? Visibility.Visible : Visibility.Collapsed;
-            UpdateTaskbarProgress(streaming);
+        var streaming = _store.IsStreaming;
+        StreamingIndicator.Visibility = streaming ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTaskbarProgress(streaming);
 
-            if (evt == StoreEvent.StreamFinished)
+        if (evt == StoreEvent.StreamFinished)
+        {
+            var msgs = _store.GetMessagesSnapshot();
+            var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
+            var failed = last?.Failed == true || _store.LastTurnOutcome == "error";
+            var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
+            var outcome = failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成";
+            _notifications.Show("法穿SI Copilot",
+                failed ? "本轮回答未完成。" : interrupted ? "本轮回答已中断。" : "本轮回答已生成完成。",
+                _windowActive, kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
+            ScreenReaderService.Announce(outcome);
+        }
+        else if (evt == StoreEvent.Approvals)
+        {
+            var pendingApprovals = _store.GetApprovalsSnapshot();
+            if (pendingApprovals.Count > 0)
             {
-                var msgs = _store.GetMessagesSnapshot();
-                var last = msgs.LastOrDefault(m => m.Role == MessageRole.Assistant);
-                var failed = last?.Failed == true || _store.LastTurnOutcome == "error";
-                var interrupted = last?.Truncated == true || last?.FinishReason == "cancelled" || _store.LastTurnOutcome == "cancelled";
-                var outcome = failed ? "回答未完成" : interrupted ? "回答已中断" : "回答已完成";
-                _notifications.Show("法穿SI Copilot",
-                    failed ? "本轮回答未完成。" : interrupted ? "本轮回答已中断。" : "本轮回答已生成完成。",
-                    _windowActive, kind: "chat", action: "open", sessionId: _store.ActiveSessionId ?? "");
-                ScreenReaderService.Announce(outcome);
+                var first = pendingApprovals[0];
+                _approvalToastSessionId = first.SessionId;
+                _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive,
+                    kind: "approval", action: "open-approval",
+                    approvalId: first.ApprovalId, sessionId: first.SessionId ?? "");
             }
-            else if (evt == StoreEvent.Approvals)
+            else if (activeId == null || _approvalToastSessionId == null || _approvalToastSessionId == activeId)
             {
-                var pendingApprovals = _store.GetApprovalsSnapshot();
-                if (pendingApprovals.Count > 0)
-                {
-                    var first = pendingApprovals[0];
-                    _approvalToastSessionId = first.SessionId;
-                    _notifications.Show("需要你的审批", $"工具 {first.ToolName} 正在等待确认。", _windowActive,
-                        kind: "approval", action: "open-approval",
-                        approvalId: first.ApprovalId, sessionId: first.SessionId ?? "");
-                }
-                else if (activeId == null || _approvalToastSessionId == null || _approvalToastSessionId == activeId)
-                {
-                    // Approval resolved in the session that owns the toast: clear it from the center.
-                    // (Switching to a different session with no approvals must not delete the toast.)
-                    _approvalToastSessionId = null;
-                    _notifications.RemoveApprovalToast();
-                }
+                // Approval resolved in the session that owns the toast: clear it from the center.
+                // (Switching to a different session with no approvals must not delete the toast.)
+                _approvalToastSessionId = null;
+                _notifications.RemoveApprovalToast();
             }
+        }
     }
-
     /// <summary>
     /// Routes a toast click (background thread from NotificationInvoked, or cold start) to the UI:
     /// opens the window and, for approval toasts, selects the originating session.

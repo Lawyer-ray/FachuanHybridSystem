@@ -13,8 +13,8 @@ public static class ToastIdentity
 
     public static string ChatTag(string? sessionId) => Derive("c-", sessionId, "chat-done");
     public static string ApprovalTag(string? approvalId) => Derive("a-", approvalId, "approval");
-    public static string ChatGroup => "chat";
-    public static string ApprovalGroup => "approvals";
+    public const string ChatGroup = "chat";
+    public const string ApprovalGroup = "approvals";
 
     private static string Derive(string prefix, string? id, string fallback)
     {

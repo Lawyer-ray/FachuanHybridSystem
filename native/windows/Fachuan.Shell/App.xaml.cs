@@ -119,11 +119,12 @@ public partial class App : Application
                 && args.Data is Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs pendingLaunch)
             {
                 // Read the forwarded command line synchronously here: the COM proxy is only valid
-                // inside the handler (the redirecting process exits right after).
+                // inside the handler (the redirecting process exits right after). Keep an already
+                // queued AppNotification activation (higher priority) instead of overwriting it.
                 try
                 {
-                    _pendingNotificationArgs = ToActivation(
-                        LaunchArguments.ParseCommandLine(pendingLaunch.Arguments)) ?? _pendingNotificationArgs;
+                    var launchActivation = ToActivation(LaunchArguments.ParseCommandLine(pendingLaunch.Arguments));
+                    if (launchActivation != null && _pendingNotificationArgs == null) _pendingNotificationArgs = launchActivation;
                 }
                 catch (Exception ex)
                 {

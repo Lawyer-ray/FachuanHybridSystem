@@ -194,6 +194,7 @@ public static class WindowService
 
     private static void TrackMinimumSize(Window window, IntPtr hwnd, AppWindow appWindow, double initialScale)
     {
+        StopTrackingMinimumSize(window); // never stack a second Changed handler on the same window
         var lastScale = initialScale;
         Windows.Foundation.TypedEventHandler<AppWindow, AppWindowChangedEventArgs> handler = (sender, args) =>
         {

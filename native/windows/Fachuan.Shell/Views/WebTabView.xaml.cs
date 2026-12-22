@@ -347,10 +347,12 @@ public sealed partial class WebTabView : UserControl
             // Security baseline (Release): no DevTools / Inspect entry points (tokens live in
             // localStorage + non-HttpOnly cookies). Host objects are unused -> disallow; autofill
             // and SmartScreen URL reputation off for law-firm data minimization (w16-webview2 F2/F12).
-            core.Settings.AreDevToolsEnabled = AppDiagnostics.Enabled || System.Diagnostics.Debugger.IsAttached;
-            core.Settings.AreHostObjectsAllowed = false;
-            core.Settings.IsGeneralAutofillEnabled = false;
-            core.Settings.IsReputationCheckingRequired = false;
+            // Newer settings/events are guarded: an older Evergreen runtime may not implement the
+            // newer interfaces (Settings4/Settings8) and must degrade instead of breaking init.
+            try { core.Settings.AreDevToolsEnabled = AppDiagnostics.Enabled || System.Diagnostics.Debugger.IsAttached; } catch (Exception ex) { AppLogger.Warn("web", $"AreDevToolsEnabled unavailable: {ex.GetType().Name}"); }
+            try { core.Settings.AreHostObjectsAllowed = false; } catch (Exception ex) { AppLogger.Warn("web", $"AreHostObjectsAllowed unavailable: {ex.GetType().Name}"); }
+            try { core.Settings.IsGeneralAutofillEnabled = false; } catch (Exception ex) { AppLogger.Warn("web", $"IsGeneralAutofillEnabled unavailable: {ex.GetType().Name}"); }
+            try { core.Settings.IsReputationCheckingRequired = false; } catch (Exception ex) { AppLogger.Warn("web", $"IsReputationCheckingRequired unavailable: {ex.GetType().Name}"); }
             if (!_eventsAttached)
             {
                 core.WebMessageReceived += OnWebMessageReceived;
@@ -358,10 +360,10 @@ public sealed partial class WebTabView : UserControl
                 core.NavigationStarting += OnNavigationStarting;
                 core.NavigationCompleted += OnNavigationCompleted;
                 core.ProcessFailed += OnProcessFailed;
-                core.PermissionRequested += OnPermissionRequested;
-                core.DownloadStarting += OnDownloadStarting;
-                core.ServerCertificateErrorDetected += OnServerCertificateErrorDetected;
-                core.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
+                AttachOptionalEvent(() => core.PermissionRequested += OnPermissionRequested);
+                AttachOptionalEvent(() => core.DownloadStarting += OnDownloadStarting);
+                AttachOptionalEvent(() => core.ServerCertificateErrorDetected += OnServerCertificateErrorDetected);
+                AttachOptionalEvent(() => core.BasicAuthenticationRequested += OnBasicAuthenticationRequested);
                 _eventsAttached = true;
             }
 
@@ -672,14 +674,27 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
+    private static void AttachOptionalEvent(Action subscribe)
+    {
+        try { subscribe(); } catch (Exception ex) { AppLogger.Warn("web", $"Optional WebView2 event unavailable: {ex.GetType().Name}"); }
+    }
+
     private void OnPermissionRequested(CoreWebView2 sender, CoreWebView2PermissionRequestedEventArgs args)
     {
         // The product uses none of these capabilities (camera/mic/geolocation/notifications/clipboard
         // read): deny explicitly and never persist an allow in the profile (default would prompt).
-        args.SavesInProfile = false;
-        args.State = CoreWebView2PermissionState.Deny;
-        args.Handled = true;
-        AppLogger.Info("web", $"Permission denied: {args.PermissionKind}");
+        // Set the v1 fields first, then the newer SavesInProfile (may be missing on old runtimes).
+        try
+        {
+            args.State = CoreWebView2PermissionState.Deny;
+            args.Handled = true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("web", $"Permission deny failed: {ex.GetType().Name}");
+        }
+        try { args.SavesInProfile = false; } catch (Exception) { }
+        try { AppLogger.Info("web", $"Permission denied: {args.PermissionKind}"); } catch (Exception) { }
     }
 
     private void OnDownloadStarting(CoreWebView2 sender, CoreWebView2DownloadStartingEventArgs args)
@@ -688,6 +703,7 @@ public sealed partial class WebTabView : UserControl
         // (scheme/host/extension only — never the path, filename or ticket query).
         try
         {
+            _ = args;
             var uri = args.DownloadOperation?.Uri;
             var ext = "";
             try
@@ -711,7 +727,8 @@ public sealed partial class WebTabView : UserControl
     private void OnServerCertificateErrorDetected(CoreWebView2 sender, CoreWebView2ServerCertificateErrorDetectedEventArgs args)
     {
         // Never auto-continue past a TLS error; cancel explicitly and log host + error status.
-        args.Action = CoreWebView2ServerCertificateErrorAction.Cancel;
+        try { args.Action = CoreWebView2ServerCertificateErrorAction.Cancel; }
+        catch (Exception ex) { AppLogger.Warn("web", $"TLS cancel failed: {ex.GetType().Name}"); }
         string host = "";
         try
         {
@@ -720,13 +737,14 @@ public sealed partial class WebTabView : UserControl
         catch (Exception)
         {
         }
-        AppLogger.Warn("web", $"TLS certificate error host={host} status={args.ErrorStatus}");
+        try { AppLogger.Warn("web", $"TLS certificate error host={host} status={args.ErrorStatus}"); } catch (Exception) { }
     }
 
     private void OnBasicAuthenticationRequested(CoreWebView2 sender, CoreWebView2BasicAuthenticationRequestedEventArgs args)
     {
         // JWT-only product: never show the WebView2 credential challenge (phishing surface).
-        args.Cancel = true;
+        try { args.Cancel = true; }
+        catch (Exception ex) { AppLogger.Warn("web", $"Basic auth cancel failed: {ex.GetType().Name}"); }
         string host = "";
         try
         {

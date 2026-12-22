@@ -280,19 +280,19 @@ public sealed class CopilotStore : IDisposable
         FlushDraft();
         if (previous != sessionId)
         {
-            if (IsStreaming)
-            {
-                // Leaving a committed session does not abort the server-side run (the SSE pump
-                // keeps draining frames but discards them via the generation check). Cancel the
-                // local read so the pump, HttpClient response and linked CTS are released promptly
-                // instead of piling up while the server is quiet; _streamCts is cleared so
-                // StopAsync/Dispose never touch a newer stream.
-                Interlocked.Increment(ref _streamGeneration);
-                var orphan = _streamCts;
-                _streamCts = null;
-                try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
-                IsStreaming = false;
-            }
+            // Always bump the generation on a real switch (even if the done frame already cleared
+            // IsStreaming but the old pump's finally hasn't run yet): otherwise that finally would
+            // still match and raise StreamFinished (toast/announcement) for the NEW session.
+            // Leaving a committed session does not abort the server-side run (the SSE pump keeps
+            // draining frames but discards them via the generation check). Cancel the local read so
+            // the pump, HttpClient response and linked CTS are released promptly instead of piling
+            // up while the server is quiet; _streamCts is cleared so StopAsync/Dispose never touch
+            // a newer stream.
+            Interlocked.Increment(ref _streamGeneration);
+            var orphan = _streamCts;
+            _streamCts = null;
+            try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
+            IsStreaming = false;
         }
         SetError(null); // switching sessions must not carry the previous session's error banner
         ActiveSessionId = sessionId;
@@ -351,6 +351,11 @@ public sealed class CopilotStore : IDisposable
             IsLoadingHistory = false;
             SetError(e.Message);
             Raise(StoreEvent.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            if (request != Interlocked.Read(ref _historyRequest)) return;
+            IsLoadingHistory = false;
         }
         catch (Exception e)
         {
