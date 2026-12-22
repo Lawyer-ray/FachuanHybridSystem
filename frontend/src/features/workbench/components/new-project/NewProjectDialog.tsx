@@ -26,10 +26,11 @@ import type { ConflictLookup, ConflictResultLike } from '../ConflictPanel'
 import { PartyPicker } from '../party-picker/PartyPicker'
 import { ContractDropOverlay } from './ContractDropOverlay'
 import { focusDialogRatherThanName, toAmount } from './dialog-helpers'
+import { ProjectDatesRow } from './ProjectDatesRow'
 import { ProjectNameRow } from './ProjectNameRow'
 import { inferCaseType } from './case-type-infer'
 import { useContractIntake } from './use-contract-intake'
-import { useFormFills } from './use-form-fills'
+import { EMPTY_DATES, useFormFills, type NewProjectDates } from './use-form-fills'
 import { useOaIntake } from './use-oa-intake'
 import { FeeClauseField, type FeeClauseDraftInput, type FeeClauseResultLike, type FeeDraft } from './FeeClauseField'
 import { LeadLawyerPicker } from './LeadLawyerPicker'
@@ -73,11 +74,9 @@ export interface NewProjectPayload {
    */
   representationStages?: string[]
   parties: NewProjectParty[]
-  /**
-   * 收案日期（ISO）。不给 = 建项目当天。从 OA 带出时必须用 OA 的收案日期：
-   * 那是**立案时间**，把律师今天补录的那天写成收案日会让账期、逾期计算全偏。
-   */
   startDate?: string | null
+  endDate?: string | null
+  specifiedDate?: string | null
   /** 这一次是从 OA 案号立项的：建完项目要把律所案号/详情链接/律所ID 回写到合同上 */
   oa?: { caseNo: string; guid: string } | null
   lawyerId?: number | null
@@ -174,8 +173,8 @@ function NewProjectDialogForm({
   const leadLawyer = chosenLawyer ?? defaultLawyerId
   const [subProjectPayload, setSubProjectPayload] = useState<SubProjectPayload>({})
 
-  /* ── 收费 ── */
   const [fee, setFee] = useState<FeeDraft>({ mode: 'FIXED', fixedAmount: '', riskRate: '', customTerms: '' })
+  const [dates, setDates] = useState<NewProjectDates>(EMPTY_DATES)
 
   // 演示预填：分步填进去（项目名逐字 → 半风险 → 金额按位长），具体时序见该 hook 头注释。
   // 非演示路径传 prefill=null，hook 只负责把表单复位成空表。
@@ -243,7 +242,7 @@ function NewProjectDialogForm({
     setCaseType,
     setCaseTypePicked,
     setPickedStages,
-    setFee,
+    setFee, setDates,
   })
   // 隐藏文件框的 ref 由这里持有：hook 只负责点它，返回值里不放 ref（避免渲染期读 ref）
   const contractFileRef = useRef<HTMLInputElement>(null)
@@ -274,7 +273,9 @@ function NewProjectDialogForm({
         customTerms: fee.customTerms.trim(),
         representationStages: activeStages,
         parties,
-        startDate: oa.applied?.startDate ?? null,
+        startDate: dates.startDate || null,
+        endDate: dates.endDate || null,
+        specifiedDate: dates.specifiedDate || null,
         oa: oa.link,
         lawyerId: leadLawyer,
         // 只把真的填了名字的行交下去：空行是律师点了「添加」又没填，不该交出一个无名案件
@@ -347,6 +348,7 @@ function NewProjectDialogForm({
           <div className="flex min-w-0 flex-col gap-4">
             {/* 项目名这一格兼作 OA 案号入口；右侧图标是「从合同文件识别」 */}
             <ProjectNameRow name={name} onNameChange={setName} intake={intake} fileInputRef={contractFileRef} oa={oa} />
+            <ProjectDatesRow dates={dates} onChange={setDates} />
 
             <PartyChips
               parties={parties}

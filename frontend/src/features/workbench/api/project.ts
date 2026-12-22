@@ -130,12 +130,16 @@ export interface CreateProjectInput {
   /** 多个子项目归为同一系列案（同一个 `group_key`，详情页画成一条泳道） */
   seriesCase?: boolean
   /**
-   * 收案日期（ISO）。不给就只落 `specified_date`（今天），`start_date` 交给后端默认。
+   * 服务期开始（ISO）。不给就交给后端默认（`start_date` 为空）。
    *
-   * 从 OA 立项时必须用 OA 的**收案日期**：那是立案时间，不是律师补录这一天。
-   * 账期、逾期、归档到期全挂在它上面，写成今天等于把每个 OA 项目都算晚了一步。
+   * 从 OA 立项时必须用 OA 的**收案日期**：那是立案时间，不是律师补录这一天；
+   * 合同识别时用合同正文写的服务期起始日。
    */
   startDate?: string | null
+  /** 服务期结束（ISO）；合同识别的草稿会回填 */
+  endDate?: string | null
+  /** 项目/指定日期（ISO）；合同识别时的签约日，不填就落今天 */
+  specifiedDate?: string | null
 }
 
 export interface SubProjectInput {
@@ -198,8 +202,10 @@ export async function createProject(input: CreateProjectInput): Promise<CreatePr
         name: input.name.trim(),
         case_type: input.caseType,
         status: 'active',
-        specified_date: today,
+        // 合同写的签约日优先；没有才用今天（以前写死 today，合同识别出的签约日被静默丢掉）
+        specified_date: input.specifiedDate || today,
         ...(input.startDate ? { start_date: input.startDate } : {}),
+        ...(input.endDate ? { end_date: input.endDate } : {}),
         fee_mode: input.feeMode,
         ...(input.fixedAmount != null ? { fixed_amount: input.fixedAmount } : {}),
         ...(input.riskRate != null ? { risk_rate: input.riskRate } : {}),

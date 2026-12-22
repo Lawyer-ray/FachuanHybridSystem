@@ -120,8 +120,12 @@ class ContractExtraction(BaseModel):
         description="其他与收费、支付节点相关的特殊约定原文摘录（不超过 100 字），没有则留空",
     )
 
-    start_date_text: str = Field(default="", description="服务起始日期的原文表述，没有则留空")
-    end_date_text: str = Field(default="", description="服务终止日期或终止条件的原文表述，没有则留空")
+    start_date_text: str = Field(
+        default="", description="服务起始日期/合同期限开始日期的原文表述（如「2026年01月01日」），没有则留空"
+    )
+    end_date_text: str = Field(
+        default="", description="服务终止日期/合同期限结束日期的原文表述（如「2027年12月31日止」），没有则留空"
+    )
     sign_date_text: str = Field(
         default="",
         description="签约日期的原文表述。若落款处是空的「年 月 日」，则留空，不要填其他日期",

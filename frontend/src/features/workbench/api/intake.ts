@@ -60,6 +60,9 @@ export interface IntakeDraft {
      */
     fixed_amount?: number | string | null
     custom_terms?: string
+    /** 服务期起止 / 签约日期（ISO，YYYY-MM-DD）；后端解析不出时不出现 */
+    start_date?: string
+    end_date?: string
     specified_date?: string
     representation_stages?: string[]
     [k: string]: unknown

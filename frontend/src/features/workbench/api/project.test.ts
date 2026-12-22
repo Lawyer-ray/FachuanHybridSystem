@@ -186,6 +186,32 @@ describe('createProject：当事人字段名与自动建档口径', () => {
   })
 })
 
+describe('createProject：日期字段', () => {
+  it('服务期起止与签约日原样下发；没给签约日才落今天', async () => {
+    h.responses['contracts:contracts/full'] = { id: 900 }
+    h.responses['cases:cases'] = [{ id: 901, contract_id: 900 }]
+    await createProject({
+      name: '某公司常法顾问项目',
+      caseType: 'advisor',
+      feeMode: 'FIXED',
+      lawyerId: 7,
+      startDate: '2026-01-01',
+      endDate: '2027-12-31',
+      specifiedDate: '2026-12-22',
+    })
+    let body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body.start_date).toBe('2026-01-01')
+    expect(body.end_date).toBe('2027-12-31')
+    expect(body.specified_date).toBe('2026-12-22')
+
+    h.calls.length = 0
+    await createProject({ name: '某案', caseType: 'civil', feeMode: 'FIXED', lawyerId: 7 })
+    body = (callTo('contracts', 'contracts/full').opts as { json: Record<string, unknown> }).json
+    expect(body).not.toHaveProperty('end_date')
+    expect(body.specified_date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+  })
+})
+
 describe('createProject：回查初始案件 id（建完自动生成卷宗要用）', () => {
   it('按 ?contract_id= 窄过滤查出刚建的案件；查不到也只是 caseId: null，不让建项目失败', async () => {
     h.responses['contracts:contracts/full'] = { id: 900 }

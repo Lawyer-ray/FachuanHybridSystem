@@ -209,6 +209,12 @@ _DATE_CN_RE = re.compile(
 )
 #: 阿拉伯数字日期：2026-11-10 / 2026/11/10
 _DATE_ISO_RE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+#: 合同期限条款里的起止日期：本合同期限自2026年01月01日至2027年12月31日止
+_TERM_DATE_RANGE_RE = re.compile(
+    r"(?:合同期限|服务期限|服务期|有效期|委托期限|期限)[^。；\n]{0,24}?"
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:起至|至|到|—|-|~)\s*"
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+)
 #: 相对/条件式日期表述特征——命中即视为不可直接入库
 _RELATIVE_DATE_MARKERS: tuple[str, ...] = (
     "生效后",
@@ -552,16 +558,51 @@ def guess_entity_type(party: ExtractedParty) -> str:
     return "unknown"
 
 
-def build_contract_name(*, client_name: str, matter_summary: str, title: str, case_type: str) -> str:
-    """生成合同名称，对齐页面上「自动生成合同名称」按钮的既有规则。
+def _parse_iso_date(raw: str) -> date | None:
+    """解析 ``YYYY-MM-DD``；非法或空返回 ``None``。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
-    ``auto_contract_name.js`` 的规则是「委托人_合同类型+合同」（如
-    「XXX_专项服务合同」）。这里保持一致，只在**提取到明确委托事由**时用事由
-    替代泛化的类型名——同一客户常有多份同类合同，只靠类型会重名。
+
+def build_contract_name(
+    *,
+    client_name: str,
+    matter_summary: str,
+    title: str,
+    case_type: str,
+    start_date: str = "",
+    end_date: str = "",
+) -> str:
+    """生成合同名称。
+
+    常法顾问合同（``case_type == advisor``）沿用律师的命名习惯（参考库里 50+ 份常法）：
+    ``{委托人}{年份区间}法律顾问（{起}至{止}止）``，如
+    ``某公司2026-2027法律顾问（2026年11月20日至2027年11月19日止）``。同一自然年用
+    ``{委托人}{年}年法律顾问（…）``。起止日期缺一不可时才用这个格式，否则退回通用规则。
+
+    其他类型沿用 ``auto_contract_name.js`` 的规则「委托人_合同类型+合同」（如
+    「XXX_专项服务合同」）；只在**提取到明确委托事由**时用事由替代泛化的类型名——
+    同一客户常有多份同类合同，只靠类型会重名。
     """
     client = str(client_name or "").strip()
     matter = str(matter_summary or "").strip()
     type_label = _CASE_TYPE_LABELS.get(case_type, "")
+
+    if client and case_type == CaseType.ADVISOR.value:
+        start = _parse_iso_date(start_date)
+        end = _parse_iso_date(end_date)
+        if start and end:
+            span = f"{start.year}年" if start.year == end.year else f"{start.year}-{end.year}"
+            suffix = f"{span}法律顾问（{start.strftime('%Y年%m月%d日')}至{end.strftime('%Y年%m月%d日')}止）"
+            # 截断只能截委托人名，不能把尾巴的日期括号截断
+            room = 100 - len(suffix)
+            if room >= 1:
+                return f"{client[:room]}{suffix}"
 
     if client:
         suffix = matter or (f"{type_label}合同" if type_label else "")
@@ -582,6 +623,7 @@ def normalize_extraction(
     our_law_firm: str = "",
     current_lawyer_id: int | None = None,
     current_lawyer_label: str = "",
+    document_text: str = "",
 ) -> ContractDraft:
     """把 LLM 抽取结果归一成 :class:`ContractDraft`。
 
@@ -594,6 +636,7 @@ def normalize_extraction(
         current_lawyer_id: 当前登录律师 id。合同未写明指派、或写的人不在系统内时，
             用登录人兜底当承办律师（录入人就是承办人，这比留空更贴近实际）。
         current_lawyer_label: 当前登录律师展示名。
+        document_text: 合同正文。模型漏抽服务期限时，用它做确定性的起止日兜底。
     """
     client_lookup = client_lookup or {}
     lawyer_lookup = lawyer_lookup or {}
@@ -616,7 +659,7 @@ def normalize_extraction(
     )
 
     # 5. 日期
-    _normalize_dates(draft, extraction)
+    _normalize_dates(draft, extraction, document_text=document_text)
 
     # 6. 律师
     _normalize_lawyers(
@@ -800,7 +843,26 @@ def _normalize_case_type_fee(
     return case_type
 
 
-def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction) -> None:
+def extract_term_dates_from_text(text: str) -> tuple[str, str]:
+    """从合同正文的期限条款确定性抽出起止日期（ISO）；抽不到返回空串对。
+
+    模型（尤其对长合同）常只抽当事人/金额而漏掉「合同期限自…至…」条款。
+    期限是复合名、名称、到期提醒的共同前提，不能因为模型漏抄就留空。
+    """
+    match = _TERM_DATE_RANGE_RE.search(str(text or ""))
+    if not match:
+        return "", ""
+    try:
+        start = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        end = date(int(match.group(4)), int(match.group(5)), int(match.group(6)))
+    except ValueError:
+        return "", ""
+    if end < start:
+        return "", ""
+    return start.isoformat(), end.isoformat()
+
+
+def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction, *, document_text: str = "") -> None:
     """第 5 段：开始/结束/签约日期；相对或条件式表述只标待核对，不猜。"""
     # ── 5. 日期 ──
     for field_name, raw_key in (
@@ -814,6 +876,15 @@ def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction) -> No
         elif raw.strip():
             draft.needs_review.append(field_name)
             draft.warnings.append(f"{'开始' if field_name == 'start_date' else '结束'}日期：{reason}")
+
+    # 模型没抽到期限条款时，用确定性规则从合同正文兑底（绝不让合同写了期限而库里为空）
+    if not draft.fields.get("start_date") or not draft.fields.get("end_date"):
+        fallback_start, fallback_end = extract_term_dates_from_text(document_text)
+        if fallback_start and fallback_end:
+            draft.fields["start_date"] = fallback_start
+            draft.fields["end_date"] = fallback_end
+            for field_name in ("start_date", "end_date"):
+                draft.needs_review = [key for key in draft.needs_review if key != field_name]
 
     sign_date, sign_reason = parse_date(extraction.sign_date_text)
     if sign_date:
@@ -899,6 +970,8 @@ def _finalize_name_and_confidence(
         matter_summary=extraction.matter_summary,
         title=extraction.title,
         case_type=case_type,
+        start_date=str(draft.fields.get("start_date") or ""),
+        end_date=str(draft.fields.get("end_date") or ""),
     )
     if name:
         draft.fields["name"] = name

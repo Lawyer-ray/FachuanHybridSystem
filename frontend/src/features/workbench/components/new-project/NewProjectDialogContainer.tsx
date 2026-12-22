@@ -129,6 +129,8 @@ export function NewProjectDialogContainer({
         riskRate: payload.riskRate,
         customTerms: payload.customTerms,
         startDate: payload.startDate ?? null,
+        endDate: payload.endDate ?? null,
+        specifiedDate: payload.specifiedDate ?? null,
         // 弹窗里手选的阶段优先；用户没动过那一排 chip 时就落默认集——空集时项目页推不出
         // 「下一步」，等于建了个死项目（案型 intl/special/advisor 没有可用阶段，两边都是空）
         representationStages: payload.representationStages ?? DEFAULT_STAGES_BY_CASE_TYPE[payload.caseType] ?? [],

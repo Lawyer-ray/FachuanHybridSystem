@@ -108,9 +108,12 @@ function IntakeHint({
         已按 {note.filename} 回填（{note.charCount} 字{note.model ? ` · ${note.model}` : ''}）
         {note.needsReview.length > 0 ? `；待复核：${note.needsReview.map(reviewFieldLabel).join('、')}` : ''}
       </p>
-      {note.warnings.length > 0 && (
-        <p className="text-meta leading-[1.6] text-status-yellow-fg">{note.warnings[0]}</p>
-      )}
+      {/* 全部告警都要露出来：只显示第一条时，「日期未识别」会排在「已忽略律所」后面被吞掉 */}
+      {note.warnings.map((warning, index) => (
+        <p key={index} className="text-meta leading-[1.6] text-status-yellow-fg">
+          {warning}
+        </p>
+      ))}
     </div>
   )
 }

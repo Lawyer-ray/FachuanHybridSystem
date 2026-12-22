@@ -22,6 +22,15 @@ import type { CaseType } from './TypePicker'
  *    把来源给的类型冲掉；
  * 3. **只覆盖来源给了的格子**，认不出的一律保留律师已填的内容（金额 / 条款 / 风险比例）。
  */
+/** 新建项目表单里的三个日期格（ISO；空串 = 没填） */
+export interface NewProjectDates {
+  startDate: string
+  endDate: string
+  specifiedDate: string
+}
+
+export const EMPTY_DATES: NewProjectDates = { startDate: '', endDate: '', specifiedDate: '' }
+
 export function useFormFills({
   activeCaseType,
   applyParsedParties,
@@ -31,6 +40,7 @@ export function useFormFills({
   setCaseTypePicked,
   setPickedStages,
   setFee,
+  setDates,
 }: {
   /** 当前生效的案型（手选优先，否则推断值）：判断 OA 给的阶段是否可用时要它 */
   activeCaseType: CaseType
@@ -43,6 +53,8 @@ export function useFormFills({
   setCaseTypePicked: Dispatch<SetStateAction<boolean>>
   setPickedStages: Dispatch<SetStateAction<string[] | null>>
   setFee: Dispatch<SetStateAction<FeeDraft>>
+  /** 服务期起止 / 签约日期（ISO，空串 = 保留原值）；合同识别与 OA 共用 */
+  setDates: Dispatch<SetStateAction<NewProjectDates>>
 }) {
   /** 合同文件识别出的草稿（`mapIntakeDraft` 已把代码值收窄，认不出的是 null / 空串） */
   const applyIntake = useCallback(
@@ -58,9 +70,16 @@ export function useFormFills({
         riskRate: prev.riskRate,
         customTerms: apply.customTerms || prev.customTerms,
       }))
+      // 合同正文写了服务期/签约日就必须回填：以前这里把日期整块丢了，
+      // 建出的项目 start_date/end_date 恒空、specified_date 恒落“今天”
+      setDates((prev) => ({
+        startDate: apply.startDate || prev.startDate,
+        endDate: apply.endDate || prev.endDate,
+        specifiedDate: apply.specifiedDate || prev.specifiedDate,
+      }))
       if (apply.parties.length > 0) applyParsedParties(apply.parties)
     },
-    [applyParsedParties, setCaseType, setCaseTypePicked, setFee, setName],
+    [applyParsedParties, setCaseType, setCaseTypePicked, setDates, setFee, setName],
   )
 
   /** OA 案件详情（`mapOaPreview` 已把收费 / 阶段 / 当事人整形好） */
@@ -88,6 +107,8 @@ export function useFormFills({
         riskRate: prev.riskRate,
         customTerms: apply.customTerms || prev.customTerms,
       }))
+      // OA 的收案日期落到同一组日期格：表单里看得见、改得动，提交不再绕过它
+      if (apply.startDate) setDates((prev) => ({ ...prev, startDate: apply.startDate! }))
       setOaOwnsParties(apply.parties.length > 0)
       if (apply.parties.length > 0) applyParsedParties(apply.parties)
     },
@@ -96,6 +117,7 @@ export function useFormFills({
       applyParsedParties,
       setCaseType,
       setCaseTypePicked,
+      setDates,
       setFee,
       setName,
       setOaOwnsParties,
