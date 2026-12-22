@@ -99,61 +99,75 @@ public static class Program
 
     private static bool EnsureSingleInstance()
     {
+        AppInstance? primary = null;
         try
         {
-            var mainInstance = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
-            if (!mainInstance.IsCurrent)
+            // Subscribe before registering the key so the primary can never miss a redirect that
+            // arrives right after registration.
+            AppInstance.GetCurrent().Activated += (_, args) => App.HandleRedirectedActivation(args);
+            primary = AppInstance.FindOrRegisterForKey(SingleInstanceKey);
+            if (primary == null)
             {
-                // The second launch still holds foreground rights: hand them to the primary so
-                // its SetForegroundWindow succeeds instead of only flashing the taskbar.
-                try { AllowSetForegroundWindow(mainInstance.ProcessId); } catch (Exception) { }
-                // Official pattern: never block the STA thread directly on the WinRT async action;
-                // run the redirect on a worker and wait with a bounded timeout so a wedged primary
-                // instance cannot hang the second launch forever.
-                // Docs: Register before GetActivatedEventArgs so a toast-launched second process
-                // can read its activation args instead of timing out. Unregister immediately after
-                // reading so this process never competes with the primary for toast routing.
-                var notifyRegistered = false;
-                try
-                {
-                    if (Microsoft.Windows.AppNotifications.AppNotificationManager.IsSupported())
-                    {
-                        Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Register();
-                        notifyRegistered = true;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn("lifecycle", $"Notify pre-register skipped: {ex.GetType().Name}");
-                }
-                Microsoft.Windows.AppLifecycle.AppActivationArguments activationArgs;
-                try
-                {
-                    activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
-                }
-                finally
-                {
-                    if (notifyRegistered)
-                    {
-                        try { Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Unregister(); }
-                        catch (Exception ex) { AppLogger.Warn("lifecycle", $"Notify pre-unregister failed: {ex.GetType().Name}"); }
-                    }
-                }
-                var redirect = Task.Run(() => mainInstance.RedirectActivationToAsync(activationArgs).AsTask());
-                if (!redirect.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    AppLogger.Warn("lifecycle", "RedirectActivationToAsync timed out");
-                }
-                return false;
+                // Extreme race: treat AppLifecycle as unavailable and allow launch.
+                return true;
             }
-            mainInstance.Activated += (_, args) => App.HandleRedirectedActivation(args);
-            return true;
+            if (primary.IsCurrent) return true;
         }
         catch (Exception ex)
         {
-            // Fall back to allowing launch if AppLifecycle registration is unavailable.
+            // Only registration failure falls back to allowing launch; redirect failures below
+            // must still exit (never leave a second primary window behind).
             AppLogger.Warn("lifecycle", $"Single-instance registration skipped: {ex.GetType().Name}");
             return true;
         }
+
+        // Second instance: hand foreground rights to the primary, read our activation args, and
+        // redirect them. Any failure here still returns false so the second window never opens.
+        try
+        {
+            try { AllowSetForegroundWindow(primary.ProcessId); } catch (Exception) { }
+            // Docs: Register before GetActivatedEventArgs so a toast-launched second process can
+            // read its activation args instead of timing out; unregister immediately after so this
+            // process never competes with the primary for toast routing.
+            var notifyRegistered = false;
+            try
+            {
+                if (Microsoft.Windows.AppNotifications.AppNotificationManager.IsSupported())
+                {
+                    Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Register();
+                    notifyRegistered = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("lifecycle", $"Notify pre-register skipped: {ex.GetType().Name}");
+            }
+            Microsoft.Windows.AppLifecycle.AppActivationArguments activationArgs;
+            try
+            {
+                activationArgs = AppInstance.GetCurrent().GetActivatedEventArgs();
+            }
+            finally
+            {
+                if (notifyRegistered)
+                {
+                    try { Microsoft.Windows.AppNotifications.AppNotificationManager.Default.Unregister(); }
+                    catch (Exception ex) { AppLogger.Warn("lifecycle", $"Notify pre-unregister failed: {ex.GetType().Name}"); }
+                }
+            }
+            // Official pattern: never block the STA thread directly on the WinRT async action; run
+            // the redirect on a worker and wait with a bounded timeout so a wedged primary cannot
+            // hang the second launch forever.
+            var redirect = Task.Run(() => primary.RedirectActivationToAsync(activationArgs).AsTask());
+            if (!redirect.Wait(TimeSpan.FromSeconds(5)))
+            {
+                AppLogger.Warn("lifecycle", "RedirectActivationToAsync timed out");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("lifecycle", $"Redirect failed (second instance exits): {ex.GetType().Name}");
+        }
+        return false;
     }
 }
