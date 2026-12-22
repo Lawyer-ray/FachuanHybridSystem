@@ -20,6 +20,9 @@ public sealed class DialogService : IDisposable
         _root = root;
     }
 
+    /// <summary>True while a dialog is displayed or queued behind the semaphore.</summary>
+    public bool HasOpenDialog => _gate.CurrentCount == 0;
+
     public async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, Action? focusFallback = null)
     {
         await _gate.WaitAsync();

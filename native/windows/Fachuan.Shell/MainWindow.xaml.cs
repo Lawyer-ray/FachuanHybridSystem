@@ -77,6 +77,7 @@ public sealed partial class MainWindow : Window
         _sidebarCollapsed = _settings.SidebarCollapsed;
         SidebarColumn.Width = _sidebarCollapsed ? new GridLength(0) : new GridLength(SidebarExpandedWidth);
 
+        RegisterExtraAccelerators();
         _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
         try { AppWindow.Closing += OnAppWindowClosing; } catch (Exception) { }
         if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
@@ -832,13 +833,62 @@ public sealed partial class MainWindow : Window
 
     private Task ShowSettingsAsync() =>
         SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
-            focusFallback: () =>
-            {
-                if (BotPanel.Visibility == Visibility.Visible) BotView.FocusComposer();
-                else if (_webViewHost != null) FocusWebTabContent();
-            });
+            focusFallback: FocusPrimarySurface);
 
     // MARK: - Keyboard accelerators
+
+    /// <summary>
+    /// XAML cannot express Ctrl+, (VirtualKey has no OemComma member; VK_OEM_COMMA = 0xBC), so the
+    /// second settings gesture is registered in code against the same RootGrid accelerator list.
+    /// </summary>
+    private void RegisterExtraAccelerators()
+    {
+        var comma = new KeyboardAccelerator
+        {
+            Key = (Windows.System.VirtualKey)0xBC,
+            Modifiers = Windows.System.VirtualKeyModifiers.Control,
+        };
+        comma.Invoked += (_, args) =>
+        {
+            if (!CanHandleWindowAccelerator()) return;
+            args.Handled = true;
+            AppLogger.RunSafe(ShowSettingsAsync, "settings");
+        };
+        RootGrid.KeyboardAccelerators.Add(comma);
+    }
+
+    /// <summary>Global accelerators stay inert on the login gate and while a modal dialog is open.</summary>
+    private bool CanHandleWindowAccelerator() =>
+        MainRoot.Visibility == Visibility.Visible && !_dialogs.HasOpenDialog;
+
+    private void AccelHelp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (!CanHandleWindowAccelerator()) return;
+        args.Handled = true;
+        AppLogger.RunSafe(ShowShortcutTableAsync, "help");
+    }
+
+    private async Task ShowShortcutTableAsync()
+    {
+        var view = new ShortcutTableView();
+        var dialog = new ContentDialog
+        {
+            Title = "键盘快捷键",
+            Content = view,
+            CloseButtonText = "关闭",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(dialog, "键盘快捷键");
+        // Content is focusable: land on the list so arrow keys and Narrator read the rows.
+        dialog.Opened += (_, _) => view.FocusFirstRow();
+        await _dialogs.ShowAsync(dialog, focusFallback: FocusPrimarySurface);
+    }
+
+    private void FocusPrimarySurface()
+    {
+        if (BotPanel.Visibility == Visibility.Visible) BotView.FocusComposer();
+        else if (_webViewHost != null) FocusWebTabContent();
+    }
 
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
@@ -915,9 +965,9 @@ public sealed partial class MainWindow : Window
 
     private void AccelSettings_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        // Settings is only meaningful after login and must not queue a second dialog behind one.
+        if (!CanHandleWindowAccelerator()) return;
         args.Handled = true;
-        // Settings is only meaningful after login; ignore the accelerator on the login gate.
-        if (MainRoot.Visibility != Visibility.Visible) return;
         AppLogger.RunSafe(ShowSettingsAsync, "settings");
     }
 

@@ -15,6 +15,7 @@
             <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="AccelBack_Invoked" />
             <KeyboardAccelerator Key="Tab" Modifiers="Control" Invoked="AccelNextTab_Invoked" />
             <KeyboardAccelerator Key="Tab" Modifiers="Control,Shift" Invoked="AccelNextTab_Invoked" />
+            <KeyboardAccelerator Key="F1" Invoked="AccelHelp_Invoked" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
