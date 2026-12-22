@@ -320,4 +320,131 @@ public class CopilotStoreTests
         await store.ApproveAsync("ap-1", false, "no");
         Assert.Empty(store.Approvals);
     }
+
+    [Fact]
+    public async Task SelectSession_StaleHistoryAndError_DoNotOverwriteNewerSession()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.HistoryGates["s-1"] = gate;
+        api.HistoryBySession["s-2"] = new List<AgentHistoryMessage>
+        {
+            new() { MessageId = 1, Role = "user", Content = "B1" },
+        };
+        var s1 = store.SelectSessionAsync("s-1");
+        await Task.Delay(20);
+        await store.SelectSessionAsync("s-2");
+        gate.SetResult();
+        await s1;
+        Assert.Equal("s-2", store.ActiveSessionId);
+        Assert.Equal("B1", Assert.Single(store.Messages).Content);
+        Assert.False(store.IsLoadingHistory);
+        Assert.Null(store.LastError);
+
+        // A stale failure from the abandoned session must not surface on the newer one.
+        api.HistoryErrors["s-3"] = FachuanException.Http(500, "boom");
+        api.Sessions.Add(new AgentSession { SessionId = "s-3" });
+        await store.SelectSessionAsync("s-3");
+        Assert.NotNull(store.LastError);
+        await store.SelectSessionAsync("s-2");
+        Assert.Null(store.LastError);
+    }
+
+    [Fact]
+    public async Task SelectSession_SameSessionReload_KeepsDirtyDraft()
+    {
+        var api = new FakeCopilotApi();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}")))), new DraftStorage(path));
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        store.SetDraftText("正在输入");
+        await store.SelectSessionAsync("s-1");
+        Assert.Equal("正在输入", store.DraftText);
+        Assert.Equal("正在输入", new DraftStorage(path).Get("s-1"));
+        Assert.Equal("", store.GetDraftForSession(null));
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task Delete_BackgroundSession_ClearsItsDraftFromDisk()
+    {
+        var api = new FakeCopilotApi();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}")))), new DraftStorage(path));
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        store.SetDraftText("草稿A");
+        store.FlushDraft();
+        await store.SelectSessionAsync("s-2");
+        await store.DeleteSessionAsync("s-1");
+        Assert.Equal("", new DraftStorage(path).Get("s-1"));
+        Assert.Equal("s-2", store.ActiveSessionId);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task UploadAttachment_EmptyData_CrossSession_AndConcurrentCounting()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        await store.SelectSessionAsync("s-1");
+        Assert.Null(await store.UploadAttachmentAsync("e.pdf", "application/pdf", Array.Empty<byte>()));
+        Assert.Empty(api.UploadCalls);
+        Assert.False(store.IsUploadingAttachment);
+
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.UploadGate = gate;
+        var upload = store.UploadAttachmentAsync("a.pdf", "application/pdf", new byte[] { 1 });
+        await Task.Delay(20);
+        Assert.True(store.IsUploadingAttachment);
+        await store.SelectSessionAsync("s-2");
+        gate.SetResult();
+        Assert.Null(await upload);
+        Assert.Empty(store.GetAttachmentsSnapshot());
+        Assert.False(store.IsUploadingAttachment);
+
+        // Two concurrent uploads: the flag stays true until both finish.
+        api.UploadGate = null;
+        var g1 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var g2 = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.UploadGates.Enqueue(g1);
+        api.UploadGates.Enqueue(g2);
+        var u1 = store.UploadAttachmentAsync("b1.pdf", "application/pdf", new byte[] { 1 });
+        var u2 = store.UploadAttachmentAsync("b2.pdf", "application/pdf", new byte[] { 2 });
+        await Task.Delay(20);
+        Assert.True(store.IsUploadingAttachment);
+        g1.SetResult();
+        await u1;
+        Assert.NotNull(await u1);
+        Assert.True(store.IsUploadingAttachment); // second still pending
+        g2.SetResult();
+        await u2;
+        Assert.False(store.IsUploadingAttachment);
+    }
+
+    [Fact]
+    public async Task Send_AttachmentOnly_WireFormatAndUserBubble()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("done"));
+        await store.SelectSessionAsync("s-1");
+        await store.UploadAttachmentAsync("起诉状.pdf", "application/pdf", new byte[] { 1 });
+        await store.UploadAttachmentAsync("证据.docx", "application/octet-stream", new byte[] { 2 });
+        Assert.True(await store.SendAsync("   ", null));
+        await WaitUntil(() => !store.IsStreaming);
+        Assert.Equal("[已上传附件：起诉状.pdf (attachment_id=att-1)]\n[已上传附件：证据.docx (attachment_id=att-2)]", api.LastSentMessage);
+        var user = store.Messages.First(m => m.Role == MessageRole.User);
+        Assert.Equal(2, user.AttachmentNames.Count);
+        Assert.Empty(store.GetAttachmentsSnapshot());
+    }
 }

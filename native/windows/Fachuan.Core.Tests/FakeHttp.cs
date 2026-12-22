@@ -86,8 +86,36 @@ internal sealed class FakeCopilotApi : ICopilotApi
         return Task.FromResult(1L);
     }
 
-    public Task<List<AgentHistoryMessage>> FetchHistoryAsync(string sessionId, int limit = 200, long? beforeId = null, CancellationToken ct = default) =>
-        Task.FromResult(History.ToList());
+    /// <summary>Per-session history overrides for stale-response / error tests.</summary>
+    public Dictionary<string, TaskCompletionSource> HistoryGates { get; } = new();
+    public Dictionary<string, Exception> HistoryErrors { get; } = new();
+    public Dictionary<string, List<AgentHistoryMessage>> HistoryBySession { get; } = new();
+
+    public async Task<List<AgentHistoryMessage>> FetchHistoryAsync(string sessionId, int limit = 200, long? beforeId = null, CancellationToken ct = default)
+    {
+        if (HistoryGates.TryGetValue(sessionId, out var gate)) await gate.Task.WaitAsync(ct);
+        if (HistoryErrors.TryGetValue(sessionId, out var error)) throw error;
+        if (HistoryBySession.TryGetValue(sessionId, out var rows)) return rows.ToList();
+        return History.ToList();
+    }
+
+    public TaskCompletionSource? UploadGate { get; set; }
+    public Queue<TaskCompletionSource> UploadGates { get; } = new();
+    public Exception? UploadError { get; set; }
+    public List<(string SessionId, string Filename, byte[] Data)> UploadCalls { get; } = new();
+
+    public async Task<AttachmentReceipt> UploadAttachmentAsync(string sessionId, string filename, string mime, byte[] data, CancellationToken ct = default)
+    {
+        UploadCalls.Add((sessionId, filename, data));
+        TaskCompletionSource? gate;
+        lock (UploadGates)
+        {
+            gate = UploadGates.Count > 0 ? UploadGates.Dequeue() : UploadGate;
+        }
+        if (gate != null) await gate.Task.WaitAsync(ct);
+        if (UploadError != null) throw UploadError;
+        return new AttachmentReceipt { AttachmentId = "att-" + UploadCalls.Count, Filename = filename, Size = data.Length, Mime = mime };
+    }
 
     public List<BackendOption> Backends { get; } = new()
     {
@@ -142,9 +170,6 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<List<PendingQuestion>> PendingQuestionsAsync(CancellationToken ct = default) => Task.FromResult(PendingQuestions.ToList());
 
     public Task RateMessageAsync(long messageId, string rating, CancellationToken ct = default) => Task.CompletedTask;
-
-    public Task<AttachmentReceipt> UploadAttachmentAsync(string sessionId, string filename, string mime, byte[] data, CancellationToken ct = default) =>
-        Task.FromResult(new AttachmentReceipt { AttachmentId = "att-1", Filename = filename, Size = data.Length, Mime = mime });
 
     public Task<SessionStats> SessionStatsAsync(string sessionId, CancellationToken ct = default) =>
         Task.FromResult(new SessionStats { OutputTokens = 10, InputTokens = 20 });
