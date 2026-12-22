@@ -75,6 +75,19 @@ const SERVER_GROUP_DESCRIPTION: &str =
 /// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
 const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
 
+/// 密钥环三态 → 设置页「凭据存储状态」副标题（文案不含路径与密钥）。
+fn keyring_status_subtitle(status: fachuan_core::KeyringStatus) -> &'static str {
+    match status {
+        fachuan_core::KeyringStatus::Available => "正常：登录令牌与草稿加密密钥由系统密钥环保护",
+        fachuan_core::KeyringStatus::Locked => {
+            "已锁定：请先解锁系统密钥环；期间草稿仅保存在内存中（关窗即失）"
+        }
+        fachuan_core::KeyringStatus::Unavailable => {
+            "不可用：草稿将降级为仅本用户可读的本地文件（0600）；请安装并启动 gnome-keyring"
+        }
+    }
+}
+
 /// Native `AdwPreferencesDialog`: server URLs (restart required), appearance,
 /// notifications and default backend. Environment overrides are read-only.
 ///
@@ -173,6 +186,44 @@ pub fn open_settings_dialog(
     backend_row.set_selected(selected_idx);
     agent_group.add(&backend_row);
     page.add(&agent_group);
+
+    // 系统密钥环状态：只读探测 + 「重新检测」，让用户知道令牌与草稿密钥受什么保护（UX-205）。
+    let keyring_group = libadwaita::PreferencesGroup::new();
+    keyring_group.set_title("系统密钥环");
+
+    let keyring_row = libadwaita::ActionRow::new();
+    keyring_row.set_title("凭据存储状态");
+    let keyring_retry_button = gtk4::Button::with_label("重新检测");
+    keyring_retry_button.set_valign(Align::Center);
+    keyring_row.add_suffix(&keyring_retry_button);
+    // 首次探测同步做一次（单次 D-Bus 只读调用）；文案映射集中在 `keyring_status_subtitle`。
+    {
+        let (status, detail) = fachuan_core::probe_keyring_status();
+        keyring_row.set_subtitle(keyring_status_subtitle(status));
+        tracing::debug!(?status, detail = %detail, "系统密钥环探测结果");
+    }
+    keyring_group.add(&keyring_row);
+    page.add(&keyring_group);
+
+    // 「重新检测」：再探测一次并更新副标题，同时给读屏播报（不弹窗打断）。
+    // 行只持弱引用：闭包挂在按钮信号上，按钮又是行的子件，强引用会成环。
+    {
+        let keyring_row = keyring_row.downgrade();
+        keyring_retry_button.connect_clicked(move |_| {
+            let Some(row) = keyring_row.upgrade() else {
+                return;
+            };
+            let (status, detail) = fachuan_core::probe_keyring_status();
+            let subtitle = keyring_status_subtitle(status);
+            row.set_subtitle(subtitle);
+            crate::a11y::announce_status(
+                &row,
+                subtitle,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+            tracing::debug!(?status, detail = %detail, "系统密钥环探测结果");
+        });
+    }
 
     // Server endpoints group.
     let server_group = libadwaita::PreferencesGroup::new();

@@ -174,6 +174,61 @@ fn map_keyring_error(error: keyring::Error, unavailable_prefix: &str) -> DraftSt
     }
 }
 
+/// 系统密钥环探测结果（设置页「凭据存储状态」行的三态，UX-205）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyringStatus {
+    /// 密钥环可用：登录令牌与草稿加密密钥都由系统密钥环保护。
+    Available,
+    /// 密钥环已锁定或未授权（D-Bus 可达，但读取被拒绝）。
+    Locked,
+    /// 本机没有可用的密钥环（无默认 store / 后端不支持 / 其它异常）。
+    Unavailable,
+}
+
+/// 探测专用条目名：只读不写，正常情况下永远不存在（`NoEntry`）。
+const KEYRING_PROBE_ACCOUNT: &str = "fachuan-keyring-status-probe";
+
+/// 把探测得到的 keyring 错误归成三态：`NoEntry` 说明密钥环在（可用），
+/// `NoStorageAccess` 即已锁定，其余（含 store 数据异常、无默认 store、平台失败）一律
+/// 算「不可用」——这里只做状态展示，不需要 `map_keyring_error` 那样的降级分档。
+fn classify_probe_error(error: keyring::Error) -> KeyringStatus {
+    match error {
+        keyring::Error::NoEntry => KeyringStatus::Available,
+        keyring::Error::NoStorageAccess(_) => KeyringStatus::Locked,
+        _ => KeyringStatus::Unavailable,
+    }
+}
+
+/// 状态 → 简短中文说明（不含路径、条目名与任何密钥内容）。
+fn keyring_status_hint(status: KeyringStatus) -> &'static str {
+    match status {
+        KeyringStatus::Available => "系统密钥环可用",
+        KeyringStatus::Locked => "系统密钥环已锁定或未授权",
+        KeyringStatus::Unavailable => "未检测到可用的系统密钥环",
+    }
+}
+
+/// 轻量探测 Secret Service 状态（只读，不写任何东西）：返回 `(status, 简短中文说明)`。
+///
+/// 先看 credential store 是否初始化成功，再对不存在的探测条目做一次 `get_password()`：
+/// 单次 D-Bus 往返，调用方（设置页）在 UI 线程同步调用一次即可。
+pub fn probe_keyring_status() -> (KeyringStatus, String) {
+    let status = if keyring::Entry::store_status().is_err() {
+        // credential store 初始化失败：本机没有可用的 Secret Service。
+        KeyringStatus::Unavailable
+    } else {
+        match keyring::Entry::new(KEYRING_SERVICE, KEYRING_PROBE_ACCOUNT) {
+            Err(error) => classify_probe_error(error),
+            Ok(entry) => match entry.get_password() {
+                // 探测条目本不该有值：真有值同样说明密钥环可读，按可用处理。
+                Ok(_) => KeyringStatus::Available,
+                Err(error) => classify_probe_error(error),
+            },
+        }
+    };
+    (status, keyring_status_hint(status).to_string())
+}
+
 /// Synchronous read/write of the per-account draft archive.
 ///
 /// A read error and "no archive yet" are different outcomes: `Ok(None)` means
@@ -838,6 +893,37 @@ mod tests {
         assert!(
             unknown.to_string().starts_with("系统密钥环异常："),
             "unexpected message: {unknown}"
+        );
+    }
+
+    /// 探测三态归类：`NoEntry` 可用、`NoStorageAccess` 已锁定、其余不可用（UX-205）。
+    /// 只验证纯归类逻辑，不调用 `probe_keyring_status`，避免单测依赖真实 D-Bus。
+    #[test]
+    fn keyring_status_probe_classifies_errors_without_touching_dbus() {
+        assert_eq!(
+            classify_probe_error(keyring::Error::NoEntry),
+            KeyringStatus::Available
+        );
+        assert_eq!(
+            classify_probe_error(keyring::Error::NoStorageAccess("locked".into())),
+            KeyringStatus::Locked
+        );
+        assert_eq!(
+            classify_probe_error(keyring::Error::NoDefaultStore),
+            KeyringStatus::Unavailable
+        );
+        assert_eq!(
+            classify_probe_error(keyring::Error::PlatformFailure("dbus timeout".into())),
+            KeyringStatus::Unavailable
+        );
+        assert_eq!(
+            classify_probe_error(keyring::Error::BadStoreFormat("garbage".to_string())),
+            KeyringStatus::Unavailable
+        );
+        // 说明文案只给人话状态，不带条目名/路径/密钥。
+        assert_eq!(
+            keyring_status_hint(KeyringStatus::Locked),
+            "系统密钥环已锁定或未授权"
         );
     }
 
