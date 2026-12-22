@@ -959,9 +959,21 @@ fn dispatch_action(ui: &Rc<UiRefs>, action: actions::AppAction) {
             ui.main_stack.set_visible_child_name("web");
             ui.ensure_web_tab();
         }
+        AppAction::ReloadWeb => with_web_tab(ui, |web_tab| web_tab.reload()),
+        AppAction::WebBack => with_web_tab(ui, |web_tab| web_tab.go_back()),
+        AppAction::WebForward => with_web_tab(ui, |web_tab| web_tab.go_forward()),
         AppAction::OpenSettings => open_settings_for_ui(ui),
         AppAction::ShowShortcuts => dialogs::open_shortcuts_dialog(&ui.window),
         AppAction::Quit => ui.window.close(),
+    }
+}
+
+/// 切到 Web 页、按需建好 Web tab，再把动作交给 WebView（刷新 / 后退 / 前进）。
+fn with_web_tab(ui: &Rc<UiRefs>, action: impl FnOnce(&WebTab)) {
+    ui.main_stack.set_visible_child_name("web");
+    ui.ensure_web_tab();
+    if let Some(web_tab) = ui.web_tab.borrow().as_ref() {
+        action(web_tab);
     }
 }
 
@@ -1197,6 +1209,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                 dialogs::HeaderMenuAction::OpenShortcuts => {
                     dialogs::open_shortcuts_dialog(&ui.window)
                 }
+                dialogs::HeaderMenuAction::OpenAbout => dialogs::open_about_dialog(&ui.window),
             }
         });
     }

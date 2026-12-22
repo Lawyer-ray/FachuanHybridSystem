@@ -691,6 +691,21 @@ impl WebTab {
         self.has_loaded.set(false);
     }
 
+    /// 重新加载当前 Web 页（窗口级 Ctrl + R）。
+    pub fn reload(&self) {
+        self.webview.reload();
+    }
+
+    /// 后退到上一条浏览历史（窗口级 Alt + ←）；无历史时 WebKit 自身不动作。
+    pub fn go_back(&self) {
+        self.webview.go_back();
+    }
+
+    /// 前进到下一条浏览历史（窗口级 Alt + →）。
+    pub fn go_forward(&self) {
+        self.webview.go_forward();
+    }
+
     /// Navigate the embedded WebView to a same-origin path (used by deep links).
     pub fn navigate_path(&self, path: &str) {
         if let Ok(target) = self.web_url.join(path) {

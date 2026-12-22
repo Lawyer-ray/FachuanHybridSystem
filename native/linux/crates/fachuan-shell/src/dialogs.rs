@@ -19,9 +19,10 @@ pub enum HeaderMenuAction {
     OpenSkills,
     OpenUsage,
     OpenShortcuts,
+    OpenAbout,
 }
 
-/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量 / 快捷键).
+/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量 / 快捷键 / 关于).
 pub fn install_header_menu(
     header: &libadwaita::HeaderBar,
     on_action: impl Fn(HeaderMenuAction) + 'static,
@@ -47,6 +48,7 @@ pub fn install_header_menu(
         ("技能…", HeaderMenuAction::OpenSkills),
         ("用量…", HeaderMenuAction::OpenUsage),
         ("快捷键…", HeaderMenuAction::OpenShortcuts),
+        ("关于…", HeaderMenuAction::OpenAbout),
     ] {
         let button = gtk4::Button::with_label(label);
         button.add_css_class("flat");
@@ -539,6 +541,21 @@ pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
 
     toolbar.set_content(Some(&page));
     dialog.set_child(Some(&toolbar));
+    dialog.present(Some(window));
+}
+
+/// 「关于」对话框（`AdwAboutDialog`）：应用图标、名称、版本与官网。
+///
+/// 不设 `license_type`：打包元数据（metainfo）声明的是 `LicenseRef-proprietary`，
+/// 在关于页面上摆一个通用许可徽标反而会误导。
+pub fn open_about_dialog(window: &libadwaita::ApplicationWindow) {
+    let dialog = libadwaita::AboutDialog::new();
+    dialog.set_application_icon("top.xlaw.fachuan");
+    dialog.set_application_name("法穿SI Copilot");
+    dialog.set_developer_name("法穿团队");
+    dialog.set_version(env!("CARGO_PKG_VERSION"));
+    dialog.set_website("https://app.xlaw.top");
+    dialog.set_comments("面向律师的原生 AI Copilot 与法务工作台");
     dialog.present(Some(window));
 }
 
