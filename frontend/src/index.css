@@ -4,6 +4,11 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
+  /* 衬线字体栈（宋体族）：案件工作台等「卷宗/文书感」页面的标题与照录原文引语用。
+     标题用宋体、正文用黑体（参考 new-litigation-visualization visual-style.md）。
+     只沿宋体族降级、绝不落到仿宋；不打包字体文件，全部走系统字体。 */
+  --font-serif: "方正小标宋简体", "FZXiaoBiaoSong-B05S", "Source Han Serif SC", "Noto Serif CJK SC",
+    "Noto Serif SC", "Songti SC", "STSong", "华文中宋", "STZhongsong", "SimSun", serif;
   --radius-sm: calc(var(--radius) - 2px);
   --radius-md: var(--radius);
   --radius-lg: calc(var(--radius) + 4px);

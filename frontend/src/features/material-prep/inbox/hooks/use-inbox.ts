@@ -1,63 +1,98 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query'
 import { toast } from 'sonner'
 
 import { errMessage } from '@/lib/errors'
 import {
+  INBOX_COUNTS_KEY,
   INBOX_LIST_KEY,
+  INBOX_PAGE_SIZE,
   RETURNED_FILINGS_KEY,
   archiveInboxMessage,
   confirmReturnedFiling,
   convertToPack,
+  inboxCountsKey,
+  inboxCursorOf,
   inboxListKey,
   listInbox,
+  listInboxCounts,
   listReturnedFilings,
   setReadState,
   fileInboxMessageToCase,
   submitMessageToSms,
+  type InboxCounts,
   type ListInboxParams,
 } from '../api'
-import type { InboxRow } from '../types'
+import type { InboxRow, InboxSourceFilter } from '../types'
+import { refreshInboxList } from './refresh-inbox-list'
 
 /**
- * 收件箱列表。
+ * 收件箱列表（keyset 游标分页，底部「加载更多」）。
+ *
+ * 为什么是 infinite query 而不是 `useQuery` 拉一页 200 条：收件箱持续增长，
+ * 一次拉 200 行首屏就是 ~130 KB + 200 个行节点；而且返回的是裸数组、没有总数，
+ * 「角标 / 未读」只能被截断成 200。改成每页 50 条、游标续取（后端按
+ * (-received_at, -id) 严格向后），首屏只拉第一页，用户翻到哪算到哪。
+ *
+ * **queryKey 不变（inboxListKey，不含 cursor）**：cursor 是 pageParam，由 queryFn
+ * 追加。放进 key 会让每次翻页都变成新的缓存槽，前一页被丢掉。
  *
  * staleTime 取 15s 而非全站默认：收件箱是「一小时内有几条新消息」的慢数据，
  * 但比 material-prep 的 30s 更短——法院送达看一眼就想确认有没有新的。
  * 切回窗口不重拉（与首页收件箱卡同口径），避免打断正在读的列表滚动位置。
  *
- * placeholderData 取 keepPreviousData：切来源档位会把 source 放进 queryKey，
- * 新 key 初次请求期间 data 为空会让列表整块闪成 loading。保留上一档的数据
- * 直到新数据到达，切换才能连续不跳。配合 isPlaceholderData 可以降低透明度
- * 提示「正在换」，见 InboxView。
+ * **不再用 `placeholderData: keepPreviousData`**：v5 的 keepPreviousData 在
+ * infinite query 上会把上一档的旧 `data` 钉成 placeholder，新 key 的请求返回后页面
+ * 仍显示旧列表（实测：切档后新响应 1 行、界面还是空）。切档时短暂回到骨架屏
+ * 是可接受的代价，数据正确优先。
  */
 export function useInboxList(params: ListInboxParams) {
-  return useQuery({
+  const limit = params.limit ?? INBOX_PAGE_SIZE
+  return useInfiniteQuery({
     queryKey: inboxListKey(params),
-    queryFn: () => listInbox(params),
+    queryFn: ({ pageParam, signal }) => listInbox({ ...params, limit, cursor: pageParam }, signal),
+    initialPageParam: undefined as string | undefined,
+    // 本页不足 limit 条即末页（后端不额外回 total / has_more，少一次往返）。
+    // 游标 = 最后一条的 received_at 原文 + id，后端按同一排序键向后取。
+    getNextPageParam: (lastPage) => (lastPage.length < limit ? undefined : inboxCursorOf(lastPage)),
     staleTime: 15_000,
     refetchOnWindowFocus: false,
-    placeholderData: keepPreviousData,
   })
 }
 
 /**
- * 收件箱条数（一级页签角标用）。
+ * 收件箱计数（总数 + 未读）——页签角标与工具栏「未读」药丸共用。
  *
- * 走 `useInboxList({})` 而不是另发一条同名请求：params 归一后（见 `inboxListKey`）
- * 它与工具栏未读数、列表本体在「全部来源 / 无搜索 / 只看未读关」时是**同一个 key**，
- * 三者命中同一份缓存，页签数字与列表行数天然一致（不会出现「角标 12、列表 9」）。
- * 收件箱阶段没打开时它也负责把数据先拉回来，切过去就不必再等 loading。
+ * 不再从列表推导：分页后列表只有已加载的几页，`rows.length` 只是当前页数，
+ * 用它当角标/未读数会随翻页变化、也永远看不到全量。走后端聚合接口（一次
+ * count 查询，无行序列化），与列表共用 source_type / search 口径。
+ *
+ * 入参只收 source + search：**不收 unreadOnly**——未读数回答的是「当前筛选下
+ * 有多少未读」，带上开关会自我坍缩。
  */
-export function useInboxCounts(): number {
-  const { data } = useInboxList({})
-  return data?.length ?? 0
+export function useInboxCounts(
+  params: { source?: InboxSourceFilter; search?: string } = {},
+): InboxCounts {
+  const { data } = useQuery({
+    queryKey: inboxCountsKey(params),
+    queryFn: ({ signal }) => listInboxCounts(params, signal),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+  })
+  return data ?? { total: 0, unread: 0 }
 }
 
 /**
- * 标记已读 / 未读（乐观更新列表缓存）。
+ * 标记已读 / 未读（乐观更新列表缓存 + 计数缓存）。
  *
  * 为什么乐观：点开一条消息就标已读，若等请求回来再改，未读色条会「卡一下才消失」。
  * 失败则回滚——已读态看着小事，但标错了会让律师以为漏看了某条法院文书。
+ * 列表缓存现在是 InfiniteData（pages[]），必须按页 map，不能当扁平数组处理。
  */
 export function useSetReadState() {
   const qc = useQueryClient()
@@ -66,14 +101,34 @@ export function useSetReadState() {
     onMutate: async ({ id, read }) => {
       // 取消在途的列表请求，否则乐观写入会被慢响应覆盖
       await qc.cancelQueries({ queryKey: INBOX_LIST_KEY })
-      const snapshots = qc.getQueriesData<InboxRow[]>({ queryKey: INBOX_LIST_KEY })
-      qc.setQueriesData<InboxRow[]>({ queryKey: INBOX_LIST_KEY }, (rows) =>
-        rows?.map((r) => (r.id === id ? { ...r, is_read: read, read_at: read ? r.read_at ?? '' : null } : r)),
+      const snapshots = qc.getQueriesData<InfiniteData<InboxRow[]>>({ queryKey: INBOX_LIST_KEY })
+      qc.setQueriesData<InfiniteData<InboxRow[]>>({ queryKey: INBOX_LIST_KEY }, (data) =>
+        data
+          ? {
+              ...data,
+              pages: data.pages.map((rows) =>
+                rows.map((r) =>
+                  r.id === id ? { ...r, is_read: read, read_at: read ? r.read_at ?? '' : null } : r,
+                ),
+              ),
+            }
+          : data,
       )
-      return { snapshots }
+      // 同步调整计数缓存（未读数与已读态保持一致）；服务端返回后会自然收敛。
+      const countSnapshots = qc.getQueriesData<InboxCounts>({ queryKey: INBOX_COUNTS_KEY })
+      qc.setQueriesData<InboxCounts>({ queryKey: INBOX_COUNTS_KEY }, (counts) =>
+        counts ? { ...counts, unread: Math.max(0, counts.unread + (read ? -1 : 1)) } : counts,
+      )
+      return { snapshots, countSnapshots }
+    },
+    // 乐观调整只是过渡：落盘后让计数缓存重拉一次，与服务端真值对齐
+    // （多份计数缓存各自对应不同 source/search，乐观加减不可能每份都准）。
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY })
     },
     onError: (_e, _v, ctx) => {
       ctx?.snapshots?.forEach(([key, data]) => qc.setQueryData(key, data))
+      ctx?.countSnapshots?.forEach(([key, data]) => qc.setQueryData(key, data))
     },
   })
 }
@@ -94,7 +149,8 @@ export function useConvertToPack() {
     mutationFn: (id: number) => convertToPack(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['inbox'] })
-      void qc.invalidateQueries({ queryKey: INBOX_LIST_KEY })
+      void refreshInboxList(qc)
+      void qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY })
       void qc.invalidateQueries({ queryKey: ['home-inbox'] })
     },
   })
@@ -105,15 +161,15 @@ export function useConvertToPack() {
  *
  * 成功后**不**失效任何查询，原因与 `useConvertToPack` 相反：转材料包会改列表行
  * （`converted_message_id`），提交短信则不改收件箱的任何字段——短信记录在 automation
- * 域，收件箱看不到它。失效列表只会白拉一次 200 行，用户看不出区别。
+ * 域，收件箱看不到它。失效列表只会白拉一次第一页，用户看不出区别。
  * 于是唯一的反馈是 toast，且必须按 `created` 分两种文案：命中幂等与新建都是 200，
  * 说成「已提交」会让人以为重复点击建了两条短信记录。
  */
-/** 手动触发回传件归位（入队；结果去首页「机器人汇报」看）。 */
+/** 手动触发回传件归位（入队；结果去首页「机器人」看）。 */
 export function useFileToCase() {
   return useMutation({
     mutationFn: (id: number) => fileInboxMessageToCase(id),
-    onError: (error) => toast.error(errMessage(error, '发起归位失败')),
+    onError: (error) => toast.error(errMessage(error, '发起存入卷宗失败')),
   })
 }
 
@@ -144,7 +200,7 @@ export function useReturnedFilings(messageIds: number[]) {
  * 成功文案带案件名：律师点的是「放进这个案子」，回显的必须是同一个案名，
  * 否则把材料塞错卷宗这件事在界面上完全看不出来。
  * 失效整片台账（前缀匹配到所有 ids）：行徽标与抽屉用的是不同 key（按页 / 按单条），
- * 只改缓存里的一条会漏掉另一处，抽屉里的「待归位」按钮就永远不会消失。
+ * 只改缓存里的一条会漏掉另一处，抽屉里的「选案件并存入卷宗」按钮就永远不会消失。
  */
 export function useConfirmReturnedFiling() {
   const qc = useQueryClient()
@@ -154,10 +210,10 @@ export function useConfirmReturnedFiling() {
     onSuccess: (filing) => {
       // 回显的是**台账里的目标名**（案件名或项目名）：律师点的是「放进这个案子 / 项目」，
       // 这里显示成别的名字，等于把「塞错卷宗」这件事在界面上抹平了。
-      toast.success(`已归位到《${filing.case_name || '所选目标'}》`)
+      toast.success(`已存入《${filing.case_name || '所选目标'}》卷宗`)
       void qc.invalidateQueries({ queryKey: RETURNED_FILINGS_KEY })
     },
-    onError: (error) => toast.error(errMessage(error, '归位失败')),
+    onError: (error) => toast.error(errMessage(error, '存入卷宗失败')),
   })
 }
 

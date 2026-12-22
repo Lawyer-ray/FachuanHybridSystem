@@ -1,0 +1,116 @@
+using System.Text.Json;
+
+namespace Fachuan.Shell;
+
+/// <summary>
+/// WebView2 ↔ native bridge constants and the document-start bootstrap script.
+/// Mirrors native/linux/crates/fachuan-shell/src/web_bridge.rs and the Apple
+/// WebTabView contract.
+/// </summary>
+public static class WebBridge
+{
+    public const string MessageHandlerName = "nativeAuth";
+    public const string ApiBaseUrlKey = "api_base_url";
+    public const string AccessTokenKey = "access_token";
+    public const string RefreshTokenKey = "refresh_token";
+    public const string AccessCookieName = "fachuan_access";
+    public const string RefreshCookieName = "fachuan_refresh";
+
+    public static string JsStringLiteral(string value) => JsonSerializer.Serialize(value);
+
+    /// <summary>
+    /// documentStart bootstrap:
+    /// 1) write api_base_url;
+    /// 2) restore tokens in localStorage from the same-origin cookies the shell keeps;
+    /// 3) shim window.webkit.messageHandlers.nativeAuth onto chrome.webview.postMessage
+    ///    so the existing frontend token.ts bridge works unchanged;
+    /// 4) intercept POST .../token/refresh fetches and delegate to the native
+    ///    AuthManager single-flight refresh.
+    /// </summary>
+    public static string BootstrapScript(string apiBase) => Template.Replace("__API_BASE_LITERAL__", JsStringLiteral(apiBase));
+
+    private const string Template = """
+    (function () {
+      try { localStorage.setItem('api_base_url', __API_BASE_LITERAL__); } catch (e) {}
+      try {
+        var cookies = document.cookie.split('; ');
+        var found = {};
+        for (var i = 0; i < cookies.length; i++) {
+          var kv = cookies[i].split('=');
+          var k = kv.shift();
+          if (k === 'fachuan_access' || k === 'fachuan_refresh') {
+            try { found[k] = decodeURIComponent(kv.join('=')); } catch (e) {}
+          }
+        }
+        if (found['fachuan_access']) { localStorage.setItem('access_token', found['fachuan_access']); }
+        if (found['fachuan_refresh']) { localStorage.setItem('refresh_token', found['fachuan_refresh']); }
+      } catch (e) {}
+      try {
+        if (!window.webkit) { window.webkit = {}; }
+        if (!window.webkit.messageHandlers) { window.webkit.messageHandlers = {}; }
+        if (!window.webkit.messageHandlers.nativeAuth) {
+          window.webkit.messageHandlers.nativeAuth = {
+            postMessage: function (msg) {
+              try { window.chrome.webview.postMessage(msg); } catch (e) {}
+            }
+          };
+        }
+      } catch (e) {}
+      if (window.__fachuanFetchPatched) return;
+      window.__fachuanFetchPatched = true;
+      var pending = {};
+      var seq = 0;
+      window.__fachuanResolveRefresh = function (id, payload) {
+        var resolve = pending[id];
+        if (!resolve) return;
+        delete pending[id];
+        resolve(payload);
+      };
+      var origFetch = window.fetch ? window.fetch.bind(window) : null;
+      if (!origFetch) return;
+      window.fetch = function (input, init) {
+        var url = typeof input === 'string' ? input : (input && input.url) || '';
+        var method = (init && init.method) || (input && input.method) || 'GET';
+        var isRefresh = false;
+        try {
+          var parsed = new URL(url, location.href);
+          var apiBaseOrigin = '';
+          try { apiBaseOrigin = new URL(__API_BASE_LITERAL__).origin; } catch (e) {}
+          var sameOrigin = parsed.origin === location.origin || (apiBaseOrigin && parsed.origin === apiBaseOrigin);
+          isRefresh = sameOrigin && parsed.pathname.replace(/\/$/, '').endsWith('/token/refresh');
+        } catch (e) { isRefresh = false; }
+        if (isRefresh && String(method).toUpperCase() === 'POST') {
+          return new Promise(function (resolve, reject) {
+            var id = ++seq;
+            var done = false;
+            function finish(v) { if (done) return; done = true; delete pending[id]; resolve(v); }
+            function abort() {
+              if (done) return; done = true; delete pending[id];
+              reject(new DOMException('Aborted', 'AbortError'));
+            }
+            pending[id] = finish;
+            var signal = init && init.signal;
+            if (signal) {
+              if (signal.aborted) { abort(); return; }
+              signal.addEventListener('abort', abort, { once: true });
+            }
+            try {
+              window.chrome.webview.postMessage({ type: 'refresh', id: id });
+            } catch (e) { finish(null); }
+          }).then(function (payload) {
+
+            if (payload && payload.access) {
+              return new Response(JSON.stringify({ access: payload.access, refresh: payload.refresh }), {
+                status: 200, headers: { 'Content-Type': 'application/json' }
+              });
+            }
+            return new Response(JSON.stringify({ detail: 'refresh failed' }), {
+              status: 401, headers: { 'Content-Type': 'application/json' }
+            });
+          });
+        }
+        return origFetch(input, init);
+      };
+    })();
+    """;
+}

@@ -16,14 +16,34 @@ import type {
  */
 export const inboxApi = createApiClient({ prefix: '/api/v1/inbox' })
 
-export async function listMaterialPacks(): Promise<InboxMessage[]> {
-  return inboxApi
-    .get('messages', {
-      // limit 显式对齐服务端兜底默认（500）：收件箱持续增长，桌面仓库列表
-      // 在超过该量级前需要真正的分页/筛选，而不是无限拉全量
-      searchParams: { source_type: PACK_SOURCE_TYPES, has_attachments: 'true', limit: '500' },
-    })
-    .json<InboxMessage[]>()
+/** 材料包列表每页条数：与收件箱同口径，满页才继续按游标取下一页。 */
+export const PACK_PAGE_SIZE = 50
+
+/** 固定材料包来源（manual_upload + client_upload）的三态角标计数。 */
+export interface PackCounts {
+  total: number
+  todo: number
+  done: number
+  filed: number
+}
+
+export async function listMaterialPacks(
+  params: { status: PackStatus; cursor?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<InboxMessage[]> {
+  const searchParams: Record<string, string> = {
+    source_type: PACK_SOURCE_TYPES,
+    has_attachments: 'true',
+    pack_status: params.status,
+    limit: String(params.limit ?? PACK_PAGE_SIZE),
+  }
+  if (params.cursor) searchParams.cursor = params.cursor
+  return inboxApi.get('messages', { searchParams, signal }).json<InboxMessage[]>()
+}
+
+/** GET /inbox/pack-counts —— 材料包三态计数（页签角标用，不从分页列表推导）。 */
+export async function listPackCounts(signal?: AbortSignal): Promise<PackCounts> {
+  return inboxApi.get('pack-counts', { signal }).json<PackCounts>()
 }
 
 export async function getPackDetail(id: number): Promise<InboxMessageDetail> {

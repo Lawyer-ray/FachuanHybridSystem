@@ -94,7 +94,11 @@ export function InboxView({
   // 订阅后端 SSE 事件流：IMAP IDLE / EWS 新邮件落库时秒级自动刷新列表
   useInboxEvents(true)
 
-  const rows = useMemo(() => list.data ?? [], [list.data])
+  // 分页数据：已加载的每一页拍平为一份列表（后端按同一排序键向后取，页间不重叠）。
+  const rows = useMemo(() => list.data?.pages.flat() ?? [], [list.data])
+  // 首屏错误与「加载更多」失败分开：翻页失败不能清空已看到的列表。
+  const initialError = list.isLoadingError ? list.error : null
+  const loadMoreError = list.isFetchNextPageError ? list.error : null
 
   /** 点一行：打开抽屉 + 标已读（已读的不重复请求） */
   const handleSelect = useCallback(
@@ -157,7 +161,7 @@ export function InboxView({
         <InboxList
           rows={rows}
           isLoading={list.isLoading}
-          error={list.error}
+          error={initialError}
           onRetry={() => void list.refetch()}
           source={source}
           search={search}
@@ -165,6 +169,10 @@ export function InboxView({
           activeId={active?.id ?? null}
           onSelect={handleSelect}
           viewMode={viewMode}
+          hasMore={Boolean(list.hasNextPage)}
+          isLoadingMore={list.isFetchingNextPage}
+          loadMoreError={loadMoreError}
+          onLoadMore={() => void list.fetchNextPage()}
         />
       </div>
 

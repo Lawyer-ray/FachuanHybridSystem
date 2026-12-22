@@ -165,6 +165,37 @@ describe('新建项目：从合同文件识别', () => {
     expect(byName['乙实业']).toMatchObject({ clientId: null, role: 'OPPOSING' })
   })
 
+  it('合同写了服务期与签约日 → 三格日期都回填并在提交载荷里带走（以前日期整块被丢掉）', async () => {
+    api.analyze.mockResolvedValue({
+      ...DRAFT,
+      draft: {
+        ...DRAFT.draft,
+        fields: {
+          ...DRAFT.draft.fields,
+          start_date: '2026-01-01',
+          end_date: '2027-12-31',
+          specified_date: '2026-12-22',
+        },
+      },
+    })
+    wrap(
+      <NewProjectDialog open onOpenChange={vi.fn()} onSubmit={api.onSubmit} onAnalyzeContract={api.analyze} />,
+    )
+
+    fireEvent.change(fileInput(), { target: { files: [contractFile()] } })
+
+    await waitFor(() => expect((screen.getByLabelText('服务期开始') as HTMLInputElement).value).toBe('2026-01-01'))
+    expect((screen.getByLabelText('服务期结束') as HTMLInputElement).value).toBe('2027-12-31')
+    expect((screen.getByLabelText('项目日期') as HTMLInputElement).value).toBe('2026-12-22')
+
+    fireEvent.click(screen.getByRole('button', { name: '创建项目' }))
+    await waitFor(() => expect(api.onSubmit).toHaveBeenCalledTimes(1))
+    const payload = api.onSubmit.mock.calls[0]![0]
+    expect(payload.startDate).toBe('2026-01-01')
+    expect(payload.endDate).toBe('2027-12-31')
+    expect(payload.specifiedDate).toBe('2026-12-22')
+  })
+
   it('解析失败：显示后端给的原因，已填内容不动、照旧能创建', async () => {
     api.analyze.mockRejectedValue({
       data: { message: '这份 PDF 没有文字层，扫描件请先 OCR 后再上传' },

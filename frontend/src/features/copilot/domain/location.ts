@@ -10,6 +10,8 @@ import type { AgentSession, SessionGroup } from '../types'
  */
 export function describeLocation(pathname: string): string {
   if (pathname === '/') return '工作台首页'
+  if (/^\/projects\/[^/]+\/cases\/[^/]+/.test(pathname)) return '案件（子项目）详情页'
+  if (pathname.startsWith('/cases/')) return '案件（子项目）详情页'
   if (pathname.startsWith('/projects/')) return '委托详情页'
   if (pathname.startsWith('/projects')) return '项目列表页'
   if (pathname.startsWith('/material-prep')) return '材料预处理台'

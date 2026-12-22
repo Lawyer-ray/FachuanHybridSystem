@@ -204,8 +204,9 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
 
   it('未读数取的是当前筛选结果，而不是全库总数', () => {
     setup([pack(1, 'todo')])
-    hookMock.useInboxCounts.mockReturnValue(99) // 页签角标：全库条数，与未读无关
     setInboxRows([inboxRow(1, false)]) // 当前筛选下只有 1 条，且未读
+    // 计数接口：total 是当前筛选下的总数（可以很大），未读药丸只能看 unread
+    hookMock.useInboxCounts.mockReturnValue({ total: 99, unread: 1 })
     const { unmount, getByRole } = renderDesk('/material-prep')
 
     expect(getByRole('button', { name: /未读/ }).textContent).toContain('1')
@@ -213,7 +214,7 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
     unmount()
   })
 
-  it('未读数不受「只看未读」开关影响（取数参数里不带 unreadOnly）', () => {
+  it('未读数走计数接口且参数不带 unreadOnly（开关不坍缩数字）', () => {
     setup([pack(1, 'todo')])
     setInboxRows([inboxRow(1, false), inboxRow(2, true)])
     const { unmount, getByRole } = renderDesk('/material-prep')
@@ -223,10 +224,13 @@ describe('DeskPage：收件箱筛选上提并透传', () => {
     fireEvent.click(getByRole('button', { name: /未读/ }))
     expect(getByRole('button', { name: /未读/ }).textContent).toContain('1')
 
-    // 根因断言：取数参数不得带 unreadOnly——带了就会只拿回未读行，数字自我坍缩
-    for (const call of hookMock.useInboxList.mock.calls) {
-      expect(call[0]).not.toHaveProperty('unreadOnly')
+    // 根因断言：计数接口的参数不得带 unreadOnly——带了就会只拿回未读行，数字自我坍缩
+    // （DeskPage 另有一处无参调用取全库角标，无参也是合法口径，跳过它即可）
+    for (const call of hookMock.useInboxCounts.mock.calls) {
+      expect(call[0] ?? {}).not.toHaveProperty('unreadOnly')
     }
+    // 未读药丸取数确实带了当前档位 + 搜索词（不是全库那一份）
+    expect(hookMock.useInboxCounts).toHaveBeenCalledWith({ source: 'imap', search: '' })
     unmount()
   })
 

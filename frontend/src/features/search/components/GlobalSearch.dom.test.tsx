@@ -59,6 +59,8 @@ function setupUi(open = true) {
           <Route path="/material-prep/:id" element={<div>material-reader-page</div>} />
           <Route path="/projects/:id/nonlit" element={<LocationProbe label="nonlit" />} />
           <Route path="/projects/:id" element={<LocationProbe label="lit" />} />
+          <Route path="/projects/:id/cases/:caseId" element={<LocationProbe label="case" />} />
+          <Route path="/cases/:id" element={<LocationProbe label="case" />} />
           {/* 通配重定向：真实 App.tsx 就是这么配的。非诉命中曾拼出 /nonlit 落进来，
               看不出错（跳回首页就完事）——留着它才能锁住「不得生成不存在的路由」。 */}
           <Route path="*" element={<LocationProbe label="wildcard" />} />
@@ -242,17 +244,17 @@ describe('GlobalSearch 项目路由分流', () => {
     expect(screen.queryByText(/^wildcard:/)).toBeNull()
   })
 
-  it('案件命中点击：跳所属合同项目页并带 #case-<id> 锚点', async () => {
+  it('案件命中点击：有合同走嵌套 /projects/:id/cases/:caseId', async () => {
     runSearchMock.mockResolvedValue([
       makeProject('case', 11, '王五一审案', { contract_id: 5, contract_name: '王五委托合同', case_type: 'civil' }),
     ])
     setupUi(true)
     fireEvent.change(input(), { target: { value: '一审' } })
     fireEvent.click(await screen.findByText('王五一审案'))
-    expect(await screen.findByText('lit:/projects/5#case-11')).toBeTruthy()
+    expect(await screen.findByText('case:/projects/5/cases/11')).toBeTruthy()
   })
 
-  it('键盘序与分组渲染一致：↓ 一次到案件行，回车跳案件锚点', async () => {
+  it('键盘序与分组渲染一致：↓ 一次到案件行，回车跳嵌套案件页', async () => {
     runSearchMock.mockResolvedValue([
       makeProject('contract', 5, '王五委托合同', { case_type: 'civil' }),
       makeProject('case', 11, '王五一审案', { contract_id: 5, contract_name: '王五委托合同', case_type: 'civil' }),
@@ -263,19 +265,18 @@ describe('GlobalSearch 项目路由分流', () => {
 
     fireEvent.keyDown(input(), { key: 'ArrowDown' })
     fireEvent.keyDown(input(), { key: 'Enter' })
-    expect(await screen.findByText('lit:/projects/5#case-11')).toBeTruthy()
+    expect(await screen.findByText('case:/projects/5/cases/11')).toBeTruthy()
   })
 
-  it('无合同的案件（历史孤案）按未建页处理：回调传「项目」', async () => {
+  it('无合同的案件（历史孤案）也能直开独立页（不再标未建页）', async () => {
     runSearchMock.mockResolvedValue([makeProject('case', 11, '历史孤案')])
     setupUi(true)
     fireEvent.change(input(), { target: { value: '孤案' } })
     expect(await screen.findByText('历史孤案')).toBeTruthy()
-    expect(screen.getByText('未建页')).toBeTruthy()
+    expect(screen.queryByText('未建页')).toBeNull()
 
-    fireEvent.keyDown(input(), { key: 'Enter' })
-    expect(onPickUnavailable).toHaveBeenCalledWith('项目')
-    expect(onOpenChange).toHaveBeenCalledWith(false)
+    fireEvent.click(screen.getByText('历史孤案'))
+    expect(await screen.findByText('case:/cases/11')).toBeTruthy()
   })
 })
 

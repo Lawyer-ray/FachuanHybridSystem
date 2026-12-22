@@ -18,6 +18,7 @@ const tokenMock = vi.hoisted(() => ({
 const toastMock = vi.hoisted(() => ({ info: vi.fn() }))
 const inboxApiMock = vi.hoisted(() => ({
   INBOX_LIST_KEY: ['inbox-list'] as const,
+  INBOX_COUNTS_KEY: ['inbox-counts'] as const,
   INBOX_SOURCES_KEY: ['inbox-sources'] as const,
 }))
 
@@ -163,8 +164,9 @@ describe('use-inbox-events：SSE 事件解析', () => {
     const { invalidateSpy, unmount } = setup(true)
     await flush()
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox-list'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox-counts'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['inbox-sources'] })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['home-inbox'] })
     expect(toastMock.info).toHaveBeenCalledWith('收到 2 封新邮件')
@@ -181,7 +183,7 @@ describe('use-inbox-events：SSE 事件解析', () => {
     const { invalidateSpy, unmount } = setup(true)
     await flush()
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(6)
+    expect(invalidateSpy).toHaveBeenCalledTimes(8)
     expect(toastMock.info).not.toHaveBeenCalled()
     unmount()
   })
@@ -230,7 +232,7 @@ describe('use-inbox-events：SSE 事件解析', () => {
     const { invalidateSpy, unmount } = setup(true)
     await flush()
 
-    expect(invalidateSpy).toHaveBeenCalledTimes(3)
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
     expect(toastMock.info).toHaveBeenCalledWith('收到 3 封新邮件')
     unmount()
   })
@@ -253,8 +255,8 @@ describe('use-inbox-events：跨 chunk 缓冲', () => {
       '收到 2 封新邮件',
       '收到 4 封新邮件',
     ])
-    // 两条 new_messages × 3 个 key + sync_done / sync_failed 各 1 个
-    expect(invalidateSpy).toHaveBeenCalledTimes(8)
+    // 两条 new_messages × 4 个 key + sync_done / sync_failed 各 1 个
+    expect(invalidateSpy).toHaveBeenCalledTimes(10)
     unmount()
   })
 })

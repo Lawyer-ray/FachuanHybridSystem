@@ -22,7 +22,7 @@ import type { InboxRow, InboxSourceFilter } from '../types'
  *   而不是静默什么都不发生。
  */
 export interface DeepLinkMessageOptions {
-  /** 当前列表行（首页取回的最近 200 条） */
+  /** 当前列表已加载的行（分页拍平后的全部已取回消息） */
   rows: InboxRow[]
   isLoading: boolean
   /** 打开抽屉（含标已读） */
@@ -102,7 +102,7 @@ export function useDeepLinkMessage({
       doneRef.current = null
       return
     }
-    // 列表只取最近 200 条，目标消息可能更旧（到账邮件常常在几百条之外）。
+    // 列表是分页的（首屏只加载第一页），目标消息可能更旧（到账邮件常常在几百条之外）。
     // 此时按 id 单取——详情接口的字段是列表行的超集，可直接当行用。
     // 在途请求由 fetchingRef 去重、按 latestIdRef/mountedRef 判失效，不挂在
     // effect cleanup 上：select/rows 的引用变化会重跑 effect，cleanup 一旦取消

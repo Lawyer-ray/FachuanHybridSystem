@@ -126,6 +126,9 @@ _CN_SECTIONS: dict[str, int] = {"万": 10_000, "萬": 10_000, "亿": 100_000_000
 #: 律所名称特征（用于剔除误判为我方/对方当事人的律所）
 _LAW_FIRM_MARKERS: tuple[str, ...] = ("律师事务所", "律师事務所", "法律服务所")
 
+#: client_name 中多个共同委托方的常见分隔符（顿号/逗号/分号/换行）
+_CLIENT_NAME_SEPARATORS = re.compile(r"[、,，;；\n]+")
+
 #: 金额提取：优先带小数的阿拉伯数字，其次整数字
 _MONEY_ARABIC_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d)")
 
@@ -206,6 +209,12 @@ _DATE_CN_RE = re.compile(
 )
 #: 阿拉伯数字日期：2026-11-10 / 2026/11/10
 _DATE_ISO_RE = re.compile(r"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})")
+#: 合同期限条款里的起止日期：本合同期限自2026年01月01日至2027年12月31日止
+_TERM_DATE_RANGE_RE = re.compile(
+    r"(?:合同期限|服务期限|服务期|有效期|委托期限|期限)[^。；\n]{0,24}?"
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:起至|至|到|—|-|~)\s*"
+    r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"
+)
 #: 相对/条件式日期表述特征——命中即视为不可直接入库
 _RELATIVE_DATE_MARKERS: tuple[str, ...] = (
     "生效后",
@@ -509,6 +518,32 @@ def is_law_firm_name(name: str) -> bool:
     return any(marker in text for marker in _LAW_FIRM_MARKERS)
 
 
+def _name_match_key(raw: str) -> str:
+    """当事人名称比对键：去掉所有空白，避免排版空格造成同名对不上。"""
+    return re.sub(r"\s+", "", str(raw or ""))
+
+
+def _role_is_client(role: str) -> bool:
+    """role_in_contract 是否表明该主体属于委托方（含甲方一、甲方二等共同甲方）。"""
+    text = str(role or "")
+    if "对方" in text or "相对方" in text:
+        return False
+    return any(marker in text for marker in ("甲方", "委托", "聘请"))
+
+
+def _role_is_opposing(role: str) -> bool:
+    text = str(role or "")
+    return "对方" in text or "相对方" in text
+
+
+def _client_name_keys(raw: str) -> set[str]:
+    """拆出 client_name 中的委托方名称集合（模型可能用顿号把多个甲方拼成一串）。"""
+    text = _name_match_key(raw)
+    if not text:
+        return set()
+    return {part for part in _CLIENT_NAME_SEPARATORS.split(text) if part}
+
+
 def guess_entity_type(party: ExtractedParty) -> str:
     """推断主体类型：法人 / 自然人 / 未知。"""
     declared = str(party.entity_type or "").strip().lower()
@@ -523,16 +558,51 @@ def guess_entity_type(party: ExtractedParty) -> str:
     return "unknown"
 
 
-def build_contract_name(*, client_name: str, matter_summary: str, title: str, case_type: str) -> str:
-    """生成合同名称，对齐页面上「自动生成合同名称」按钮的既有规则。
+def _parse_iso_date(raw: str) -> date | None:
+    """解析 ``YYYY-MM-DD``；非法或空返回 ``None``。"""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
 
-    ``auto_contract_name.js`` 的规则是「委托人_合同类型+合同」（如
-    「XXX_专项服务合同」）。这里保持一致，只在**提取到明确委托事由**时用事由
-    替代泛化的类型名——同一客户常有多份同类合同，只靠类型会重名。
+
+def build_contract_name(
+    *,
+    client_name: str,
+    matter_summary: str,
+    title: str,
+    case_type: str,
+    start_date: str = "",
+    end_date: str = "",
+) -> str:
+    """生成合同名称。
+
+    常法顾问合同（``case_type == advisor``）沿用律师的命名习惯（参考库里 50+ 份常法）：
+    ``{委托人}{年份区间}法律顾问（{起}至{止}止）``，如
+    ``某公司2026-2027法律顾问（2026年11月20日至2027年11月19日止）``。同一自然年用
+    ``{委托人}{年}年法律顾问（…）``。起止日期缺一不可时才用这个格式，否则退回通用规则。
+
+    其他类型沿用 ``auto_contract_name.js`` 的规则「委托人_合同类型+合同」（如
+    「XXX_专项服务合同」）；只在**提取到明确委托事由**时用事由替代泛化的类型名——
+    同一客户常有多份同类合同，只靠类型会重名。
     """
     client = str(client_name or "").strip()
     matter = str(matter_summary or "").strip()
     type_label = _CASE_TYPE_LABELS.get(case_type, "")
+
+    if client and case_type == CaseType.ADVISOR.value:
+        start = _parse_iso_date(start_date)
+        end = _parse_iso_date(end_date)
+        if start and end:
+            span = f"{start.year}年" if start.year == end.year else f"{start.year}-{end.year}"
+            suffix = f"{span}法律顾问（{start.strftime('%Y年%m月%d日')}至{end.strftime('%Y年%m月%d日')}止）"
+            # 截断只能截委托人名，不能把尾巴的日期括号截断
+            room = 100 - len(suffix)
+            if room >= 1:
+                return f"{client[:room]}{suffix}"
 
     if client:
         suffix = matter or (f"{type_label}合同" if type_label else "")
@@ -553,6 +623,7 @@ def normalize_extraction(
     our_law_firm: str = "",
     current_lawyer_id: int | None = None,
     current_lawyer_label: str = "",
+    document_text: str = "",
 ) -> ContractDraft:
     """把 LLM 抽取结果归一成 :class:`ContractDraft`。
 
@@ -565,6 +636,7 @@ def normalize_extraction(
         current_lawyer_id: 当前登录律师 id。合同未写明指派、或写的人不在系统内时，
             用登录人兜底当承办律师（录入人就是承办人，这比留空更贴近实际）。
         current_lawyer_label: 当前登录律师展示名。
+        document_text: 合同正文。模型漏抽服务期限时，用它做确定性的起止日兜底。
     """
     client_lookup = client_lookup or {}
     lawyer_lookup = lawyer_lookup or {}
@@ -587,7 +659,7 @@ def normalize_extraction(
     )
 
     # 5. 日期
-    _normalize_dates(draft, extraction)
+    _normalize_dates(draft, extraction, document_text=document_text)
 
     # 6. 律师
     _normalize_lawyers(
@@ -637,22 +709,44 @@ def _normalize_parties(
         )
 
     # ── 2. 甲方 / 当事人列表 ──
-    primary_name = str(extraction.client_name or "").strip()
-    if not primary_name:
-        # 模型没给 client_name 时退回第一个非律所「甲方」当事人
-        for party in kept:
-            if "甲方" in str(party.role_in_contract or "") or "委托" in str(party.role_in_contract or ""):
-                primary_name = party.name
-                break
-    if not primary_name and kept:
-        primary_name = kept[0].name
-        draft.warnings.append("未能明确识别委托方，暂以首个当事人作为甲方，请核对")
+    raw_client_name = str(extraction.client_name or "").strip()
+    client_name_key = _name_match_key(raw_client_name)
+    client_name_keys = _client_name_keys(raw_client_name)
+    counterparty_keys = {
+        _name_match_key(name) for name in (extraction.counterparty_names or []) if str(name or "").strip()
+    }
 
-    # 委托方按名称定位，不能假设它一定排在 parties 首位
-    primary_index = next(
-        (i for i, party in enumerate(kept) if party.name.strip() == primary_name),
-        0,
-    )
+    # 合同可能有多个共同委托方（甲方一、甲方二…）。**不能**假设只有一个委托人：
+    # 旧实现只把与 client_name 完全相等的那个算 PRINCIPAL、其余一律 OPPOSING，
+    # 两个甲方的合同里第二个甲方因此被写成「对方当事人」（真实事故）。
+    # 判定优先级：当事人自身 role_in_contract 的甲方/委托身份 > role 里的对方 >
+    # client_name 名称命中 > counterparty_names 明确列出的对方。
+    client_indices: set[int] = set()
+    unknown_indices: list[int] = []
+    for index, party in enumerate(kept):
+        role = str(party.role_in_contract or "").strip()
+        name_key = _name_match_key(party.name)
+        if _role_is_client(role):
+            client_indices.add(index)
+        elif _role_is_opposing(role):
+            continue
+        elif name_key and (name_key in client_name_keys or name_key == client_name_key):
+            client_indices.add(index)
+        elif name_key in counterparty_keys:
+            continue
+        else:
+            unknown_indices.append(index)
+
+    if not client_indices and kept:
+        # 模型既没给可对上的 client_name，也没写委托方身份：沿用兜底，取首个非律所当事人并提示核对
+        client_indices.add(0)
+        unknown_indices = [i for i in unknown_indices if i != 0]
+        draft.warnings.append("未能明确识别委托方，暂以首个当事人作为甲方，请核对")
+    for index in unknown_indices:
+        draft.warnings.append(
+            f"未能确认当事人「{kept[index].name.strip()}」是委托方还是对方当事人，暂按对方当事人处理，请核对"
+        )
+
     for index, party in enumerate(kept):
         np = NormalizedParty(
             name=party.name.strip(),
@@ -662,8 +756,7 @@ def _normalize_parties(
             legal_representative=str(party.legal_representative or "").strip(),
             address=str(party.address or "").strip(),
         )
-        is_primary = index == primary_index
-        np.suggested_role = "PRINCIPAL" if is_primary else "OPPOSING"
+        np.suggested_role = "PRINCIPAL" if index in client_indices else "OPPOSING"
 
         # 先按证照号匹配，再按名称匹配
         hit: tuple[int, str] | None = None
@@ -683,6 +776,8 @@ def _normalize_parties(
         draft.needs_review.append("parties")
         draft.warnings.append("未识别到合同当事人，请手工添加")
 
+    principal_names = list(dict.fromkeys(p.name for p in draft.parties if p.suggested_role == "PRINCIPAL"))
+    primary_name = "、".join(principal_names) if principal_names else raw_client_name
     if primary_name:
         draft.fields["client_name"] = primary_name
 
@@ -748,7 +843,26 @@ def _normalize_case_type_fee(
     return case_type
 
 
-def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction) -> None:
+def extract_term_dates_from_text(text: str) -> tuple[str, str]:
+    """从合同正文的期限条款确定性抽出起止日期（ISO）；抽不到返回空串对。
+
+    模型（尤其对长合同）常只抽当事人/金额而漏掉「合同期限自…至…」条款。
+    期限是复合名、名称、到期提醒的共同前提，不能因为模型漏抄就留空。
+    """
+    match = _TERM_DATE_RANGE_RE.search(str(text or ""))
+    if not match:
+        return "", ""
+    try:
+        start = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        end = date(int(match.group(4)), int(match.group(5)), int(match.group(6)))
+    except ValueError:
+        return "", ""
+    if end < start:
+        return "", ""
+    return start.isoformat(), end.isoformat()
+
+
+def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction, *, document_text: str = "") -> None:
     """第 5 段：开始/结束/签约日期；相对或条件式表述只标待核对，不猜。"""
     # ── 5. 日期 ──
     for field_name, raw_key in (
@@ -762,6 +876,15 @@ def _normalize_dates(draft: ContractDraft, extraction: ContractExtraction) -> No
         elif raw.strip():
             draft.needs_review.append(field_name)
             draft.warnings.append(f"{'开始' if field_name == 'start_date' else '结束'}日期：{reason}")
+
+    # 模型没抽到期限条款时，用确定性规则从合同正文兑底（绝不让合同写了期限而库里为空）
+    if not draft.fields.get("start_date") or not draft.fields.get("end_date"):
+        fallback_start, fallback_end = extract_term_dates_from_text(document_text)
+        if fallback_start and fallback_end:
+            draft.fields["start_date"] = fallback_start
+            draft.fields["end_date"] = fallback_end
+            for field_name in ("start_date", "end_date"):
+                draft.needs_review = [key for key in draft.needs_review if key != field_name]
 
     sign_date, sign_reason = parse_date(extraction.sign_date_text)
     if sign_date:
@@ -847,6 +970,8 @@ def _finalize_name_and_confidence(
         matter_summary=extraction.matter_summary,
         title=extraction.title,
         case_type=case_type,
+        start_date=str(draft.fields.get("start_date") or ""),
+        end_date=str(draft.fields.get("end_date") or ""),
     )
     if name:
         draft.fields["name"] = name

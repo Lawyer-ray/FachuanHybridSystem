@@ -61,6 +61,7 @@ vi.mock('./preload', () => ({
   DemoCollabPageLazy: () => <div data-testid="demo-collab">中泰演示</div>,
   DeskPageLazy: () => <div data-testid="desk">预处理页</div>,
   ProjectDetailPageLazy: () => <div data-testid="project">项目详情</div>,
+  CaseDetailPageLazy: () => <CaseDetailParams />,
   WorkbenchPageLazy: () => <div data-testid="workbench">工作台</div>,
   SettingsPageLazy: () => <LocationTag testid="settings" />,
   ReviewWorkbenchPageLazy: () => <div data-testid="review">复审台</div>,
@@ -109,6 +110,15 @@ function AssistantParams() {
 function ProjectEditParams() {
   const { id } = useParams()
   return <div data-testid="project-edit">{id ?? '(无 id)'}</div>
+}
+
+/**
+ * 案件详情页桩：把路由给的案件 id 打出来（嵌套 `/projects/:id/cases/:caseId` 取
+ * `:caseId`；孤案 `/cases/:id` 取 `:id`）。
+ */
+function CaseDetailParams() {
+  const { id, caseId } = useParams()
+  return <div data-testid="case-detail">{caseId ?? id ?? '(无 id)'}</div>
 }
 
 import { ROUTES, botSession } from './paths'

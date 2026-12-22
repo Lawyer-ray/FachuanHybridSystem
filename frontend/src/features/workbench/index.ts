@@ -15,6 +15,7 @@
 
 export {
   AdvisorWorkbenchLazy,
+  CaseDetailPageLazy,
   DealDetailPageLazy,
   DetailHeaderLazy,
   EditProjectPageLazy,
@@ -22,6 +23,7 @@ export {
   NewProjectDialogLazy as NewProjectDialog,
   NonLitDetailPageLazy,
   NonLitTermBarLazy,
+  preloadCaseDetailPage,
   preloadDealDetailPage,
   preloadEditProjectPage,
   preloadNewProjectDialog,

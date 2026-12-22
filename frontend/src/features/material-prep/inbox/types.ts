@@ -98,6 +98,17 @@ export interface PackJudgement {
   converted_message_id?: number | null
 }
 
+/**
+ * 收件箱消息内容组件（正文 + 附件 + 底部动作）需要的最小行形状。
+ *
+ * 不收完整 InboxRow —— 首页收件箱卡拿到的是 Pick 投影，硬要求完整行
+ * 就会逼调用方写 `as` 假行（当初就是那么干的），假行一多，转包/下载判定
+ * 就会因漏字段而静默出错。
+ */
+export type MessageContentRow = PackJudgement & {
+  is_read?: boolean
+}
+
 export function packIdOf(row: PackJudgement): number | null {
   const isPack = row.source_type === 'manual_upload' || row.source_type === 'client_upload'
   if (isPack) return row.id
@@ -148,10 +159,25 @@ export function skippedAttachmentsOf(
   )
 }
 
-/** 归位徽标的两种调性：已归位（绿色）/ 等律师指定案件（琥珀） */
+/** 卷宗状态徽标的两种调性：已存入（绿色）/ 等律师选案件（琥珀） */
 export interface ReturnedBadge {
   tone: 'done' | 'wait'
   text: string
+}
+
+/**
+ * 回传件停在「待人工选案件」时给律师看的一句话：不同缘由处置完全不同，不能混成
+ * 「认不出案件」——版本不一致时案子其实已经认出来了，要律师确认的是版本而不是找案。
+ */
+export function reviewPromptOf(filing: ReturnedFiling): string {
+  if (filing.review_reason === 'version_drift') {
+    const name = filing.case_name ? `《${filing.case_name}》` : ''
+    return `盖章件与${name}卷宗里的当前版本对不上（客户可能盖的是旧版）。如仍要存入，请选择目标并确认。`
+  }
+  if (filing.review_reason === 'ambiguous_target') {
+    return '系统认出了多个可能的案件/项目，需要你指定一个。选好后按已拆好的分段存入卷宗。'
+  }
+  return '没能认出这份回传件属于哪个案件或项目。请选择目标，系统会按已拆好的分段存入卷宗。'
 }
 
 /** 徽标文案最多显示几个字：收件箱主题行本来就窄，案件名一长就把主题挤没了 */
@@ -170,14 +196,14 @@ export function returnedBadgeOf(
 ): ReturnedBadge | null {
   if (filing == null || filing.inbox_message_id !== row.id) return null
   if (filing.status === 'filed') {
-    const text = filing.case_name || '已归位'
+    const text = filing.case_name || '已存入卷宗'
     const short =
       text.length > RETURNED_BADGE_MAX_CHARS ? `${text.slice(0, RETURNED_BADGE_MAX_CHARS)}…` : text
     return { tone: 'done', text: short }
   }
   if (filing.status === 'needs_confirm') {
     const count = filing.candidates.length
-    return { tone: 'wait', text: count > 0 ? `待归位（${count} 个候选）` : '待归位' }
+    return { tone: 'wait', text: count > 0 ? `待选案件（${count} 个候选）` : '待选案件' }
   }
   return null
 }

@@ -11,7 +11,7 @@ export { InboxView } from './components/InboxView'
  *  尤其是附件必须走一次性下载票据那条路径，不能各写一份。 */
 export { MessageContent } from './components/MessageContent'
 export type { MessageContentRow } from './components/MessageContent'
-export { INBOX_LIST_KEY, listInbox, getInboxMessage, setReadState, convertToPack } from './api'
+export { INBOX_LIST_KEY, INBOX_COUNTS_KEY, listInbox, listInboxCounts, getInboxMessage, setReadState, convertToPack } from './api'
 /**
  * 只导出 `SOURCE_LABEL`（单条消息的来源中文名）。
  *

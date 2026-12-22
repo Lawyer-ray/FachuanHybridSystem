@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   DEFAULT_SYNC_WINDOW_DAYS,
-  INBOX_LIST_KEY,
+  INBOX_COUNTS_KEY,
   INBOX_SOURCES_KEY,
   listSources,
   syncAllSources,
@@ -12,6 +12,7 @@ import {
 import type { SyncWindowDays } from '../api'
 import { INBOX_SYNC_SPEC } from '../constants'
 import type { InboxSourceFilter } from '../types'
+import { refreshInboxList } from './refresh-inbox-list'
 
 /**
  * 收件箱同步按钮的状态机（瘦身版：零多余全量拉取 + 支持 running/failed 态透出）。
@@ -153,7 +154,8 @@ export function useSyncSources(source: InboxSourceFilter): SyncResult {
 
           // 4) 仅失效查询一次，从来源结果直接读取新增条数与错误信息
           await Promise.all([
-            qc.invalidateQueries({ queryKey: INBOX_LIST_KEY }),
+            refreshInboxList(qc),
+            qc.invalidateQueries({ queryKey: INBOX_COUNTS_KEY }),
             qc.invalidateQueries({ queryKey: INBOX_SOURCES_KEY }),
             qc.invalidateQueries({ queryKey: ['home-inbox'] }),
           ])

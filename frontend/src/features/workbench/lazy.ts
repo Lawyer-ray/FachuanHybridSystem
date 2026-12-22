@@ -63,6 +63,14 @@ export const ProjectDetailPageLazy = lazy(() =>
   import('./components/deal-detail/ProjectDetailPage').then((m) => ({ default: m.ProjectDetailPage })),
 )
 
+/** 案件（子项目）独立详情页 chunk 加载器（`/cases/:id`；与项目页共用 api/domain/原语） */
+export const preloadCaseDetailPage = () => import('./components/case-detail/CaseDetailPage')
+
+/** 案件独立详情页（懒加载组件，消费方需包 Suspense） */
+export const CaseDetailPageLazy = lazy(() =>
+  preloadCaseDetailPage().then((m) => ({ default: m.CaseDetailPage })),
+)
+
 /** 项目编辑页：合同事实 / 收费 / 代理阶段（`/projects/:id/edit`） */
 export function preloadEditProjectPage() {
   return import('./components/project-edit/ProjectEditPage')

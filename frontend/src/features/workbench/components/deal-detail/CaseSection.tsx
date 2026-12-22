@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
+import { ArrowUpRight } from 'lucide-react'
 
 import { toast } from 'sonner'
 
@@ -7,6 +9,7 @@ import { LoadingBlock } from '@/components/shared/AsyncState'
 import { EvidenceCasePanel } from '@/features/evidence'
 import { QuickCapture } from '@/features/quick-capture'
 import { withDownloadTicket } from '@/lib/download-ticket'
+import { caseDetail } from '@/app/paths'
 import { getCaseFolderBinding } from '../../api'
 import { workbenchKeys } from '../../hooks/use-workbench-data'
 import type { DealCase } from '../../types'
@@ -49,8 +52,11 @@ export function CaseSection({
   showLineageHint,
   selectedSubpath,
   onFolderMutated,
+  projectId,
 }: {
   c: DealCase
+  /** 所属项目 id：案件详情页链接拼 `/projects/:projectId/cases/:caseId`；不传则回落 `/cases/:id` */
+  projectId?: number | null
   /** 同阶段多案（如按被告分立）时节标题带案名才分得清 */
   ambiguous: boolean
   /**
@@ -190,6 +196,17 @@ export function CaseSection({
           {/* 立案与同步一张网案号**不摆在卡上**：两件都是低频、且会真的提交到法院的动作，
               入口只在「办理」抽屉里（见 CourtActionsGroup）。卡片这一排留给每天要用的
               生成文书 / 看文件夹 / 记日志，少两个按钮也少两次误点真提交的机会。 */}
+          {/* 打开案件独立页：只给一个小箭头图标链接，不占文字按钮的位置
+              （这一排是「生成文书 / 办理 / 视图切换 / 记日志」，独立页只是导航，
+              摆成一个 27px 描边按钮会和真动作抢同级的视觉重量） */}
+          <Link
+            to={caseDetail(c.id, projectId)}
+            title="打开本案独立页（日志 / 卷宗 / 证据 / 回传核对占整列）"
+            aria-label={`打开案件「${c.name}」的独立页`}
+            className="grid size-[27px] flex-none place-items-center rounded-card text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            <ArrowUpRight className="size-3.5" aria-hidden />
+          </Link>
           {onOpenActions && (
             <ActionButton
               sm

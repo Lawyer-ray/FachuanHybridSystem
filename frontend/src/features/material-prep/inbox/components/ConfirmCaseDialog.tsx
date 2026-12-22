@@ -9,7 +9,7 @@ import type { CaseRow } from '../../types'
 import { useConfirmReturnedFiling } from '../hooks/use-inbox'
 import type { ReturnedFiling, ReturnedFilingCandidate } from '../types'
 
-/** 归位目标：案件或项目（合同）。候选清单与检索结果共用这一个选中态 */
+/** 存入目标：案件或项目（合同）。候选清单与检索结果共用这一个选中态 */
 interface PickedTarget {
   kind: 'case' | 'contract'
   id: number
@@ -17,7 +17,7 @@ interface PickedTarget {
 }
 
 /**
- * 一条台账候选 → 可点的归位目标；点不动时返回 null。
+ * 一条台账候选 → 可点的存入目标；点不动时返回 null。
  *
  * `target_kind` 缺省按 `case` 走（老台账的候选只有 `case_id`）；写成 `contract`
  * 却没带 `contract_id` 的候选不给点——点下去只会提交一个空 id。
@@ -31,7 +31,7 @@ function targetOf(candidate: ReturnedFilingCandidate): PickedTarget | null {
 }
 
 /**
- * 「指定案件或项目并归位」弹窗：认不出归位目标的回传件，由律师点一个案件或项目，
+ * 「选择案件或项目并存入卷宗」弹窗：认不出目标的回传件，由律师点一个案件或项目，
  * 按台账里的分段写进卷宗。
  *
  * **先给候选、再给检索**：台账的 `candidates` 就是后台已经猜到的那几项（每项带 `reason`），
@@ -74,15 +74,15 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-[420px]">
-        <DialogTitle className="text-lead">指定案件或项目并归位</DialogTitle>
+        <DialogTitle className="text-lead">选择案件或项目并存入卷宗</DialogTitle>
         <DialogDescription className="text-small leading-relaxed text-muted-foreground">
-          这批回传件认不出属于哪个案件或项目。选中后按已有的分段切份，写进对应的卷宗。
+          选中后，系统按已拆好的分段把这份回传件写进对应的案件卷宗。
         </DialogDescription>
 
         {/* 系统已经猜过的目标：律师先看这几项，命中就直接点，不必自己搜 */}
         {filing.candidates.length > 0 && (
           <section className="space-y-1">
-            <h3 className="text-meta font-semibold text-muted-foreground">系统候选</h3>
+            <h3 className="text-meta font-semibold text-muted-foreground">系统认为可能的案件 / 项目</h3>
             <ul className="max-h-[160px] space-y-1 overflow-y-auto" aria-label="系统候选">
               {filing.candidates.map((candidate, index) => {
                 const target = targetOf(candidate)
@@ -184,7 +184,7 @@ export function ConfirmCaseDialog({ filing, onClose }: { filing: ReturnedFiling;
             className="flex h-[28px] items-center gap-1.5 rounded-ctl bg-foreground px-2.5 text-small font-semibold text-background transition-opacity hover:opacity-85 disabled:cursor-not-allowed disabled:opacity-45"
           >
             {confirm.isPending && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
-            确认归位
+            确认存入卷宗
           </button>
         </div>
       </DialogContent>

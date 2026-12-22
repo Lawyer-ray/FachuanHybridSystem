@@ -34,6 +34,10 @@ export interface ContractIntakeApply {
   /** 原样进输入框的字符串（金额允许空） */
   fixedAmount: string
   customTerms: string
+  /** 服务期起止 / 签约日期（YYYY-MM-DD）；空串 = 合同没写/模型没抽到，保留表单原值 */
+  startDate: string
+  endDate: string
+  specifiedDate: string
   parties: { name: string; role: PartyRole; clientId: number | null }[]
 }
 
@@ -76,6 +80,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   client_name: '委托人',
   start_date: '开始日期',
   end_date: '结束日期',
+  sign_date: '签约日期',
   specified_date: '签约日期',
 }
 
@@ -164,6 +169,13 @@ export function useWindowFileDrop({
   return dragging
 }
 
+/** 只认形如 `YYYY-MM-DD` 的字符串：后端认不出的值是空串，其他形态不能塞给 <input type=date> */
+function isoDate(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const text = value.trim()
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : ''
+}
+
 export function reviewFieldLabel(code: string): string {
   return FIELD_LABELS[code] ?? code
 }
@@ -178,8 +190,14 @@ export function mapIntakeDraft(result: IntakeAnalyzeResult): ContractIntakeApply
     feeMode: FEE_MODE_CODES.includes(feeMode) ? (feeMode as FeeMode) : null,
     fixedAmount: fields.fixed_amount == null ? '' : String(fields.fixed_amount).trim(),
     customTerms: String(fields.custom_terms ?? '').trim(),
-    // `suggested_role` 只有两档（首当事人 = 委托人，其余 = 对方），受益人这类细身份
-    // 由律师在 chip 上改；`client_id` 非空 = 后端已按证照号/全称匹配到本地客户档案
+    // 后端 normalize 已经用确定性规则把原文日期解析成 ISO；解析不出/没写就是空串。
+    // 这里以前完全没有把日期带进表单，导致「合同写了期限、建出来的项目起止日全是空」
+    startDate: isoDate(fields.start_date),
+    endDate: isoDate(fields.end_date),
+    specifiedDate: isoDate(fields.specified_date),
+    // `suggested_role` 只有两档（委托人 / 对方，多个共同甲方都算委托人——由后端按
+    // role_in_contract 与 client_name 判定，不是「首当事人之外全是对方」），
+    // 受益人这类细身份由律师在 chip 上改；`client_id` 非空 = 后端已按证照号/全称匹配到本地客户档案
     parties: (result.draft.parties ?? [])
       .map((party) => ({
         name: String(party.name ?? '').trim(),

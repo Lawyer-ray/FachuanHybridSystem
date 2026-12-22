@@ -23,10 +23,10 @@ import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const hookMock = vi.hoisted(() => ({
-  useInboxList: vi.fn((_params: unknown) => ({ data: [], isLoading: false, error: null, refetch: vi.fn() })),
+  useInboxCounts: vi.fn((_params: unknown) => ({ total: 0, unread: 0 })),
 }))
 
-vi.mock('../inbox/hooks/use-inbox', () => ({ useInboxList: hookMock.useInboxList }))
+vi.mock('../inbox/hooks/use-inbox', () => ({ useInboxCounts: hookMock.useInboxCounts }))
 
 import { resolveInitialInboxSource, resetInboxSourcePreference } from '../inbox/default-source'
 import { useDeskFilters } from './use-desk-filters'
@@ -37,7 +37,7 @@ function wrapper({ children }: { children: ReactNode }) {
 }
 
 beforeEach(() => {
-  hookMock.useInboxList.mockClear()
+  hookMock.useInboxCounts.mockClear()
   resetInboxSourcePreference()
   resetViewModePreference()
 })
@@ -46,7 +46,7 @@ describe('useDeskFilters：收件箱档位', () => {
   it('首次进入是邮箱，取数也按邮箱拿', () => {
     const { result, unmount } = renderHook(() => useDeskFilters(), { wrapper })
     expect(result.current.source).toBe('imap')
-    expect(hookMock.useInboxList).toHaveBeenCalledWith({ source: 'imap', search: '' })
+    expect(hookMock.useInboxCounts).toHaveBeenCalledWith({ source: 'imap', search: '' })
     unmount()
   })
 

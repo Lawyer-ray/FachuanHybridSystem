@@ -31,6 +31,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import {
+  getCaseDetail,
   getContract,
   listCasesByContract,
   listContractsPage,
@@ -125,6 +126,14 @@ describe('单合同与案件提醒', () => {
     client('/api/v1/contracts').get.mockReturnValue(respond({ id: 7 }))
     await getContract(7)
     expect(client('/api/v1/contracts').get).toHaveBeenCalledWith('contracts/7')
+  })
+
+  it('getCaseDetail：GET cases/{id}（案件独立页数据源）', async () => {
+    const api = client('/api/v1/cases')
+    const row = { id: 42, name: '某案' }
+    api.get.mockReturnValueOnce(respond(row))
+    await expect(getCaseDetail(42)).resolves.toBe(row)
+    expect(api.get).toHaveBeenCalledWith('cases/42')
   })
 
   it('listRemindersByCase 把 case_id 转成字符串参数', async () => {

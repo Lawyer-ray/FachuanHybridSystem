@@ -29,8 +29,8 @@ export interface CategoryMeta {
  * 各类别 → 展示名 / 图标 / 点击后的去处。
  *
  * projects（项目 = 委托合同，案件挂在合同下）：合同与案件融合展示，
- * 跳转一律走 domain.projectRoute（单条 `/projects/:id`，诉讼/非诉由详情页
- * 内部按 lit 选左栏；案件带 #case-<id> 锚点滚到该案）。
+ * 跳转一律走 domain.projectRoute：合同命中进 `/projects/:id`（诉讼/非诉由
+ * 详情页内部按 lit 选左栏），案件命中进案件独立页 `/cases/:id`。
  *
  * 注：不要在这里按诉讼/非诉拼不同 URL——`/projects/:id/nonlit` 已不存在，
  * 拼出来会落到 App.tsx 的 `*` 通配重定向、静默跳回首页。

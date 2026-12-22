@@ -77,13 +77,13 @@ describe('projectRoute 路由分流', () => {
     expect(projectRoute(hit('projects', 4, { kind: 'contract', case_type: 'advisor' }))).toBe('/projects/4')
   })
 
-  it('案件 → 所属合同的项目页，诉讼带 #case-<id> 锚点滚到该案，非诉不带', () => {
+  it('案件 → 有合同走嵌套 /projects/:id/cases/:caseId，孤案走 /cases/:id（不再拼 #case- 锚点）', () => {
     expect(
       projectRoute(hit('projects', 11, { kind: 'case', contract_id: 5, case_type: 'civil' })),
-    ).toBe('/projects/5#case-11')
+    ).toBe('/projects/5/cases/11')
     expect(
       projectRoute(hit('projects', 21, { kind: 'case', contract_id: 9, case_type: 'special' })),
-    ).toBe('/projects/9#case-21')
+    ).toBe('/projects/9/cases/21')
   })
 
   it('生成的路由不带 /nonlit 后缀（该路由已不存在，带后缀必然落到通配 → 首页）', () => {
@@ -95,7 +95,7 @@ describe('projectRoute 路由分流', () => {
     for (const r of all) expect(r).not.toContain('/nonlit')
   })
 
-  it('无合同的案件无处可去 → undefined（按未建页处理）', () => {
-    expect(projectRoute(hit('projects', 11, { kind: 'case' }))).toBeUndefined()
+  it('无合同的孤案也能直开（独立页不依赖所属项目）', () => {
+    expect(projectRoute(hit('projects', 11, { kind: 'case' }))).toBe('/cases/11')
   })
 })

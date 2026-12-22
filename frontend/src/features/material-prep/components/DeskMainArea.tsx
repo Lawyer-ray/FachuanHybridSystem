@@ -36,6 +36,10 @@ export function DeskMainArea({
   onAccept,
   onRename,
   onDelete,
+  hasMore,
+  isLoadingMore,
+  loadMoreError,
+  onLoadMore,
 }: {
   stage: PrepStage
   tab: Tab
@@ -58,6 +62,10 @@ export function DeskMainArea({
   onAccept: (p: InboxMessage) => void
   onRename: (p: InboxMessage) => void
   onDelete: (p: InboxMessage) => void
+  hasMore: boolean
+  isLoadingMore: boolean
+  loadMoreError: unknown
+  onLoadMore: () => void
 }) {
   return (
     // 阶段切换的淡入：key={stage} 确保换阶段时这层重挂，
@@ -112,6 +120,10 @@ export function DeskMainArea({
           onRename={onRename}
           onDelete={onDelete}
           viewMode={viewMode}
+          hasMore={hasMore}
+          isLoadingMore={isLoadingMore}
+          loadMoreError={loadMoreError}
+          onLoadMore={onLoadMore}
         />
       )}
     </div>

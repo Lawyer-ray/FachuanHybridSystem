@@ -5,6 +5,7 @@ import { HomePageLazy, preloadHomePage } from '@/features/home'
 // api 端点这些真实值，入口一碰就被钉进首屏 chunk，路由 `import()` 也拆不出去。
 // lazy 出口内是同一份 `import()`，所以预取与 lazy 加载仍共用浏览器模块缓存。
 import {
+  CaseDetailPageLazy,
   EditProjectPageLazy,
   preloadWorkbenchPage,
   ProjectDetailPageLazy,
@@ -87,6 +88,7 @@ const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
 // 其余页面沿用各 feature 的 lazy 出口（chunk 加载器与预取共用同一个 import()）。
 // 集中在这里 re-export，router 只需从本文件取页面组件。
 export {
+  CaseDetailPageLazy,
   EditProjectPageLazy,
   HomePageLazy,
   ProjectDetailPageLazy,

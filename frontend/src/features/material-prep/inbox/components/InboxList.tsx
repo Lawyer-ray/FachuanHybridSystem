@@ -5,6 +5,7 @@ import { SkeletonStatus } from '@/components/shared/Skeleton'
 import { errMessage } from '@/lib/errors'
 import { INBOX_EMPTY_GUIDE, TIME_GROUP_LABEL, emptyHint } from '../constants'
 import { groupByTime } from '../domain'
+import { LoadMorePager } from '../../components/LoadMorePager'
 import type { DeskViewMode } from '../../components/desk-toolbar-types'
 import { useAttachmentPreview } from '../hooks/use-attachment-preview'
 import { useReturnedFilings } from '../hooks/use-inbox'
@@ -59,6 +60,10 @@ export function InboxList({
   activeId,
   onSelect,
   viewMode,
+  hasMore = false,
+  isLoadingMore = false,
+  loadMoreError = null,
+  onLoadMore,
 }: {
   rows: InboxRow[]
   isLoading: boolean
@@ -72,6 +77,14 @@ export function InboxList({
   onSelect: (row: InboxRow) => void
   /** 列表形态 / 卡片形态（由工具栏的切换器控制，DeskPage 透传） */
   viewMode: DeskViewMode
+  /** 还有下一页（游标分页）——未传或 false 时不给「加载更多」 */
+  hasMore?: boolean
+  /** 下一页请求在途 */
+  isLoadingMore?: boolean
+  /** 非空 = 上一次「加载更多」失败（首屏失败仍走整块 error） */
+  loadMoreError?: unknown
+  /** 触发下一页；不传则整块分页脚不渲染（列表单测直接渲列表时不用提供） */
+  onLoadMore?: () => void
 }) {
   const groups = groupByTime(rows)
   const isCardWall = viewMode === 'grid'
@@ -193,6 +206,16 @@ export function InboxList({
             )}
           </section>
         ))}
+
+      {onLoadMore && error == null && rows.length > 0 && (
+        <LoadMorePager
+          loaded={rows.length}
+          hasMore={hasMore}
+          fetching={isLoadingMore}
+          error={loadMoreError}
+          onLoadMore={onLoadMore}
+        />
+      )}
 
       {/* 卡片墙的附件预览：全层只挂这一个（理由见上面 preview 的注释） */}
       {preview.target && (

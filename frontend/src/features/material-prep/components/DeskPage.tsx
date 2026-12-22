@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useRef } from 'react'
 import { materialPrepDetail } from '@/app/paths'
 import { useNavigate, useParams } from 'react-router'
-import { useMaterialPacks } from '../hooks/use-material-packs'
+import { useMaterialPacks, usePackCounts } from '../hooks/use-material-packs'
 import { useMaterialPrepUiActions } from '../hooks/use-material-prep-ui-actions'
 import { useReader } from '../store'
 import { isPackStage, stageToQuery } from '../stages'
@@ -16,7 +16,7 @@ import { DeskDropLayer } from './DeskDropLayer'
 import { Reader } from './reader/Reader'
 import { ReaderLoading } from './reader/ReaderLoading'
 import { useInboxCounts } from '../inbox/hooks/use-inbox'
-import type { InboxMessage, PackStatus } from '../types'
+import type { InboxMessage } from '../types'
 import { useDeskFilters } from './use-desk-filters'
 import { useDeskDialogs } from './use-desk-dialogs'
 import { useDeskUpload } from './use-desk-upload'
@@ -24,8 +24,6 @@ import { useDeskJudge } from './use-desk-judge'
 import { DeskMainArea } from './DeskMainArea'
 import { DeskDialogHost } from './DeskDialogHost'
 import "../material-prep.css"
-
-type Tab = PackStatus
 
 /**
  * 预处理工作台（DeskPage）：整条漏斗的**唯一页面**。
@@ -46,7 +44,6 @@ export function DeskPage() {
   // 路由里的 :id。刷新 / 直达 / 前进后退时它比 store 里的 openId **先就位**：
   // openId 要等 useDeskRouteSync 的 effect 异步打开才变。
   const { id: routeId } = useParams()
-  const { data: packs, isLoading, error } = useMaterialPacks()
   const openPack = useReader((s) => s.open)
   const openId = useReader((s) => s.openId)
 
@@ -67,6 +64,11 @@ export function DeskPage() {
     viewMode,
     setViewMode,
   } = useDeskFilters()
+
+  // 列表按当前页签独立取数（每页 50 条、游标续取），切页签是不同缓存槽，
+  // 不再拉全量后在前端按 status 过滤
+  const packList = useMaterialPacks(tab)
+  const packs = useMemo(() => packList.data?.pages.flat() ?? [], [packList.data])
 
   const {
     assigning,
@@ -112,28 +114,22 @@ export function DeskPage() {
 
   // 按页签过滤，正在离场的卡片留在本轮内做动画（但仍按原状态归属其所在分页列表）
   const visible = useMemo(() => {
-    const byTab = (packs || []).filter((p) => p.status === tab)
+    const byTab = packs.filter((p) => p.status === tab)
     return byTab.filter((p) => !leaving[p.id])
   }, [packs, tab, leaving])
 
-  const counts = useMemo(() => {
-    const c: Record<Tab, number> = { todo: 0, done: 0, filed: 0 }
-    ;(packs || []).forEach((p) => {
-      c[p.status] = (c[p.status] || 0) + 1
-    })
-    return c
-  }, [packs])
-
-  // 收件箱角标：一级页签上要能和眼前这批消息对上，故复用收件箱列表的取数口径
-  const inboxCount = useInboxCounts()
+  // 收件箱角标：一级页签上要能和眼前这批消息对上，故走收件箱计数接口（全来源、不随档位/搜索收窄）
+  const inboxCount = useInboxCounts().total
+  // 材料包三态角标走独立计数接口：分页后列表只有已加载的几页，不能从 pages 推导
+  const packCounts = usePackCounts()
   const stageCounts = useMemo(
     () => ({
       inbox: inboxCount,
-      todo: counts.todo,
-      done: counts.done,
-      filed: counts.filed,
+      todo: packCounts.todo,
+      done: packCounts.done,
+      filed: packCounts.filed,
     }),
-    [inboxCount, counts],
+    [inboxCount, packCounts.todo, packCounts.done, packCounts.filed],
   )
 
   // AI 动作接线：页面状态快照 / 判决广播后重拉 / 挂起队列消费。三件事都在 hook 里，
@@ -278,8 +274,8 @@ export function DeskPage() {
             onSearchChange={setSearch}
             unreadOnly={unreadOnly}
             onUnreadOnlyChange={setUnreadOnly}
-            isLoading={isLoading}
-            error={error}
+            isLoading={packList.isLoading}
+            error={packList.isLoadingError ? packList.error : null}
             visible={visible}
             leaving={leaving}
             gridRef={gridRef}
@@ -290,6 +286,10 @@ export function DeskPage() {
             onAccept={setAssigning}
             onRename={setRenameTarget}
             onDelete={setDeleteTarget}
+            hasMore={Boolean(packList.hasNextPage)}
+            isLoadingMore={packList.isFetchingNextPage}
+            loadMoreError={packList.isFetchNextPageError ? packList.error : null}
+            onLoadMore={() => void packList.fetchNextPage()}
           />
         </div>
           </>

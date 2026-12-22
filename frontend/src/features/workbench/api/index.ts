@@ -19,6 +19,7 @@
 export * from './archive'
 export * from './archive-preview'
 export * from './case-create'
+export * from './case-detail'
 export * from './case-documents'
 export * from './case-lineage'
 export * from './client-identity'

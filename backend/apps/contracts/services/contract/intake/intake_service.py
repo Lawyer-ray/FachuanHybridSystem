@@ -194,6 +194,7 @@ def analyze_contract(
         lawyer_lookup=build_lawyer_lookup(),
         our_law_firm=our_firm_name,
         current_lawyer_id=getattr(user, "pk", None),
+        document_text=snapshot.text,
     )
 
     # 文档层告警与模型层提示合并，前端统一展示

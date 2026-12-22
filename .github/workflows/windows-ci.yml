@@ -3,11 +3,11 @@ name: Windows CI
 on:
   pull_request:
     paths:
-      - 'windows/**'
+      - 'native/windows/**'
       - '.github/workflows/windows-ci.yml'
   push:
     paths:
-      - 'windows/**'
+      - 'native/windows/**'
       - '.github/workflows/windows-ci.yml'
 
 concurrency:
@@ -28,7 +28,7 @@ jobs:
           dotnet-version: '8.0.x'
 
       - name: Core tests
-        run: dotnet test windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release --nologo
+        run: dotnet test native/windows/Fachuan.Core.Tests/Fachuan.Core.Tests.csproj -c Release --nologo
 
       - name: Build WinUI shell
-        run: dotnet build windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 --nologo
+        run: dotnet build native/windows/Fachuan.Shell/Fachuan.Shell.csproj -c Release -p:Platform=x64 --nologo

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /**
- * 收件箱消息内容里的动作按钮（jsdom）：「提交短信流程」与「归档到文件夹」。
+ * 收件箱消息内容里的动作按钮（jsdom）：「提交短信流程」与「存到文件夹」菜单。
  *
  * 「提交短信流程」这条链路只对**一张网送达 + 有附件**开放：短信流程要靠附件做文书识别，
  * 没附件进去只会建一条空记录；邮箱/短信/材料包本身不走这条路。锁七件事：
@@ -12,11 +12,11 @@
  * 5. 不传 onSubmittedToSms 也照常给按钮、照常 toast——提交结果由按钮自己说，
  *    回调只是给外层补动作（首页就地展开与抽屉这两处调用方都不传）。
  *
- * 「归档到文件夹」相反：只对**邮箱（imap）+ 有附件**开放——归档要按邮件内容定事由、
- * 把附件复制到来源配置的根目录，一张网送达有自己的去处（转包 / 短信流程）。
+ * 「存到文件夹」菜单相反：只对**邮箱（imap）+ 有附件**开放——它承载两个动作
+ * 「拆分并存入案件卷宗」与「复制到本地归档文件夹」，一张网送达有自己的去处（转包 / 短信流程）。
  */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -164,8 +164,8 @@ beforeEach(() => {
   apiMock.archiveInboxMessage.mockResolvedValue(archiveResult())
 })
 
-describe('MessageContent：待归位回传件的「指定案件并归位」', () => {
-  it('台账是 needs_confirm → 出现按钮', async () => {
+describe('MessageContent：待选案件回传件的「选案件并存入卷宗」', () => {
+  it('台账是 needs_confirm → 出现状态提示与唯一出口', async () => {
     renderContent(row({ id: 31, source_type: 'imap' }), {
       returnedFiling: returnedFiling({
         inbox_message_id: 31,
@@ -173,15 +173,17 @@ describe('MessageContent：待归位回传件的「指定案件并归位」', ()
         candidates: [{ target_kind: 'case', case_id: 3, name: '某案', reason: '当事人命中', score: 0.6 }],
       }),
     })
-    expect(await screen.findByRole('button', { name: /指定案件并归位/ })).toBeTruthy()
+    expect(await screen.findByText(/没能认出这份回传件属于哪个案件或项目/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /选案件并存入卷宗/ })).toBeTruthy()
   })
 
-  it('没有台账 / 已归位 → 不出现（避免重复写入卷宗）', async () => {
+  it('已存入 → 显示绿色确认，不再给「选案件」按钮（避免重复写入卷宗）', async () => {
     renderContent(row({ id: 32, source_type: 'imap' }), {
       returnedFiling: returnedFiling({ inbox_message_id: 32, status: 'filed', case_name: '某案' }),
     })
     await waitForBody()
-    expect(screen.queryByRole('button', { name: /指定案件并归位/ })).toBeNull()
+    expect(screen.getByText('已存入《某案》卷宗')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /选案件并存入卷宗/ })).toBeNull()
   })
 })
 
@@ -204,22 +206,37 @@ describe('MessageContent：提交短信流程按钮的出现条件', () => {
   })
 })
 
-describe('MessageContent：归档到文件夹按钮的出现条件', () => {
-  it('邮箱（imap）+ 有附件 → 出现按钮', async () => {
+describe('MessageContent：「存到文件夹」菜单的出现条件', () => {
+  async function openFolderMenu() {
+    // Radix 下拉由 pointerDown 打开（不是 click）
+    fireEvent.pointerDown(screen.getByRole('button', { name: /存到文件夹/ }), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    })
+    return await screen.findByRole('menu')
+  }
+
+  it('邮箱（imap）+ 有附件 → 菜单里是「拆分存入案件卷宗」与「复制到本地归档文件夹」两项，各带一句说明', async () => {
     renderContent(row({ id: 21, source_type: 'imap' }))
-    expect(await screen.findByRole('button', { name: /归档到文件夹/ })).toBeTruthy()
+    await waitForBody()
+    const menu = await openFolderMenu()
+    expect(within(menu).getByRole('menuitem', { name: /拆分并存入案件卷宗/ })).toBeTruthy()
+    expect(within(menu).getByText(/客户盖章寄回的扫描件/)).toBeTruthy()
+    expect(within(menu).getByRole('menuitem', { name: /复制到本地归档文件夹/ })).toBeTruthy()
+    expect(within(menu).getByText(/日期-事由/)).toBeTruthy()
   })
 
-  it('一张网即使有附件也不出现「归档到文件夹」', async () => {
+  it('一张网即使有附件也不出现「存到文件夹」菜单', async () => {
     renderContent(row({ id: 22 }))
     await waitForBody()
-    expect(screen.queryByRole('button', { name: /归档到文件夹/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /存到文件夹/ })).toBeNull()
   })
 
-  it('邮箱但没有附件 → 不出现', async () => {
+  it('邮箱但没有附件 → 不出现「存到文件夹」菜单', async () => {
     renderContent(row({ id: 23, source_type: 'imap', has_attachments: false }))
     await waitForBody()
-    expect(screen.queryByRole('button', { name: /归档到文件夹/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /存到文件夹/ })).toBeNull()
   })
 })
 

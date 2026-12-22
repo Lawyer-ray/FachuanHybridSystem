@@ -13,10 +13,12 @@ import { vi } from 'vitest'
 
 const hookMock = vi.hoisted(() => ({
   useMaterialPacks: vi.fn(),
+  usePackCounts: vi.fn(),
   useCreatePack: vi.fn(),
   useJudgePack: vi.fn(),
   useDeletePack: vi.fn(),
-  useInboxCounts: vi.fn(() => 0),
+  useRenamePack: vi.fn(),
+  useInboxCounts: vi.fn((_params?: { source?: string; search?: string }) => ({ total: 0, unread: 0 })),
   useInboxList: vi.fn(),
 }))
 /**
@@ -84,7 +86,15 @@ const ui = vi.hoisted(() => ({
     /** 页签行右侧的插槽节点（「回传件待核对」从这里进去） */
     rightSlot?: unknown
   },
-  grid: null as null | { packs: Array<{ id: number }>; leaving: Record<number, string>; viewMode?: string },
+  grid: null as null | {
+    packs: Array<{ id: number }>
+    leaving: Record<number, string>
+    viewMode?: string
+    hasMore?: boolean
+    isLoadingMore?: boolean
+    loadMoreError?: unknown
+    onLoadMore?: () => void
+  },
   gridCbs: null as null | Record<string, (...a: unknown[]) => void>,
   inbox: null as null | Record<string, unknown>,
   drop: null as null | { onFiles: (f: FileList | null) => Promise<void>; uploading: boolean; dragging: boolean },
@@ -211,7 +221,26 @@ export function pack(id: number, status: 'todo' | 'done' | 'filed') {
 }
 
 export function setup(packs: unknown[] | null, over: { create?: unknown; judge?: unknown; del?: unknown } = {}) {
-  hookMock.useMaterialPacks.mockReturnValue({ data: packs, isLoading: false, error: null })
+  // 列表按页签取数（infinite query）：每个 status 只返回属于它的那一页
+  hookMock.useMaterialPacks.mockImplementation((status: string) => ({
+    data: {
+      pages: [packs === null ? [] : packs.filter((p) => (p as { status?: string }).status === status)],
+    },
+    isLoading: false,
+    isLoadingError: false,
+    error: null,
+    hasNextPage: false,
+    isFetchingNextPage: false,
+    isFetchNextPageError: false,
+    fetchNextPage: vi.fn(),
+  }))
+  const list = packs ?? []
+  hookMock.usePackCounts.mockReturnValue({
+    total: list.length,
+    todo: list.filter((p) => (p as { status?: string }).status === 'todo').length,
+    done: list.filter((p) => (p as { status?: string }).status === 'done').length,
+    filed: list.filter((p) => (p as { status?: string }).status === 'filed').length,
+  })
   const mutateAsync = vi.fn(() => Promise.resolve({}))
   hookMock.useCreatePack.mockReturnValue({ mutateAsync: (over.create as never) ?? mutateAsync })
   hookMock.useJudgePack.mockReturnValue({ mutateAsync: (over.judge as never) ?? mutateAsync })
@@ -224,18 +253,20 @@ export function setup(packs: unknown[] | null, over: { create?: unknown; judge?:
   }
 }
 
-/** 收件箱行：只带 countUnread 用得着的 is_read，其余字段与断言无关 */
+/** 收件箱行：只带断言用得着的字段，其余与断言无关 */
 export function inboxRow(id: number, isRead: boolean) {
   return { id, is_read: isRead, subject: `msg-${id}` }
 }
 
 /**
- * 未读数由 DeskPage 自己派生自 useInboxList（参数只含 source + search，**不含
- * unreadOnly**）。这里给它一份固定的「当前来源档位 + 搜索词下的全量行」——
- * 注意其中可以含已读行，因为按契约后端此时不受 unread_only 过滤。
+ * 未读数已改走独立的计数接口（`useInboxCounts`），不再从列表页推导。
+ * 这里按行数模拟「当前筛选下 total / unread」（保留 setInboxRows 入口，
+ * 让原本按行数写断言的老用例只改断言值、不改调用方式）。
  */
 export function setInboxRows(rows: unknown[]) {
-  hookMock.useInboxList.mockReturnValue({ data: rows, isLoading: false, error: null, refetch: vi.fn() })
+  const unread = rows.filter((r) => !(r as { is_read?: boolean }).is_read).length
+  hookMock.useInboxCounts.mockReturnValue({ total: rows.length, unread })
+  hookMock.useInboxList.mockReturnValue({ data: { pages: [rows] }, isLoading: false, error: null, refetch: vi.fn() })
 }
 
 /**
@@ -283,8 +314,9 @@ export function resetDeskPageMocks(): void {
   vi.clearAllMocks()
   keyboardMock.useDeskKeyboard.mockClear()
   navSpy.navigate.mockClear()
-  hookMock.useInboxCounts.mockReturnValue(0)
-  hookMock.useInboxList.mockReturnValue({ data: [], isLoading: false, error: null, refetch: vi.fn() })
+  hookMock.useInboxCounts.mockReturnValue({ total: 0, unread: 0 })
+  hookMock.usePackCounts.mockReturnValue({ total: 0, todo: 0, done: 0, filed: 0 })
+  hookMock.useInboxList.mockReturnValue({ data: { pages: [[]] }, isLoading: false, error: null, refetch: vi.fn() })
   syncMock.useSyncSources.mockReturnValue({
     state: 'idle',
     enabled: true,
