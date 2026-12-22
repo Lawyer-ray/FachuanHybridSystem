@@ -229,7 +229,7 @@ mod tests {
     fn account_namespace_degrades_to_temporary_without_identity() {
         for url in [
             "https://demo.example.test/api/v1",
-            "https://user:pass@demo.example.test/api/v1",
+            "https://user:pass@demo.example.test/api/v1", // pragma: allowlist secret
             "https://demo.example.test/api/v1?x=1",
             "https://demo.example.test/api/v1#frag",
             "not a url",

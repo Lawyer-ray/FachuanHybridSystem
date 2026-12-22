@@ -605,7 +605,7 @@ mod tests {
     fn redact_args_recurses_and_replaces_sensitive_keys() {
         let args = json!({
             "case_no": "(2024)京0105民初12345号", // privacy-allow 虚构案号
-            "password": "plain-text-value",
+            "password": "plain-text-value", // pragma: allowlist secret
             "nested": { "api_key": "abc", "phone": "13800138000" }, // privacy-allow 虚构测试手机号
             "items": ["13800138000", 42] // privacy-allow 虚构测试手机号
         });

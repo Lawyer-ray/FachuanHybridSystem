@@ -1,4 +1,4 @@
-# apple/ —— iOS + macOS 原生壳与原生 Bot（法穿 SI Copilot）
+# native/apple/ —— iOS + macOS 原生壳与原生 Bot（法穿 SI Copilot）
 
 > 一句话：**一套 Swift 代码**（`FachuanKit` + `FachuanKitUI`）编译到 iOS 与 macOS；
 > 一个 App 两个标签——**Bot**（SwiftUI 原生会话页）与 **Web**（WKWebView 加载现有 React 前端）。
@@ -6,7 +6,7 @@
 ## 目录与归属（并行 lane 的文件边界）
 
 ```
-apple/
+native/apple/
 ├── CONTRACT.md                    # 本文件（唯一契约，主会话维护）
 ├── project.yml                    # XcodeGen 工程定义（apps-shell lane）
 ├── README.md                      # 构建/运行说明（apps-shell lane）
@@ -206,7 +206,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
   - 间距：4 的倍数（4/8/12/16/24/32）。
 - 验证：包编译不覆盖 App 绑定。用虚构数据打开 `BotTabView → BotChatView → ComposerView`，检查 A 放材料、B 发问、回 A、带材料点后台时的实际请求与保留稿；Preview 不能代替。
 
-### apps-shell（`project.yml`、`Apps/**`、`apple/README.md`、`apple/.gitignore`）
+### apps-shell（`project.yml`、`Apps/**`、`native/apple/README.md`、`native/apple/.gitignore`）
 
 - `project.yml`（XcodeGen 2.46 语法）：
   - `name: Fachuan`，`options: { bundleIdPrefix: top.xlaw, deploymentTarget: { iOS: "17.0", macOS: "14.0" } }`
@@ -229,9 +229,9 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
   - `ProtectedDraftStorage.swift`：应用私有目录、排除备份、原子写（iOS 完整文件保护）。按账号用仅限本机解锁时可用的 Keychain 密钥做 AES-GCM 加密，绑定账号摘要。附件 `Data` 只由编辑稿和未确认快照持有，移除、发送确认、删除或退出后随引用释放；不保存临时原件、不删用户文件。重启后只恢复元数据，显示「需重新选择」。读取失败不覆盖旧档，保护不可用时提示仅本次可用。
 - `Apps/iOS/Info.plist`：`UILaunchScreen`、`NSAppTransportSecurity`（允许 `127.0.0.1` 本地调试的 `NSAllowsLocalNetworking`）、`NSPhotoLibraryUsageDescription`、`NSCameraUsageDescription`。
 - `Apps/macOS/Info.plist`：`NSAppTransportSecurity` 同；`LSMinimumSystemVersion 14.0`。
-- `apple/README.md`：如何 `xcodegen generate`、打开 Xcode、`xcodebuild -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`、iOS `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`、环境变量说明、两 Tab 说明。
-- `apple/.gitignore`：`.build/`、`*.xcodeproj/`（由 xcodegen 生成）、`xcuserdata/`、`DerivedData/`、`Apps/Info.plist`? no。
-- 验证：`cd apple && xcodegen generate && xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`；
+- `native/apple/README.md`：如何 `xcodegen generate`、打开 Xcode、`xcodebuild -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`、iOS `-destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`、环境变量说明、两 Tab 说明。
+- `native/apple/.gitignore`：`.build/`、`*.xcodeproj/`（由 xcodegen 生成）、`xcuserdata/`、`DerivedData/`、`Apps/Info.plist`? no。
+- 验证：`cd native/apple && xcodegen generate && xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build`；
   iOS 若 SDK 可用就 `-scheme Fachuan -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build`（不行就说明原因）。
   注意不要 `git add` 生成的 `.xcodeproj`。
 
@@ -305,7 +305,7 @@ Swift 端 `OutgoingBuilder` 固定顺序为 **选段 → 业务提示与正文 �
 - `FachuanApp`（macOS）：`Settings { SettingsView(settings:) }` 场景 + `.commands { FachuanCommands() }`（⌘N / ⌘K）+ appearance 应用（iOS `.preferredColorScheme`）；`BotTabView.CopilotScreen` 接入 store 新字段/回调、`.task` 起轮询 + `loadSkills`、`.onDisappear` 停轮询、`.onReceive(.fachuanNewSession)`、任务终态本地通知。
 - `WebTabView`：`WKDownloadDelegate` + `decidePolicyFor navigationResponse` 下载；macOS `runOpenPanelWith`（NSOpenPanel）；iOS 17 未实现（API 18.4+）。
 - Info.plist：双端 `CFBundleURLTypes` scheme `fachuan`；macOS 加 `LSApplicationCategoryType`。
-- 脚本/CI：`apple/scripts/build-macos.sh` / `build-ios.sh`；`.github/workflows/apple-ci.yml` 对 `apple/**` 与该工作流本身执行 `swift test`、`FachuanMac` 无签名构建和 `FachuanBotTests` 无宿主装配测试。
+- 脚本/CI：`native/apple/scripts/build-macos.sh` / `build-ios.sh`；`.github/workflows/apple-ci.yml` 对 `native/apple/**` 与该工作流本身执行 `swift test`、`FachuanMac` 无签名构建和 `FachuanBotTests` 无宿主装配测试。
 - 图标：`Apps/Shared/Assets.xcassets/AppIcon.appiconset` 由仓库根 `scripts/generate_brand_icons.py` 从 `frontend/public/fachuan.svg` 统一生成（iOS/macOS/Web/Django 同源）。
 
 ### 未做（边界）

@@ -2,8 +2,8 @@
 Type=Application
 Name=法穿SI Copilot
 Comment=法穿 SI Copilot —— 原生 Bot + Web
-Exec=%h/Downloads/Coding/AI/FachuanHybridSystem/linux/scripts/run.sh
-Icon=%h/Downloads/Coding/AI/FachuanHybridSystem/linux/fachuan-icon.png
+Exec=%h/Downloads/Coding/AI/FachuanHybridSystem/native/linux/scripts/run.sh
+Icon=%h/Downloads/Coding/AI/FachuanHybridSystem/native/linux/fachuan-icon.png
 Terminal=false
 Categories=Office;Legal;
 StartupNotify=true

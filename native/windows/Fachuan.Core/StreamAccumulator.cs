@@ -4,7 +4,7 @@ namespace Fachuan.Core;
 
 /// <summary>
 /// Pure fold of SSE events into transcript messages and pending cards.
-/// Mirrors `linux/crates/fachuan-core/src/stream_accumulator.rs`.
+/// Mirrors `native/linux/crates/fachuan-core/src/stream_accumulator.rs`.
 /// </summary>
 public static class StreamAccumulator
 {

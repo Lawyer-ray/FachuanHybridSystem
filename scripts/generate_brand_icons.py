@@ -18,8 +18,8 @@ from PIL import Image, ImageFilter
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "frontend/public"
 DJANGO = ROOT / "backend/apps/core/static/core/images"
-APPICON = ROOT / "apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset"
-BRAND_ASSETS = ROOT / "apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets"
+APPICON = ROOT / "native/apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset"
+BRAND_ASSETS = ROOT / "native/apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets"
 MASTER = WEB / "fachuan.svg"
 
 
