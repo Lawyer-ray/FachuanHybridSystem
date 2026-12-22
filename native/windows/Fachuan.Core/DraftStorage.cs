@@ -26,9 +26,7 @@ public sealed class DraftStorage
     {
         try
         {
-            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrEmpty(root)) return null;
-            return Path.Combine(root, "top.xlaw.fachuan", "drafts.json");
+            return Path.Combine(AppPaths.DataDirectory, "drafts.json");
         }
         catch (Exception)
         {

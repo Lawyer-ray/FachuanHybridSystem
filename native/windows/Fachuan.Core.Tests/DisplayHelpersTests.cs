@@ -93,6 +93,16 @@ public class DisplayHelpersTests
     }
 
     [Fact]
+    public void AppPaths_DefaultAndOverrideContract()
+    {
+        // FACHUAN_DATA_DIR override is read at static init; this test only asserts the default
+        // shape and the public contract without mutating process env (parallel-safe).
+        Assert.Equal("FACHUAN_DATA_DIR", AppPaths.DataDirVariable);
+        Assert.False(string.IsNullOrWhiteSpace(AppPaths.DataDirectory));
+        Assert.True(Path.IsPathRooted(AppPaths.DataDirectory));
+    }
+
+    [Fact]
     public void MarkdownLayout_TableColumnCount()
     {
         var empty = new MarkdownBlock.Table(Array.Empty<string>(), Array.Empty<IReadOnlyList<string>>());

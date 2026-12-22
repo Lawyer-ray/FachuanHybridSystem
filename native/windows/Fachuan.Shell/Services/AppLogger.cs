@@ -14,9 +14,7 @@ public static class AppLogger
     private const int MaxArchives = 3;
     private static readonly object Gate = new();
 
-    public static string AppDataDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "top.xlaw.fachuan");
+    public static string AppDataDirectory { get; } = Fachuan.Core.AppPaths.DataDirectory;
 
     public static string LogDirectory { get; } = Path.Combine(AppDataDirectory, "logs");
 

@@ -8,7 +8,23 @@ namespace Fachuan.Shell;
 
 public static class Program
 {
-    private const string SingleInstanceKey = "top.xlaw.fachuan.main";
+    // Isolated runs (FACHUAN_DATA_DIR set) use a per-directory key so a dev/test instance can
+    // run beside the installed app without stealing its activation redirects.
+    private static string SingleInstanceKey => Fachuan.Core.AppPaths.IsIsolated
+        ? "top.xlaw.fachuan.dev." + StableHash(Fachuan.Core.AppPaths.DataDirectory)
+        : "top.xlaw.fachuan.main";
+
+    private static uint StableHash(string text)
+    {
+        // FNV-1a (deterministic across processes; string.GetHashCode is randomized per process).
+        uint hash = 2166136261;
+        foreach (var ch in text)
+        {
+            hash ^= ch;
+            hash *= 16777619;
+        }
+        return hash;
+    }
 
     /// <summary>Monotonic timestamp captured at the very start of Main (for startup checkpoints).</summary>
     public static long StartupT0 { get; private set; }
