@@ -156,6 +156,61 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task DeleteLastSessionClearsComposerDraft()
+    {
+        var api = new FakeCopilotApi();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "唯一" });
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, auth, new DraftStorage(path));
+        await store.LoadSessionsAsync();
+        await store.SelectSessionAsync("s-1");
+        store.SetDraftText("已删会话的草稿");
+        store.FlushDraft();
+        await store.DeleteSessionAsync("s-1");
+        Assert.Null(store.ActiveSessionId);
+        Assert.Equal("", store.DraftText);
+        Assert.False(File.Exists(path) && new DraftStorage(path).Get("s-1").Length > 0);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task CreateSessionMigratesNewSessionDraft()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, auth, new DraftStorage(path));
+        store.SetDraftText("未发送的新会话草稿");
+        store.FlushDraft();
+        var created = await store.CreateSessionAsync("新会话");
+        Assert.NotNull(created);
+        Assert.Equal("s-new", store.ActiveSessionId);
+        Assert.Equal("未发送的新会话草稿", store.DraftText);
+        Assert.Equal("", store.GetDraftForSession(null));
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
+    public async Task SendFromNewSessionClearsNewSessionDraft()
+    {
+        var api = new FakeCopilotApi();
+        api.Stream.Add(Frame("done"));
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var path = Path.Combine(Path.GetTempPath(), $"fachuan-draft-{Guid.NewGuid():N}.json");
+        using var store = new CopilotStore(api, auth, new DraftStorage(path));
+        store.SetDraftText("要发送的内容");
+        store.FlushDraft();
+        Assert.True(await store.SendAsync("要发送的内容"));
+        Assert.Equal("", store.GetDraftForSession(null));
+        await WaitUntil(() => !store.IsStreaming);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    [Fact]
     public async Task DeleteSessionRemovesItAndSwitchesActive()
     {
         var (store, api, _) = Make();

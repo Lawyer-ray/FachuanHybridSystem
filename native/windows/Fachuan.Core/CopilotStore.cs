@@ -389,10 +389,19 @@ public sealed class CopilotStore : IDisposable
     {
         try
         {
+            var wasNewSession = string.IsNullOrEmpty(ActiveSessionId);
+            FlushDraft();
+            var pendingNewDraft = wasNewSession ? _drafts.Get(null) : "";
             var session = await _api.CreateSessionAsync(title ?? "", agentKind, scope ?? SessionScope.Chat(), ct);
             await LoadSessionsAsync(ct);
             if (!string.IsNullOrEmpty(session.SessionId))
             {
+                if (wasNewSession && pendingNewDraft.Length > 0)
+                {
+                    // Keep what the user already typed: move the no-session draft to the new id.
+                    _drafts.Set(session.SessionId, pendingNewDraft);
+                    _drafts.Clear(null);
+                }
                 await SelectSessionAsync(session.SessionId, ct);
             }
             return session;
@@ -450,7 +459,20 @@ public sealed class CopilotStore : IDisposable
                     ActiveSessionId = nextId;
                     Messages = new List<CopilotMessage>();
                 }
-                if (nextId != null) await SelectSessionAsync(nextId, ct);
+                if (nextId != null)
+                {
+                    await SelectSessionAsync(nextId, ct);
+                }
+                else
+                {
+                    // No session left: drop the deleted session's text from the composer too.
+                    DraftText = "";
+                }
+            }
+            else
+            {
+                // Deleting a background session should not leave its draft behind on disk.
+                _drafts.Clear(sessionId);
             }
             Raise(StoreEvent.Sessions);
             Raise(StoreEvent.Messages);
@@ -672,6 +694,9 @@ public sealed class CopilotStore : IDisposable
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
                 sessionId = created.SessionId;
                 ActiveSessionId = sessionId;
+                // The message is being sent: drop any leftover no-session draft so it cannot
+                // resurface later on a fresh account or empty session list.
+                _drafts.Clear(null);
                 await LoadSessionsAsync(ct);
                 Raise(StoreEvent.Sessions);
             }
