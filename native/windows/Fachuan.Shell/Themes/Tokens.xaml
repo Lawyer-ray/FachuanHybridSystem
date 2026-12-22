@@ -59,6 +59,10 @@
             <SolidColorBrush x:Key="FachuanBorderLight" Color="#0A000000" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
+            <!-- Selected tab foreground: mirror FachuanPrimaryForeground so checked text stays readable -->
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="#09000000" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="#09000000" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="#12000000" />
@@ -142,6 +146,9 @@
             <SolidColorBrush x:Key="FachuanBorderLight" Color="#12FFFFFF" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="#ECECF0" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#111114" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="#1F1F24" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="#2C2C32" />
@@ -198,6 +205,9 @@
             <SolidColorBrush x:Key="FachuanBorderLight" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="{ThemeResource SystemColorHighlightColor}" />

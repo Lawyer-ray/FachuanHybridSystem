@@ -76,7 +76,7 @@ public class ArchitectureBoundaryTests
             var raw = File.ReadAllText(file);
             var text = Regex.Replace(raw, @"//[^\n]*", "");
             if (Regex.IsMatch(text, @"\.Tick\s*\+=")) hits.Add(Path.GetRelativePath(shell, file) + ": raw .Tick +=");
-            if (Regex.IsMatch(text, @"\b(?:var|[\w.]*DispatcherQueueTimer)\s+\w+\s*=\s*[^;]*CreateTimer\("))
+            if (Regex.IsMatch(text, @"\b(?:var|[\w.]*DispatcherQueueTimer\??)\s+\w+\s*=\s*[^;]*CreateTimer\("))
             {
                 hits.Add(Path.GetRelativePath(shell, file) + ": CreateTimer assigned to local var");
             }

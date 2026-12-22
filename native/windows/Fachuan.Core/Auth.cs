@@ -30,7 +30,6 @@ public interface ICredentialStore
 /// </summary>
 public sealed class FileCredentialStore : ICredentialStore
 {
-    private const string DefaultService = "top.xlaw.fachuan";
     public const string ProductionBaseUrl = "https://app.xlaw.top/api/v1";
 
     private readonly string _account;
@@ -43,7 +42,7 @@ public sealed class FileCredentialStore : ICredentialStore
         _account = AccountFor(baseUrl);
         try
         {
-            var root = rootDir ?? Path.Combine(AppPaths.DataDirectory, "credentials");
+            var root = rootDir ?? CredentialDirectory(AppPaths.DataDirectory);
             if (OperatingSystem.IsWindows() && !string.IsNullOrEmpty(root))
             {
                 Directory.CreateDirectory(root);
@@ -57,6 +56,9 @@ public sealed class FileCredentialStore : ICredentialStore
     }
 
     public string Account => _account;
+
+    /// <summary>Default credentials root for a given data directory (AppPaths.DataDirectory).</summary>
+    public static string CredentialDirectory(string dataDirectory) => Path.Combine(dataDirectory, "credentials");
 
     public static string AccountFor(string baseUrl) =>
         baseUrl == ProductionBaseUrl ? "tokens" : $"tokens:{baseUrl}";

@@ -421,7 +421,7 @@ public class CopilotStoreTests
         api.Sessions.Add(new AgentSession { SessionId = "s-2" });
         await store.SelectSessionAsync("s-1");
         Assert.Null(await store.UploadAttachmentAsync("e.pdf", "application/pdf", Array.Empty<byte>()));
-        Assert.Empty(api.UploadCalls);
+        lock (api.UploadGates) Assert.Empty(api.UploadCalls);
         Assert.False(store.IsUploadingAttachment);
 
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

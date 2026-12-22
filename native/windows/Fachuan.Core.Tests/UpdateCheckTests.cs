@@ -150,7 +150,9 @@ public class UpdateCheckTests
             Assert.Equal(UpdateCheckStatus.Failed, over.Status);
             Assert.Equal("更新清单过大", over.Error);
         }
-        // Unknown length body over the cap is rejected while streaming.
+        // Unknown length body over the cap is rejected while streaming. (Note: HttpClient buffers
+        // this custom HttpContent before the read loop; the case exercises the 64KiB read-loop
+        // guard, not production ResponseHeadersRead behavior.)
         using (var client2 = new HttpClient(new FakeHttp((_, _) => new HttpResponseMessage(System.Net.HttpStatusCode.OK)
                {
                    Content = new UnknownLengthContent(big),

@@ -18,27 +18,31 @@ public static class AppPaths
 
     private static string ResolveDataDirectory()
     {
-        var over = Environment.GetEnvironmentVariable(DataDirVariable);
-        if (!string.IsNullOrWhiteSpace(over))
-        {
-            var trimmed = over.Trim();
-            try
-            {
-                return Path.GetFullPath(trimmed);
-            }
-            catch (Exception)
-            {
-                return trimmed;
-            }
-        }
+        var over = NormalizeOverride(Environment.GetEnvironmentVariable(DataDirVariable));
+        if (over.Length > 0) return over;
         return DefaultDataDirectory(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Path.GetTempPath());
+    }
+
+    /// <summary>Trimmed absolute override, or "" when the variable is unset/blank (pure, testable).</summary>
+    public static string NormalizeOverride(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var trimmed = raw.Trim();
+        try
+        {
+            return Path.GetFullPath(trimmed);
+        }
+        catch (Exception)
+        {
+            return trimmed;
+        }
     }
 
     /// <summary>Pure resolution used by tests: override, else localAppData/top.xlaw.fachuan, else temp fallback.</summary>
     public static string DefaultDataDirectory(string? localAppData, string tempPath)
     {
-        var root = string.IsNullOrEmpty(localAppData) ? Path.Combine(tempPath, "fachuan-data") : localAppData;
+        var root = string.IsNullOrWhiteSpace(localAppData) ? Path.Combine(tempPath, "fachuan-data") : localAppData;
         return Path.Combine(root!, DefaultFolderName);
     }
 }
