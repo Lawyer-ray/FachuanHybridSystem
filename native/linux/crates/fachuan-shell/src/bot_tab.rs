@@ -829,7 +829,9 @@ impl BotTab {
             self.streaming_box.set_visible(false);
             return;
         }
-        if self.streaming_box.is_visible() {
+        // 用 `get_visible()`（自身标志）而非 `is_visible()`（要求祖先全可见）：UX-217 的
+        // 200ms 定时器按自身标志判断是否已显示，祖先暂时不可见也不应重复排定时器（UX-226c）。
+        if self.streaming_box.get_visible() {
             return;
         }
         // 已有排队的定时器就保留：流式期间每个消息增量都会走到这里，重排会把 200ms 期限

@@ -1366,14 +1366,16 @@ impl Composer {
             self.status_label.set_text(&text);
         }
         // 草稿菜单常驻在状态行里：无状态文案但有本地草稿时，状态行仍需展开（UX-226b）。
+        // 注意用 `get_visible()`（自身可见标志）而非 `is_visible()`：后者要求祖先全可见，
+        // status_row 自身隐藏时恒为 false，导致状态行永远展不开（UX-226c）。
         self.status_row
-            .set_visible(!text.is_empty() || self.local_drafts_button.is_visible());
+            .set_visible(!text.is_empty() || self.local_drafts_button.get_visible());
         self.revoke_button
             .set_visible(!self.ctx.store.queued_steers().is_empty());
         if streaming {
             // 已显示就什么都不做；已排队则保留（放回）定时器。
             // 流式期间每次状态刷新都会走到这里，重排会把 200ms 期限一再推后，spinner 永远不出现（UX-217）。
-            if self.status_spinner.is_visible() {
+            if self.status_spinner.get_visible() {
                 return;
             }
             if let Some(pending) = self.status_spinner_timer.take() {
