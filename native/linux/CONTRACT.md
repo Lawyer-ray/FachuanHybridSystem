@@ -1,0 +1,47 @@
+# native/linux/CONTRACT.md —— Linux 原生客户端架构与工程契约
+
+> 与 [`native/apple/CONTRACT.md`](../apple/CONTRACT.md) 和 [`native/windows/CONTRACT.md`](../windows/CONTRACT.md) 保持后端协议一致，
+> 并约束 Linux 原生壳层在 GTK4 / Libadwaita / Wayland / XDG 下的工程不变量。
+
+## 1. 应用身份与 XDG 规范
+
+- **唯一 Application ID**：`top.xlaw.fachuan`
+  - `libadwaita::Application::application_id`、`packaging/top.xlaw.fachuan.desktop`、
+    `packaging/top.xlaw.fachuan.metainfo.xml`、`packaging/flatpak/top.xlaw.fachuan.yml`
+    与 XDG 目录名（`~/.config/top.xlaw.fachuan`、`~/.local/share/top.xlaw.fachuan`、
+    `~/.local/state/top.xlaw.fachuan`）必须严格一致，确保 Wayland 图标、通知与单实例 D-Bus 匹配。
+- **Deep Link**：注册 `x-scheme-handler/fachuan`，支持：
+  - `fachuan://session/<session_id>` → 唤起主窗并定位到指定会话
+  - `fachuan://web/<path>` → 切换到 Web 标签并打开同源路径
+
+## 2. 异步、渲染与性能不变量
+
+1. **禁止常驻轮询**：`fachuan-shell` 必须使用 `glib::spawn_future_local` 挂起等待
+   `async_channel::Receiver::recv().await`；空闲态主线程 0 唤醒。
+   仅允许在流式输出（33ms 平滑放字）或存在活动倒计时卡片（1s）时按需启动定时器，条件结束立即 `ControlFlow::Break`。
+2. **禁止流式全量重建消息树**：`MessageList` 按 `message.id` 增量对账；流式期间仅原地更新当前
+   Assistant 气泡的思考区与 Markdown 内容，不得破坏历史气泡、文本选区或内联审批/提问输入。
+3. **智能滚动**：用户上滚脱离底部（> 72px）时停止自动吸底并展示「↓ 回到底部」浮钮；加载更早历史时保持可视锚点。
+4. **Markdown 与中文边界**：
+   - PIT-007：流式平滑放字（`fachuan_core::smooth_stream`），按完整 UTF-8 字符推进且不劈断表格行。
+   - PIT-008：行内加粗兼容中文引号/标点邻接。
+   - PIT-009：流式尾部未闭合表格按表格预渲染，不闪回竖线纯文本。
+5. **Libadwaita 1.5+ 与 GTK 4.14+ 兼容**：
+   - `Cargo.toml` 锁定 `gtk4 v4_14`、`libadwaita v1_5`、`webkit6 v2_44`，保证 Ubuntu 24.04 LTS、
+     Ubuntu 26.04 LTS、Debian 13 及 GNOME 47 Flatpak 均可编译运行。
+   - 禁止引入已废弃的 `ComboBoxText` 与旧式 `@define-color` / `alpha()` CSS 语法；弹窗统一使用
+     `AdwPreferencesDialog` / `AdwAlertDialog` / `AdwDialog`。
+
+## 3. 安全与隐私不变量
+
+1. **凭据单飞与非阻塞**：所有 `/token/refresh` 只能经过 `AuthManager::refresh_tokens()` 单飞门禁；
+   OS Keyring D-Bus 读写必须经 `tokio::task::spawn_blocking` 执行，不阻塞 Tokio worker。
+2. **代理与超时**：`APIClient` / `AuthManager` 对 loopback 与 RFC1918 内网自动绕过系统代理，
+   对公网地址尊重系统/企业代理；JSON 请求带 `connect_timeout(15s)` + `read_timeout(60s)`，SSE 流无 `read_timeout`。
+3. **加密草稿持久化**：认证后切换至按 SHA-256 隔离的 `AccountNamespace`，草稿经 `AES-256-GCM`
+   （AAD 绑定账号标识，256-bit 密钥存 OS Keyring）落盘，`0700` 目录 / `0600` 文件 + 原子重命名；
+   退登切回临时内存命名空间。
+4. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
+   Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
+5. **脱敏日志与通知**：日志与崩溃报告仅写 `$XDG_STATE_HOME/top.xlaw.fachuan/`（`0600`），严禁记录 token、
+   HTTP 错误体、草稿正文或案件名；系统通知仅展示通用状态文案。

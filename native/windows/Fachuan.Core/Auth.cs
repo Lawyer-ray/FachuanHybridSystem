@@ -141,11 +141,12 @@ public sealed class FileCredentialStore : ICredentialStore
 /// <summary>
 /// The single token source and single flight refresh authority.
 /// </summary>
-public sealed class AuthManager : ITokenStore
+public sealed class AuthManager : ITokenStore, IDisposable
 {
     private readonly string _baseUrl;
     private readonly ICredentialStore _store;
     private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private readonly object _stateLock = new();
 
@@ -159,13 +160,14 @@ public sealed class AuthManager : ITokenStore
     {
         _baseUrl = baseUrl.TrimEnd('/');
         _store = store ?? new FileCredentialStore(_baseUrl);
-        _http = http ?? CreateHttp();
+        _ownsHttp = http == null;
+        _http = http ?? FachuanHttp.CreateClient(TimeSpan.FromSeconds(60));
     }
 
-    private static HttpClient CreateHttp()
+    public void Dispose()
     {
-        var handler = new HttpClientHandler { UseProxy = false };
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
+        if (_ownsHttp) _http.Dispose();
+        _refreshGate.Dispose();
     }
 
     public string BaseUrl => _baseUrl;

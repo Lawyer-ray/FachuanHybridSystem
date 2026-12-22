@@ -1,11 +1,12 @@
-//! Skill drawer: list skills grouped by scope source and toggle them on/off.
+//! Skill drawer (`AdwDialog`): list skills grouped by scope source and toggle
+//! them on/off using event-driven `glib::spawn_future_local` (zero timer leaks).
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
+use libadwaita::prelude::*;
 use serde_json::{json, Value};
 
 use crate::app::AppContext;
@@ -32,54 +33,44 @@ fn source_label(source: &str) -> &'static str {
 }
 
 pub fn open_skill_drawer(window: &libadwaita::ApplicationWindow, ctx: Arc<AppContext>) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("技能"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(720, 640);
-    dialog.set_resizable(true);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("技能");
+    dialog.set_content_width(720);
+    dialog.set_content_height(640);
 
-    let root = gtk4::Box::new(Orientation::Vertical, 8);
-    root.set_margin_top(16);
+    let toolbar = libadwaita::ToolbarView::new();
+    let header = libadwaita::HeaderBar::new();
+    let refresh_button = gtk4::Button::from_icon_name("view-refresh-symbolic");
+    refresh_button.set_tooltip_text(Some("刷新技能列表"));
+    header.pack_end(&refresh_button);
+    toolbar.add_top_bar(&header);
+
+    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    root.set_margin_top(12);
     root.set_margin_bottom(16);
     root.set_margin_start(16);
     root.set_margin_end(16);
 
-    let header_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let heading = gtk4::Label::new(Some("技能"));
-    heading.add_css_class("title-3");
-    heading.set_xalign(0.0);
-    heading.set_hexpand(true);
-    header_row.append(&heading);
-    let refresh_button = gtk4::Button::with_label("刷新");
-    refresh_button.add_css_class("flat");
-    header_row.append(&refresh_button);
-    root.append(&header_row);
-
-    let hint = gtk4::Label::new(Some("启用的技能可在输入框用 /skill:<名称> 使用；未生效的技能可能被上层同源技能覆盖。"));
+    let hint = gtk4::Label::new(Some(
+        "启用的技能可在输入框用 /skill:<名称> 使用；未生效的技能可能被上层同源技能覆盖。",
+    ));
     hint.add_css_class("dim-label");
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     root.append(&hint);
 
-    let list_box = gtk4::Box::new(Orientation::Vertical, 6);
+    let list_box = gtk4::Box::new(Orientation::Vertical, 12);
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_child(Some(&list_box));
     root.append(&scroll);
-    dialog.set_child(Some(&root));
+
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
 
     let (tx, rx) = async_channel::unbounded::<Result<Vec<SkillRow>, String>>();
-    let closed = Rc::new(std::cell::Cell::new(false));
-    {
-        let closed = closed.clone();
-        dialog.connect_close_request(move |_| {
-            closed.set(true);
-            glib::Propagation::Proceed
-        });
-    }
 
     let load: Rc<dyn Fn()> = {
         let ctx = ctx.clone();
@@ -97,7 +88,6 @@ pub fn open_skill_drawer(window: &libadwaita::ApplicationWindow, ctx: Arc<AppCon
             });
         })
     };
-    load();
 
     let rebuild: Rc<dyn Fn(Vec<SkillRow>)> = {
         let list_box = list_box.clone();
@@ -110,7 +100,7 @@ pub fn open_skill_drawer(window: &libadwaita::ApplicationWindow, ctx: Arc<AppCon
             if rows.is_empty() {
                 let label = gtk4::Label::new(Some("还没有技能"));
                 label.add_css_class("dim-label");
-                label.set_margin_top(16);
+                label.set_margin_top(24);
                 list_box.append(&label);
                 return;
             }
@@ -128,107 +118,88 @@ pub fn open_skill_drawer(window: &libadwaita::ApplicationWindow, ctx: Arc<AppCon
                 _ => 4,
             });
             for source in sources {
-                let group_label = gtk4::Label::new(Some(source_label(&source)));
-                group_label.add_css_class("heading");
-                group_label.set_xalign(0.0);
-                group_label.set_margin_top(6);
-                list_box.append(&group_label);
+                let group = libadwaita::PreferencesGroup::new();
+                group.set_title(source_label(&source));
                 for row in rows.iter().filter(|row| row.source == source) {
-                    list_box.append(&skill_row(row, &ctx, &load));
+                    group.add(&skill_row(row, &ctx, &load));
                 }
+                list_box.append(&group);
             }
         })
     };
 
-    {
-        let closed = closed.clone();
-        let rebuild = rebuild.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            if closed.get() {
-                return glib::ControlFlow::Break;
+    // Event-driven receiver: wakes only when a load response arrives and exits
+    // automatically when the dialog is closed.
+    let weak_list = list_box.downgrade();
+    let weak_dialog = dialog.downgrade();
+    let rebuild_for_rx = rebuild.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(result) = rx.recv().await {
+            if weak_dialog.upgrade().is_none() {
+                break;
             }
-            while let Ok(result) = rx.try_recv() {
-                match result {
-                    Ok(rows) => rebuild(rows),
-                    Err(error) => {
-                        while let Some(child) = list_box.first_child() {
-                            list_box.remove(&child);
-                        }
-                        let label = gtk4::Label::new(Some(&format!("加载技能失败：{error}")));
-                        label.add_css_class("tone-error");
-                        label.set_wrap(true);
-                        label.set_xalign(0.0);
-                        list_box.append(&label);
+            let Some(list_box) = weak_list.upgrade() else {
+                break;
+            };
+            match result {
+                Ok(rows) => rebuild_for_rx(rows),
+                Err(error) => {
+                    while let Some(child) = list_box.first_child() {
+                        list_box.remove(&child);
                     }
+                    let label = gtk4::Label::new(Some(&format!("加载技能失败：{error}")));
+                    label.add_css_class("tone-error");
+                    label.set_wrap(true);
+                    label.set_xalign(0.0);
+                    list_box.append(&label);
                 }
             }
-            glib::ControlFlow::Continue
-        });
-    }
+        }
+    });
 
     {
         let load = load.clone();
         refresh_button.connect_clicked(move |_| load());
     }
 
-    dialog.present();
+    let loading = gtk4::Label::new(Some("正在加载技能…"));
+    loading.add_css_class("dim-label");
+    loading.set_xalign(0.0);
+    list_box.append(&loading);
+
+    load();
+    dialog.present(Some(window));
 }
 
-fn skill_row(row: &SkillRow, ctx: &Arc<AppContext>, load: &Rc<dyn Fn()>) -> gtk4::Widget {
-    let box_ = gtk4::Box::new(Orientation::Horizontal, 8);
-    box_.add_css_class("bubble-tool");
-    box_.set_margin_top(2);
-    box_.set_margin_bottom(2);
-
-    let text_box = gtk4::Box::new(Orientation::Vertical, 2);
-    text_box.set_hexpand(true);
-    let title_row = gtk4::Box::new(Orientation::Horizontal, 6);
+fn skill_row(row: &SkillRow, ctx: &Arc<AppContext>, load: &Rc<dyn Fn()>) -> libadwaita::ActionRow {
+    let action_row = libadwaita::ActionRow::new();
     let title_text = if row.title.trim().is_empty() {
         row.name.clone()
     } else {
         format!("{}（{}）", row.title.trim(), row.name)
     };
-    let title = gtk4::Label::new(Some(&title_text));
-    title.add_css_class("heading");
-    title.set_xalign(0.0);
-    title.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-    title_row.append(&title);
+    action_row.set_title(&title_text);
+    if !row.description.trim().is_empty() {
+        action_row.set_subtitle(row.description.trim());
+    }
 
-    let enabled_badge = gtk4::Label::new(Some(if row.enabled { "已启用" } else { "已停用" }));
-    enabled_badge.add_css_class("chip");
-    enabled_badge.add_css_class(if row.enabled { "chip-cite" } else { "chip-meta" });
-    title_row.append(&enabled_badge);
-
-    if row.enabled {
-        let effective_badge = gtk4::Label::new(Some(if row.effective {
-            "生效中"
-        } else {
-            "未生效（被覆盖）"
-        }));
-        effective_badge.add_css_class("chip");
-        effective_badge.add_css_class(if row.effective {
-            "chip-meta"
-        } else {
-            "chip-warn"
-        });
-        title_row.append(&effective_badge);
+    let badges = gtk4::Box::new(Orientation::Horizontal, 4);
+    badges.set_valign(Align::Center);
+    if row.enabled && !row.effective {
+        let badge = gtk4::Label::new(Some("被覆盖"));
+        badge.add_css_class("chip");
+        badge.add_css_class("chip-warn");
+        badges.append(&badge);
     }
     if !row.status.trim().is_empty() && row.status != "active" && row.status != "published" {
         let status_badge = gtk4::Label::new(Some(&row.status));
         status_badge.add_css_class("chip");
         status_badge.add_css_class("chip-meta");
-        title_row.append(&status_badge);
+        badges.append(&status_badge);
     }
-    text_box.append(&title_row);
-    if !row.description.trim().is_empty() {
-        let description = gtk4::Label::new(Some(&row.description));
-        description.add_css_class("dim-label");
-        description.set_xalign(0.0);
-        description.set_wrap(true);
-        description.set_max_width_chars(60);
-        text_box.append(&description);
+    if badges.first_child().is_some() {
+        action_row.add_suffix(&badges);
     }
-    box_.append(&text_box);
 
     let switch = gtk4::Switch::new();
     switch.set_active(row.enabled);
@@ -237,12 +208,15 @@ fn skill_row(row: &SkillRow, ctx: &Arc<AppContext>, load: &Rc<dyn Fn()>) -> gtk4
     {
         let ctx = ctx.clone();
         let key = row.key.clone();
-        let (done_tx, done_rx) = async_channel::unbounded::<()>();
-        switch.connect_state_set(move |_, active| {
+        let load = load.clone();
+        switch.connect_state_set(move |sw, active| {
+            sw.set_sensitive(false);
             let client = ctx.client.clone();
             let key = key.clone();
-            let done_tx = done_tx.clone();
-            ctx.runtime.spawn(async move {
+            let runtime = ctx.runtime.handle().clone();
+            let load = load.clone();
+            let (done_tx, done_rx) = async_channel::bounded::<()>(1);
+            runtime.spawn(async move {
                 let _ = client
                     .patch::<Value, _>(
                         &format!("agent/skills/{key}"),
@@ -251,18 +225,16 @@ fn skill_row(row: &SkillRow, ctx: &Arc<AppContext>, load: &Rc<dyn Fn()>) -> gtk4
                     .await;
                 let _ = done_tx.send(()).await;
             });
+            glib::spawn_future_local(async move {
+                let _ = done_rx.recv().await;
+                load();
+            });
             glib::Propagation::Proceed
         });
-        let load_for_poll = load.clone();
-        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
-            while done_rx.try_recv().is_ok() {
-                (load_for_poll)();
-            }
-            glib::ControlFlow::Continue
-        });
     }
-    box_.append(&switch);
-    box_.upcast()
+    action_row.add_suffix(&switch);
+    action_row.set_activatable_widget(Some(&switch));
+    action_row
 }
 
 fn parse_skills(value: &Value) -> Vec<SkillRow> {

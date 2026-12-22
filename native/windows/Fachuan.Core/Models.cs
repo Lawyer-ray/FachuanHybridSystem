@@ -270,12 +270,21 @@ public enum ToolState
     Stopped,
 }
 
+public sealed class PendingAttachment
+{
+    public string AttachmentId { get; set; } = "";
+    public string Filename { get; set; } = "";
+    public long Size { get; set; }
+    public string Mime { get; set; } = "";
+}
+
 public sealed class CopilotMessage
 {
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public long? ServerId { get; set; }
     public MessageRole Role { get; set; } = MessageRole.User;
     public string Content { get; set; } = "";
+    public DateTime? CreatedAt { get; set; }
     public bool Streaming { get; set; }
     public bool Failed { get; set; }
     public bool Truncated { get; set; }

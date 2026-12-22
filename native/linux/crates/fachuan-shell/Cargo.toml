@@ -5,12 +5,15 @@ edition.workspace = true
 
 [dependencies]
 fachuan-core = { path = "../fachuan-core" }
-gtk4 = { version = "0.11", features = ["v4_22"] }
-webkit6 = { version = "0.6", features = ["v2_52", "gtk_v4_18"] }
-libadwaita = { version = "0.9", features = ["gtk_v4_22", "v1_9"] }
+# Target GTK 4.14 / Libadwaita 1.5 / WebKitGTK 2.44 so the binary builds and
+# runs on both Ubuntu 24.04 LTS and Ubuntu 26.04 LTS (plus Debian 13 & Flatpak).
+gtk4 = { version = "0.11", features = ["v4_14"] }
+webkit6 = { version = "0.6", features = ["v2_44"] }
+libadwaita = { version = "0.9", features = ["v1_5"] }
 glib = "0.22"
 async-channel.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
 url.workspace = true
 percent-encoding = "2"
+tracing.workspace = true

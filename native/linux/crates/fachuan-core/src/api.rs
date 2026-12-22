@@ -1,6 +1,8 @@
 //! JSON API client with Bearer injection and one-shot 401 refresh/replay.
 
+use std::net::IpAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -9,23 +11,73 @@ use url::Url;
 use crate::auth::TokenStore;
 use crate::error::FachuanError;
 
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const USER_AGENT: &str = concat!("FachuanLinux/", env!("CARGO_PKG_VERSION"));
+
+/// Whether requests to `base_url` should bypass the system proxy.
+///
+/// Loopback (`127.0.0.1`, `localhost`, `::1`) and private RFC1918 / link-local
+/// intranet addresses bypass the proxy so local dev and LAN deployments never
+/// accidentally route through a user's Clash / corporate proxy. Public hosts
+/// (such as `https://app.xlaw.top`) honor the system proxy so law firms behind
+/// an HTTP/HTTPS proxy can reach the server.
+pub fn should_bypass_proxy(base_url: &str) -> bool {
+    let Ok(url) = Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let lower = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".local") {
+        return true;
+    }
+    match lower.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(IpAddr::V6(v6)) => {
+            v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+        Err(_) => false,
+    }
+}
+
+/// Build a `reqwest::Client` with connect timeout, TCP keepalive, user-agent
+/// and host-aware proxy policy. Pass `read_timeout = None` for SSE streams.
+pub(crate) fn build_http_client(base_url: &str, read_timeout: Option<Duration>) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .tcp_keepalive(Some(TCP_KEEPALIVE))
+        .user_agent(USER_AGENT);
+    if let Some(timeout) = read_timeout {
+        builder = builder.read_timeout(timeout);
+    }
+    if should_bypass_proxy(base_url) {
+        builder = builder.no_proxy();
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
+}
+
 #[derive(Clone)]
 pub struct APIClient {
     base_url: String,
     token_store: Arc<dyn TokenStore>,
     http: reqwest::Client,
+    sse_http: reqwest::Client,
 }
 
 impl APIClient {
     pub fn new(base_url: &str, token_store: Arc<dyn TokenStore>) -> Self {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = build_http_client(base_url, Some(HTTP_READ_TIMEOUT));
+        let sse_http = build_http_client(base_url, None);
         Self {
             base_url: base_url.to_string(),
             token_store,
             http,
+            sse_http,
         }
     }
 
@@ -33,8 +85,9 @@ impl APIClient {
         &self.base_url
     }
 
+    /// Long-lived HTTP client without a read timeout, used for SSE streams.
     pub(crate) fn http(&self) -> &reqwest::Client {
-        &self.http
+        &self.sse_http
     }
 
     pub(crate) fn token_store(&self) -> &Arc<dyn TokenStore> {
@@ -398,6 +451,18 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, FachuanError::Decoding(_)));
         assert!(!err.to_string().contains("not-json-secret"));
+    }
+
+    #[test]
+    fn proxy_bypass_matches_loopback_and_private_networks_only() {
+        assert!(should_bypass_proxy("http://127.0.0.1:8002/api/v1"));
+        assert!(should_bypass_proxy("http://localhost:8002/api/v1"));
+        assert!(should_bypass_proxy("http://[::1]:8002/api/v1"));
+        assert!(should_bypass_proxy("http://192.168.100.109:8002/api/v1"));
+        assert!(should_bypass_proxy("http://10.0.0.5/api/v1"));
+        assert!(should_bypass_proxy("http://172.16.1.2/api/v1"));
+        assert!(!should_bypass_proxy("https://app.xlaw.top/api/v1"));
+        assert!(!should_bypass_proxy("https://demo.example.test/api/v1"));
     }
 
     #[tokio::test]

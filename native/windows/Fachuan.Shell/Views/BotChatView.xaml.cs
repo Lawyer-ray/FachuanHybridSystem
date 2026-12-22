@@ -1,0 +1,1038 @@
+using System.Runtime.InteropServices.WindowsRuntime;
+using Fachuan.Core;
+using Fachuan.Shell.Rendering;
+using Fachuan.Shell.Services;
+using Microsoft.UI;
+using Microsoft.UI.Input;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Storage;
+using Windows.Storage.Pickers;
+using Windows.System;
+using Windows.UI.Core;
+
+namespace Fachuan.Shell.Views;
+
+public sealed partial class BotChatView : UserControl
+{
+    private const long MaxUploadBytes = 25 * 1024 * 1024; // 25 MiB guard
+
+    private CopilotStore? _store;
+    private Window? _hostWindow;
+    private ThemeService? _theme;
+    private DialogService? _dialogs;
+    private MarkdownRenderer? _markdown;
+    private MessageRowFactory? _rows;
+    private Func<string>? _getUserInitial;
+
+    private readonly Dictionary<string, StreamingBubbleHandles> _streamingHandles = new();
+    private string? _lastStreamingId;
+    private string? _lastSyncedSessionId;
+    private bool _suppressDraftSync;
+    private bool _stickToBottom = true;
+    private bool _loadingOlder;
+    private bool _approvalDialogOpen;
+    private bool _questionDialogOpen;
+    private string _transientStatus = "";
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
+
+    public event Action<string>? SessionTitleChanged;
+
+    public BotChatView()
+    {
+        InitializeComponent();
+    }
+
+    public void Initialize(
+        Window hostWindow,
+        ThemeService theme,
+        DialogService dialogs,
+        Func<string> getUserInitial)
+    {
+        _hostWindow = hostWindow;
+        _theme = theme;
+        _dialogs = dialogs;
+        _getUserInitial = getUserInitial;
+        _markdown = new MarkdownRenderer(theme);
+        _rows = new MessageRowFactory(theme, _markdown, new MessageRowCallbacks
+        {
+            GetUserInitial = getUserInitial,
+            OnQuickPrompt = prompt =>
+            {
+                ComposerBox.Text = prompt;
+                ComposerBox.Focus(FocusState.Programmatic);
+            },
+            OnNewChat = () =>
+            {
+                if (_store != null) AppLogger.RunSafe(() => _store.CreateSessionAsync("", null, SessionScope.Chat()), "bot");
+            },
+            OnOpenCitation = citation => AppLogger.RunSafe(() => ShowCitationDialogAsync(citation), "bot"),
+            OnRegenerate = (sid, mode) =>
+            {
+                if (_store != null) AppLogger.RunSafe(() => _store.RegenerateAsync(sid, mode), "bot");
+            },
+            OnRate = (sid, rating) =>
+            {
+                if (_store != null) AppLogger.RunSafe(() => _store.RateAsync(sid, rating), "bot");
+            },
+        });
+    }
+
+    public void BindStore(CopilotStore store)
+    {
+        _store = store;
+        _lastSyncedSessionId = null;
+        RefreshAll();
+    }
+
+    public void StopTimers()
+    {
+        _smoothTimer?.Stop();
+    }
+
+    public void RefreshAll()
+    {
+        if (_store == null) return;
+        SyncSessionTitleAndDraft();
+        RenderMessages();
+        RenderBackends();
+        RenderAttachments();
+        RenderStatus();
+    }
+
+    public void OnStoreEvent(StoreEvent evt)
+    {
+        if (_store == null) return;
+        switch (evt)
+        {
+            case StoreEvent.Sessions:
+                SyncSessionTitleAndDraft();
+                break;
+            case StoreEvent.Backends:
+                RenderBackends();
+                break;
+            case StoreEvent.Attachments:
+                RenderAttachments();
+                break;
+            case StoreEvent.StreamFinished:
+                _smoothTimer?.Stop();
+                RenderMessages();
+                break;
+            case StoreEvent.Messages:
+            case StoreEvent.StreamStarted:
+                SyncSessionTitleAndDraft();
+                RenderMessages();
+                break;
+            case StoreEvent.StreamTick:
+                PatchStreamingBubble();
+                break;
+            case StoreEvent.Approvals:
+                RenderApprovals();
+                break;
+            case StoreEvent.Questions:
+                RenderQuestions();
+                break;
+            case StoreEvent.Status:
+            case StoreEvent.Error:
+                break;
+        }
+        RenderStatus();
+    }
+
+    public void DismissError()
+    {
+        _store?.DismissError();
+        RenderStatus();
+    }
+
+    private void SyncSessionTitleAndDraft()
+    {
+        if (_store == null) return;
+        var sessions = _store.GetSessionsSnapshot();
+        var activeId = _store.ActiveSessionId;
+        var current = sessions.FirstOrDefault(s => s.SessionId == activeId);
+        var title = current == null
+            ? "新会话"
+            : (string.IsNullOrEmpty(current.Title) ? "新会话" : current.Title);
+        SessionTitle.Text = title;
+        SessionTitleChanged?.Invoke(title);
+
+        if (_lastSyncedSessionId != activeId)
+        {
+            _lastSyncedSessionId = activeId;
+            _suppressDraftSync = true;
+            try
+            {
+                var draft = _store.DraftText;
+                if (ComposerBox.Text != draft) ComposerBox.Text = draft;
+            }
+            finally
+            {
+                _suppressDraftSync = false;
+            }
+        }
+    }
+
+    // MARK: - Messages & Incremental Streaming
+
+    public void RenderMessages()
+    {
+        if (_store == null || _rows == null) return;
+        MessagePanel.Children.Clear();
+        _streamingHandles.Clear();
+        _lastStreamingId = null;
+
+        var messages = _store.GetMessagesSnapshot();
+        if (messages.Count == 0)
+        {
+            MessagePanel.Children.Add(_rows.BuildEmptyState());
+            return;
+        }
+
+        var i = 0;
+        while (i < messages.Count)
+        {
+            var m = messages[i];
+            if (m.Role == MessageRole.Tool)
+            {
+                var run = new List<CopilotMessage>();
+                while (i < messages.Count && messages[i].Role == MessageRole.Tool)
+                {
+                    run.Add(messages[i]);
+                    i++;
+                }
+                if (run.Count >= 2)
+                {
+                    MessagePanel.Children.Add(_rows.BuildToolGroup(run));
+                }
+                else
+                {
+                    foreach (var t in run) MessagePanel.Children.Add(_rows.BuildToolRow(t));
+                }
+                continue;
+            }
+            if (m.Role == MessageRole.User)
+            {
+                MessagePanel.Children.Add(_rows.BuildUserRow(m));
+            }
+            else
+            {
+                var (row, handles) = _rows.BuildAssistantRow(m);
+                MessagePanel.Children.Add(row);
+                if (handles != null)
+                {
+                    _streamingHandles[m.Id] = handles;
+                    _lastStreamingId = m.Id;
+                }
+            }
+            i++;
+        }
+
+        MessageScroller.UpdateLayout();
+        if (_stickToBottom)
+        {
+            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+        }
+    }
+
+    private void PatchStreamingBubble()
+    {
+        if (_store == null || _markdown == null) return;
+        var messages = _store.GetMessagesSnapshot();
+        CopilotMessage? streaming = null;
+        for (var i = messages.Count - 1; i >= 0; i--)
+        {
+            var m = messages[i];
+            if (m.Role == MessageRole.Assistant && m.Streaming)
+            {
+                streaming = m;
+                break;
+            }
+        }
+        if (streaming == null)
+        {
+            if (_lastStreamingId != null) RenderMessages();
+            return;
+        }
+        if (_lastStreamingId != streaming.Id || !_streamingHandles.TryGetValue(streaming.Id, out var handles))
+        {
+            RenderMessages();
+            return;
+        }
+
+        if (handles.ThinkingText != null && handles.ThinkingText.Text != streaming.Thinking)
+        {
+            handles.ThinkingText.Text = streaming.Thinking;
+        }
+
+        var full = streaming.Content;
+        var shown = handles.VisibleContent;
+        if (shown.Length > full.Length || !full.StartsWith(shown, StringComparison.Ordinal))
+        {
+            shown = "";
+        }
+        var visible = SmoothStream.NextVisible(full, shown);
+        handles.VisibleContent = visible;
+
+        if (handles.RenderedContent != visible || handles.CitationCount != streaming.Citations.Count)
+        {
+            if (!string.IsNullOrEmpty(visible))
+            {
+                if (handles.LeadRing != null && handles.LeadRing.Visibility == Visibility.Visible)
+                {
+                    handles.LeadRing.Visibility = Visibility.Collapsed;
+                    handles.BodyPanel.Children.Remove(handles.LeadRing);
+                }
+
+                var citationsSnapshot = streaming.Citations.ToList();
+                void OnCite(int citeNo)
+                {
+                    var found = citationsSnapshot.FirstOrDefault(c => c.CiteNo == citeNo);
+                    if (found != null) AppLogger.RunSafe(() => ShowCitationDialogAsync(found), "bot");
+                }
+
+                _markdown.Patch(
+                    handles.BodyPanel,
+                    handles.MarkdownState,
+                    visible,
+                    citationsSnapshot,
+                    streaming.Streaming,
+                    OnCite);
+                handles.RenderedContent = visible;
+                handles.CitationCount = citationsSnapshot.Count;
+            }
+        }
+
+        EnsureSmoothTimer(visible.Length < full.Length && streaming.Streaming);
+
+        if (_stickToBottom)
+        {
+            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+        }
+        else
+        {
+            ScrollToBottomButton.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void EnsureSmoothTimer(bool needed)
+    {
+        if (needed)
+        {
+            if (_smoothTimer == null)
+            {
+                _smoothTimer = DispatcherQueue.CreateTimer();
+                _smoothTimer.Interval = TimeSpan.FromMilliseconds(33);
+                _smoothTimer.IsRepeating = true;
+                _smoothTimer.Tick += (_, _) =>
+                {
+                    if (_store?.IsStreaming == true) PatchStreamingBubble();
+                    else _smoothTimer?.Stop();
+                };
+            }
+            if (!_smoothTimer.IsRunning) _smoothTimer.Start();
+        }
+        else
+        {
+            _smoothTimer?.Stop();
+        }
+    }
+
+    // MARK: - Scroll & history pagination
+
+    private void MessageScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        var atBottom = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset <= 48;
+        _stickToBottom = atBottom;
+        ScrollToBottomButton.Visibility = atBottom || MessageScroller.ScrollableHeight <= 48
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+
+        if (MessageScroller.VerticalOffset <= 8
+            && _store != null
+            && _store.ActiveSessionId != null
+            && _store.HasMoreHistory
+            && !_store.IsLoadingHistory
+            && !_loadingOlder)
+        {
+            _loadingOlder = true;
+            AppLogger.RunSafe(LoadOlderAsync, "bot");
+        }
+    }
+
+    private async Task LoadOlderAsync()
+    {
+        try
+        {
+            if (_store != null) await _store.LoadOlderHistoryAsync();
+        }
+        finally
+        {
+            _loadingOlder = false;
+        }
+    }
+
+    private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
+    {
+        _stickToBottom = true;
+        ScrollToBottomButton.Visibility = Visibility.Collapsed;
+        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+    }
+
+    // MARK: - Backends / model / thinking pills
+
+    private static string ThinkingLabel(string level) => level switch
+    {
+        "" => "默认",
+        "off" => "不思考",
+        "minimal" => "极简",
+        "low" => "低",
+        "medium" => "中",
+        "high" => "高",
+        "xhigh" => "极高",
+        "max" => "最大",
+        _ => level,
+    };
+
+    private void RenderBackends()
+    {
+        if (_store == null) return;
+        var current = _store.Backends.FirstOrDefault(b => b.Kind == _store.SelectedBackend)
+            ?? _store.Backends.FirstOrDefault(b => b.Available);
+        var kind = current?.Kind ?? _store.SelectedBackend;
+        var label = current?.Label ?? (kind.Length > 0 ? kind : "Agent");
+
+        var agentMenu = new MenuFlyout();
+        foreach (var b in _store.Backends.Where(x => x.Available))
+        {
+            var bKind = b.Kind;
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = string.IsNullOrEmpty(b.Label) ? b.Kind : b.Label,
+                GroupName = "agent",
+                IsChecked = b.Kind == kind,
+            };
+            item.Click += (_, _) => _store.SelectBackend(bKind);
+            agentMenu.Items.Add(item);
+        }
+        AgentDropDown.Flyout = agentMenu;
+        AgentDropDownText.Text = label;
+
+        var models = current?.Models ?? new List<string>();
+        if (models.Count == 0)
+        {
+            ModelDropDown.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ModelDropDown.Visibility = Visibility.Visible;
+            var modelMenu = new MenuFlyout();
+            var defaultItem = new RadioMenuFlyoutItem
+            {
+                Text = "默认模型",
+                GroupName = "model",
+                IsChecked = string.IsNullOrEmpty(_store.SelectedModel),
+            };
+            defaultItem.Click += (_, _) => _store.SelectModel("");
+            modelMenu.Items.Add(defaultItem);
+            foreach (var m in models)
+            {
+                var modelName = m;
+                var item = new RadioMenuFlyoutItem
+                {
+                    Text = modelName,
+                    GroupName = "model",
+                    IsChecked = _store.SelectedModel == modelName,
+                };
+                item.Click += (_, _) => _store.SelectModel(modelName);
+                modelMenu.Items.Add(item);
+            }
+            ModelDropDown.Flyout = modelMenu;
+            ModelDropDownText.Text = string.IsNullOrEmpty(_store.SelectedModel)
+                ? (string.IsNullOrEmpty(current?.DefaultModel) ? "默认模型" : current!.DefaultModel!)
+                : _store.SelectedModel;
+        }
+
+        var levels = current?.ThinkingLevels is { Count: > 0 } tl
+            ? tl
+            : new List<string> { "off", "low", "high", "xhigh", "max" };
+        var thinkMenu = new MenuFlyout();
+        var defaultThink = new RadioMenuFlyoutItem
+        {
+            Text = "默认",
+            GroupName = "thinking",
+            IsChecked = string.IsNullOrEmpty(_store.SelectedThinkingLevel),
+        };
+        defaultThink.Click += (_, _) => _store.SelectThinkingLevel("");
+        thinkMenu.Items.Add(defaultThink);
+        thinkMenu.Items.Add(new MenuFlyoutSeparator());
+        foreach (var level in levels)
+        {
+            var lv = level;
+            var item = new RadioMenuFlyoutItem
+            {
+                Text = ThinkingLabel(lv),
+                GroupName = "thinking",
+                IsChecked = _store.SelectedThinkingLevel == lv,
+            };
+            item.Click += (_, _) => _store.SelectThinkingLevel(lv);
+            thinkMenu.Items.Add(item);
+        }
+        ThinkingDropDown.Flyout = thinkMenu;
+        ThinkingDropDownText.Text = ThinkingLabel(_store.SelectedThinkingLevel);
+    }
+
+    // MARK: - Attachments (picker + drag-drop + clipboard image paste)
+
+    private void RenderAttachments()
+    {
+        if (_store == null || _theme == null) return;
+        AttachmentPanel.Children.Clear();
+        var items = _store.GetAttachmentsSnapshot();
+        AttachmentScroller.Visibility = items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var att in items)
+        {
+            var id = att.AttachmentId;
+            var removeBtn = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE711", FontSize = 9, Foreground = _theme.Brush("FachuanMutedForeground") },
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(4, 2, 4, 2),
+                MinWidth = 0,
+                MinHeight = 0,
+            };
+            ToolTipService.SetToolTip(removeBtn, "移除附件");
+            removeBtn.Click += (_, _) => _store.RemoveAttachment(id);
+
+            var chip = new Border
+            {
+                Background = _theme.Brush("FachuanCard"),
+                BorderBrush = _theme.Brush("FachuanBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 3, 4, 3),
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 6,
+                    Children =
+                    {
+                        new FontIcon { Glyph = "\uE723", FontSize = 11, Foreground = _theme.Brush("FachuanMutedForeground"), VerticalAlignment = VerticalAlignment.Center },
+                        new TextBlock
+                        {
+                            Text = $"{att.Filename} ({FormatSize(att.Size)})",
+                            FontSize = 11,
+                            Foreground = _theme.Brush("FachuanForeground"),
+                            MaxWidth = 220,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            VerticalAlignment = VerticalAlignment.Center,
+                        },
+                        removeBtn,
+                    },
+                },
+            };
+            AttachmentPanel.Children.Add(chip);
+        }
+    }
+
+    private void AttachButton_Click(object sender, RoutedEventArgs e) =>
+        AppLogger.RunSafe(PickAndUploadFilesAsync, "upload");
+
+    private async Task PickAndUploadFilesAsync()
+    {
+        if (_store == null || _hostWindow == null) return;
+        var picker = new FileOpenPicker
+        {
+            ViewMode = PickerViewMode.List,
+            SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
+        };
+        picker.FileTypeFilter.Add("*");
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow);
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
+
+        var files = await picker.PickMultipleFilesAsync();
+        if (files == null || files.Count == 0) return;
+        foreach (var file in files)
+        {
+            await UploadStorageFileAsync(file);
+        }
+    }
+
+    private void DropTarget_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        {
+            e.AcceptedOperation = DataPackageOperation.Copy;
+            e.DragUIOverride.Caption = "上传为附件";
+            e.DragUIOverride.IsCaptionVisible = true;
+            DropOverlay.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            e.AcceptedOperation = DataPackageOperation.None;
+        }
+    }
+
+    private void DropTarget_DragLeave(object sender, DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void DropTarget_Drop(object sender, DragEventArgs e)
+    {
+        DropOverlay.Visibility = Visibility.Collapsed;
+        if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        var deferral = e.GetDeferral();
+        AppLogger.RunSafe(async () =>
+        {
+            try
+            {
+                var items = await e.DataView.GetStorageItemsAsync();
+                foreach (var item in items)
+                {
+                    if (item is StorageFile file) await UploadStorageFileAsync(file);
+                }
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        }, "upload");
+    }
+
+    private async Task UploadStorageFileAsync(StorageFile file)
+    {
+        if (_store == null) return;
+        var props = await file.GetBasicPropertiesAsync();
+        if (props.Size == 0) return;
+        if (props.Size > (ulong)MaxUploadBytes)
+        {
+            ShowTransientStatus($"文件「{file.Name}」超过 25 MB 限制，已跳过");
+            return;
+        }
+        using var stream = await file.OpenStreamForReadAsync();
+        using var ms = new MemoryStream((int)props.Size);
+        await stream.CopyToAsync(ms);
+        var mime = string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType;
+        await _store.UploadAttachmentAsync(file.Name, mime, ms.ToArray());
+    }
+
+    private async Task TryPasteClipboardImageAsync()
+    {
+        if (_store == null) return;
+        var content = Clipboard.GetContent();
+        if (!content.Contains(StandardDataFormats.Bitmap)) return;
+        var streamRef = await content.GetBitmapAsync();
+        using var randomStream = await streamRef.OpenReadAsync();
+        if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes) return;
+        var bytes = new byte[randomStream.Size];
+        await randomStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
+        var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
+        await _store.UploadAttachmentAsync(name, "image/png", bytes);
+        ShowTransientStatus("已粘贴剪贴板图片为附件");
+    }
+
+    // MARK: - Composer & Steer
+
+    private void ComposerBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.V)
+        {
+            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(CoreVirtualKeyStates.Down);
+            if (ctrl)
+            {
+                try
+                {
+                    var clip = Clipboard.GetContent();
+                    if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
+                    {
+                        e.Handled = true;
+                        AppLogger.RunSafe(TryPasteClipboardImageAsync, "upload");
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+    }
+
+    private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+                .HasFlag(CoreVirtualKeyStates.Down);
+            if (ctrl)
+            {
+                e.Handled = true;
+                AppLogger.RunSafe(SendFromComposerAsync, "bot");
+            }
+            // Bare Enter always inserts newline (PIT-006).
+        }
+    }
+
+    private void ComposerBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!_suppressDraftSync && _store != null)
+        {
+            _store.SetDraftText(ComposerBox.Text);
+        }
+    }
+
+    private void SendButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store == null) return;
+        if (_store.IsStreaming)
+        {
+            AppLogger.RunSafe(() => _store.StopAsync(), "bot");
+            return;
+        }
+        AppLogger.RunSafe(SendFromComposerAsync, "bot");
+    }
+
+    private async Task SendFromComposerAsync()
+    {
+        if (_store == null) return;
+        var text = ComposerBox.Text;
+
+        // Steer while streaming: queue follow-up instruction for the next segment.
+        if (_store.IsStreaming)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return;
+            var (ok, disposition) = await _store.SteerAsync(text);
+            if (ok && disposition is "queued" or "follow_up")
+            {
+                _suppressDraftSync = true;
+                ComposerBox.Text = "";
+                _suppressDraftSync = false;
+                _store.SetDraftText("");
+                ShowTransientStatus("已加入本轮插话队列");
+            }
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(text) && _store.GetAttachmentsSnapshot().Count == 0) return;
+
+        _suppressDraftSync = true;
+        ComposerBox.Text = "";
+        _suppressDraftSync = false;
+        _stickToBottom = true;
+        var agents = _store.BuildAgentSpecs();
+        await _store.SendAsync(text, agents);
+    }
+
+    private void CompactButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store != null) AppLogger.RunSafe(() => _store.CompactAsync(), "bot");
+    }
+
+    private void ReloadButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        {
+            AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
+        }
+    }
+
+    private void DismissError_Click(InfoBar sender, object args) => DismissError();
+
+    private void RenderStatus()
+    {
+        if (_store == null) return;
+        StatusLabel.Text = _store.IsUploadingAttachment
+            ? "正在上传附件…"
+            : _store.IsLoadingHistory
+                ? "加载中…"
+                : _store.IsCompacting
+                    ? "正在压缩上下文…"
+                    : _transientStatus;
+
+        var used = _store.ContextUsedTokens;
+        var total = _store.ContextTotalTokens;
+        ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
+
+        var err = _store.LastError;
+        ErrorBanner.Message = err ?? "";
+        ErrorBanner.IsOpen = !string.IsNullOrEmpty(err);
+
+        var streaming = _store.IsStreaming;
+        SendButton.Content = streaming ? "停止" : "发送";
+        AgentDropDown.IsEnabled = !streaming;
+        ModelDropDown.IsEnabled = !streaming;
+        ThinkingDropDown.IsEnabled = !streaming;
+        AttachButton.IsEnabled = !streaming && !_store.IsUploadingAttachment;
+        CompactButton.IsEnabled = !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
+    }
+
+    private void ShowTransientStatus(string message)
+    {
+        _transientStatus = message;
+        RenderStatus();
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(3);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) =>
+        {
+            if (_transientStatus == message)
+            {
+                _transientStatus = "";
+                RenderStatus();
+            }
+        };
+        timer.Start();
+    }
+
+    // MARK: - Serialized Dialogs (Citation / Approval / Question)
+
+    private async Task ShowCitationDialogAsync(Citation c)
+    {
+        if (_dialogs == null || _theme == null) return;
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"{CitationView.KindLabel(c.Kind)} · {CitationView.DisplayName(c)}",
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = CitationView.LocationNote(c.Page, c.Clause, c.Kind),
+            FontSize = 12,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+        });
+        if (!string.IsNullOrEmpty(c.Text))
+        {
+            panel.Children.Add(new Border
+            {
+                Background = _theme.Brush("FachuanMuted"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10, 8, 10, 8),
+                Child = new TextBlock
+                {
+                    Text = c.Text,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                    MaxHeight = 240,
+                },
+            });
+        }
+        var dialog = new ContentDialog
+        {
+            Title = $"来源 K{c.CiteNo}",
+            Content = new ScrollViewer { Content = panel, MaxHeight = 360 },
+            CloseButtonText = "关闭",
+        };
+        await _dialogs.ShowAsync(dialog);
+    }
+
+    private void RenderApprovals()
+    {
+        if (_store == null || _approvalDialogOpen) return;
+        var pending = _store.GetApprovalsSnapshot();
+        if (pending.Count == 0) return;
+        AppLogger.RunSafe(() => ShowApprovalDialogAsync(pending[0]), "approval");
+    }
+
+    private async Task ShowApprovalDialogAsync(PendingApproval approval)
+    {
+        if (_store == null || _dialogs == null || _theme == null) return;
+        _approvalDialogOpen = true;
+        try
+        {
+            var argsText = ToolView.FormatArgs(approval.ToolArgs, 2000);
+            var panel = new StackPanel { Spacing = 8 };
+            panel.Children.Add(new TextBlock { Text = $"工具：{approval.ToolName}", FontWeight = FontWeights.SemiBold });
+            if (!string.IsNullOrEmpty(approval.RiskLevel))
+            {
+                panel.Children.Add(new Border
+                {
+                    Background = _theme.Brush("FachuanYellowBg"),
+                    CornerRadius = new CornerRadius(999),
+                    Padding = new Thickness(8, 2, 8, 2),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Child = new TextBlock { Text = $"风险级别：{approval.RiskLevel}", FontSize = 11, Foreground = _theme.Brush("FachuanYellowFg") },
+                });
+            }
+            if (!string.IsNullOrEmpty(approval.Message))
+            {
+                panel.Children.Add(new TextBlock { Text = approval.Message, TextWrapping = TextWrapping.Wrap });
+            }
+            panel.Children.Add(new Border
+            {
+                Background = _theme.Brush("FachuanMuted"),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(8, 6, 8, 6),
+                Child = new TextBlock
+                {
+                    Text = argsText,
+                    FontFamily = _theme.MonoFont,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    IsTextSelectionEnabled = true,
+                    MaxHeight = 200,
+                },
+            });
+            var reasonBox = new TextBox { PlaceholderText = "拒绝理由（可选）" };
+            panel.Children.Add(reasonBox);
+
+            var dialog = new ContentDialog
+            {
+                Title = "需要你的审批",
+                Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
+                PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（需二次确认）" : "同意",
+                CloseButtonText = "拒绝",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            var result = await _dialogs.ShowAsync(dialog);
+            var approved = result == ContentDialogResult.Primary;
+            await _store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
+        }
+        finally
+        {
+            _approvalDialogOpen = false;
+            // Drain next queued approval if any arrived while dialog was open.
+            RenderApprovals();
+        }
+    }
+
+    private void RenderQuestions()
+    {
+        if (_store == null || _questionDialogOpen) return;
+        var pending = _store.GetQuestionsSnapshot();
+        if (pending.Count == 0) return;
+        AppLogger.RunSafe(() => ShowQuestionDialogAsync(pending[0]), "question");
+    }
+
+    private async Task ShowQuestionDialogAsync(PendingQuestion pending)
+    {
+        if (_store == null || _dialogs == null || _theme == null) return;
+        _questionDialogOpen = true;
+        try
+        {
+            var panel = new StackPanel { Spacing = 10 };
+            var inputs = new List<(QuestionSpec Spec, RadioButtons? Radio, List<(CheckBox Box, string Label)>? Checks, TextBox? FreeText, TextBox? Comment)>();
+
+            foreach (var spec in pending.Questions)
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = spec.Question,
+                    TextWrapping = TextWrapping.Wrap,
+                    FontWeight = FontWeights.SemiBold,
+                });
+                if (!string.IsNullOrEmpty(spec.Context))
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = spec.Context,
+                        TextWrapping = TextWrapping.Wrap,
+                        FontSize = 12,
+                        Foreground = _theme.Brush("FachuanMutedForeground"),
+                    });
+                }
+
+                RadioButtons? radio = null;
+                List<(CheckBox Box, string Label)>? checks = null;
+                if (spec.Options.Count > 0)
+                {
+                    if (spec.AllowMultiple)
+                    {
+                        checks = new List<(CheckBox, string)>();
+                        var checkPanel = new StackPanel { Spacing = 4 };
+                        foreach (var option in spec.Options)
+                        {
+                            var cb = new CheckBox { Content = OptionDisplay(option) };
+                            checkPanel.Children.Add(cb);
+                            checks.Add((cb, option.Label));
+                        }
+                        panel.Children.Add(checkPanel);
+                    }
+                    else
+                    {
+                        radio = new RadioButtons { MaxColumns = 1 };
+                        foreach (var option in spec.Options)
+                        {
+                            radio.Items.Add(OptionDisplay(option));
+                        }
+                        panel.Children.Add(radio);
+                    }
+                }
+
+                TextBox? free = null;
+                if (spec.AllowFreeform)
+                {
+                    free = new TextBox { PlaceholderText = "自由文本回答" };
+                    panel.Children.Add(free);
+                }
+
+                TextBox? comment = null;
+                if (spec.AllowComment)
+                {
+                    comment = new TextBox { PlaceholderText = "补充说明（可选）" };
+                    panel.Children.Add(comment);
+                }
+
+                inputs.Add((spec, radio, checks, free, comment));
+            }
+
+            var dialog = new ContentDialog
+            {
+                Title = "需要你回答",
+                Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
+                PrimaryButtonText = "提交",
+                SecondaryButtonText = "跳过",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            var result = await _dialogs.ShowAsync(dialog);
+            if (result == ContentDialogResult.None) return;
+
+            var skipped = result == ContentDialogResult.Secondary;
+            var answers = new List<QuestionAnswerItem>();
+            if (!skipped)
+            {
+                foreach (var (spec, radio, checks, free, comment) in inputs)
+                {
+                    var item = new QuestionAnswerItem { Id = spec.Id };
+                    if (checks != null)
+                    {
+                        foreach (var (box, label) in checks)
+                        {
+                            if (box.IsChecked == true) item.Selections.Add(label);
+                        }
+                    }
+                    else if (radio?.SelectedItem is string selected)
+                    {
+                        var label = spec.Options.FirstOrDefault(o => OptionDisplay(o) == selected)?.Label ?? selected;
+                        item.Selections.Add(label);
+                    }
+                    if (free != null && !string.IsNullOrWhiteSpace(free.Text)) item.Text = free.Text.Trim();
+                    if (comment != null && !string.IsNullOrWhiteSpace(comment.Text)) item.Comment = comment.Text.Trim();
+                    answers.Add(item);
+                }
+            }
+            await _store.AnswerAsync(pending.QuestionId, answers, skipped);
+        }
+        finally
+        {
+            _questionDialogOpen = false;
+            RenderQuestions();
+        }
+    }
+
+    private static string OptionDisplay(QuestionOption option) =>
+        string.IsNullOrEmpty(option.Description) ? option.Label : $"{option.Label} — {option.Description}";
+
+    private static string FormatSize(long bytes) =>
+        bytes < 1024 ? $"{bytes} B"
+        : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.0} KB"
+        : $"{bytes / (1024.0 * 1024.0):0.0} MB";
+}

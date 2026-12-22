@@ -1,0 +1,114 @@
+using System.Text.Json;
+
+namespace Fachuan.Core;
+
+/// <summary>
+/// Persists unsent composer drafts per session (and a fallback key for new sessions)
+/// under %LOCALAPPDATA%\top.xlaw.fachuan\drafts.json (or a custom path in tests).
+/// Mirrors native/linux/crates/fachuan-core/src/draft_storage.rs.
+/// </summary>
+public sealed class DraftStorage
+{
+    public const string NewSessionKey = "__new__";
+    private const int MaxEntries = 100;
+
+    private readonly string? _filePath;
+    private readonly object _lock = new();
+    private Dictionary<string, string> _drafts = new(StringComparer.Ordinal);
+    private bool _loaded;
+
+    public DraftStorage(string? filePath = null)
+    {
+        _filePath = filePath ?? DefaultPath();
+    }
+
+    private static string? DefaultPath()
+    {
+        try
+        {
+            var root = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(root)) return null;
+            return Path.Combine(root, "top.xlaw.fachuan", "drafts.json");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public string Get(string? sessionId)
+    {
+        var key = KeyFor(sessionId);
+        lock (_lock)
+        {
+            EnsureLoadedLocked();
+            return _drafts.TryGetValue(key, out var text) ? text : "";
+        }
+    }
+
+    public void Set(string? sessionId, string text)
+    {
+        var key = KeyFor(sessionId);
+        lock (_lock)
+        {
+            EnsureLoadedLocked();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                if (!_drafts.Remove(key)) return;
+            }
+            else
+            {
+                if (_drafts.TryGetValue(key, out var existing) && existing == text) return;
+                _drafts[key] = text;
+                if (_drafts.Count > MaxEntries)
+                {
+                    var drop = _drafts.Keys.FirstOrDefault(k => k != key);
+                    if (drop != null) _drafts.Remove(drop);
+                }
+            }
+            SaveLocked();
+        }
+    }
+
+    public void Clear(string? sessionId) => Set(sessionId, "");
+
+    private static string KeyFor(string? sessionId) =>
+        string.IsNullOrEmpty(sessionId) ? NewSessionKey : sessionId;
+
+    private void EnsureLoadedLocked()
+    {
+        if (_loaded) return;
+        _loaded = true;
+        if (string.IsNullOrEmpty(_filePath) || !File.Exists(_filePath)) return;
+        try
+        {
+            var json = File.ReadAllText(_filePath);
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string>>(json, FachuanJson.Options);
+            if (parsed != null)
+            {
+                _drafts = new Dictionary<string, string>(parsed, StringComparer.Ordinal);
+            }
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            // Corrupt/unreadable drafts file must never break startup.
+        }
+    }
+
+    private void SaveLocked()
+    {
+        if (string.IsNullOrEmpty(_filePath)) return;
+        try
+        {
+            var dir = Path.GetDirectoryName(_filePath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            var tmp = _filePath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_drafts, FachuanJson.Options));
+            File.Move(tmp, _filePath, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Best-effort persistence.
+        }
+    }
+}

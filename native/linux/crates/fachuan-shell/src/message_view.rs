@@ -1,15 +1,20 @@
-//! Message list: user/assistant bubbles, tool rows (redaction + rewrite diff),
-//! inline approval / question cards and the empty state.
+//! Message list: incremental per-message updates (no full tree teardown during
+//! streaming), full block + inline Markdown rendering, PIT-007 smooth streaming
+//! pacing, smart stick-to-bottom scrolling with floating jump button, tool rows
+//! (redaction + rewrite diff), and inline approval / question cards.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use fachuan_core::markdown::{
+    inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv, MarkdownBlock,
+};
 use fachuan_core::{
-    Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion, QuestionAnswerItem,
-    QuestionSpec, ToolState, Transcript,
+    smooth_stream, Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion,
+    QuestionAnswerItem, QuestionSpec, ToolState, Transcript,
 };
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
@@ -45,45 +50,185 @@ struct QuestionWidgets {
     comment: Option<gtk4::Entry>,
 }
 
+/// Live widget handles for a streaming assistant bubble so incoming SSE deltas
+/// update only this single bubble in-place without touching earlier messages.
+struct AssistantLiveHandles {
+    thinking_box: gtk4::Box,
+    thinking_label: gtk4::Label,
+    thinking_expander: gtk4::Expander,
+    content_box: gtk4::Box,
+    citations_box: gtk4::Box,
+    marks_label: gtk4::Label,
+    actions_box: gtk4::Box,
+    rendered_text: RefCell<String>,
+    target_text: RefCell<String>,
+    rendered_thinking: RefCell<String>,
+    citations: RefCell<Vec<Citation>>,
+    streaming: Cell<bool>,
+}
+
+struct RenderedRow {
+    id: String,
+    digest: String,
+    widget: gtk4::Widget,
+    live: Option<Rc<AssistantLiveHandles>>,
+}
+
+struct RenderedPending {
+    key: String,
+    digest: String,
+}
+
 pub struct MessageList {
-    pub root: gtk4::ScrolledWindow,
-    view: gtk4::Box,
+    pub root: gtk4::Overlay,
+    scroll: gtk4::ScrolledWindow,
+    load_more_holder: gtk4::Box,
+    messages_box: gtk4::Box,
+    pending_box: gtk4::Box,
+    empty_holder: gtk4::Box,
+    jump_button: gtk4::Button,
     ctx: Arc<AppContext>,
     callbacks: MessageCallbacks,
-    fingerprint: RefCell<String>,
+    context_key: RefCell<String>,
+    load_more_digest: RefCell<String>,
+    rows: RefCell<Vec<RenderedRow>>,
+    pending_rows: RefCell<Vec<RenderedPending>>,
     expanded: Rc<RefCell<HashSet<String>>>,
     question_first_seen: Rc<RefCell<HashMap<String, Instant>>>,
     countdowns: Rc<RefCell<Vec<Countdown>>>,
+    countdown_timer_active: Rc<Cell<bool>>,
+    smooth_timer_active: Rc<Cell<bool>>,
+    active_live: Rc<RefCell<Option<Rc<AssistantLiveHandles>>>>,
+    stick_to_bottom: Rc<Cell<bool>>,
+    programmatic_scroll: Rc<Cell<bool>>,
 }
 
 impl MessageList {
     pub fn new(ctx: Arc<AppContext>, callbacks: MessageCallbacks) -> Self {
-        let view = gtk4::Box::new(Orientation::Vertical, 8);
+        let view = gtk4::Box::new(Orientation::Vertical, 10);
         view.set_valign(Align::Start);
-        view.set_margin_top(8);
-        view.set_margin_bottom(8);
-        view.set_margin_start(12);
-        view.set_margin_end(12);
+        view.set_margin_top(12);
+        view.set_margin_bottom(16);
+        view.set_margin_start(16);
+        view.set_margin_end(16);
 
-        let root = gtk4::ScrolledWindow::new();
-        root.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let load_more_holder = gtk4::Box::new(Orientation::Vertical, 0);
+        let empty_holder = gtk4::Box::new(Orientation::Vertical, 0);
+        empty_holder.set_vexpand(true);
+        let messages_box = gtk4::Box::new(Orientation::Vertical, 10);
+        let pending_box = gtk4::Box::new(Orientation::Vertical, 10);
+
+        view.append(&load_more_holder);
+        view.append(&empty_holder);
+        view.append(&messages_box);
+        view.append(&pending_box);
+
+        let clamp = libadwaita::Clamp::new();
+        clamp.set_maximum_size(840);
+        clamp.set_tightening_threshold(720);
+        clamp.set_child(Some(&view));
+
+        let scroll = gtk4::ScrolledWindow::new();
+        scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        scroll.set_vexpand(true);
+        scroll.set_hexpand(true);
+        scroll.set_child(Some(&clamp));
+
+        let jump_button = gtk4::Button::with_label("↓ 回到底部");
+        jump_button.add_css_class("suggested-action");
+        jump_button.add_css_class("scroll-bottom-fab");
+        jump_button.set_halign(Align::End);
+        jump_button.set_valign(Align::End);
+        jump_button.set_margin_end(20);
+        jump_button.set_margin_bottom(14);
+        jump_button.set_visible(false);
+
+        let root = gtk4::Overlay::new();
         root.set_vexpand(true);
         root.set_hexpand(true);
-        root.set_child(Some(&view));
+        root.set_child(Some(&scroll));
+        root.add_overlay(&jump_button);
+
+        let stick_to_bottom = Rc::new(Cell::new(true));
+        let programmatic_scroll = Rc::new(Cell::new(false));
+
+        // Track user scroll position so we never force-scroll while the user
+        // is reading earlier messages.
+        let vadj = scroll.vadjustment();
+        {
+            let stick = stick_to_bottom.clone();
+            let prog = programmatic_scroll.clone();
+            let jump = jump_button.clone();
+            vadj.connect_value_changed(move |adj| {
+                if prog.get() {
+                    return;
+                }
+                let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                let dist = (max_val - adj.value()).max(0.0);
+                let near_bottom = dist <= 72.0;
+                stick.set(near_bottom);
+                jump.set_visible(!near_bottom && max_val > 120.0);
+            });
+        }
+        {
+            let stick = stick_to_bottom.clone();
+            let prog = programmatic_scroll.clone();
+            let jump = jump_button.clone();
+            vadj.connect_upper_notify(move |adj| {
+                let max_val = (adj.upper() - adj.page_size()).max(0.0);
+                if stick.get() {
+                    prog.set(true);
+                    adj.set_value(max_val);
+                    prog.set(false);
+                    jump.set_visible(false);
+                } else {
+                    let dist = (max_val - adj.value()).max(0.0);
+                    jump.set_visible(dist > 72.0 && max_val > 120.0);
+                }
+            });
+        }
+        {
+            let adj = vadj.clone();
+            let stick = stick_to_bottom.clone();
+            let prog = programmatic_scroll.clone();
+            let jump = jump_button.clone();
+            jump_button.connect_clicked(move |_| {
+                stick.set(true);
+                let target = (adj.upper() - adj.page_size()).max(0.0);
+                prog.set(true);
+                adj.set_value(target);
+                prog.set(false);
+                jump.set_visible(false);
+            });
+        }
 
         Self {
             root,
-            view,
+            scroll,
+            load_more_holder,
+            messages_box,
+            pending_box,
+            empty_holder,
+            jump_button,
             ctx,
             callbacks,
-            fingerprint: RefCell::new(String::new()),
+            context_key: RefCell::new(String::new()),
+            load_more_digest: RefCell::new(String::new()),
+            rows: RefCell::new(Vec::new()),
+            pending_rows: RefCell::new(Vec::new()),
             expanded: Rc::new(RefCell::new(HashSet::new())),
             question_first_seen: Rc::new(RefCell::new(HashMap::new())),
             countdowns: Rc::new(RefCell::new(Vec::new())),
+            countdown_timer_active: Rc::new(Cell::new(false)),
+            smooth_timer_active: Rc::new(Cell::new(false)),
+            active_live: Rc::new(RefCell::new(None)),
+            stick_to_bottom,
+            programmatic_scroll,
         }
     }
 
-    /// Rebuild only when the snapshot digest changed.
+    /// Incrementally reconcile visible messages, load-older button and pending
+    /// cards without destroying unchanged widgets.
     pub fn refresh(&self, draft_mode: bool, scope_label: &str) {
         let store = &self.ctx.store;
         let active = store.active_session_id();
@@ -115,96 +260,380 @@ impl MessageList {
                 .collect()
         };
 
-        let digest = format!(
-            "{}|older={}|nomore={}",
-            build_digest(draft_mode, scope_label, &active, &messages, &approvals, &questions),
-            self.ctx.store.is_loading_older(),
-            self.ctx.store.no_more_history(),
+        let ctx_key = format!(
+            "{}|{}|{}",
+            if draft_mode { "draft" } else { "chat" },
+            active.as_deref().unwrap_or(""),
+            scope_label
         );
-        if *self.fingerprint.borrow() == digest {
+        let session_switched = *self.context_key.borrow() != ctx_key;
+        if session_switched {
+            self.context_key.replace(ctx_key);
+            self.clear_all_rows();
+            self.stick_to_bottom.set(true);
+            self.jump_button.set_visible(false);
+        }
+
+        let show_empty = draft_mode
+            || (messages.is_empty() && approvals.is_empty() && questions.is_empty());
+        if show_empty {
+            self.clear_all_rows();
+            clear_box(&self.load_more_holder);
+            self.load_more_digest.replace(String::new());
+            if self.empty_holder.first_child().is_none() || session_switched {
+                clear_box(&self.empty_holder);
+                self.empty_holder
+                    .append(&self.empty_state(draft_mode, scope_label));
+            }
+            self.empty_holder.set_visible(true);
             return;
         }
-        self.fingerprint.replace(digest);
 
-        self.rebuild(draft_mode, scope_label, &messages, &approvals, &questions);
+        if self.empty_holder.is_visible() {
+            clear_box(&self.empty_holder);
+            self.empty_holder.set_visible(false);
+        }
+
+        self.refresh_load_more(draft_mode);
+        self.reconcile_messages(&messages);
+        self.reconcile_pending(&approvals, &questions);
+
+        if session_switched {
+            self.scroll_to_bottom_if_stuck();
+        }
     }
 
-    fn rebuild(
-        &self,
-        draft_mode: bool,
-        scope_label: &str,
-        messages: &[CopilotMessage],
-        approvals: &[PendingApproval],
-        questions: &[PendingQuestion],
-    ) {
-        while let Some(child) = self.view.first_child() {
-            self.view.remove(&child);
-        }
+    fn clear_all_rows(&self) {
+        clear_box(&self.messages_box);
+        clear_box(&self.pending_box);
+        self.rows.borrow_mut().clear();
+        self.pending_rows.borrow_mut().clear();
         self.countdowns.borrow_mut().clear();
+        self.active_live.replace(None);
+    }
 
-        let show_empty = draft_mode || (messages.is_empty() && approvals.is_empty() && questions.is_empty());
-        if show_empty {
-            self.view.append(&self.empty_state(draft_mode, scope_label));
+    fn refresh_load_more(&self, draft_mode: bool) {
+        let show = !draft_mode && !self.ctx.store.no_more_history();
+        let loading = self.ctx.store.is_loading_older();
+        let digest = format!("{show}:{loading}");
+        if *self.load_more_digest.borrow() == digest {
             return;
         }
-
-        if !draft_mode && !self.ctx.store.no_more_history() {
-            let load_more = gtk4::Button::with_label(if self.ctx.store.is_loading_older() {
+        self.load_more_digest.replace(digest);
+        clear_box(&self.load_more_holder);
+        if show {
+            let load_more = gtk4::Button::with_label(if loading {
                 "正在加载更早消息…"
             } else {
                 "加载更早的消息"
             });
             load_more.add_css_class("flat");
             load_more.set_halign(Align::Center);
-            load_more.set_sensitive(!self.ctx.store.is_loading_older());
+            load_more.set_sensitive(!loading);
             let on_load_older = self.callbacks.on_load_older.clone();
             load_more.connect_clicked(move |_| on_load_older());
-            self.view.append(&load_more);
+            self.load_more_holder.append(&load_more);
+        }
+    }
+
+    fn reconcile_messages(&self, messages: &[CopilotMessage]) {
+        let mut rows = self.rows.borrow_mut();
+
+        // Fast path: check if existing rows form a prefix with matching IDs.
+        let prefix_matches = rows.len() <= messages.len()
+            && rows
+                .iter()
+                .zip(messages.iter())
+                .all(|(row, msg)| row.id == msg.id);
+
+        if !prefix_matches {
+            // Preserve scroll distance from bottom when older messages are
+            // prepended at the top.
+            let adj = self.scroll.vadjustment();
+            let old_from_bottom = (adj.upper() - adj.value()).max(0.0);
+            let was_stuck = self.stick_to_bottom.get();
+
+            // Rebuild message list cleanly while reusing nothing stale.
+            clear_box(&self.messages_box);
+            rows.clear();
+            self.active_live.replace(None);
+
+            for message in messages {
+                let row = self.build_message_row(message);
+                self.messages_box.append(&row.widget);
+                if let Some(live) = &row.live {
+                    if message.streaming {
+                        self.active_live.replace(Some(live.clone()));
+                    }
+                }
+                rows.push(row);
+            }
+
+            if !was_stuck {
+                let prog = self.programmatic_scroll.clone();
+                let adj = adj.clone();
+                glib::idle_add_local_once(move || {
+                    let target = (adj.upper() - old_from_bottom).max(0.0);
+                    prog.set(true);
+                    adj.set_value(target);
+                    prog.set(false);
+                });
+            }
+            drop(rows);
+            self.ensure_smooth_timer();
+            return;
         }
 
-        for message in messages {
-            let widget = match message.role {
-                MessageRole::User => self.user_bubble(message),
-                MessageRole::Assistant => self.assistant_bubble(message),
-                MessageRole::Tool => self.tool_row(message),
-            };
-            self.view.append(&widget);
+        // Prefix matches: update only rows whose digest changed (in-place for
+        // live assistant bubbles!), then append any brand-new tail messages.
+        let mut live_found: Option<Rc<AssistantLiveHandles>> = None;
+        for (idx, message) in messages.iter().enumerate() {
+            let digest = message_digest(message);
+            if idx < rows.len() {
+                if rows[idx].digest == digest {
+                    if message.streaming {
+                        if let Some(live) = &rows[idx].live {
+                            live_found = Some(live.clone());
+                        }
+                    }
+                    continue;
+                }
+                if message.role == MessageRole::Assistant {
+                    if let Some(live) = rows[idx].live.clone() {
+                        self.update_assistant_live(&live, message);
+                        rows[idx].digest = digest;
+                        if message.streaming {
+                            live_found = Some(live);
+                        }
+                        continue;
+                    }
+                }
+                // Non-streaming role changed (e.g. tool finished or rating toggled):
+                // replace just this one row in-place.
+                let replacement = self.build_message_row(message);
+                let prev_sibling = rows[idx].widget.prev_sibling();
+                self.messages_box.remove(&rows[idx].widget);
+                self.messages_box
+                    .insert_child_after(&replacement.widget, prev_sibling.as_ref());
+                if message.streaming {
+                    if let Some(live) = &replacement.live {
+                        live_found = Some(live.clone());
+                    }
+                }
+                rows[idx] = replacement;
+            } else {
+                let new_row = self.build_message_row(message);
+                self.messages_box.append(&new_row.widget);
+                if message.streaming {
+                    if let Some(live) = &new_row.live {
+                        live_found = Some(live.clone());
+                    }
+                }
+                rows.push(new_row);
+            }
         }
+
+        self.active_live.replace(live_found);
+        drop(rows);
+        self.ensure_smooth_timer();
+        self.scroll_to_bottom_if_stuck();
+    }
+
+    fn reconcile_pending(
+        &self,
+        approvals: &[PendingApproval],
+        questions: &[PendingQuestion],
+    ) {
+        let mut desired: Vec<(String, String)> = Vec::with_capacity(approvals.len() + questions.len());
+        for a in approvals {
+            desired.push((
+                format!("ap:{}", a.approval_id),
+                format!(
+                    "{}:{}:{}",
+                    a.tool_name,
+                    a.waiter_dead,
+                    a.risk_level.as_deref().unwrap_or("")
+                ),
+            ));
+        }
+        for q in questions {
+            desired.push((
+                format!("q:{}", q.question_id),
+                format!("{}:{}", q.questions.len(), q.timeout_seconds.unwrap_or(0.0)),
+            ));
+        }
+
+        let unchanged = {
+            let existing = self.pending_rows.borrow();
+            existing.len() == desired.len()
+                && existing
+                    .iter()
+                    .zip(desired.iter())
+                    .all(|(row, (k, d))| row.key == *k && row.digest == *d)
+        };
+        if unchanged {
+            return;
+        }
+
+        clear_box(&self.pending_box);
+        self.pending_rows.borrow_mut().clear();
+        self.countdowns.borrow_mut().clear();
+
+        let mut next_rows = Vec::with_capacity(desired.len());
         for approval in approvals {
-            self.view.append(&self.approval_card(approval));
+            let widget = self.approval_card(approval);
+            self.pending_box.append(&widget);
+            next_rows.push(RenderedPending {
+                key: format!("ap:{}", approval.approval_id),
+                digest: format!(
+                    "{}:{}:{}",
+                    approval.tool_name,
+                    approval.waiter_dead,
+                    approval.risk_level.as_deref().unwrap_or("")
+                ),
+            });
         }
         for question in questions {
-            self.view.append(&self.question_card(question));
+            let widget = self.question_card(question);
+            self.pending_box.append(&widget);
+            next_rows.push(RenderedPending {
+                key: format!("q:{}", question.question_id),
+                digest: format!(
+                    "{}:{}",
+                    question.questions.len(),
+                    question.timeout_seconds.unwrap_or(0.0)
+                ),
+            });
         }
+        *self.pending_rows.borrow_mut() = next_rows;
+        self.ensure_countdown_timer();
+        self.scroll_to_bottom_if_stuck();
+    }
 
-        let adjustment = self.root.vadjustment();
-        glib::idle_add_local_once(move || {
-            let target = (adjustment.upper() - adjustment.page_size()).max(0.0);
-            adjustment.set_value(target);
+    fn ensure_smooth_timer(&self) {
+        if self.active_live.borrow().is_none() || self.smooth_timer_active.get() {
+            return;
+        }
+        self.smooth_timer_active.set(true);
+        let active_live = self.active_live.clone();
+        let flag = self.smooth_timer_active.clone();
+        let on_notice = self.callbacks.on_notice.clone();
+        glib::timeout_add_local(Duration::from_millis(33), move || {
+            let maybe_live = active_live.borrow().clone();
+            let Some(live) = maybe_live else {
+                flag.set(false);
+                return glib::ControlFlow::Break;
+            };
+            let target = live.target_text.borrow().clone();
+            let current = live.rendered_text.borrow().clone();
+            if current == target {
+                if !live.streaming.get() {
+                    active_live.replace(None);
+                    flag.set(false);
+                    return glib::ControlFlow::Break;
+                }
+                return glib::ControlFlow::Continue;
+            }
+            let next = if live.streaming.get() {
+                smooth_stream::next_visible(&target, &current).to_string()
+            } else {
+                target.clone()
+            };
+            if next != current {
+                live.rendered_text.replace(next.clone());
+                let citations = live.citations.borrow().clone();
+                render_markdown_into(
+                    &live.content_box,
+                    &next,
+                    &citations,
+                    live.streaming.get(),
+                    &on_notice,
+                );
+            }
+            if !live.streaming.get() && *live.rendered_text.borrow() == target {
+                active_live.replace(None);
+                flag.set(false);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
         });
     }
 
-    /// Per-tick countdown refresh; touches labels only, never rebuilds cards.
-    pub fn tick(&self) {
-        let now = Instant::now();
-        for countdown in self.countdowns.borrow().iter() {
-            if countdown.deadline > now {
-                let remaining = (countdown.deadline - now).as_secs().max(1);
-                countdown
-                    .label
-                    .set_text(&format!("{}剩余 {remaining} 秒", countdown.prefix));
-            } else {
-                countdown.label.set_text(&countdown.expired_text);
+    fn ensure_countdown_timer(&self) {
+        if self.countdowns.borrow().is_empty() || self.countdown_timer_active.get() {
+            return;
+        }
+        self.countdown_timer_active.set(true);
+        let countdowns = self.countdowns.clone();
+        let flag = self.countdown_timer_active.clone();
+        glib::timeout_add_seconds_local(1, move || {
+            let list = countdowns.borrow();
+            if list.is_empty() {
+                flag.set(false);
+                return glib::ControlFlow::Break;
             }
+            let now = Instant::now();
+            for countdown in list.iter() {
+                if countdown.deadline > now {
+                    let remaining = (countdown.deadline - now).as_secs().max(1);
+                    countdown
+                        .label
+                        .set_text(&format!("{}剩余 {remaining} 秒", countdown.prefix));
+                } else {
+                    countdown.label.set_text(&countdown.expired_text);
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn scroll_to_bottom_if_stuck(&self) {
+        if !self.stick_to_bottom.get() {
+            return;
+        }
+        let adjustment = self.scroll.vadjustment();
+        let prog = self.programmatic_scroll.clone();
+        glib::idle_add_local_once(move || {
+            let target = (adjustment.upper() - adjustment.page_size()).max(0.0);
+            prog.set(true);
+            adjustment.set_value(target);
+            prog.set(false);
+        });
+    }
+
+    fn build_message_row(&self, message: &CopilotMessage) -> RenderedRow {
+        let digest = message_digest(message);
+        match message.role {
+            MessageRole::User => RenderedRow {
+                id: message.id.clone(),
+                digest,
+                widget: self.user_bubble(message),
+                live: None,
+            },
+            MessageRole::Assistant => {
+                let (widget, live) = self.assistant_bubble(message);
+                RenderedRow {
+                    id: message.id.clone(),
+                    digest,
+                    widget,
+                    live: Some(live),
+                }
+            }
+            MessageRole::Tool => RenderedRow {
+                id: message.id.clone(),
+                digest,
+                widget: self.tool_row(message),
+                live: None,
+            },
         }
     }
 
     fn empty_state(&self, draft_mode: bool, scope_label: &str) -> gtk4::Widget {
-        let box_ = gtk4::Box::new(Orientation::Vertical, 8);
+        let box_ = gtk4::Box::new(Orientation::Vertical, 10);
         box_.set_halign(Align::Center);
         box_.set_valign(Align::Center);
         box_.set_vexpand(true);
-        box_.set_margin_top(80);
+        box_.set_margin_top(96);
         let title = if draft_mode {
             format!("在「{scope_label}」中开始新对话")
         } else {
@@ -215,7 +644,7 @@ impl MessageList {
         title_label.set_wrap(true);
         title_label.set_justify(gtk4::Justification::Center);
         let hint = gtk4::Label::new(Some(
-            "输入问题后按 Ctrl+Enter 发送 · @ 引用材料 · / 使用命令与技能",
+            "Ctrl+Enter 发送 · Enter 换行 · @ 引用材料 · / 命令与技能 · 支持拖放附件与粘贴图片",
         ));
         hint.add_css_class("dim-label");
         hint.set_wrap(true);
@@ -286,17 +715,21 @@ impl MessageList {
         bubble.upcast()
     }
 
-    // MARK: - Assistant bubble
+    // MARK: - Assistant bubble (incremental live updates)
 
-    fn assistant_bubble(&self, message: &CopilotMessage) -> gtk4::Widget {
+    fn assistant_bubble(&self, message: &CopilotMessage) -> (gtk4::Widget, Rc<AssistantLiveHandles>) {
         let bubble = gtk4::Box::new(Orientation::Vertical, 6);
         bubble.add_css_class("bubble-assistant");
-        bubble.set_halign(Align::Start);
-        bubble.set_margin_end(80);
+        bubble.set_halign(Align::Fill);
+        bubble.set_margin_end(40);
         bubble.set_hexpand(true);
 
         let mut header_parts: Vec<String> = Vec::new();
-        if let Some(agent) = message.agent_kind.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(agent) = message
+            .agent_kind
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
             header_parts.push(agent.to_string());
         }
         if let Some(model) = message.model.as_deref().filter(|value| !value.is_empty()) {
@@ -309,124 +742,158 @@ impl MessageList {
             bubble.append(&header);
         }
 
-        if !message.thinking.is_empty() || message.streaming {
-            if !message.thinking.is_empty() {
-                let key = format!("thinking:{}", message.id);
-                let thinking_label = gtk4::Label::new(Some(&message.thinking));
-                thinking_label.add_css_class("thinking-text");
-                thinking_label.set_wrap(true);
-                thinking_label.set_selectable(true);
-                thinking_label.set_xalign(0.0);
-                thinking_label.set_max_width_chars(80);
-                let expander = gtk4::Expander::new(Some("思考过程"));
-                expander.set_child(Some(&thinking_label));
-                expander.set_expanded(self.expanded.borrow().contains(&key));
-                {
-                    let expanded = self.expanded.clone();
-                    let key = key.clone();
-                    expander.connect_expanded_notify(move |expander| {
-                        if expander.is_expanded() {
-                            expanded.borrow_mut().insert(key.clone());
-                        } else {
-                            expanded.borrow_mut().remove(&key);
-                        }
-                    });
+        // Collapsible thinking block.
+        let thinking_box = gtk4::Box::new(Orientation::Vertical, 0);
+        let thinking_key = format!("thinking:{}", message.id);
+        let thinking_label = gtk4::Label::new(Some(&message.thinking));
+        thinking_label.add_css_class("thinking-text");
+        thinking_label.set_wrap(true);
+        thinking_label.set_selectable(true);
+        thinking_label.set_xalign(0.0);
+        thinking_label.set_max_width_chars(88);
+        let thinking_expander = gtk4::Expander::new(Some("思考过程"));
+        thinking_expander.set_child(Some(&thinking_label));
+        thinking_expander.set_expanded(self.expanded.borrow().contains(&thinking_key));
+        {
+            let expanded = self.expanded.clone();
+            let key = thinking_key;
+            thinking_expander.connect_expanded_notify(move |expander| {
+                if expander.is_expanded() {
+                    expanded.borrow_mut().insert(key.clone());
+                } else {
+                    expanded.borrow_mut().remove(&key);
                 }
-                bubble.append(&expander);
-            }
+            });
         }
+        thinking_box.append(&thinking_expander);
+        thinking_box.set_visible(!message.thinking.is_empty());
+        bubble.append(&thinking_box);
 
-        let content_box = gtk4::Box::new(Orientation::Vertical, 4);
-        if message.content.is_empty() {
-            let placeholder = if message.streaming { "…" } else { "（无回复内容）" };
-            let label = gtk4::Label::new(Some(placeholder));
-            label.add_css_class("dim-label");
-            label.set_xalign(0.0);
-            content_box.append(&label);
-        } else if !message.citations.is_empty() {
-            let known: HashSet<i32> = message.citations.iter().map(|c| c.cite_no).collect();
-            let markup = citation_markup(&message.content, &known);
-            let label = gtk4::Label::new(None);
-            label.set_markup(&markup);
-            label.set_wrap(true);
-            label.set_selectable(true);
-            label.set_xalign(0.0);
-            label.set_halign(Align::Fill);
-            label.set_max_width_chars(80);
-            {
-                let citations = message.citations.clone();
-                label.connect_activate_link(move |widget, uri| {
-                    let cite_no = uri
-                        .strip_prefix("fachuan-citation://cite/")
-                        .and_then(|raw| raw.parse::<i32>().ok());
-                    if let Some(cite_no) = cite_no {
-                        if let Some(citation) =
-                            citations.iter().find(|citation| citation.cite_no == cite_no)
-                        {
-                            show_citation_popover(widget.upcast_ref::<gtk4::Widget>(), citation);
-                        }
-                    }
-                    glib::Propagation::Stop
-                });
-            }
-            content_box.append(&label);
+        let content_box = gtk4::Box::new(Orientation::Vertical, 6);
+        let initial_visible = if message.streaming {
+            smooth_stream::next_visible(&message.content, "").to_string()
         } else {
-            let label = gtk4::Label::new(Some(&message.content));
-            label.set_wrap(true);
-            label.set_selectable(true);
-            label.set_xalign(0.0);
-            label.set_halign(Align::Fill);
-            label.set_max_width_chars(80);
-            content_box.append(&label);
-        }
+            message.content.clone()
+        };
+        render_markdown_into(
+            &content_box,
+            &initial_visible,
+            &message.citations,
+            message.streaming,
+            &self.callbacks.on_notice,
+        );
         bubble.append(&content_box);
 
-        if !message.citations.is_empty() {
-            let citation_box = gtk4::Box::new(Orientation::Vertical, 2);
-            citation_box.set_margin_top(2);
-            for citation in &message.citations {
-                citation_box.append(&self.citation_chip(citation));
+        let citations_box = gtk4::Box::new(Orientation::Vertical, 2);
+        citations_box.set_margin_top(2);
+        self.fill_citations(&citations_box, &message.citations);
+        bubble.append(&citations_box);
+
+        let marks_label = gtk4::Label::new(None);
+        marks_label.add_css_class("dim-label");
+        marks_label.set_xalign(0.0);
+        marks_label.set_wrap(true);
+        update_marks_label(&marks_label, message);
+        bubble.append(&marks_label);
+
+        let actions_box = gtk4::Box::new(Orientation::Horizontal, 0);
+        if !message.streaming {
+            actions_box.append(&self.assistant_actions(message));
+        }
+        actions_box.set_visible(!message.streaming);
+        bubble.append(&actions_box);
+
+        let handles = Rc::new(AssistantLiveHandles {
+            thinking_box,
+            thinking_label,
+            thinking_expander,
+            content_box,
+            citations_box,
+            marks_label,
+            actions_box,
+            rendered_text: RefCell::new(initial_visible),
+            target_text: RefCell::new(message.content.clone()),
+            rendered_thinking: RefCell::new(message.thinking.clone()),
+            citations: RefCell::new(message.citations.clone()),
+            streaming: Cell::new(message.streaming),
+        });
+
+        (bubble.upcast(), handles)
+    }
+
+    fn update_assistant_live(&self, live: &AssistantLiveHandles, message: &CopilotMessage) {
+        if *live.rendered_thinking.borrow() != message.thinking {
+            live.rendered_thinking.replace(message.thinking.clone());
+            live.thinking_label.set_text(&message.thinking);
+            live.thinking_box.set_visible(!message.thinking.is_empty());
+            if message.streaming && !message.thinking.is_empty() && message.content.is_empty() {
+                live.thinking_expander.set_label(Some("正在思考…"));
+            } else {
+                live.thinking_expander.set_label(Some("思考过程"));
             }
-            bubble.append(&citation_box);
         }
 
-        let mut marks: Vec<String> = Vec::new();
-        if message.streaming {
-            marks.push("生成中…".to_string());
+        let citations_changed = live.citations.borrow().len() != message.citations.len();
+        if citations_changed {
+            live.citations.replace(message.citations.clone());
+            self.fill_citations(&live.citations_box, &message.citations);
         }
-        if message.failed {
-            marks.push("失败".to_string());
-        }
-        if message.truncated {
-            marks.push("已截断".to_string());
-        }
-        if let Some(reason) = message
-            .finish_reason
-            .as_deref()
-            .filter(|value| !value.is_empty() && *value != "ok")
-        {
-            marks.push(format!("结束：{reason}"));
-        }
-        if !marks.is_empty() {
-            let mark_label = gtk4::Label::new(Some(&marks.join(" · ")));
-            mark_label.add_css_class("dim-label");
-            mark_label.set_xalign(0.0);
-            mark_label.set_wrap(true);
-            bubble.append(&mark_label);
-        }
+
+        let was_streaming = live.streaming.replace(message.streaming);
+        live.target_text.replace(message.content.clone());
 
         if !message.streaming {
-            bubble.append(&self.assistant_actions(message));
+            // Stream settled: flush full final Markdown immediately.
+            let needs_final = *live.rendered_text.borrow() != message.content
+                || was_streaming
+                || citations_changed;
+            if needs_final {
+                live.rendered_text.replace(message.content.clone());
+                render_markdown_into(
+                    &live.content_box,
+                    &message.content,
+                    &message.citations,
+                    false,
+                    &self.callbacks.on_notice,
+                );
+            }
+            clear_box(&live.actions_box);
+            live.actions_box.append(&self.assistant_actions(message));
+            live.actions_box.set_visible(true);
+        } else if live.rendered_text.borrow().is_empty() && !message.content.is_empty() {
+            // First delta arrives: render immediately so TTFT feels instant.
+            let first = smooth_stream::next_visible(&message.content, "").to_string();
+            live.rendered_text.replace(first.clone());
+            render_markdown_into(
+                &live.content_box,
+                &first,
+                &message.citations,
+                true,
+                &self.callbacks.on_notice,
+            );
         }
-        bubble.upcast()
+
+        update_marks_label(&live.marks_label, message);
+    }
+
+    fn fill_citations(&self, container: &gtk4::Box, citations: &[Citation]) {
+        clear_box(container);
+        for citation in citations {
+            container.append(&self.citation_chip(citation));
+        }
+        container.set_visible(!citations.is_empty());
     }
 
     fn citation_chip(&self, citation: &Citation) -> gtk4::Widget {
         let label = format!(
-            "[{}] {} · {}",
+            "[K{}] {} · {}",
             citation.cite_no,
             fachuan_core::citation_view::CitationView::kind_label(&citation.kind),
-            fachuan_core::citation_view::CitationView::location_note(citation.page, citation.clause.as_deref(), &citation.kind)
+            fachuan_core::citation_view::CitationView::location_note(
+                citation.page,
+                citation.clause.as_deref(),
+                &citation.kind
+            )
         );
         let button = gtk4::Button::with_label(&label);
         button.add_css_class("flat");
@@ -462,8 +929,21 @@ impl MessageList {
                 let on_rate = self.callbacks.on_rate.clone();
                 let value = value.to_string();
                 button.connect_clicked(move |button| {
-                    let next = if button.is_active() { value.as_str() } else { "none" };
-                    on_rate(server_id, if next == "up" { "up" } else if next == "down" { "down" } else { "none" });
+                    let next = if button.is_active() {
+                        value.as_str()
+                    } else {
+                        "none"
+                    };
+                    on_rate(
+                        server_id,
+                        if next == "up" {
+                            "up"
+                        } else if next == "down" {
+                            "down"
+                        } else {
+                            "none"
+                        },
+                    );
                 });
                 row.append(button);
             }
@@ -514,7 +994,7 @@ impl MessageList {
             ));
         }
         items.push((
-            "复制".to_string(),
+            "复制 Markdown".to_string(),
             {
                 let text = message.content.clone();
                 let on_notice = self.callbacks.on_notice.clone();
@@ -522,7 +1002,20 @@ impl MessageList {
                 Box::new(move || {
                     popover.popdown();
                     copy_to_clipboard(&text);
-                    on_notice("已复制回答".to_string());
+                    on_notice("已复制 Markdown".to_string());
+                })
+            },
+        ));
+        items.push((
+            "复制纯文本".to_string(),
+            {
+                let text = fachuan_core::plain_text::MarkdownPlainText::render(&message.content);
+                let on_notice = self.callbacks.on_notice.clone();
+                let popover = popover.clone();
+                Box::new(move || {
+                    popover.popdown();
+                    copy_to_clipboard(&text);
+                    on_notice("已复制纯文本".to_string());
                 })
             },
         ));
@@ -617,7 +1110,8 @@ impl MessageList {
     fn tool_row(&self, message: &CopilotMessage) -> gtk4::Widget {
         let state = fachuan_core::tool_view::ToolView::state(message);
         let (state_text, tone) = fachuan_core::tool_view::ToolView::label(state);
-        let short_name = fachuan_core::tool_view::ToolView::short_name(message.tool_name.as_deref());
+        let short_name =
+            fachuan_core::tool_view::ToolView::short_name(message.tool_name.as_deref());
 
         let row = gtk4::Box::new(Orientation::Vertical, 4);
         row.add_css_class("bubble-tool");
@@ -633,12 +1127,14 @@ impl MessageList {
         state_label.add_css_class(tone_css(tone));
         header.append(&state_label);
 
-        let redacted = fachuan_core::tool_redaction::ToolRedaction::redact_args(message.tool_args.as_ref().unwrap_or(&serde_json::Value::Null));
+        let redacted = fachuan_core::tool_redaction::ToolRedaction::redact_args(
+            message.tool_args.as_ref().unwrap_or(&serde_json::Value::Null),
+        );
         if let Some(summary) = fachuan_core::tool_view::ToolView::args_summary(Some(&redacted)) {
             let summary_label = gtk4::Label::new(Some(&summary));
             summary_label.add_css_class("dim-label");
             summary_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            summary_label.set_max_width_chars(40);
+            summary_label.set_max_width_chars(44);
             header.append(&summary_label);
         }
         if let Some(duration) = fachuan_core::tool_view::ToolView::duration_text(message) {
@@ -661,16 +1157,22 @@ impl MessageList {
             }
         }
 
-        // Rewrite diff is shown inline so parameter changes are visible at a glance.
-        if let Some(rewrite) = fachuan_core::diff_model::DiffModel::rewrite_args(message.tool_args.as_ref()) {
-            if let Some(caption) = fachuan_core::tool_view::ToolView::rewrite_outcome(message).map(|o| o.caption()) {
+        if let Some(rewrite) =
+            fachuan_core::diff_model::DiffModel::rewrite_args(message.tool_args.as_ref())
+        {
+            if let Some(caption) =
+                fachuan_core::tool_view::ToolView::rewrite_outcome(message).map(|o| o.caption())
+            {
                 let caption_label = gtk4::Label::new(Some(&caption));
                 caption_label.add_css_class("dim-label");
                 caption_label.set_xalign(0.0);
                 caption_label.set_wrap(true);
                 row.append(&caption_label);
             }
-            let diff = fachuan_core::diff_model::DiffModel::lines(&rewrite.original, &rewrite.replacement);
+            let diff = fachuan_core::diff_model::DiffModel::lines(
+                &rewrite.original,
+                &rewrite.replacement,
+            );
             if !diff.is_empty() {
                 let diff_box = gtk4::Box::new(Orientation::Vertical, 0);
                 for line in diff.iter().take(200) {
@@ -772,7 +1274,9 @@ impl MessageList {
         card.append(&header);
 
         if approval.waiter_dead {
-            let note = gtk4::Label::new(Some("等待者已断开，本次审批可能已失效；仍可提交，以服务端回执为准。"));
+            let note = gtk4::Label::new(Some(
+                "等待者已断开，本次审批可能已失效；仍可提交，以服务端回执为准。",
+            ));
             note.add_css_class("tone-error");
             note.set_wrap(true);
             note.set_xalign(0.0);
@@ -786,7 +1290,8 @@ impl MessageList {
             card.append(&message);
         }
 
-        let redacted = fachuan_core::tool_redaction::ToolRedaction::redact_args(&approval.tool_args);
+        let redacted =
+            fachuan_core::tool_redaction::ToolRedaction::redact_args(&approval.tool_args);
         if let Some(summary) = fachuan_core::tool_view::ToolView::args_summary(Some(&redacted)) {
             let summary_label = gtk4::Label::new(Some(&format!("对象/动作：{summary}")));
             summary_label.add_css_class("dim-label");
@@ -794,8 +1299,8 @@ impl MessageList {
             summary_label.set_wrap(true);
             card.append(&summary_label);
         }
-        let pretty = serde_json::to_string_pretty(&redacted)
-            .unwrap_or_else(|_| redacted.to_string());
+        let pretty =
+            serde_json::to_string_pretty(&redacted).unwrap_or_else(|_| redacted.to_string());
         let pretty = truncate_chars(&pretty, 2000);
         let args_label = gtk4::Label::new(Some(&pretty));
         args_label.add_css_class("code-label");
@@ -851,7 +1356,7 @@ impl MessageList {
                     let tool_name = tool_name.clone();
                     let card_widget = card_widget.clone();
                     crate::dialogs::confirm_dialog(
-                        widget_root(&card_widget),
+                        Some(card_widget),
                         "需要二次确认",
                         &format!("确定同意执行「{tool_name}」？该操作需要二次确认。"),
                         "确认同意",
@@ -879,7 +1384,11 @@ impl MessageList {
         title.add_css_class("heading");
         title.set_xalign(0.0);
         header.append(&title);
-        if let Some(agent) = pending.agent_kind.as_deref().filter(|value| !value.is_empty()) {
+        if let Some(agent) = pending
+            .agent_kind
+            .as_deref()
+            .filter(|value| !value.is_empty())
+        {
             let agent_label = gtk4::Label::new(Some(agent));
             agent_label.add_css_class("dim-label");
             header.append(&agent_label);
@@ -895,7 +1404,13 @@ impl MessageList {
                 .or_insert_with(Instant::now)
                 .to_owned();
             let deadline = first_seen + Duration::from_secs_f64(timeout);
-            let countdown_label = gtk4::Label::new(None);
+            let now = Instant::now();
+            let initial_text = if deadline > now {
+                format!("剩余 {} 秒", (deadline - now).as_secs().max(1))
+            } else {
+                "已超时，仍可补答".to_string()
+            };
+            let countdown_label = gtk4::Label::new(Some(&initial_text));
             countdown_label.add_css_class("dim-label");
             header.append(&countdown_label);
             self.countdowns.borrow_mut().push(Countdown {
@@ -940,8 +1455,10 @@ impl MessageList {
                     option.label.clone()
                 };
                 let check = gtk4::CheckButton::with_label(&label);
-                if let Some(description) =
-                    option.description.as_deref().filter(|value| !value.is_empty())
+                if let Some(description) = option
+                    .description
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
                 {
                     check.set_tooltip_text(Some(description));
                 }
@@ -1042,96 +1559,303 @@ impl MessageList {
     }
 }
 
+// MARK: - Block Markdown renderer
+
+fn render_markdown_into(
+    container: &gtk4::Box,
+    text: &str,
+    citations: &[Citation],
+    streaming: bool,
+    on_notice: &Rc<dyn Fn(String)>,
+) {
+    clear_box(container);
+    if text.is_empty() {
+        let placeholder = if streaming { "…" } else { "（无回复内容）" };
+        let label = gtk4::Label::new(Some(placeholder));
+        label.add_css_class("dim-label");
+        label.set_xalign(0.0);
+        container.append(&label);
+        return;
+    }
+
+    let known: HashSet<i32> = citations.iter().map(|c| c.cite_no).collect();
+    let known_opt = (!known.is_empty()).then_some(&known);
+    let blocks = parse_blocks(text, streaming);
+
+    for block in blocks {
+        match block {
+            MarkdownBlock::Heading { level, text } => {
+                let label = rich_label(&text, known_opt, citations);
+                label.add_css_class(match level {
+                    1 => "md-h1",
+                    2 => "md-h2",
+                    3 => "md-h3",
+                    _ => "md-h4",
+                });
+                container.append(&label);
+            }
+            MarkdownBlock::Paragraph(para) => {
+                let label = rich_label(&para, known_opt, citations);
+                container.append(&label);
+            }
+            MarkdownBlock::Quote(quote) => {
+                let box_ = gtk4::Box::new(Orientation::Vertical, 4);
+                box_.add_css_class("md-quote");
+                let label = rich_label(&quote, known_opt, citations);
+                box_.append(&label);
+                container.append(&box_);
+            }
+            MarkdownBlock::Bullet(items) => {
+                let list = gtk4::Box::new(Orientation::Vertical, 3);
+                for item in items {
+                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                    let bullet = gtk4::Label::new(Some("•"));
+                    bullet.set_yalign(0.0);
+                    let content = rich_label(&item, known_opt, citations);
+                    content.set_hexpand(true);
+                    row.append(&bullet);
+                    row.append(&content);
+                    list.append(&row);
+                }
+                container.append(&list);
+            }
+            MarkdownBlock::Numbered(items) => {
+                let list = gtk4::Box::new(Orientation::Vertical, 3);
+                for (i, item) in items.iter().enumerate() {
+                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                    let num = gtk4::Label::new(Some(&format!("{}.", i + 1)));
+                    num.add_css_class("dim-label");
+                    num.set_yalign(0.0);
+                    let content = rich_label(item, known_opt, citations);
+                    content.set_hexpand(true);
+                    row.append(&num);
+                    row.append(&content);
+                    list.append(&row);
+                }
+                container.append(&list);
+            }
+            MarkdownBlock::Code { language, text } => {
+                container.append(&code_block_widget(&language, &text, on_notice));
+            }
+            MarkdownBlock::Table { header, rows } => {
+                container.append(&table_block_widget(
+                    &header,
+                    &rows,
+                    known_opt,
+                    citations,
+                    on_notice,
+                ));
+            }
+            MarkdownBlock::Divider => {
+                let sep = gtk4::Separator::new(Orientation::Horizontal);
+                sep.set_margin_top(4);
+                sep.set_margin_bottom(4);
+                container.append(&sep);
+            }
+        }
+    }
+}
+
+fn rich_label(
+    text: &str,
+    known: Option<&HashSet<i32>>,
+    citations: &[Citation],
+) -> gtk4::Label {
+    let markup = inline_to_pango_markup(text, known);
+    let label = gtk4::Label::new(None);
+    label.set_markup(&markup);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
+    label.set_selectable(true);
+    label.set_xalign(0.0);
+    label.set_halign(Align::Fill);
+
+    let citations_owned = citations.to_vec();
+    label.connect_activate_link(move |widget, uri| {
+        if let Some(raw_no) = uri.strip_prefix("fachuan-citation://cite/") {
+            if let Ok(cite_no) = raw_no.parse::<i32>() {
+                if let Some(citation) = citations_owned.iter().find(|c| c.cite_no == cite_no) {
+                    show_citation_popover(widget.upcast_ref::<gtk4::Widget>(), citation);
+                }
+            }
+            return glib::Propagation::Stop;
+        }
+        if is_safe_link_href(uri) {
+            let launcher = gtk4::UriLauncher::new(uri);
+            launcher.launch(
+                None::<&gtk4::Window>,
+                None::<&gtk4::gio::Cancellable>,
+                |_| {},
+            );
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Stop
+    });
+    label
+}
+
+fn code_block_widget(
+    language: &str,
+    code: &str,
+    on_notice: &Rc<dyn Fn(String)>,
+) -> gtk4::Widget {
+    let card = gtk4::Box::new(Orientation::Vertical, 0);
+    card.add_css_class("md-code-block");
+
+    let header = gtk4::Box::new(Orientation::Horizontal, 6);
+    header.add_css_class("md-code-header");
+    let lang_label = gtk4::Label::new(Some(if language.trim().is_empty() {
+        "text"
+    } else {
+        language.trim()
+    }));
+    lang_label.add_css_class("dim-label");
+    lang_label.set_xalign(0.0);
+    lang_label.set_hexpand(true);
+    header.append(&lang_label);
+
+    let copy_btn = gtk4::Button::with_label("复制代码");
+    copy_btn.add_css_class("flat");
+    {
+        let code_owned = code.to_string();
+        let on_notice = on_notice.clone();
+        copy_btn.connect_clicked(move |_| {
+            copy_to_clipboard(&code_owned);
+            on_notice("已复制代码".to_string());
+        });
+    }
+    header.append(&copy_btn);
+    card.append(&header);
+
+    let body = gtk4::Label::new(Some(code));
+    body.add_css_class("md-code-body");
+    body.set_xalign(0.0);
+    body.set_yalign(0.0);
+    body.set_selectable(true);
+
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+    scroll.set_child(Some(&body));
+    card.append(&scroll);
+
+    card.upcast()
+}
+
+fn table_block_widget(
+    header: &[String],
+    rows: &[Vec<String>],
+    known: Option<&HashSet<i32>>,
+    citations: &[Citation],
+    on_notice: &Rc<dyn Fn(String)>,
+) -> gtk4::Widget {
+    let wrap = gtk4::Box::new(Orientation::Vertical, 0);
+    wrap.add_css_class("md-table-wrap");
+
+    let bar = gtk4::Box::new(Orientation::Horizontal, 6);
+    bar.add_css_class("md-code-header");
+    let title = gtk4::Label::new(Some(&format!("表格（{} 行）", rows.len())));
+    title.add_css_class("dim-label");
+    title.set_xalign(0.0);
+    title.set_hexpand(true);
+    bar.append(&title);
+
+    let copy_tsv = gtk4::Button::with_label("复制表格");
+    copy_tsv.add_css_class("flat");
+    {
+        let tsv = table_to_tsv(header, rows);
+        let on_notice = on_notice.clone();
+        copy_tsv.connect_clicked(move |_| {
+            copy_to_clipboard(&tsv);
+            on_notice("已复制表格（TSV，可直接粘贴到 Excel）".to_string());
+        });
+    }
+    bar.append(&copy_tsv);
+    wrap.append(&bar);
+
+    let grid = gtk4::Grid::new();
+    grid.set_column_spacing(0);
+    grid.set_row_spacing(0);
+    let col_count = header
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+
+    for col in 0..col_count {
+        let cell_text = header.get(col).map(String::as_str).unwrap_or("");
+        let label = rich_label(cell_text, known, citations);
+        label.add_css_class("md-table-header");
+        label.set_hexpand(true);
+        grid.attach(&label, col as i32, 0, 1, 1);
+    }
+    for (r_idx, row) in rows.iter().enumerate() {
+        for col in 0..col_count {
+            let cell_text = row.get(col).map(String::as_str).unwrap_or("");
+            let label = rich_label(cell_text, known, citations);
+            label.add_css_class("md-table-cell");
+            label.set_hexpand(true);
+            grid.attach(&label, col as i32, (r_idx + 1) as i32, 1, 1);
+        }
+    }
+
+    let scroll = gtk4::ScrolledWindow::new();
+    scroll.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Never);
+    scroll.set_child(Some(&grid));
+    wrap.append(&scroll);
+    wrap.upcast()
+}
+
 // MARK: - Helpers
 
-fn build_digest(
-    draft_mode: bool,
-    scope_label: &str,
-    active: &Option<String>,
-    messages: &[CopilotMessage],
-    approvals: &[PendingApproval],
-    questions: &[PendingQuestion],
-) -> String {
-    let mut out = String::new();
-    out.push_str(if draft_mode { "draft|" } else { "chat|" });
-    out.push_str(scope_label);
-    out.push('|');
-    out.push_str(active.as_deref().unwrap_or(""));
-    for message in messages {
-        out.push_str(&format!(
-            "|{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
-            message.id,
-            message.content.len(),
-            message.thinking.len(),
-            message.streaming,
-            message.failed,
-            message.truncated,
-            message.rating.as_deref().unwrap_or(""),
-            message.finish_reason.as_deref().unwrap_or(""),
-            message.tool_state.map(|state| format!("{state:?}")).unwrap_or_default(),
-            message.tool_ended_at.is_some(),
-            message.citations.len(),
-            message.server_id.unwrap_or(0),
-        ));
+fn clear_box(container: &gtk4::Box) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
     }
-    for approval in approvals {
-        out.push_str(&format!(
-            "|ap:{}:{}:{}:{}",
-            approval.approval_id, approval.tool_name, approval.waiter_dead, approval.risk_level.as_deref().unwrap_or("")
-        ));
-    }
-    for question in questions {
-        out.push_str(&format!("|q:{}:{}", question.question_id, question.questions.len()));
-    }
-    out
 }
 
-fn escape_markup(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for ch in text.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            other => out.push(other),
-        }
+fn update_marks_label(label: &gtk4::Label, message: &CopilotMessage) {
+    let mut marks: Vec<String> = Vec::new();
+    if message.streaming {
+        marks.push("生成中…".to_string());
     }
-    out
+    if message.failed {
+        marks.push("失败".to_string());
+    }
+    if message.truncated {
+        marks.push("已截断".to_string());
+    }
+    if let Some(reason) = message
+        .finish_reason
+        .as_deref()
+        .filter(|value| !value.is_empty() && *value != "ok")
+    {
+        marks.push(format!("结束：{reason}"));
+    }
+    if marks.is_empty() {
+        label.set_visible(false);
+    } else {
+        label.set_text(&marks.join(" · "));
+        label.set_visible(true);
+    }
 }
 
-/// Escape message text and turn known `[Kn]` citations into clickable links.
-fn citation_markup(text: &str, known: &HashSet<i32>) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = String::with_capacity(text.len() + 16);
-    let mut index = 0usize;
-    while index < chars.len() {
-        if chars[index] == '[' && index + 2 < chars.len() && (chars[index + 1] == 'K' || chars[index + 1] == 'k') {
-            let mut end = index + 2;
-            let mut number = String::new();
-            while end < chars.len() && chars[end].is_ascii_digit() && number.len() < 3 {
-                number.push(chars[end]);
-                end += 1;
-            }
-            if !number.is_empty()
-                && end < chars.len()
-                && chars[end] == ']'
-                && number.parse::<i32>().map(|value| known.contains(&value)).unwrap_or(false)
-            {
-                let marker: String = chars[index..=end].iter().collect();
-                out.push_str(&format!(
-                    "<a href=\"fachuan-citation://cite/{number}\">{}</a>",
-                    escape_markup(&marker)
-                ));
-                index = end + 1;
-                continue;
-            }
-        }
-        let mut single = String::new();
-        single.push(chars[index]);
-        out.push_str(&escape_markup(&single));
-        index += 1;
-    }
-    out
+fn message_digest(message: &CopilotMessage) -> String {
+    format!(
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        message.id,
+        message.content.len(),
+        message.thinking.len(),
+        message.streaming,
+        message.failed,
+        message.truncated,
+        message.rating.as_deref().unwrap_or(""),
+        message.finish_reason.as_deref().unwrap_or(""),
+        message
+            .tool_state
+            .map(|state| format!("{state:?}"))
+            .unwrap_or_default(),
+        message.tool_ended_at.is_some(),
+        message.citations.len(),
+        message.server_id.unwrap_or(0),
+    )
 }
 
 fn show_citation_popover(anchor: &gtk4::Widget, citation: &Citation) {
@@ -1149,7 +1873,11 @@ fn show_citation_popover(anchor: &gtk4::Widget, citation: &Citation) {
     header.set_wrap(true);
     header.set_xalign(0.0);
     content.append(&header);
-    if let Some(text) = citation.text.as_deref().filter(|value| !value.trim().is_empty()) {
+    if let Some(text) = citation
+        .text
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
         let body = gtk4::Label::new(Some(&truncate_chars(text, 400)));
         body.set_wrap(true);
         body.set_selectable(true);
@@ -1216,11 +1944,6 @@ pub fn popup_menu_at(
     popover.popup();
 }
 
-/// Walk up to the toplevel window for transient dialogs.
-fn widget_root(widget: &gtk4::Widget) -> Option<gtk4::Window> {
-    widget.root().and_downcast::<gtk4::Window>()
-}
-
 fn tone_css(tone: fachuan_core::tool_view::ToolStateTone) -> &'static str {
     match tone {
         fachuan_core::tool_view::ToolStateTone::Muted => "tone-muted",
@@ -1232,7 +1955,11 @@ fn tone_css(tone: fachuan_core::tool_view::ToolStateTone) -> &'static str {
 
 fn citation_headline(citation: &Citation) -> String {
     let kind = fachuan_core::citation_view::CitationView::kind_label(&citation.kind);
-    let location = fachuan_core::citation_view::CitationView::location_note(citation.page, citation.clause.as_deref(), &citation.kind);
+    let location = fachuan_core::citation_view::CitationView::location_note(
+        citation.page,
+        citation.clause.as_deref(),
+        &citation.kind,
+    );
     format!("[{kind}] {} · {location}", citation.name)
 }
 

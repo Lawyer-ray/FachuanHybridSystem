@@ -1,9 +1,11 @@
-//! Native Bot tab: orchestrates the session sidebar, message list and composer,
-//! owns the draft state, and executes store/API actions.
+//! Native Bot tab: `AdwOverlaySplitView` hosting the session sidebar, incremental
+//! message list and modern composer. Uses `Weak<BotTabInner>` in child callbacks
+//! (no reference cycles) and `glib::spawn_future_local` (no polling).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::ops::Deref;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use fachuan_core::{
@@ -12,6 +14,7 @@ use fachuan_core::{
 };
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
+use libadwaita::prelude::*;
 
 use crate::app::AppContext;
 use crate::composer::{Composer, ComposerCallbacks};
@@ -24,10 +27,7 @@ use crate::session_sidebar::{SessionSidebar, SidebarCallbacks};
 use crate::skill_drawer;
 use crate::task_center;
 
-const SIDEBAR_WIDTH: i32 = 304;
-
-/// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via
-/// callbacks).
+/// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via callbacks).
 #[derive(Clone)]
 pub struct BotState {
     pub selected_scope: SessionScope,
@@ -44,9 +44,6 @@ pub struct BotState {
     pub archived_expanded: bool,
 }
 
-/// Composer run-config (backend / model / thinking level / background toggle).
-/// Text, quote, mentions and attachments live in the core `DraftBook` (the
-/// single source of truth) and are read back with `AppliedDraft::from_store`.
 #[derive(Clone, Default)]
 pub struct DraftState {
     pub backend: String,
@@ -55,8 +52,6 @@ pub struct DraftState {
     pub background: bool,
 }
 
-/// Snapshot of the core draft text for the current selection (chips are read
-/// straight from the store by the composer).
 #[derive(Clone, Default)]
 pub struct AppliedDraft {
     pub text: String,
@@ -89,22 +84,12 @@ impl BotState {
     }
 }
 
-/// Results of async actions that need to touch GTK widgets on the main thread.
-#[allow(dead_code)]
 enum BotOutcome {
     Notice(String),
-    ClearComposer,
-    Sent {
-        session_id: String,
-        scope: SessionScope,
-        notice: Option<String>,
-    },
-    Failed(String),
 }
 
-#[derive(Clone)]
-pub struct BotTab {
-    pub root: gtk4::Paned,
+pub struct BotTabInner {
+    pub root: libadwaita::OverlaySplitView,
     ctx: Arc<AppContext>,
     window: libadwaita::ApplicationWindow,
     state: Rc<RefCell<BotState>>,
@@ -113,37 +98,44 @@ pub struct BotTab {
     composer: Composer,
     title_label: gtk4::Label,
     streaming_box: gtk4::Box,
-    notice_label: gtk4::Label,
-    notice_generation: Rc<RefCell<u64>>,
-    approval_dialog: Rc<RefCell<Option<(String, gtk4::Window)>>>,
-    question_dialog: Rc<RefCell<Option<(String, gtk4::Window)>>>,
-    cached_title: Rc<RefCell<String>>,
+    approval_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
+    question_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
+    cached_title: RefCell<String>,
     outcome_tx: async_channel::Sender<BotOutcome>,
-    outcome_rx: async_channel::Receiver<BotOutcome>,
 }
 
-fn bot_cb<T: 'static>(
-    slot: &Rc<RefCell<Option<BotTab>>>,
+#[derive(Clone)]
+pub struct BotTab {
+    inner: Rc<BotTabInner>,
+}
+
+impl Deref for BotTab {
+    type Target = BotTabInner;
+    fn deref(&self) -> &BotTabInner {
+        &self.inner
+    }
+}
+
+fn weak_cb<T: 'static>(
+    slot: &Rc<RefCell<Weak<BotTabInner>>>,
     handler: impl Fn(&BotTab, T) + 'static,
 ) -> Rc<dyn Fn(T)> {
     let slot = slot.clone();
     Rc::new(move |value: T| {
-        let bot = slot.borrow().clone();
-        if let Some(bot) = bot {
-            handler(&bot, value);
+        if let Some(inner) = slot.borrow().upgrade() {
+            handler(&BotTab { inner }, value);
         }
     })
 }
 
-fn bot_cb0(
-    slot: &Rc<RefCell<Option<BotTab>>>,
+fn weak_cb0(
+    slot: &Rc<RefCell<Weak<BotTabInner>>>,
     handler: impl Fn(&BotTab) + 'static,
 ) -> Rc<dyn Fn()> {
     let slot = slot.clone();
     Rc::new(move || {
-        let bot = slot.borrow().clone();
-        if let Some(bot) = bot {
-            handler(&bot);
+        if let Some(inner) = slot.borrow().upgrade() {
+            handler(&BotTab { inner });
         }
     })
 }
@@ -151,23 +143,22 @@ fn bot_cb0(
 impl BotTab {
     pub fn clear_action_message(&self) {
         self.ctx.store.dismiss_error();
-        self.notice_label.set_text("");
-        self.notice_label.set_visible(false);
     }
 
     pub fn new(window: &libadwaita::ApplicationWindow, ctx: Arc<AppContext>) -> Self {
         let state = Rc::new(RefCell::new(BotState::new()));
-        let slot: Rc<RefCell<Option<BotTab>>> = Rc::new(RefCell::new(None));
+        let slot: Rc<RefCell<Weak<BotTabInner>>> = Rc::new(RefCell::new(Weak::new()));
         let (outcome_tx, outcome_rx) = async_channel::unbounded::<BotOutcome>();
 
-        let root = gtk4::Paned::new(Orientation::Horizontal);
-        root.set_position(SIDEBAR_WIDTH);
-        root.set_resize_start_child(false);
-        root.set_shrink_start_child(false);
+        let root = libadwaita::OverlaySplitView::new();
+        root.set_min_sidebar_width(268.0);
+        root.set_max_sidebar_width(356.0);
+        root.set_sidebar_width_fraction(0.24);
+        root.set_show_sidebar(ctx.settings.borrow().sidebar_visible);
         root.set_hexpand(true);
         root.set_vexpand(true);
 
-        // Chat column: session bar + notice + messages + composer.
+        // Chat column: session bar + messages + composer.
         let chat_column = gtk4::Box::new(Orientation::Vertical, 0);
         chat_column.set_hexpand(true);
         chat_column.set_vexpand(true);
@@ -178,9 +169,11 @@ impl BotTab {
         session_bar.set_margin_start(10);
         session_bar.set_margin_end(10);
 
-        let sidebar_toggle = gtk4::Button::with_label("☰");
+        let sidebar_toggle = gtk4::ToggleButton::new();
+        sidebar_toggle.set_icon_name("sidebar-show-symbolic");
         sidebar_toggle.add_css_class("flat");
-        sidebar_toggle.set_tooltip_text(Some("折叠/展开会话列表"));
+        sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B）"));
+        sidebar_toggle.set_active(root.shows_sidebar());
         session_bar.append(&sidebar_toggle);
 
         let title_label = gtk4::Label::new(Some("新对话"));
@@ -207,20 +200,11 @@ impl BotTab {
         session_bar.append(&export_button);
         chat_column.append(&session_bar);
 
-        let notice_label = gtk4::Label::new(None);
-        notice_label.add_css_class("dim-label");
-        notice_label.set_xalign(0.0);
-        notice_label.set_margin_start(14);
-        notice_label.set_margin_end(14);
-        notice_label.set_wrap(true);
-        notice_label.set_visible(false);
-        chat_column.append(&notice_label);
-
-        // Sidebar callbacks.
+        // Sidebar callbacks (all Weak — zero strong reference cycles).
         let sidebar_callbacks = SidebarCallbacks {
-            on_select_session: bot_cb(&slot, |bot, id: String| bot.select_session(&id)),
-            on_new_draft: bot_cb(&slot, |bot, scope: SessionScope| bot.new_draft(scope)),
-            on_changed: bot_cb0(&slot, BotTab::refresh_ui),
+            on_select_session: weak_cb(&slot, |bot, id: String| bot.select_session(&id)),
+            on_new_draft: weak_cb(&slot, |bot, scope: SessionScope| bot.new_draft(scope)),
+            on_changed: weak_cb0(&slot, BotTab::refresh_ui),
             on_logout: {
                 let auth = ctx.auth.clone();
                 let runtime = ctx.runtime.handle().clone();
@@ -231,8 +215,12 @@ impl BotTab {
                     });
                 })
             },
-            on_rename: bot_cb(&slot, |bot, session: AgentSession| bot.rename_session(session)),
-            on_delete: bot_cb(&slot, |bot, session: AgentSession| bot.delete_session(session)),
+            on_rename: weak_cb(&slot, |bot, session: AgentSession| {
+                bot.rename_session(session)
+            }),
+            on_delete: weak_cb(&slot, |bot, session: AgentSession| {
+                bot.delete_session(session)
+            }),
         };
         let sidebar = Rc::new(SessionSidebar::new(
             ctx.clone(),
@@ -240,20 +228,24 @@ impl BotTab {
             sidebar_callbacks,
         ));
 
-        // Message list callbacks.
         let message_callbacks = MessageCallbacks {
-            on_edit_resend: bot_cb(&slot, |bot, message: CopilotMessage| bot.edit_resend(message)),
-            on_copy_new_session: bot_cb(&slot, |bot, message: CopilotMessage| {
+            on_edit_resend: weak_cb(&slot, |bot, message: CopilotMessage| {
+                bot.edit_resend(message)
+            }),
+            on_copy_new_session: weak_cb(&slot, |bot, message: CopilotMessage| {
                 bot.copy_to_new_session(message)
             }),
-            on_regenerate: bot_cb(&slot, |bot, message: CopilotMessage| bot.regenerate(message)),
-            on_continue: bot_cb(&slot, |bot, message: CopilotMessage| bot.continue_answer(message)),
+            on_regenerate: weak_cb(&slot, |bot, message: CopilotMessage| {
+                bot.regenerate(message)
+            }),
+            on_continue: weak_cb(&slot, |bot, message: CopilotMessage| {
+                bot.continue_answer(message)
+            }),
             on_approve: {
                 let store = ctx.store.clone();
                 let runtime = ctx.runtime.handle().clone();
                 Rc::new(move |approval_id: String, approved: bool, reason: String| {
                     let store = store.clone();
-                    let approval_id = approval_id.clone();
                     runtime.spawn(async move {
                         store.approve(&approval_id, approved, &reason).await;
                     });
@@ -265,14 +257,13 @@ impl BotTab {
                 Rc::new(
                     move |question_id: String, answers: Vec<QuestionAnswerItem>, skipped: bool| {
                         let store = store.clone();
-                        let question_id = question_id.clone();
                         runtime.spawn(async move {
                             store.answer(&question_id, answers, skipped).await;
                         });
                     },
                 )
             },
-            on_cancel_tool: bot_cb(&slot, |bot, tool_call_id: String| {
+            on_cancel_tool: weak_cb(&slot, |bot, tool_call_id: String| {
                 bot.cancel_tool(tool_call_id)
             }),
             on_rate: {
@@ -295,19 +286,18 @@ impl BotTab {
                     });
                 })
             },
-            on_notice: bot_cb(&slot, |bot, message: String| bot.show_notice(message)),
-            on_open_approval_window: bot_cb(&slot, |bot, approval: PendingApproval| {
+            on_notice: weak_cb(&slot, |bot, message: String| bot.show_notice(message)),
+            on_open_approval_window: weak_cb(&slot, |bot, approval: PendingApproval| {
                 bot.open_approval_dialog(approval)
             }),
-            on_open_question_window: bot_cb(&slot, |bot, question: PendingQuestion| {
+            on_open_question_window: weak_cb(&slot, |bot, question: PendingQuestion| {
                 bot.open_question_dialog(question)
             }),
         };
         let messages = Rc::new(MessageList::new(ctx.clone(), message_callbacks));
 
-        // Composer callbacks.
         let composer_callbacks = ComposerCallbacks {
-            on_send: bot_cb0(&slot, BotTab::send_draft),
+            on_send: weak_cb0(&slot, BotTab::send_draft),
             on_stop: {
                 let store = ctx.store.clone();
                 let runtime = ctx.runtime.handle().clone();
@@ -318,8 +308,8 @@ impl BotTab {
                     });
                 })
             },
-            on_steer: bot_cb(&slot, |bot, text: String| bot.steer(text, false)),
-            on_follow_up: bot_cb(&slot, |bot, text: String| bot.steer(text, true)),
+            on_steer: weak_cb(&slot, |bot, text: String| bot.steer(text, false)),
+            on_follow_up: weak_cb(&slot, |bot, text: String| bot.steer(text, true)),
             on_compact: {
                 let store = ctx.store.clone();
                 let runtime = ctx.runtime.handle().clone();
@@ -330,16 +320,16 @@ impl BotTab {
                     });
                 })
             },
-            on_open_skills: bot_cb0(&slot, BotTab::open_skill_drawer),
+            on_open_skills: weak_cb0(&slot, BotTab::open_skill_drawer),
             on_pick_mention: Rc::new(|_: fachuan_core::mention::MentionCandidate| {}),
-            on_changed: bot_cb0(&slot, BotTab::refresh_ui),
-            on_notice: bot_cb(&slot, |bot, message: String| bot.show_notice(message)),
+            on_changed: weak_cb0(&slot, BotTab::refresh_ui),
+            on_notice: weak_cb(&slot, |bot, message: String| bot.show_notice(message)),
         };
         let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
 
-        let bot = Self {
+        let inner = Rc::new(BotTabInner {
             root: root.clone(),
-            ctx,
+            ctx: ctx.clone(),
             window: window.clone(),
             state,
             sidebar,
@@ -347,22 +337,20 @@ impl BotTab {
             composer,
             title_label,
             streaming_box,
-            notice_label,
-            notice_generation: Rc::new(RefCell::new(0)),
-            approval_dialog: Rc::new(RefCell::new(None)),
-            question_dialog: Rc::new(RefCell::new(None)),
-            cached_title: Rc::new(RefCell::new(String::new())),
+            approval_dialog: RefCell::new(None),
+            question_dialog: RefCell::new(None),
+            cached_title: RefCell::new(String::new()),
             outcome_tx,
-            outcome_rx,
-        };
-        *slot.borrow_mut() = Some(bot.clone());
+        });
+        *slot.borrow_mut() = Rc::downgrade(&inner);
+        let bot = Self { inner };
 
         let messages_root = bot.messages.root.clone();
         chat_column.append(&messages_root);
 
         let clamp = libadwaita::Clamp::new();
-        clamp.set_maximum_size(780);
-        clamp.set_tightening_threshold(680);
+        clamp.set_maximum_size(840);
+        clamp.set_tightening_threshold(720);
         clamp.set_hexpand(true);
         clamp.set_margin_start(12);
         clamp.set_margin_end(12);
@@ -370,13 +358,28 @@ impl BotTab {
         clamp.set_child(Some(&bot.composer.root));
         chat_column.append(&clamp);
 
+        // Two-way sync between toggle button, OverlaySplitView and Settings.
         {
-            let root = root.clone();
-            sidebar_toggle.connect_clicked(move |_| {
-                if root.position() > 0 {
-                    root.set_position(0);
-                } else {
-                    root.set_position(SIDEBAR_WIDTH);
+            let root_ref = root.clone();
+            let ctx_ref = ctx.clone();
+            sidebar_toggle.connect_toggled(move |btn| {
+                let visible = btn.is_active();
+                if root_ref.shows_sidebar() != visible {
+                    root_ref.set_show_sidebar(visible);
+                }
+                let mut settings = ctx_ref.settings.borrow_mut();
+                if settings.sidebar_visible != visible {
+                    settings.sidebar_visible = visible;
+                    settings.save();
+                }
+            });
+        }
+        {
+            let toggle = sidebar_toggle.clone();
+            root.connect_show_sidebar_notify(move |split| {
+                let visible = split.shows_sidebar();
+                if toggle.is_active() != visible {
+                    toggle.set_active(visible);
                 }
             });
         }
@@ -405,9 +408,8 @@ impl BotTab {
                 let slot = slot.clone();
                 button.connect_clicked(move |_| {
                     popover_ref.popdown();
-                    let bot = slot.borrow().clone();
-                    if let Some(bot) = bot {
-                        bot.export_session(kind);
+                    if let Some(inner) = slot.borrow().upgrade() {
+                        BotTab { inner }.export_session(kind);
                     }
                 });
                 menu.append(&button);
@@ -416,8 +418,24 @@ impl BotTab {
             export_button.set_popover(Some(&popover));
         }
 
-        root.set_start_child(Some(&bot.sidebar.root));
-        root.set_end_child(Some(&chat_column));
+        root.set_sidebar(Some(&bot.sidebar.root));
+        root.set_content(Some(&chat_column));
+
+        // Event-driven async outcomes (zero polling).
+        {
+            let weak = Rc::downgrade(&bot.inner);
+            glib::spawn_future_local(async move {
+                while let Ok(outcome) = outcome_rx.recv().await {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let bot = BotTab { inner };
+                    match outcome {
+                        BotOutcome::Notice(message) => bot.show_notice(message),
+                    }
+                }
+            });
+        }
 
         bot.update_state();
         bot
@@ -472,7 +490,19 @@ impl BotTab {
         }
     }
 
+    pub fn flush_drafts(&self) {
+        self.save_current_text();
+    }
+
+    pub fn toggle_sidebar(&self) {
+        let next = !self.root.shows_sidebar();
+        self.root.set_show_sidebar(next);
+    }
+
     pub fn focus_search(&self) {
+        if !self.root.shows_sidebar() {
+            self.root.set_show_sidebar(true);
+        }
         self.sidebar.focus_search();
     }
 
@@ -490,13 +520,13 @@ impl BotTab {
         self.composer.refresh_controls();
     }
 
+    pub fn select_session_by_id(&self, session_id: &str) {
+        self.select_session(session_id);
+    }
+
     // MARK: - Store event hooks
 
     pub fn reload_sessions(&self) {
-        self.refresh_ui();
-    }
-
-    pub fn reload_messages(&self) {
         self.update_state();
     }
 
@@ -522,11 +552,8 @@ impl BotTab {
         self.update_state();
     }
 
-    /// Called from the 50ms UI poll: pushes store snapshots into the widgets.
+    /// Push current store snapshots into the widgets (event-driven, no polling).
     pub fn update_state(&self) {
-        self.drain_outcomes();
-        // A local draft that was just sent creates a session in the core store:
-        // follow the selection so the UI leaves draft mode.
         {
             let active = self.ctx.store.active_session_id();
             let mut state = self.state.borrow_mut();
@@ -550,33 +577,10 @@ impl BotTab {
             (state.draft_mode, parity::scope_label(&state.selected_scope))
         };
         self.messages.refresh(draft_mode, &scope_label);
-        self.messages.tick();
         self.composer.update_state();
         self.refresh_title();
         self.refresh_sidebar();
         self.refresh_streaming_indicator();
-    }
-
-    fn drain_outcomes(&self) {
-        while let Ok(outcome) = self.outcome_rx.try_recv() {
-            match outcome {
-                BotOutcome::Notice(message) => self.show_notice(message),
-                BotOutcome::ClearComposer => self.composer.clear_text(),
-                BotOutcome::Failed(message) => self.show_notice(message),
-                BotOutcome::Sent {
-                    session_id,
-                    scope,
-                    notice,
-                } => {
-                    self.enter_session(&session_id, &scope);
-                    self.composer.clear_text();
-                    self.after_send_clear();
-                    if let Some(notice) = notice {
-                        self.show_notice(notice);
-                    }
-                }
-            }
-        }
     }
 
     fn refresh_ui(&self) {
@@ -673,30 +677,14 @@ impl BotTab {
             .collect()
     }
 
-    // MARK: - Notices
+    // MARK: - Notices (native AdwToast via AppContext)
 
     pub fn show_notice(&self, message: impl Into<String>) {
-        let text = message.into();
-        self.notice_label.set_text(&text);
-        self.notice_label.set_visible(true);
-        let generation = {
-            let mut generation = self.notice_generation.borrow_mut();
-            *generation = generation.wrapping_add(1);
-            *generation
-        };
-        let label = self.notice_label.clone();
-        let counter = self.notice_generation.clone();
-        glib::timeout_add_seconds_local_once(4, move || {
-            if *counter.borrow() == generation {
-                label.set_visible(false);
-            }
-        });
+        self.ctx.notify(message);
     }
 
     // MARK: - Session actions
 
-    /// Flush the composer text into the core draft (debounced on edit, forced
-    /// on switch/send/logout).
     fn save_current_text(&self) {
         let text = self.composer.text();
         let owner = self.ctx.store.draft_owner();
@@ -706,7 +694,6 @@ impl BotTab {
         self.ctx.store.flush_drafts();
     }
 
-    /// Pull the core draft (text + chips) into the composer widgets.
     fn sync_composer_from_store(&self) {
         let draft = AppliedDraft::from_store(&self.ctx.store);
         if self.composer.text() != draft.text {
@@ -735,8 +722,6 @@ impl BotTab {
                 }
             }
         }
-        // Synchronous selection first so the store draft switches immediately;
-        // the history load follows on the tokio runtime.
         if self.ctx.store.begin_selection(session_id) {
             self.sync_composer_from_store();
             let store = self.ctx.store.clone();
@@ -764,22 +749,26 @@ impl BotTab {
     fn rename_session(&self, session: AgentSession) {
         let store = self.ctx.store.clone();
         let runtime = self.ctx.runtime.handle().clone();
-        dialogs::rename_dialog(&self.window, &parity::display_title(&session), move |title| {
-            let store = store.clone();
-            let session_id = session.session_id.clone();
-            runtime.spawn(async move {
-                store.rename_session(&session_id, &title).await;
-            });
-        });
+        dialogs::rename_dialog(
+            &self.window,
+            &parity::display_title(&session),
+            move |title| {
+                let store = store.clone();
+                let session_id = session.session_id.clone();
+                runtime.spawn(async move {
+                    store.rename_session(&session_id, &title).await;
+                });
+            },
+        );
     }
 
     fn delete_session(&self, session: AgentSession) {
         let store = self.ctx.store.clone();
         let runtime = self.ctx.runtime.handle().clone();
         let session_id = session.session_id.clone();
-        let bot = self.clone();
+        let weak = Rc::downgrade(&self.inner);
         dialogs::confirm_dialog(
-            Some(self.window.clone().upcast::<gtk4::Window>()),
+            Some(self.window.clone().upcast::<gtk4::Widget>()),
             "删除会话",
             &format!(
                 "确定删除会话「{}」？该操作不可恢复。",
@@ -792,8 +781,11 @@ impl BotTab {
                 runtime.spawn(async move {
                     store.delete_session(&session_id_for_task).await;
                 });
-                if bot.ctx.store.active_session_id().as_deref() == Some(session_id.as_str()) {
-                    bot.new_draft_in_current_scope();
+                if let Some(inner) = weak.upgrade() {
+                    let bot = BotTab { inner };
+                    if bot.ctx.store.active_session_id().as_deref() == Some(session_id.as_str()) {
+                        bot.new_draft_in_current_scope();
+                    }
                 }
             },
         );
@@ -829,40 +821,11 @@ impl BotTab {
             self.show_notice("正在生成中，请等待完成或停止");
             return;
         }
-        // Push the composer text and the run-config into the core store, then
-        // let the core draft pipeline validate, freeze and send.
-        let (draft_state, draft_mode) = {
-            let state = self.state.borrow();
-            (state.draft.clone(), state.draft_mode)
-        };
+        let draft_state = self.state.borrow().draft.clone();
         let owner = self.ctx.store.draft_owner();
         if self.ctx.store.draft().text != text {
             self.ctx.store.set_draft_text(&text, &owner);
         }
-        // Scope: a session-bound selection resolves from the session list; a
-        // local draft already carries its scope in the DraftBook.
-        if !draft_mode && self.ctx.store.current_scope().is_none() {
-            if let Some(session) = self
-                .ctx
-                .store
-                .active_session_id()
-                .and_then(|id| {
-                    self.ctx
-                        .store
-                        .sessions()
-                        .into_iter()
-                        .find(|session| session.session_id == id)
-                })
-            {
-                let scope = scope_of_session(&session);
-                if scope.kind != ScopeKind::Chat {
-                    // Selecting the session again through the store carries the
-                    // scope; a chat session has no scope anchor to apply.
-                    let _ = scope;
-                }
-            }
-        }
-        // Agent selection: multi-lane via selected_agents, else backend/model/thinking.
         if draft_state.backend.is_empty() {
             self.ctx.store.set_selected_agents(Vec::new());
         } else {
@@ -872,13 +835,9 @@ impl BotTab {
                 thinking_level: draft_state.thinking.clone(),
             }]);
         }
-        if draft_state.thinking.is_some() {
-            self.ctx.store.set_selected_thinking_level(
-                draft_state.thinking.as_deref().unwrap_or_default(),
-            );
-        } else {
-            self.ctx.store.set_selected_thinking_level("");
-        }
+        self.ctx.store.set_selected_thinking_level(
+            draft_state.thinking.as_deref().unwrap_or_default(),
+        );
         self.ctx.store.set_selected_backend(
             (!draft_state.backend.is_empty()).then_some(draft_state.backend.as_str()),
         );
@@ -901,24 +860,12 @@ impl BotTab {
         }
     }
 
-    fn enter_session(&self, session_id: &str, scope: &SessionScope) {
-        let mut state = self.state.borrow_mut();
-        state.draft_mode = false;
-        state.selected_scope = scope.clone();
-        let _ = session_id;
-    }
-
-    fn after_send_clear(&self) {
-        self.refresh_ui();
-    }
-
     fn steer(&self, text: String, follow_up: bool) {
         if text.trim().is_empty() {
             return;
         }
         let store = self.ctx.store.clone();
         let tx = self.outcome_tx.clone();
-        let bot = self.clone();
         self.ctx.runtime.spawn(async move {
             let ok = if follow_up {
                 store.follow_up(text.trim()).await
@@ -940,7 +887,6 @@ impl BotTab {
                 let _ = tx.send(BotOutcome::Notice(message)).await;
             }
         });
-        let _ = bot;
     }
 
     fn cancel_tool(&self, tool_call_id: String) {
@@ -948,7 +894,9 @@ impl BotTab {
         let tx = self.outcome_tx.clone();
         self.ctx.runtime.spawn(async move {
             store.cancel_tool(&tool_call_id).await;
-            let _ = tx.send(BotOutcome::Notice("已请求取消工具".to_string())).await;
+            let _ = tx
+                .send(BotOutcome::Notice("已请求取消工具".to_string()))
+                .await;
         });
     }
 
@@ -1037,8 +985,12 @@ impl BotTab {
         } else {
             title
         };
-        let bot = self.clone();
-        let on_notice: Rc<dyn Fn(String)> = Rc::new(move |message| bot.show_notice(message));
+        let weak = Rc::downgrade(&self.inner);
+        let on_notice: Rc<dyn Fn(String)> = Rc::new(move |message| {
+            if let Some(inner) = weak.upgrade() {
+                BotTab { inner }.show_notice(message);
+            }
+        });
         match kind {
             Some(kind) => {
                 export_dialog::open_export_dialog(&self.window, messages, title, kind, on_notice)
@@ -1048,11 +1000,15 @@ impl BotTab {
     }
 
     pub fn open_task_center(&self) {
-        let bot = self.clone();
+        let weak = Rc::downgrade(&self.inner);
         task_center::open_task_center(
             &self.window,
             self.ctx.clone(),
-            Rc::new(move |session_id| bot.select_session(&session_id)),
+            Rc::new(move |session_id| {
+                if let Some(inner) = weak.upgrade() {
+                    BotTab { inner }.select_session(&session_id);
+                }
+            }),
         );
     }
 
@@ -1063,27 +1019,29 @@ impl BotTab {
     pub fn open_usage(&self) {
         task_center::open_usage_dialog(&self.window, self.ctx.clone());
     }
-}
 
-impl BotTab {
-    /// Modal approval fallback (same content as the inline card, non-deletable).
+    // MARK: - Modal approval & question dialogs (`AdwDialog`)
+
     fn open_approval_dialog(&self, approval: PendingApproval) {
         if let Some((id, dialog)) = self.approval_dialog.borrow().as_ref() {
             if id == &approval.approval_id {
-                dialog.present();
+                dialog.present(Some(&self.window));
                 return;
             }
         }
         if let Some((_, dialog)) = self.approval_dialog.borrow_mut().take() {
             dialog.close();
         }
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some("工具审批"));
-        dialog.set_transient_for(Some(&self.window));
-        dialog.set_modal(true);
-        dialog.set_default_size(560, 420);
-        dialog.set_resizable(true);
-        dialog.set_deletable(false);
+        let dialog = libadwaita::Dialog::new();
+        dialog.set_title("工具审批");
+        dialog.set_content_width(560);
+        dialog.set_content_height(440);
+        dialog.set_can_close(false);
+
+        let toolbar = libadwaita::ToolbarView::new();
+        let header = libadwaita::HeaderBar::new();
+        header.set_show_end_title_buttons(false);
+        toolbar.add_top_bar(&header);
 
         let root = gtk4::Box::new(Orientation::Vertical, 10);
         root.set_margin_top(16);
@@ -1123,9 +1081,10 @@ impl BotTab {
             root.append(&message_label);
         }
 
-        let redacted = fachuan_core::tool_redaction::ToolRedaction::redact_args(&approval.tool_args);
-        let args_text = serde_json::to_string_pretty(&redacted)
-            .unwrap_or_else(|_| redacted.to_string());
+        let redacted =
+            fachuan_core::tool_redaction::ToolRedaction::redact_args(&approval.tool_args);
+        let args_text =
+            serde_json::to_string_pretty(&redacted).unwrap_or_else(|_| redacted.to_string());
         let args_text = truncate_chars(&args_text, 2000);
         let args_label = gtk4::Label::new(Some(&args_text));
         args_label.add_css_class("code-label");
@@ -1154,7 +1113,9 @@ impl BotTab {
         button_row.append(&deny_button);
         button_row.append(&approve_button);
         root.append(&button_row);
-        dialog.set_child(Some(&root));
+
+        toolbar.set_content(Some(&root));
+        dialog.set_child(Some(&toolbar));
 
         let approval_id = approval.approval_id.clone();
         {
@@ -1165,7 +1126,7 @@ impl BotTab {
             let reason_entry = reason_entry.clone();
             deny_button.connect_clicked(move |_| {
                 let reason = reason_entry.text().trim().to_string();
-                dialog.close();
+                dialog.force_close();
                 let store = store.clone();
                 let approval_id = approval_id.clone();
                 runtime.spawn(async move {
@@ -1181,7 +1142,7 @@ impl BotTab {
             let reason_entry = reason_entry.clone();
             approve_button.connect_clicked(move |_| {
                 let reason = reason_entry.text().trim().to_string();
-                dialog.close();
+                dialog.force_close();
                 let store = store.clone();
                 let approval_id = approval_id.clone();
                 runtime.spawn(async move {
@@ -1192,27 +1153,29 @@ impl BotTab {
 
         self.approval_dialog
             .replace(Some((approval_id, dialog.clone())));
-        dialog.present();
+        dialog.present(Some(&self.window));
     }
 
-    /// Modal question fallback (same fields as the inline card, non-deletable).
     fn open_question_dialog(&self, pending: PendingQuestion) {
         if let Some((id, dialog)) = self.question_dialog.borrow().as_ref() {
             if id == &pending.question_id {
-                dialog.present();
+                dialog.present(Some(&self.window));
                 return;
             }
         }
         if let Some((_, dialog)) = self.question_dialog.borrow_mut().take() {
             dialog.close();
         }
-        let dialog = gtk4::Window::new();
-        dialog.set_title(Some("需要确认"));
-        dialog.set_transient_for(Some(&self.window));
-        dialog.set_modal(true);
-        dialog.set_default_size(600, 480);
-        dialog.set_resizable(true);
-        dialog.set_deletable(false);
+        let dialog = libadwaita::Dialog::new();
+        dialog.set_title("需要确认");
+        dialog.set_content_width(600);
+        dialog.set_content_height(480);
+        dialog.set_can_close(false);
+
+        let toolbar = libadwaita::ToolbarView::new();
+        let header = libadwaita::HeaderBar::new();
+        header.set_show_end_title_buttons(false);
+        toolbar.add_top_bar(&header);
 
         let root = gtk4::Box::new(Orientation::Vertical, 10);
         root.set_margin_top(16);
@@ -1258,8 +1221,10 @@ impl BotTab {
                     option.label.clone()
                 };
                 let check = gtk4::CheckButton::with_label(&label);
-                if let Some(description) =
-                    option.description.as_deref().filter(|value| !value.is_empty())
+                if let Some(description) = option
+                    .description
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
                 {
                     check.set_tooltip_text(Some(description));
                 }
@@ -1314,7 +1279,9 @@ impl BotTab {
         button_row.append(&skip_button);
         button_row.append(&submit_button);
         root.append(&button_row);
-        dialog.set_child(Some(&root));
+
+        toolbar.set_content(Some(&root));
+        dialog.set_child(Some(&toolbar));
 
         let widgets = Rc::new(widgets);
         let question_id = pending.question_id.clone();
@@ -1324,7 +1291,7 @@ impl BotTab {
             let dialog = dialog.clone();
             let question_id = question_id.clone();
             skip_button.connect_clicked(move |_| {
-                dialog.close();
+                dialog.force_close();
                 let store = store.clone();
                 let question_id = question_id.clone();
                 runtime.spawn(async move {
@@ -1368,7 +1335,7 @@ impl BotTab {
                         comment,
                     });
                 }
-                dialog.close();
+                dialog.force_close();
                 let store = store.clone();
                 let question_id = question_id.clone();
                 runtime.spawn(async move {
@@ -1379,12 +1346,10 @@ impl BotTab {
 
         self.question_dialog
             .replace(Some((question_id, dialog.clone())));
-        dialog.present();
+        dialog.present(Some(&self.window));
     }
 }
 
-/// Async send pipeline (Send-only inputs): create session if needed, upload
-/// attachments, then stream-send or submit a background task.
 fn scope_of_session(session: &AgentSession) -> SessionScope {
     if let Some(case_id) = session.case_id {
         return SessionScope {

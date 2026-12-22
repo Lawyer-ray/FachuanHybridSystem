@@ -1,17 +1,20 @@
-//! Main window: header bar, Bot/Web stack, login gate, banners, shortcuts,
-//! task-completion notifications and the UI polling loop.
+//! Main window: `AdwToolbarView` + `AdwViewStack`/`AdwViewSwitcher` +
+//! `AdwToastOverlay`, mounted `AdwBanner`, encrypted draft storage wiring,
+//! `fachuan://` deep links, clickable desktop notifications, window geometry
+//! persistence, and zero-polling event-driven async loops.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use fachuan_core::{
-    APIClient, AuthManager, CopilotStore, FachuanError, LawyerUser, LiveCopilotAPI, ScopeOption,
-    StoreEvent, TokenPair,
+    APIClient, AccountNamespace, AuthManager, CopilotStore, DraftStorage, EncryptedDraftStorage,
+    FachuanError, FileDraftStorage, LawyerUser, LiveCopilotAPI, ScopeOption, StoreEvent,
+    TokenPair,
 };
+use gtk4::gio;
 use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
@@ -19,8 +22,10 @@ use libadwaita::prelude::*;
 use crate::bot_tab::BotTab;
 use crate::dialogs;
 use crate::login_view::LoginView;
-use crate::settings::Settings;
+use crate::settings::{Settings, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use crate::web_tab::WebTab;
+
+pub const APP_ID: &str = "top.xlaw.fachuan";
 
 pub enum UiEvent {
     RestoreDone {
@@ -32,17 +37,15 @@ pub enum UiEvent {
     ScopeOptions(Vec<ScopeOption>),
     BackendsLoaded,
     Notice(String),
+    FocusSession(String),
+    OpenDeepLink(String),
 }
 
 pub struct AppContext {
     pub runtime: tokio::runtime::Runtime,
     pub auth: Arc<AuthManager>,
     pub store: Arc<CopilotStore>,
-    /// Direct live API for endpoints the store does not expose yet
-    /// (scope options, attachments, background).
     pub api: LiveCopilotAPI,
-    /// Generic JSON client for endpoints the store does not wrap yet
-    /// (folder entries, skills, usage, steer/follow-up, task cancel, global search).
     pub client: APIClient,
     pub store_rx: Receiver<StoreEvent>,
     pub ui_tx: Sender<UiEvent>,
@@ -88,8 +91,7 @@ impl AppContext {
         }
     }
 
-    /// Fire-and-forget UI notice (shown in the action banner).
-    #[allow(dead_code)]
+    /// Fire-and-forget UI toast notification.
     pub fn notify(&self, text: impl Into<String>) {
         let _ = self.ui_tx.try_send(UiEvent::Notice(text.into()));
     }
@@ -116,26 +118,125 @@ impl AppContext {
     }
 }
 
+/// Encrypted draft storage with graceful fallback to `0600` file storage when
+/// OS keyring (Secret Service) is unavailable on minimal WMs / headless setups.
+struct ResilientDraftStorage {
+    encrypted: EncryptedDraftStorage<FileDraftStorage>,
+    fallback: FileDraftStorage,
+    ui_tx: Sender<UiEvent>,
+    warned: std::sync::atomic::AtomicBool,
+}
+
+impl ResilientDraftStorage {
+    fn new(ui_tx: Sender<UiEvent>) -> Arc<Self> {
+        Arc::new(Self {
+            encrypted: EncryptedDraftStorage::system_default(),
+            fallback: FileDraftStorage::new(),
+            ui_tx,
+            warned: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn warn_once(&self) {
+        if !self
+            .warned
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!("OS keyring unavailable for draft encryption; falling back to 0600 file");
+            let _ = self.ui_tx.try_send(UiEvent::Notice(
+                "系统密钥环不可用，草稿已降级为仅本用户可读的本地文件".to_string(),
+            ));
+        }
+    }
+}
+
+impl DraftStorage for ResilientDraftStorage {
+    fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, String> {
+        match self.encrypted.read(account) {
+            Ok(data) => Ok(data),
+            Err(err) => {
+                // Only fall back on keyring unavailability, never swallow tampered ciphertext.
+                if err.contains("密钥环") || err.contains("读取草稿密钥失败") {
+                    self.warn_once();
+                    match self.fallback.read(account) {
+                        Ok(Some(raw)) if raw.first().copied() == Some(b'{') => Ok(Some(raw)),
+                        Ok(None) => Ok(None),
+                        _ => Err(err),
+                    }
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String> {
+        match self.encrypted.write(data, account) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if err.contains("密钥环") || err.contains("保存草稿密钥失败") || err.contains("读取草稿密钥失败") {
+                    self.warn_once();
+                    self.fallback.write(data, account)
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+}
+
 pub fn build_application(ctx: Arc<AppContext>) -> libadwaita::Application {
     let app = libadwaita::Application::builder()
-        .application_id("top.xlaw.fachuan.linux")
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_activate(move |app| {
-        // A second launch activates the running instance over D-Bus; do not build
-        // a second window (two pollers would compete for the same store channel).
-        if let Some(window) = app.active_window() {
-            window.present();
-            return;
-        }
-        crate::theme::install();
-        let appearance = ctx.settings.borrow().appearance;
-        appearance.apply();
-        build_window(app, ctx.clone());
-    });
+
+    // Action invoked when the user clicks a desktop task notification.
+    {
+        let ui_tx = ctx.ui_tx.clone();
+        let action = gio::SimpleAction::new("focus-session", Some(glib::VariantTy::STRING));
+        action.connect_activate(move |_, param| {
+            if let Some(session_id) = param.and_then(|v| v.str()) {
+                if !session_id.is_empty() {
+                    let _ = ui_tx.try_send(UiEvent::FocusSession(session_id.to_string()));
+                }
+            }
+        });
+        app.add_action(&action);
+    }
+
+    // Single-instance activation.
+    {
+        let ctx = ctx.clone();
+        app.connect_activate(move |app| {
+            if let Some(window) = app.active_window() {
+                window.present();
+                return;
+            }
+            crate::theme::install();
+            let appearance = ctx.settings.borrow().appearance;
+            appearance.apply();
+            build_window(app, ctx.clone());
+        });
+    }
+
+    // `fachuan://` deep link handler (`MimeType=x-scheme-handler/fachuan;`).
+    {
+        let ui_tx = ctx.ui_tx.clone();
+        app.connect_open(move |app, files, _| {
+            app.activate();
+            for file in files {
+                let uri = file.uri().to_string();
+                if uri.starts_with("fachuan://") {
+                    let _ = ui_tx.try_send(UiEvent::OpenDeepLink(uri));
+                }
+            }
+        });
+    }
+
     app
 }
 
-/// Display name for a signed-in user (real name, else username, else 已登录).
 pub fn user_display(user: &LawyerUser) -> String {
     let name = user
         .real_name
@@ -166,23 +267,23 @@ struct UiRefs {
     app: libadwaita::Application,
     window: libadwaita::ApplicationWindow,
     header: libadwaita::HeaderBar,
+    toast_overlay: libadwaita::ToastOverlay,
     gate_stack: gtk4::Stack,
-    main_stack: gtk4::Stack,
-    switcher: gtk4::StackSwitcher,
+    main_stack: libadwaita::ViewStack,
+    switcher: libadwaita::ViewSwitcher,
     login: LoginView,
     bot_tab: BotTab,
     web_holder: gtk4::Box,
     user_label: gtk4::Label,
     error_banner: libadwaita::Banner,
-    action_banner: libadwaita::Banner,
     dismissed_error: RefCell<Option<String>>,
-    action_message: RefCell<Option<String>>,
     latest_tokens: RefCell<Option<TokenPair>>,
     web_tab: RefCell<Option<WebTab>>,
     in_main: Cell<bool>,
     sessions_loaded: Cell<bool>,
     current_user: RefCell<Option<LawyerUser>>,
     task_states: RefCell<HashMap<String, String>>,
+    draft_storage: Arc<dyn DraftStorage>,
 }
 
 impl UiRefs {
@@ -201,9 +302,18 @@ impl UiRefs {
         self.user_label.set_visible(false);
         self.user_label.set_text("");
         self.error_banner.set_revealed(false);
-        self.action_banner.set_revealed(false);
         self.login.set_busy(false);
         self.login.set_error(error);
+    }
+
+    fn show_toast(&self, message: &str) {
+        let trimmed = message.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let toast = libadwaita::Toast::new(trimmed);
+        toast.set_timeout(4);
+        self.toast_overlay.add_toast(toast);
     }
 
     fn on_logged_out(&self) {
@@ -211,6 +321,9 @@ impl UiRefs {
         self.current_user.replace(None);
         self.task_states.borrow_mut().clear();
         self.withdraw_notifications();
+        self.ctx
+            .store
+            .configure_account(AccountNamespace::temporary(), None);
         self.show_login(None);
         self.login.clear_inputs();
         self.bot_tab.reset_on_logout();
@@ -224,7 +337,7 @@ impl UiRefs {
     }
 
     fn withdraw_notifications(&self) {
-        gtk4::gio::prelude::ApplicationExt::withdraw_notification(&self.app, "fachuan-task");
+        gio::prelude::ApplicationExt::withdraw_notification(&self.app, "fachuan-task");
     }
 
     fn set_user(&self, user: Option<&LawyerUser>) {
@@ -233,13 +346,8 @@ impl UiRefs {
             self.user_label.set_text("");
             return;
         };
-        let name = user
-            .real_name
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .unwrap_or(user.username.as_str());
-        let display = if name.is_empty() { "已登录" } else { name };
-        self.user_label.set_text(display);
+        let display = user_display(user);
+        self.user_label.set_text(&display);
         self.user_label.set_visible(true);
     }
 
@@ -289,6 +397,13 @@ impl UiRefs {
     }
 
     fn on_authenticated(&self, user: &LawyerUser) {
+        tracing::info!(user_id = ?user.id, "authenticated user");
+        // Wire encrypted per-account persistent draft storage on login.
+        let namespace = AccountNamespace::new(&self.ctx.api_base, user.id, None);
+        self.ctx
+            .store
+            .configure_account(namespace, Some(self.draft_storage.clone()));
+
         self.current_user.replace(Some(user.clone()));
         self.set_user(Some(user));
         self.show_main();
@@ -300,25 +415,8 @@ impl UiRefs {
         let store = self.ctx.store.clone();
         self.ctx.runtime.spawn(async move {
             store.load_pending().await;
+            store.load_skills().await;
         });
-    }
-
-    fn show_action_banner(&self, text: Option<String>) {
-        let changed = *self.action_message.borrow() != text;
-        if !changed {
-            return;
-        }
-        match text {
-            Some(message) if !message.trim().is_empty() => {
-                self.action_banner.set_title(message.trim());
-                self.action_banner.set_revealed(true);
-                self.action_message.replace(Some(message));
-            }
-            _ => {
-                self.action_banner.set_revealed(false);
-                self.action_message.replace(None);
-            }
-        }
     }
 
     fn refresh_error_banner(&self) {
@@ -348,7 +446,7 @@ impl UiRefs {
     }
 
     /// Notify when a background task reaches a terminal state. Notifications use
-    /// generic text only, never a case name.
+    /// generic text only, never a case name, and click through to the session.
     fn observe_task_states(&self) {
         if !self.in_main.get() || !self.ctx.settings.borrow().notifications_enabled {
             self.task_states.borrow_mut().clear();
@@ -356,7 +454,7 @@ impl UiRefs {
         }
         let sessions = self.ctx.store.sessions();
         let mut states = self.task_states.borrow_mut();
-        let mut terminal: Option<&'static str> = None;
+        let mut terminal: Option<(&'static str, String)> = None;
         for session in &sessions {
             let Some(new_state) = session
                 .task_state
@@ -370,37 +468,77 @@ impl UiRefs {
             let previous = states.get(&session.session_id).cloned();
             let is_terminal = matches!(
                 normalized.as_str(),
-                "succeeded" | "success" | "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
+                "succeeded"
+                    | "success"
+                    | "completed"
+                    | "done"
+                    | "failed"
+                    | "error"
+                    | "cancelled"
+                    | "canceled"
             );
             if let Some(previous) = previous {
                 let previous_terminal = matches!(
                     previous.as_str(),
-                    "succeeded" | "success" | "completed" | "done" | "failed" | "error" | "cancelled" | "canceled"
+                    "succeeded"
+                        | "success"
+                        | "completed"
+                        | "done"
+                        | "failed"
+                        | "error"
+                        | "cancelled"
+                        | "canceled"
                 );
                 if is_terminal && !previous_terminal {
-                    terminal = Some(match normalized.as_str() {
+                    let title = match normalized.as_str() {
                         "succeeded" | "success" | "completed" | "done" => "后台任务已完成",
                         "failed" | "error" => "后台任务失败",
                         _ => "后台任务已取消",
-                    });
+                    };
+                    terminal = Some((title, session.session_id.clone()));
                 }
             }
             states.insert(session.session_id.clone(), normalized);
         }
         drop(states);
-        if let Some(title) = terminal {
-            self.send_task_notification(title);
+        if let Some((title, session_id)) = terminal {
+            self.send_task_notification(title, &session_id);
         }
     }
 
-    fn send_task_notification(&self, title: &str) {
-        let notification = gtk4::gio::Notification::new(title);
-        notification.set_body(Some("打开法穿SI Copilot 查看结果"));
-        gtk4::gio::prelude::ApplicationExt::send_notification(
+    fn send_task_notification(&self, title: &str, session_id: &str) {
+        let notification = gio::Notification::new(title);
+        notification.set_body(Some("点击打开法穿SI Copilot 查看结果"));
+        notification.set_default_action_and_target_value(
+            "app.focus-session",
+            Some(&session_id.to_variant()),
+        );
+        gio::prelude::ApplicationExt::send_notification(
             &self.app,
             Some("fachuan-task"),
             &notification,
         );
+    }
+
+    fn handle_deep_link(&self, uri: &str) {
+        if !self.in_main.get() {
+            return;
+        }
+        self.window.present();
+        let trimmed = uri.trim_start_matches("fachuan://");
+        if let Some(session_id) = trimmed.strip_prefix("session/") {
+            let id = session_id.trim_matches('/');
+            if !id.is_empty() {
+                self.main_stack.set_visible_child_name("bot");
+                self.bot_tab.select_session_by_id(id);
+            }
+        } else if let Some(path) = trimmed.strip_prefix("web/") {
+            self.main_stack.set_visible_child_name("web");
+            self.ensure_web_tab();
+            if let Some(web_tab) = self.web_tab.borrow().as_ref() {
+                web_tab.navigate_path(&format!("/{}", path.trim_start_matches('/')));
+            }
+        }
     }
 }
 
@@ -418,11 +556,18 @@ fn open_settings_for_ui(ui: &Rc<UiRefs>) {
 fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let window = libadwaita::ApplicationWindow::new(app);
     window.set_title(Some("法穿SI Copilot"));
-    window.set_default_size(1800, 1120);
-    window.set_size_request(900, 600);
+    {
+        let settings = ctx.settings.borrow();
+        window.set_default_size(settings.window_width, settings.window_height);
+        if settings.window_maximized {
+            window.maximize();
+        }
+    }
+    window.set_size_request(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
 
     let header = libadwaita::HeaderBar::new();
-    let switcher = gtk4::StackSwitcher::new();
+    let switcher = libadwaita::ViewSwitcher::new();
+    switcher.set_policy(libadwaita::ViewSwitcherPolicy::Wide);
     switcher.set_visible(false);
 
     let user_label = gtk4::Label::new(None);
@@ -446,10 +591,6 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     let error_banner = libadwaita::Banner::new("");
     error_banner.set_button_label(Some("关闭"));
     error_banner.set_revealed(false);
-
-    let action_banner = libadwaita::Banner::new("");
-    action_banner.set_button_label(Some("知道了"));
-    action_banner.set_revealed(false);
 
     header.pack_end(&logout_button);
     header.pack_end(&user_label);
@@ -490,33 +631,48 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     };
     gate_stack.add_named(&login_view.root, Some("login"));
 
-    // Main Bot/Web stack.
+    // Main Bot / Web AdwViewStack.
     let bot_tab = BotTab::new(&window, ctx.clone());
-    let main_stack = gtk4::Stack::new();
-    main_stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
-    main_stack.add_titled(&bot_tab.root, Some("bot"), "Bot");
+    let main_stack = libadwaita::ViewStack::new();
+    main_stack.add_titled_with_icon(
+        &bot_tab.root,
+        Some("bot"),
+        "Bot",
+        "chat-message-new-symbolic",
+    );
 
     let web_holder = gtk4::Box::new(Orientation::Vertical, 0);
     web_holder.set_hexpand(true);
     web_holder.set_vexpand(true);
-    main_stack.add_titled(&web_holder, Some("web"), "Web");
+    main_stack.add_titled_with_icon(
+        &web_holder,
+        Some("web"),
+        "Web",
+        "web-browser-symbolic",
+    );
 
     gate_stack.add_named(&main_stack, Some("main"));
     switcher.set_stack(Some(&main_stack));
-    // AdwApplicationWindow 的 set_child 由 ApplicationWindowExt 提供（prelude 引入），
-    // 用 AdwToolbarView 承载顶栏（AdwApplicationWindow 不支持 gtk_window_set_titlebar）。
+
+    // Properly mount both the HeaderBar and Error Banner into ToolbarView,
+    // wrapped in a ToastOverlay so user notices always appear cleanly.
     let toolbar_view = libadwaita::ToolbarView::new();
     toolbar_view.add_top_bar(&header);
+    toolbar_view.add_top_bar(&error_banner);
     toolbar_view.set_content(Some(&gate_stack));
-    window.set_content(Some(&toolbar_view));
 
-    let error_banner_for_ui = error_banner.clone();
-    let action_banner_for_ui = action_banner.clone();
+    let toast_overlay = libadwaita::ToastOverlay::new();
+    toast_overlay.set_child(Some(&toolbar_view));
+    window.set_content(Some(&toast_overlay));
+
+    let draft_storage: Arc<dyn DraftStorage> = ResilientDraftStorage::new(ctx.ui_tx.clone());
+
     let ui = Rc::new(UiRefs {
         ctx: ctx.clone(),
         app: app.clone(),
         window: window.clone(),
         header: header.clone(),
+        toast_overlay,
         gate_stack,
         main_stack,
         switcher,
@@ -524,19 +680,42 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
         bot_tab,
         web_holder,
         user_label,
-        error_banner: error_banner_for_ui,
-        action_banner: action_banner_for_ui,
+        error_banner: error_banner.clone(),
         dismissed_error: RefCell::new(None),
-        action_message: RefCell::new(None),
         latest_tokens: RefCell::new(None),
         web_tab: RefCell::new(None),
         in_main: Cell::new(false),
         sessions_loaded: Cell::new(false),
         current_user: RefCell::new(None),
         task_states: RefCell::new(HashMap::new()),
+        draft_storage,
     });
 
-    // Header buttons: menu (settings / task center / skills / usage) and banners.
+    // Save window size/maximized state and flush drafts cleanly on close.
+    {
+        let weak = Rc::downgrade(&ui);
+        window.connect_close_request(move |win| {
+            if let Some(ui) = weak.upgrade() {
+                ui.bot_tab.flush_drafts();
+                let mut settings = ui.ctx.settings.borrow_mut();
+                let maximized = win.is_maximized();
+                settings.window_maximized = maximized;
+                if !maximized {
+                    let (w, h) = win.default_size();
+                    if w >= MIN_WINDOW_WIDTH {
+                        settings.window_width = w;
+                    }
+                    if h >= MIN_WINDOW_HEIGHT {
+                        settings.window_height = h;
+                    }
+                }
+                settings.save();
+            }
+            glib::Propagation::Proceed
+        });
+    }
+
+    // Header menu actions.
     {
         let weak = Rc::downgrade(&ui);
         dialogs::install_header_menu(&header, move |action| {
@@ -544,17 +723,12 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                 return;
             };
             match action {
-                dialogs::HeaderMenuAction::OpenSettings => {
-                    open_settings_for_ui(&ui);
-                }
-                dialogs::HeaderMenuAction::OpenTaskCenter => {
-                    ui.bot_tab.open_task_center();
-                }
-                dialogs::HeaderMenuAction::OpenSkills => {
-                    ui.bot_tab.open_skill_drawer();
-                }
-                dialogs::HeaderMenuAction::OpenUsage => {
-                    ui.bot_tab.open_usage();
+                dialogs::HeaderMenuAction::OpenSettings => open_settings_for_ui(&ui),
+                dialogs::HeaderMenuAction::OpenTaskCenter => ui.bot_tab.open_task_center(),
+                dialogs::HeaderMenuAction::OpenSkills => ui.bot_tab.open_skill_drawer(),
+                dialogs::HeaderMenuAction::OpenUsage => ui.bot_tab.open_usage(),
+                dialogs::HeaderMenuAction::OpenShortcuts => {
+                    dialogs::open_shortcuts_dialog(&ui.window)
                 }
             }
         });
@@ -567,15 +741,6 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             }
         });
     }
-    {
-        let weak = Rc::downgrade(&ui);
-        action_banner.connect_button_clicked(move |_| {
-            if let Some(ui) = weak.upgrade() {
-                ui.show_action_banner(None);
-            }
-        });
-    }
-
     {
         let weak = Rc::downgrade(&ui);
         ui.login.connect_open_web(move || {
@@ -596,7 +761,7 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             });
     }
 
-    // Keyboard shortcuts: Ctrl+N new draft, Ctrl+K search, Ctrl+, settings, Ctrl+Q quit.
+    // Keyboard shortcuts: Ctrl+N, Ctrl+K, Ctrl+B, Ctrl+1/2, Ctrl+,, Ctrl+?/F1, Ctrl+Q.
     {
         let weak = Rc::downgrade(&ui);
         let key_controller = gtk4::EventControllerKey::new();
@@ -605,10 +770,13 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
             let Some(ui) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
-            if !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK) {
-                return glib::Propagation::Proceed;
+            if key == gtk4::gdk::Key::F1 {
+                dialogs::open_shortcuts_dialog(&ui.window);
+                return glib::Propagation::Stop;
             }
-            if state.contains(gtk4::gdk::ModifierType::ALT_MASK) {
+            if !state.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                || state.contains(gtk4::gdk::ModifierType::ALT_MASK)
+            {
                 return glib::Propagation::Proceed;
             }
             match key {
@@ -622,8 +790,26 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
                     ui.bot_tab.focus_search();
                     glib::Propagation::Stop
                 }
+                gtk4::gdk::Key::b | gtk4::gdk::Key::B if ui.in_main.get() => {
+                    ui.main_stack.set_visible_child_name("bot");
+                    ui.bot_tab.toggle_sidebar();
+                    glib::Propagation::Stop
+                }
+                gtk4::gdk::Key::_1 if ui.in_main.get() => {
+                    ui.main_stack.set_visible_child_name("bot");
+                    glib::Propagation::Stop
+                }
+                gtk4::gdk::Key::_2 if ui.in_main.get() => {
+                    ui.main_stack.set_visible_child_name("web");
+                    ui.ensure_web_tab();
+                    glib::Propagation::Stop
+                }
                 gtk4::gdk::Key::comma => {
                     open_settings_for_ui(&ui);
+                    glib::Propagation::Stop
+                }
+                gtk4::gdk::Key::question => {
+                    dialogs::open_shortcuts_dialog(&ui.window);
                     glib::Propagation::Stop
                 }
                 gtk4::gdk::Key::q | gtk4::gdk::Key::Q => {
@@ -639,15 +825,63 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     ui.gate_stack.set_visible_child_name("loading");
     window.present();
 
+    // Event-driven StoreEvent loop (0 idle wakeups!).
     {
-        let ctx_poll = ctx.clone();
-        let ui_poll = ui.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            poll(&ctx_poll, &ui_poll);
-            glib::ControlFlow::Continue
+        let store_rx = ctx.store_rx.clone();
+        let ui_for_store = ui.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(first) = store_rx.recv().await {
+                let mut sessions_dirty = false;
+                let mut messages_dirty = false;
+                let mut approvals_dirty = false;
+                let mut questions_dirty = false;
+                let mut state_dirty = false;
+
+                let mut classify = |ev: StoreEvent| match ev {
+                    StoreEvent::Sessions => sessions_dirty = true,
+                    StoreEvent::Messages => messages_dirty = true,
+                    StoreEvent::Approvals => approvals_dirty = true,
+                    StoreEvent::Questions => questions_dirty = true,
+                    StoreEvent::StreamStarted | StoreEvent::StreamFinished | StoreEvent::Error(_) => {
+                        state_dirty = true;
+                    }
+                };
+                classify(first);
+                // Coalesce any burst of already-queued events in one UI pass.
+                while let Ok(more) = store_rx.try_recv() {
+                    classify(more);
+                }
+
+                if sessions_dirty {
+                    ui_for_store.bot_tab.reload_sessions();
+                    ui_for_store.observe_task_states();
+                }
+                if approvals_dirty {
+                    ui_for_store.bot_tab.handle_approvals();
+                }
+                if questions_dirty {
+                    ui_for_store.bot_tab.handle_questions();
+                }
+                if messages_dirty || state_dirty {
+                    ui_for_store.bot_tab.update_state();
+                }
+                ui_for_store.refresh_error_banner();
+            }
         });
     }
 
+    // Event-driven UiEvent loop (0 idle wakeups!).
+    {
+        let ui_rx = ctx.ui_rx.clone();
+        let ui_for_events = ui.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(event) = ui_rx.recv().await {
+                handle_ui_event(&ui_for_events, event);
+            }
+        });
+    }
+
+    // Kick off session restore or debug dev-login.
     if let Some((username, password)) = ctx.dev_login.clone() {
         let auth = ctx.auth.clone();
         let ui_tx = ctx.ui_tx.clone();
@@ -669,86 +903,70 @@ fn build_window(app: &libadwaita::Application, ctx: Arc<AppContext>) {
     }
 }
 
-fn poll(ctx: &Arc<AppContext>, ui: &Rc<UiRefs>) {
-    let mut messages_dirty = false;
-    while let Ok(event) = ctx.store_rx.try_recv() {
-        match event {
-            StoreEvent::Sessions => ui.bot_tab.reload_sessions(),
-            StoreEvent::Messages => messages_dirty = true,
-            StoreEvent::Approvals => ui.bot_tab.handle_approvals(),
-            StoreEvent::Questions => ui.bot_tab.handle_questions(),
-            StoreEvent::StreamStarted | StoreEvent::StreamFinished | StoreEvent::Error(_) => {}
-        }
-    }
-    if messages_dirty {
-        ui.bot_tab.reload_messages();
-    }
-
-    while let Ok(event) = ctx.ui_rx.try_recv() {
-        match event {
-            UiEvent::RestoreDone { user, tokens } => {
-                if let Some(tokens) = tokens {
-                    ui.latest_tokens.replace(Some(tokens));
-                }
-                if let Some(user) = user {
-                    ui.on_authenticated(&user);
-                } else {
-                    ui.show_login(None);
-                }
+fn handle_ui_event(ui: &Rc<UiRefs>, event: UiEvent) {
+    match event {
+        UiEvent::RestoreDone { user, tokens } => {
+            if let Some(tokens) = tokens {
+                ui.latest_tokens.replace(Some(tokens));
             }
-            UiEvent::LoginDone(result) => match result {
-                Ok(user) => {
-                    ui.login.set_busy(false);
-                    ui.login.set_error(None);
-                    ui.login.clear_inputs();
-                    ui.on_authenticated(&user);
-                }
-                Err(message) => {
-                    ui.login.set_busy(false);
-                    if ui.in_main.get() {
-                        ui.login.set_error(Some(&message));
-                    } else {
-                        ui.show_login(Some(&message));
-                    }
-                }
-            },
-            UiEvent::TokensChanged(tokens) => {
-                let signed_in = tokens
-                    .as_ref()
-                    .map(|pair| !pair.access.is_empty() || !pair.refresh.is_empty())
-                    .unwrap_or(false);
-                ui.latest_tokens.replace(tokens);
-                if signed_in {
-                    ui.login.set_busy(false);
-                    ui.login.set_error(None);
-                    if !ui.in_main.get() {
-                        // Tokens just landed (native login in flight or Web login);
-                        // the user profile follows via LoginDone / RestoreDone.
-                        ui.show_main();
-                        ui.ensure_sessions_loaded();
-                    }
-                } else {
-                    ui.on_logged_out();
-                }
-                ui.apply_web_tokens_if_any();
-            }
-            UiEvent::ScopeOptions(options) => {
-                ui.bot_tab.apply_scope_options(options);
-            }
-            UiEvent::BackendsLoaded => {
-                ui.bot_tab.refresh_backends();
-            }
-            UiEvent::Notice(message) => {
-                ui.show_action_banner(Some(message));
+            if let Some(user) = user {
+                ui.on_authenticated(&user);
+            } else {
+                ui.show_login(None);
             }
         }
+        UiEvent::LoginDone(result) => match result {
+            Ok(user) => {
+                ui.login.set_busy(false);
+                ui.login.set_error(None);
+                ui.login.clear_inputs();
+                ui.on_authenticated(&user);
+            }
+            Err(message) => {
+                ui.login.set_busy(false);
+                if ui.in_main.get() {
+                    ui.login.set_error(Some(&message));
+                } else {
+                    ui.show_login(Some(&message));
+                }
+            }
+        },
+        UiEvent::TokensChanged(tokens) => {
+            let signed_in = tokens
+                .as_ref()
+                .map(|pair| !pair.access.is_empty() || !pair.refresh.is_empty())
+                .unwrap_or(false);
+            ui.latest_tokens.replace(tokens);
+            if signed_in {
+                ui.login.set_busy(false);
+                ui.login.set_error(None);
+                if !ui.in_main.get() {
+                    ui.show_main();
+                    ui.ensure_sessions_loaded();
+                }
+            } else {
+                ui.on_logged_out();
+            }
+            ui.apply_web_tokens_if_any();
+        }
+        UiEvent::ScopeOptions(options) => {
+            ui.bot_tab.apply_scope_options(options);
+        }
+        UiEvent::BackendsLoaded => {
+            ui.bot_tab.refresh_backends();
+        }
+        UiEvent::Notice(message) => {
+            ui.show_toast(&message);
+        }
+        UiEvent::FocusSession(session_id) => {
+            ui.window.present();
+            if ui.in_main.get() {
+                ui.main_stack.set_visible_child_name("bot");
+                ui.bot_tab.select_session_by_id(&session_id);
+            }
+        }
+        UiEvent::OpenDeepLink(uri) => {
+            ui.handle_deep_link(&uri);
+        }
     }
-
-    ui.observe_task_states();
-    ui.refresh_error_banner();
-
-    if let Some(web_tab) = ui.web_tab.borrow().as_ref() {
-        web_tab.pump();
-    }
-    ui.bot_tab.update_state();
 }

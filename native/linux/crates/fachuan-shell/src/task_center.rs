@@ -1,15 +1,15 @@
-//! Task center dialog (cross-session pending approvals/questions + background
-//! task categories and cancellation) and the usage dialog.
+//! Task center dialog (`AdwDialog`: cross-session pending approvals/questions +
+//! background task categories and cancellation) and the 30-day usage dialog.
+//! Pure event-driven updates via `glib::spawn_future_local`.
 
-use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use fachuan_core::AgentSession;
 use gtk4::prelude::*;
 use gtk4::{glib, Orientation};
+use libadwaita::prelude::*;
 use serde_json::Value;
 
 use crate::app::AppContext;
@@ -55,7 +55,9 @@ fn category_of(session: &AgentSession, pending_ids: &HashSet<String>) -> Option<
     if state == "running" {
         return Some(Category::Running);
     }
-    if fachuan_core::session_filter::SessionFilter::is_pending(session, pending_ids) && state != "running" {
+    if fachuan_core::session_filter::SessionFilter::is_pending(session, pending_ids)
+        && state != "running"
+    {
         return Some(Category::Pending);
     }
     if TERMINAL_OK.contains(&state.as_str()) {
@@ -76,53 +78,40 @@ pub fn open_task_center(
     ctx: Arc<AppContext>,
     on_open_session: Rc<dyn Fn(String)>,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("任务中心"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(760, 680);
-    dialog.set_resizable(true);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("任务中心");
+    dialog.set_content_width(760);
+    dialog.set_content_height(660);
 
-    let root = gtk4::Box::new(Orientation::Vertical, 8);
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
+    let toolbar = libadwaita::ToolbarView::new();
+    let header = libadwaita::HeaderBar::new();
+    let sync_button = gtk4::Button::from_icon_name("view-refresh-symbolic");
+    sync_button.set_tooltip_text(Some("同步任务与待办"));
+    header.pack_end(&sync_button);
+    toolbar.add_top_bar(&header);
 
-    let header_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    let heading = gtk4::Label::new(Some("任务中心"));
-    heading.add_css_class("title-3");
-    heading.set_xalign(0.0);
-    heading.set_hexpand(true);
-    let sync_button = gtk4::Button::with_label("同步");
-    sync_button.add_css_class("flat");
-    header_row.append(&heading);
-    header_row.append(&sync_button);
-    root.append(&header_row);
+    let list_box = gtk4::Box::new(Orientation::Vertical, 8);
+    list_box.set_margin_top(12);
+    list_box.set_margin_bottom(16);
+    list_box.set_margin_start(16);
+    list_box.set_margin_end(16);
 
-    let list_box = gtk4::Box::new(Orientation::Vertical, 4);
     let scroll = gtk4::ScrolledWindow::new();
     scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
     scroll.set_vexpand(true);
     scroll.set_hexpand(true);
     scroll.set_child(Some(&list_box));
-    root.append(&scroll);
-    dialog.set_child(Some(&root));
+    toolbar.set_content(Some(&scroll));
+    dialog.set_child(Some(&toolbar));
 
-    let closed = Rc::new(Cell::new(false));
-    {
-        let closed = closed.clone();
-        dialog.connect_close_request(move |_| {
-            closed.set(true);
-            glib::Propagation::Proceed
-        });
-    }
+    let (refresh_tx, refresh_rx) = async_channel::unbounded::<()>();
 
     let rebuild: Rc<dyn Fn()> = {
         let list_box = list_box.clone();
         let ctx = ctx.clone();
         let on_open_session = on_open_session.clone();
         let dialog = dialog.clone();
+        let refresh_tx = refresh_tx.clone();
         Rc::new(move || {
             while let Some(child) = list_box.first_child() {
                 list_box.remove(&child);
@@ -153,7 +142,6 @@ pub fn open_task_center(
                     .unwrap_or_else(|| "未知会话".to_string())
             };
 
-            // Pending approvals across sessions.
             let approvals = ctx.store.approvals();
             if !approvals.is_empty() {
                 append_group(&list_box, &format!("待审批（{}）", approvals.len()));
@@ -175,11 +163,11 @@ pub fn open_task_center(
                         &on_open_session,
                         &dialog,
                         &ctx,
+                        &refresh_tx,
                     );
                     list_box.append(&row);
                 }
             }
-            // Pending questions across sessions.
             let questions = ctx.store.questions();
             if !questions.is_empty() {
                 append_group(&list_box, &format!("待确认问题（{}）", questions.len()));
@@ -198,12 +186,12 @@ pub fn open_task_center(
                         &on_open_session,
                         &dialog,
                         &ctx,
+                        &refresh_tx,
                     );
                     list_box.append(&row);
                 }
             }
 
-            // Background tasks by category.
             let categories = [
                 Category::Running,
                 Category::Pending,
@@ -217,7 +205,9 @@ pub fn open_task_center(
                     .iter()
                     .filter(|session| {
                         category_of(session, &pending_ids)
-                            .map(|value| std::mem::discriminant(&value) == std::mem::discriminant(&category))
+                            .map(|value| {
+                                std::mem::discriminant(&value) == std::mem::discriminant(&category)
+                            })
                             .unwrap_or(false)
                     })
                     .cloned()
@@ -229,7 +219,7 @@ pub fn open_task_center(
             if grouped.is_empty() && approvals.is_empty() && questions.is_empty() {
                 let label = gtk4::Label::new(Some("暂无任务"));
                 label.add_css_class("dim-label");
-                label.set_margin_top(16);
+                label.set_margin_top(24);
                 list_box.append(&label);
             }
             for (category, rows) in grouped {
@@ -260,6 +250,7 @@ pub fn open_task_center(
                         &on_open_session,
                         &dialog,
                         &ctx,
+                        &refresh_tx,
                     );
                     list_box.append(&row);
                 }
@@ -268,46 +259,47 @@ pub fn open_task_center(
     };
 
     rebuild();
+
+    // Event-driven refresh when sync or cancellation completes.
+    {
+        let weak_dialog = dialog.downgrade();
+        let rebuild = rebuild.clone();
+        glib::spawn_future_local(async move {
+            while refresh_rx.recv().await.is_ok() {
+                if weak_dialog.upgrade().is_none() {
+                    break;
+                }
+                rebuild();
+            }
+        });
+    }
+
     {
         let ctx = ctx.clone();
-        let rebuild = rebuild.clone();
+        let refresh_tx = refresh_tx.clone();
         sync_button.connect_clicked(move |_| {
             let store = ctx.store.clone();
+            let tx = refresh_tx.clone();
             ctx.runtime.spawn(async move {
                 store.load_sessions().await;
                 store.load_pending().await;
+                let _ = tx.send(()).await;
             });
-            let rebuild = rebuild.clone();
-            glib::timeout_add_local_once(Duration::from_millis(500), move || rebuild());
         });
     }
 
-    // Refresh the list when the store notifies (polled at low frequency).
+    // Trigger an initial background refresh when opened.
     {
-        let rebuild = rebuild.clone();
-        let closed = closed.clone();
-        let ctx = ctx.clone();
-        let last = Rc::new(RefCell::new(String::new()));
-        glib::timeout_add_local(Duration::from_millis(500), move || {
-            if closed.get() {
-                return glib::ControlFlow::Break;
-            }
-            let snapshot = format!(
-                "{}|{}|{}|{}",
-                ctx.store.sessions().len(),
-                ctx.store.approvals().len(),
-                ctx.store.questions().len(),
-                ctx.store.is_streaming()
-            );
-            if *last.borrow() != snapshot {
-                last.replace(snapshot);
-                rebuild();
-            }
-            glib::ControlFlow::Continue
+        let store = ctx.store.clone();
+        let tx = refresh_tx.clone();
+        ctx.runtime.spawn(async move {
+            store.load_sessions().await;
+            store.load_pending().await;
+            let _ = tx.send(()).await;
         });
     }
 
-    dialog.present();
+    dialog.present(Some(window));
 }
 
 fn approval_session_title(session_id: &Option<String>, sessions: &[AgentSession]) -> String {
@@ -329,14 +321,16 @@ fn append_group(list_box: &gtk4::Box, title: &str) {
     list_box.append(&label);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn task_row(
     title: &str,
     state: &str,
     cancel_session_id: Option<String>,
     session_id: Option<String>,
     on_open_session: &Rc<dyn Fn(String)>,
-    dialog: &gtk4::Window,
+    dialog: &libadwaita::Dialog,
     ctx: &Arc<AppContext>,
+    refresh_tx: &async_channel::Sender<()>,
 ) -> gtk4::Widget {
     let row = gtk4::Box::new(Orientation::Horizontal, 6);
     row.add_css_class("bubble-tool");
@@ -372,11 +366,13 @@ fn task_row(
         cancel.add_css_class("destructive-action");
         let dialog = dialog.clone();
         let ctx = ctx.clone();
+        let refresh_tx = refresh_tx.clone();
         cancel.connect_clicked(move |_| {
             let session_id = session_id.clone();
             let ctx = ctx.clone();
+            let refresh_tx = refresh_tx.clone();
             crate::dialogs::confirm_dialog(
-                Some(dialog.clone()),
+                Some(dialog.clone().upcast::<gtk4::Widget>()),
                 "取消后台任务",
                 "确定取消该后台任务？已生成的部分内容会保留在会话中。",
                 "取消任务",
@@ -385,6 +381,7 @@ fn task_row(
                     let session_id = session_id.clone();
                     let store = ctx.store.clone();
                     let ui_tx = ctx.ui_tx.clone();
+                    let refresh_tx = refresh_tx.clone();
                     ctx.runtime.spawn(async move {
                         let message = match client
                             .delete::<Value>(&format!("agent/tasks/{session_id}"))
@@ -395,6 +392,7 @@ fn task_row(
                         };
                         let _ = ui_tx.send(crate::app::UiEvent::Notice(message)).await;
                         store.load_sessions().await;
+                        let _ = refresh_tx.send(()).await;
                     });
                 },
             );
@@ -404,39 +402,31 @@ fn task_row(
     row.upcast()
 }
 
-/// Usage dialog: 30-day runs / tokens / cache hit rate / monthly budget bar.
+/// Usage dialog (`AdwDialog`): 30-day runs / tokens / cache hit rate / budget bar.
 pub fn open_usage_dialog(window: &libadwaita::ApplicationWindow, ctx: Arc<AppContext>) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("用量"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(520, 460);
-    dialog.set_resizable(true);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("最近 30 天用量");
+    dialog.set_content_width(520);
+    dialog.set_content_height(420);
 
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
+    let toolbar = libadwaita::ToolbarView::new();
+    toolbar.add_top_bar(&libadwaita::HeaderBar::new());
 
-    let heading = gtk4::Label::new(Some("最近 30 天用量"));
-    heading.add_css_class("title-3");
-    heading.set_xalign(0.0);
-    root.append(&heading);
+    let body = gtk4::Box::new(Orientation::Vertical, 10);
+    body.set_margin_top(16);
+    body.set_margin_bottom(16);
+    body.set_margin_start(16);
+    body.set_margin_end(16);
 
-    let body = gtk4::Box::new(Orientation::Vertical, 6);
-    root.append(&body);
-    dialog.set_child(Some(&root));
+    let loading = gtk4::Label::new(Some("正在加载用量…"));
+    loading.add_css_class("dim-label");
+    loading.set_xalign(0.0);
+    body.append(&loading);
 
-    let (tx, rx) = async_channel::unbounded::<Result<Value, String>>();
-    let closed = Rc::new(Cell::new(false));
-    {
-        let closed = closed.clone();
-        dialog.connect_close_request(move |_| {
-            closed.set(true);
-            glib::Propagation::Proceed
-        });
-    }
+    toolbar.set_content(Some(&body));
+    dialog.set_child(Some(&toolbar));
+
+    let (tx, rx) = async_channel::bounded::<Result<Value, String>>(1);
     {
         let client = ctx.client.clone();
         ctx.runtime.spawn(async move {
@@ -448,37 +438,34 @@ pub fn open_usage_dialog(window: &libadwaita::ApplicationWindow, ctx: Arc<AppCon
         });
     }
 
-    let loading = gtk4::Label::new(Some("正在加载用量…"));
-    loading.add_css_class("dim-label");
-    loading.set_xalign(0.0);
-    body.append(&loading);
-
-    {
-        let closed = closed.clone();
-        glib::timeout_add_local(Duration::from_millis(50), move || {
-            if closed.get() {
-                return glib::ControlFlow::Break;
+    let weak_body = body.downgrade();
+    let weak_dialog = dialog.downgrade();
+    glib::spawn_future_local(async move {
+        let Ok(result) = rx.recv().await else {
+            return;
+        };
+        if weak_dialog.upgrade().is_none() {
+            return;
+        }
+        let Some(body) = weak_body.upgrade() else {
+            return;
+        };
+        while let Some(child) = body.first_child() {
+            body.remove(&child);
+        }
+        match result {
+            Ok(value) => fill_usage(&body, &value),
+            Err(error) => {
+                let label = gtk4::Label::new(Some(&format!("加载用量失败：{error}")));
+                label.add_css_class("tone-error");
+                label.set_wrap(true);
+                label.set_xalign(0.0);
+                body.append(&label);
             }
-            while let Ok(result) = rx.try_recv() {
-                while let Some(child) = body.first_child() {
-                    body.remove(&child);
-                }
-                match result {
-                    Ok(value) => fill_usage(&body, &value),
-                    Err(error) => {
-                        let label = gtk4::Label::new(Some(&format!("加载用量失败：{error}")));
-                        label.add_css_class("tone-error");
-                        label.set_wrap(true);
-                        label.set_xalign(0.0);
-                        body.append(&label);
-                    }
-                }
-            }
-            glib::ControlFlow::Continue
-        });
-    }
+        }
+    });
 
-    dialog.present();
+    dialog.present(Some(window));
 }
 
 fn number(value: &Value, key: &str) -> f64 {
@@ -504,26 +491,41 @@ fn fill_usage(body: &gtk4::Box, value: &Value) {
         .and_then(Value::as_bool)
         .unwrap_or(false);
 
-    let mut rows: Vec<String> = vec![
-        format!("运行次数：{runs}（成功 {ok_runs} · 失败 {error_runs} · 取消 {cancelled_runs}）"),
-        format!("Token：输入 {input_tokens} · 输出 {output_tokens} · 合计 {total_tokens}"),
-        format!("缓存：命中率 {:.1}% · 命中读取 {cache_read}", cache_hit_rate * 100.0),
-        format!("工具调用：{tool_calls} 次 · 平均耗时 {:.0} ms", avg_duration_ms),
+    let group = libadwaita::PreferencesGroup::new();
+    let entries = [
+        (
+            "运行次数",
+            format!("{runs}（成功 {ok_runs} · 失败 {error_runs} · 取消 {cancelled_runs}）"),
+        ),
+        (
+            "Token 消耗",
+            format!("输入 {input_tokens} · 输出 {output_tokens} · 合计 {total_tokens}"),
+        ),
+        (
+            "缓存命中",
+            format!("{:.1}% · 命中读取 {cache_read}", cache_hit_rate * 100.0),
+        ),
+        (
+            "工具与耗时",
+            format!("{tool_calls} 次工具调用 · 平均 {avg_duration_ms:.0} ms"),
+        ),
+        (
+            "本月累计",
+            if budget_tokens > 0 {
+                format!("{month_tokens} / 预算 {budget_tokens}")
+            } else {
+                format!("{month_tokens}")
+            },
+        ),
     ];
-    if budget_tokens > 0 {
-        rows.push(format!("本月 Token：{month_tokens} / 预算 {budget_tokens}"));
-    } else {
-        rows.push(format!("本月 Token：{month_tokens}"));
+    for (title, subtitle) in entries {
+        let row = libadwaita::ActionRow::new();
+        row.set_title(title);
+        row.set_subtitle(&subtitle);
+        group.add(&row);
     }
-    for (index, text) in rows.iter().enumerate() {
-        let label = gtk4::Label::new(Some(text));
-        label.set_xalign(0.0);
-        label.set_wrap(true);
-        if index == 0 {
-            label.add_css_class("heading");
-        }
-        body.append(&label);
-    }
+    body.append(&group);
+
     if budget_tokens > 0 {
         let fraction = (month_tokens as f64 / budget_tokens as f64).clamp(0.0, 1.0);
         let bar = gtk4::ProgressBar::new();

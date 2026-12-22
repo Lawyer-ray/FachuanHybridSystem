@@ -1,20 +1,28 @@
 //! Device settings persisted at `$XDG_CONFIG_HOME/top.xlaw.fachuan/settings.json`
-//! (fallback `~/.config/top.xlaw.fachuan/settings.json`).
+//! (fallback `~/.config/top.xlaw.fachuan/settings.json`) using atomic private
+//! writes (`0600`).
 //!
 //! `FACHUAN_API_BASE_URL` / `FACHUAN_WEB_URL` override the persisted URLs for the
 //! running process only; the override values are never written back to disk.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 pub const DEFAULT_API_BASE_URL: &str = "http://127.0.0.1:8002/api/v1";
 pub const DEFAULT_WEB_URL: &str = "http://127.0.0.1:5090";
+pub const DEFAULT_WINDOW_WIDTH: i32 = 1280;
+pub const DEFAULT_WINDOW_HEIGHT: i32 = 840;
+pub const MIN_WINDOW_WIDTH: i32 = 860;
+pub const MIN_WINDOW_HEIGHT: i32 = 580;
 
 /// Root config directory for this app (`$XDG_CONFIG_HOME/top.xlaw.fachuan`).
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(xdg).join("top.xlaw.fachuan"));
+        let path = PathBuf::from(xdg);
+        if path.is_absolute() {
+            return Some(path.join("top.xlaw.fachuan"));
+        }
     }
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
     Some(PathBuf::from(home).join(".config").join("top.xlaw.fachuan"))
@@ -44,15 +52,6 @@ impl Appearance {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn label(self) -> &'static str {
-        match self {
-            Appearance::System => "跟随系统",
-            Appearance::Light => "浅色",
-            Appearance::Dark => "深色",
-        }
-    }
-
     pub fn apply(self) {
         let scheme = match self {
             Appearance::System => libadwaita::ColorScheme::Default,
@@ -73,6 +72,10 @@ pub struct Settings {
     pub notifications_enabled: bool,
     /// Empty means "no explicit default; let the backend choose".
     pub default_backend: String,
+    pub window_width: i32,
+    pub window_height: i32,
+    pub window_maximized: bool,
+    pub sidebar_visible: bool,
     pub api_base_from_env: bool,
     pub web_url_from_env: bool,
     stored_api_base_url: String,
@@ -82,6 +85,10 @@ pub struct Settings {
 impl Settings {
     pub fn load() -> Self {
         let stored = read_settings_file();
+        Self::from_json(&stored)
+    }
+
+    fn from_json(stored: &Value) -> Self {
         let stored_api_base_url = stored
             .get("api_base_url")
             .and_then(Value::as_str)
@@ -111,6 +118,24 @@ impl Settings {
             .unwrap_or("")
             .trim()
             .to_string();
+        let window_width = stored
+            .get("window_width")
+            .and_then(Value::as_i64)
+            .map(|v| (v as i32).clamp(MIN_WINDOW_WIDTH, 3840))
+            .unwrap_or(DEFAULT_WINDOW_WIDTH);
+        let window_height = stored
+            .get("window_height")
+            .and_then(Value::as_i64)
+            .map(|v| (v as i32).clamp(MIN_WINDOW_HEIGHT, 2160))
+            .unwrap_or(DEFAULT_WINDOW_HEIGHT);
+        let window_maximized = stored
+            .get("window_maximized")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let sidebar_visible = stored
+            .get("sidebar_visible")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
 
         let env_api = std::env::var("FACHUAN_API_BASE_URL")
             .ok()
@@ -127,6 +152,10 @@ impl Settings {
             appearance,
             notifications_enabled,
             default_backend,
+            window_width,
+            window_height,
+            window_maximized,
+            sidebar_visible,
             api_base_from_env: env_api.is_some(),
             web_url_from_env: env_web.is_some(),
             stored_api_base_url,
@@ -134,7 +163,6 @@ impl Settings {
         }
     }
 
-    /// Persisted API base URL (shown in the settings dialog when env overrides it).
     pub fn stored_api_base_url(&self) -> &str {
         &self.stored_api_base_url
     }
@@ -143,7 +171,6 @@ impl Settings {
         &self.stored_web_url
     }
 
-    /// Record a new stored API base URL. Takes effect on the next launch.
     pub fn set_stored_api_base_url(&mut self, value: &str) {
         let trimmed = value.trim();
         if trimmed.is_empty() {
@@ -173,16 +200,26 @@ impl Settings {
         if std::fs::create_dir_all(&dir).is_err() {
             return;
         }
+        restrict_dir(&dir);
         let payload = json!({
             "api_base_url": self.stored_api_base_url,
             "web_url": self.stored_web_url,
             "appearance": self.appearance.as_str(),
             "notifications_enabled": self.notifications_enabled,
             "default_backend": self.default_backend,
+            "window_width": self.window_width,
+            "window_height": self.window_height,
+            "window_maximized": self.window_maximized,
+            "sidebar_visible": self.sidebar_visible,
         });
         let path = dir.join("settings.json");
+        let tmp = dir.join(format!("settings.tmp-{}", std::process::id()));
         if let Ok(text) = serde_json::to_string_pretty(&payload) {
-            let _ = std::fs::write(path, text);
+            if write_private_file(&tmp, text.as_bytes()).is_ok() {
+                if std::fs::rename(&tmp, &path).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
         }
     }
 }
@@ -195,4 +232,69 @@ fn read_settings_file() -> Value {
         return Value::Null;
     };
     serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+}
+
+#[cfg(unix)]
+fn restrict_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn restrict_dir(_path: &Path) {}
+
+#[cfg(unix)]
+fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_private_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_json_applies_clamping_and_defaults() {
+        let parsed = Settings::from_json(&json!({
+            "api_base_url": "https://demo.example.test/api/v1",
+            "web_url": "https://demo.example.test",
+            "appearance": "dark",
+            "notifications_enabled": false,
+            "default_backend": "pi",
+            "window_width": 200,
+            "window_height": 99999,
+            "window_maximized": true,
+            "sidebar_visible": false
+        }));
+        assert_eq!(parsed.stored_api_base_url(), "https://demo.example.test/api/v1");
+        assert_eq!(parsed.stored_web_url(), "https://demo.example.test");
+        assert_eq!(parsed.appearance, Appearance::Dark);
+        assert!(!parsed.notifications_enabled);
+        assert_eq!(parsed.default_backend, "pi");
+        assert_eq!(parsed.window_width, MIN_WINDOW_WIDTH);
+        assert_eq!(parsed.window_height, 2160);
+        assert!(parsed.window_maximized);
+        assert!(!parsed.sidebar_visible);
+    }
+
+    #[test]
+    fn appearance_parses_case_insensitively() {
+        assert_eq!(Appearance::parse("LIGHT"), Appearance::Light);
+        assert_eq!(Appearance::parse(" dark "), Appearance::Dark);
+        assert_eq!(Appearance::parse("unknown"), Appearance::System);
+    }
 }

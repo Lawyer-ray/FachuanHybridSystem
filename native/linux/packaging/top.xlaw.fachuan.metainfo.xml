@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>top.xlaw.fachuan</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <name>法穿SI Copilot</name>
+  <summary>面向律师的原生 AI Copilot 与法务工作台</summary>
+  <description>
+    <p>
+      法穿 SI Copilot Linux 原生客户端基于 Rust、GTK4、Libadwaita 与 WebKitGTK 6.0 构建，
+      提供原生 Bot 对话工作区（支持 Markdown 表格与代码渲染、流式平滑放字、@ 材料引用、
+      斜杠命令、拖放与剪贴板图片附件、加密本地草稿、工具审批与提问卡片）以及内嵌 Web 工作台。
+    </p>
+  </description>
+  <launchable type="desktop-id">top.xlaw.fachuan.desktop</launchable>
+  <developer id="top.xlaw">
+    <name>法穿团队</name>
+  </developer>
+  <url type="homepage">https://app.xlaw.top</url>
+  <content_rating type="oars-1.1" />
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">860</display_length>
+  </requires>
+  <releases>
+    <release version="0.1.0" date="2026-12-22">
+      <description>
+        <p>现代化 Libadwaita 1.5 UI、事件驱动异步架构、增量 Markdown 渲染与加密草稿持久化。</p>
+      </description>
+    </release>
+  </releases>
+</component>

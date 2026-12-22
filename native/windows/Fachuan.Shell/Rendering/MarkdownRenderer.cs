@@ -1,0 +1,510 @@
+using Fachuan.Core;
+using Fachuan.Shell.Services;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI.Text;
+
+namespace Fachuan.Shell.Rendering;
+
+/// <summary>
+/// Incremental block-level Markdown renderer for WinUI 3.
+/// Uses <see cref="MarkdownBlockCache"/> so streaming updates keep all finalized
+/// leading blocks intact and only rebuild the active trailing block.
+/// Supports syntax-highlighted code blocks, strikethrough, clickable [Kn] citations,
+/// nested &amp; task lists, and horizontally scrollable rich-text tables with TSV copy.
+/// </summary>
+public sealed class MarkdownRenderer
+{
+    private readonly ThemeService _theme;
+
+    public MarkdownRenderer(ThemeService theme)
+    {
+        _theme = theme;
+    }
+
+    public sealed class IncrementalState
+    {
+        public MarkdownBlockCache Cache { get; } = new();
+        public IReadOnlyList<MarkdownBlock> LastBlocks { get; set; } = Array.Empty<MarkdownBlock>();
+        public int LastCitationCount { get; set; }
+    }
+
+    public StackPanel RenderFull(string text, IReadOnlyList<Citation> citations, bool streaming, Action<int>? onCite)
+    {
+        var panel = new StackPanel { Spacing = 10 };
+        var state = new IncrementalState();
+        Patch(panel, state, text, citations, streaming, onCite);
+        return panel;
+    }
+
+    /// <summary>
+    /// Incrementally patch <paramref name="panel"/> in place: preserves existing
+    /// UI elements for the unchanged block prefix and only replaces trailing blocks.
+    /// </summary>
+    public void Patch(
+        StackPanel panel,
+        IncrementalState state,
+        string text,
+        IReadOnlyList<Citation> citations,
+        bool streaming,
+        Action<int>? onCite)
+    {
+        var known = citations.Where(c => c.CiteNo > 0).Select(c => c.CiteNo).ToHashSet();
+        var blocks = state.Cache.Parse(text, streaming);
+        var citationsChanged = state.LastCitationCount != citations.Count;
+        var keep = citationsChanged ? 0 : MarkdownBlockCache.StablePrefixCount(state.LastBlocks, blocks);
+
+        // Trim divergent tail nodes.
+        while (panel.Children.Count > keep)
+        {
+            panel.Children.RemoveAt(panel.Children.Count - 1);
+        }
+
+        // Append newly created / updated trailing blocks.
+        for (var i = keep; i < blocks.Count; i++)
+        {
+            panel.Children.Add(BuildBlock(blocks[i], known, onCite));
+        }
+
+        state.LastBlocks = blocks;
+        state.LastCitationCount = citations.Count;
+    }
+
+    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite)
+    {
+        return block switch
+        {
+            MarkdownBlock.Heading h => BuildHeading(h, known, onCite),
+            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite),
+            MarkdownBlock.Code c => BuildCodeBlock(c),
+            MarkdownBlock.Table t => BuildTable(t, known, onCite),
+            MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite),
+            MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite),
+            MarkdownBlock.Quote q => BuildQuote(q, known, onCite),
+            MarkdownBlock.Divider => new Rectangle
+            {
+                Height = 1,
+                Fill = _theme.Brush("FachuanBorder"),
+                Margin = new Thickness(0, 4, 0, 4),
+            },
+            _ => new TextBlock(),
+        };
+    }
+
+    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite)
+    {
+        var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
+        var tb = new RichTextBlock
+        {
+            FontSize = size,
+            FontWeight = h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
+            Foreground = _theme.Brush("FachuanForeground"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+        };
+        AddInlineSpans(tb, h.Text, known, onCite);
+        return tb;
+    }
+
+    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite)
+    {
+        var tb = new RichTextBlock
+        {
+            FontSize = 13,
+            Foreground = _theme.Brush("FachuanForeground"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21,
+        };
+        AddInlineSpans(tb, p.Text, known, onCite);
+        return tb;
+    }
+
+    private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite)
+    {
+        var list = new StackPanel { Spacing = 4 };
+        if (b.RichItems is { Count: > 0 } rich)
+        {
+            foreach (var item in rich)
+            {
+                var marker = item.Checked switch
+                {
+                    true => "☑",
+                    false => "☐",
+                    _ => item.Indent > 0 ? "◦" : "•",
+                };
+                list.Children.Add(BuildListItem(marker, item.Text, item.Indent, item.Checked == true, known, onCite));
+            }
+        }
+        else
+        {
+            foreach (var item in b.Items)
+            {
+                list.Children.Add(BuildListItem("•", item, 0, false, known, onCite));
+            }
+        }
+        return list;
+    }
+
+    private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite)
+    {
+        var list = new StackPanel { Spacing = 4 };
+        var idx = 1;
+        if (n.RichItems is { Count: > 0 } rich)
+        {
+            foreach (var item in rich)
+            {
+                list.Children.Add(BuildListItem($"{idx}.", item.Text, item.Indent, false, known, onCite));
+                idx++;
+            }
+        }
+        else
+        {
+            foreach (var item in n.Items)
+            {
+                list.Children.Add(BuildListItem($"{idx}.", item, 0, false, known, onCite));
+                idx++;
+            }
+        }
+        return list;
+    }
+
+    private FrameworkElement BuildListItem(
+        string marker, string item, int indent, bool strikeDone, HashSet<int> known, Action<int>? onCite)
+    {
+        var grid = new Grid { Margin = new Thickness(indent * 16, 0, 0, 0) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var markerTb = new TextBlock
+        {
+            Text = marker,
+            FontSize = 13,
+            Foreground = strikeDone ? _theme.Brush("FachuanGreenFg") : _theme.Brush("FachuanMutedForeground"),
+            Margin = new Thickness(0, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Top,
+        };
+        Grid.SetColumn(markerTb, 0);
+        grid.Children.Add(markerTb);
+
+        var tb = new RichTextBlock
+        {
+            FontSize = 13,
+            Foreground = strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 21,
+        };
+        AddInlineSpans(tb, item, known, onCite);
+        Grid.SetColumn(tb, 1);
+        grid.Children.Add(tb);
+        return grid;
+    }
+
+    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite)
+    {
+        var border = new Border
+        {
+            BorderBrush = _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(3, 0, 0, 0),
+            Padding = new Thickness(10, 2, 0, 2),
+        };
+        var tb = new RichTextBlock
+        {
+            FontSize = 13,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            LineHeight = 20,
+        };
+        AddInlineSpans(tb, q.Text, known, onCite);
+        border.Child = tb;
+        return border;
+    }
+
+    private void AddInlineSpans(RichTextBlock target, string source, HashSet<int> known, Action<int>? onCite)
+    {
+        var spans = MarkdownInline.Parse(source, known);
+        var para = new Paragraph();
+        foreach (var span in spans)
+        {
+            switch (span.Style)
+            {
+                case InlineStyle.Bold:
+                    para.Inlines.Add(new Run { Text = span.Text, FontWeight = FontWeights.Bold });
+                    break;
+                case InlineStyle.Italic:
+                    para.Inlines.Add(new Run { Text = span.Text, FontStyle = FontStyle.Italic });
+                    break;
+                case InlineStyle.BoldItalic:
+                    para.Inlines.Add(new Run { Text = span.Text, FontWeight = FontWeights.Bold, FontStyle = FontStyle.Italic });
+                    break;
+                case InlineStyle.Code:
+                    para.Inlines.Add(new Run
+                    {
+                        Text = span.Text,
+                        FontFamily = _theme.MonoFont,
+                        FontSize = 12,
+                        Foreground = _theme.Brush("FachuanForeground"),
+                    });
+                    break;
+                case InlineStyle.Strike:
+                    para.Inlines.Add(new Run
+                    {
+                        Text = span.Text,
+                        TextDecorations = TextDecorations.Strikethrough,
+                        Foreground = _theme.Brush("FachuanMutedForeground"),
+                    });
+                    break;
+                case InlineStyle.Link:
+                {
+                    if (Uri.TryCreate(span.Href, UriKind.Absolute, out var u)
+                        && (u.Scheme == "http" || u.Scheme == "https"))
+                    {
+                        var link = new Hyperlink { NavigateUri = u };
+                        link.Inlines.Add(new Run { Text = span.Text });
+                        para.Inlines.Add(link);
+                    }
+                    else
+                    {
+                        para.Inlines.Add(new Run { Text = span.Text });
+                    }
+                    break;
+                }
+                case InlineStyle.Citation:
+                {
+                    var citeNo = span.CiteNo ?? 0;
+                    if (onCite != null && citeNo > 0)
+                    {
+                        var link = new Hyperlink
+                        {
+                            Foreground = _theme.Brush("FachuanBlueFg"),
+                            UnderlineStyle = UnderlineStyle.None,
+                        };
+                        link.Inlines.Add(new Run { Text = span.Text, FontWeight = FontWeights.SemiBold });
+                        link.Click += (_, _) => onCite(citeNo);
+                        para.Inlines.Add(link);
+                    }
+                    else
+                    {
+                        para.Inlines.Add(new Run
+                        {
+                            Text = span.Text,
+                            Foreground = _theme.Brush("FachuanBlueFg"),
+                            FontWeight = FontWeights.SemiBold,
+                        });
+                    }
+                    break;
+                }
+                default:
+                    para.Inlines.Add(new Run { Text = span.Text });
+                    break;
+            }
+        }
+        target.Blocks.Add(para);
+    }
+
+    private FrameworkElement BuildCodeBlock(MarkdownBlock.Code code)
+    {
+        var dock = new StackPanel { Spacing = 4 };
+        var headerRow = new Grid();
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var langLabel = string.IsNullOrEmpty(code.Language) ? "code" : code.Language;
+        headerRow.Children.Add(new TextBlock
+        {
+            Text = langLabel,
+            FontSize = 10,
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+
+        var copyBtn = new Button
+        {
+            Content = "复制",
+            FontSize = 10,
+            Padding = new Thickness(8, 2, 8, 2),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+        };
+        copyBtn.Click += (_, _) =>
+        {
+            CopyText(code.Text);
+            ShowBriefCopyFeedback(copyBtn, "复制");
+        };
+        Grid.SetColumn(copyBtn, 1);
+        headerRow.Children.Add(copyBtn);
+        dock.Children.Add(headerRow);
+
+        var rtb = new RichTextBlock
+        {
+            FontFamily = _theme.MonoFont,
+            FontSize = 12,
+            Foreground = _theme.Brush("FachuanForeground"),
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        var para = new Paragraph();
+        foreach (var token in CodeHighlighter.Tokenize(code.Text, code.Language))
+        {
+            var run = new Run { Text = token.Text };
+            switch (token.Kind)
+            {
+                case CodeTokenKind.Keyword:
+                    run.Foreground = _theme.Brush("FachuanCodeKeyword");
+                    run.FontWeight = FontWeights.SemiBold;
+                    break;
+                case CodeTokenKind.String:
+                    run.Foreground = _theme.Brush("FachuanCodeString");
+                    break;
+                case CodeTokenKind.Comment:
+                    run.Foreground = _theme.Brush("FachuanCodeComment");
+                    run.FontStyle = FontStyle.Italic;
+                    break;
+                case CodeTokenKind.Number:
+                    run.Foreground = _theme.Brush("FachuanCodeNumber");
+                    break;
+                case CodeTokenKind.TypeName:
+                    run.Foreground = _theme.Brush("FachuanCodeType");
+                    break;
+            }
+            para.Inlines.Add(run);
+        }
+        rtb.Blocks.Add(para);
+
+        dock.Children.Add(new Border
+        {
+            Background = _theme.Brush("FachuanMuted"),
+            BorderBrush = _theme.Brush("FachuanBorder"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 8, 10, 8),
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = rtb,
+            },
+        });
+        return dock;
+    }
+
+    private FrameworkElement BuildTable(MarkdownBlock.Table table, HashSet<int> known, Action<int>? onCite)
+    {
+        var outer = new StackPanel { Spacing = 4 };
+        var topRow = new Grid();
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var copyTsv = new Button
+        {
+            Content = "复制表格",
+            FontSize = 10,
+            Padding = new Thickness(8, 2, 8, 2),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Foreground = _theme.Brush("FachuanMutedForeground"),
+        };
+        copyTsv.Click += (_, _) =>
+        {
+            CopyText(MarkdownInline.TableToTsv(table));
+            ShowBriefCopyFeedback(copyTsv, "复制表格");
+        };
+        Grid.SetColumn(copyTsv, 1);
+        topRow.Children.Add(copyTsv);
+        outer.Children.Add(topRow);
+
+        var grid = new Grid();
+        var columns = Math.Max(table.Header.Count, table.Rows.Count == 0 ? 0 : table.Rows.Max(r => r.Count));
+        if (columns == 0) columns = 1;
+        for (var c = 0; c < columns; c++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        }
+
+        var totalRows = 1 + table.Rows.Count;
+        var rowIndex = 0;
+        void AddRow(IReadOnlyList<string> cells, bool header)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            for (var c = 0; c < columns; c++)
+            {
+                var cellText = c < cells.Count ? cells[c] : "";
+                var rtb = new RichTextBlock
+                {
+                    FontSize = 12,
+                    FontWeight = header ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = _theme.Brush("FachuanForeground"),
+                    TextWrapping = TextWrapping.Wrap,
+                    MaxWidth = 300,
+                    IsTextSelectionEnabled = true,
+                };
+                AddInlineSpans(rtb, cellText, known, onCite);
+
+                var cellBorder = new Border
+                {
+                    Padding = new Thickness(10, 6, 10, 6),
+                    Background = header ? _theme.Brush("FachuanMuted") : new SolidColorBrush(Colors.Transparent),
+                    BorderBrush = _theme.Brush("FachuanBorder"),
+                    BorderThickness = new Thickness(0, 0, c < columns - 1 ? 1 : 0, rowIndex < totalRows - 1 ? 1 : 0),
+                    Child = rtb,
+                };
+                Grid.SetRow(cellBorder, rowIndex);
+                Grid.SetColumn(cellBorder, c);
+                grid.Children.Add(cellBorder);
+            }
+            rowIndex++;
+        }
+
+        AddRow(table.Header, true);
+        foreach (var row in table.Rows) AddRow(row, false);
+
+        var scroller = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new Border
+            {
+                BorderBrush = _theme.Brush("FachuanBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Child = grid,
+            },
+        };
+        outer.Children.Add(scroller);
+        return outer;
+    }
+
+    public static void CopyText(string text)
+    {
+        try
+        {
+            var dp = new DataPackage();
+            dp.SetText(text);
+            Clipboard.SetContent(dp);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static void ShowBriefCopyFeedback(Button button, string originalLabel)
+    {
+        button.Content = "已复制 ✓";
+        var timer = button.DispatcherQueue?.CreateTimer();
+        if (timer == null) return;
+        timer.Interval = TimeSpan.FromMilliseconds(1400);
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => button.Content = originalLabel;
+        timer.Start();
+    }
+}

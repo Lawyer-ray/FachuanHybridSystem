@@ -4,12 +4,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::api::build_http_client;
 use crate::error::FachuanError;
 use crate::models::{LawyerUser, TokenPair};
 
@@ -40,6 +41,7 @@ pub struct KeyringStore {
     service: String,
     account: String,
     keyring_enabled: AtomicBool,
+    keyring_available: AtomicBool,
     memory: Mutex<Option<TokenPair>>,
 }
 
@@ -54,6 +56,7 @@ impl KeyringStore {
             service: DEFAULT_SERVICE.to_string(),
             account,
             keyring_enabled: AtomicBool::new(true),
+            keyring_available: AtomicBool::new(true),
             memory: Mutex::new(None),
         }
     }
@@ -62,6 +65,7 @@ impl KeyringStore {
     pub fn memory_only(base_url: &str) -> Self {
         let store = Self::new(base_url);
         store.keyring_enabled.store(false, Ordering::Relaxed);
+        store.keyring_available.store(false, Ordering::Relaxed);
         store
     }
 
@@ -71,6 +75,12 @@ impl KeyringStore {
 
     pub fn set_keyring_enabled(&self, enabled: bool) {
         self.keyring_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    /// False when OS keyring backend failed on the last persistence attempt.
+    pub fn is_keyring_available(&self) -> bool {
+        self.keyring_enabled.load(Ordering::Relaxed)
+            && self.keyring_available.load(Ordering::Relaxed)
     }
 }
 
@@ -87,14 +97,28 @@ impl CredentialSource for KeyringStore {
             }
         }
         if self.keyring_enabled.load(Ordering::Relaxed) {
-            if let Ok(entry) = keyring::Entry::new(&self.service, &self.account) {
-                if let Ok(raw) = entry.get_password() {
-                    if let Ok(pair) = serde_json::from_str::<TokenPair>(&raw) {
-                        if let Ok(mut guard) = self.memory.lock() {
-                            *guard = Some(pair.clone());
+            match keyring::Entry::new(&self.service, &self.account) {
+                Ok(entry) => match entry.get_password() {
+                    Ok(raw) => {
+                        self.keyring_available.store(true, Ordering::Relaxed);
+                        if let Ok(pair) = serde_json::from_str::<TokenPair>(&raw) {
+                            if let Ok(mut guard) = self.memory.lock() {
+                                *guard = Some(pair.clone());
+                            }
+                            return Some(pair);
                         }
-                        return Some(pair);
                     }
+                    Err(keyring::Error::NoEntry) => {
+                        self.keyring_available.store(true, Ordering::Relaxed);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "OS keyring read unavailable; falling back to memory");
+                        self.keyring_available.store(false, Ordering::Relaxed);
+                    }
+                },
+                Err(error) => {
+                    tracing::warn!(%error, "OS keyring init failed; falling back to memory");
+                    self.keyring_available.store(false, Ordering::Relaxed);
                 }
             }
         }
@@ -107,8 +131,18 @@ impl CredentialSource for KeyringStore {
         }
         if self.keyring_enabled.load(Ordering::Relaxed) {
             if let Ok(raw) = serde_json::to_string(tokens) {
-                if let Ok(entry) = keyring::Entry::new(&self.service, &self.account) {
-                    let _ = entry.set_password(&raw);
+                match keyring::Entry::new(&self.service, &self.account) {
+                    Ok(entry) => match entry.set_password(&raw) {
+                        Ok(()) => self.keyring_available.store(true, Ordering::Relaxed),
+                        Err(error) => {
+                            tracing::warn!(%error, "OS keyring write failed; tokens kept in memory only");
+                            self.keyring_available.store(false, Ordering::Relaxed);
+                        }
+                    },
+                    Err(error) => {
+                        tracing::warn!(%error, "OS keyring init failed on save");
+                        self.keyring_available.store(false, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -152,10 +186,7 @@ impl AuthManager {
 
     /// Construct with an injectable credential source (tests / custom storage).
     pub fn with_store(base_url: &str, store: Arc<dyn CredentialSource>) -> Arc<AuthManager> {
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+        let http = build_http_client(base_url, Some(Duration::from_secs(30)));
         Arc::new(AuthManager {
             base_url: base_url.to_string(),
             store,
@@ -164,6 +195,23 @@ impl AuthManager {
             handler: Mutex::new(None),
             http,
         })
+    }
+
+    async fn load_tokens_async(&self) -> Option<TokenPair> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.load())
+            .await
+            .unwrap_or(None)
+    }
+
+    async fn save_tokens_async(&self, tokens: TokenPair) {
+        let store = self.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.save(&tokens)).await;
+    }
+
+    async fn clear_tokens_async(&self) {
+        let store = self.store.clone();
+        let _ = tokio::task::spawn_blocking(move || store.clear()).await;
     }
 
     pub fn base_url(&self) -> &str {
@@ -179,20 +227,20 @@ impl AuthManager {
     }
 
     pub async fn current_tokens(&self) -> Option<TokenPair> {
-        self.store.load()
+        self.load_tokens_async().await
     }
 
     /// Save tokens from the WebView `nativeAuth.tokenUpdate` bridge. Bumps the
     /// epoch so an in-flight refresh for the old account cannot overwrite them.
     pub async fn save_tokens(&self, tokens: TokenPair) {
         self.bump_epoch();
-        self.store.save(&tokens);
+        self.save_tokens_async(tokens.clone()).await;
         self.notify(Some(tokens));
     }
 
     pub async fn logout(&self) {
         self.bump_epoch();
-        self.store.clear();
+        self.clear_tokens_async().await;
         self.notify(None);
     }
 
@@ -216,7 +264,7 @@ impl AuthManager {
 
         self.bump_epoch();
         let pair = TokenPair { access, refresh };
-        self.store.save(&pair);
+        self.save_tokens_async(pair.clone()).await;
         self.notify(Some(pair.clone()));
 
         let profile_epoch = self.epoch();
@@ -236,7 +284,7 @@ impl AuthManager {
 
     pub async fn restore_session(&self) -> Option<LawyerUser> {
         let restoring_epoch = self.epoch();
-        let tokens = self.store.load()?;
+        let tokens = self.load_tokens_async().await?;
         let access = if tokens.access.is_empty() || is_token_expired_at(&tokens.access, now_unix_secs()) {
             if tokens.refresh.is_empty() {
                 return None;
@@ -270,7 +318,7 @@ impl AuthManager {
                     Err(_) => {
                         if self.epoch() == restoring_epoch {
                             self.bump_epoch();
-                            self.store.clear();
+                            self.clear_tokens_async().await;
                             self.notify(None);
                         }
                         return None;
@@ -287,7 +335,7 @@ impl AuthManager {
                     Err(_) => {
                         if self.epoch() == restoring_epoch {
                             self.bump_epoch();
-                            self.store.clear();
+                            self.clear_tokens_async().await;
                             self.notify(None);
                         }
                         None
@@ -310,7 +358,7 @@ impl AuthManager {
     }
 
     pub async fn access_token(&self) -> Option<String> {
-        let tokens = self.store.load()?;
+        let tokens = self.load_tokens_async().await?;
         if is_token_expired_at(&tokens.access, now_unix_secs()) {
             match self.refresh_tokens().await {
                 Ok(pair) => Some(pair.access),
@@ -326,7 +374,7 @@ impl AuthManager {
     pub async fn refresh_tokens(&self) -> Result<TokenPair, FachuanError> {
         let join_epoch = self.epoch();
         let join_attempt = self.refresh_attempt();
-        let observed = self.store.load().ok_or(FachuanError::Unauthorized)?;
+        let observed = self.load_tokens_async().await.ok_or(FachuanError::Unauthorized)?;
         if observed.refresh.is_empty() {
             return Err(FachuanError::Unauthorized);
         }
@@ -335,7 +383,7 @@ impl AuthManager {
         if self.epoch() != join_epoch {
             return Err(FachuanError::Cancelled);
         }
-        let current = self.store.load().ok_or(FachuanError::Unauthorized)?;
+        let current = self.load_tokens_async().await.ok_or(FachuanError::Unauthorized)?;
         if current.refresh.is_empty() {
             return Err(FachuanError::Unauthorized);
         }
@@ -363,7 +411,7 @@ impl AuthManager {
                     // the old account's rotated tokens.
                     return Err(FachuanError::Cancelled);
                 }
-                self.store.save(&pair);
+                self.save_tokens_async(pair.clone()).await;
                 self.record_refresh_result(None);
                 self.notify(Some(pair.clone()));
                 Ok(pair)
@@ -372,12 +420,12 @@ impl AuthManager {
                 self.record_refresh_result(Some(error.clone()));
                 if self.epoch() == start_epoch && matches!(error, FachuanError::Unauthorized) {
                     let still_same = self
-                        .store
-                        .load()
+                        .load_tokens_async()
+                        .await
                         .map(|tokens| tokens.refresh == refresh_value)
                         .unwrap_or(false);
                     if still_same {
-                        self.store.clear();
+                        self.clear_tokens_async().await;
                         self.notify(None);
                     }
                 }

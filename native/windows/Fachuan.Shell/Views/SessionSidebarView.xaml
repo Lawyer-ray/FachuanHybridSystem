@@ -1,0 +1,122 @@
+<UserControl
+    x:Class="Fachuan.Shell.Views.SessionSidebarView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:views="using:Fachuan.Shell.Views"
+    xmlns:animatedvisuals="using:Microsoft.UI.Xaml.Controls.AnimatedVisuals">
+    <Grid Background="{ThemeResource FachuanAcrylicHeader}" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,0,1,0">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- New chat + Scope picker split row -->
+        <Grid Grid.Row="0" Margin="10,10,10,6" ColumnSpacing="4">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button Grid.Column="0" x:Name="NewChatButton" HorizontalAlignment="Stretch" Height="34"
+                    Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="NewChatButton_Click"
+                    ToolTipService.ToolTip="新对话 (Ctrl+N)" AutomationProperties.Name="新建对话">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center">
+                    <FontIcon Glyph="&#xE710;" FontSize="12" />
+                    <TextBlock Text="新对话" FontSize="13" />
+                </StackPanel>
+            </Button>
+            <DropDownButton Grid.Column="1" x:Name="NewScopedButton" Height="34" Padding="8,0"
+                            CornerRadius="8" Visibility="Collapsed"
+                            ToolTipService.ToolTip="按案件/合同新建会话" AutomationProperties.Name="按业务范围新建会话">
+                <FontIcon Glyph="&#xE8B7;" FontSize="12" />
+            </DropDownButton>
+        </Grid>
+
+        <!-- Search box -->
+        <TextBox Grid.Row="1" x:Name="SearchBox" Margin="10,0,10,6" PlaceholderText="搜索会话 (Ctrl+K)"
+                 FontSize="12" TextChanged="SearchBox_TextChanged" AutomationProperties.Name="搜索会话" />
+
+        <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
+        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
+                  ItemClick="SessionList_ItemClick" BorderThickness="0" Background="Transparent"
+                  Padding="6,0,6,6" AutomationProperties.Name="会话列表">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Padding" Value="0" />
+                    <Setter Property="Margin" Value="0,1,0,1" />
+                    <Setter Property="MinHeight" Value="36" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="views:SessionRowVm">
+                    <Grid Padding="10,7,8,7" CornerRadius="6" RightTapped="SessionRow_RightTapped" Tag="{x:Bind SessionId}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <ProgressRing Grid.Column="0" IsActive="{x:Bind IsRunning, Mode=OneWay}"
+                                      Visibility="{x:Bind RunningVisibility, Mode=OneWay}"
+                                      Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0" />
+
+                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="13"
+                                       FontWeight="{x:Bind TitleWeight, Mode=OneWay}"
+                                       Foreground="{ThemeResource FachuanForeground}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                            <TextBlock Text="{x:Bind ScopeBadge, Mode=OneWay}"
+                                       Visibility="{x:Bind ScopeVisibility, Mode=OneWay}"
+                                       FontSize="10" Foreground="{ThemeResource FachuanMutedForeground}"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                        </StackPanel>
+
+                        <TextBlock Grid.Column="2" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="10"
+                                   Foreground="{ThemeResource FachuanMutedForeground}"
+                                   VerticalAlignment="Center" Margin="6,0,0,0" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <!-- Account / Settings footer -->
+        <Border Grid.Row="3" Padding="10,8" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Width="26" Height="26" CornerRadius="13" Background="{ThemeResource FachuanMuted}"
+                        BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
+                    <TextBlock x:Name="SidebarAvatar" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Center"
+                               Foreground="{ThemeResource FachuanMutedForeground}" />
+                </Border>
+                <TextBlock Grid.Column="1" x:Name="SidebarUserName" VerticalAlignment="Center" Margin="8,0,6,0"
+                           FontSize="12" Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="0">
+                    <Button x:Name="SettingsButton" Click="SettingsButton_Click" FontSize="11" Padding="6,4"
+                            Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
+                            ToolTipService.ToolTip="设置 (Ctrl+Shift+S)" AutomationProperties.Name="设置"
+                            PointerEntered="SettingsButton_PointerEntered" PointerExited="SettingsButton_PointerExited">
+                        <AnimatedIcon x:Name="SettingsAnimatedIcon" Height="16" Width="16">
+                            <AnimatedIcon.Source>
+                                <animatedvisuals:AnimatedSettingsVisualSource />
+                            </AnimatedIcon.Source>
+                            <AnimatedIcon.FallbackIconSource>
+                                <FontIconSource Glyph="&#xE713;" />
+                            </AnimatedIcon.FallbackIconSource>
+                        </AnimatedIcon>
+                    </Button>
+                    <Button x:Name="LogoutButton" Click="LogoutButton_Click" FontSize="11" Padding="6,4"
+                            Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
+                            ToolTipService.ToolTip="退出登录" AutomationProperties.Name="退出登录">
+                        <FontIcon Glyph="&#xF3B1;" FontSize="14" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

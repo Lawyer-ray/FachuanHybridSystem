@@ -195,3 +195,26 @@ pub fn same_origin(left: &Url, right: &Url) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_origins_includes_loopback_aliases_and_rejects_foreign_hosts() {
+        let entry = Url::parse("http://127.0.0.1:5090").unwrap();
+        let allowed = allowed_origins(&entry);
+        assert!(is_allowed(&Url::parse("http://localhost:5090/cases").unwrap(), &allowed));
+        assert!(is_allowed(&Url::parse("http://127.0.0.1:5090/").unwrap(), &allowed));
+        assert!(!is_allowed(&Url::parse("http://127.0.0.1:8002/").unwrap(), &allowed));
+        assert!(!is_allowed(&Url::parse("https://evil.example.test/").unwrap(), &allowed));
+    }
+
+    #[test]
+    fn detects_cloudflare_access_login_urls() {
+        let ok = Url::parse("https://firm.cloudflareaccess.com/cdn-cgi/access/login/app.xlaw.top").unwrap();
+        let bad = Url::parse("https://app.xlaw.top/cdn-cgi/access/login/app.xlaw.top").unwrap();
+        assert!(is_access_login_url(&ok));
+        assert!(!is_access_login_url(&bad));
+    }
+}

@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use async_channel::{Receiver, Sender};
+use async_channel::Sender;
 use fachuan_core::TokenPair;
 use gtk4::prelude::*;
 use url::Url;
@@ -34,12 +34,9 @@ pub struct WebTab {
     session: NetworkSession,
     web_url: Url,
     api_base: String,
-    #[allow(dead_code)]
-    ctx: Arc<AppContext>,
     current_tokens: Rc<RefCell<Option<TokenPair>>>,
     did_reload_for_injected: Rc<Cell<bool>>,
     has_loaded: Rc<Cell<bool>>,
-    refresh_rx: Receiver<RefreshResult>,
 }
 
 impl WebTab {
@@ -167,12 +164,14 @@ impl WebTab {
             .build();
         webview.set_hexpand(true);
         webview.set_vexpand(true);
+        configure_webkit_settings(&webview);
         view_holder.replace(Some(webview.downgrade()));
 
         // Access verification view: same cookie session, no nativeAuth bridge.
         let verify_view = WebView::builder().network_session(&session).build();
         verify_view.set_hexpand(true);
         verify_view.set_vexpand(true);
+        configure_webkit_settings(&verify_view);
         let verify_box = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         verify_box.set_visible(false);
         let verify_header = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -198,17 +197,15 @@ impl WebTab {
 
         let tab = Self {
             root,
-            webview,
+            webview: webview.clone(),
             verify_box,
             verify_view,
             session: session.clone(),
-            web_url,
-            api_base,
-            ctx,
-            current_tokens,
-            did_reload_for_injected,
-            has_loaded,
-            refresh_rx,
+            web_url: web_url.clone(),
+            api_base: api_base.clone(),
+            current_tokens: current_tokens.clone(),
+            did_reload_for_injected: did_reload_for_injected.clone(),
+            has_loaded: has_loaded.clone(),
         };
         tab.wire_access_verification(&verify_done);
         tab.wire_policy();
@@ -217,6 +214,50 @@ impl WebTab {
         tab.wire_downloads(parent);
         tab.wire_permissions_and_crash();
         tab.start_load(initial_tokens);
+
+        // Event-driven refresh resolution (zero polling).
+        let weak_view = webview.downgrade();
+        let session_for_refresh = session.clone();
+        let web_url_for_refresh = web_url;
+        let api_base_for_refresh = api_base;
+        let current_tokens_for_refresh = current_tokens;
+        glib::spawn_future_local(async move {
+            while let Ok(result) = refresh_rx.recv().await {
+                let Some(view) = weak_view.upgrade() else {
+                    break;
+                };
+                let payload = match result.tokens.as_ref() {
+                    Some(pair) => serde_json::json!({
+                        "access": pair.access,
+                        "refresh": pair.refresh,
+                    })
+                    .to_string(),
+                    None => "null".to_string(),
+                };
+                let script = format!(
+                    "window.__fachuanResolveRefresh({}, {});",
+                    result.id, payload
+                );
+                view.evaluate_javascript(
+                    &script,
+                    None,
+                    None,
+                    None::<&webkit6::gio::Cancellable>,
+                    |_| {},
+                );
+                if let Some(pair) = result.tokens {
+                    current_tokens_for_refresh.replace(Some(pair.clone()));
+                    apply_tokens_to_view(
+                        &view,
+                        &session_for_refresh,
+                        &web_url_for_refresh,
+                        &api_base_for_refresh,
+                        Some(pair),
+                    );
+                }
+            }
+        });
+
         tab
     }
 
@@ -320,10 +361,10 @@ impl WebTab {
                             .and_then(|headers| headers.one("Content-Disposition"))
                             .map(|value| value.to_ascii_lowercase().contains("attachment"))
                             .unwrap_or(false);
-                        if !response_decision.is_main_frame_main_resource()
-                            || !response_decision.is_mime_type_supported()
-                            || is_attachment
-                        {
+                        // Only download explicit attachments or MIME types WebKit
+                        // cannot display inline. Do NOT force-download subframes
+                        // (e.g. embedded OnlyOffice / PDF preview iframes).
+                        if !response_decision.is_mime_type_supported() || is_attachment {
                             decision.download();
                             return true;
                         }
@@ -610,30 +651,35 @@ impl WebTab {
         self.has_loaded.set(false);
     }
 
-    pub fn pump(&self) {
-        while let Ok(result) = self.refresh_rx.try_recv() {
-            let payload = match result.tokens.as_ref() {
-                Some(pair) => serde_json::json!({
-                    "access": pair.access,
-                    "refresh": pair.refresh,
-                })
-                .to_string(),
-                None => "null".to_string(),
-            };
-            let script = format!(
-                "window.__fachuanResolveRefresh({}, {});",
-                result.id, payload
-            );
-            self.webview.evaluate_javascript(
-                &script,
-                None,
-                None,
-                None::<&webkit6::gio::Cancellable>,
-                |_| {},
-            );
-            if let Some(pair) = result.tokens {
-                self.apply_tokens(Some(pair));
+    /// Navigate the embedded WebView to a same-origin path (used by deep links).
+    pub fn navigate_path(&self, path: &str) {
+        if let Ok(target) = self.web_url.join(path) {
+            let allowed = web_bridge::allowed_origins(&self.web_url);
+            if web_bridge::is_allowed(&target, &allowed) {
+                self.webview.load_uri(target.as_str());
             }
+        }
+    }
+}
+
+fn configure_webkit_settings(view: &WebView) {
+    if let Some(settings) = webkit6::prelude::WebViewExt::settings(view) {
+        let base_ua = settings
+            .user_agent()
+            .map(|ua| ua.to_string())
+            .unwrap_or_default();
+        if !base_ua.contains("FachuanLinux/") {
+            let suffix = concat!("FachuanLinux/", env!("CARGO_PKG_VERSION"));
+            let next_ua = if base_ua.is_empty() {
+                suffix.to_string()
+            } else {
+                format!("{base_ua} {suffix}")
+            };
+            settings.set_user_agent(Some(&next_ua));
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var("FACHUAN_WEBKIT_DEVTOOLS").as_deref() == Ok("1") {
+            settings.set_enable_developer_extras(true);
         }
     }
 }

@@ -1,12 +1,12 @@
-//! Header menu, settings dialog, confirmation and rename dialogs.
-
-#![allow(deprecated)]
+//! Header menu, Libadwaita PreferencesDialog, AlertDialog confirmation,
+//! rename dialog and keyboard shortcuts dialog.
 
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gtk4::prelude::*;
 use gtk4::{Align, Orientation};
+use libadwaita::prelude::*;
 
 use crate::app::AppContext;
 use crate::settings::Appearance;
@@ -17,16 +17,17 @@ pub enum HeaderMenuAction {
     OpenTaskCenter,
     OpenSkills,
     OpenUsage,
+    OpenShortcuts,
 }
 
-/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量).
+/// Install the header-bar menu button (设置 / 任务中心 / 技能 / 用量 / 快捷键).
 pub fn install_header_menu(
     header: &libadwaita::HeaderBar,
     on_action: impl Fn(HeaderMenuAction) + 'static,
 ) {
     let menu_button = gtk4::MenuButton::new();
     menu_button.set_icon_name("open-menu-symbolic");
-    menu_button.set_tooltip_text(Some("菜单"));
+    menu_button.set_tooltip_text(Some("主菜单"));
     menu_button.add_css_class("flat");
 
     let popover = gtk4::Popover::new();
@@ -42,6 +43,7 @@ pub fn install_header_menu(
         ("任务中心…", HeaderMenuAction::OpenTaskCenter),
         ("技能…", HeaderMenuAction::OpenSkills),
         ("用量…", HeaderMenuAction::OpenUsage),
+        ("快捷键…", HeaderMenuAction::OpenShortcuts),
     ] {
         let button = gtk4::Button::with_label(label);
         button.add_css_class("flat");
@@ -62,27 +64,24 @@ pub fn install_header_menu(
     header.pack_start(&menu_button);
 }
 
-/// Settings dialog: server URLs (restart required), appearance, notifications,
-/// default backend. Environment overrides are shown read-only.
+/// Native `AdwPreferencesDialog`: server URLs (restart required), appearance,
+/// notifications and default backend. Environment overrides are read-only.
 pub fn open_settings_dialog(
     window: &libadwaita::ApplicationWindow,
     ctx: &Arc<AppContext>,
     on_saved: impl Fn() + 'static,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("设置"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(540, 520);
-    dialog.set_resizable(true);
-
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
-
-    let (api_base, web_url, appearance, notifications, default_backend, api_from_env, web_from_env, stored_api, stored_web) = {
+    let (
+        api_base,
+        web_url,
+        appearance,
+        notifications,
+        default_backend,
+        api_from_env,
+        web_from_env,
+        stored_api,
+        stored_web,
+    ) = {
         let settings = ctx.settings.borrow();
         (
             settings.api_base_url.clone(),
@@ -97,213 +96,214 @@ pub fn open_settings_dialog(
         )
     };
 
-    let heading = gtk4::Label::new(Some("设置"));
-    heading.add_css_class("title-3");
-    heading.set_xalign(0.0);
-    root.append(&heading);
+    let dialog = libadwaita::PreferencesDialog::new();
+    dialog.set_title("设置");
+    dialog.set_search_enabled(false);
 
-    let api_label = gtk4::Label::new(Some("API 地址"));
-    api_label.set_xalign(0.0);
-    root.append(&api_label);
-    let api_entry = gtk4::Entry::new();
-    api_entry.set_text(if api_from_env { &api_base } else { &stored_api });
-    api_entry.set_hexpand(true);
-    api_entry.set_sensitive(!api_from_env);
-    root.append(&api_entry);
-    if api_from_env {
-        let note = gtk4::Label::new(Some("当前由环境变量 FACHUAN_API_BASE_URL 覆盖，应用内不可修改。"));
-        note.add_css_class("dim-label");
-        note.set_wrap(true);
-        note.set_xalign(0.0);
-        root.append(&note);
-    }
+    let page = libadwaita::PreferencesPage::new();
+    page.set_title("常规");
+    page.set_icon_name(Some("preferences-system-symbolic"));
 
-    let web_label = gtk4::Label::new(Some("Web 地址"));
-    web_label.set_xalign(0.0);
-    root.append(&web_label);
-    let web_entry = gtk4::Entry::new();
-    web_entry.set_text(if web_from_env { &web_url } else { &stored_web });
-    web_entry.set_hexpand(true);
-    web_entry.set_sensitive(!web_from_env);
-    root.append(&web_entry);
-    if web_from_env {
-        let note = gtk4::Label::new(Some("当前由环境变量 FACHUAN_WEB_URL 覆盖，应用内不可修改。"));
-        note.add_css_class("dim-label");
-        note.set_wrap(true);
-        note.set_xalign(0.0);
-        root.append(&note);
-    }
+    // Appearance & notifications group.
+    let ui_group = libadwaita::PreferencesGroup::new();
+    ui_group.set_title("外观与通知");
 
-    let appearance_label = gtk4::Label::new(Some("外观"));
-    appearance_label.set_xalign(0.0);
-    root.append(&appearance_label);
-    let appearance_dropdown = gtk4::DropDown::from_strings(&["跟随系统", "浅色", "深色"]);
-    appearance_dropdown.set_selected(match appearance {
+    let appearance_model = gtk4::StringList::new(&["跟随系统", "浅色", "深色"]);
+    let appearance_row = libadwaita::ComboRow::new();
+    appearance_row.set_title("外观主题");
+    appearance_row.set_model(Some(&appearance_model));
+    appearance_row.set_selected(match appearance {
         Appearance::System => 0,
         Appearance::Light => 1,
         Appearance::Dark => 2,
     });
-    root.append(&appearance_dropdown);
+    ui_group.add(&appearance_row);
 
-    let notifications_check = gtk4::CheckButton::with_label("后台任务完成时发送系统通知");
-    notifications_check.set_active(notifications);
-    root.append(&notifications_check);
+    let notifications_row = libadwaita::SwitchRow::new();
+    notifications_row.set_title("后台任务完成通知");
+    notifications_row.set_subtitle("使用通用提示文案，绝不在系统通知中暴露案名");
+    notifications_row.set_active(notifications);
+    ui_group.add(&notifications_row);
+    page.add(&ui_group);
 
-    let backend_label = gtk4::Label::new(Some("默认后端"));
-    backend_label.set_xalign(0.0);
-    root.append(&backend_label);
-    let backend_combo = gtk4::ComboBoxText::new();
-    backend_combo.append(Some(""), "自动（后端默认）");
+    // Agent backend group.
+    let agent_group = libadwaita::PreferencesGroup::new();
+    agent_group.set_title("默认 Agent 后端");
+
     let backends = ctx.store.backends();
+    let mut backend_ids: Vec<String> = vec![String::new()];
+    let mut backend_labels: Vec<String> = vec!["自动（后端默认）".to_string()];
     for backend in &backends {
         let label = if backend.label.is_empty() {
             backend.kind.clone()
         } else {
             backend.label.clone()
         };
-        backend_combo.append(Some(&backend.kind), &label);
+        backend_ids.push(backend.kind.clone());
+        backend_labels.push(label);
     }
-    if !default_backend.is_empty() && !backends.iter().any(|b| b.kind == default_backend) {
-        backend_combo.append(Some(&default_backend), &default_backend);
+    if !default_backend.is_empty() && !backend_ids.iter().any(|id| id == &default_backend) {
+        backend_ids.push(default_backend.clone());
+        backend_labels.push(default_backend.clone());
     }
-    backend_combo.set_active_id(Some(if default_backend.is_empty() {
-        ""
+    let label_refs: Vec<&str> = backend_labels.iter().map(String::as_str).collect();
+    let backend_model = gtk4::StringList::new(&label_refs);
+    let backend_row = libadwaita::ComboRow::new();
+    backend_row.set_title("默认后端");
+    backend_row.set_model(Some(&backend_model));
+    let selected_idx = backend_ids
+        .iter()
+        .position(|id| id == &default_backend)
+        .unwrap_or(0) as u32;
+    backend_row.set_selected(selected_idx);
+    agent_group.add(&backend_row);
+    page.add(&agent_group);
+
+    // Server endpoints group.
+    let server_group = libadwaita::PreferencesGroup::new();
+    server_group.set_title("服务器地址");
+    server_group.set_description(Some("服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。"));
+
+    let api_row = libadwaita::EntryRow::new();
+    api_row.set_title(if api_from_env {
+        "API 地址（已由 FACHUAN_API_BASE_URL 覆盖）"
     } else {
-        default_backend.as_str()
-    }));
-    root.append(&backend_combo);
+        "API 地址"
+    });
+    api_row.set_text(if api_from_env { &api_base } else { &stored_api });
+    api_row.set_sensitive(!api_from_env);
+    server_group.add(&api_row);
 
-    let restart_note = gtk4::Label::new(Some("服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。"));
-    restart_note.add_css_class("dim-label");
-    restart_note.set_wrap(true);
-    restart_note.set_xalign(0.0);
-    root.append(&restart_note);
+    let web_row = libadwaita::EntryRow::new();
+    web_row.set_title(if web_from_env {
+        "Web 地址（已由 FACHUAN_WEB_URL 覆盖）"
+    } else {
+        "Web 地址"
+    });
+    web_row.set_text(if web_from_env { &web_url } else { &stored_web });
+    web_row.set_sensitive(!web_from_env);
+    server_group.add(&web_row);
+    page.add(&server_group);
 
-    let button_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    button_row.set_halign(Align::End);
-    let cancel_button = gtk4::Button::with_label("取消");
-    let save_button = gtk4::Button::with_label("保存");
-    save_button.add_css_class("suggested-action");
-    button_row.append(&cancel_button);
-    button_row.append(&save_button);
-    root.append(&button_row);
+    dialog.add(&page);
 
-    dialog.set_child(Some(&root));
+    let on_saved = Rc::new(on_saved);
 
+    // Apply appearance immediately on change.
     {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
+        let ctx = ctx.clone();
+        appearance_row.connect_selected_notify(move |row| {
+            let next = match row.selected() {
+                1 => Appearance::Light,
+                2 => Appearance::Dark,
+                _ => Appearance::System,
+            };
+            let mut settings = ctx.settings.borrow_mut();
+            settings.appearance = next;
+            settings.save();
+            next.apply();
+        });
     }
     {
-        let dialog = dialog.clone();
         let ctx = ctx.clone();
-        let api_entry = api_entry.clone();
-        let web_entry = web_entry.clone();
-        let appearance_dropdown = appearance_dropdown.clone();
-        let notifications_check = notifications_check.clone();
-        let backend_combo = backend_combo.clone();
-        save_button.connect_clicked(move |_| {
+        notifications_row.connect_active_notify(move |row| {
+            let mut settings = ctx.settings.borrow_mut();
+            settings.notifications_enabled = row.is_active();
+            settings.save();
+        });
+    }
+    {
+        let ctx = ctx.clone();
+        let on_saved = on_saved.clone();
+        let backend_ids = Rc::new(backend_ids);
+        backend_row.connect_selected_notify(move |row| {
+            let idx = row.selected() as usize;
+            let chosen = backend_ids.get(idx).cloned().unwrap_or_default();
             {
                 let mut settings = ctx.settings.borrow_mut();
-                if api_entry.is_sensitive() {
-                    settings.set_stored_api_base_url(&api_entry.text());
-                }
-                if web_entry.is_sensitive() {
-                    settings.set_stored_web_url(&web_entry.text());
-                }
-                settings.appearance = match appearance_dropdown.selected() {
-                    1 => Appearance::Light,
-                    2 => Appearance::Dark,
-                    _ => Appearance::System,
-                };
-                settings.notifications_enabled = notifications_check.is_active();
-                settings.default_backend = backend_combo
-                    .active_id()
-                    .map(|id| id.to_string())
-                    .unwrap_or_default();
+                settings.default_backend = chosen;
                 settings.save();
-                settings.appearance.apply();
             }
             on_saved();
-            dialog.close();
         });
     }
 
-    dialog.present();
+    // Persist URL edits when dialog closes.
+    {
+        let ctx = ctx.clone();
+        let api_row = api_row.clone();
+        let web_row = web_row.clone();
+        let on_saved = on_saved.clone();
+        dialog.connect_closed(move |_| {
+            let mut changed = false;
+            {
+                let mut settings = ctx.settings.borrow_mut();
+                if api_row.is_sensitive() {
+                    let next = api_row.text().trim().to_string();
+                    if !next.is_empty() && next != settings.stored_api_base_url() {
+                        settings.set_stored_api_base_url(&next);
+                        changed = true;
+                    }
+                }
+                if web_row.is_sensitive() {
+                    let next = web_row.text().trim().to_string();
+                    if !next.is_empty() && next != settings.stored_web_url() {
+                        settings.set_stored_web_url(&next);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    settings.save();
+                }
+            }
+            if changed {
+                on_saved();
+            }
+        });
+    }
+
+    dialog.present(Some(window));
 }
 
-/// Simple modal confirmation dialog (used for delete / second confirmation).
+/// Native `AdwAlertDialog` confirmation (destructive action styling).
 pub fn confirm_dialog(
-    parent: Option<gtk4::Window>,
+    parent: Option<gtk4::Widget>,
     title: &str,
     body: &str,
     confirm_label: &str,
     on_confirm: impl Fn() + 'static,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some(title));
-    if let Some(parent) = parent.as_ref() {
-        dialog.set_transient_for(Some(parent));
-    }
-    dialog.set_modal(true);
-    dialog.set_default_size(420, 200);
-    dialog.set_resizable(false);
+    let dialog = libadwaita::AlertDialog::new(Some(title), Some(body));
+    dialog.add_response("cancel", "取消");
+    dialog.add_response("confirm", confirm_label);
+    dialog.set_response_appearance("confirm", libadwaita::ResponseAppearance::Destructive);
+    dialog.set_default_response(Some("cancel"));
+    dialog.set_close_response("cancel");
 
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
-    root.set_margin_top(16);
-    root.set_margin_bottom(16);
-    root.set_margin_start(16);
-    root.set_margin_end(16);
-
-    let title_label = gtk4::Label::new(Some(title));
-    title_label.add_css_class("heading");
-    title_label.set_xalign(0.0);
-    root.append(&title_label);
-
-    let body_label = gtk4::Label::new(Some(body));
-    body_label.set_wrap(true);
-    body_label.set_xalign(0.0);
-    body_label.set_vexpand(true);
-    root.append(&body_label);
-
-    let button_row = gtk4::Box::new(Orientation::Horizontal, 8);
-    button_row.set_halign(Align::End);
-    let cancel_button = gtk4::Button::with_label("取消");
-    let confirm_button = gtk4::Button::with_label(confirm_label);
-    confirm_button.add_css_class("destructive-action");
-    button_row.append(&cancel_button);
-    button_row.append(&confirm_button);
-    root.append(&button_row);
-
-    dialog.set_child(Some(&root));
-    {
-        let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
-    }
-    {
-        let dialog = dialog.clone();
-        confirm_button.connect_clicked(move |_| {
-            dialog.close();
+    let on_confirm = Rc::new(on_confirm);
+    dialog.connect_response(None, move |_, response| {
+        if response == "confirm" {
             on_confirm();
-        });
-    }
-    dialog.present();
+        }
+    });
+    dialog.present(parent.as_ref());
 }
 
-/// Rename dialog: pre-filled entry, Enter or 保存 confirms.
+/// Rename dialog (`AdwDialog`): pre-filled entry, Enter or 保存 confirms.
 pub fn rename_dialog(
     window: &libadwaita::ApplicationWindow,
     initial: &str,
     on_rename: impl Fn(String) + 'static,
 ) {
-    let dialog = gtk4::Window::new();
-    dialog.set_title(Some("重命名会话"));
-    dialog.set_transient_for(Some(window));
-    dialog.set_modal(true);
-    dialog.set_default_size(420, 160);
-    dialog.set_resizable(false);
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("重命名会话");
+    dialog.set_content_width(420);
 
-    let root = gtk4::Box::new(Orientation::Vertical, 10);
+    let toolbar = libadwaita::ToolbarView::new();
+    let header = libadwaita::HeaderBar::new();
+    toolbar.add_top_bar(&header);
+
+    let root = gtk4::Box::new(Orientation::Vertical, 12);
     root.set_margin_top(16);
     root.set_margin_bottom(16);
     root.set_margin_start(16);
@@ -324,38 +324,98 @@ pub fn rename_dialog(
     button_row.append(&save_button);
     root.append(&button_row);
 
-    dialog.set_child(Some(&root));
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
 
     let on_rename = Rc::new(on_rename);
     {
         let dialog = dialog.clone();
-        cancel_button.connect_clicked(move |_| dialog.close());
+        cancel_button.connect_clicked(move |_| {
+            dialog.close();
+        });
     }
-    {
+    let commit = {
         let dialog = dialog.clone();
         let entry = entry.clone();
         let on_rename = on_rename.clone();
-        save_button.connect_clicked(move |_| {
+        Rc::new(move || {
             let title = entry.text().trim().to_string();
             dialog.close();
             if !title.is_empty() {
                 on_rename(title);
             }
-        });
+        })
+    };
+    {
+        let commit = commit.clone();
+        save_button.connect_clicked(move |_| commit());
     }
     {
-        let dialog = dialog.clone();
-        let entry_for_activate = entry.clone();
-        let entry = entry.clone();
-        let on_rename = on_rename.clone();
-        entry_for_activate.connect_activate(move |_| {
-            let title = entry.text().trim().to_string();
-            dialog.close();
-            if !title.is_empty() {
-                on_rename(title);
-            }
-        });
+        let commit = commit.clone();
+        entry.connect_activate(move |_| commit());
     }
-    dialog.present();
+    dialog.present(Some(window));
     entry.grab_focus();
+}
+
+/// Keyboard shortcuts cheat-sheet (`AdwDialog`).
+pub fn open_shortcuts_dialog(window: &libadwaita::ApplicationWindow) {
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("快捷键");
+    dialog.set_content_width(480);
+    dialog.set_content_height(460);
+
+    let toolbar = libadwaita::ToolbarView::new();
+    toolbar.add_top_bar(&libadwaita::HeaderBar::new());
+
+    let page = libadwaita::PreferencesPage::new();
+    let sections: [(&str, &[(&str, &str)]); 3] = [
+        (
+            "导航与窗口",
+            &[
+                ("新建对话", "Ctrl + N"),
+                ("搜索会话", "Ctrl + K"),
+                ("折叠 / 展开侧栏", "Ctrl + B"),
+                ("切换到 Bot / Web", "Ctrl + 1 / Ctrl + 2"),
+                ("打开设置", "Ctrl + ,"),
+                ("快捷键帮助", "Ctrl + ? 或 F1"),
+                ("退出应用", "Ctrl + Q"),
+            ],
+        ),
+        (
+            "输入框",
+            &[
+                ("发送 / 生成中插话", "Ctrl + Enter"),
+                ("换行", "Enter"),
+                ("粘贴剪贴板图片为附件", "Ctrl + V"),
+                ("引用案件 / 合同 / 文件", "@"),
+                ("命令与技能菜单", "/"),
+                ("关闭补全浮层", "Esc"),
+            ],
+        ),
+        (
+            "附件",
+            &[("拖放 PDF / Word / 图片", "直接拖入输入框")],
+        ),
+    ];
+
+    for (title, rows) in sections {
+        let group = libadwaita::PreferencesGroup::new();
+        group.set_title(title);
+        for (action, keys) in rows {
+            let row = libadwaita::ActionRow::new();
+            row.set_title(action);
+            let badge = gtk4::Label::new(Some(keys));
+            badge.add_css_class("chip");
+            badge.add_css_class("chip-meta");
+            badge.set_valign(Align::Center);
+            row.add_suffix(&badge);
+            group.add(&row);
+        }
+        page.add(&group);
+    }
+
+    toolbar.set_content(Some(&page));
+    dialog.set_child(Some(&toolbar));
+    dialog.present(Some(window));
 }

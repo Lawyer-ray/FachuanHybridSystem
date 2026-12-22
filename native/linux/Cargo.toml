@@ -17,3 +17,6 @@ uuid = { version = "1", features = ["v4"] }
 async-channel = "2"
 keyring = "4"
 thiserror = "2"
+ring = "0.17"
+sha2 = "0.11"
+tracing = "0.1"

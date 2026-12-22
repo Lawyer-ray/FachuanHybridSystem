@@ -1083,6 +1083,7 @@ mod tests {
         fn set_approvals(&self, rows: Vec<PendingApproval>) {
             *self.approvals.lock().unwrap() = rows;
         }
+        #[allow(dead_code)]
         fn set_questions(&self, rows: Vec<PendingQuestion>) {
             *self.questions.lock().unwrap() = rows;
         }
