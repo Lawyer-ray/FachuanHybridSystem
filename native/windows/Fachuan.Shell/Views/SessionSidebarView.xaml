@@ -47,12 +47,16 @@
                     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     <Setter Property="Padding" Value="0" />
                     <Setter Property="Margin" Value="0,1,0,1" />
-                    <Setter Property="MinHeight" Value="36" />
+                    <Setter Property="MinHeight" Value="0" />
+                    <Setter Property="Height" Value="46" />
                 </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="views:SessionRowVm">
-                    <Grid Padding="10,7,8,7" CornerRadius="6" RightTapped="SessionRow_RightTapped" Tag="{x:Bind SessionId}">
+                    <!-- Fixed 44px row: deterministic heights let ItemsStackPanel estimate extents
+                         and recycle containers without re-measuring variable two-line rows. -->
+                    <Grid Height="44" Padding="10,0,8,0" CornerRadius="6"
+                          RightTapped="SessionRow_RightTapped" Tag="{x:Bind SessionId}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -63,7 +67,8 @@
                                       Visibility="{x:Bind RunningVisibility, Mode=OneWay}"
                                       Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,6,0" />
 
-                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                        <!-- Title is the cheap first-phase content; optional badge + time come later. -->
+                        <StackPanel Grid.Column="1" Spacing="0" VerticalAlignment="Center">
                             <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="13"
                                        FontWeight="{x:Bind TitleWeight, Mode=OneWay}"
                                        Foreground="{ThemeResource FachuanForeground}"
@@ -71,12 +76,14 @@
                             <TextBlock Text="{x:Bind ScopeBadge, Mode=OneWay}"
                                        Visibility="{x:Bind ScopeVisibility, Mode=OneWay}"
                                        FontSize="10" Foreground="{ThemeResource FachuanMutedForeground}"
-                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       x:Phase="1" />
                         </StackPanel>
 
                         <TextBlock Grid.Column="2" Text="{x:Bind TimeLabel, Mode=OneWay}" FontSize="10"
                                    Foreground="{ThemeResource FachuanMutedForeground}"
-                                   VerticalAlignment="Center" Margin="6,0,0,0" />
+                                   VerticalAlignment="Center" Margin="6,0,0,0"
+                                   x:Phase="1" />
                     </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>
