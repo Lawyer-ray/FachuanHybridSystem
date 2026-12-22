@@ -700,7 +700,12 @@ public sealed class CopilotStore : IDisposable
                 await LoadSessionsAsync(ct);
                 Raise(StoreEvent.Sessions);
             }
-            if (string.IsNullOrEmpty(sessionId)) return false;
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                // Never leak IsSubmitting=true: a subsequent send would be silently rejected until restart.
+                IsSubmitting = false;
+                return false;
+            }
 
             var wireText = trimmed;
             foreach (var att in attachments)
@@ -744,6 +749,11 @@ public sealed class CopilotStore : IDisposable
                 await PumpStreamAsync(sendSessionId, wireText, agents, idempotencyKey, assistantPlaceholder.Id, generation, cts);
             }, CancellationToken.None);
             return true;
+        }
+        catch (OperationCanceledException)
+        {
+            IsSubmitting = false;
+            return false;
         }
         catch (FachuanException e)
         {
@@ -918,9 +928,11 @@ public sealed class CopilotStore : IDisposable
                     // for continue keep everything (append a new bubble after the target).
                     if (mode == "regenerate")
                     {
+                        // Keep everything up to and including the user message that prompted the
+                        // target assistant bubble; drop the target answer (and any tool rows after
+                        // the prompt). The loop leaves cut = userIndex + 1 (or 0 when no user row).
                         var cut = index;
                         while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
-                        if (cut > 0) cut--; // keep the user message that prompted it
                         Messages = Messages.Take(cut).ToList();
                     }
                 }

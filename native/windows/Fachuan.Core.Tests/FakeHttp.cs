@@ -55,11 +55,21 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<List<AgentSession>> ListSessionsAsync(string? origin = null, CancellationToken ct = default) =>
         Task.FromResult(Sessions.ToList());
 
+    /// <summary>When set, CreateSessionAsync returns this SessionId (may be "" to simulate a bad response).</summary>
+    public string? CreateSessionIdOverride { get; set; }
+    public Exception? CreateSessionError { get; set; }
+
     public Task<AgentSession> CreateSessionAsync(string? title, string? agentKind, SessionScope scope, CancellationToken ct = default)
     {
         CreateSessionCalled = true;
-        var s = new AgentSession { SessionId = "s-new", Title = title ?? "", Origin = scope.Origin };
-        Sessions.Add(s);
+        if (CreateSessionError != null) return Task.FromException<AgentSession>(CreateSessionError);
+        var s = new AgentSession
+        {
+            SessionId = CreateSessionIdOverride ?? "s-new",
+            Title = title ?? "",
+            Origin = scope.Origin,
+        };
+        if (s.SessionId.Length > 0) Sessions.Add(s);
         return Task.FromResult(s);
     }
 
@@ -112,13 +122,22 @@ internal sealed class FakeCopilotApi : ICopilotApi
         return Task.FromResult(new AbortReceipt { Success = true, Disposition = "aborted" });
     }
 
+    public ApprovalDecideResult? DecideResultOverride { get; set; }
     public Task<ApprovalDecideResult> DecideApprovalAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default) =>
-        Task.FromResult(new ApprovalDecideResult { Success = true, Approved = approved });
+        Task.FromResult(DecideResultOverride ?? new ApprovalDecideResult { Success = true, Approved = approved });
+
+    public QuestionAnswerReceipt? AnswerResultOverride { get; set; }
+    public QuestionAnswerItem? LastAnswerItem { get; private set; }
+    public bool LastAnswerSkipped { get; private set; }
 
     public Task<List<PendingApproval>> PendingApprovalsAsync(CancellationToken ct = default) => Task.FromResult(PendingApprovals.ToList());
 
-    public Task<QuestionAnswerReceipt> AnswerQuestionAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default) =>
-        Task.FromResult(new QuestionAnswerReceipt { Success = true, Accepted = true });
+    public Task<QuestionAnswerReceipt> AnswerQuestionAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
+    {
+        LastAnswerItem = answers.FirstOrDefault();
+        LastAnswerSkipped = skipped;
+        return Task.FromResult(AnswerResultOverride ?? new QuestionAnswerReceipt { Success = true, Accepted = true });
+    }
 
     public Task<List<PendingQuestion>> PendingQuestionsAsync(CancellationToken ct = default) => Task.FromResult(PendingQuestions.ToList());
 

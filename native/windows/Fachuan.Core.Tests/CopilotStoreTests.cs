@@ -233,4 +233,91 @@ public class CopilotStoreTests
         await store.RateAsync(5, "up");
         Assert.Equal("up", store.Messages[0].Rating);
     }
+
+    [Fact]
+    public async Task Regenerate_RegenerateMode_KeepsPromptAndReplacesOldAnswer()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "t" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 1, Role = "user", Content = "原问题" });
+        api.History.Add(new AgentHistoryMessage { MessageId = 2, Role = "assistant", Content = "旧回答" });
+        api.RegenerateStream.Add(Frame("delta", e => e.Content = "新回答"));
+        api.RegenerateStream.Add(Frame("done", e => e.MessageId = 22));
+        await store.SelectSessionAsync("s-1");
+        Assert.True(await store.RegenerateAsync(2, "regenerate"));
+        var immediate = store.GetMessagesSnapshot();
+        Assert.Equal(2, immediate.Count);
+        Assert.Equal(MessageRole.User, immediate[0].Role);
+        Assert.Equal("原问题", immediate[0].Content);
+        Assert.Equal(MessageRole.Assistant, immediate[1].Role);
+        await WaitUntil(() => !store.IsStreaming);
+        var after = store.GetMessagesSnapshot();
+        Assert.Equal(2, after.Count);
+        Assert.Equal("原问题", after[0].Content);
+        Assert.Equal("新回答", after[1].Content);
+        Assert.Equal(22, after[1].ServerId);
+        Assert.Equal(new[] { (2L, "regenerate") }, api.RegenerateCalls);
+    }
+
+    [Fact]
+    public async Task Send_EmptyCreatedSessionId_ResetsIsSubmittingAndAllowsRetry()
+    {
+        var (store, api, _) = Make();
+        api.CreateSessionIdOverride = "";
+        Assert.False(await store.SendAsync("你好"));
+        Assert.False(store.IsSubmitting);
+        Assert.False(store.IsStreaming);
+        api.CreateSessionIdOverride = "s-new";
+        api.Stream.Add(Frame("done"));
+        Assert.True(await store.SendAsync("你好"));
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task Send_CancelledCreateSession_ResetsIsSubmitting()
+    {
+        var (store, api, _) = Make();
+        api.CreateSessionError = new OperationCanceledException();
+        Assert.False(await store.SendAsync("你好"));
+        Assert.False(store.IsSubmitting);
+        api.CreateSessionError = null;
+        api.Stream.Add(Frame("done"));
+        Assert.True(await store.SendAsync("你好"));
+        await WaitUntil(() => !store.IsStreaming);
+    }
+
+    [Fact]
+    public async Task AnswerAndApprove_FailureKeepsCardAndSetsError()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("question_request", e =>
+        {
+            e.QuestionId = "qq-1";
+            e.Questions = new List<QuestionSpec> { new() { Id = "q1", Question = "选哪个？", Options = new List<QuestionOption> { new() { Label = "A" } } } };
+        }));
+        api.Stream.Add(Frame("done"));
+        await store.SelectSessionAsync("s-1");
+        await store.SendAsync("开始");
+        await WaitUntil(() => store.GetQuestionsSnapshot().Count == 1 && !store.IsStreaming);
+        api.AnswerResultOverride = new QuestionAnswerReceipt { Success = false, Error = "已超时" };
+        await store.AnswerAsync("qq-1", new List<QuestionAnswerItem> { new() { Id = "q1", Selections = { "A" } } }, false);
+        Assert.Single(store.Questions);
+        Assert.Equal("已超时", store.LastError);
+        api.AnswerResultOverride = null;
+        await store.AnswerAsync("qq-1", new List<QuestionAnswerItem> { new() { Id = "q1", Selections = { "A" } } }, false);
+        Assert.Empty(store.Questions);
+        Assert.Equal("A", api.LastAnswerItem?.Selections.FirstOrDefault());
+
+        api.PendingApprovals.Add(new PendingApproval { ApprovalId = "ap-1", ToolName = "read_case" });
+        await store.LoadPendingAsync();
+        Assert.Single(store.Approvals);
+        api.DecideResultOverride = new ApprovalDecideResult { Success = false, Error = "审批失败" };
+        await store.ApproveAsync("ap-1", true, null);
+        Assert.Single(store.Approvals);
+        Assert.Equal("审批失败", store.LastError);
+        api.DecideResultOverride = null;
+        await store.ApproveAsync("ap-1", false, "no");
+        Assert.Empty(store.Approvals);
+    }
 }
