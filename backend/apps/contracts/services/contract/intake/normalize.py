@@ -126,6 +126,9 @@ _CN_SECTIONS: dict[str, int] = {"万": 10_000, "萬": 10_000, "亿": 100_000_000
 #: 律所名称特征（用于剔除误判为我方/对方当事人的律所）
 _LAW_FIRM_MARKERS: tuple[str, ...] = ("律师事务所", "律师事務所", "法律服务所")
 
+#: client_name 中多个共同委托方的常见分隔符（顿号/逗号/分号/换行）
+_CLIENT_NAME_SEPARATORS = re.compile(r"[、,，;；\n]+")
+
 #: 金额提取：优先带小数的阿拉伯数字，其次整数字
 _MONEY_ARABIC_RE = re.compile(r"(?<!\d)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?!\d)")
 
@@ -509,6 +512,32 @@ def is_law_firm_name(name: str) -> bool:
     return any(marker in text for marker in _LAW_FIRM_MARKERS)
 
 
+def _name_match_key(raw: str) -> str:
+    """当事人名称比对键：去掉所有空白，避免排版空格造成同名对不上。"""
+    return re.sub(r"\s+", "", str(raw or ""))
+
+
+def _role_is_client(role: str) -> bool:
+    """role_in_contract 是否表明该主体属于委托方（含甲方一、甲方二等共同甲方）。"""
+    text = str(role or "")
+    if "对方" in text or "相对方" in text:
+        return False
+    return any(marker in text for marker in ("甲方", "委托", "聘请"))
+
+
+def _role_is_opposing(role: str) -> bool:
+    text = str(role or "")
+    return "对方" in text or "相对方" in text
+
+
+def _client_name_keys(raw: str) -> set[str]:
+    """拆出 client_name 中的委托方名称集合（模型可能用顿号把多个甲方拼成一串）。"""
+    text = _name_match_key(raw)
+    if not text:
+        return set()
+    return {part for part in _CLIENT_NAME_SEPARATORS.split(text) if part}
+
+
 def guess_entity_type(party: ExtractedParty) -> str:
     """推断主体类型：法人 / 自然人 / 未知。"""
     declared = str(party.entity_type or "").strip().lower()
@@ -637,22 +666,44 @@ def _normalize_parties(
         )
 
     # ── 2. 甲方 / 当事人列表 ──
-    primary_name = str(extraction.client_name or "").strip()
-    if not primary_name:
-        # 模型没给 client_name 时退回第一个非律所「甲方」当事人
-        for party in kept:
-            if "甲方" in str(party.role_in_contract or "") or "委托" in str(party.role_in_contract or ""):
-                primary_name = party.name
-                break
-    if not primary_name and kept:
-        primary_name = kept[0].name
-        draft.warnings.append("未能明确识别委托方，暂以首个当事人作为甲方，请核对")
+    raw_client_name = str(extraction.client_name or "").strip()
+    client_name_key = _name_match_key(raw_client_name)
+    client_name_keys = _client_name_keys(raw_client_name)
+    counterparty_keys = {
+        _name_match_key(name) for name in (extraction.counterparty_names or []) if str(name or "").strip()
+    }
 
-    # 委托方按名称定位，不能假设它一定排在 parties 首位
-    primary_index = next(
-        (i for i, party in enumerate(kept) if party.name.strip() == primary_name),
-        0,
-    )
+    # 合同可能有多个共同委托方（甲方一、甲方二…）。**不能**假设只有一个委托人：
+    # 旧实现只把与 client_name 完全相等的那个算 PRINCIPAL、其余一律 OPPOSING，
+    # 两个甲方的合同里第二个甲方因此被写成「对方当事人」（真实事故）。
+    # 判定优先级：当事人自身 role_in_contract 的甲方/委托身份 > role 里的对方 >
+    # client_name 名称命中 > counterparty_names 明确列出的对方。
+    client_indices: set[int] = set()
+    unknown_indices: list[int] = []
+    for index, party in enumerate(kept):
+        role = str(party.role_in_contract or "").strip()
+        name_key = _name_match_key(party.name)
+        if _role_is_client(role):
+            client_indices.add(index)
+        elif _role_is_opposing(role):
+            continue
+        elif name_key and (name_key in client_name_keys or name_key == client_name_key):
+            client_indices.add(index)
+        elif name_key in counterparty_keys:
+            continue
+        else:
+            unknown_indices.append(index)
+
+    if not client_indices and kept:
+        # 模型既没给可对上的 client_name，也没写委托方身份：沿用兜底，取首个非律所当事人并提示核对
+        client_indices.add(0)
+        unknown_indices = [i for i in unknown_indices if i != 0]
+        draft.warnings.append("未能明确识别委托方，暂以首个当事人作为甲方，请核对")
+    for index in unknown_indices:
+        draft.warnings.append(
+            f"未能确认当事人「{kept[index].name.strip()}」是委托方还是对方当事人，暂按对方当事人处理，请核对"
+        )
+
     for index, party in enumerate(kept):
         np = NormalizedParty(
             name=party.name.strip(),
@@ -662,8 +713,7 @@ def _normalize_parties(
             legal_representative=str(party.legal_representative or "").strip(),
             address=str(party.address or "").strip(),
         )
-        is_primary = index == primary_index
-        np.suggested_role = "PRINCIPAL" if is_primary else "OPPOSING"
+        np.suggested_role = "PRINCIPAL" if index in client_indices else "OPPOSING"
 
         # 先按证照号匹配，再按名称匹配
         hit: tuple[int, str] | None = None
@@ -683,6 +733,8 @@ def _normalize_parties(
         draft.needs_review.append("parties")
         draft.warnings.append("未识别到合同当事人，请手工添加")
 
+    principal_names = list(dict.fromkeys(p.name for p in draft.parties if p.suggested_role == "PRINCIPAL"))
+    primary_name = "、".join(principal_names) if principal_names else raw_client_name
     if primary_name:
         draft.fields["client_name"] = primary_name
 

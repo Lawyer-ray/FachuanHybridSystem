@@ -178,8 +178,9 @@ export function mapIntakeDraft(result: IntakeAnalyzeResult): ContractIntakeApply
     feeMode: FEE_MODE_CODES.includes(feeMode) ? (feeMode as FeeMode) : null,
     fixedAmount: fields.fixed_amount == null ? '' : String(fields.fixed_amount).trim(),
     customTerms: String(fields.custom_terms ?? '').trim(),
-    // `suggested_role` 只有两档（首当事人 = 委托人，其余 = 对方），受益人这类细身份
-    // 由律师在 chip 上改；`client_id` 非空 = 后端已按证照号/全称匹配到本地客户档案
+    // `suggested_role` 只有两档（委托人 / 对方，多个共同甲方都算委托人——由后端按
+    // role_in_contract 与 client_name 判定，不是「首当事人之外全是对方」），
+    // 受益人这类细身份由律师在 chip 上改；`client_id` 非空 = 后端已按证照号/全称匹配到本地客户档案
     parties: (result.draft.parties ?? [])
       .map((party) => ({
         name: String(party.name ?? '').trim(),

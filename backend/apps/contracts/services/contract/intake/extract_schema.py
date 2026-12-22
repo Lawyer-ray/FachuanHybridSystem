@@ -26,7 +26,10 @@ class ExtractedParty(BaseModel):
     name: str = Field(default="", description="当事人全称，按合同原文逐字抄录，不要缩写或补全")
     role_in_contract: str = Field(
         default="",
-        description="合同中的身份，取值：甲方 / 乙方 / 丙方 / 委托人 / 对方当事人 / 其他",
+        description=(
+            "合同中的身份，如：甲方一 / 甲方二 / 甲方 / 乙方 / 丙方 / 委托人 / 对方当事人 / 其他；"
+            "原文有编号时保留编号，多个共同甲方（委托方）必须各自作为独立当事人列出"
+        ),
     )
     entity_type: str = Field(
         default="",
@@ -74,14 +77,24 @@ class ContractExtraction(BaseModel):
             "advisor=常年法律顾问"
         ),
     )
-    client_name: str = Field(default="", description="委托方（甲方）名称，逐字抄录")
+    client_name: str = Field(
+        default="",
+        description=(
+            "委托方（甲方）名称，逐字抄录。有多个共同委托方（如「甲方一」「甲方二」）时，"
+            "用顿号「、」连接全部名称，不要只填第一个"
+        ),
+    )
     matter_summary: str = Field(
         default="",
         description="委托事项的一句话概括（不超过 40 字），用于生成合同名称。例：税务稽查应对非诉咨询",
     )
     counterparty_names: list[str] = Field(
         default_factory=list,
-        description="除委托方外，合同中出现的其他当事人名称（不含律所）。没有则为空数组",
+        description=(
+            "真正的对方当事人名称（如诉讼/仲裁案件的相对方，不含律所）。"
+            "只有合同明确写到「对方当事人 / 相对方」时才填；普通合同只有甲方（委托方）与乙方（律所）时为空数组。"
+            "多个甲方（甲方一、甲方二）都属于委托方，绝不能填到这里"
+        ),
     )
 
     fee_mode: str = Field(
@@ -116,7 +129,10 @@ class ContractExtraction(BaseModel):
 
     parties: list[ExtractedParty] = Field(
         default_factory=list,
-        description="合同当事人列表。**必须包含律所**（标 is_law_firm=true），系统会自行剔除",
+        description=(
+            "合同当事人列表。**必须包含律所**（标 is_law_firm=true，系统会自行剔除）；"
+            "有多个共同委托方（甲方一、甲方二等）时每个都要单独列出，不得只列第一个或合并"
+        ),
     )
     lawyers: list[ExtractedLawyer] = Field(default_factory=list, description="合同指派的主办/承办律师，没有则为空数组")
 

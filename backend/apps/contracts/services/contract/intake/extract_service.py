@@ -48,7 +48,11 @@ _SYSTEM_PROMPT = """\
    若合同分多个律所分别收费，抄录合计总额并令 `amount_is_total=true`；\
    若是按比例计费（如「回款额的 20%」），照抄比例原文并把 `fee_mode` 设为对应风险模式。
 6. `case_type` 只能从上文给定的枚举英文值里选一个，不要自己发明。
-7. `confidence` 请如实给出把握度：没把握给低分，比填一个猜测值有用得多。"""
+7. `confidence` 请如实给出把握度：没把握给低分，比填一个猜测值有用得多。
+8. 一份合同可能有多个共同委托方（如「甲方一」「甲方二」「甲方三」或「委托人一、委托人二」）：\
+   他们全部都是我方委托人，不是对方当事人。请把每个委托方单独列进 `parties`（`role_in_contract` 保留原文的\
+   甲方一 / 甲方二），`client_name` 用顿号「、」把所有委托方名称连起来；`counterparty_names` 只填合同明确\
+   写到的真正「对方当事人 / 相对方」，绝不能把共同甲方填进去。"""
 
 
 def build_user_prompt(snapshot: DocumentSnapshot, *, our_law_firm: str = "") -> str:

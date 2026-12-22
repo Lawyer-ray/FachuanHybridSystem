@@ -207,6 +207,75 @@ class TestClientMatching:
         assert draft.parties[0].client_id is None
 
 
+class TestMultipleClients:
+    """两个甲方（共同委托方）必须都算我方委托人，不能把第二个甲方写成对方当事人。
+
+    真实事故：一份「甲方一 + 甲方二 + 乙方律所」的常年法律顾问合同，
+    导入后第二个甲方被标成「对方当事人」。
+    """
+
+    def _two_clients(self, **overrides: object) -> ContractExtraction:
+        base: dict[str, object] = {
+            "case_type": "advisor",
+            "title": "常年法律顾问合同",
+            "matter_summary": "常年法律顾问（日常经营管理相关法律服务）",
+            "client_name": "某名苑餐饮有限公司",
+            "parties": [
+                ExtractedParty(name="某名苑餐饮有限公司", role_in_contract="甲方一", id_number="91440300MA5ABCDE1"),
+                ExtractedParty(name="某荟景餐饮有限公司", role_in_contract="甲方二", id_number="91440300MA5ABCDE2"),
+                ExtractedParty(name="某律师事务所", role_in_contract="乙方", is_law_firm=True),
+            ],
+        }
+        base.update(overrides)
+        return ContractExtraction(**base)  # type: ignore[arg-type]
+
+    def test_both_jiafang_are_principal(self) -> None:
+        draft = normalize_extraction(self._two_clients())
+        by_name = {p.name: p for p in draft.parties}
+        assert by_name["某名苑餐饮有限公司"].suggested_role == "PRINCIPAL"
+        assert by_name["某荟景餐饮有限公司"].suggested_role == "PRINCIPAL"
+        assert "某律师事务所" not in by_name
+
+    def test_client_name_joins_all_principals(self) -> None:
+        draft = normalize_extraction(self._two_clients())
+        assert draft.fields["client_name"] == "某名苑餐饮有限公司、某荟景餐饮有限公司"
+        assert draft.fields["name"].startswith("某名苑餐饮有限公司、某荟景餐饮有限公司_")
+
+    def test_client_name_already_joined_with_enumeration(self) -> None:
+        draft = normalize_extraction(
+            self._two_clients(client_name="某名苑餐饮有限公司、某荟景餐饮有限公司")
+        )
+        roles = {p.name: p.suggested_role for p in draft.parties}
+        assert roles == {"某名苑餐饮有限公司": "PRINCIPAL", "某荟景餐饮有限公司": "PRINCIPAL"}
+
+    def test_real_counterparty_stays_opposing(self) -> None:
+        extraction = self._two_clients(
+            counterparty_names=["某相对方公司"],
+            parties=[
+                *self._two_clients().parties,
+                ExtractedParty(name="某相对方公司", role_in_contract="对方当事人"),
+            ],
+        )
+        draft = normalize_extraction(extraction)
+        roles = {p.name: p.suggested_role for p in draft.parties}
+        assert roles["某名苑餐饮有限公司"] == "PRINCIPAL"
+        assert roles["某荟景餐饮有限公司"] == "PRINCIPAL"
+        assert roles["某相对方公司"] == "OPPOSING"
+
+    def test_unknown_role_party_is_opposing_with_warning(self) -> None:
+        extraction = ContractExtraction(
+            client_name="某公司",
+            parties=[
+                ExtractedParty(name="某公司", role_in_contract="甲方"),
+                ExtractedParty(name="某第三方", role_in_contract=""),
+            ],
+        )
+        draft = normalize_extraction(extraction)
+        roles = {p.name: p.suggested_role for p in draft.parties}
+        assert roles["某第三方"] == "OPPOSING"
+        assert any("未能确认当事人「某第三方」" in w for w in draft.warnings)
+
+
 class TestOurFirmAmountShare:
     """多律所分收时，合同金额必须是**本所那一份**。
 
