@@ -2,6 +2,7 @@ using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.Web.WebView2.Core;
 using Windows.System;
 
@@ -59,6 +60,33 @@ public sealed partial class WebTabView : UserControl
     {
         SetActive(true);
         AppLogger.RunSafe(EnsureInitializedAsync, "web");
+    }
+
+    /// <summary>True when the WebView2 history can navigate back (for Alt+Left / mouse back button).</summary>
+    public bool CanGoBack => _ready && WebView.CoreWebView2?.CanGoBack == true;
+
+    /// <summary>Navigates the WebView2 history back when possible; returns false when nothing to undo.</summary>
+    public bool GoBack()
+    {
+        if (!CanGoBack) return false;
+        try
+        {
+            WebView.CoreWebView2!.GoBack();
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private void Root_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        // Mouse XButton1 (back) navigates the embedded web history instead of doing nothing.
+        if (e.GetCurrentPoint(this).Properties.IsXButton1Pressed && GoBack())
+        {
+            e.Handled = true;
+        }
     }
 
     /// <summary>Moves keyboard focus into the Web tab: web content, or the retry button when the error panel is visible.</summary>

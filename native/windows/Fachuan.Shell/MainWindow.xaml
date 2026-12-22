@@ -12,6 +12,7 @@
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="AccelTabBot_Invoked" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="AccelTabWeb_Invoked" />
             <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="AccelSettings_Invoked" />
+            <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="AccelBack_Invoked" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
