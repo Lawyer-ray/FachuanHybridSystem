@@ -129,6 +129,20 @@ public class UpdateCheckTests
     }
 
     [Fact]
+    public void Check_SanitizesControlAndBidiCharsInNotes()
+    {
+        var m = Manifest();
+        m.Notes = "line1\n\u202Eevil\u0007\u2066";
+        var r = UpdateChecker.Check(ManifestUrl, m, "1.1.0", "win-x64");
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, r.Status);
+        // Ordinal comparisons: culture-sensitive string search treats bidi controls as ignorable.
+        Assert.DoesNotContain("\u202E", r.Notes, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u0007", r.Notes, StringComparison.Ordinal);
+        Assert.DoesNotContain("\u2066", r.Notes, StringComparison.Ordinal);
+        Assert.Contains("line1", r.Notes);
+    }
+
+    [Fact]
     public void Check_AssetsNullAndCaseInsensitiveRidAndUpToDateFirst()
     {
         var nullAssets = new UpdateManifest { Version = "1.2.0", Assets = null! };

@@ -114,7 +114,10 @@ public sealed class AppSettings
         if (LastModel is { Length: > 256 }) LastModel = null;
         if (LastThinking is { Length: > 128 }) LastThinking = null;
         if (LastSessionId is { Length: > 128 }) LastSessionId = null;
-        if (LastServerUrl is { Length: > 2048 }) LastServerUrl = null;
+        if (LastServerUrl is { Length: > 2048 } || (!string.IsNullOrEmpty(LastServerUrl) && !UpdateChecker.IsSafeHttpUrl(LastServerUrl)))
+        {
+            LastServerUrl = null;
+        }
         if (WindowPlacement is { } p)
         {
             p.Width = Math.Clamp(p.Width, 0, 16384);
@@ -235,8 +238,16 @@ public sealed class AppSettings
                 AppLogger.Warn("settings", $"Preserved unreadable settings as {Path.GetFileName(keep)}");
             }
             var tmp = SettingsPath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
-            File.Move(tmp, SettingsPath, overwrite: true);
+            try
+            {
+                File.WriteAllText(tmp, JsonSerializer.Serialize(this, JsonOpts));
+                File.Move(tmp, SettingsPath, overwrite: true);
+            }
+            catch (Exception)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
+                throw;
+            }
             // Legacy inputs were folded into settings.json: drop them only after a successful write.
             try { if (File.Exists(LegacyAppearancePath)) File.Delete(LegacyAppearancePath); } catch (Exception) { }
             try { if (File.Exists(LegacyPlacementPath)) File.Delete(LegacyPlacementPath); } catch (Exception) { }

@@ -279,9 +279,13 @@ public sealed class NotificationService : IDisposable
             return AppNotificationManager.Default.Setting switch
             {
                 AppNotificationSetting.Enabled => SystemNotificationState.Enabled,
-                AppNotificationSetting.DisabledByGroupPolicy or AppNotificationSetting.DisabledByManifest
-                    => SystemNotificationState.DisabledByPolicy,
-                _ => SystemNotificationState.Disabled,
+                AppNotificationSetting.Unsupported => SystemNotificationState.Unsupported,
+                AppNotificationSetting.DisabledByGroupPolicy => SystemNotificationState.DisabledByPolicy,
+                // DisabledByManifest only applies to packaged apps; treat as a plain disabled state.
+                AppNotificationSetting.DisabledByManifest => SystemNotificationState.Disabled,
+                AppNotificationSetting.DisabledForApplication or AppNotificationSetting.DisabledForUser
+                    => SystemNotificationState.Disabled,
+                _ => SystemNotificationState.Unknown,
             };
         }
         catch (Exception)

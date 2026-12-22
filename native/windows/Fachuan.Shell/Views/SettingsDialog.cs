@@ -147,6 +147,7 @@ public static class SettingsDialog
         ContentDialog? dialogRef = null;
         appearance.SelectionChanged += (_, _) =>
         {
+            if (appearance.SelectedIndex < 0) return; // container recycling can raise -1: ignore
             var idx = Math.Clamp(appearance.SelectedIndex, 0, 2);
             theme.ApplyAppearanceIndex(idx);
             settings.Appearance = idx;
@@ -207,6 +208,7 @@ public static class SettingsDialog
             catch (Exception ex)
             {
                 AppLogger.Warn("settings", $"Failed to open log directory: {ex.GetType().Name}");
+                ScreenReaderService.AnnounceError("无法打开日志目录，请手动打开：" + AppLogger.LogDirectory);
             }
         };
 
@@ -239,17 +241,15 @@ public static class SettingsDialog
             HorizontalAlignment = HorizontalAlignment.Left,
             Visibility = Visibility.Collapsed,
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(checkUpdateBtn, "仅在点击时检查一次；不自动下载或安装");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(openReleaseBtn, "在默认浏览器中打开更新发布页");
         var updatePanel = new StackPanel { Spacing = 8 };
         updatePanel.Children.Add(updateStatus);
         updatePanel.Children.Add(checkUpdateBtn);
         updatePanel.Children.Add(openReleaseBtn);
+        var dialogClosed = false;
         checkUpdateBtn.Click += async (_, _) =>
         {
-            if (checkForUpdate == null)
-            {
-                updateStatus.Text = "未配置更新源（FACHUAN_UPDATE_MANIFEST_URL）";
-                return;
-            }
             // Keep the button enabled (disabling drops focus for keyboard/screen-reader users);
             // guard re-entry with a local flag instead and reflect busy state via text + Name.
             if (checkUpdateBtn.Tag as string == "busy") return;
@@ -261,7 +261,18 @@ public static class SettingsDialog
             try
             {
                 var r = await checkForUpdate();
+                if (dialogClosed) return; // dialog was dismissed while the 8s check ran: don't touch old controls
+                if (r.Status == UpdateCheckStatus.Failed)
+                {
+                    AppLogger.Warn("settings", $"Update check failed: {r.Error}");
+                }
                 var showRelease = r.Status == UpdateCheckStatus.UpdateAvailable && UpdateChecker.IsSafeHttpUrl(r.DownloadUrl);
+                var failureText = r.Error switch
+                {
+                    "timeout" => "检查更新超时，请检查网络后重试",
+                    "更新清单过大" => "更新清单过大，已取消检查",
+                    _ => "检查更新失败，请稍后重试",
+                };
                 updateStatus.Text = r.Status switch
                 {
                     UpdateCheckStatus.UpdateAvailable =>
@@ -271,24 +282,33 @@ public static class SettingsDialog
                     UpdateCheckStatus.UpToDate => $"已是最新版本 v{r.CurrentVersion}",
                     UpdateCheckStatus.NoAssetForRid => "暂无适用于当前架构的安装包",
                     UpdateCheckStatus.NotConfigured => "未配置更新源",
-                    _ => "检查更新失败，请检查网络后重试",
+                    _ => failureText,
                 };
                 openReleaseBtn.Tag = r.DownloadUrl;
                 openReleaseBtn.Visibility = showRelease ? Visibility.Visible : Visibility.Collapsed;
                 // Announce a single line: the visible text may carry Notes + SHA256 (multi-line).
-                ScreenReaderService.Announce(r.Status switch
+                var summary = r.Status switch
                 {
                     UpdateCheckStatus.UpdateAvailable => $"发现新版本 v{r.LatestVersion}（当前 v{r.CurrentVersion}）",
                     UpdateCheckStatus.UpToDate => $"已是最新版本 v{r.CurrentVersion}",
                     UpdateCheckStatus.NoAssetForRid => "暂无适用于当前架构的安装包",
                     UpdateCheckStatus.NotConfigured => "未配置更新源",
-                    _ => "检查更新失败，请检查网络后重试",
-                });
+                    _ => failureText,
+                };
+                if (r.Status == UpdateCheckStatus.Failed)
+                {
+                    ScreenReaderService.AnnounceError(summary);
+                }
+                else
+                {
+                    ScreenReaderService.Announce(summary);
+                }
             }
             catch (Exception ex)
             {
                 AppLogger.Warn("settings", $"Update check failed: {ex.GetType().Name}");
-                updateStatus.Text = "检查更新失败，请检查网络后重试";
+                if (dialogClosed) return;
+                updateStatus.Text = "检查更新失败，请稍后重试";
                 openReleaseBtn.Tag = null;
                 openReleaseBtn.Visibility = Visibility.Collapsed;
                 ScreenReaderService.AnnounceError(updateStatus.Text);
@@ -311,6 +331,7 @@ public static class SettingsDialog
             catch (Exception ex)
             {
                 AppLogger.Warn("settings", $"Failed to open release page: {ex.GetType().Name}");
+                ScreenReaderService.AnnounceError("无法打开发布页，请检查默认浏览器设置");
             }
         };
 
@@ -343,7 +364,7 @@ public static class SettingsDialog
                 var openNotifySettings = new HyperlinkButton
                 {
                     Content = "打开 Windows 通知设置",
-                    Padding = new Thickness(0),
+                    Padding = new Thickness(8, 4, 8, 4),
                 };
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(openNotifySettings, "打开 Windows 通知设置");
                 openNotifySettings.Click += (_, _) =>
@@ -386,6 +407,7 @@ public static class SettingsDialog
         Action systemThemeHandler = RefreshThemeBrushes;
         theme.SystemThemeChanged += systemThemeHandler;
         dialogRef = dialog;
+        dialog.Closed += (_, _) => dialogClosed = true;
         ContentDialogResult result;
         try
         {

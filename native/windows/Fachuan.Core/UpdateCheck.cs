@@ -68,6 +68,23 @@ public static class UpdateChecker
         return uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
     }
 
+    /// <summary>
+    /// Strips C0/C1 control characters and bidi overrides from manifest notes (they can visually
+    /// reorder text or confuse screen readers); newlines are kept for display.
+    /// </summary>
+    private static string SanitizeNotes(string raw)
+    {
+        var sb = new System.Text.StringBuilder(raw.Length);
+        foreach (var c in raw)
+        {
+            if (c == '\n' || c == '\r') { sb.Append(c); continue; }
+            if (char.IsControl(c)) continue;
+            if (c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069')) continue;
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     private static UpdateAsset? FindAsset(UpdateManifest manifest, string rid)
     {
         if (manifest.Assets == null) return null;
@@ -97,7 +114,7 @@ public static class UpdateChecker
         {
             return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "当前版本号无效");
         }
-        var notes = (manifest.Notes ?? "");
+        var notes = SanitizeNotes(manifest.Notes ?? "");
         if (notes.Length > 500) notes = notes[..500];
         // Version precedence comes first: an older/same manifest must report UpToDate even if its
         // asset block is incomplete. Manual checks deliberately include pre-releases.
