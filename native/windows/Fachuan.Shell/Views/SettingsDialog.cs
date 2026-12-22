@@ -267,6 +267,8 @@ public static class SettingsDialog
             catch (Exception)
             {
                 updateStatus.Text = "检查更新失败，请检查网络后重试";
+                openReleaseBtn.Tag = null;
+                openReleaseBtn.Visibility = Visibility.Collapsed;
                 ScreenReaderService.AnnounceError(updateStatus.Text);
             }
             finally

@@ -49,14 +49,15 @@ public class DisplayHelpersTests
         Assert.Equal("律", DisplayText.Initial("  "));
         Assert.Equal("A", DisplayText.Initial("alice"));
         Assert.Equal("张", DisplayText.Initial("张三"));
-        Assert.Equal("A", DisplayText.Initial("😀abc") == "😀" ? "A" : DisplayText.Initial("😀abc"));
+        Assert.Equal("😀", DisplayText.Initial("😀abc"));
+        Assert.Equal("E\u0301", DisplayText.Initial("e\u0301x"));
         Assert.Equal("https://x", DisplayText.TrimTrailingSlash("https://x///"));
         var exactly24 = new string('a', 24);
         Assert.Equal(exactly24, DisplayText.TitleBarSubtitle(exactly24));
         var longTitle = new string('a', 25);
         Assert.Equal(new string('a', 23) + "…", DisplayText.TitleBarSubtitle(longTitle));
         Assert.Equal("默认", ThinkingText.Label(""));
-        Assert.Equal("极大?", ThinkingText.Label("max") == "最大" ? "极大?" : "x");
+        Assert.Equal("最大", ThinkingText.Label("max"));
         Assert.Equal("custom", ThinkingText.Label("custom"));
         Assert.Equal("A — desc", QuestionText.OptionDisplay(new QuestionOption { Label = "A", Description = "desc" }));
         Assert.Equal("A", QuestionText.OptionDisplay(new QuestionOption { Label = "A", Description = "" }));

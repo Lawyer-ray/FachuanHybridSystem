@@ -82,4 +82,28 @@ public class UpdateCheckTests
         var bad = await UpdateChecker.CheckAsync("https://updates.example.com/latest.json", "1.1.0", "win-x64", badJson);
         Assert.Equal(UpdateCheckStatus.Failed, bad.Status);
     }
+
+    [Fact]
+    public void Check_AssetsNullAndCaseInsensitiveRidAndUpToDateFirst()
+    {
+        var nullAssets = new UpdateManifest { Version = "1.2.0", Assets = null! };
+        Assert.Equal(UpdateCheckStatus.Failed,
+            UpdateChecker.Check(ManifestUrl, nullAssets, "1.1.0", "win-x64").Status);
+
+        var upper = new UpdateManifest
+        {
+            Version = "1.2.0",
+            Assets = new Dictionary<string, UpdateAsset> { ["WIN-X64"] = new() { Url = AssetUrl, Sha256 = ValidSha } },
+        };
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable,
+            UpdateChecker.Check(ManifestUrl, upper, "1.1.0", "win-x64").Status);
+
+        // Same/older manifest without an asset block must still be UpToDate.
+        var sameNoAsset = new UpdateManifest { Version = "1.1.0" };
+        Assert.Equal(UpdateCheckStatus.UpToDate,
+            UpdateChecker.Check(ManifestUrl, sameNoAsset, "1.1.0", "win-x64").Status);
+        var olderNoAsset = new UpdateManifest { Version = "1.0.0" };
+        Assert.Equal(UpdateCheckStatus.UpToDate,
+            UpdateChecker.Check(ManifestUrl, olderNoAsset, "1.1.0", "win-x64").Status);
+    }
 }

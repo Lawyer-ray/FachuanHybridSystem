@@ -547,8 +547,9 @@ public sealed partial class WebTabView : UserControl
             ScreenReaderService.AnnounceError(message);
             _errorAnnouncePending = false;
         }
-        else if (wasHidden || Visibility != Visibility.Visible)
+        else if (wasHidden || Visibility != Visibility.Visible || !IsLoaded)
         {
+            // Any error that could not be announced immediately stays pending until Loaded/Activate.
             _errorAnnouncePending = true;
         }
         if (Visibility == Visibility.Visible && IsLoaded)

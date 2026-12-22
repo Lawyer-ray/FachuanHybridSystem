@@ -48,7 +48,7 @@ public sealed partial class MainWindow : Window
     // True until BootBotAsync has restored the saved session/backend preferences: Store events raised
     // during the initial loads must not persist their default values over the user's saved ones.
     private bool _restoringBootPrefs = true;
-    private long _lastRepeatSensitiveAccelMs;
+    private readonly Dictionary<string, long> _lastRepeatSensitiveAccelMs = new();
 
     public MainWindow()
     {
@@ -882,7 +882,8 @@ public sealed partial class MainWindow : Window
 
     private Task ShowSettingsAsync() =>
         SettingsDialog.ShowAsync(_dialogs, _theme, _settings, _apiBaseUrl, _webUrl, ScheduleBotRefresh,
-            checkForUpdate: CheckForUpdatesAsync,
+            // Unset env var: omit the section entirely (README documents "not shown when unset").
+            checkForUpdate: _updateManifestUrl != null ? CheckForUpdatesAsync : null,
             focusFallback: FocusPrimarySurface);
 
     private Task<UpdateCheckResult> CheckForUpdatesAsync() =>
@@ -919,12 +920,15 @@ public sealed partial class MainWindow : Window
     /// Throttles switch-like accelerators (Ctrl+Tab / Ctrl+N / Ctrl+R) so a held key or key-repeat
     /// cannot spawn a burst of session creations, reloads or tab flips. First press always passes.
     /// </summary>
-    private bool TryAcceptRepeatSensitiveAccelerator()
+    private bool TryAcceptRepeatSensitiveAccelerator(string key)
     {
         var now = Environment.TickCount64;
-        if (now - _lastRepeatSensitiveAccelMs < 250) return false;
-        _lastRepeatSensitiveAccelMs = now;
-        return true;
+        lock (_lastRepeatSensitiveAccelMs)
+        {
+            if (_lastRepeatSensitiveAccelMs.TryGetValue(key, out var last) && now - last < 250) return false;
+            _lastRepeatSensitiveAccelMs[key] = now;
+            return true;
+        }
     }
 
     private void AccelHelp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -959,7 +963,7 @@ public sealed partial class MainWindow : Window
     private void AccelNewChat_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return; // modal dialog open: don't act behind it or swallow the key
-        if (!TryAcceptRepeatSensitiveAccelerator())
+        if (!TryAcceptRepeatSensitiveAccelerator("new-chat"))
         {
             args.Handled = true;
             return;
@@ -994,7 +998,7 @@ public sealed partial class MainWindow : Window
     private void AccelReload_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return;
-        if (!TryAcceptRepeatSensitiveAccelerator())
+        if (!TryAcceptRepeatSensitiveAccelerator("reload"))
         {
             args.Handled = true;
             return;
@@ -1029,7 +1033,7 @@ public sealed partial class MainWindow : Window
     {
         // Ctrl+Tab / Ctrl+Shift+Tab: with two tabs both directions toggle. Ignore on the login gate.
         if (_dialogs.HasOpenDialog) return;
-        if (!TryAcceptRepeatSensitiveAccelerator())
+        if (!TryAcceptRepeatSensitiveAccelerator("next-tab"))
         {
             args.Handled = true;
             return;

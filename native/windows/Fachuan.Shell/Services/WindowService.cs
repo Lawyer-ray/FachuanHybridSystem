@@ -137,7 +137,12 @@ public static class WindowService
             appWindow.MoveAndResize(RectOf(probe.InitialRect), display);
             var scale = DpiScale(hwnd);
             // Phase 2: re-run with the actual monitor scale (legacy Dpi<=0 entries are not scaled).
-            var plan = WindowPlacementEngine.Restore(work, saved, scale);
+            var plan = WindowPlacementEngine.Restore(work, saved, scale) with
+            {
+                // Zero-size placeholder records (first run closed maximized/minimized) carry only
+                // the flag; `saved` filters them out for geometry, so read Maximize from the raw state.
+                Maximize = settings.WindowPlacement?.Maximized == true,
+            };
             appWindow.MoveAndResize(RectOf(plan.FinalRect), display);
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {

@@ -90,6 +90,19 @@ public class WindowPlacementTests
     }
 
     [Fact]
+    public void Restore_ZeroSizeMaximizedPlaceholder_StillCarriesFlag()
+    {
+        // Restore reads geometry only from sized records; WindowService overlays Maximize from the
+        // raw state, so a 0x0 placeholder must still report the flag in the engine contract.
+        var work = new PixelRect(0, 0, 1920, 1040);
+        var placeholder = Saved(0, 0, 0, 0, max: true);
+        var plan = WindowPlacementEngine.Restore(work, placeholder, 1.0);
+        Assert.Equal(new PixelRect(300, 80, 1320, 880), plan.FinalRect);
+        Assert.True(placeholder.Maximized);
+        Assert.False(WindowPlacementEngine.Restore(work, Saved(0, 0, 0, 0, max: false), 1.0).Maximize);
+    }
+
+    [Fact]
     public void Capture_MatchesModeMatrix()
     {
         var prev = Saved(10, 20, 1000, 700, dpi: 144);

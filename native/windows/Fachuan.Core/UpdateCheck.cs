@@ -68,6 +68,16 @@ public static class UpdateChecker
         return uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps;
     }
 
+    private static UpdateAsset? FindAsset(UpdateManifest manifest, string rid)
+    {
+        if (manifest.Assets == null) return null;
+        foreach (var kv in manifest.Assets)
+        {
+            if (string.Equals(kv.Key, rid, StringComparison.OrdinalIgnoreCase)) return kv.Value;
+        }
+        return null;
+    }
+
     public static UpdateCheckResult Check(
         string? manifestUrl, UpdateManifest? manifest, string currentVersion, string rid)
     {
@@ -87,7 +97,22 @@ public static class UpdateChecker
         {
             return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "当前版本号无效");
         }
-        if (!manifest.Assets.TryGetValue(rid, out var asset) || asset == null)
+        var notes = (manifest.Notes ?? "");
+        if (notes.Length > 500) notes = notes[..500];
+        // Version precedence comes first: an older/same manifest must report UpToDate even if its
+        // asset block is incomplete. Manual checks deliberately include pre-releases.
+        if (latest.CompareTo(current) <= 0)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.UpToDate, current.ToNormalizedString(),
+                LatestVersion: latest.ToNormalizedString());
+        }
+        if (manifest.Assets == null)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion,
+                LatestVersion: latest.ToNormalizedString(), Error: "无效的更新清单");
+        }
+        var asset = FindAsset(manifest, rid);
+        if (asset == null)
         {
             return new UpdateCheckResult(UpdateCheckStatus.NoAssetForRid, currentVersion,
                 LatestVersion: latest.ToNormalizedString());
@@ -101,13 +126,6 @@ public static class UpdateChecker
         {
             return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion,
                 LatestVersion: latest.ToNormalizedString(), Error: "更新清单缺少有效 SHA256");
-        }
-        var notes = (manifest.Notes ?? "");
-        if (notes.Length > 500) notes = notes[..500];
-        if (latest.CompareTo(current) <= 0)
-        {
-            return new UpdateCheckResult(UpdateCheckStatus.UpToDate, current.ToNormalizedString(),
-                LatestVersion: latest.ToNormalizedString());
         }
         return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, current.ToNormalizedString(),
             LatestVersion: latest.ToNormalizedString(), DownloadUrl: asset.Url,
@@ -133,12 +151,24 @@ public static class UpdateChecker
                 return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion,
                     Error: $"HTTP {(int)resp.StatusCode}");
             }
-            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-            if (bytes.Length > 64 * 1024)
+            if (resp.Content.Headers.ContentLength is > 64 * 1024)
             {
                 return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "更新清单过大");
             }
-            var manifest = JsonSerializer.Deserialize<UpdateManifest>(bytes, JsonOpts);
+            // Enforce the cap while reading (never buffer an unbounded response body).
+            await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+            var buf = new byte[64 * 1024 + 1];
+            var total = 0;
+            int n;
+            while (total < buf.Length && (n = await stream.ReadAsync(buf.AsMemory(total), ct)) > 0)
+            {
+                total += n;
+            }
+            if (total > 64 * 1024)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "更新清单过大");
+            }
+            var manifest = JsonSerializer.Deserialize<UpdateManifest>(buf.AsSpan(0, total), JsonOpts);
             return Check(manifestUrl, manifest, currentVersion, rid);
         }
         catch (Exception ex)

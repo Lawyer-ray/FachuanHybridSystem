@@ -151,6 +151,7 @@ public sealed class AppSettings
         {
             // Legacy migration is best-effort.
         }
+        migrated.Normalize();
         return migrated;
     }
 

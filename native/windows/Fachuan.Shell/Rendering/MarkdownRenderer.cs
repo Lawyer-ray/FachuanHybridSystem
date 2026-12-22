@@ -615,10 +615,9 @@ public sealed class MarkdownRenderer
             state.Timer = button.DispatcherQueue?.CreateTimer();
             if (state.Timer == null) return;
             state.Timer.IsRepeating = false;
-            state.Timer.Tick += (_, _) =>
-            {
-                if (state.Generation == state.PendingGeneration) button.Content = state.Original;
-            };
+            // One timer per button: every click restarts it, so the last click restores the
+            // original caption 1.4s later (no captured gen that would go stale).
+            state.Timer.Tick += (_, _) => button.Content = state.Original;
         }
         button.Content = "已复制 ✓";
         state.Timer.Stop();

@@ -599,8 +599,10 @@ public sealed partial class SessionSidebarView : UserControl
     {
         // Clicking the already-selected row does not raise SelectionChanged; keep the old
         // "click again to reload this session" path (CopilotStore.SelectSessionAsync same-session).
-        if (e.ClickedItem is SessionRowVm vm && vm.SessionId == _activeSessionId)
+        if (e.ClickedItem is SessionRowVm vm
+            && (vm.SessionId == _activeSessionId || ReferenceEquals(vm, SessionList.SelectedItem)))
         {
+            // Clicking the already-selected row (active or after a failed switch) re-invokes.
             SessionSelected?.Invoke(vm.SessionId);
         }
     }
