@@ -69,6 +69,12 @@ pub fn install_header_menu(
     header.pack_start(&menu_button);
 }
 
+/// 「服务器地址」分组默认说明：地址类设置需重启才生效，其余立即生效。
+const SERVER_GROUP_DESCRIPTION: &str =
+    "服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。";
+/// 行内「应用」把地址落盘后的说明：明确告知已存盘、待重启生效。
+const SERVER_GROUP_DESCRIPTION_APPLIED: &str = "已保存服务器地址，重启应用后生效。";
+
 /// Native `AdwPreferencesDialog`: server URLs (restart required), appearance,
 /// notifications and default backend. Environment overrides are read-only.
 pub fn open_settings_dialog(
@@ -167,7 +173,7 @@ pub fn open_settings_dialog(
     // Server endpoints group.
     let server_group = libadwaita::PreferencesGroup::new();
     server_group.set_title("服务器地址");
-    server_group.set_description(Some("服务器地址修改后需重启应用生效；外观、通知与默认后端立即生效。"));
+    server_group.set_description(Some(SERVER_GROUP_DESCRIPTION));
 
     let api_row = libadwaita::EntryRow::new();
     api_row.set_title(if api_from_env {
@@ -177,6 +183,8 @@ pub fn open_settings_dialog(
     });
     api_row.set_text(if api_from_env { &api_base } else { &stored_api });
     api_row.set_sensitive(!api_from_env);
+    // 行内「应用」按钮：不用关窗也能确认已落盘（环境变量覆盖时整行不可用，自然也不显示）。
+    api_row.set_show_apply_button(true);
     server_group.add(&api_row);
 
     let web_row = libadwaita::EntryRow::new();
@@ -187,7 +195,17 @@ pub fn open_settings_dialog(
     });
     web_row.set_text(if web_from_env { &web_url } else { &stored_web });
     web_row.set_sensitive(!web_from_env);
+    web_row.set_show_apply_button(true);
     server_group.add(&web_row);
+
+    // 「立即重启」：地址改完不想手动退出重进时的快捷入口。
+    let restart_row = libadwaita::ActionRow::new();
+    restart_row.set_title("立即重启应用");
+    restart_row.set_subtitle("使服务器地址修改生效");
+    let restart_button = gtk4::Button::with_label("立即重启");
+    restart_button.set_valign(Align::Center);
+    restart_row.add_suffix(&restart_button);
+    server_group.add(&restart_row);
     page.add(&server_group);
 
     dialog.add(&page);
@@ -233,41 +251,113 @@ pub fn open_settings_dialog(
         });
     }
 
-    // Persist URL edits when dialog closes.
-    {
+    // URL 落盘的唯一入口：行内「应用」、关窗、重启按钮共用；值没变就不重复写盘。
+    let save_urls: Rc<dyn Fn() -> bool> = {
         let ctx = ctx.clone();
         let api_row = api_row.clone();
         let web_row = web_row.clone();
-        let on_saved = on_saved.clone();
-        dialog.connect_closed(move |_| {
+        Rc::new(move || {
             let mut changed = false;
-            {
-                let mut settings = ctx.settings.borrow_mut();
-                if api_row.is_sensitive() {
-                    let next = api_row.text().trim().to_string();
-                    if !next.is_empty() && next != settings.stored_api_base_url() {
-                        settings.set_stored_api_base_url(&next);
-                        changed = true;
-                    }
+            let mut settings = ctx.settings.borrow_mut();
+            if api_row.is_sensitive() {
+                let next = api_row.text().trim().to_string();
+                if !next.is_empty() && next != settings.stored_api_base_url() {
+                    settings.set_stored_api_base_url(&next);
+                    changed = true;
                 }
-                if web_row.is_sensitive() {
-                    let next = web_row.text().trim().to_string();
-                    if !next.is_empty() && next != settings.stored_web_url() {
-                        settings.set_stored_web_url(&next);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    settings.save();
+            }
+            if web_row.is_sensitive() {
+                let next = web_row.text().trim().to_string();
+                if !next.is_empty() && next != settings.stored_web_url() {
+                    settings.set_stored_web_url(&next);
+                    changed = true;
                 }
             }
             if changed {
+                settings.save();
+            }
+            changed
+        })
+    };
+
+    // 行内「应用」：落盘后在分组说明里提示需重启（不弹窗打断）。
+    {
+        let save_urls = save_urls.clone();
+        let server_group = server_group.clone();
+        let on_saved = on_saved.clone();
+        api_row.connect_apply(move |_| {
+            if save_urls() {
+                server_group.set_description(Some(SERVER_GROUP_DESCRIPTION_APPLIED));
+                on_saved();
+            }
+        });
+    }
+    {
+        let save_urls = save_urls.clone();
+        let server_group = server_group.clone();
+        let on_saved = on_saved.clone();
+        web_row.connect_apply(move |_| {
+            if save_urls() {
+                server_group.set_description(Some(SERVER_GROUP_DESCRIPTION_APPLIED));
+                on_saved();
+            }
+        });
+    }
+
+    // 「立即重启」：先把当前输入与草稿落盘，再以相同参数重启自身进程。
+    {
+        let ctx = ctx.clone();
+        let save_urls = save_urls.clone();
+        let on_saved = on_saved.clone();
+        restart_button.connect_clicked(move |_| {
+            if save_urls() {
+                on_saved();
+            }
+            ctx.store.flush_drafts();
+            restart_self(&ctx);
+        });
+    }
+
+    // 直接改字后关窗也保存（兼容不点「应用」的老习惯）。
+    {
+        let save_urls = save_urls.clone();
+        let on_saved = on_saved.clone();
+        dialog.connect_closed(move |_| {
+            if save_urls() {
                 on_saved();
             }
         });
     }
 
     dialog.present(Some(window));
+}
+
+/// 以相同命令行参数重启自身进程（调用方负责先落盘设置与草稿）。
+///
+/// 拉起失败时不退出，只把失败告知用户并请其手动重启，避免变成「窗口没了进程还在」。
+fn restart_self(ctx: &Arc<AppContext>) {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let spawned = std::env::current_exe()
+        .map(|exe| std::process::Command::new(exe).args(&args).spawn());
+    match spawned {
+        Ok(Ok(_child)) => {
+            // 与正常关窗一致：标记干净退出，下次启动不会当成崩溃恢复。
+            {
+                let mut settings = ctx.settings.borrow_mut();
+                settings.clean_shutdown = true;
+                settings.save();
+            }
+            std::process::exit(0);
+        }
+        Ok(Err(err)) => {
+            tracing::warn!("重启自身进程失败：{err}");
+            ctx.notify("重启失败，请手动关闭并重新打开应用");
+        }
+        Err(err) => {
+            tracing::warn!("取当前可执行文件路径失败：{err}");
+            ctx.notify("重启失败，请手动关闭并重新打开应用");
+        }
+    }
 }
 
 /// Native `AdwAlertDialog` confirmation (destructive action styling).
