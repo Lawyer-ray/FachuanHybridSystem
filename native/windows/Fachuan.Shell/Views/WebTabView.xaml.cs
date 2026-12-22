@@ -125,6 +125,7 @@ public sealed partial class WebTabView : UserControl
 
     public void Reload()
     {
+        if (_closed) return;
         if (_ready && WebView.CoreWebView2 != null)
         {
             var source = WebView.CoreWebView2.Source;
@@ -362,6 +363,7 @@ public sealed partial class WebTabView : UserControl
 
     private async Task ReloadAfterCrashAsync()
     {
+        if (_closed) return;
         if (_ready && WebView.CoreWebView2 != null)
         {
             var currentSource = WebView.CoreWebView2.Source;
@@ -689,6 +691,7 @@ public sealed partial class WebTabView : UserControl
 
     private async Task ResolveRefreshAsync(string idLiteral, TokenPair? tokens)
     {
+        if (_closed) return;
         if (WebView.CoreWebView2 == null) return;
         try
         {

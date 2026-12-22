@@ -382,6 +382,7 @@ public sealed partial class MainWindow : Window
             var idx = _devLogin.IndexOf(':');
             if (idx > 0)
             {
+                if (_closed) return;
                 await DoLoginAsync(_devLogin[..idx], _devLogin[(idx + 1)..]);
                 return;
             }
