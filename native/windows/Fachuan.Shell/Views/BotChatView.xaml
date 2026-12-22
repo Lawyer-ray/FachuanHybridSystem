@@ -84,7 +84,7 @@
                                  LostFocus="ComposerBox_LostFocus"
                                  AutomationProperties.Name="消息输入框"
                                  AutomationProperties.HelpText="Ctrl+Enter 发送，流式回复期间 Ctrl+Enter 插话" />
-                        <Grid Grid.Row="1" Margin="0,4,0,0">
+                        <Grid Grid.Row="1" x:Name="ComposerActionsGrid" Margin="0,4,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
@@ -92,7 +92,6 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
@@ -103,17 +102,24 @@
                                 <FontIcon Glyph="&#xE723;" FontSize="13" />
                             </Button>
 
-                            <Button Grid.Column="1" x:Name="CompactButton" Content="压缩上下文" FontSize="11" Padding="6,2"
+                            <Button Grid.Column="1" x:Name="CompactButton" FontSize="11" Padding="6,2"
                                     VerticalAlignment="Center" Background="Transparent" BorderThickness="0"
                                     Foreground="{ThemeResource FachuanMutedForeground}"
                                     Click="CompactButton_Click" ToolTipService.ToolTip="压缩当前会话上下文"
-                                    AutomationProperties.Name="压缩上下文" />
+                                    AutomationProperties.Name="压缩上下文">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon x:Name="CompactButtonIcon" Glyph="&#xE70E;" FontSize="13"
+                                              Visibility="Collapsed" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="CompactButtonText" Text="压缩上下文" FontSize="11" />
+                                </StackPanel>
+                            </Button>
 
                             <DropDownButton Grid.Column="2" x:Name="AgentDropDown" FontSize="11" Padding="8,4" Margin="4,0,0,0"
                                             VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
                                             ToolTipService.ToolTip="选择 Agent" AutomationProperties.Name="选择 Agent">
                                 <DropDownButton.Content>
-                                    <TextBlock x:Name="AgentDropDownText" FontSize="11" Text="Agent" />
+                                    <TextBlock x:Name="AgentDropDownText" FontSize="11" Text="Agent"
+                                               MaxWidth="92" TextTrimming="CharacterEllipsis" />
                                 </DropDownButton.Content>
                             </DropDownButton>
 
@@ -121,7 +127,8 @@
                                             VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
                                             ToolTipService.ToolTip="选择模型" AutomationProperties.Name="选择模型">
                                 <DropDownButton.Content>
-                                    <TextBlock x:Name="ModelDropDownText" FontSize="11" Text="默认模型" />
+                                    <TextBlock x:Name="ModelDropDownText" FontSize="11" Text="默认模型"
+                                               MaxWidth="124" TextTrimming="CharacterEllipsis" />
                                 </DropDownButton.Content>
                             </DropDownButton>
 
@@ -131,21 +138,30 @@
                                 <DropDownButton.Content>
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE82F;" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ThinkingDropDownText" FontSize="11" Text="默认" />
+                                        <TextBlock x:Name="ThinkingDropDownText" FontSize="11" Text="默认"
+                                                   MaxWidth="78" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </DropDownButton.Content>
                             </DropDownButton>
 
-                            <TextBlock Grid.Column="6" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
-                                       VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <Button Grid.Column="7" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
+                            <Button Grid.Column="6" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
                                     ToolTipService.ToolTip="发送（Ctrl+Enter）" AutomationProperties.Name="发送"
                                     AutomationProperties.AcceleratorKey="Ctrl+Enter" />
                         </Grid>
                     </Grid>
                 </Border>
-                <TextBlock x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" />
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               MaxWidth="320" HorizontalAlignment="Right" />
+                </Grid>
             </StackPanel>
         </Border>
 

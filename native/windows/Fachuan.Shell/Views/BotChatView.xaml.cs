@@ -66,6 +66,7 @@ public sealed partial class BotChatView : UserControl
     public BotChatView()
     {
         InitializeComponent();
+        ComposerActionsGrid.SizeChanged += (_, _) => UpdateComposerDensity();
         AttachFadeIn(ScrollToBottomButton);
         AttachFadeIn(DropOverlay);
         // Track user scrolling so only real user intent may clear _stickToBottom or trigger history loading.
@@ -875,6 +876,32 @@ public sealed partial class BotChatView : UserControl
 
     private static string ThinkingLabel(string level) => ThinkingText.Label(level);
 
+    // Responsive density for the composer toolbar: below 672 DIP (16 DIP hysteresis) the compact
+    // button collapses to its icon so nothing is clipped at 900 DIP window + 225% text scale.
+    private const double ComposerFullToCompact = 672;
+    private const double ComposerCompactToFull = 688;
+    private bool _composerDensityInit;
+    private bool _compactIconOnly;
+
+    private void UpdateComposerDensity()
+    {
+        var width = ComposerActionsGrid.ActualWidth;
+        if (width <= 0) return;
+        var iconOnly = _composerDensityInit
+            ? (_compactIconOnly ? width < ComposerCompactToFull : width < ComposerFullToCompact)
+            : width < ComposerFullToCompact;
+        if (!_composerDensityInit)
+        {
+            _composerDensityInit = true;
+            if (!iconOnly) return; // XAML default already shows the text version
+        }
+        if (iconOnly == _compactIconOnly) return;
+        _compactIconOnly = iconOnly;
+        CompactButtonText.Visibility = iconOnly ? Visibility.Collapsed : Visibility.Visible;
+        CompactButtonIcon.Visibility = iconOnly ? Visibility.Visible : Visibility.Collapsed;
+        CompactButton.Padding = iconOnly ? new Thickness(6, 4, 6, 4) : new Thickness(6, 2, 6, 2);
+    }
+
     private void RenderBackends()
     {
         if (_store == null) return;
@@ -898,6 +925,7 @@ public sealed partial class BotChatView : UserControl
         }
         AgentDropDown.Flyout = agentMenu;
         AgentDropDownText.Text = label;
+        ToolTipService.SetToolTip(AgentDropDown, $"选择 Agent（当前：{label}）");
 
         var models = current?.Models ?? new List<string>();
         if (models.Count == 0)
@@ -929,9 +957,11 @@ public sealed partial class BotChatView : UserControl
                 modelMenu.Items.Add(item);
             }
             ModelDropDown.Flyout = modelMenu;
-            ModelDropDownText.Text = string.IsNullOrEmpty(_store.SelectedModel)
+            var modelLabel = string.IsNullOrEmpty(_store.SelectedModel)
                 ? (string.IsNullOrEmpty(current?.DefaultModel) ? "默认模型" : current!.DefaultModel!)
                 : _store.SelectedModel;
+            ModelDropDownText.Text = modelLabel;
+            ToolTipService.SetToolTip(ModelDropDown, $"选择模型（当前：{modelLabel}）");
         }
 
         var levels = current?.ThinkingLevels is { Count: > 0 } tl
@@ -960,7 +990,9 @@ public sealed partial class BotChatView : UserControl
             thinkMenu.Items.Add(item);
         }
         ThinkingDropDown.Flyout = thinkMenu;
-        ThinkingDropDownText.Text = ThinkingLabel(_store.SelectedThinkingLevel);
+        var thinkingLabel = ThinkingLabel(_store.SelectedThinkingLevel);
+        ThinkingDropDownText.Text = thinkingLabel;
+        ToolTipService.SetToolTip(ThinkingDropDown, $"思考强度（当前：{thinkingLabel}）");
     }
 
     // MARK: - Attachments (picker + drag-drop + clipboard image paste)
