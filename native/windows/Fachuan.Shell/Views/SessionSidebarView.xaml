@@ -46,7 +46,8 @@
                  ToolTipService.ToolTip="搜索会话（Ctrl+K）" />
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
-        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single"
+        <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
+                  ItemClick="SessionList_ItemClick"
                   SelectionChanged="SessionList_SelectionChanged" KeyDown="SessionList_KeyDown"
                   BorderThickness="0" Background="Transparent"
                   Padding="6,0,6,6" AutomationProperties.Name="会话列表">

@@ -136,6 +136,35 @@ public sealed partial class SessionSidebarView : UserControl
         _rowMenu.Items.Add(rename);
         _rowMenu.Items.Add(delete);
         SessionList.ContextRequested += SessionList_ContextRequested;
+        // MenuFlyoutItem accelerators only fire while the flyout is open; register F2/Delete on the
+        // list so a focused row can be renamed/deleted directly from the keyboard.
+        var renameAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2 };
+        renameAccel.Invoked += (_, args) =>
+        {
+            if (ResolveMenuTarget() is { } target)
+            {
+                args.Handled = true;
+                RenameRequested?.Invoke(target.Session);
+            }
+        };
+        var deleteAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.Delete };
+        deleteAccel.Invoked += (_, args) =>
+        {
+            if (ResolveMenuTarget() is { } target)
+            {
+                args.Handled = true;
+                DeleteRequested?.Invoke(target.Session);
+            }
+        };
+        SessionList.KeyboardAccelerators.Add(renameAccel);
+        SessionList.KeyboardAccelerators.Add(deleteAccel);
+    }
+
+    private SessionRowVm? ResolveMenuTarget()
+    {
+        var target = _menuTarget ?? SessionList.SelectedItem as SessionRowVm;
+        _menuTarget = null;
+        return target;
     }
 
     public void SetUser(string name, string initial)
@@ -235,60 +264,62 @@ public sealed partial class SessionSidebarView : UserControl
         var desiredIds = new HashSet<string>(hits.Count, StringComparer.Ordinal);
         foreach (var hit in hits) desiredIds.Add(hit.Session.SessionId);
 
-        // Drop rows that no longer match (O(n) instead of a full list rebuild).
-        for (var i = _items.Count - 1; i >= 0; i--)
+        // Collection edits below can make WinUI clear/move the selected container; guard the whole
+        // reconcile (not just the SelectedItem assignment) so no spurious SessionSelected fires.
+        _syncingSelection = true;
+        try
         {
-            if (!desiredIds.Contains(_items[i].SessionId)) _items.RemoveAt(i);
-        }
-
-        // Reorder / insert in place so ListView UI virtualization and scroll position survive.
-        // Common case (same order) is O(n): the matching row is already at index i.
-        for (var i = 0; i < hits.Count; i++)
-        {
-            var session = hits[i].Session;
-            var isActive = session.SessionId == _activeSessionId;
-            if (i < _items.Count && _items[i].SessionId == session.SessionId)
+            // Drop rows that no longer match (O(n) instead of a full list rebuild).
+            for (var i = _items.Count - 1; i >= 0; i--)
             {
-                _items[i].Update(session, isActive);
-                continue;
+                if (!desiredIds.Contains(_items[i].SessionId)) _items.RemoveAt(i);
             }
-            var existingIdx = -1;
-            for (var k = i + 1; k < _items.Count; k++)
+
+            // Reorder / insert in place so ListView UI virtualization and scroll position survive.
+            // Common case (same order) is O(n): the matching row is already at index i.
+            for (var i = 0; i < hits.Count; i++)
             {
-                if (_items[k].SessionId == session.SessionId)
+                var session = hits[i].Session;
+                var isActive = session.SessionId == _activeSessionId;
+                if (i < _items.Count && _items[i].SessionId == session.SessionId)
                 {
-                    existingIdx = k;
-                    break;
+                    _items[i].Update(session, isActive);
+                    continue;
+                }
+                var existingIdx = -1;
+                for (var k = i + 1; k < _items.Count; k++)
+                {
+                    if (_items[k].SessionId == session.SessionId)
+                    {
+                        existingIdx = k;
+                        break;
+                    }
+                }
+                if (existingIdx >= 0)
+                {
+                    var existing = _items[existingIdx];
+                    existing.Update(session, isActive);
+                    _items.Move(existingIdx, i);
+                }
+                else
+                {
+                    _items.Insert(i, new SessionRowVm(session, isActive));
                 }
             }
-            if (existingIdx >= 0)
+            while (_items.Count > hits.Count)
             {
-                var existing = _items[existingIdx];
-                existing.Update(session, isActive);
-                _items.Move(existingIdx, i);
+                _items.RemoveAt(_items.Count - 1);
             }
-            else
-            {
-                _items.Insert(i, new SessionRowVm(session, isActive));
-            }
-        }
-        while (_items.Count > hits.Count)
-        {
-            _items.RemoveAt(_items.Count - 1);
-        }
 
-        var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
-        if (!ReferenceEquals(SessionList.SelectedItem, selected))
-        {
-            _syncingSelection = true;
-            try
+            var selected = _items.FirstOrDefault(vm => vm.SessionId == _activeSessionId);
+            if (!ReferenceEquals(SessionList.SelectedItem, selected))
             {
                 SessionList.SelectedItem = selected;
             }
-            finally
-            {
-                _syncingSelection = false;
-            }
+        }
+        finally
+        {
+            _syncingSelection = false;
         }
 
         UpdateEmptyState();
@@ -301,10 +332,25 @@ public sealed partial class SessionSidebarView : UserControl
             {
                 try
                 {
+                    // ScrollIntoView realizes the container asynchronously; focus after layout (and
+                    // re-check current focus in the deferred callback so we never steal a new focus).
                     SessionList.ScrollIntoView(keep);
+                    SessionList.UpdateLayout();
                     if (SessionList.ContainerFromItem(keep) is Control container)
                     {
                         container.Focus(FocusState.Programmatic);
+                    }
+                    else
+                    {
+                        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                        {
+                            if (_items.Contains(keep)
+                                && !IsFocusWithin(XamlRoot != null ? FocusManager.GetFocusedElement(XamlRoot) : null, SessionList)
+                                && SessionList.ContainerFromItem(keep) is Control deferred)
+                            {
+                                deferred.Focus(FocusState.Programmatic);
+                            }
+                        });
                     }
                 }
                 catch (Exception)
@@ -424,6 +470,16 @@ public sealed partial class SessionSidebarView : UserControl
         // Guard programmatic selection from ApplyFilter so active-session sync never re-fires a switch.
         if (_syncingSelection) return;
         if (SessionList.SelectedItem is SessionRowVm vm)
+        {
+            SessionSelected?.Invoke(vm.SessionId);
+        }
+    }
+
+    private void SessionList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        // Clicking the already-selected row does not raise SelectionChanged; keep the old
+        // "click again to reload this session" path (CopilotStore.SelectSessionAsync same-session).
+        if (e.ClickedItem is SessionRowVm vm && vm.SessionId == _activeSessionId)
         {
             SessionSelected?.Invoke(vm.SessionId);
         }
