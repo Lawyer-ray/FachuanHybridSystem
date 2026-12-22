@@ -843,6 +843,7 @@ public sealed partial class MainWindow : Window
     {
         if (_store == null) return;
         var box = new TextBox { Text = session.Title, PlaceholderText = "会话标题" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "会话标题");
         var dialog = new ContentDialog
         {
             Title = "重命名会话",
@@ -850,6 +851,16 @@ public sealed partial class MainWindow : Window
             PrimaryButtonText = "确定",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
+        };
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            if (string.IsNullOrWhiteSpace(box.Text))
+            {
+                // Keep the dialog open instead of silently closing and losing the input.
+                args.Cancel = true;
+                box.Focus(FocusState.Programmatic);
+                ScreenReaderService.Announce("会话标题不能为空");
+            }
         };
         if (await _dialogs.ShowAsync(dialog) != ContentDialogResult.Primary) return;
         var title = box.Text.Trim();

@@ -14,10 +14,25 @@ public sealed class DialogService : IDisposable
 {
     private readonly FrameworkElement _root;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private ContentDialog? _activeDialog;
 
     public DialogService(FrameworkElement root)
     {
         _root = root;
+        // Runtime OS theme changes (e.g. auto dark mode at sunset) must also repaint an open
+        // dialog; RequestedTheme was snapped to ActualTheme at show time.
+        _root.ActualThemeChanged += OnRootActualThemeChanged;
+    }
+
+    private void OnRootActualThemeChanged(FrameworkElement sender, object args)
+    {
+        try
+        {
+            if (_activeDialog is { } dialog) dialog.RequestedTheme = _root.ActualTheme;
+        }
+        catch (Exception)
+        {
+        }
     }
 
     /// <summary>True while a dialog is displayed or queued behind the semaphore.</summary>
@@ -34,6 +49,7 @@ public sealed class DialogService : IDisposable
             previousFocus = FocusManager.GetFocusedElement(_root.XamlRoot);
             dialog.XamlRoot = _root.XamlRoot;
             dialog.RequestedTheme = _root.ActualTheme;
+            _activeDialog = dialog;
             dialogAttempted = true;
             return await dialog.ShowAsync();
         }
@@ -46,6 +62,7 @@ public sealed class DialogService : IDisposable
         {
             // WinUI restores focus to the pre-dialog element only if it still exists; theme changes
             // inside Settings rebuild the message list, so restore explicitly or use the fallback.
+            if (ReferenceEquals(_activeDialog, dialog)) _activeDialog = null;
             if (dialogAttempted)
             {
                 var restored = false;
@@ -69,5 +86,9 @@ public sealed class DialogService : IDisposable
         }
     }
 
-    public void Dispose() => _gate.Dispose();
+    public void Dispose()
+    {
+        try { _root.ActualThemeChanged -= OnRootActualThemeChanged; } catch (Exception) { }
+        _gate.Dispose();
+    }
 }

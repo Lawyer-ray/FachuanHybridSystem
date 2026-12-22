@@ -12,7 +12,7 @@ namespace Fachuan.Shell.Services;
 /// </summary>
 public sealed class TrayIconService : IDisposable
 {
-    private const uint NimAdd = 0x0, NimDelete = 0x2, NimSetVersion = 0x4;
+    private const uint NimAdd = 0x0, NimSetFocus = 0x3, NimDelete = 0x2, NimSetVersion = 0x4;
     private const uint NifMessage = 0x1, NifIcon = 0x2, NifTip = 0x4, NifGuid = 0x20, NifShowTip = 0x80;
     private const uint WmNull = 0x0, WmContextMenu = 0x7B, WmLeftButtonDblClk = 0x203, NinSelect = 0x400, NinKeySelect = 0x401;
     private const uint MfString = 0x0, MfSeparator = 0x800, TpmRightButton = 0x2, TpmNoNotify = 0x80, TpmReturnCmd = 0x100;
@@ -208,6 +208,23 @@ public sealed class TrayIconService : IDisposable
             SetForegroundWindow(_hwnd); // owner must be foreground before TrackPopupMenuEx
             var cmd = TrackPopupMenuEx(menu, TpmReturnCmd | TpmNoNotify | TpmRightButton, pt.X, pt.Y, _hwnd, IntPtr.Zero);
             PostMessageW(_hwnd, WmNull, IntPtr.Zero, IntPtr.Zero); // required after TrackPopupMenuEx
+            // Return keyboard focus to the notification area (Shell_NotifyIcon docs: needed when
+            // the user cancels the menu with Esc so focus does not stay on a dead owner window).
+            try
+            {
+                if (_registered)
+                {
+                    var focusData = NewData(NifGuid);
+                    if (!Shell_NotifyIconW(NimSetFocus, ref focusData))
+                    {
+                        AppLogger.Warn("tray", "NIM_SETFOCUS failed");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("tray", $"NIM_SETFOCUS failed: {ex.GetType().Name}");
+            }
             if (cmd != MenuOpen && cmd != MenuExit) return;
             // Defer out of the subclass proc: Exit disposes the icon and closes the window.
             void Run()
