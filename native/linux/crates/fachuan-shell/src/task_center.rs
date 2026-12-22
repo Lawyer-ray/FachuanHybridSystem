@@ -87,6 +87,8 @@ pub fn open_task_center(
     let header = libadwaita::HeaderBar::new();
     let sync_button = gtk4::Button::from_icon_name("view-refresh-symbolic");
     sync_button.set_tooltip_text(Some("同步任务与待办"));
+    // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+    sync_button.update_property(&[gtk4::accessible::Property::Label("同步任务与待办")]);
     header.pack_end(&sync_button);
     toolbar.add_top_bar(&header);
 

@@ -41,6 +41,8 @@ pub fn open_folder_sheet(
     let header = libadwaita::HeaderBar::new();
     let back_button = gtk4::Button::from_icon_name("go-previous-symbolic");
     back_button.set_tooltip_text(Some("返回上级"));
+    // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+    back_button.update_property(&[gtk4::accessible::Property::Label("返回上级")]);
     back_button.set_sensitive(false);
     header.pack_start(&back_button);
     toolbar.add_top_bar(&header);

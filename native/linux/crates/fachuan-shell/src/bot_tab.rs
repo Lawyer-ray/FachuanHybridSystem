@@ -1143,6 +1143,8 @@ impl BotTab {
 
         let reason_entry = gtk4::Entry::new();
         reason_entry.set_placeholder_text(Some("拒绝理由（可选）"));
+        // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+        reason_entry.update_property(&[gtk4::accessible::Property::Label("拒绝理由（可选）")]);
         reason_entry.set_hexpand(true);
         root.append(&reason_entry);
 
@@ -1282,6 +1284,8 @@ impl BotTab {
             let freeform = if spec.allow_freeform {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("自由输入"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("自由输入")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
@@ -1291,6 +1295,8 @@ impl BotTab {
             let comment = if spec.allow_comment {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("备注（可选）"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("备注（可选）")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
