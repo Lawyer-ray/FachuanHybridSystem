@@ -73,6 +73,7 @@ public sealed partial class SessionSidebarView : UserControl
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
     private string? _activeSessionId;
     private string _searchQuery = "";
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _searchDebounce;
 
     public event Action<string>? SessionSelected;
     public event Action<SessionScope>? NewSessionRequested;
@@ -85,6 +86,10 @@ public sealed partial class SessionSidebarView : UserControl
     {
         InitializeComponent();
         SessionList.ItemsSource = _items;
+        _searchDebounce = DispatcherQueue.CreateTimer();
+        _searchDebounce.Interval = TimeSpan.FromMilliseconds(120);
+        _searchDebounce.IsRepeating = false;
+        _searchDebounce.Tick += (_, _) => ApplyFilter();
     }
 
     public void SetUser(string name, string initial)
@@ -93,7 +98,11 @@ public sealed partial class SessionSidebarView : UserControl
         SidebarAvatar.Text = initial;
     }
 
-    public void FocusSearch() => SearchBox.Focus(FocusState.Programmatic);
+    public void FocusSearch()
+    {
+        SearchBox.Focus(FocusState.Programmatic);
+        SearchBox.SelectAll();
+    }
 
     public void UpdateSessions(IReadOnlyList<AgentSession> sessions, string? activeSessionId)
     {
@@ -168,11 +177,9 @@ public sealed partial class SessionSidebarView : UserControl
     private void ApplyFilter()
     {
         var query = _searchQuery;
-        var filtered = _allSessions
-            .Where(s => query.Length == 0
-                || (s.Title ?? "").Contains(query, StringComparison.OrdinalIgnoreCase)
-                || (s.ScopeName ?? "").Contains(query, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        var hits = SessionSearch.Rank(_allSessions, query);
+        var filtered = new List<AgentSession>(hits.Count);
+        foreach (var hit in hits) filtered.Add(hit.Session);
 
         // In-place reconciliation to preserve ListView UI virtualization & scroll position.
         var existingById = _items.ToDictionary(vm => vm.SessionId, StringComparer.Ordinal);
@@ -204,12 +211,51 @@ public sealed partial class SessionSidebarView : UserControl
         {
             SessionList.SelectedItem = selected;
         }
+
+        UpdateEmptyState();
+    }
+
+    private void UpdateEmptyState()
+    {
+        var isEmpty = _items.Count == 0;
+        EmptyHint.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHint.Text = _searchQuery.Length > 0
+            ? $"没有匹配“{_searchQuery}”的会话"
+            : "暂无会话";
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        _searchQuery = SearchBox.Text.Trim();
-        ApplyFilter();
+        _searchQuery = (SearchBox.Text ?? "").Trim();
+        // Debounce typing so fast input doesn't re-rank and reconcile the list on every keystroke.
+        if (_searchDebounce == null)
+        {
+            ApplyFilter();
+            return;
+        }
+        _searchDebounce.Stop();
+        _searchDebounce.Start();
+    }
+
+    private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Escape)
+        {
+            if (SearchBox.Text.Length > 0)
+            {
+                SearchBox.Text = "";
+            }
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Windows.System.VirtualKey.Down && _items.Count > 0)
+        {
+            _searchDebounce?.Stop();
+            ApplyFilter();
+            SessionList.Focus(FocusState.Programmatic);
+            if (SessionList.SelectedIndex < 0) SessionList.SelectedIndex = 0;
+            e.Handled = true;
+        }
     }
 
     private void SessionList_ItemClick(object sender, ItemClickEventArgs e)

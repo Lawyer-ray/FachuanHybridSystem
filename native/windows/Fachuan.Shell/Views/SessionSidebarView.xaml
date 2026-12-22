@@ -35,7 +35,8 @@
 
         <!-- Search box -->
         <TextBox Grid.Row="1" x:Name="SearchBox" Margin="10,0,10,6" PlaceholderText="搜索会话 (Ctrl+K)"
-                 FontSize="12" TextChanged="SearchBox_TextChanged" AutomationProperties.Name="搜索会话" />
+                 FontSize="12" TextChanged="SearchBox_TextChanged" KeyDown="SearchBox_KeyDown"
+                 AutomationProperties.Name="搜索会话" />
 
         <!-- Virtualized session list using XAML DataTemplate + x:Bind -->
         <ListView Grid.Row="2" x:Name="SessionList" SelectionMode="Single" IsItemClickEnabled="True"
@@ -80,6 +81,12 @@
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
+
+        <TextBlock Grid.Row="2" x:Name="EmptyHint" Visibility="Collapsed"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,0"
+                   Text="暂无会话" TextWrapping="Wrap" TextAlignment="Center" FontSize="12"
+                   Foreground="{ThemeResource FachuanMutedForeground}"
+                   AutomationProperties.LiveSetting="Polite" />
 
         <!-- Account / Settings footer -->
         <Border Grid.Row="3" Padding="10,8" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0">
