@@ -1,7 +1,9 @@
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 
 namespace Fachuan.Shell.Services;
 
@@ -11,11 +13,15 @@ namespace Fachuan.Shell.Services;
 /// error transition, login failure, settings change); never call from streaming ticks.
 /// Duplicate announcements within 1s are dropped and same-frame announcements coalesce; errors go
 /// through <see cref="AnnounceError"/> so they are never coalesced away or de-duplicated.
-/// WinUI does not raise LiveRegionChanged by itself, so the peer event is raised explicitly.
+/// Announcements are raised through UIA <c>RaiseNotificationEvent</c> on the focused element's
+/// peer (falling back to the hidden region's peer); only when no notification peer is available
+/// does the service fall back to the hidden LiveRegion + explicit <c>LiveRegionChanged</c>.
 /// </summary>
 public static class ScreenReaderService
 {
     private const long DedupWindowMs = 1000;
+    private const string StatusActivityId = "FachuanStatus";
+    private const string ErrorActivityId = "FachuanError";
 
     private static TextBlock? _region;
     private static DispatcherQueue? _queue;
@@ -106,9 +112,38 @@ public static class ScreenReaderService
         }
     }
 
+    private static AutomationPeer? FindNotificationPeer(TextBlock region)
+    {
+        // Prefer the currently focused element's existing peer: it is visible, inside the active
+        // ContentDialog if any, and avoids the hidden region being treated as offscreen.
+        // Only FromElement (never CreatePeerForElement on an arbitrary control).
+        if (region.XamlRoot is { } xr
+            && FocusManager.GetFocusedElement(xr) is UIElement focused
+            && FrameworkElementAutomationPeer.FromElement(focused) is { } focusedPeer)
+        {
+            return focusedPeer;
+        }
+        return FrameworkElementAutomationPeer.FromElement(region)
+            ?? FrameworkElementAutomationPeer.CreatePeerForElement(region);
+    }
+
+    private static bool TryRaiseNotification(TextBlock region, string text, bool urgent)
+    {
+        var peer = FindNotificationPeer(region);
+        if (peer is null) return false;
+        peer.RaiseNotificationEvent(
+            AutomationNotificationKind.Other,
+            urgent ? AutomationNotificationProcessing.ImportantMostRecent
+                   : AutomationNotificationProcessing.CurrentThenMostRecent,
+            text,
+            urgent ? ErrorActivityId : StatusActivityId);
+        return true;
+    }
+
     private static void Flush()
     {
         _flushScheduled = false;
+        var urgent = _pendingUrgent != null;
         var text = _pendingUrgent ?? _pending;
         var region = _region;
         if (region == null || string.IsNullOrEmpty(text)) return;
@@ -134,6 +169,18 @@ public static class ScreenReaderService
 
         try
         {
+            // Exactly one event per flush: notification when possible, LiveRegionChanged only as fallback.
+            var notified = false;
+            try
+            {
+                notified = TryRaiseNotification(region, text, urgent);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn("a11y", $"Notification raise failed: {ex.GetType().Name}");
+            }
+            if (notified) return;
+
             // Different Narrator versions read either Name or Text when the event fires; keep both in sync.
             AutomationProperties.SetName(region, text);
             // Clear first: assigning the same Text is a no-op and would not re-raise the event.

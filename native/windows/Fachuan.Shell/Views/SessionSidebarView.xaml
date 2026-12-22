@@ -93,8 +93,7 @@
         <TextBlock Grid.Row="2" x:Name="EmptyHint" Visibility="Collapsed"
                    HorizontalAlignment="Center" VerticalAlignment="Center" Margin="16,0"
                    Text="暂无会话" TextWrapping="Wrap" TextAlignment="Center" FontSize="12"
-                   Foreground="{ThemeResource FachuanMutedForeground}"
-                   AutomationProperties.LiveSetting="Polite" />
+                   Foreground="{ThemeResource FachuanMutedForeground}" />
 
         <!-- Account / Settings footer -->
         <Border Grid.Row="3" Padding="10,8" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0">
