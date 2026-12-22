@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using Fachuan.Core;
+using Fachuan.Shell.Services;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.UI.Text;
@@ -22,11 +24,17 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 
     private bool _isActive;
 
-    public SessionRowVm(AgentSession session, bool isActive)
+    /// <summary>Matched title span from SessionSearch (-1 when the title itself did not match).</summary>
+    public int MatchStart { get; private set; } = -1;
+    public int MatchLength { get; private set; }
+
+    public SessionRowVm(AgentSession session, bool isActive, int matchStart = -1, int matchLength = 0)
     {
         SessionId = session.SessionId;
         Session = session;
         _isActive = isActive;
+        MatchStart = matchStart;
+        MatchLength = matchLength;
     }
 
     public string DisplayTitle => string.IsNullOrEmpty(Session.Title) ? "未命名会话" : Session.Title;
@@ -52,9 +60,11 @@ public sealed class SessionRowVm : INotifyPropertyChanged
 
     public Visibility ScopeVisibility => string.IsNullOrEmpty(ScopeBadge) ? Visibility.Collapsed : Visibility.Visible;
 
-    public void Update(AgentSession session, bool isActive)
+    public void Update(AgentSession session, bool isActive, int matchStart = -1, int matchLength = 0)
     {
         // Raise only the changed properties so x:Bind OneWay updates do less work per row.
+        MatchStart = matchStart;
+        MatchLength = matchLength;
         var old = Session;
         var wasActive = _isActive;
         var titleChanged = old.Title != session.Title;
@@ -100,6 +110,8 @@ public sealed partial class SessionSidebarView : UserControl
     private string _searchQuery = "";
     private bool _searchComposing;
     private bool _syncingSelection;
+    private bool _announcedFilteredEmpty;
+    private ThemeService? _theme;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _searchDebounce;
 
     public event Action<string>? SessionSelected;
@@ -136,6 +148,8 @@ public sealed partial class SessionSidebarView : UserControl
         _rowMenu.Items.Add(rename);
         _rowMenu.Items.Add(delete);
         SessionList.ContextRequested += SessionList_ContextRequested;
+        SessionList.ContainerContentChanging += SessionList_ContainerContentChanging;
+        ActualThemeChanged += (_, _) => RefreshRealizedHighlights();
         // MenuFlyoutItem accelerators only fire while the flyout is open; register F2/Delete on the
         // list so a focused row can be renamed/deleted directly from the keyboard.
         var renameAccel = new KeyboardAccelerator { Key = Windows.System.VirtualKey.F2 };
@@ -165,6 +179,13 @@ public sealed partial class SessionSidebarView : UserControl
         var target = _menuTarget ?? SessionList.SelectedItem as SessionRowVm;
         _menuTarget = null;
         return target;
+    }
+
+    /// <summary>Wires theme access for search-hit highlighting and refreshes on contrast changes.</summary>
+    public void Initialize(ThemeService theme)
+    {
+        _theme = theme;
+        theme.SystemThemeChanged += RefreshRealizedHighlights;
     }
 
     public void SetUser(string name, string initial)
@@ -289,11 +310,12 @@ public sealed partial class SessionSidebarView : UserControl
             // Common case (same order) is O(n): the matching row is already at index i.
             for (var i = 0; i < hits.Count; i++)
             {
-                var session = hits[i].Session;
+                var hit = hits[i];
+                var session = hit.Session;
                 var isActive = session.SessionId == _activeSessionId;
                 if (i < _items.Count && _items[i].SessionId == session.SessionId)
                 {
-                    _items[i].Update(session, isActive);
+                    _items[i].Update(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength);
                     continue;
                 }
                 var existingIdx = -1;
@@ -308,12 +330,12 @@ public sealed partial class SessionSidebarView : UserControl
                 if (existingIdx >= 0)
                 {
                     var existing = _items[existingIdx];
-                    existing.Update(session, isActive);
+                    existing.Update(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength);
                     _items.Move(existingIdx, i);
                 }
                 else
                 {
-                    _items.Insert(i, new SessionRowVm(session, isActive));
+                    _items.Insert(i, new SessionRowVm(session, isActive, hit.TitleMatchStart, hit.TitleMatchLength));
                 }
             }
             while (_items.Count > hits.Count)
@@ -333,6 +355,7 @@ public sealed partial class SessionSidebarView : UserControl
         }
 
         UpdateEmptyState();
+        RefreshRealizedHighlights();
 
         if (hadListFocus && focusedSessionId != null)
         {
@@ -386,6 +409,92 @@ public sealed partial class SessionSidebarView : UserControl
         EmptyHint.Text = _searchQuery.Length > 0
             ? $"没有匹配“{_searchQuery}”的会话"
             : "暂无会话";
+
+        // Announce only the rising edge of a filtered-empty state (typed query yields 0 results);
+        // further keystrokes that stay empty stay silent, and recovering/clearing resets the latch.
+        var filteredEmpty = _searchQuery.Length > 0 && isEmpty;
+        if (!filteredEmpty)
+        {
+            _announcedFilteredEmpty = false;
+            return;
+        }
+        if (_announcedFilteredEmpty) return;
+        _announcedFilteredEmpty = true;
+        ScreenReaderService.Announce(EmptyHint.Text);
+    }
+
+    // MARK: - Search-hit highlighting (realized containers only)
+
+    private void SessionList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue)
+        {
+            ApplyRowHighlight(args.ItemContainer, null);
+            return;
+        }
+        if (args.Phase != 0 || args.Item is not SessionRowVm) return;
+        // Phase 1: run after the template's phase-0 text binding has applied the DisplayTitle.
+        args.RegisterUpdateCallback(1, (_, e) =>
+        {
+            if (!e.InRecycleQueue && e.Item is SessionRowVm vm) ApplyRowHighlight(e.ItemContainer, vm);
+        });
+    }
+
+    private void RefreshRealizedHighlights()
+    {
+        if (SessionList.ItemsPanelRoot is not Panel panel) return;
+        foreach (var child in panel.Children)
+        {
+            if (child is ListViewItem { DataContext: SessionRowVm vm } container)
+            {
+                ApplyRowHighlight(container, vm);
+            }
+        }
+    }
+
+    private void ApplyRowHighlight(DependencyObject? container, SessionRowVm? vm)
+    {
+        ApplyHighlight(FindTitleText(container), vm?.MatchStart ?? -1, vm?.MatchLength ?? 0);
+    }
+
+    private static TextBlock? FindTitleText(DependencyObject? root)
+    {
+        if (root == null) return null;
+        if (root is TextBlock tb && tb.Name == "TitleText") return tb;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var found = FindTitleText(VisualTreeHelper.GetChild(root, i));
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private void ApplyHighlight(TextBlock? title, int start, int length)
+    {
+        if (title == null) return;
+        var text = title.Text ?? "";
+        if (_theme == null || start < 0 || length <= 0 || start >= text.Length)
+        {
+            title.TextHighlighters.Clear();
+            return;
+        }
+        if (length > text.Length - start) length = text.Length - start;
+
+        var highlighter = new TextHighlighter();
+        if (_theme.IsHighContrast)
+        {
+            // YellowBg/Fg collapse to Window colors under high contrast; use accent text only.
+            highlighter.Foreground = _theme.Brush("FachuanBlueFg");
+        }
+        else
+        {
+            highlighter.Background = _theme.Brush("FachuanYellowBg");
+            highlighter.Foreground = _theme.Brush("FachuanYellowFg");
+        }
+        highlighter.Ranges.Add(new TextRange(start, length));
+        title.TextHighlighters.Clear();
+        title.TextHighlighters.Add(highlighter);
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)

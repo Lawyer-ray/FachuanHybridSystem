@@ -287,6 +287,7 @@ public sealed partial class MainWindow : Window
             AppLogger.RunSafe(() => DoLoginFromFormAsync(server, username, password), "auth");
 
         BotView.Initialize(this, _theme, _dialogs, () => Initial(_user?.RealName ?? _user?.Username));
+        SidebarView.Initialize(_theme);
         BotView.SessionTitleChanged += title =>
         {
             _sessionSubtitle = TitleBarSubtitle(title);

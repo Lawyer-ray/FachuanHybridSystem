@@ -76,7 +76,7 @@
 
                         <!-- Title is the cheap first-phase content; optional badge + time come later. -->
                         <StackPanel Grid.Column="1" Spacing="0" VerticalAlignment="Center">
-                            <TextBlock Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="13"
+                            <TextBlock x:Name="TitleText" Text="{x:Bind DisplayTitle, Mode=OneWay}" FontSize="13"
                                        FontWeight="{x:Bind TitleWeight, Mode=OneWay}"
                                        Foreground="{ThemeResource FachuanForeground}"
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" MaxLines="1" />
