@@ -96,6 +96,10 @@ public class MarkdownTests
         // Unknown citation numbers stay plain text.
         var spans2 = MarkdownInline.Parse("见[K9]", new HashSet<int> { 1 });
         Assert.DoesNotContain(spans2, s => s.Style == InlineStyle.Citation);
+        // Overflowing numbers must not throw (regression: int.Parse threw OverflowException).
+        var overflow = MarkdownInline.Parse("见[K99999999999]", new HashSet<int> { 1 });
+        Assert.DoesNotContain(overflow, s => s.Style == InlineStyle.Citation);
+        Assert.Contains(overflow, s => s.Text.Contains("[K99999999999]"));
     }
 
     [Fact]

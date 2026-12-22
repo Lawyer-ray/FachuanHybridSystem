@@ -515,9 +515,11 @@ public static class MarkdownInline
                 {
                     var j = i + 2;
                     while (j < n && char.IsAsciiDigit(source[j])) j++;
-                    if (j > i + 2 && j < n && source[j] == ']')
+                    if (j > i + 2 && j < n && source[j] == ']'
+                        && int.TryParse(source.AsSpan(i + 2, j - i - 2), System.Globalization.NumberStyles.None,
+                            System.Globalization.CultureInfo.InvariantCulture, out var num))
                     {
-                        var num = int.Parse(source[(i + 2)..j]);
+                        // Overflowing or malformed numbers fall through as plain text instead of throwing.
                         if (knownCitations.Contains(num))
                         {
                             Flush();
