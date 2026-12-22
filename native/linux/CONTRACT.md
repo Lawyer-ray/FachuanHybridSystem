@@ -26,6 +26,7 @@
    - PIT-007：流式平滑放字（`fachuan_core::smooth_stream`），按完整 UTF-8 字符推进且不劈断表格行。
    - PIT-008：行内加粗兼容中文引号/标点邻接。
    - PIT-009：流式尾部未闭合表格按表格预渲染，不闪回竖线纯文本。
+   - PIT-010：流式渲染按块级增量（`first_changed_block` 复用相同前缀的 widget，只重建变化块之后）；每个 `MarkdownBlock` 恰对应一个直接子 widget（UX-113）。
 5. **Libadwaita 1.5+ 与 GTK 4.14+ 兼容**：
    - `Cargo.toml` 锁定 `gtk4 v4_14`、`libadwaita v1_5`、`webkit6 v2_44`，保证 Ubuntu 24.04 LTS、
      Ubuntu 26.04 LTS、Debian 13 及 GNOME 47 Flatpak 均可编译运行。

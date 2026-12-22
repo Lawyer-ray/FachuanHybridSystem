@@ -553,7 +553,6 @@ impl MessageList {
                     &next,
                     &citations,
                     streaming_now,
-                    false,
                     &on_notice,
                 );
             }
@@ -846,8 +845,9 @@ impl MessageList {
         if citations_changed {
             live.citations.replace(message.citations.clone());
             self.fill_citations(&live.citations_box, &message.citations);
-            // 引用集变化会让已渲染块里的 `[Kn]` 是否算引用发生变化，
-            // 清空块基线以强制下一次渲染 keep=0 全量重建（UX-113）。
+            // 引用集变化会让已渲染块里的 `[Kn]` 是否算引用发生变化：清空块基线后，
+            // 下一次 tick/渲染 first_changed_block 得到 keep=0，全体块按新引用集重建、
+            // `[Kn]` 随之重解析（UX-113b）。
             live.rendered_blocks.borrow_mut().clear();
         }
 
@@ -902,7 +902,6 @@ impl MessageList {
                 &first,
                 &message.citations,
                 true,
-                citations_changed,
                 &self.callbacks.on_notice,
             );
         }
@@ -1703,21 +1702,16 @@ fn render_markdown_into(
 ///
 /// 不变量：每个 MarkdownBlock 恰好对应 container 里的一个直接子 widget（见 `block_widget`），
 /// 所以「复用前 keep 个块」等价于「container 只保留前 keep 个子 widget」。
-/// 空文本占位 label 不进 `prev_blocks`；`force_full`（如引用集变化导致 `[Kn]` 需重解析）退回全量重建。
+/// 空文本占位 label 不进 `prev_blocks`；需要全量重建的场景（如引用集变化）由调用方清空 `prev_blocks`
+/// 使 keep=0 达成，不另设强制全量开关（UX-113b）。
 fn render_markdown_blocks_incremental(
     container: &gtk4::Box,
     prev_blocks: &mut Vec<MarkdownBlock>,
     text: &str,
     citations: &[Citation],
     streaming: bool,
-    force_full: bool,
     on_notice: &Rc<dyn Fn(String)>,
 ) {
-    if force_full {
-        render_markdown_into(container, text, citations, streaming, on_notice);
-        *prev_blocks = parse_blocks(text, streaming);
-        return;
-    }
     if text.is_empty() {
         clear_box(container);
         prev_blocks.clear();
