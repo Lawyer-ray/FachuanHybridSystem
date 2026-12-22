@@ -30,7 +30,7 @@ native/windows/
     ├── Services/                # AppLogger / AppSettings / ThemeService / DialogService / WindowService / NotificationService
     ├── Rendering/               # MarkdownRenderer (增量块复用 + 语法高亮) / MessageRowFactory
     ├── Views/                   # LoginView / SessionSidebarView (虚拟化) / BotChatView / WebTabView / SettingsDialog
-    ├── WebBridge.cs             # WebView2 bootstrap & 鉴权桥
+    ├── WebBridgeProtocol.cs     # (Fachuan.Core) WebView2 bootstrap 脚本与桥消息解析（跨平台可测）
     └── TaskbarProgress.cs       # Win32 ITaskbarList3 任务栏流式进度
 ```
 

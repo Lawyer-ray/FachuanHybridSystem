@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Fachuan.Core;
 using Fachuan.Shell.Services;
 using Microsoft.UI.Xaml;
@@ -516,7 +515,7 @@ public sealed partial class WebTabView : UserControl
     {
         // Logout cancels any in-flight refresh first (so it doesn't wait out a 60s timeout), then
         // all auth messages (refresh / tokenUpdate / logout) stay serialized on the gate.
-        if (GetMessageType(rawJson) == "logout")
+        if (WebBridgeProtocol.MessageType(rawJson) == "logout")
         {
             try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         }
@@ -531,42 +530,17 @@ public sealed partial class WebTabView : UserControl
         }
     }
 
-    private static string? GetMessageType(string rawJson)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(rawJson);
-            var root = doc.RootElement;
-            return root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("type", out var t)
-                && t.ValueKind == JsonValueKind.String
-                ? t.GetString()
-                : null;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
     private async Task HandleWebMessageAsync(string rawJson)
     {
-        JsonDocument doc;
-        try { doc = JsonDocument.Parse(rawJson); }
-        catch (JsonException) { return; }
-
-        using (doc)
+        var message = WebBridgeProtocol.Parse(rawJson);
+        switch (message.Kind)
         {
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return;
-            var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-
-            if (type == "refresh")
+            case WebBridgeMessageKind.Refresh:
             {
                 // Always answer the JS promise (payload or null) so the frontend never hangs.
-                var idLiteral = TryGetRefreshIdLiteral(root);
+                var idLiteral = message.RefreshIdLiteral;
                 if (idLiteral == null) return;
-                string? payload = null;
+                TokenPair? tokens = null;
                 var auth = _auth;
                 using var cts = new CancellationTokenSource();
                 _webRefreshCts = cts;
@@ -574,74 +548,49 @@ public sealed partial class WebTabView : UserControl
                 {
                     if (auth != null)
                     {
-                        var pair = await auth.RefreshTokensAsync(cts.Token);
-                        payload = JsonSerializer.Serialize(new { access = pair.Access, refresh = pair.Refresh });
+                        tokens = await auth.RefreshTokensAsync(cts.Token);
                         if (ReferenceEquals(_auth, auth)) await PushTokensAsync();
                     }
                 }
                 catch (OperationCanceledException)
                 {
-                    payload = null;
+                    tokens = null;
                 }
                 catch (Exception ex)
                 {
                     AppLogger.Warn("web", $"Refresh bridge failed: {ex.GetType().Name}");
-                    payload = null;
+                    tokens = null;
                 }
                 finally
                 {
                     if (ReferenceEquals(_webRefreshCts, cts)) _webRefreshCts = null;
                 }
-                await ResolveRefreshAsync(idLiteral, payload);
+                await ResolveRefreshAsync(idLiteral, tokens);
                 return;
             }
-
-            if (_auth == null) return;
-            switch (type)
+            case WebBridgeMessageKind.TokenUpdate:
             {
-                case "tokenUpdate":
-                {
-                    var access = root.TryGetProperty("access", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
-                    var refresh = root.TryGetProperty("refresh", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
-                    if (string.IsNullOrEmpty(access) || string.IsNullOrEmpty(refresh)) return;
-                    await _auth.SaveTokensAsync(new TokenPair { Access = access!, Refresh = refresh! });
-                    await PushTokensAsync();
-                    return;
-                }
-                case "logout":
-                {
-                    await ClearSessionAsync();
-                    LogoutFromWebRequested?.Invoke();
-                    return;
-                }
+                if (_auth == null || message.Access == null || message.Refresh == null) return;
+                await _auth.SaveTokensAsync(new TokenPair { Access = message.Access, Refresh = message.Refresh });
+                await PushTokensAsync();
+                return;
+            }
+            case WebBridgeMessageKind.Logout:
+            {
+                if (_auth == null) return;
+                await ClearSessionAsync();
+                LogoutFromWebRequested?.Invoke();
+                return;
             }
         }
     }
 
-    private static string? TryGetRefreshIdLiteral(JsonElement root)
-    {
-        if (!root.TryGetProperty("id", out var idEl)) return null;
-        if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var numId))
-        {
-            return numId.ToString();
-        }
-        if (idEl.ValueKind == JsonValueKind.String)
-        {
-            var s = idEl.GetString();
-            if (!string.IsNullOrEmpty(s)) return WebBridge.JsStringLiteral(s!);
-        }
-        return null;
-    }
-
-    private async Task ResolveRefreshAsync(string idLiteral, string? payload)
+    private async Task ResolveRefreshAsync(string idLiteral, TokenPair? tokens)
     {
         if (WebView.CoreWebView2 == null) return;
         try
         {
-            var script = payload != null
-                ? $"window.__fachuanResolveRefresh({idLiteral}, {payload});"
-                : $"window.__fachuanResolveRefresh({idLiteral}, null);";
-            await WebView.CoreWebView2.ExecuteScriptAsync(script);
+            await WebView.CoreWebView2.ExecuteScriptAsync(WebBridgeProtocol.ResolveRefreshScript(idLiteral, tokens));
         }
         catch (Exception ex)
         {

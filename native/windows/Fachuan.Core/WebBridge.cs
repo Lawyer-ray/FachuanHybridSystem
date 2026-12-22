@@ -1,11 +1,11 @@
 using System.Text.Json;
 
-namespace Fachuan.Shell;
+namespace Fachuan.Core;
 
 /// <summary>
 /// WebView2 ↔ native bridge constants and the document-start bootstrap script.
 /// Mirrors native/linux/crates/fachuan-shell/src/web_bridge.rs and the Apple
-/// WebTabView contract.
+/// WebTabView contract. Pure string/JSON logic, cross-platform unit-testable.
 /// </summary>
 public static class WebBridge
 {

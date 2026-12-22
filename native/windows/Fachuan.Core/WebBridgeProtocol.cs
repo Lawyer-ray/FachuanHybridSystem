@@ -1,0 +1,124 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace Fachuan.Core;
+
+public enum WebBridgeMessageKind
+{
+    Invalid,
+    Refresh,
+    TokenUpdate,
+    Logout,
+}
+
+/// <summary>Parsed web→native bridge message (pure data, no UI/WebView2 dependency).</summary>
+public sealed record WebBridgeMessage(
+    WebBridgeMessageKind Kind,
+    string? RefreshIdLiteral = null,
+    string? Access = null,
+    string? Refresh = null);
+
+/// <summary>
+/// Parses the JSON messages posted by the WebView2 frontend and builds the JS used to answer a
+/// refresh request. Mirrors the contract in native/windows/CONTRACT.md section 5.
+/// Every external string that reaches a script must go through <see cref="WebBridge.JsStringLiteral"/>.
+/// </summary>
+public static class WebBridgeProtocol
+{
+    public static string? MessageType(string? rawJson)
+    {
+        if (string.IsNullOrEmpty(rawJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("type", out var t)
+                && t.ValueKind == JsonValueKind.String
+                ? t.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    public static WebBridgeMessage Parse(string? rawJson)
+    {
+        if (string.IsNullOrEmpty(rawJson)) return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+            var type = root.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+            switch (type)
+            {
+                case "refresh":
+                {
+                    var idLiteral = RefreshIdLiteral(root);
+                    return idLiteral == null
+                        ? new WebBridgeMessage(WebBridgeMessageKind.Invalid)
+                        : new WebBridgeMessage(WebBridgeMessageKind.Refresh, RefreshIdLiteral: idLiteral);
+                }
+                case "tokenUpdate":
+                {
+                    var access = root.TryGetProperty("access", out var a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+                    var refresh = root.TryGetProperty("refresh", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null;
+                    if (string.IsNullOrEmpty(access) || string.IsNullOrEmpty(refresh))
+                    {
+                        return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+                    }
+                    return new WebBridgeMessage(WebBridgeMessageKind.TokenUpdate, Access: access, Refresh: refresh);
+                }
+                case "logout":
+                    return new WebBridgeMessage(WebBridgeMessageKind.Logout);
+                default:
+                    return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+            }
+        }
+        catch (JsonException)
+        {
+            return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+        }
+        catch (ArgumentException)
+        {
+            return new WebBridgeMessage(WebBridgeMessageKind.Invalid);
+        }
+    }
+
+    public static bool IsRefreshMessage(string? rawJson) => Parse(rawJson).Kind == WebBridgeMessageKind.Refresh;
+
+    /// <summary>
+    /// Returns a JS literal for a refresh id (number → decimal, non-empty string → escaped string),
+    /// or null when the id is missing/unsupported (the caller then skips the callback).
+    /// </summary>
+    public static string? RefreshIdLiteral(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("id", out var idEl)) return null;
+        if (idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var numId))
+        {
+            return numId.ToString(CultureInfo.InvariantCulture);
+        }
+        if (idEl.ValueKind == JsonValueKind.String)
+        {
+            var s = idEl.GetString();
+            if (!string.IsNullOrEmpty(s)) return WebBridge.JsStringLiteral(s!);
+        }
+        return null;
+    }
+
+    /// <summary>JS statement that resolves the pending frontend refresh promise (payload or null).</summary>
+    public static string ResolveRefreshScript(string idLiteral, TokenPair? tokens)
+    {
+        var payload = tokens == null
+            ? "null"
+            : JsonSerializer.Serialize(new { access = tokens.Access, refresh = tokens.Refresh });
+        return $"window.__fachuanResolveRefresh({idLiteral}, {payload});";
+    }
+}
