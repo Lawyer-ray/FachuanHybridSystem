@@ -36,6 +36,7 @@ public sealed partial class BotChatView : UserControl
     private readonly Dictionary<string, StreamingBubbleHandles> _streamingHandles = new();
     private readonly List<RowEntry> _rowEntries = new();
     private string? _lastStreamingId;
+    private StreamingBubbleHandles? _lastStreamingHandles;
     private string? _renderedSessionId;
     private bool _forceFullRender = true;
     private string? _lastSyncedSessionId;
@@ -391,14 +392,16 @@ public sealed partial class BotChatView : UserControl
             }
             if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
             if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
-                || ThinkingDone != m.ThinkingDone || FinishReason != m.FinishReason
+                || FinishReason != m.FinishReason
                 || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId)
             {
                 return false;
             }
             // Streaming rows are patched in place by PatchStreamingBubble (33ms smooth pacing): their
-            // content/thinking/citations must not trigger a rebuild, or the pacing would jump to full.
+            // content/thinking/citations AND ThinkingDone (delta flips it true, thinking false) must
+            // not trigger a rebuild, or tool events would jump the visible text to the full answer.
             if (m.Streaming) return true;
+            if (ThinkingDone != m.ThinkingDone) return false;
             return ReferenceEquals(ContentRef, m.Content)
                 && ReferenceEquals(ThinkingRef, m.Thinking)
                 && ReferenceEquals(CitationsRef, m.Citations)
@@ -593,7 +596,14 @@ public sealed partial class BotChatView : UserControl
                 _lastStreamingId = entry.StreamingId;
             }
         }
-        if (resetThrottle || _lastStreamingId != prevLast) _lastScrolledLength = -1;
+        var newHandles = _lastStreamingId != null && _streamingHandles.TryGetValue(_lastStreamingId, out var h)
+            ? h
+            : null;
+        if (resetThrottle || _lastStreamingId != prevLast || !ReferenceEquals(_lastStreamingHandles, newHandles))
+        {
+            _lastScrolledLength = -1;
+        }
+        _lastStreamingHandles = newHandles;
     }
 
     private void PatchStreamingBubble()
