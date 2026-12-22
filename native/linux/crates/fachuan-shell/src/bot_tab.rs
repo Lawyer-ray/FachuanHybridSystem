@@ -958,15 +958,19 @@ impl BotTab {
     fn select_session(&self, session_id: &str) {
         // 先把旧会话文本写进旧草稿，再切选中：切选中会触发锁内 flush（UX-109c）。
         self.save_current_text_to_store();
+        let session = self
+            .ctx
+            .store
+            .sessions()
+            .into_iter()
+            .find(|session| session.session_id == session_id);
+        let accepted = self.ctx.store.begin_selection(session_id);
         {
             let mut state = self.state.borrow_mut();
-            state.draft_mode = false;
-            let session = self
-                .ctx
-                .store
-                .sessions()
-                .into_iter()
-                .find(|session| session.session_id == session_id);
+            // 与 select_local_draft / new_draft 同口径：draft_mode 按 store 真值推导。
+            // begin_selection 可能早退（空 id / 草稿本已封存 / 同一会话正在流式），
+            // 无条件写 false 会让 UI 与 store 脱钩（UX-231，review/UX-230 低-4）。
+            state.draft_mode = self.ctx.store.active_session_id().is_none();
             if let Some(session) = session {
                 state.selected_scope = scope_of_session(&session);
                 let account = state.account_key.clone();
@@ -976,7 +980,7 @@ impl BotTab {
                 }
             }
         }
-        if self.ctx.store.begin_selection(session_id) {
+        if accepted {
             self.sync_composer_from_store();
             let store = self.ctx.store.clone();
             let session_id = session_id.to_string();
