@@ -292,7 +292,9 @@ impl MessageList {
             return;
         }
 
-        if self.empty_holder.is_visible() {
+        // 用 get_visible()（自身标志）：is_visible() 要求祖先全可见，Bot 页不在前台时会被误判，
+        // 导致空态占位没被清掉而与新消息并存（UX-227）。
+        if self.empty_holder.get_visible() {
             clear_box(&self.empty_holder);
             self.empty_holder.set_visible(false);
         }

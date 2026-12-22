@@ -550,6 +550,8 @@ impl BotTab {
                 self.ctx.store.select_local_draft(&preferred);
             }
         }
+        // 恢复成功（或未恢复）后把 shell 侧归属同步到 store 的当前 selection（UX-227，UX-226 复核 M1）。
+        self.state.borrow_mut().selected_scope = self.ctx.store.selected_scope();
         self.sync_composer_from_store();
         self.composer.refresh_controls();
         self.refresh_ui();
@@ -991,6 +993,9 @@ impl BotTab {
     fn select_local_draft(&self, key: fachuan_core::draft::DraftKey) {
         self.save_current_text_to_store();
         self.ctx.store.select_local_draft(&key);
+        // 切换成功时 store 会把 current_scope 设为该草稿的 scope（非 chat 的 case/contract）：
+        // 同步回 BotState，避免归属芯片/引用候选仍按旧 scope（UX-227）。
+        self.state.borrow_mut().selected_scope = self.ctx.store.selected_scope();
         self.sync_composer_from_store();
         self.refresh_ui();
     }

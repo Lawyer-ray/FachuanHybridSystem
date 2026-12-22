@@ -1375,6 +1375,7 @@ impl Composer {
         if streaming {
             // 已显示就什么都不做；已排队则保留（放回）定时器。
             // 流式期间每次状态刷新都会走到这里，重排会把 200ms 期限一再推后，spinner 永远不出现（UX-217）。
+            // 同 status_row：判自身标志，不要求祖先可见。
             if self.status_spinner.get_visible() {
                 return;
             }
