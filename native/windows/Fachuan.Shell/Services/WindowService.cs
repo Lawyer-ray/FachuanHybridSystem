@@ -28,6 +28,23 @@ public static class WindowService
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    private static double DpiScale(IntPtr hwnd)
+    {
+        try
+        {
+            var dpi = hwnd == IntPtr.Zero ? 96u : GetDpiForWindow(hwnd);
+            if (dpi == 0) dpi = 96;
+            return Math.Clamp(dpi / 96.0, 0.5, 4.0);
+        }
+        catch (Exception)
+        {
+            return 1.0;
+        }
+    }
+
     /// <summary>Configures icon, backdrop and custom TitleBar. Returns true when a system backdrop (Mica/Acrylic) was applied.</summary>
     public static bool ConfigureChrome(Window window, TitleBar titleBar, ThemeService theme)
     {
@@ -52,28 +69,63 @@ public static class WindowService
         try
         {
             var appWindow = window.AppWindow;
-            var display = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Primary);
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            WindowPlacementState? saved = settings.WindowPlacement is { Width: > 0, Height: > 0 } p0 ? p0 : null;
+            DisplayArea? target = null;
+            if (saved != null)
+            {
+                // Pick the monitor that contains the saved window center so a window last used
+                // on a secondary display reopens there instead of being clamped to primary.
+                try
+                {
+                    var center = new Windows.Graphics.PointInt32(saved.X + saved.Width / 2, saved.Y + saved.Height / 2);
+                    target = DisplayArea.GetFromPoint(center, DisplayAreaFallback.Nearest);
+                }
+                catch (Exception)
+                {
+                    target = null;
+                }
+            }
+            var display = target ?? ResolveFallbackArea(appWindow);
             var work = display.WorkArea;
             var w = Math.Min(1320, (int)(work.Width * 0.84));
             var h = Math.Min(880, (int)(work.Height * 0.86));
             var x = work.X + (work.Width - w) / 2;
             var y = work.Y + (work.Height - h) / 2;
             var restoreMax = false;
+            var savedDpi = 96;
 
-            if (settings.WindowPlacement is { Width: >= MinWidth, Height: >= MinHeight } p)
+            if (saved != null)
             {
-                w = Math.Min(p.Width, work.Width);
-                h = Math.Min(p.Height, work.Height);
-                x = Math.Clamp(p.X, work.X, work.X + Math.Max(0, work.Width - w));
-                y = Math.Clamp(p.Y, work.Y, work.Y + Math.Max(0, work.Height - h));
-                restoreMax = p.Maximized;
+                w = Math.Min(saved.Width, work.Width);
+                h = Math.Min(saved.Height, work.Height);
+                x = Math.Clamp(saved.X, work.X, work.X + Math.Max(0, work.Width - w));
+                y = Math.Clamp(saved.Y, work.Y, work.Y + Math.Max(0, work.Height - h));
+                restoreMax = saved.Maximized;
+                savedDpi = saved.Dpi > 0 ? saved.Dpi : 96;
             }
 
-            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h));
+            // First move so GetDpiForWindow reports the DPI of the target monitor.
+            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h), display);
+            var scale = DpiScale(hwnd);
+            if (saved != null)
+            {
+                var ratio = scale / (savedDpi / 96.0);
+                if (Math.Abs(ratio - 1.0) > 0.01)
+                {
+                    w = Math.Max((int)Math.Round(w * ratio), (int)Math.Round(MinWidth * scale));
+                    h = Math.Max((int)Math.Round(h * ratio), (int)Math.Round(MinHeight * scale));
+                }
+            }
+            w = Math.Min(w, work.Width);
+            h = Math.Min(h, work.Height);
+            x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));
+            y = Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - h));
+            appWindow.MoveAndResize(new Windows.Graphics.RectInt32(x, y, w, h), display);
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
-                presenter.PreferredMinimumWidth = MinWidth;
-                presenter.PreferredMinimumHeight = MinHeight;
+                presenter.PreferredMinimumWidth = (int)Math.Round(MinWidth * scale);
+                presenter.PreferredMinimumHeight = (int)Math.Round(MinHeight * scale);
                 if (restoreMax) presenter.Maximize();
             }
         }
@@ -88,23 +140,59 @@ public static class WindowService
         try
         {
             var appWindow = window.AppWindow;
-            var maximized = appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
-            var size = appWindow.Size;
-            var pos = appWindow.Position;
-            settings.WindowPlacement = new WindowPlacementState
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+            var presenter = appWindow.Presenter as OverlappedPresenter;
+            var state = presenter?.State ?? OverlappedPresenterState.Restored;
+            var dpi = (int)Math.Round(DpiScale(hwnd) * 96);
+            var prev = settings.WindowPlacement;
+            if (prev is { Width: > 0, Height: > 0 } p && state != OverlappedPresenterState.Restored)
             {
-                X = pos.X,
-                Y = pos.Y,
-                Width = size.Width,
-                Height = size.Height,
-                Maximized = maximized,
-            };
+                // Maximized/minimized AppWindow bounds are not the restored geometry; keep the last
+                // restored rect and only update the maximized flag.
+                settings.WindowPlacement = new WindowPlacementState
+                {
+                    X = p.X,
+                    Y = p.Y,
+                    Width = p.Width,
+                    Height = p.Height,
+                    Dpi = p.Dpi > 0 ? p.Dpi : dpi,
+                    Maximized = state == OverlappedPresenterState.Maximized,
+                };
+            }
+            else
+            {
+                var size = appWindow.Size;
+                var pos = appWindow.Position;
+                settings.WindowPlacement = new WindowPlacementState
+                {
+                    X = pos.X,
+                    Y = pos.Y,
+                    Width = size.Width,
+                    Height = size.Height,
+                    Dpi = dpi,
+                    Maximized = state == OverlappedPresenterState.Maximized,
+                };
+            }
             settings.Save();
         }
         catch (Exception)
         {
             // Cosmetic.
         }
+    }
+
+    private static DisplayArea ResolveFallbackArea(AppWindow appWindow)
+    {
+        DisplayArea? area = null;
+        try
+        {
+            area = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Nearest);
+        }
+        catch (Exception)
+        {
+            area = null;
+        }
+        return area ?? DisplayArea.Primary;
     }
 
     public static void BringToForeground(Window window)

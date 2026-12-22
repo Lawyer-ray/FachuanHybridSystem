@@ -9,6 +9,8 @@ public sealed class WindowPlacementState
     public int Width { get; set; }
     public int Height { get; set; }
     public bool Maximized { get; set; }
+    /// <summary>Monitor DPI (96 = 100%) when the restored geometry was captured; 0 for legacy entries.</summary>
+    public int Dpi { get; set; }
 }
 
 /// <summary>
