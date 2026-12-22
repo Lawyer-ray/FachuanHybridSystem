@@ -611,6 +611,8 @@ impl SessionSidebar {
         select_button.set_tooltip_text(Some(&parity::display_title(session)));
         select_button.set_child(Some(&text_box));
         select_button.update_property(&[gtk4::accessible::Property::Label(&parity::display_title(session))]);
+        // 选中态同步给读屏：与行 active 样式同源（is_active），刷新时整行重建故此处赋值即可。
+        select_button.update_state(&[gtk4::accessible::State::Selected(Some(is_active))]);
         {
             let on_select = self.callbacks.on_select_session.clone();
             let session_id = session.session_id.clone();

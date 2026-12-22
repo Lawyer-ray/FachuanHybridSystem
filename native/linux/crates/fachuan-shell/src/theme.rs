@@ -192,6 +192,11 @@ const CSS: &str = r#"
   padding: 4px 12px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
+/* 键盘焦点可见环：仅键盘/读屏导航触发，鼠标点击不画轮廓 */
+:focus-visible {
+  outline: 2px solid var(--accent-color);
+  outline-offset: 2px;
+}
 "#;
 
 pub fn install() {
