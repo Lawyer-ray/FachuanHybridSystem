@@ -48,9 +48,24 @@ public sealed partial class LoginView : UserControl
 
     private void LoginButton_Click(object sender, RoutedEventArgs e) => Submit();
 
+    private readonly ImeGuard _ime = new();
+    private static long NowMs => Environment.TickCount64;
+
+    private void Input_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e) => _ime.OnStarted();
+
+    private void Input_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e) => _ime.OnEnded(NowMs);
+
+    private void Input_LostFocus(object sender, RoutedEventArgs e) => _ime.OnLostFocus(NowMs);
+
+    /// <summary>Resets IME state before the window deactivates/hides.</summary>
+    public void ResetImeState() => _ime.Reset();
+
     private void Input_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Enter) Submit();
+        if (e.Key != VirtualKey.Enter) return;
+        // Guard against IME-confirming Enter (229 or the 80ms trailing window after composition end).
+        if (_ime.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitiveKey: true)) return;
+        Submit();
     }
 
     private void Submit()

@@ -33,14 +33,21 @@
                     <TextBlock Text="服务器地址" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
                     <TextBox x:Name="ServerBox" PlaceholderText="http://127.0.0.1:8002/api/v1"
                              AutomationProperties.Name="服务器地址" KeyDown="Input_KeyDown"
+                             TextCompositionStarted="Input_TextCompositionStarted"
+                             TextCompositionEnded="Input_TextCompositionEnded"
+                             LostFocus="Input_LostFocus"
                              IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="用户名" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
                     <TextBox x:Name="UsernameBox" AutomationProperties.Name="用户名" KeyDown="Input_KeyDown"
+                             TextCompositionStarted="Input_TextCompositionStarted"
+                             TextCompositionEnded="Input_TextCompositionEnded"
+                             LostFocus="Input_LostFocus"
                              IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="密码" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
-                    <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown" />
+                    <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown"
+                                 LostFocus="Input_LostFocus" />
 
                     <TextBlock x:Name="LoginError" Foreground="{ThemeResource FachuanRedFg}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
 

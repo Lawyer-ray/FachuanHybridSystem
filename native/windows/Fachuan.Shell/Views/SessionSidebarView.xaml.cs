@@ -95,7 +95,7 @@ public sealed partial class SessionSidebarView : UserControl
     private IReadOnlyList<AgentSession> _allSessions = Array.Empty<AgentSession>();
     private string? _activeSessionId;
     private string _searchQuery = "";
-    private bool _searchComposing;
+    private readonly ImeGuard _searchIme = new();
     private bool _syncingSelection;
     private bool _announcedFilteredEmpty;
     private ThemeService? _theme;
@@ -463,33 +463,39 @@ public sealed partial class SessionSidebarView : UserControl
         title.TextHighlighters.Add(highlighter);
     }
 
+    private static long NowMs => Environment.TickCount64;
+
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         // IME composition fires TextChanged with intermediate pinyin; wait for the committed text.
-        if (_searchComposing) return;
+        if (_searchIme.IsComposing) return;
         _searchQuery = (SearchBox.Text ?? "").Trim();
         ScheduleFilter();
     }
 
     private void SearchBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
-        => _searchComposing = true;
+        => _searchIme.OnStarted();
 
     private void SearchBox_LostFocus(object sender, RoutedEventArgs e)
     {
         // Safety net: if IME composition is interrupted by focus loss the Ended event may never
         // fire; reset the flag and apply whatever text is committed so search never sticks.
-        if (!_searchComposing) return;
-        _searchComposing = false;
+        var wasComposing = _searchIme.IsComposing;
+        _searchIme.OnLostFocus(NowMs);
+        if (!wasComposing) return;
         _searchQuery = (SearchBox.Text ?? "").Trim();
         ScheduleFilter();
     }
 
     private void SearchBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
     {
-        _searchComposing = false;
+        _searchIme.OnEnded(NowMs);
         _searchQuery = (SearchBox.Text ?? "").Trim();
         ScheduleFilter();
     }
+
+    /// <summary>Resets IME state before the window deactivates/hides (Ended may never arrive).</summary>
+    public void ResetImeState() => _searchIme.Reset();
 
     private void ScheduleFilter()
     {
@@ -507,8 +513,11 @@ public sealed partial class SessionSidebarView : UserControl
 
     private void SearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        // Never steal Down/Up/Enter/Escape while the IME candidate window is composing.
-        if (_searchComposing) return;
+        // Never steal Down/Up/Enter/Escape while the IME candidate window is composing, nor during
+        // the 80ms trailing window after composition end (some IMEs deliver the confirming key late).
+        var imeSensitive = e.Key is Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Escape
+            or Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down or Windows.System.VirtualKey.Tab;
+        if (_searchIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
         if (e.Key == Windows.System.VirtualKey.Escape)
         {
             if (SearchBox.Text.Length > 0)

@@ -46,7 +46,7 @@ public sealed partial class BotChatView : UserControl
     private const double FollowThreshold = 8;
     private const double TopLoadThreshold = 8;
     private bool _suppressDraftSync;
-    private bool _composerComposing;
+    private readonly ImeGuard _composerIme = new();
     private bool _stickToBottom = true;
     private bool _isProgrammaticScroll;
     private bool _userScrollInFlight;
@@ -152,6 +152,7 @@ public sealed partial class BotChatView : UserControl
             GetUserInitial = getUserInitial,
             OnQuickPrompt = prompt =>
             {
+                _composerIme.Reset();
                 ComposerBox.Text = prompt;
                 ComposerBox.Focus(FocusState.Programmatic);
             },
@@ -291,7 +292,7 @@ public sealed partial class BotChatView : UserControl
             try
             {
                 var draft = _store.DraftText;
-                if (ComposerBox.Text != draft) ComposerBox.Text = draft;
+                if (ComposerBox.Text != draft && !_composerIme.IsComposing) ComposerBox.Text = draft;
             }
             finally
             {
@@ -1267,6 +1268,7 @@ public sealed partial class BotChatView : UserControl
 
     private void ComposerBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_composerIme.IsComposing) return; // don't hijack Ctrl+V mid-composition
         if (e.Key == VirtualKey.V)
         {
             var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
@@ -1302,24 +1304,30 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
+    private static long NowMs => Environment.TickCount64;
+
     private void ComposerBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
-        => _composerComposing = true;
+        => _composerIme.OnStarted();
 
     private void ComposerBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
-        => _composerComposing = false;
+        => _composerIme.OnEnded(NowMs);
 
     private void ComposerBox_LostFocus(object sender, RoutedEventArgs e)
     {
-        // Losing focus mid-composition may never raise TextCompositionEnded; reset so Ctrl+Enter
-        // works again when the user returns to the composer.
-        _composerComposing = false;
+        // Losing focus mid-composition may never raise TextCompositionEnded; mark interrupted so an
+        // immediate click on Send can't submit half-typed pinyin, and Ctrl+Enter works on return.
+        _composerIme.OnLostFocus(NowMs);
     }
+
+    /// <summary>Resets IME state before the window deactivates/hides (Ended may never arrive).</summary>
+    public void ResetImeState() => _composerIme.Reset();
 
     private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        // While an IME is composing, Enter confirms the candidate and VK_PROCESSKEY(229) marks
-        // composition keys; never treat either as Ctrl+Enter send.
-        if (_composerComposing || (int)e.Key == 229 || (int)e.OriginalKey == 229) return;
+        // IME guard: VK_PROCESSKEY(229), active composition, or an IME-sensitive key within the
+        // 80ms trailing window after composition end (some IMEs deliver the confirming Enter late).
+        var imeSensitive = e.Key is VirtualKey.Enter or VirtualKey.Escape or VirtualKey.Up or VirtualKey.Down or VirtualKey.Tab;
+        if (_composerIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
         if (e.Key == VirtualKey.Enter)
         {
             var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
@@ -1357,12 +1365,19 @@ public sealed partial class BotChatView : UserControl
             AppLogger.RunSafe(() => _store.StopAsync(), "bot");
             return;
         }
+        if (_composerIme.IsComposing || _composerIme.WasInterruptedRecently(NowMs))
+        {
+            ComposerBox.Focus(FocusState.Programmatic);
+            ShowTransientStatus("请先完成输入法选词");
+            return;
+        }
         AppLogger.RunSafe(SendFromComposerAsync, "bot");
     }
 
     private async Task SendFromComposerAsync()
     {
         if (_store == null) return;
+        if (_composerIme.IsComposing) return; // compositions can't be sent half-typed (Ctrl+Enter path too)
         var text = ComposerBox.Text;
 
         // Steer while streaming: queue follow-up instruction for the next segment.

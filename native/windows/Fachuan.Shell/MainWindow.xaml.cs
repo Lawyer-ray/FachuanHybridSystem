@@ -137,8 +137,12 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                // Losing focus is a natural save point for the debounced draft.
+                // Losing focus is a natural save point for the debounced draft; also clear IME
+                // composition flags (TextCompositionEnded is not guaranteed on deactivate).
                 BotView.FlushDraft();
+                BotView.ResetImeState();
+                SidebarView.ResetImeState();
+                LoginView.ResetImeState();
             }
         };
 
@@ -246,6 +250,9 @@ public sealed partial class MainWindow : Window
         }
         _windowActive = false; // background completions/approvals must still raise toasts
         _webViewHost?.SetActive(false);
+        BotView.ResetImeState();
+        SidebarView.ResetImeState();
+        LoginView.ResetImeState();
     }
 
     private void OnTrayOpen()
