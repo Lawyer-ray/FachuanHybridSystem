@@ -176,6 +176,31 @@ public class AuthTests
     }
 
     [Fact]
+    public async Task Concurrent401Refresh_WaitersReceiveUnauthorized()
+    {
+        long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;
+        var store = new MemoryCredentialStore();
+        store.Save(new TokenPair { Access = Jwt(exp - 10), Refresh = "r1" });
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var http = new FakeHttp(async (req, _) =>
+        {
+            await gate.Task;
+            return FakeHttp.Json(401, "{}");
+        });
+        var auth = new AuthManager("http://x/api/v1", store, new HttpClient(http));
+        var tasks = Enumerable.Range(0, 4).Select(_ => auth.RefreshTokensAsync()).ToArray();
+        await Task.Delay(50);
+        gate.SetResult();
+        var kinds = new List<ErrorKind>();
+        foreach (var t in tasks)
+        {
+            try { await t; } catch (FachuanException e) { kinds.Add(e.Kind); }
+        }
+        Assert.DoesNotContain(ErrorKind.Cancelled, kinds);
+        Assert.All(kinds, k => Assert.Equal(ErrorKind.Unauthorized, k));
+    }
+
+    [Fact]
     public async Task UnauthorizedRefreshClearsStoreOnlyWhenSameRefresh()
     {
         long exp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 3600;

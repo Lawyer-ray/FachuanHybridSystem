@@ -508,6 +508,25 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task ApproveAsync_AfterRemoval_DoesNotCallApiAgain()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.PendingApprovals.Add(new PendingApproval { ApprovalId = "ap-1", SessionId = "s-1", ToolName = "t" });
+        await store.SelectSessionAsync("s-1");
+        await store.LoadPendingAsync();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.DecideApprovalGate = gate;
+        var first = store.ApproveAsync("ap-1", true, null);
+        await Task.Delay(20);
+        var second = store.ApproveAsync("ap-1", false, "no");
+        gate.SetResult();
+        await Task.WhenAll(first, second);
+        Assert.Equal(1, api.DecideApprovalCalls);
+        Assert.Empty(store.Approvals);
+    }
+
+    [Fact]
     public async Task SelectSession_SameSessionReload_KeepsDirtyDraft()
     {
         var api = new FakeCopilotApi();

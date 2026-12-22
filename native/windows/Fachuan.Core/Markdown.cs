@@ -158,18 +158,27 @@ public static class MarkdownParser
             if (v.EndsWith('|') && !v.EndsWith("\\|")) v = v[..^1];
             var cells = new List<string>();
             var current = new System.Text.StringBuilder();
-            var inCode = false;
+            var codeRun = 0; // >0 = inside a code span opened by that many backticks
             for (var i = 0; i < v.Length; i++)
             {
                 var ch = v[i];
-                if (ch == '\\' && i + 1 < v.Length && v[i + 1] == '|')
+                if (ch == '\\' && codeRun == 0 && i + 1 < v.Length && v[i + 1] == '|')
                 {
                     current.Append('|');
                     i++;
                     continue;
                 }
-                if (ch == '`') inCode = !inCode;
-                if (ch == '|' && !inCode)
+                if (ch == '`')
+                {
+                    var run = 1;
+                    while (i + run < v.Length && v[i + run] == '`') run++;
+                    if (codeRun == 0) codeRun = run;
+                    else if (codeRun == run) codeRun = 0;
+                    current.Append(v, i, run);
+                    i += run - 1;
+                    continue;
+                }
+                if (ch == '|' && codeRun == 0)
                 {
                     cells.Add(current.ToString().Trim());
                     current.Clear();

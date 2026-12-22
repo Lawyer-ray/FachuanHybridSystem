@@ -259,7 +259,14 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
-            _store.Clear();
+            try
+            {
+                _store.Clear();
+            }
+            catch (Exception)
+            {
+                // Never let a credential-store I/O error skip the logout notification.
+            }
             Notify(null);
         }
         return Task.CompletedTask;
@@ -379,7 +386,18 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 // discard the refreshed pair without saving) or this commit wins and a later
                 // logout clears it afterwards.
                 if (_epoch != startEpoch) throw FachuanException.Cancelled();
-                _store.Save(pair);
+                try
+                {
+                    _store.Save(pair);
+                }
+                catch (Exception e)
+                {
+                    // Record the storage failure for waiters and surface it as a FachuanException
+                    // (Store callers only catch FachuanException).
+                    var storageError = FachuanException.Network("凭证保存失败: " + e.GetType().Name);
+                    RecordRefreshResult(storageError);
+                    throw storageError;
+                }
                 RecordRefreshResult(null);
                 Notify(pair);
             }
@@ -484,7 +502,15 @@ public sealed class AuthManager : ITokenStore, IDisposable
         lock (_stateLock)
         {
             _epoch = unchecked(_epoch + 1);
-            _store.Save(pair);
+            try
+            {
+                _store.Save(pair);
+            }
+            catch (Exception)
+            {
+                // Persistence failure must not leave subscribers stale: the in-memory/auth state
+                // moves on and listeners are notified; the next Save can retry.
+            }
             Notify(pair);
         }
     }

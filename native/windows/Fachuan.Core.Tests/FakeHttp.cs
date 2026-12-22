@@ -158,8 +158,15 @@ internal sealed class FakeCopilotApi : ICopilotApi
     }
 
     public ApprovalDecideResult? DecideResultOverride { get; set; }
-    public Task<ApprovalDecideResult> DecideApprovalAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default) =>
-        Task.FromResult(DecideResultOverride ?? new ApprovalDecideResult { Success = true, Approved = approved });
+    public TaskCompletionSource? DecideApprovalGate { get; set; }
+    public int DecideApprovalCalls { get; private set; }
+
+    public async Task<ApprovalDecideResult> DecideApprovalAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
+    {
+        DecideApprovalCalls++;
+        if (DecideApprovalGate is { } gate) await gate.Task.WaitAsync(ct);
+        return DecideResultOverride ?? new ApprovalDecideResult { Success = true, Approved = approved };
+    }
 
     public QuestionAnswerReceipt? AnswerResultOverride { get; set; }
     public QuestionAnswerItem? LastAnswerItem { get; private set; }

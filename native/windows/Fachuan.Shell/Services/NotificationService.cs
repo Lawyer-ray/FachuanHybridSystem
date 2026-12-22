@@ -200,14 +200,23 @@ public sealed class NotificationService : IDisposable
                 // Expiration metadata is best-effort.
             }
             AppNotificationManager.Default.Show(notification);
-            if (notification.Id == 0)
+            // Read Id in its own try: if the toast was actually delivered and only the Id read
+            // throws, falling back to a balloon would double-notify.
+            try
             {
-                AppLogger.Warn("notify", "Toast not shown (Id=0; elevated session or OS notifications disabled)");
+                if (notification.Id == 0)
+                {
+                    AppLogger.Warn("notify", "Toast not shown (Id=0; elevated session or OS notifications disabled)");
+                }
+                else if (!_loggedFirstShow)
+                {
+                    _loggedFirstShow = true; // one per process so streaming turns don't spam the log
+                    AppLogger.Info("notify", $"First toast accepted by platform (id={notification.Id}, kind={kind}); if nothing appears on build 26100/26200 see WindowsAppSDK #6821");
+                }
             }
-            else if (!_loggedFirstShow)
+            catch (Exception ex)
             {
-                _loggedFirstShow = true; // one per process so streaming turns don't spam the log
-                AppLogger.Info("notify", $"First toast accepted by platform (id={notification.Id}, kind={kind}); if nothing appears on build 26100/26200 see WindowsAppSDK #6821");
+                AppLogger.Warn("notify", $"Toast Id read failed: {ex.GetType().Name}");
             }
         }
         catch (Exception ex)

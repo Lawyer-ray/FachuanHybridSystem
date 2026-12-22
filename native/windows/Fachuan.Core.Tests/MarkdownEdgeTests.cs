@@ -99,6 +99,19 @@ public class MarkdownEdgeTests
     }
 
     [Fact]
+    public void TableCellsKeepDoubleBacktickCodePipes()
+    {
+        var blocks = MarkdownParser.Parse("| ``a|b`` | c |\n|---|---|");
+        var table = Assert.IsType<MarkdownBlock.Table>(blocks[0]);
+        Assert.Equal(2, table.Header.Count);
+        Assert.Equal("``a|b``", table.Header[0]);
+        var escaped = MarkdownParser.Parse("| `x\\|y` | z |\n|---|---|");
+        var t2 = Assert.IsType<MarkdownBlock.Table>(escaped[0]);
+        Assert.Equal(2, t2.Header.Count);
+        Assert.Equal("`x\\|y`", t2.Header[0]);
+    }
+
+    [Fact]
     public void BackslashEscapesAreLiteral()
     {
         var spans = MarkdownInline.Parse("\\*a\\*");
