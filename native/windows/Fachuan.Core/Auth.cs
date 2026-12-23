@@ -162,6 +162,13 @@ public sealed class FileCredentialStore : ICredentialStore
                 }
                 _diskClearFailed = false;
             }
+            catch (DirectoryNotFoundException)
+            {
+                // The credentials directory was already removed (or replaced by a file): the
+                // credential file cannot exist, so the clear succeeded — do not report Storage
+                // or leave a sentinel behind.
+                _diskClearFailed = false;
+            }
             catch (Exception e)
             {
                 // Security-critical: a leftover credential file would silently restore the session

@@ -135,6 +135,18 @@ public sealed class CredentialGuardTests : IDisposable
     }
 
     [Fact]
+    public void Clear_WhenParentDirectoryMissing_SucceedsWithoutSentinel()
+    {
+        // File.Delete throws DirectoryNotFoundException when the parent folder is gone (verified
+        // on .NET 8): the credential file cannot exist, so Clear must succeed without a sentinel.
+        var path = Path.Combine(_dir, "gone", "tokens-x.bin");
+        var store = FileCredentialStore.ForPath("tokens", path);
+        store.Clear(); // must not throw
+        Assert.False(File.Exists(CredentialClearGuard.SentinelPath(path)));
+        Assert.Null(store.Load());
+    }
+
+    [Fact]
     public void StaleSentinelWithoutFile_DoesNotBlockNextSave()
     {
         var path = PathFor();
