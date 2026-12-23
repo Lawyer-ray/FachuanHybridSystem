@@ -145,14 +145,17 @@ public static class ErrorClassifier
         }
         return (null, null);
 
-        // Skip HTTP status codes ("HTTP 400: context length ...") so they are not read as token counts.
+        // Skip HTTP status codes ("HTTP 400: context length ...") so they are not read as token
+        // counts. The preceding token (letters/digits/'.'/'/' up to the previous space) is the
+        // whole "HTTP", "HTTPS" or "HTTP/1.1" form; it must *start* with "http" to count.
         static bool PrecededByHttp(string message, int digitStart)
         {
             var k = digitStart - 1;
             while (k >= 0 && message[k] == ' ') k--;
             var end = k + 1;
-            while (k >= 0 && char.IsAsciiLetter(message[k])) k--;
-            return message.AsSpan(k + 1, end - k - 1).Equals("http", StringComparison.OrdinalIgnoreCase);
+            while (k >= 0 && (char.IsAsciiLetterOrDigit(message[k]) || message[k] is '.' or '/')) k--;
+            var token = message.AsSpan(k + 1, end - k - 1);
+            return token.StartsWith("http", StringComparison.OrdinalIgnoreCase);
         }
     }
 }

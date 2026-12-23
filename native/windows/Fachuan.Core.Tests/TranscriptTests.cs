@@ -102,6 +102,10 @@ public class TranscriptTests
         var bubble = Transcript.UserBubble("u1", message);
         Assert.Contains("合同gnp.exe", bubble.AttachmentNames);
         Assert.All(bubble.AttachmentNames, n => Assert.True(n.IndexOf('\u202E') < 0));
+        // Historical/inbound block (as echoed by the server from an older build) is sanitized too.
+        var legacy = Transcript.UserBubble("u2", "[已上传附件：合同\u202Egnp.exe\u0007 (attachment_id=att-old)]");
+        Assert.Contains("合同gnp.exe", legacy.AttachmentNames);
+        Assert.All(legacy.AttachmentNames, n => Assert.True(n.IndexOf('\u202E') < 0 && n.IndexOf('\u0007') < 0));
     }
 
     [Fact]

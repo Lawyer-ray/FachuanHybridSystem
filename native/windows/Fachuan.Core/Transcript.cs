@@ -443,7 +443,9 @@ public static class Transcript
             if (offset < 0) break;
             var name = rest[..offset];
             var attachmentId = rest[(offset + " (attachment_id=".Length)..];
-            if (!string.IsNullOrEmpty(name) && IsAttachmentId(attachmentId)) return name;
+            // Sanitize on the inbound path too: names written by older builds or echoed back by
+            // the server must not smuggle bidi/control characters into the chip or message block.
+            if (!string.IsNullOrEmpty(name) && IsAttachmentId(attachmentId)) return SanitizeAttachmentName(name);
             search = offset + 1;
         }
         return null;

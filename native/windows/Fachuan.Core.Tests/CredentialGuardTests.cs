@@ -109,7 +109,7 @@ public sealed class CredentialGuardTests : IDisposable
         // fail closed: dropping the sentinel and reading the leftover would silently auto-login.
         foreach (var junk in new[] { "garbage", "*x", "0123456789abcdef" })
         {
-            var path = PathFor("tokens-" + Math.Abs(junk.GetHashCode()) + ".bin");
+            var path = PathFor("tokens-" + (junk.GetHashCode() & 0x7FFFFFFF) + ".bin");
             var store = FileCredentialStore.ForPath("tokens", path);
             store.Save(Pair("a1", "r1"));
             var sentinel = CredentialClearGuard.SentinelPath(path);

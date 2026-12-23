@@ -99,6 +99,11 @@ public class ContextBudgetTests
         var info = ErrorClassifier.Classify("HTTP 400: context length 8192 but got 9000 tokens");
         Assert.Equal(ErrorCategory.ContextOverflow, info.Category);
         Assert.Equal((9000, 8192), (info.RequestTokens, info.ContextTokens));
+        // HTTPS and HTTP/1.1 status codes are skipped the same way.
+        Assert.Equal((9000, 8192), (ErrorClassifier.Classify("HTTPS 400: context length 8192 but got 9000 tokens").RequestTokens,
+            ErrorClassifier.Classify("HTTPS 400: context length 8192 but got 9000 tokens").ContextTokens));
+        Assert.Equal((9000, 8192), (ErrorClassifier.Classify("HTTP/1.1 400: context length 8192 but got 9000 tokens").RequestTokens,
+            ErrorClassifier.Classify("HTTP/1.1 400: context length 8192 but got 9000 tokens").ContextTokens));
         Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("HTTP 413: payload too large").Category);
     }
 }
