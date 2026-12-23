@@ -1294,6 +1294,9 @@ impl BotTab {
                 let owner = self.ctx.store.draft_owner();
                 self.ctx.store.set_draft_text(&text, &owner);
                 self.composer.set_text(&text);
+                // 程序化 set_text 不触发 on_text_edited（updating 守卫），这里补投递落盘，
+                // 免得刚填入的正文在崩溃时丢失（UX-109c review 低-7 / UX-235）。
+                self.spawn_flush_if_dirty();
                 self.composer.focus_input();
                 self.show_notice("已填入输入框，可编辑后发送");
             }
@@ -1315,6 +1318,8 @@ impl BotTab {
         let owner = self.ctx.store.draft_owner();
         self.ctx.store.set_draft_text(&copy.seed_text, &owner);
         self.composer.set_text(&copy.seed_text);
+        // 同上：new_draft 的补投递发生在 set_draft_text 之前，这里再刷一次（UX-235）。
+        self.spawn_flush_if_dirty();
         self.show_notice(copy.notice);
     }
 
