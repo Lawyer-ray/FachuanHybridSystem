@@ -5056,6 +5056,11 @@ mod tests {
         let (tx, rx) = async_channel::unbounded::<StoreEvent>();
         let store = CopilotStore::new(mock, tx);
         store.load_sessions().await;
+        // 构造前提：会话在列表里但无业务归属（否则会走 fetch_history 路径或 refresh_sessions 删 runtime）。
+        assert!(
+            store.sessions()[0].business_scope().is_none(),
+            "构造前提：在列表里但无归属"
+        );
         store.start_draft(SessionScope::chat());
         assert!(store.begin_selection("s-bad"));
         assert!(store.is_loading_history());
@@ -5089,6 +5094,11 @@ mod tests {
         assert!(
             events.iter().any(|event| matches!(event, StoreEvent::Error(_))),
             "没有旧错时应补 Error 事件: {events:?}"
+        );
+        // 两分支互斥：无旧错时只发 Error，不该同时发 Messages（review/UX-252c 低-2）。
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "无旧错时只该发 Error: {events:?}"
         );
         assert!(store
             .error_message()
