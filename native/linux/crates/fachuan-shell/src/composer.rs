@@ -36,8 +36,9 @@ pub struct ComposerCallbacks {
     /// 草稿发生用户可见变更（打字/粘贴/删除，或附件、@ 提及、引用等材料变化）
     /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。
     /// 注意：程序化 `set_text`/`clear_text` 因 `updating` 守卫**不触发** `on_text_changed`，
-    /// 需调用方显式补排（accept_attachment / add_mention / pick_mention / pick_slash / chips 回调）；
-    /// bot_tab 侧程序化换稿走 `spawn_flush_if_dirty()` 直刷，登出与发送成功则故意不排。
+    /// 需调用方显式补排（accept_attachment / add_mention（pick_mention 成功路径经它排）/
+    /// pick_slash / chips 回调）；bot_tab 侧程序化换稿走 `spawn_flush_if_dirty()` 直刷，
+    /// 登出与发送成功则故意不排（review/UX-242 低-3）。
     pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
@@ -1340,9 +1341,13 @@ impl Composer {
         }
         let owner = self.ctx.store.draft_owner();
         if !self.ctx.store.pick_mention(candidate.clone(), &owner) {
-            if let Some(error) = self.ctx.store.error_message() {
-                (self.callbacks.on_notice)(error);
-            }
+            // core 现在对所有拒绝分支都写了 error_message（UX-243）；万一为空也别静默。
+            let message = self
+                .ctx
+                .store
+                .error_message()
+                .unwrap_or_else(|| "未能加入引用，请重新选择。".to_string());
+            (self.callbacks.on_notice)(message);
             return false;
         }
         (self.callbacks.on_changed)();

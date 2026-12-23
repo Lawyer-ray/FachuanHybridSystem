@@ -689,9 +689,17 @@ impl CopilotStore {
 
     /// Pick one mention. Refuses (with an error message) when the candidate
     /// does not belong to the confirmed scope.
+    ///
+    /// 拒绝一律留下可读的 error_message：空返回会让 shell 的 add_mention 无提示，
+    /// 甚至弹出上一次遗留的旧错误（UX-243，review/UX-242 低-1/低-2）。
     pub fn pick_mention(&self, candidate: MentionCandidate, owner: &DraftOwner) -> bool {
         let mut state = self.write_state();
-        if !state.drafts.matches_owner(owner) || !state.is_scope_confirmed() {
+        if !state.drafts.matches_owner(owner) {
+            state.set_error("草稿已变化，请重新选择要引用的材料。");
+            return false;
+        }
+        if !state.is_scope_confirmed() {
+            state.set_error("尚未确认当前归属，暂时不能引用材料，请稍后再试。");
             return false;
         }
         let scope = state.send_scope();
@@ -4978,6 +4986,50 @@ mod tests {
         assert_eq!(store.local_drafts().len(), 0);
         store.start_draft(SessionScope::chat());
         assert_eq!(store.local_drafts().len(), 1);
+    }
+
+    /// pick_mention 的拒绝分支必须留下可读 error_message（UX-243，review/UX-242 低-1/低-2）。
+    #[tokio::test]
+    async fn pick_mention_rejections_always_leave_an_error_message() {
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        let case_scope = SessionScope {
+            kind: crate::ScopeKind::Case,
+            ref_id: Some(21),
+            title: "虚构案件".into(),
+        };
+        store.start_draft(case_scope.clone());
+        let candidate = MentionCandidate {
+            kind: "case".into(),
+            ref_id: Some(21),
+            label: "虚构案件".into(),
+            sublabel: None,
+            subpath: Some(".".into()),
+            owner_kind: "case".into(),
+            owner_id: 21,
+        };
+
+        // 1. 成功路径：合法候选真的加进去，且不留错误。
+        let owner = store.draft_owner();
+        assert!(store.pick_mention(candidate.clone(), &owner));
+        assert_eq!(store.pending_mentions().len(), 1);
+        assert!(store.error_message().is_none());
+
+        // 2. 陈旧 owner：拒绝且给出提示（不再静默）。
+        store.start_draft(case_scope.clone());
+        assert!(!store.pick_mention(candidate.clone(), &owner));
+        assert_eq!(store.pending_mentions().len(), 0);
+        let message = store.error_message().expect("陈旧 owner 必须有提示");
+        assert!(message.contains("草稿已变化"), "{}", message);
+
+        // 3. 归属未确认（begin_selection 切到 kind=None 的会话选位，owner 取切换后的当前值，
+        //    才能绕过 matches_owner 直达 is_scope_confirmed 分支）：同样要有提示。
+        assert!(store.begin_selection("s-unknown"));
+        let owner = store.draft_owner();
+        assert!(!store.pick_mention(candidate.clone(), &owner));
+        let message = store.error_message().expect("归属未确认必须有提示");
+        assert!(message.contains("尚未确认当前归属"), "{}", message);
     }
 
     /// 内存草稿存储：不碰真实文件与密钥环，只记最后一次写入内容（UX-109 单测用）。
