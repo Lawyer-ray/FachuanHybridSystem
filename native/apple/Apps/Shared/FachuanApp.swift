@@ -311,14 +311,7 @@ private struct AppRootView: View {
             // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
             ToolbarItem(placement: .primaryAction) { Spacer() }
             ToolbarItem(placement: .primaryAction) {
-                Picker("视图切换", selection: $selectedTab) {
-                    Text("Bot").tag(AppTab.bot)
-                    Text("Web").tag(AppTab.web)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 104)
-                .help("切换 Bot / Web")
+                tabSwitcher
             }
         }
         .onChange(of: selectedTab) { _, tab in
@@ -329,6 +322,32 @@ private struct AppRootView: View {
                 NSApp.keyWindow?.makeFirstResponder(nil)
             }
         }
+    }
+
+    /// Bot / Web 是「标签导航」而非值选择：macOS 27 上用 `.tabs`（VoiceOver 读作 tabs），
+    /// 旧 SDK 或 macOS 14–26 退回 `.segmented`。`.tabs` 符号只在 macOS 27 SDK 存在，
+    /// 故需 `#if compiler(>=6.4)`（Xcode 27 工具链）+ `if #available(macOS 27.0, *)` 双闸。
+    @ViewBuilder
+    private var tabSwitcher: some View {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            tabSwitcherPicker.pickerStyle(.tabs)
+        } else {
+            tabSwitcherPicker.pickerStyle(.segmented)
+        }
+        #else
+        tabSwitcherPicker.pickerStyle(.segmented)
+        #endif
+    }
+
+    private var tabSwitcherPicker: some View {
+        Picker("视图切换", selection: $selectedTab) {
+            Text("Bot").tag(AppTab.bot)
+            Text("Web").tag(AppTab.web)
+        }
+        .labelsHidden()
+        .frame(width: 104)
+        .help("切换 Bot / Web")
     }
 
     private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
