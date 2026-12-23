@@ -15,7 +15,7 @@ public sealed class DialogService : IDisposable
     private readonly FrameworkElement _root;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ContentDialog? _activeDialog;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public DialogService(FrameworkElement root)
     {
@@ -37,7 +37,7 @@ public sealed class DialogService : IDisposable
     }
 
     /// <summary>True while a dialog is displayed or queued behind the semaphore.</summary>
-    public bool HasOpenDialog => _gate.CurrentCount == 0;
+    public bool HasOpenDialog => !_disposed && _gate.CurrentCount == 0;
 
     public async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, Action? focusFallback = null)
     {

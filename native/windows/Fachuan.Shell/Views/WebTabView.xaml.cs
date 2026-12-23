@@ -26,6 +26,7 @@ public sealed partial class WebTabView : UserControl
     private long _sessionEpoch;
     private CoreWebView2Environment? _envWithVersionHook;
     private bool _needsNavigate;
+    private bool _clearing;
     private bool _autoReloadedAfterCrash;
     private string? _bootstrapScriptId;
     private string? _pendingUrl;
@@ -155,6 +156,7 @@ public sealed partial class WebTabView : UserControl
         try { _webRefreshCts?.Cancel(); } catch (ObjectDisposedException) { }
         // Mark first: even if the script/cookie calls throw, the next login must navigate home.
         _needsNavigate = true;
+        _clearing = true;
         try
         {
             if (WebView.CoreWebView2 == null)
@@ -204,6 +206,15 @@ public sealed partial class WebTabView : UserControl
             _needsClearCookiesOnInit = true;
             _needsClearLocalStorageOnInit = true;
             AppLogger.Warn("web", $"ClearSession failed: {ex.GetType().Name}");
+        }
+        finally
+        {
+            // A completion from a navigation that was already in flight can arrive while the
+            // clear awaits; it must not clear _needsNavigate (the new FlushDeferredWipes gate would
+            // then discard the flags set below). Restore the "must navigate before bridge is
+            // valid" state when the clear finishes.
+            _clearing = false;
+            _needsNavigate = true;
         }
     }
 
@@ -602,7 +613,7 @@ public sealed partial class WebTabView : UserControl
             _autoReloadedAfterCrash = false;
             WebErrorPanel.Visibility = Visibility.Collapsed;
             // Navigation to an allowed origin completed: normal bridge messages are valid again.
-            try { if (IsAllowedWebUrl(sender.Source)) _needsNavigate = false; } catch (Exception) { }
+            try { if (!_clearing && IsAllowedWebUrl(sender.Source)) _needsNavigate = false; } catch (Exception) { }
             return;
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
