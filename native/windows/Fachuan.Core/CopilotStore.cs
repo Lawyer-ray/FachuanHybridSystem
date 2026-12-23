@@ -1079,6 +1079,7 @@ public sealed class CopilotStore : IDisposable
                     // clear Streaming too (otherwise it keeps rendering as a streaming row until
                     // the new turn's FinishStream sweeps all Streaming messages).
                     m.Streaming = false;
+                    m.ThinkingDone = true;
                     m.SealStreamingText();
                 }
                 Messages.Add(userMessage);
@@ -1410,6 +1411,7 @@ public sealed class CopilotStore : IDisposable
                 {
                     if (!m.Streaming) continue;
                     m.Streaming = false;
+                    m.ThinkingDone = true;
                     m.SealStreamingText();
                 }
                 if (replayMode == ReplayMode.Regenerate)
@@ -1636,6 +1638,7 @@ public sealed class CopilotStore : IDisposable
             {
                 if (!m.Streaming) continue;
                 m.Streaming = false;
+                m.ThinkingDone = true;
                 m.SealStreamingText();
             }
             Interlocked.Exchange(ref _tickFlags, 0);

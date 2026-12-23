@@ -131,5 +131,8 @@ public class ContextBudgetTests
         Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("", status: 429).Category);
         Assert.Equal(ErrorCategory.Auth, ErrorClassifier.Classify(null, status: 401).Category);
         Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("", status: 500).Category);
+        // Shell's single call site passes no status; the HTTP status lives inside the message text.
+        Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("请求失败（HTTP 429）").Category);
+        Assert.Equal(ErrorCategory.Auth, ErrorClassifier.Classify("请求失败（HTTP 401）").Category);
     }
 }

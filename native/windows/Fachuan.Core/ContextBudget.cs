@@ -106,13 +106,15 @@ public static class ErrorClassifier
             var (req, ctx) = ParseContextOverflow(message ?? "");
             return new ErrorClassInfo(ErrorCategory.ContextOverflow, req, ctx);
         }
+        // "请求失败（HTTP 429）" style messages carry the status inside the text: the Shell's
+        // single Classify call site passes no status argument.
         if (m.Contains("rate limit") || m.Contains("too many requests") || m.Contains("限流")
-            || m.Contains("使用人数较多") || status == 429)
+            || m.Contains("使用人数较多") || m.Contains("http 429") || status == 429)
             return new ErrorClassInfo(ErrorCategory.RateLimit);
         if (m.Contains("quota") || m.Contains("insufficient_quota") || m.Contains("余额"))
             return new ErrorClassInfo(ErrorCategory.Quota);
         if (m.Contains("未登录") || m.Contains("unauthorized") || m.Contains("登录已过期")
-            || m.Contains("访问凭证") || status == 401)
+            || m.Contains("访问凭证") || m.Contains("http 401") || status == 401)
             return new ErrorClassInfo(ErrorCategory.Auth);
         if (m.Contains("timeout") || m.Contains("超时"))
             return new ErrorClassInfo(ErrorCategory.Timeout);

@@ -223,8 +223,12 @@ public static class WindowService
                     lastScale = next;
                     try
                     {
-                        p.PreferredMinimumWidth = (int)Math.Round(MinWidth * next);
-                        p.PreferredMinimumHeight = (int)Math.Round(MinHeight * next);
+                        // Clamp to the display the window is on now: dragging from a large screen to
+                        // a small high-DPI one (e.g. 1280x720 @2x) must not set a minimum larger
+                        // than the work area (same rule as WindowPlacementEngine.Restore).
+                        var work = ResolveFallbackArea(sender).WorkArea;
+                        p.PreferredMinimumWidth = Math.Min((int)Math.Round(MinWidth * next), work.Width);
+                        p.PreferredMinimumHeight = Math.Min((int)Math.Round(MinHeight * next), work.Height);
                     }
                     catch (Exception)
                     {

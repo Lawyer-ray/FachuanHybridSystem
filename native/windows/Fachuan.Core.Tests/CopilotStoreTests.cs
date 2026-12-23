@@ -1431,7 +1431,10 @@ public class CopilotStoreTests
         Assert.Contains(StoreEvent.StreamFinished, seq);
         var tool = Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool);
         Assert.Equal("partial", tool.Content);
-        Assert.True(Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Assistant).Failed);
+        var assistant = Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Assistant);
+        Assert.True(assistant.Failed);
+        // Terminal paths (error frame without done -> FinishStream) must collapse the thinking header.
+        Assert.True(assistant.ThinkingDone);
         store.Dispose();
     }
 }
