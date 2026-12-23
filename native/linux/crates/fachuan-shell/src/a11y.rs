@@ -69,16 +69,19 @@ thread_local! {
 ///
 /// 两条闸门（都只作用于 UI 线程、全局作用域）：
 /// 1. 同文案且同优先级在 300ms 内重复则跳过（不同优先级各自播报）；
-/// 2. `Low` 优先级在同一宿主上 250ms 内至多播一条（序数连发不灌读屏；composer 对
-///    序数播报另做尾缘防抖，松手后补播最终项，见 `move_mention_highlight`）。
+/// 2. `Low` 优先级在同一宿主上 250ms 内至多播一条（长按回绕时约 4 条/秒，不再 30 条/秒；
+///    composer 对序数播报另做尾缘防抖，松手后补播最终项，见 `move_mention_highlight`）。
+///
+/// 返回是否真的播报（被去重或节流拦下为 false）——调用方可用它记住「这一条已经念过」，
+/// 避免尾缘补播重复（UX-241c）。
 pub fn announce_status(
     widget: &(impl IsA<Widget> + AccessibleExt),
     message: &str,
     priority: AccessibleAnnouncementPriority,
-) {
+) -> bool {
     let text = message.trim();
     if text.is_empty() {
-        return;
+        return false;
     }
     let host = glib::prelude::ObjectType::as_ptr(widget) as usize;
     let now = Instant::now();
@@ -86,6 +89,7 @@ pub fn announce_status(
     if allowed {
         widget.announce(text, priority);
     }
+    allowed
 }
 
 #[cfg(test)]
@@ -188,6 +192,15 @@ mod tests {
         assert!(
             gate.allow(7, "第 1 项，共 5 项", AccessibleAnnouncementPriority::Low, now + Duration::from_millis(300)),
             "去重窗过后放行"
+        );
+    }
+
+    /// 尾缘补播依赖 LOW_HOST_THROTTLE < DEDUP_WINDOW：前者过了节流窗、后者仍拦同文案。
+    #[test]
+    fn low_throttle_window_is_smaller_than_dedup_window() {
+        assert!(
+            LOW_HOST_THROTTLE < DEDUP_WINDOW,
+            "LOW_HOST_THROTTLE({LOW_HOST_THROTTLE:?}) 必须小于 DEDUP_WINDOW({DEDUP_WINDOW:?})，否则尾缘补播会重复"
         );
     }
 

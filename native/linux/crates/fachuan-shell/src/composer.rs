@@ -92,6 +92,9 @@ pub struct ComposerInner {
     status_spinner_timer: Cell<Option<glib::SourceId>>,
     /// `@` 候选序数播报的尾缘补播定时器（长按方向键松手后补播最终项，UX-241）。
     mention_announce_timer: Cell<Option<glib::SourceId>>,
+    /// 上一次真的播出去过的序数 (0-based 高亮, 候选数)：尾缘补播据此避免重复念同一句
+    /// （250ms 内若有 Medium/High 刷新去重槽，单靠 300ms 去重拦不住，UX-241c）。
+    mention_announce_last: Cell<Option<(usize, usize)>>,
     /// `@` 浮层里当前键盘高亮的候选下标。
     mention_highlight: Cell<usize>,
     updating: Cell<bool>,
@@ -321,6 +324,7 @@ impl Composer {
                 mention_debounce: Cell::new(None),
                 status_spinner_timer: Cell::new(None),
                 mention_announce_timer: Cell::new(None),
+                mention_announce_last: Cell::new(None),
                 mention_highlight: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
@@ -854,11 +858,14 @@ impl Composer {
         // 文案用口语化的「第 N 项，共 M 项」：中文读屏不会把「/」念成「斜杠」（UX-222）。
         // 仅高亮真的变化且多候选时播：按住方向键的连发与单候选不灌读屏（UX-110e）。
         if next != previous && buttons.len() > 1 {
-            crate::a11y::announce_status(
+            let spoken = crate::a11y::announce_status(
                 &self.input_view,
                 &format!("第 {} 项，共 {} 项", next + 1, buttons.len()),
                 gtk4::AccessibleAnnouncementPriority::Low,
             );
+            if spoken {
+                self.mention_announce_last.set(Some((next, buttons.len())));
+            }
             // 前缘被 250ms 节流拦下时读屏会停在旧序号：排尾缘补播，松手后念最终项。
             self.schedule_mention_announce(next, buttons.len());
         }
@@ -993,12 +1000,13 @@ impl Composer {
     }
 
     /// 取消还在等待的 `@` 去抖计时器（重复输入、离开 token、关闭浮层时）。
-    /// 顺手撤掉挂起的序数尾缘补播：收合/换稿后不该再念过期序号（UX-241）。
+    /// 顺手撤掉挂起的序数尾缘补播并清掉「已播序号」记录：收合/换稿后不该再念过期序号（UX-241）。
     fn cancel_mention_debounce(&self) {
         if let Some(source) = self.mention_debounce.take() {
             source.remove();
         }
         self.cancel_mention_announce();
+        self.mention_announce_last.set(None);
     }
 
     /// 取消待触发的 `@` 序数尾缘补播定时器。
@@ -1010,8 +1018,11 @@ impl Composer {
 
     /// 序数播报尾缘补播：长按方向键时 `a11y::announce_status` 的 Low 同宿主节流只放行
     /// 前缘（每 250ms 一条），松手后可能停在过期序号；这里在最后一次移动 250ms 后
-    /// 若高亮未再变化则补播最终项（review/UX-241 中-1）。同文案仍会被 300ms 去重拦下，
-    /// 不会与前缘播报重复。
+    /// 若高亮未再变化则补播最终项（review/UX-241 中-1）。
+    ///
+    /// 去重不靠隐式前提：前缘真的播出去过（`announce_status` 返回 true）就记在
+    /// `mention_announce_last`，补播前发现同一 `(highlight, total)` 已念过直接跳过——
+    /// 即便这 250ms 内有 Medium/High 刷新了 a11y 的去重槽也不会重复念（UX-241c）。
     fn schedule_mention_announce(&self, highlight: usize, total: usize) {
         self.cancel_mention_announce();
         let weak = Rc::downgrade(&self.inner);
@@ -1030,14 +1041,18 @@ impl Composer {
                 if buttons <= 1
                     || buttons != total
                     || composer.mention_highlight.get() != highlight
+                    || composer.mention_announce_last.get() == Some((highlight, buttons))
                 {
                     return;
                 }
-                crate::a11y::announce_status(
+                let spoken = crate::a11y::announce_status(
                     &composer.input_view,
                     &format!("第 {} 项，共 {} 项", highlight + 1, buttons),
                     gtk4::AccessibleAnnouncementPriority::Low,
                 );
+                if spoken {
+                    composer.mention_announce_last.set(Some((highlight, buttons)));
+                }
             },
         );
         self.mention_announce_timer.set(Some(source));
