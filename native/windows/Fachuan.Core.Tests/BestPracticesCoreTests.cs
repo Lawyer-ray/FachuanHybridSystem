@@ -183,8 +183,9 @@ public class BestPracticesCoreTests
         {
             await Task.Delay(10);
         }
-        // tool_call and tool_result must raise Messages (not get swallowed into StreamTick).
-        Assert.True(events.Count(e => e == StoreEvent.Messages) >= 3);
+        // Send commit + done each raise Messages; tool_call/tool_result coalesce into the 33ms
+        // tick (w29 M3) so a pure tool burst yields 2 Messages events instead of one per event.
+        Assert.True(events.Count(e => e == StoreEvent.Messages) >= 2);
         Assert.Contains(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool && m.ToolName == "read_case");
         if (File.Exists(draftPath)) File.Delete(draftPath);
     }

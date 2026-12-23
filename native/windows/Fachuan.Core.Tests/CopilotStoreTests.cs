@@ -32,6 +32,44 @@ public class CopilotStoreTests
         Assert.True(condition(), "condition not met in time");
     }
 
+    /// <summary>Runs Posted callbacks inline on the posting thread, preserving Raise() order deterministically.</summary>
+    private sealed class InlineSyncContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => d(state);
+        public override void Send(SendOrPostCallback d, object? state) => d(state);
+    }
+
+    private static (CopilotStore Store, FakeCopilotApi Api, List<StoreEvent> Events) MakeWithSync()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var events = new List<StoreEvent>();
+        var prev = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new InlineSyncContext());
+        CopilotStore store;
+        try
+        {
+            store = new CopilotStore(api, auth);
+            store.Changed += e => { lock (events) events.Add(e); };
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(prev);
+        }
+        return (store, api, events);
+    }
+
+    private static int CountOf(List<StoreEvent> events, StoreEvent evt)
+    {
+        lock (events) return events.Count(e => e == evt);
+    }
+
+    private static List<StoreEvent> Snapshot(List<StoreEvent> events)
+    {
+        lock (events) return events.ToList();
+    }
+
     [Fact]
     public async Task LoadSessionsPopulatesList()
     {
@@ -1108,5 +1146,165 @@ public class CopilotStoreTests
             Assert.Null(store.ContextUsedTokens);
             Assert.Null(store.ContextTotalTokens);
         }
+    }
+
+    [Fact]
+    public async Task ToolBurstCoalescesMessagesIntoAtMostThreeEvents()
+    {
+        var (store, api, events) = MakeWithSync();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "工具" });
+        for (var i = 0; i < 10; i++)
+        {
+            var callId = $"tc-{i}";
+            api.Stream.Add(Frame("tool_call", e => { e.ToolCallId = callId; e.Name = "read_case"; }));
+            api.Stream.Add(Frame("tool_result", e => { e.ToolCallId = callId; e.Result = "ok-" + i; }));
+            api.Stream.Add(Frame("delta", e => e.Content = "x"));
+            if (i == 0)
+            {
+                api.Stream.Add(Frame("approval_request", e =>
+                {
+                    e.ApprovalId = "ap-1";
+                    e.SessionId = "s-1";
+                    e.ToolName = "rewrite";
+                }));
+            }
+        }
+        api.Stream.Add(Frame("done", e => { e.MessageId = 77; e.FinishReason = "ok"; }));
+        await store.SelectSessionAsync("s-1");
+        lock (events) events.Clear();
+
+        Assert.True(await store.SendAsync("查十个工具"));
+        await WaitUntil(() => !store.IsStreaming && store.Messages.Any(m => m.ServerId == 77));
+        await Task.Delay(80); // let any trailing 33ms timer tick fire: it must not raise a 4th Messages
+
+        Assert.InRange(CountOf(events, StoreEvent.Messages), 2, 3); // Send commit + <=1 coalesced tick + done
+        Assert.Equal(1, CountOf(events, StoreEvent.Approvals)); // approvals stay immediate, never coalesced
+        Assert.Single(store.Approvals);
+        var snapshot = store.GetMessagesSnapshot();
+        Assert.Equal(12, snapshot.Count); // user + assistant + 10 tool rows
+        var tools = snapshot.Where(m => m.Role == MessageRole.Tool).ToList();
+        Assert.Equal(10, tools.Count);
+        for (var i = 0; i < 10; i++)
+        {
+            var tool = Assert.Single(tools, t => t.ToolCallId == $"tc-{i}");
+            Assert.Equal("read_case", tool.ToolName);
+            Assert.Equal("ok-" + i, tool.Content);
+            Assert.Equal(ToolState.Ok, tool.ToolState);
+        }
+        store.Dispose();
+    }
+
+    [Fact]
+    public async Task PureToolStreamWithoutDeltaFlushesMessagesOnTick()
+    {
+        var (store, api, events) = MakeWithSync();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Stream.Add(Frame("tool_call", e => { e.ToolCallId = "tc-1"; e.Name = "read_case"; }));
+        api.Stream.Add(Frame("tool_result", e => { e.ToolCallId = "tc-1"; e.Result = "ok"; }));
+        api.Stream.Add(Frame("done", e => { e.MessageId = 5; e.FinishReason = "ok"; }));
+        // Park the stream right before done: no delta frame ever arrives, so only the 33ms tick
+        // can deliver the tool row to the UI.
+        api.FrameHook = async (frame, _) =>
+        {
+            if (frame.Event.EventType == "done") await release.Task;
+        };
+        await store.SelectSessionAsync("s-1");
+        lock (events) events.Clear();
+
+        Assert.True(await store.SendAsync("先调工具"));
+        await WaitUntil(() => CountOf(events, StoreEvent.Messages) >= 2);
+        Assert.True(store.IsStreaming);
+        Assert.Contains(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool && m.ToolCallId == "tc-1");
+        release.SetResult();
+        await WaitUntil(() => !store.IsStreaming);
+        await Task.Delay(80);
+
+        Assert.InRange(CountOf(events, StoreEvent.Messages), 2, 3);
+        var tool = Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool);
+        Assert.Equal("ok", tool.Content);
+        Assert.Equal(ToolState.Ok, tool.ToolState);
+        store.Dispose();
+    }
+
+    [Fact]
+    public async Task StopWithPendingToolRowsFlushesOnceAndTrailingTimerIsHarmless()
+    {
+        var (store, api, events) = MakeWithSync();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("tool_call", e => { e.ToolCallId = "tc-9"; e.Name = "read_case"; }));
+        api.Stream.Add(Frame("tool_result", e => { e.ToolCallId = "tc-9"; e.Result = "cancelled-ok"; }));
+        api.Stream.Add(Frame("done", e => e.MessageId = 9));
+        api.FrameHook = async (frame, ct) =>
+        {
+            if (frame.Event.EventType == "done") await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        };
+        await store.SelectSessionAsync("s-1");
+        lock (events) events.Clear();
+
+        Assert.True(await store.SendAsync("x"));
+        await WaitUntil(() => store.GetMessagesSnapshot().Any(m => m.Role == MessageRole.Tool && m.Content == "cancelled-ok"));
+        await store.StopAsync();
+        await WaitUntil(() => !store.IsStreaming);
+        await Task.Delay(80); // the still-armed timer may fire StreamTick, never a second Messages
+
+        var seq = Snapshot(events);
+        Assert.Equal(2, seq.Count(e => e == StoreEvent.Messages)); // Send commit + exactly one final flush
+        Assert.Contains(StoreEvent.StreamFinished, seq);
+        var tool = Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool);
+        Assert.Equal(ToolState.Ok, tool.ToolState);
+        Assert.False(tool.Streaming);
+        store.Dispose();
+    }
+
+    [Fact]
+    public async Task DisposeWithPendingToolTickRaisesNothingAfterDispose()
+    {
+        var (store, api, events) = MakeWithSync();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.Stream.Add(Frame("tool_call", e => { e.ToolCallId = "d1"; e.Name = "read"; }));
+        api.Stream.Add(Frame("done", e => e.MessageId = 1));
+        api.FrameHook = async (frame, _) =>
+        {
+            if (frame.Event.EventType == "done") await release.Task;
+        };
+        await store.SelectSessionAsync("s-1");
+        lock (events) events.Clear();
+
+        Assert.True(await store.SendAsync("x"));
+        await WaitUntil(() => store.GetMessagesSnapshot().Any(m => m.Role == MessageRole.Tool));
+        store.Dispose();
+        var atDispose = Snapshot(events).Count;
+        release.SetResult();
+        await Task.Delay(80);
+
+        Assert.Equal(atDispose, Snapshot(events).Count);
+    }
+
+    [Fact]
+    public async Task ErrorFrameWithPendingToolRowsFlushesMessagesBeforeError()
+    {
+        var (store, api, events) = MakeWithSync();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Stream.Add(Frame("tool_call", e => { e.ToolCallId = "tc-e"; e.Name = "read_case"; }));
+        api.Stream.Add(Frame("tool_result", e => { e.ToolCallId = "tc-e"; e.Result = "partial"; }));
+        api.Stream.Add(Frame("error"));
+        await store.SelectSessionAsync("s-1");
+        lock (events) events.Clear();
+
+        Assert.True(await store.SendAsync("x"));
+        await WaitUntil(() => !store.IsStreaming);
+        await Task.Delay(80);
+
+        var seq = Snapshot(events);
+        Assert.Equal(2, seq.Count(e => e == StoreEvent.Messages)); // Send commit + error-frame row flush
+        Assert.Contains(StoreEvent.Error, seq);
+        Assert.True(seq.IndexOf(StoreEvent.Error) > seq.IndexOf(StoreEvent.Messages));
+        Assert.Contains(StoreEvent.StreamFinished, seq);
+        var tool = Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Tool);
+        Assert.Equal("partial", tool.Content);
+        Assert.True(Assert.Single(store.GetMessagesSnapshot(), m => m.Role == MessageRole.Assistant).Failed);
+        store.Dispose();
     }
 }

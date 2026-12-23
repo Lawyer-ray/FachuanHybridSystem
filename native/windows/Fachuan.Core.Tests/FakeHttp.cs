@@ -49,6 +49,8 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public IReadOnlyList<AgentSpec>? LastAgents { get; private set; }
     public string? LastIdempotencyKey { get; private set; }
     public TaskCompletionSource? StreamGate { get; set; }
+    /// <summary>Optional per-frame async hook (runs before the frame is yielded); used to park a stream mid-turn.</summary>
+    public Func<SseFrame, CancellationToken, Task>? FrameHook { get; set; }
     public Exception? StreamError { get; set; }
     public Exception? AbortError { get; set; }
 
@@ -145,6 +147,7 @@ internal sealed class FakeCopilotApi : ICopilotApi
         foreach (var frame in Stream)
         {
             ct.ThrowIfCancellationRequested();
+            if (FrameHook != null) await FrameHook(frame, ct);
             yield return frame;
             await Task.Yield();
         }

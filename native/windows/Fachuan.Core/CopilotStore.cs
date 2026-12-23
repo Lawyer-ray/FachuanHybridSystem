@@ -40,6 +40,7 @@ public sealed class CopilotStore : IDisposable
     public event Action<Exception>? PumpFaulted;
     private long _streamGeneration;
     private int _tickPending;
+    private int _rowsDirty;
     private System.Threading.Timer? _tickTimer;
     private long _sessionsRequest;
     private long _historyRequest;
@@ -55,16 +56,20 @@ public sealed class CopilotStore : IDisposable
         DraftText = _drafts.Get(null);
         _tickTimer = new System.Threading.Timer(_ =>
         {
-            if (Interlocked.Exchange(ref _tickPending, 0) != 0)
-            {
-                Raise(StoreEvent.StreamTick);
-            }
+            if (_disposed) return;
+            // Tool rows first (full Messages refresh), then the streaming bubble tick, so the
+            // FIFO UI dispatch rebuilds rows before patching the bubble on the same frame.
+            var rows = Interlocked.Exchange(ref _rowsDirty, 0) != 0;
+            var tick = Interlocked.Exchange(ref _tickPending, 0) != 0;
+            if (rows) Raise(StoreEvent.Messages);
+            if (tick) Raise(StoreEvent.StreamTick);
         }, null, Timeout.Infinite, Timeout.Infinite);
     }
 
     /// <summary>
-    /// Coalesce streaming updates: at most one StreamTick per 33ms (30fps), matching the macOS
-    /// RunRegistry 33ms flush. The last delta always flushes because the timer fires after it.
+    /// Coalesce streaming updates and tool-row refreshes: at most one tick per 33ms (30fps),
+    /// matching the macOS RunRegistry 33ms flush. The last delta/tool row always flushes because
+    /// the timer fires after it.
     /// </summary>
     private void RaiseStreamTick()
     {
@@ -404,6 +409,7 @@ public sealed class CopilotStore : IDisposable
                 orphan = Volatile.Read(ref _streamCts);
                 Volatile.Write(ref _streamCts, null);
                 IsStreaming = false;
+                Interlocked.Exchange(ref _rowsDirty, 0);
             }
             ActiveSessionId = sessionId;
             Messages = new List<CopilotMessage>();
@@ -625,6 +631,7 @@ public sealed class CopilotStore : IDisposable
                     orphan = Volatile.Read(ref _streamCts);
                     Volatile.Write(ref _streamCts, null);
                     IsStreaming = false;
+                    Interlocked.Exchange(ref _rowsDirty, 0);
                     nextId = Sessions.FirstOrDefault()?.SessionId;
                     ActiveSessionId = nextId;
                     Messages = new List<CopilotMessage>();
@@ -978,6 +985,7 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = true;
                 LastTurnOutcome = "";
                 ResetTurnUsage();
+                Interlocked.Exchange(ref _rowsDirty, 0);
                 generation = Interlocked.Increment(ref _streamGeneration);
                 cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 Volatile.Write(ref _streamCts, cts);
@@ -1056,11 +1064,19 @@ public sealed class CopilotStore : IDisposable
     /// Commits the end of a pump under the same lock snapshot checks use. A stale pump (session
     /// switched, replaced or store disposed) must not clear the new stream's flags or CTS.
     /// </summary>
-    private bool FinishStream(long generation, string sessionId, CancellationTokenSource cts)
+    private bool FinishStream(long generation, string sessionId, CancellationTokenSource cts, out bool rowsDirty)
     {
         lock (_lock)
         {
-            if (!IsCurrentStreamLocked(generation, sessionId)) return false;
+            if (!IsCurrentStreamLocked(generation, sessionId))
+            {
+                rowsDirty = false;
+                return false;
+            }
+            // Flush (and clear) any tool-row refresh still waiting on the 33ms tick: cancel / EOF
+            // without done must not drop the final tool rows or leave a later timer rebuild.
+            rowsDirty = Interlocked.Exchange(ref _rowsDirty, 0) != 0;
+            Interlocked.Exchange(ref _tickPending, 0); // suppress the trailing StreamTick too
             // An error frame (Failed=true) without a trailing done leaves LastTurnOutcome empty;
             // don't misreport it as "cancelled".
             if (LastTurnOutcome.Length == 0)
@@ -1129,8 +1145,11 @@ public sealed class CopilotStore : IDisposable
         {
             cts.Dispose();
             // done frame already raised Messages; only raise StreamFinished here to avoid a
-            // duplicate full rebuild at the end of every turn.
-            if (FinishStream(generation, sessionId, cts)) Raise(StoreEvent.StreamFinished);
+            // duplicate full rebuild at the end of every turn. If tool rows were still waiting
+            // on the 33ms tick (cancel/EOF without done), flush their Messages now.
+            var finished = FinishStream(generation, sessionId, cts, out var rowsDirty);
+            if (finished && rowsDirty) Raise(StoreEvent.Messages);
+            if (finished) Raise(StoreEvent.StreamFinished);
         }
     }
 
@@ -1144,6 +1163,7 @@ public sealed class CopilotStore : IDisposable
     {
         var evt = frame.Event;
         var raiseTick = false;
+        var raiseRows = false;
         StoreEvent? raise = null;
         var refreshSessionsAfterRaise = false;
         lock (_lock)
@@ -1190,9 +1210,11 @@ public sealed class CopilotStore : IDisposable
                 case "tool_call":
                 case "tool_result":
                 case "tool_cancelled":
-                    // Tool messages add or update rows outside the assistant text body;
-                    // raise Messages so live tool cards appear immediately during streaming.
-                    raise = StoreEvent.Messages;
+                    // Tool rows add or update rows outside the assistant text body; coalesce the
+                    // full Messages refresh into the 33ms tick so a burst of tool events triggers
+                    // one RenderMessages instead of one per event (w28 M3).
+                    Interlocked.Exchange(ref _rowsDirty, 1);
+                    raiseTick = true;
                     break;
                 case "approval_request":
                     raise = StoreEvent.Approvals;
@@ -1201,10 +1223,15 @@ public sealed class CopilotStore : IDisposable
                     raise = StoreEvent.Questions;
                     break;
                 case "done":
+                    // Terminal frame carries the final transcript including every tool row:
+                    // absorb any pending coalesced row refresh so a late timer cannot raise a
+                    // second full Messages rebuild after done.
+                    Interlocked.Exchange(ref _rowsDirty, 0);
                     raise = StoreEvent.Messages;
                     refreshSessionsAfterRaise = true;
                     break;
                 case "error":
+                    if (Interlocked.Exchange(ref _rowsDirty, 0) != 0) raiseRows = true;
                     raise = StoreEvent.Error;
                     break;
                 case "meta":
@@ -1217,6 +1244,7 @@ public sealed class CopilotStore : IDisposable
                     break;
             }
         }
+        if (raiseRows) Raise(StoreEvent.Messages);
         if (raiseTick) RaiseStreamTick();
         if (raise is { } r) Raise(r);
         if (refreshSessionsAfterRaise) _ = RefreshSessionsQuietAsync();
@@ -1292,6 +1320,7 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = true;
                 LastTurnOutcome = "";
                 ResetTurnUsage();
+                Interlocked.Exchange(ref _rowsDirty, 0);
                 generation = Interlocked.Increment(ref _streamGeneration);
                 Volatile.Write(ref _streamCts, cts);
             }
@@ -1358,7 +1387,9 @@ public sealed class CopilotStore : IDisposable
         finally
         {
             cts.Dispose();
-            if (FinishStream(generation, sessionId, cts)) Raise(StoreEvent.StreamFinished);
+            var finished = FinishStream(generation, sessionId, cts, out var rowsDirty);
+            if (finished && rowsDirty) Raise(StoreEvent.Messages);
+            if (finished) Raise(StoreEvent.StreamFinished);
         }
     }
 
@@ -1496,6 +1527,8 @@ public sealed class CopilotStore : IDisposable
             {
                 if (m.Streaming) m.SealStreamingText();
             }
+            Interlocked.Exchange(ref _rowsDirty, 0);
+            Interlocked.Exchange(ref _tickPending, 0);
             Interlocked.Increment(ref _streamGeneration);
             orphan = Volatile.Read(ref _streamCts);
             Volatile.Write(ref _streamCts, null);
