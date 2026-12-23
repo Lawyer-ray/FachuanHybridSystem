@@ -150,11 +150,29 @@ public static class ErrorClassifier
         // whole "HTTP", "HTTPS" or "HTTP/1.1" form; it must *start* with "http" to count.
         static bool PrecededByHttp(string message, int digitStart)
         {
+            // A digit inside the version token itself ("HTTP/1.1") is part of the protocol, not
+            // a token count: the containing token starts with "http".
+            var cs = digitStart;
+            while (cs > 0 && (char.IsAsciiLetterOrDigit(message[cs - 1]) || message[cs - 1] is '.' or '/')) cs--;
+            var ce = digitStart + 1;
+            while (ce < message.Length && (char.IsAsciiLetterOrDigit(message[ce]) || message[ce] is '.' or '/')) ce++;
+            if (message.AsSpan(cs, ce - cs).StartsWith("http", StringComparison.OrdinalIgnoreCase)) return true;
+
             var k = digitStart - 1;
             while (k >= 0 && message[k] == ' ') k--;
             var end = k + 1;
             while (k >= 0 && (char.IsAsciiLetterOrDigit(message[k]) || message[k] is '.' or '/')) k--;
             var token = message.AsSpan(k + 1, end - k - 1);
+            // Strip an HTTP-version suffix ("HTTP/1.1" → "HTTP") so the method word survives.
+            var slash = token.LastIndexOf('/');
+            if (slash >= 0 && slash + 1 < token.Length && char.IsAsciiDigit(token[slash + 1]))
+            {
+                token = token[..slash];
+            }
+            // For path-like prefixes ("x/http", "/HTTP") judge the final segment only, matching
+            // the old letter-only backtrack that treated "http" after a separator as the method.
+            var lastSlash = token.LastIndexOf('/');
+            if (lastSlash >= 0) token = token[(lastSlash + 1)..];
             return token.StartsWith("http", StringComparison.OrdinalIgnoreCase);
         }
     }
