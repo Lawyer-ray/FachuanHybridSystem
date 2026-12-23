@@ -248,3 +248,107 @@ public class W34ReproLoadOlderTests
         Assert.NotNull(store.LastError);
     }
 }
+
+public class W36DeleteAndCorruptDraftTests
+{
+    private static (CopilotStore Store, FakeCopilotApi Api) Make()
+    {
+        var api = new FakeCopilotApi();
+        var auth = new AuthManager("http://x/api/v1", new MemoryCredentialStore(),
+            new HttpClient(new FakeHttp((_, _) => FakeHttp.Json(404, "{}"))));
+        var prev = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(null);
+        try { return (new CopilotStore(api, auth), api); }
+        finally { SynchronizationContext.SetSynchronizationContext(prev); }
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, int timeoutMs = 3000)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        Assert.True(condition(), "condition not met in time");
+    }
+
+    /// <summary>
+    /// w36-review P2-1: deleting the last active session while Select is in flight must clear the
+    /// loading flags and drop the stale continuation (success AND failure paths).
+    /// </summary>
+    [Fact]
+    public async Task Delete_LastActiveSession_WhileSelectInFlight_ClearsLoadingAndDropsStale()
+    {
+        foreach (var failLate in new[] { false, true })
+        {
+            var (store, api) = Make();
+            api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            api.HistoryGates["s-1"] = gate;
+            api.HistoryBySession["s-1"] = new List<AgentHistoryMessage>
+            {
+                new() { MessageId = 1, Role = "user", Content = "旧会话" },
+            };
+            await store.LoadSessionsAsync();
+
+            var select = store.SelectSessionAsync("s-1");
+            await WaitUntil(() => { lock (api.HistoryCalls) return api.HistoryCalls.Contains("s-1"); });
+            await store.DeleteSessionAsync("s-1");
+
+            Assert.Null(store.ActiveSessionId);
+            Assert.False(store.IsLoadingHistory);
+            Assert.True(store.HasMoreHistory);
+            Assert.Empty(store.GetMessagesSnapshot());
+
+            if (failLate) api.HistoryErrors["s-1"] = FachuanException.Http(500, "boom");
+            gate.TrySetResult();
+            await select;
+
+            Assert.Null(store.ActiveSessionId);
+            Assert.False(store.IsLoadingHistory);
+            Assert.Empty(store.GetMessagesSnapshot());
+            Assert.Null(store.LastError); // stale failure must not pop an error bar
+            store.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// w36-review P2-1: corrupt JSON + backup failure (read-only directory) must not overwrite the
+    /// un-backed-up file; after the directory is writable again the backup is retried and succeeds.
+    /// </summary>
+    [Fact]
+    public void DraftStorage_CorruptBackupFailure_DoesNotOverwrite_ThenRecovers()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        var dir = Path.Combine(Path.GetTempPath(), "w36draft-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "drafts.json");
+        File.WriteAllText(path, "{bad");
+        try
+        {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            var store = new DraftStorage(path);
+            Assert.Equal("", store.Get("a"));
+            store.Set("c", "丙");
+            Assert.Equal("{bad", File.ReadAllText(path));
+            Assert.Single(Directory.GetFiles(dir)); // no backup, no tmp
+
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            store.Set("d", "丁");
+            var backups = Directory.GetFiles(dir, "*.corrupt-*");
+            Assert.Single(backups);
+            Assert.Equal("{bad", File.ReadAllText(backups[0]));
+            // JsonSerializer escapes non-ASCII (\u4E01), so verify through a fresh reader instead
+            // of grepping the raw file for 丁.
+            var reread = new DraftStorage(path);
+            Assert.Equal("丁", reread.Get("d"));
+            Assert.Equal("丙", reread.Get("c"));
+        }
+        finally
+        {
+            try { File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); } catch { }
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+}
