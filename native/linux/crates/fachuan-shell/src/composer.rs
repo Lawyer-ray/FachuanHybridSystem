@@ -1178,7 +1178,7 @@ impl Composer {
         let token = self.mention_token.borrow().clone();
         let insert = mention_insert_token(candidate);
         let (next, cursor_utf16) = match token {
-            Some(token) => Mention::insert(&text, &token, &insert),
+            Some(ref token) => Mention::insert(&text, token, &insert),
             None => {
                 let next = format!("{text}{insert} ");
                 (
@@ -1187,11 +1187,17 @@ impl Composer {
                 )
             }
         };
+        // 先校验并入 store，成功后才改正文（UX-242，review/UX-240 低-2）：原来的顺序
+        // 在 add_mention 校验失败 / store 拒绝早退时，输入框已换成 `@label ` 却没有对应的
+        // 提及 chip（发送时引用块丢失、重启后正文与提及不一致）。
+        let stored = self.add_mention(candidate);
+        if !stored {
+            self.cancel_mention_debounce();
+            self.mention_popover.popdown();
+            self.mention_token.replace(None);
+            return;
+        }
         self.set_text(&next);
-        // 程序化 set_text 不触发 on_text_changed；此处先补排一次，免得 add_mention 校验失败/
-        // store 拒绝早退时，输入框已换成 `@label ` 但没有任何定时器覆盖，崩溃即丢（UX-240，
-        // review/UX-239 低-1）。成功路径 add_mention 再排一次是幂等的（先 cancel 再 re-arm）。
-        (self.callbacks.on_text_edited)();
         let buffer = self.input_view.buffer();
         let mut iter = buffer.start_iter();
         let mut consumed = 0usize;
@@ -1203,7 +1209,6 @@ impl Composer {
         self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.mention_token.replace(None);
-        self.add_mention(candidate);
         (self.callbacks.on_pick_mention)(candidate.clone());
         self.input_view.grab_focus();
         self.adjust_input_height();
@@ -1320,28 +1325,30 @@ impl Composer {
             scope,
             Rc::new(move |candidate| {
                 if let Some(inner) = weak.upgrade() {
-                    Composer { inner }.add_mention(&candidate);
+                    let _ = Composer { inner }.add_mention(&candidate);
                 }
             }),
         );
     }
 
-    fn add_mention(&self, candidate: &MentionCandidate) {
+    /// 校验并入 store；返回是否真的加入（校验失败 / store 拒绝时返回 false 并提示）。
+    fn add_mention(&self, candidate: &MentionCandidate) -> bool {
         let scope = self.state.borrow().selected_scope.clone();
         if let Some(issue) = Mention::validation_issue(candidate, Some(&scope)) {
             (self.callbacks.on_notice)(issue);
-            return;
+            return false;
         }
         let owner = self.ctx.store.draft_owner();
         if !self.ctx.store.pick_mention(candidate.clone(), &owner) {
             if let Some(error) = self.ctx.store.error_message() {
                 (self.callbacks.on_notice)(error);
             }
-            return;
+            return false;
         }
         (self.callbacks.on_changed)();
         // pick_mention 走程序化 set_text（不触发 on_text_changed），正文与提及都得靠这里排自动保存（UX-237）。
         (self.callbacks.on_text_edited)();
+        true
     }
 
     // MARK: - State refresh
