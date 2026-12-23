@@ -360,6 +360,7 @@ impl BotTab {
             on_select_local_draft: weak_cb(&slot, |bot, key: fachuan_core::draft::DraftKey| {
                 bot.select_local_draft(key)
             }),
+            on_preview: weak_cb0(&slot, BotTab::preview_draft),
         };
         let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
 
@@ -1190,14 +1191,16 @@ impl BotTab {
             .unwrap_or_else(|| state.selected_scope.clone())
     }
 
-    fn send_draft(&self) {
+    /// 把输入框正文与底部选项同步进 store，返回本次发送的 intent。
+    /// 发送与预览共用同一份同步逻辑（UX-249，对齐 Apple 的 send intent）。
+    fn prepare_send_intent(&self) -> Option<fachuan_core::draft::SendIntent> {
         let text = self.composer.text().trim().to_string();
         if text.is_empty() {
-            return;
+            return None;
         }
         if self.ctx.store.is_streaming() {
             self.show_notice("正在生成中，请等待完成或停止");
-            return;
+            return None;
         }
         let draft_state = self.state.borrow().draft.clone();
         let owner = self.ctx.store.draft_owner();
@@ -1228,7 +1231,13 @@ impl BotTab {
         } else {
             fachuan_core::draft::SendMode::Message
         };
-        let intent = self.ctx.store.intent(Some(mode));
+        Some(self.ctx.store.intent(Some(mode)))
+    }
+
+    fn send_draft(&self) {
+        let Some(intent) = self.prepare_send_intent() else {
+            return;
+        };
         let ok = self.ctx.store.submit_send(intent);
         if ok {
             // 发送成功：清空输入框并取消挂起的自动保存定时器。否则 1.5s 后它会把 "" 写回 store，
@@ -1239,6 +1248,37 @@ impl BotTab {
         } else if let Some(error) = self.ctx.store.error_message() {
             self.show_notice(error);
         }
+    }
+
+    /// 打开发送预览弹层（对齐 Apple `onPreview` → `SendReview`，UX-249）：
+    /// 先 `preview_send` 冻结快照，点「确认发送」才走 `confirm_send`（会再校验草稿未变）。
+    fn preview_draft(&self) {
+        let Some(intent) = self.prepare_send_intent() else {
+            return;
+        };
+        let Some(snapshot) = self.ctx.store.preview_send(intent) else {
+            if let Some(error) = self.ctx.store.error_message() {
+                self.show_notice(error);
+            }
+            return;
+        };
+        let store = self.ctx.store.clone();
+        let weak = Rc::downgrade(&self.inner);
+        let snapshot_for_confirm = snapshot.clone();
+        dialogs::send_preview_dialog(&self.window, &snapshot, move || {
+            let ok = store.confirm_send(&snapshot_for_confirm);
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let bot = BotTab { inner };
+            if ok {
+                bot.cancel_draft_autosave();
+                bot.composer.clear_text();
+                bot.refresh_ui();
+            } else if let Some(error) = store.error_message() {
+                bot.show_notice(error);
+            }
+        });
     }
 
     fn steer(&self, text: String, follow_up: bool) {

@@ -626,6 +626,160 @@ pub fn error_details_dialog(
     dialog.present(parent.as_ref());
 }
 
+/// 发送预览的「方式」文案（对齐 Apple `SendReview.mode`，UX-249）。
+fn send_mode_label(mode: fachuan_core::draft::SendMode) -> &'static str {
+    use fachuan_core::draft::SendMode;
+    match mode {
+        SendMode::Message => "普通发送",
+        SendMode::Background => "后台任务",
+        SendMode::Steer => "插话",
+        SendMode::FollowUp => "结束后追问",
+    }
+}
+
+/// 发送预览弹层（对齐 Apple `SendReview`，UX-249）：展示这次要发的范围、正文、选段与材料；
+/// 点「确认发送」才真正提交——`CopilotStore::confirm_send` 会再校验内容/归属/模型没变。
+pub fn send_preview_dialog(
+    window: &libadwaita::ApplicationWindow,
+    snapshot: &fachuan_core::draft::SendSnapshot,
+    on_confirm: impl Fn() + 'static,
+) {
+    use fachuan_core::draft::SendMode;
+
+    let dialog = libadwaita::Dialog::new();
+    dialog.set_title("预览发送");
+    dialog.set_content_width(520);
+    dialog.set_content_height(560);
+
+    let toolbar = libadwaita::ToolbarView::new();
+    toolbar.add_top_bar(&libadwaita::HeaderBar::new());
+
+    let page = libadwaita::PreferencesPage::new();
+
+    // 发送范围：方式 + 归属 +（仅普通发送）参与回答的 Agent。
+    let meta_group = libadwaita::PreferencesGroup::new();
+    meta_group.set_title("发送范围");
+    let mode_row = libadwaita::ActionRow::new();
+    mode_row.set_title("方式");
+    mode_row.set_subtitle(send_mode_label(snapshot.intent.mode));
+    meta_group.add(&mode_row);
+    let scope_row = libadwaita::ActionRow::new();
+    scope_row.set_title("归属");
+    scope_row.set_subtitle(&crate::parity::scope_label(&snapshot.scope));
+    meta_group.add(&scope_row);
+    if snapshot.intent.mode == SendMode::Message {
+        for agent in &snapshot.agents {
+            let row = libadwaita::ActionRow::new();
+            row.set_title(if agent.kind.is_empty() {
+                "Agent"
+            } else {
+                agent.kind.as_str()
+            });
+            let detail = [
+                agent.model.as_deref(),
+                agent.thinking_level.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            if !detail.is_empty() {
+                row.set_subtitle(&detail);
+            }
+            meta_group.add(&row);
+        }
+    }
+    page.add(&meta_group);
+
+    // 正文：可选中、不限行数（长正文也不截断）。
+    let body_group = libadwaita::PreferencesGroup::new();
+    body_group.set_title("正文");
+    let body = snapshot.text();
+    let body_row = libadwaita::ActionRow::new();
+    body_row.set_title("内容");
+    body_row.set_subtitle(if body.is_empty() { "（无正文）" } else { body.as_str() });
+    body_row.set_subtitle_selectable(true);
+    body_row.set_subtitle_lines(0);
+    body_group.add(&body_row);
+    page.add(&body_group);
+
+    // 选段（若有）。
+    if let Some(quote) = &snapshot.draft.quote {
+        let quote_group = libadwaita::PreferencesGroup::new();
+        quote_group.set_title("选段");
+        let row = libadwaita::ActionRow::new();
+        row.set_title(if quote.subpath.is_empty() {
+            quote.name.as_str()
+        } else {
+            quote.subpath.as_str()
+        });
+        row.set_subtitle(&quote.text);
+        row.set_subtitle_selectable(true);
+        row.set_subtitle_lines(0);
+        quote_group.add(&row);
+        page.add(&quote_group);
+    }
+
+    // 材料（@ 提及 + 附件）：附件需重新选择时明确标出。
+    if snapshot.draft.has_materials() {
+        let materials_group = libadwaita::PreferencesGroup::new();
+        materials_group.set_title("材料");
+        for mention in &snapshot.draft.mentions {
+            let row = libadwaita::ActionRow::new();
+            row.set_title(&format!("@{}", mention.label));
+            if let Some(subpath) = mention.subpath.as_deref().filter(|value| *value != "." && !value.is_empty()) {
+                row.set_subtitle(subpath);
+            }
+            materials_group.add(&row);
+        }
+        for file in &snapshot.draft.attachments {
+            let row = libadwaita::ActionRow::new();
+            row.set_title(&file.filename);
+            if file.needs_reselection() {
+                row.set_subtitle("需重新选择");
+            } else if !file.mime.is_empty() {
+                row.set_subtitle(&file.mime);
+            }
+            materials_group.add(&row);
+        }
+        page.add(&materials_group);
+    }
+
+    let root = gtk4::Box::new(Orientation::Vertical, 0);
+    let button_row = gtk4::Box::new(Orientation::Horizontal, 8);
+    button_row.set_halign(Align::End);
+    button_row.set_margin_top(6);
+    button_row.set_margin_bottom(12);
+    button_row.set_margin_start(12);
+    button_row.set_margin_end(12);
+    let close_button = gtk4::Button::with_label("关闭");
+    let confirm_button = gtk4::Button::with_label("确认发送");
+    confirm_button.add_css_class("suggested-action");
+    button_row.append(&close_button);
+    button_row.append(&confirm_button);
+    root.append(&page);
+    root.append(&button_row);
+    toolbar.set_content(Some(&root));
+    dialog.set_child(Some(&toolbar));
+
+    let on_confirm = Rc::new(on_confirm);
+    {
+        let dialog = dialog.clone();
+        close_button.connect_clicked(move |_| {
+            dialog.close();
+        });
+    }
+    {
+        let dialog = dialog.clone();
+        confirm_button.connect_clicked(move |_| {
+            dialog.close();
+            on_confirm();
+        });
+    }
+    dialog.present(Some(window));
+}
+
 /// Rename dialog (`AdwDialog`): pre-filled entry, Enter or 保存 confirms.
 pub fn rename_dialog(
     window: &libadwaita::ApplicationWindow,
@@ -836,5 +990,15 @@ mod tests {
         // 截断后恰好 400 字符 + 省略号。
         assert_eq!(cut.chars().count(), ERROR_DETAIL_MAX_CHARS + 1);
         assert!(cut.ends_with('…'));
+    }
+
+    /// 发送预览的方式文案与 Apple SendReview.mode 一致（UX-249）。
+    #[test]
+    fn send_mode_label_matches_apple_review_wording() {
+        use fachuan_core::draft::SendMode;
+        assert_eq!(send_mode_label(SendMode::Message), "普通发送");
+        assert_eq!(send_mode_label(SendMode::Background), "后台任务");
+        assert_eq!(send_mode_label(SendMode::Steer), "插话");
+        assert_eq!(send_mode_label(SendMode::FollowUp), "结束后追问");
     }
 }

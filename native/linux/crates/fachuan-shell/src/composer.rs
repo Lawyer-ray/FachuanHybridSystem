@@ -43,6 +43,8 @@ pub struct ComposerCallbacks {
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
     pub on_select_local_draft: Rc<dyn Fn(fachuan_core::draft::DraftKey)>,
+    /// 打开发送预览弹层（对齐 Apple `onPreview`，UX-249）。
+    pub on_preview: Rc<dyn Fn()>,
 }
 
 pub use fachuan_core::draft::DraftAttachment;
@@ -79,6 +81,8 @@ pub struct ComposerInner {
     thinking_dropdown: gtk4::DropDown,
     thinking_ids: RefCell<Vec<String>>,
     context_button: gtk4::Button,
+    /// 「预览」按钮：非流式且正文非空时显示（Apple `onPreview`，UX-249）。
+    preview_button: gtk4::Button,
     background_check: gtk4::CheckButton,
     attach_button: gtk4::Button,
     folder_button: gtk4::Button,
@@ -261,6 +265,11 @@ impl Composer {
         context_button.set_visible(false);
         context_button.set_tooltip_text(Some("点击压缩上下文"));
 
+        let preview_button = gtk4::Button::with_label("预览");
+        preview_button.add_css_class("flat");
+        preview_button.set_visible(false);
+        preview_button.set_tooltip_text(Some("发送前预览本次要发出的内容"));
+
         let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
 
@@ -285,6 +294,7 @@ impl Composer {
         controls.append(&spacer);
         controls.append(&follow_up_button);
         controls.append(&steer_button);
+        controls.append(&preview_button);
         controls.append(&send_button);
         composer_box.append(&controls);
         root.append(&composer_box);
@@ -340,6 +350,7 @@ impl Composer {
                 thinking_dropdown,
                 thinking_ids: RefCell::new(vec![String::new()]),
                 context_button,
+                preview_button,
                 background_check,
                 attach_button,
                 folder_button,
@@ -778,6 +789,14 @@ impl Composer {
             self.folder_button.connect_clicked(move |_| {
                 if let Some(inner) = weak.upgrade() {
                     Composer { inner }.open_folder_sheet(&window);
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&self.inner);
+            self.preview_button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    (inner.callbacks.on_preview)();
                 }
             });
         }
@@ -1487,6 +1506,9 @@ impl Composer {
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
         self.follow_up_button.set_sensitive(has_text);
+        // 预览按钮：对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`（UX-249）。
+        self.preview_button.set_visible(!streaming && has_text);
+        self.preview_button.set_sensitive(!streaming && has_text);
         self.refresh_placeholder(text, streaming);
     }
 
