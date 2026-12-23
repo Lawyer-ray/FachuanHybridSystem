@@ -1067,6 +1067,9 @@ public sealed class CopilotStore : IDisposable
                 if (msg.Streaming)
                 {
                     msg.Streaming = false;
+                    // Release the streaming StringBuilder (cancelled/error streams never see a done
+                    // frame, so without this the buffer would live as long as the message).
+                    msg.SealStreamingText();
                     // Only the assistant answer bubble carries a terminal badge: never tag tool rows.
                     if (msg.Role == MessageRole.Assistant && LastTurnOutcome is "cancelled" or "error")
                     {
