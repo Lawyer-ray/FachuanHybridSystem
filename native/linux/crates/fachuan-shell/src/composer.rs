@@ -1174,6 +1174,10 @@ impl Composer {
                     }
                 }
             }
+            // 当前案件/合同的材料排最前（对齐 Apple ComposerView 的 Mention.prioritize 调用，
+            // UX-246）：此前 core 的 prioritize 只有单测、生产路径从未调用，全局搜索出来的
+            // 「其他案件/合同」可能压在当前归属材料前面。
+            let out = Mention::prioritize(out, Some(&scope));
             // 离线 / 无权限 / 空结果的提示统一由 core 判定，避免两侧文案漂移。
             let status = Mention::menu_status(&out, false, error_text.as_deref(), &query);
             let notice = status.notice().map(str::to_string);
