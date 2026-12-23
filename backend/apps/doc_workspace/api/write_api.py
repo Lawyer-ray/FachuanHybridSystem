@@ -50,6 +50,8 @@ class DocApplySpanOut(Schema):
     rev_ids: list[int] = []
     file_url: str = ""
     mirror_to_canvas: bool = False
+    previous_seq: int = 0
+    """写入前旧内容的快照号（可回滚到它撤销本次落笔）；0 = 本次未产生快照（失败 / 仅画布）。"""
 
 
 class DocPatchIn(Schema):
@@ -98,6 +100,8 @@ class DocWriteResultOut(Schema):
     mirror_to_canvas: bool = False
     patches: list[dict[str, str]] = []
     wrote_disk: bool = True
+    previous_seq: int = 0
+    """写入前旧内容的快照号；`applied=false` / 仅画布 / 无落盘时为 0。"""
 
 
 class DocPresenceIn(Schema):
