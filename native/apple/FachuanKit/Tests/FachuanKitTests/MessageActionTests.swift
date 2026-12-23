@@ -286,6 +286,49 @@ final class MessageActionTests: XCTestCase {
         XCTAssertTrue(extended.contains("敏感导出"))
     }
 
+    // MARK: - 复制整段答复（复用导出可见性规则）
+
+    func testClipboardPayloadReusesExporterVisibilityAndPreflight() {
+        let fakeToken = "sk-" + "fake1234567890"
+        let messages = [
+            CopilotMessage(role: .user, content: "请审阅合同"),
+            CopilotMessage(
+                role: .assistant,
+                content: """
+                结论：请核对材料。
+                [已引用文件：示例合同.docx (attachment_id=att-1, subpath="1-一审/示例合同.docx")]
+                """,
+                thinking: "内部思考 token=\(fakeToken)",
+                thinkingDone: true,
+                model: "kimi-2.6"
+            ),
+        ]
+
+        let normal = SessionExporter.clipboardPayload(messages)
+        XCTAssertEqual(normal.preflight.loadedCount, 2)
+        XCTAssertEqual(normal.preflight.completeness, .partial)
+        XCTAssertFalse(normal.requiresSensitiveConfirmation)
+        XCTAssertNil(normal.preflight.sensitivityNotice)
+        XCTAssertEqual(normal.text, SessionExporter.toMarkdown(messages))
+        XCTAssertTrue(normal.text.contains("当前已加载的 2 条消息"))
+        XCTAssertTrue(normal.text.contains("partial"))
+        XCTAssertFalse(normal.text.contains("内部思考"))
+        XCTAssertFalse(normal.text.contains("attachment_id"))
+        XCTAssertFalse(normal.text.contains("1-一审/示例合同.docx"))
+
+        let plain = SessionExporter.clipboardPayload(messages, markdown: false)
+        XCTAssertEqual(plain.text, SessionExporter.toPlainText(messages))
+
+        let sensitiveOptions = SessionExportOptions(includeThinking: true, includeTools: true)
+        let sensitive = SessionExporter.clipboardPayload(messages, options: sensitiveOptions)
+        XCTAssertTrue(sensitive.requiresSensitiveConfirmation)
+        XCTAssertTrue(sensitive.preflight.sensitivityNotice?.contains("请勿外传") == true)
+        XCTAssertEqual(sensitive.text, SessionExporter.toMarkdown(messages, options: sensitiveOptions))
+        XCTAssertTrue(sensitive.text.contains("敏感导出"))
+        XCTAssertTrue(sensitive.text.contains("内部思考"))
+        XCTAssertFalse(sensitive.text.contains(fakeToken))
+    }
+
     // MARK: - 隐私字段不导出
 
     func testExportExcludesPrivacyFieldsAndRedactsToolLines() {

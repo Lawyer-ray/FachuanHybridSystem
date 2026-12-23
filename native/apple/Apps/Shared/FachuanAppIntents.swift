@@ -3,11 +3,11 @@ import Foundation
 
 /// App Intents（Siri 与系统快捷指令入口）：支持从 Spotlight / 快捷指令直接向法穿提问或打开任务中心。
 struct AskFachuanIntent: AppIntent {
-    static let title: LocalizedStringResource = "向法穿SI Copilot 提问"
-    static let description = IntentDescription("带入法律问题或待审条款并打开法穿SI Copilot。")
+    static let title: LocalizedStringResource = LocalizedStringResource("向法穿SI Copilot 提问")
+    static let description = IntentDescription(LocalizedStringResource("带入法律问题或待审条款并打开法穿SI Copilot。"))
     static let openAppWhenRun: Bool = true
 
-    @Parameter(title: "提问内容")
+    @Parameter(title: LocalizedStringResource("提问内容"))
     var prompt: String
 
     func perform() async throws -> some IntentResult {
@@ -24,8 +24,8 @@ struct AskFachuanIntent: AppIntent {
 }
 
 struct OpenTaskCenterIntent: AppIntent {
-    static let title: LocalizedStringResource = "打开法穿任务中心"
-    static let description = IntentDescription("查看待审批、进行中的检索与微信来件入卷任务。")
+    static let title: LocalizedStringResource = LocalizedStringResource("打开法穿任务中心")
+    static let description = IntentDescription(LocalizedStringResource("查看待审批、进行中的检索与微信来件入卷任务。"))
     static let openAppWhenRun: Bool = true
 
     func perform() async throws -> some IntentResult {
@@ -44,7 +44,7 @@ struct FachuanShortcuts: AppShortcutsProvider {
                 "用 \(.applicationName) 审查条款",
                 "向 \(.applicationName) 提问"
             ],
-            shortTitle: "向法穿提问",
+            shortTitle: LocalizedStringResource("向法穿提问"),
             systemImageName: "bubble.left.and.text.bubble.right"
         )
         AppShortcut(

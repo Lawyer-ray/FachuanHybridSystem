@@ -50,4 +50,44 @@ final class ChatLayoutTests: XCTestCase {
         XCTAssertEqual(decision.mode, .wide)
         XCTAssertTrue(decision.sidebarVisible)
     }
+
+    // MARK: - W23-03 单一 policy 边界
+
+    func testPolicyDerivesDockedInspectorThresholdFromSameNumbers() {
+        let policy = ChatLayoutPolicy.default
+        XCTAssertEqual(policy.sidebarMinimumWidth, 272)
+        XCTAssertEqual(policy.chatMinimumWidth, 520)
+        XCTAssertEqual(policy.inspectorMinimumWidth, 340)
+        XCTAssertEqual(policy.dockedInspectorMinimumWidth, 1134, "272 + 1 + 520 + 1 + 340")
+        XCTAssertEqual(policy.collapsedSidebarInspectorMinimumWidth, 861)
+
+        for width in [CGFloat(1112), 1132, 1133] {
+            let decision = ChatLayout.decide(width: width, sidebarPreferred: true, inspectorOpen: true)
+            XCTAssertFalse(decision.canShowInspector, "\(width) pt 放不下三栏")
+            XCTAssertTrue(decision.inspectorAsOverlay)
+        }
+        for width in [CGFloat(1134), 1164, 1165] {
+            let decision = ChatLayout.decide(width: width, sidebarPreferred: true, inspectorOpen: true)
+            XCTAssertTrue(decision.canShowInspector, "\(width) pt 放得下三栏")
+            XCTAssertFalse(decision.inspectorAsOverlay)
+            XCTAssertGreaterThanOrEqual(decision.chatWidth, policy.chatMinimumWidth)
+        }
+    }
+
+    func testCollapsedSidebarLetsInspectorDockEarlier() {
+        let docked = ChatLayout.decide(width: 900, sidebarPreferred: false, inspectorOpen: true)
+        XCTAssertEqual(docked.mode, .wide)
+        XCTAssertFalse(docked.sidebarVisible)
+        XCTAssertTrue(docked.canShowInspector, "侧栏折叠后 900 pt 可停靠 520 + 1 + 340")
+        XCTAssertGreaterThanOrEqual(docked.chatWidth, 520)
+    }
+
+    func testSidebarMaximumWidthClampsWithAvailableWidth() {
+        let wide = ChatLayout.decide(width: 1440, sidebarPreferred: true, inspectorOpen: true)
+        XCTAssertEqual(wide.sidebarMaximumWidth, ChatLayoutPolicy.default.sidebarMaximumWidth)
+        // 880 pt（wide 下限、侧栏展开、检查器关）：只能给侧栏 880 - 520 - 1 = 359 pt。
+        let tight = ChatLayout.decide(width: 880, sidebarPreferred: true, inspectorOpen: false)
+        XCTAssertEqual(tight.sidebarMaximumWidth, 359)
+        XCTAssertGreaterThanOrEqual(tight.sidebarMaximumWidth, ChatLayoutPolicy.default.sidebarMinimumWidth)
+    }
 }

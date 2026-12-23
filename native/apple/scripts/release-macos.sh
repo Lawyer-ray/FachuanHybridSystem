@@ -7,14 +7,17 @@
 # 可选环境变量：
 #   APP_VERSION          默认读取 project.yml 的 MARKETING_VERSION
 #   DOWNLOAD_BASE_URL    默认 "https://app.xlaw.top/releases"
+#   SPARKLE_SIGN_UPDATE  Sparkle 发行包 bin/sign_update 的可执行路径（必填，用于 EdDSA 签名 DMG）
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
 : "${DEVELOPER_ID_APP:?请设置 DEVELOPER_ID_APP 签名身份}"
 : "${NOTARY_KEYCHAIN_PROF:?请设置 NOTARY_KEYCHAIN_PROF 公证 Profile}"
+: "${SPARKLE_SIGN_UPDATE:?请设置 SPARKLE_SIGN_UPDATE（Sparkle 2.11 bin/sign_update 路径）}"
 
 APP_VERSION="${APP_VERSION:-1.0.0}"
+BUNDLE_ID="top.xlaw.fachuan.mac"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 DOWNLOAD_BASE_URL="${DOWNLOAD_BASE_URL:-https://app.xlaw.top/releases}"
 OUT_DIR="dist/macos-${APP_VERSION}"
@@ -60,12 +63,21 @@ xcrun notarytool submit "${DMG_PATH}" \
 xcrun stapler staple "${DMG_PATH}"
 spctl -a -vv -t open --context context:primary-signature "${DMG_PATH}"
 
-echo "[6/6] 生成 Appcast JSON 与 Sparkle XML..."
+echo "[6/6] EdDSA 签名并生成 Appcast JSON 与 Sparkle XML..."
+SIGN_ATTRS="$("${SPARKLE_SIGN_UPDATE}" "${DMG_PATH}")"
+ED_SIGNATURE="$(printf '%s' "${SIGN_ATTRS}" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')"
+if [ -z "${ED_SIGNATURE}" ]; then
+  echo "EdDSA 签名提取失败：${SIGN_ATTRS}" >&2
+  exit 1
+fi
 python3 scripts/generate-appcast.py \
   --version "${APP_VERSION}" \
   --build "${BUILD_NUMBER}" \
   --dmg "${DMG_PATH}" \
   --download-url "${DOWNLOAD_BASE_URL}/$(basename "${DMG_PATH}")" \
+  --bundle-id "${BUNDLE_ID}" \
+  --ed-signature "${ED_SIGNATURE}" \
+  --require-ed-signature \
   --out-dir "${OUT_DIR}"
 
 echo "完成：${DMG_PATH}"

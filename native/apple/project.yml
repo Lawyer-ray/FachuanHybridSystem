@@ -21,6 +21,10 @@ settings:
 packages:
   FachuanKit:
     path: FachuanKit
+  # Sparkle 2.11.0 固定版本：沙盒 App 只启用 Installer Launcher XPC（见 Info.plist / entitlements）。
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.11.0
 
 targets:
   FachuanShare:
@@ -116,6 +120,8 @@ targets:
         product: FachuanKit
       - package: FachuanKit
         product: FachuanKitUI
+      - package: Sparkle
+        product: Sparkle
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: top.xlaw.fachuan.mac
@@ -126,6 +132,8 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         ENABLE_HARDENED_RUNTIME: YES
+        # 发布前必须替换为 Sparkle `generate_keys` 生成的 EdDSA 公钥（私钥只进钥匙串 / CI secret，不入仓）。
+        SPARKLE_PUBLIC_ED_KEY: REPLACE_WITH_SPARKLE_GENERATE_KEYS_PUBLIC_KEY
         # LSUIElement=false 写在 Apps/macOS/Info.plist
 
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
@@ -142,6 +150,7 @@ targets:
       - path: Apps/Shared/MetricKitObserver.swift
       - path: Apps/Shared/NotificationCenterBridge.swift
       - path: Apps/Shared/ProtectedDraftStorage.swift
+      - path: Apps/Shared/LoginItemController.swift
       - path: Apps/Shared/PushNotificationManager.swift
       - path: Apps/Shared/SettingsStore.swift
       - path: Apps/Shared/SpotlightIndexer.swift

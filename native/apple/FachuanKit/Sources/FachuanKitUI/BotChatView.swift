@@ -59,6 +59,8 @@ public struct BotChatView: View {
     public let hasOlder: Bool
     public let isLoadingOlder: Bool
     public let currentScope: SessionScope?
+    /// W26-12：本案期限预警条（只读，值驱动）。
+    public let caseDeadlineSlice: CaseDeadlineSlice
     /// C13：顶栏「取消排队」与任务中心同源，返回服务端回执映射后的 `TaskCancelOutcome`。
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
     public let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
@@ -106,6 +108,8 @@ public struct BotChatView: View {
     public let questionEntries: [String: PendingEntry]
     /// B1：当前窗口可用宽度（由父层测得）；用于决定侧栏/检查器列数与阅读宽度。
     public let layoutWidth: CGFloat?
+    /// 窗口角色（主窗 / 独立办案窗口）：三栏偏好持久化键按 账号 × 角色 分开。
+    public let windowRole: ChatWindowRole
     /// B2：当前窗口令牌与命令上下文（待处理/运行中筛选、任务中心、材料目录）。
     public let windowToken: UUID?
     /// 所在标签是否激活（Web 标签下本视图仍在视图树内，窗口命令通知须按此拦截）。
@@ -146,6 +150,8 @@ public struct BotChatView: View {
     public let openTaskCenterTrigger: UUID?
     /// 微信来件最近记录（展示在任务中心与空态态势卡）。
     public let wechatIntakeRecords: [WeChatIntakeRecord]
+    /// 微信来件服务端总数（nil = 未知）。
+    public let wechatIntakeTotal: Int?
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
     public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
     /// 侧栏真实用量汇总（`/agent/usage`）。
@@ -194,7 +200,13 @@ public struct BotChatView: View {
     @State private var findIndex = 0
     @State private var pendingJumpMessageID: String?
     @State private var exportNotice: String?
+    /// 「复制整段答复」命中敏感内容（思考/工具）时的待确认载荷。
+    @State private var pendingSensitiveCopy: SessionExporter.SessionClipboardPayload?
     @State private var measuredWidth: CGFloat = 0
+    /// W23-03：三栏列宽/开合偏好（按账号 × 窗口角色分键，不用裸 @SceneStorage）。
+    @State private var layoutPreferences = ChatLayoutPreferences.default
+    @State private var layoutPreferencesLoaded = false
+    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var renderCache = MarkdownRenderCache()
     /// C1：当前窗口的成果区状态（切会话时由壳层重置或按会话隔离）。
     @State private var workspace = WindowWorkspaceState(account: .temporary, session: "local")
@@ -297,6 +309,7 @@ public struct BotChatView: View {
         approvalEntries: [String: PendingEntry] = [:],
         questionEntries: [String: PendingEntry] = [:],
         layoutWidth: CGFloat? = nil,
+        windowRole: ChatWindowRole = .main,
         windowToken: UUID? = nil,
         isActive: Bool = true,
         accountKey: String? = nil,
@@ -322,6 +335,7 @@ public struct BotChatView: View {
         workspaceReopenTrigger: WorkspaceReopenRequest? = nil,
         openTaskCenterTrigger: UUID? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        wechatIntakeTotal: Int? = nil,
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
         usageSummary: UsageSummary? = nil,
@@ -335,7 +349,8 @@ public struct BotChatView: View {
         onNetworkRecheck: (() -> Void)? = nil,
         onNetworkDismiss: (() -> Void)? = nil,
         networkPathStatus: NetworkPathStatus = .unknown,
-        transportFailureKind: TransportFailureKind? = nil
+        transportFailureKind: TransportFailureKind? = nil,
+        caseDeadlineSlice: CaseDeadlineSlice = CaseDeadlineSlice()
     ) {
         self.messages = messages; self.sessions = sessions
         self.currentSessionId = currentSessionId; self.isStreaming = isStreaming
@@ -419,6 +434,7 @@ public struct BotChatView: View {
         self.approvalEntries = approvalEntries
         self.questionEntries = questionEntries
         self.layoutWidth = layoutWidth
+        self.windowRole = windowRole
         self.windowToken = windowToken
         self.isActive = isActive
         self.accountKey = accountKey
@@ -444,6 +460,7 @@ public struct BotChatView: View {
         self.workspaceReopenTrigger = workspaceReopenTrigger
         self.openTaskCenterTrigger = openTaskCenterTrigger
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.wechatIntakeTotal = wechatIntakeTotal
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
         self.usageSummary = usageSummary
@@ -458,6 +475,7 @@ public struct BotChatView: View {
         self.onNetworkDismiss = onNetworkDismiss
         self.networkPathStatus = networkPathStatus
         self.transportFailureKind = transportFailureKind
+        self.caseDeadlineSlice = caseDeadlineSlice
     }
 
     /// 推荐入口：使用领域聚合配置 `BotChatConfiguration`（替代 112 个离散入参）。
@@ -549,6 +567,7 @@ public struct BotChatView: View {
             approvalEntries: config.conversation.approvalEntries,
             questionEntries: config.conversation.questionEntries,
             layoutWidth: config.layoutWidth,
+            windowRole: config.windowRole,
             windowToken: config.taskCenter.windowToken,
             isActive: config.taskCenter.isActive,
             accountKey: config.taskCenter.accountKey,
@@ -574,6 +593,7 @@ public struct BotChatView: View {
             workspaceReopenTrigger: config.workspace.reopenTrigger,
             openTaskCenterTrigger: config.taskCenter.openTaskCenterTrigger,
             wechatIntakeRecords: config.taskCenter.wechatIntakeRecords,
+            wechatIntakeTotal: config.taskCenter.wechatIntakeTotal,
             onAskAboutIntake: config.taskCenter.onAskAboutIntake,
             onOpenIntakeInWeb: config.taskCenter.onOpenIntakeInWeb,
             usageSummary: config.session.usageSummary,
@@ -587,7 +607,8 @@ public struct BotChatView: View {
             onNetworkRecheck: config.conversation.onNetworkRecheck,
             onNetworkDismiss: config.conversation.onNetworkDismiss,
             networkPathStatus: config.conversation.networkPathStatus,
-            transportFailureKind: config.conversation.transportFailureKind
+            transportFailureKind: config.conversation.transportFailureKind,
+            caseDeadlineSlice: config.deadline
         )
     }
 
@@ -599,6 +620,19 @@ public struct BotChatView: View {
                     .onAppear { measuredWidth = proxy.size.width }
                     .onChange(of: proxy.size.width) { _, width in measuredWidth = width }
             })
+            .onAppear { loadLayoutPreferences(for: workspaceAccount) }
+            .onChange(of: columnVisibility) { _, visibility in
+                guard layoutPreferencesLoaded else { return }
+                let visible = visibility != .detailOnly
+                guard visible != layoutPreferences.sidebarVisible else { return }
+                layoutPreferences.sidebarVisible = visible
+                saveLayoutPreferences()
+            }
+            .onChange(of: workspace.isOpen) { _, isOpen in
+                guard layoutPreferencesLoaded, layoutPreferences.inspectorOpen != isOpen else { return }
+                layoutPreferences.inspectorOpen = isOpen
+                saveLayoutPreferences()
+            }
             .sheet(isPresented: $showTaskCenter) {
                 TaskCenterView(
                     tasks: taskCenterTasks,
@@ -614,6 +648,7 @@ public struct BotChatView: View {
                     isResyncing: taskCenterIsResyncing,
                     onCancelTask: onTaskCenterCancel,
                     wechatIntakeRecords: wechatIntakeRecords,
+                    wechatIntakeTotal: wechatIntakeTotal,
                     onAskAboutIntake: onAskAboutIntake.map { handler in
                         { record in showTaskCenter = false; handler(record) }
                     },
@@ -763,6 +798,7 @@ public struct BotChatView: View {
                     draftArtifacts.removeAll()
                     onSnapshotAnchorChange?(nil)
                 }
+                loadLayoutPreferences(for: account)
             }
             .onChange(of: workspace.isOpen) { _, open in
                 onInspectorOpenChange?(open)
@@ -853,8 +889,59 @@ public struct BotChatView: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
+    private var layoutPolicy: ChatLayoutPolicy { .default }
+
     private var layoutDecision: ChatLayoutDecision {
-        ChatLayout.decide(width: layoutWidth ?? measuredWidth, sidebarPreferred: true, inspectorOpen: workspace.isOpen)
+        ChatLayout.decide(width: layoutWidth ?? measuredWidth,
+                          sidebarPreferred: layoutPreferences.sidebarVisible,
+                          inspectorOpen: workspace.isOpen,
+                          policy: layoutPolicy)
+    }
+
+    /// 系统 `.inspector` 的开关绑定：读 `showsDockedInspector`，关闭时沿用「记住上次选中再 close」。
+    private var dockedInspectorBinding: Binding<Bool> {
+        Binding(
+            get: { showsDockedInspector },
+            set: { isPresented in
+                guard !isPresented, workspace.isOpen else { return }
+                lastClosedSelection = workspace.selection
+                workspace.close()
+            }
+        )
+    }
+
+    /// 临时账号（未登录）的 identifier 每次启动都是新 UUID，不能落盘。
+    private func layoutOwnerIdentifier(_ account: AccountNamespace) -> String? {
+        account.isPersistent ? account.identifier : nil
+    }
+
+    private func loadLayoutPreferences(for account: AccountNamespace) {
+        let loaded: ChatLayoutPreferences
+        if let owner = layoutOwnerIdentifier(account) {
+            loaded = ChatLayoutPreferencesStore().load(accountIdentifier: owner, role: windowRole, policy: layoutPolicy)
+        } else {
+            loaded = ChatLayoutPreferences.default.sanitized(policy: layoutPolicy)
+        }
+        layoutPreferences = loaded
+        layoutPreferencesLoaded = true
+        let visibility: NavigationSplitViewVisibility = loaded.sidebarVisible ? .all : .detailOnly
+        if columnVisibility != visibility { columnVisibility = visibility }
+    }
+
+    private func saveLayoutPreferences() {
+        guard let owner = layoutOwnerIdentifier(workspaceAccount) else { return }
+        ChatLayoutPreferencesStore().save(layoutPreferences, accountIdentifier: owner,
+                                          role: windowRole, policy: layoutPolicy)
+    }
+
+    /// 侧栏列宽由系统分栏拖拽产生，只能用 GeometryReader 观测后回写；写入前 clamp 到 policy 区间。
+    private func persistSidebarWidth(_ width: CGFloat) {
+        guard layoutPreferencesLoaded, layoutOwnerIdentifier(workspaceAccount) != nil,
+              width.isFinite, width >= 1 else { return }
+        let clamped = min(max(width, layoutPolicy.sidebarMinimumWidth), layoutPolicy.sidebarMaximumWidth)
+        guard abs(clamped - layoutPreferences.sidebarWidth) >= 1 else { return }
+        layoutPreferences.sidebarWidth = clamped
+        saveLayoutPreferences()
     }
 
     private var showsDockedInspector: Bool {
@@ -883,6 +970,12 @@ public struct BotChatView: View {
         case .contract: return "/contracts/\(refId)"
         case .chat: return nil
         }
+    }
+
+    /// 期限预警条的「去 Web 核对」深链：复用当前案件页路径，不新造路由。
+    private var deadlineWebAction: (() -> Void)? {
+        guard let path = scopeWebPath, let onOpenInWeb else { return nil }
+        return { onOpenInWeb(path) }
     }
 
     private func consumeTaskCenterTrigger(_ trigger: UUID?) {
@@ -1060,25 +1153,35 @@ public struct BotChatView: View {
         #else
         Group {
             if layoutDecision.mode == .wide {
-                NavigationSplitView {
+                NavigationSplitView(columnVisibility: $columnVisibility) {
                     sessionListView
                         // 后台的 Bot 仍保留草稿；要在侧栏这一列移除系统按钮，禁用视图只会把它变灰。
                         .toolbar(removing: isEnabled ? nil : .sidebarToggle)
                         // 列宽放在 toolbar(removing:) 外层，否则系统分栏会回落到 140 pt。
-                        // 900 pt 最小窗口仍为正文留出 520 pt 和系统侧栏边距。
-                        .navigationSplitViewColumnWidth(min: 272, ideal: 304, max: 368)
+                        // 列宽全部读 ChatLayoutPolicy：ideal 来自持久化偏好，max 随可用宽度夹紧。
+                        .navigationSplitViewColumnWidth(
+                            min: layoutPolicy.sidebarMinimumWidth,
+                            ideal: layoutPreferences.sidebarWidth,
+                            max: layoutDecision.sidebarMaximumWidth
+                        )
+                        .background(GeometryReader { proxy in
+                            Color.clear
+                                .onChange(of: proxy.size.width) { _, width in
+                                    persistSidebarWidth(width)
+                                }
+                        })
                 } detail: {
-                    HStack(spacing: 0) {
-                        chatContent.frame(minWidth: 520, maxWidth: .infinity)
-                        if showsDockedInspector {
-                            Rectangle()
-                                .fill(FachuanColor.border)
-                                .frame(width: 1)
+                    chatContent
+                        .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
+                        // 系统 inspector：可拖拽列宽、随系统分栏渲染，取代手写 HStack + 1pt 分隔线 + 固定 frame。
+                        .inspector(isPresented: dockedInspectorBinding) {
                             workspaceInspectorView
-                                .frame(minWidth: 340, idealWidth: 390, maxWidth: 460)
-                                .transition(.move(edge: .trailing))
+                                .inspectorColumnWidth(
+                                    min: layoutPolicy.inspectorMinimumWidth,
+                                    ideal: layoutPreferences.inspectorWidth,
+                                    max: layoutPolicy.inspectorMaximumWidth
+                                )
                         }
-                    }
                 }
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
@@ -1111,6 +1214,22 @@ public struct BotChatView: View {
                     .padding(.top, FachuanSpacing.xs)
             }
             if showsTopBar { topBar }
+            if currentScope?.kind == .caseGroup,
+               let caseId = currentScope?.refId,
+               caseDeadlineSlice.caseId == caseId {
+                CaseDeadlineStrip(
+                    deadlines: caseDeadlineSlice.deadlines,
+                    isLoading: caseDeadlineSlice.isLoading,
+                    hasLoaded: caseDeadlineSlice.hasLoaded,
+                    errorMessage: caseDeadlineSlice.errorMessage,
+                    onRetry: caseDeadlineSlice.onRetry,
+                    onOpenWeb: deadlineWebAction
+                )
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, FachuanSpacing.lg)
+                    .padding(.top, FachuanSpacing.xs)
+            }
             if let notice = visibleTaskCancelNotice {
                 taskCancelNoticeView(notice)
             }
@@ -1210,6 +1329,15 @@ public struct BotChatView: View {
             }
         }
         #endif
+        .alert("复制敏感内容？", isPresented: pendingSensitiveCopyBinding, presenting: pendingSensitiveCopy) { payload in
+            Button("取消", role: .cancel) { pendingSensitiveCopy = nil }
+            Button("仍要复制") {
+                finishCopy(payload)
+                pendingSensitiveCopy = nil
+            }
+        } message: { payload in
+            Text(payload.preflight.sensitivityNotice ?? "包含思考过程或工具调用记录，请确认后再粘贴到外部文档。")
+        }
         .sheet(item: pendingApprovalBinding) { approval in
             ApprovalSheet(
                 approval: approval,
@@ -1514,6 +1642,15 @@ public struct BotChatView: View {
                     .disabled(messages.isEmpty)
                 Button("导出 JSON（精简）") { exportSession(format: .json, jsonMode: .simple) }
                     .disabled(messages.isEmpty)
+                Divider()
+                Button("复制整段答复") { copySession(markdown: true) }
+                    .disabled(messages.isEmpty)
+                Button("复制整段答复（纯文本）") { copySession(markdown: false) }
+                    .disabled(messages.isEmpty)
+                Button("复制整段答复（含思考与工具）") {
+                    copySession(markdown: true, includeThinking: true, includeTools: true)
+                }
+                .disabled(messages.isEmpty)
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(FachuanType.meta)
@@ -2353,6 +2490,36 @@ public struct BotChatView: View {
             case .toolGroup(let id, _): return id
             }
         }
+    }
+
+    private var pendingSensitiveCopyBinding: Binding<Bool> {
+        Binding(
+            get: { pendingSensitiveCopy != nil },
+            set: { presented in if !presented { pendingSensitiveCopy = nil } }
+        )
+    }
+
+    /// 「复制整段答复」：与导出同源（`SessionExporter` 的可见性/脱敏/范围说明），不另写格式。
+    /// 含思考或工具调用记录时先弹确认，避免无意把内部推理粘贴到外部文档。
+    private func copySession(markdown: Bool, includeThinking: Bool = false, includeTools: Bool = false) {
+        let options = SessionExportOptions(includeThinking: includeThinking, includeTools: includeTools)
+        let payload = SessionExporter.clipboardPayload(messages, markdown: markdown, options: options)
+        guard payload.preflight.loadedCount > 0 else {
+            exportNotice = "当前没有可复制的答复。"
+            return
+        }
+        if payload.requiresSensitiveConfirmation {
+            pendingSensitiveCopy = payload
+            return
+        }
+        finishCopy(payload)
+    }
+
+    private func finishCopy(_ payload: SessionExporter.SessionClipboardPayload) {
+        fachuanCopy(payload.text)
+        let scope = payload.preflight.completeness == .complete ? "完整" : "部分记录（partial）"
+        let sensitive = payload.preflight.includesSensitiveData ? "，含思考与工具" : ""
+        exportNotice = "已复制整段答复：\(payload.preflight.loadedCount) 条消息，\(scope)\(sensitive)；已附范围与脱敏说明"
     }
 
     private func exportSession(

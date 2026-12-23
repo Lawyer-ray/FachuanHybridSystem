@@ -100,6 +100,8 @@ final class AppModel {
     /// App 级唯一网络监视器：主窗口与辅助窗口共享同一实例。
     let networkMonitor = NetworkMonitor()
     private(set) var memoryNoteAPI: (any MemoryNoteAPI)?
+    /// W26-12 期限预警条只读数据源（`GET /reminders/list?case_id=`，案件直挂提醒）。
+    private(set) var reminderAPI: (any ReminderAPI)?
     private(set) var reviewSynthesisAPI: (any ReviewSynthesisAPI)?
     private(set) var docWorkspaceAPI: (any DocWorkspaceAPI)?
     private(set) var isRestoring = true
@@ -304,6 +306,7 @@ final class AppModel {
         store = nil
         activeDraftStorage = nil
         memoryNoteAPI = nil
+        reminderAPI = nil
         reviewSynthesisAPI = nil
         docWorkspaceAPI = nil
         currentAccount = nil
@@ -706,6 +709,7 @@ final class AppModel {
             PushNotificationManager.shared.registerForRemoteNotifications()
         }
         memoryNoteAPI = LiveMemoryNoteAPI(baseURL: apiURL, tokenStore: source, session: session)
+        reminderAPI = LiveReminderAPI(baseURL: apiURL, tokenStore: source, session: session)
         reviewSynthesisAPI = LiveReviewSynthesisAPI(baseURL: apiURL, tokenStore: source, session: session)
         docWorkspaceAPI = LiveDocWorkspaceAPI(baseURL: apiURL, tokenStore: source, session: session)
         store = created

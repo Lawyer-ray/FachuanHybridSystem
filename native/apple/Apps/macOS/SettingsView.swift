@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 import FachuanKit
@@ -16,8 +17,8 @@ struct SettingsView: View {
     @State private var showClearCacheConfirm = false
     @State private var showWriteBackConfirm = false
     @State private var permissions = SettingsPermissionMonitor()
-    @State private var updateResult: AppUpdateCheckResult?
-    @State private var isCheckingUpdate = false
+    @State private var loginItem = LoginItemController()
+    @State private var updater = AppUpdaterBridge.shared
     @State private var diagnosticNotice: String?
     @State private var settingsNotice: String?
     @State private var showResetConfirmation = false
@@ -225,29 +226,44 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("启动") {
+                Toggle("登录时自动启动法穿", isOn: Binding(
+                    get: { loginItem.state.isOn },
+                    set: { loginItem.setEnabled($0) }
+                ))
+                .disabled(loginItem.state == .unavailable)
+                if loginItem.state == .requiresApproval {
+                    Text("已在系统登记，但还需在「系统设置 › 通用 › 登录项」中允许。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("打开登录项系统设置") { loginItem.openSystemSettings() }
+                        .controlSize(.small)
+                }
+                if let loginItemError = loginItem.lastError {
+                    Text(loginItemError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                Text("默认关闭；仅在手动打开开关时向系统登记。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("版本与脱敏诊断") {
-                Toggle("自动检查更新", isOn: $settings.autoCheckUpdates)
                 LabeledContent("当前版本") {
                     Text(AppVersionInfo.current.displayText)
                         .monospacedDigit()
                 }
                 .accessibilityIdentifier("settings.update.currentVersion")
-                LabeledContent("上次检查") {
-                    Text(lastCheckedText)
-                        .monospacedDigit()
-                }
-                .accessibilityIdentifier("settings.update.lastChecked")
+                Toggle("自动检查更新", isOn: Binding(
+                    get: { updater.automaticallyChecksForUpdates },
+                    set: { updater.setAutomaticallyChecksForUpdates($0) }
+                ))
                 HStack {
                     Button("检查新版本") {
-                        Task { await checkUpdates() }
+                        updater.checkForUpdates()
                     }
-                    .disabled(isCheckingUpdate)
-                    if isCheckingUpdate {
-                        ProgressView().controlSize(.small)
-                    }
-                }
-                if let updateResult {
-                    updateResultRow(updateResult)
+                    .disabled(!updater.canCheckForUpdates)
                 }
                 HStack {
                     Button("导出脱敏诊断包…") {
@@ -294,9 +310,14 @@ struct SettingsView: View {
         .frame(minWidth: 480, minHeight: 520)
         .onAppear {
             GlobalHotKeyManager.shared.recheck(enabled: settings.globalHotKeyEnabled)
+            loginItem.refresh()
+            updater.refresh()
         }
         .task { await permissions.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // 用户可能在系统设置 / Sparkle 菜单里改过状态，回到 App 时重新对齐。
+            loginItem.refresh()
+            updater.refresh()
             Task { await permissions.refresh() }
         }
         .onDisappear { resetCacheCleared() }
@@ -579,50 +600,6 @@ struct SettingsView: View {
         settingsNotice = "已恢复默认设置（连接地址重启后生效）"
     }
 
-    /// 「上次检查」文案：本地时区绝对时间；无记录显示「从未」。
-    private var lastCheckedText: String {
-        guard let lastCheckedAt = settings.lastUpdateCheckAt else { return "从未" }
-        return lastCheckedAt.formatted(date: .abbreviated, time: .standard)
-    }
-
-    /// 上次结果独立成行：检查中保留旧结果；失败态红字 + 行内「重试」。
-    @ViewBuilder
-    private func updateResultRow(_ result: AppUpdateCheckResult) -> some View {
-        if let reason = result.failureReason {
-            HStack(spacing: 8) {
-                Text("检查失败：\(reason)")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button("重试") {
-                    Task { await checkUpdates() }
-                }
-                .controlSize(.small)
-                .disabled(isCheckingUpdate)
-                .accessibilityIdentifier("settings.update.retry")
-            }
-            .accessibilityIdentifier("settings.update.result")
-        } else {
-            Text(result.summaryText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("settings.update.result")
-        }
-    }
-
-    private func checkUpdates() async {
-        isCheckingUpdate = true
-        defer { isCheckingUpdate = false }
-        // 「上次检查」= 上次发起检查（失败也算），故在 await 之前写入。
-        settings.lastUpdateCheckAt = Date()
-        let version = AppVersionInfo.current.shortVersion
-        updateResult = await model.checkForUpdates(currentVersion: version)
-    }
-
     private func exportDiagnosticJSON() {
         let version = AppVersionInfo.current.diagnosticVersion
         let data: Data
@@ -632,7 +609,7 @@ struct SettingsView: View {
             diagnosticNotice = "诊断包含敏感内容，已阻止导出"
             return
         } catch {
-            diagnosticNotice = "生成诊断包失败"
+            diagnosticNotice = String(localized: "生成诊断包失败", comment: "诊断包导出失败提示")
             return
         }
         let panel = NSSavePanel()
@@ -641,9 +618,9 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try data.write(to: url, options: .atomic)
-                diagnosticNotice = "已导出脱敏诊断包"
+                diagnosticNotice = String(localized: "已导出脱敏诊断包", comment: "诊断包导出成功提示")
             } catch {
-                diagnosticNotice = "写入失败：\(error.localizedDescription)"
+                diagnosticNotice = String(format: String(localized: "写入失败：%@", comment: "诊断包写入失败：%@ 为系统错误描述"), error.localizedDescription)
             }
         }
     }

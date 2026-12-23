@@ -130,6 +130,30 @@ public enum SessionExporter {
         render(messages, options: options, markdown: false)
     }
 
+    /// 「复制整段答复」载荷：文本与预检同源（同一 `render` + 脱敏 + 范围/敏感说明），供剪贴板入口复用，不新增第二套格式。
+    public struct SessionClipboardPayload: Equatable, Sendable {
+        public var text: String
+        public var preflight: ExportPreflight
+
+        public init(text: String, preflight: ExportPreflight) {
+            self.text = text
+            self.preflight = preflight
+        }
+
+        /// 含思考过程/工具调用记录时，写入剪贴板前必须再次向用户确认。
+        public var requiresSensitiveConfirmation: Bool { preflight.includesSensitiveData }
+    }
+
+    /// 复制整段答复：复用 `toMarkdown` / `toPlainText` 的可见性规则与 `preflight` 的敏感性提示，不另写渲染器。
+    public static func clipboardPayload(
+        _ messages: [CopilotMessage],
+        markdown: Bool = true,
+        options: SessionExportOptions = .init()
+    ) -> SessionClipboardPayload {
+        let text = markdown ? toMarkdown(messages, options: options) : toPlainText(messages, options: options)
+        return SessionClipboardPayload(text: text, preflight: preflight(messages, options: options))
+    }
+
     /// JSON 结构化导出（只读归档）：simple 仅 role/content，full 带白名单元数据与来源。
     public static func toJSON(
         _ messages: [CopilotMessage],

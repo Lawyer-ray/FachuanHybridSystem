@@ -48,8 +48,26 @@ public enum AppGroupHandoff {
         }
     }
 
+    /// 校验容器 URL 当前是否真实可写。
+    ///
+    /// Apple 文档：macOS 上即使 App Group 无效，`containerURL(forSecurityApplicationGroupIdentifier:)`
+    /// 仍会返回预期形态的非 nil URL；只判 nil 会把配置错误静默当成成功。因此 macOS 必须验证目录存在且可写。
+    public static func isUsableContainer(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return false }
+        return FileManager.default.isWritableFile(atPath: url.path)
+    }
+
     public static func defaultContainerURL() -> URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
+        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName) else {
+            return nil
+        }
+        #if os(macOS)
+        // macOS 主 App 当前不声明 application-groups（无 macOS 扩展共享需求），这里必须 fail-closed 返回 nil。
+        guard isUsableContainer(url) else { return nil }
+        #endif
+        return url
     }
 
     /// 校验批次 ID 仅允许 UUID / 字母数字与连字符，杜绝目录穿越。

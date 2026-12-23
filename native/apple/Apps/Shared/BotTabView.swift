@@ -27,7 +27,8 @@ struct BotTabView: View {
                         resetSecondaryStore()
                     }
             } else if let activeStore = resolvedStore {
-                CopilotScreen(model: model, store: activeStore, isActive: isActive)
+                CopilotScreen(model: model, store: activeStore, isActive: isActive,
+                              isSecondaryWindow: isSecondaryWindow)
                     .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
             } else {
                 ProgressView("正在准备会话…")
@@ -141,6 +142,8 @@ private struct CopilotScreen: View {
     let model: AppModel
     let store: CopilotStore
     let isActive: Bool
+    /// 主窗 / 「独立办案窗口」：三栏偏好持久化按窗口角色分键（W23-03）。
+    let isSecondaryWindow: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
     @State private var presenceToken = UUID()
@@ -162,6 +165,12 @@ private struct CopilotScreen: View {
     @State private var newNoteDraft = MemoryNoteDraft()
     @State private var newNoteRetainReason: MemoryNoteRetainReason?
     @State private var confirmingCaseNoteIDs: Set<String> = []
+    // W26-12 本案期限预警条（只读，仅案件直挂提醒）
+    @State private var caseDeadlines: [CaseDeadline] = []
+    @State private var caseDeadlinesCaseId: Int?
+    @State private var caseDeadlinesLoading = false
+    @State private var caseDeadlinesLoaded = false
+    @State private var caseDeadlinesError: String?
     // C5 受控写回确认面板（写回默认关闭）
     @State private var writeConfirmModel: WriteConfirmModel?
     @State private var pendingWritePatches: [DocApplyBatchRequest.Patch] = []
@@ -612,6 +621,7 @@ private struct CopilotScreen: View {
             synthesisJobs: synthesisModel?.taskCenterRegistration.map { [$0] } ?? [],
             sessionScopes: taskCenterSessionScopes(store: store),
             wechatIntakeRecords: store.wechatIntakeRecords,
+            wechatIntakeTotal: store.wechatIntakeTotal,
             isResyncing: model.taskMonitor?.isRefreshing ?? false,
             onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
             onResync: { model.taskMonitor?.requestRefresh() },
@@ -631,13 +641,31 @@ private struct CopilotScreen: View {
             }
         )
 
+        let deadlineCaseId: Int? = {
+            guard let scope = store.currentScope, scope.kind == .caseGroup, let id = scope.refId, id > 0 else { return nil }
+            return id
+        }()
+        let retryDeadlines: (() -> Void)? = deadlineCaseId.map { caseId in
+            { Task { @MainActor in await loadCaseDeadlines(store: store, caseId: caseId) } }
+        }
+        let deadlineSlice = CaseDeadlineSlice(
+            caseId: caseDeadlinesCaseId,
+            deadlines: caseDeadlines,
+            isLoading: caseDeadlinesLoading,
+            hasLoaded: caseDeadlinesLoaded,
+            errorMessage: caseDeadlinesError,
+            onRetry: retryDeadlines
+        )
+
         let chatView = BotChatView(config: BotChatConfiguration(
             session: sessionSlice,
             conversation: conversationSlice,
             workspace: workspaceSlice,
             taskCenter: taskCenterSlice,
             input: BotComposerInput(store: store),
-            focusComposerTrigger: composerFocusTrigger
+            windowRole: isSecondaryWindow ? .secondaryBot : .main,
+            focusComposerTrigger: composerFocusTrigger,
+            deadline: deadlineSlice
         ))
         .environment(\.sessionCommandContext, commandContext)
         // 隐私遮罩已上移到 AppRootView 根层（同时覆盖 Web / 认证页 / secondary-bot 窗口），此处不再叠局部 overlay。
@@ -774,6 +802,9 @@ private struct CopilotScreen: View {
                 _ = await (o, s, u, b, w)
                 syncReviewScope(store: store)
             }
+            .task(id: deadlineLoadKey(store: store, accountKey: accountKey)) {
+                await reloadCaseDeadlines(store: store)
+            }
             .onDisappear {
                 store.flushDrafts()
                 model.removePresence(token: presenceToken)
@@ -828,6 +859,8 @@ private struct CopilotScreen: View {
                     model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
                     // 从 Web 标签切回 Bot：显式令牌让 Composer 异步拿回第一响应者。
                     composerFocusTrigger = UUID()
+                    // 期限只读快照：切回 Bot 时重拉一次，反映 Web 上的改动。
+                    Task { @MainActor in await reloadCaseDeadlines(store: store) }
                 }
             }
             .onAppear {
@@ -926,6 +959,65 @@ private struct CopilotScreen: View {
         } catch {
             caseNotesError = error.localizedDescription
             isLoadingCaseNotes = false
+        }
+    }
+
+    private func deadlineLoadKey(store: CopilotStore, accountKey: String) -> String {
+        guard let scope = store.currentScope, scope.kind == .caseGroup, let id = scope.refId, id > 0 else {
+            return "\(accountKey):none"
+        }
+        return "\(accountKey):case:\(id)"
+    }
+
+    /// 仅在案件会话（`scope.kind == .caseGroup`）加载；其它范围清空，不显示预警条。
+    @MainActor
+    private func reloadCaseDeadlines(store: CopilotStore) async {
+        guard let scope = store.currentScope, scope.kind == .caseGroup, let caseId = scope.refId, caseId > 0 else {
+            caseDeadlines = []
+            caseDeadlinesCaseId = nil
+            caseDeadlinesLoading = false
+            caseDeadlinesLoaded = false
+            caseDeadlinesError = nil
+            return
+        }
+        await loadCaseDeadlines(store: store, caseId: caseId)
+    }
+
+    @MainActor
+    private func loadCaseDeadlines(store: CopilotStore, caseId: Int) async {
+        guard let api = model.reminderAPI else {
+            // API 未接线（未登录 / 登出）：不展示空壳预警条。
+            caseDeadlines = []
+            caseDeadlinesCaseId = nil
+            caseDeadlinesLoading = false
+            caseDeadlinesLoaded = false
+            caseDeadlinesError = nil
+            return
+        }
+        // 切到新案件时先清空旧案数据，避免上一案期限在新案加载期间闪现。
+        let sameCase = caseDeadlinesCaseId == caseId
+        caseDeadlinesCaseId = caseId
+        if !sameCase {
+            caseDeadlines = []
+            caseDeadlinesLoaded = false
+        }
+        caseDeadlinesLoading = true
+        caseDeadlinesError = nil
+        do {
+            let wires = try await api.listCaseReminders(caseId: caseId)
+            guard !Task.isCancelled else { return }
+            // 切走案件后丢弃迟到响应，避免上一案期限串到本案。
+            guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }
+            caseDeadlines = CaseDeadlineBuilder.makeDeadlines(from: wires, now: Date())
+            caseDeadlinesLoaded = true
+            caseDeadlinesLoading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }
+            caseDeadlines = []
+            caseDeadlinesLoaded = true
+            caseDeadlinesLoading = false
+            caseDeadlinesError = error.localizedDescription
         }
     }
 

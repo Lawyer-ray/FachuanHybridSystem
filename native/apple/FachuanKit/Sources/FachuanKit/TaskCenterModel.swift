@@ -279,6 +279,13 @@ public struct TaskCenterModel: Equatable, Sendable {
         return .clearCaseFilter
     }
 
+    /// 微信来件条数口径：服务端 total 已知才报「共 N 条」，未知时只声明「已加载最近 N 条」，
+    /// 不把客户端 `limit=20` 的抓取上限说成总数。
+    public static func wechatIntakeSummaryText(loaded: Int, total: Int?) -> String {
+        guard let total, total >= loaded else { return "已加载最近 \(loaded) 条" }
+        return total == loaded ? "共 \(total) 条" : "共 \(total) 条 · 已加载最近 \(loaded) 条"
+    }
+
     public static func cancelFeedback(for outcome: TaskCancelOutcome) -> TaskCenterCancelFeedback {
         switch outcome {
         case .cancelled:
