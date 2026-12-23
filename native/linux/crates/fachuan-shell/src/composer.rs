@@ -1509,11 +1509,12 @@ impl Composer {
         // 预览按钮：对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`（UX-249）。
         self.preview_button.set_visible(!streaming && has_text);
         self.preview_button.set_sensitive(!streaming && has_text);
-        // 流式期间禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
-        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250）。
-        self.attach_button.set_sensitive(!streaming);
-        self.folder_button.set_sensitive(!streaming);
-        self.background_check.set_sensitive(!streaming);
+        // 流式/插话在途时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
+        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c）。
+        let busy = self.composer_busy();
+        self.attach_button.set_sensitive(!busy);
+        self.folder_button.set_sensitive(!busy);
+        self.background_check.set_sensitive(!busy);
         self.refresh_placeholder(text, streaming);
     }
 
@@ -1549,17 +1550,17 @@ impl Composer {
             _ => String::new(),
         };
         let has_session = self.ctx.store.active_session_id().is_some();
-        let streaming = self.ctx.store.is_streaming();
         if *self.context_text.borrow() != text {
             self.context_text.replace(text.clone());
             self.context_button.set_label(&text);
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
-        // 流式期间压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250）；
-        // 与 has_session 同一次取状态，避免两次读锁间状态漂移（review/UX-250 低-4）。
+        // 流式/插话在途时压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250/250c）。
+        // 注：has_session 与 streaming 是两次独立读锁（仅相邻读取收缩窗口，非原子；
+        // review/UX-250b 低-1）。
         self.context_button
-            .set_sensitive(has_session && !streaming);
+            .set_sensitive(has_session && !self.composer_busy());
     }
 
     fn refresh_status(&self) {
@@ -1632,15 +1633,24 @@ impl Composer {
         }
     }
 
-    /// 三个选单的敏感度：流式期间一律置灰（对齐 Apple controlsDisabled，UX-250）；
-    /// 提前 return 与重建尾两条分支共用，避免一处漏设导致永久置灰（review/UX-250 中-1）。
-    fn apply_control_sensitivity(&self, has_backend: bool, backend_selected: bool, streaming: bool) {
-        self.agent_dropdown
-            .set_sensitive(has_backend && !streaming);
-        self.model_dropdown
-            .set_sensitive(backend_selected && !streaming);
-        self.thinking_dropdown
-            .set_sensitive(backend_selected && !streaming);
+    /// 三个选单的敏感度：流式或插话/追问提交中一律置灰（对齐 Apple `controlsDisabled`
+    /// 的 `isStreaming || isSteering` 两项，UX-250/UX-250c）；提前 return 与重建尾两条
+    /// 分支共用，避免一处漏设导致永久置灰（review/UX-250 中-1）。
+    /// 注：Apple 的 `!isEnabled` 在 Linux 无对应状态（composer 不整体禁用）。
+    fn apply_control_sensitivity(
+        &self,
+        has_backend: bool,
+        backend_selected: bool,
+        busy: bool,
+    ) {
+        self.agent_dropdown.set_sensitive(has_backend && !busy);
+        self.model_dropdown.set_sensitive(backend_selected && !busy);
+        self.thinking_dropdown.set_sensitive(backend_selected && !busy);
+    }
+
+    /// 发送配置类控件是否该置灰：流式或插话/追问在途（对齐 Apple controlsDisabled，UX-250c）。
+    fn composer_busy(&self) -> bool {
+        self.ctx.store.is_streaming() || self.ctx.store.is_steering()
     }
 
     /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
@@ -1690,12 +1700,12 @@ impl Composer {
         }
         fingerprint.push_str(&format!("{selected:?}"));
 
-        let streaming = self.ctx.store.is_streaming();
+        let busy = self.composer_busy();
         if *self.controls_fingerprint.borrow() == fingerprint {
             self.apply_control_sensitivity(
                 !backends.is_empty(),
                 !selected.0.is_empty(),
-                streaming,
+                busy,
             );
             return;
         }
@@ -1780,7 +1790,7 @@ impl Composer {
         self.apply_control_sensitivity(
             !backends.is_empty(),
             !selected.0.is_empty(),
-            streaming,
+            busy,
         );
     }
 
