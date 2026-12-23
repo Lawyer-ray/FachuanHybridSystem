@@ -168,6 +168,8 @@ struct ResilientDraftStorage {
     warned_locked: std::sync::atomic::AtomicBool,
     /// 草稿存档损坏/不可读的一次性提示（UX-233，rnote #4）。
     warned_corrupt: std::sync::atomic::AtomicBool,
+    /// 草稿写入失败的一次性提示（UX-234，review/UX-233 低-3）。
+    warned_write_failed: std::sync::atomic::AtomicBool,
 }
 
 impl ResilientDraftStorage {
@@ -179,6 +181,7 @@ impl ResilientDraftStorage {
             warned: std::sync::atomic::AtomicBool::new(false),
             warned_locked: std::sync::atomic::AtomicBool::new(false),
             warned_corrupt: std::sync::atomic::AtomicBool::new(false),
+            warned_write_failed: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -219,6 +222,21 @@ impl ResilientDraftStorage {
             tracing::warn!("draft archive unreadable or corrupt; keeping memory-only");
             let _ = self.ui_tx.try_send(UiEvent::Notice(
                 "草稿存档无法读取（已损坏、格式不兼容或暂时无法访问），未改动原文件；本次草稿仅保存在内存中，关闭窗口后将丢失"
+                    .to_string(),
+            ));
+        }
+    }
+
+    /// 草稿写入失败（磁盘不可写 / 加密或存档异常）时一次性告知用户：本次草稿仅在内存中。
+    /// 日志与文案不带路径与密钥（UX-234，review/UX-233 低-3）。
+    fn notice_once_write_failed(&self) {
+        if !self
+            .warned_write_failed
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!("draft archive write failed; keeping memory-only");
+            let _ = self.ui_tx.try_send(UiEvent::Notice(
+                "草稿保存失败（磁盘不可写或存档格式异常），本次草稿仅保存在内存中，关闭窗口后将丢失"
                     .to_string(),
             ));
         }
@@ -271,7 +289,14 @@ impl DraftStorage for ResilientDraftStorage {
             // 密钥环不可用（无默认 store / 不支持）：降级写 0600 明文文件。
             Err(DraftStorageError::KeyringUnavailable(_)) => {
                 self.warn_once();
-                self.fallback.write(data, account)
+                let result = self.fallback.write(data, account);
+                if matches!(
+                    &result,
+                    Err(DraftStorageError::Corrupt(_) | DraftStorageError::Io(_))
+                ) {
+                    self.notice_once_write_failed();
+                }
+                result
             }
             // 密钥环被锁、密钥缺失、存档损坏都原样上报，绝不静默写明文；
             // 其中 locked / missing-key 再给用户一次性提示。
@@ -279,6 +304,11 @@ impl DraftStorage for ResilientDraftStorage {
                 err @ (DraftStorageError::KeyringLocked(_) | DraftStorageError::KeyringMissingKey),
             ) => {
                 self.notice_once_locked();
+                Err(err)
+            }
+            // 其余写入失败（磁盘不可写 / 加密或存档异常）：同样告知用户草稿只在内存（UX-234）。
+            Err(err @ (DraftStorageError::Corrupt(_) | DraftStorageError::Io(_))) => {
+                self.notice_once_write_failed();
                 Err(err)
             }
             Err(err) => Err(err),
@@ -1807,6 +1837,7 @@ mod tests {
             warned: std::sync::atomic::AtomicBool::new(false),
             warned_locked: std::sync::atomic::AtomicBool::new(false),
             warned_corrupt: std::sync::atomic::AtomicBool::new(false),
+            warned_write_failed: std::sync::atomic::AtomicBool::new(false),
         };
         (storage, ui_rx)
     }
@@ -2005,6 +2036,29 @@ mod tests {
             !notices.iter().any(|text| text.contains("降级")),
             "unexpected degradation notice: {notices:?}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 写路径遇 I/O 失败：一次性提示「仅保存在内存」，且不写任何文件（UX-234）。
+    #[test]
+    fn resilient_storage_notifies_once_when_draft_write_fails() {
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(24), None);
+        let root = resilient_temp_root("write-failed-notice");
+        let (storage, ui_rx) = resilient_storage(
+            &root,
+            Some(DraftStorageError::Io("磁盘不可写".to_string())),
+        );
+        for _ in 0..2 {
+            assert!(matches!(
+                storage.write(br#"{"drafts":[]}"#, &account),
+                Err(DraftStorageError::Io(_))
+            ));
+        }
+        let notices = drain_notices(&ui_rx);
+        assert_eq!(notices.len(), 1, "unexpected notices: {notices:?}");
+        assert!(notices[0].contains("草稿保存失败"), "{}", notices[0]);
+        assert!(notices[0].contains("仅保存在内存中"), "{}", notices[0]);
+        assert!(!storage.fallback.path_for(&account).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
