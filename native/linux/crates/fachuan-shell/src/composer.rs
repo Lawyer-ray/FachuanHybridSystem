@@ -1556,27 +1556,20 @@ impl Composer {
 
     fn refresh_context(&self) {
         let (used, total) = self.ctx.store.context();
-        let text = match (used, total) {
-            (Some(used), Some(total)) if total > 0 => {
-                let percent = (used as f64 / total as f64 * 100.0).round() as i64;
-                format!("上下文 {used} / {total} · {percent}%")
-            }
-            (Some(used), Some(total)) => format!("上下文 {used} / {total}"),
-            (Some(used), None) => format!("上下文 {used}"),
-            _ => String::new(),
-        };
+        let compacting = self.ctx.store.is_compacting();
         let has_session = self.ctx.store.active_session_id().is_some();
+        let text = context_label(used, total, compacting);
         if *self.context_text.borrow() != text {
             self.context_text.replace(text.clone());
             self.context_button.set_label(&text);
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
-        // 流式/插话在途时压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250/250c）。
-        // 注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读锁，仅相邻读取收缩窗口，
-        // 非原子（review/UX-250c 低-1）。
+        // 流式/插话在途/压缩中时压缩无意义且 Apple 同样 .disabled(… || isCompacting || isStreaming)
+        // （UX-250/250c/UX-254）。注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读锁，
+        // 仅相邻读取收缩窗口，非原子（review/UX-250c 低-1）。
         self.context_button
-            .set_sensitive(has_session && !self.composer_busy());
+            .set_sensitive(has_session && !compacting && !self.composer_busy());
     }
 
     fn refresh_status(&self) {
@@ -2137,6 +2130,23 @@ fn uuid_like(seed: &str) -> String {
     format!("att-{:016x}", hasher.finish())
 }
 
+/// 上下文控件文案：压缩中显示「正在压缩上下文…」（对齐 Apple `isCompacting` 分支，UX-254），
+/// 否则按用量拼 `上下文 used / total · percent%`。
+fn context_label(used: Option<i64>, total: Option<i64>, compacting: bool) -> String {
+    if compacting {
+        return "正在压缩上下文…".to_string();
+    }
+    match (used, total) {
+        (Some(used), Some(total)) if total > 0 => {
+            let percent = (used as f64 / total as f64 * 100.0).round() as i64;
+            format!("上下文 {used} / {total} · {percent}%")
+        }
+        (Some(used), Some(total)) => format!("上下文 {used} / {total}"),
+        (Some(used), None) => format!("上下文 {used}"),
+        _ => String::new(),
+    }
+}
+
 /// 发送按钮是否可点（对齐 Apple `canSend = isEnabled && !isStreaming && !trimmedText.isEmpty
 /// && !isSteering` 的 isEnabled/isStreaming/文本三项，UX-253）。流式时按钮是「停止」。
 fn send_button_sensitive(loading_history: bool, streaming: bool, has_text: bool) -> bool {
@@ -2236,5 +2246,22 @@ mod tests {
         // 流式：发送按钮是「停止」仍可点；预览不可用。
         assert!(send_button_sensitive(false, true, false));
         assert!(!preview_button_available(false, true, true));
+    }
+
+    /// 压缩中上下文控件显示「正在压缩上下文…」，其余按用量；空用量 + 非压缩为空串（UX-254）。
+    #[test]
+    fn context_label_shows_compacting_then_usage() {
+        use super::context_label;
+        assert_eq!(
+            context_label(Some(100), Some(200), true),
+            "正在压缩上下文…"
+        );
+        assert_eq!(context_label(None, None, true), "正在压缩上下文…");
+        assert_eq!(
+            context_label(Some(100), Some(200), false),
+            "上下文 100 / 200 · 50%"
+        );
+        assert_eq!(context_label(Some(100), None, false), "上下文 100");
+        assert_eq!(context_label(None, None, false), "");
     }
 }

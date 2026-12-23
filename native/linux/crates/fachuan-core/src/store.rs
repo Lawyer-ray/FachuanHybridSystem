@@ -1538,6 +1538,9 @@ impl CopilotStore {
             }
         };
         self.write_state().is_compacting = true;
+        // 通知 UI 进入「正在压缩上下文…」（对齐 Apple isCompacting，UX-254）：锁外发一次
+        // Messages 让 composer 重跑 refresh_context。
+        self.emit(StoreEvent::Messages);
         let result = self.api.compact(&session_id).await;
         let mut state = self.write_state();
         state.is_compacting = false;
@@ -1552,6 +1555,10 @@ impl CopilotStore {
                         if receipt.context_total_tokens.is_some() {
                             runtime.context_usage.1 = receipt.context_total_tokens;
                         }
+                        drop(state);
+                        self.emit(StoreEvent::Messages);
+                    } else {
+                        // 压缩完成但用户已切走：也要刷新一次退出「压缩中」状态（UX-254）。
                         drop(state);
                         self.emit(StoreEvent::Messages);
                     }
