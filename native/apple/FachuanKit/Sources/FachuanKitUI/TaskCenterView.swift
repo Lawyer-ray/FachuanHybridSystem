@@ -26,6 +26,7 @@ public struct TaskCenterView: View {
     @State private var selectedCaseId: Int?
     @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
     @State private var cancelling: Set<String> = []
+    @State private var intakeExpanded = false
     @State private var showIntake = true
     /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
     @State private var lastSyncedAt: Date?
@@ -77,7 +78,10 @@ public struct TaskCenterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                     if entries.isEmpty {
-                        emptyState(model.emptyStateText(for: category, caseId: selectedCaseId))
+                        emptyState(
+                            model.emptyStateText(for: category, caseId: selectedCaseId),
+                            action: model.emptyStateAction(for: category, caseId: selectedCaseId)
+                        )
                     } else {
                         LazyVStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                             ForEach(entries) { entry in
@@ -122,7 +126,7 @@ public struct TaskCenterView: View {
                         .accessibilityIdentifier("taskCenter.lastSynced")
                 }
                 Button {
-                    onResync()
+                    resync(clearing: nil)
                 } label: {
                     if isResyncing {
                         HStack(spacing: FachuanSpacing.xs) {
@@ -157,43 +161,74 @@ public struct TaskCenterView: View {
         .padding(FachuanSpacing.lg)
     }
 
+    /// 微信来件区默认展示条数；其余收进「还有 N 条」（对齐 `SessionListView` 的分组截断做法）。
+    private let intakeVisibleLimit = 12
+
     private var wechatIntakeSection: some View {
-        DisclosureGroup("微信来件自动入卷（最近 \(wechatIntakeRecords.count) 条）", isExpanded: $showIntake) {
+        let visible = intakeExpanded ? wechatIntakeRecords : Array(wechatIntakeRecords.prefix(intakeVisibleLimit))
+        let hidden = wechatIntakeRecords.count - visible.count
+        return DisclosureGroup("微信来件自动入卷（最近 \(wechatIntakeRecords.count) 条）", isExpanded: $showIntake) {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-                ForEach(wechatIntakeRecords.prefix(12)) { record in
-                    HStack(alignment: .center, spacing: FachuanSpacing.sm) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(record.fileTitle.isEmpty ? "未命名来件" : record.fileTitle)
-                                .font(FachuanType.small.weight(.medium))
-                                .foregroundStyle(FachuanColor.foreground)
-                                .lineLimit(1)
-                            Text([record.contractName.isEmpty ? nil : record.contractName,
-                                  record.status.isEmpty ? nil : record.status].compactMap { $0 }.joined(separator: " · "))
-                                .font(FachuanType.micro)
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                                .lineLimit(1)
+                ForEach(visible) { record in
+                    intakeRow(record)
+                }
+                if hidden > 0 {
+                    Button {
+                        intakeExpanded = true
+                    } label: {
+                        HStack(spacing: FachuanSpacing.xs) {
+                            Text("还有 \(hidden) 条")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
                         }
-                        Spacer(minLength: 0)
-                        if record.contractId != nil, let onAskAboutIntake {
-                            Button("追问") { onAskAboutIntake(record) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                        }
-                        if record.contractId != nil, let onOpenIntakeInWeb {
-                            Button("Web") { onOpenIntakeInWeb(record) }
-                                .buttonStyle(.borderless)
-                                .controlSize(.mini)
-                        }
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, FachuanSpacing.sm)
+                        .frame(height: 24)
+                        .contentShape(Rectangle())
                     }
-                    .padding(FachuanSpacing.sm)
-                    .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-                    .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border.opacity(0.7), lineWidth: 1))
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("taskCenter.intake.showMore")
+                    .accessibilityLabel("还有 \(hidden) 条微信来件")
+                    .accessibilityHint("展开其余 \(hidden) 条来件记录")
+                    .help("展开其余 \(hidden) 条来件记录")
                 }
             }
             .padding(.top, FachuanSpacing.xs)
         }
         .font(FachuanType.meta.weight(.semibold))
         .foregroundStyle(FachuanColor.foreground)
+    }
+
+    private func intakeRow(_ record: WeChatIntakeRecord) -> some View {
+        HStack(alignment: .center, spacing: FachuanSpacing.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.fileTitle.isEmpty ? "未命名来件" : record.fileTitle)
+                    .font(FachuanType.small.weight(.medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                Text([record.contractName.isEmpty ? nil : record.contractName,
+                      record.status.isEmpty ? nil : record.status].compactMap { $0 }.joined(separator: " · "))
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if record.contractId != nil, let onAskAboutIntake {
+                Button("追问") { onAskAboutIntake(record) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+            if record.contractId != nil, let onOpenIntakeInWeb {
+                Button("Web") { onOpenIntakeInWeb(record) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(FachuanSpacing.sm)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border.opacity(0.7), lineWidth: 1))
     }
 
     private func caseMenu(_ model: TaskCenterModel) -> some View {
@@ -226,7 +261,7 @@ public struct TaskCenterView: View {
         .accessibilityLabel("按案件筛选：\(selectedTitle)")
     }
 
-    private func emptyState(_ text: String) -> some View {
+    private func emptyState(_ text: String, action: TaskCenterEmptyAction) -> some View {
         VStack(spacing: FachuanSpacing.sm) {
             Image(systemName: "tray")
                 .font(FachuanType.title)
@@ -234,6 +269,17 @@ public struct TaskCenterView: View {
             Text(text)
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
+            Button(action.title) {
+                switch action {
+                case .resync:
+                    resync(clearing: nil)
+                case .clearCaseFilter:
+                    selectedCaseId = nil
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("taskCenter.emptyState.action")
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 64)
@@ -304,14 +350,16 @@ public struct TaskCenterView: View {
     @ViewBuilder
     private func actionRow(_ entry: TaskCenterEntry) -> some View {
         let feedback = cancelFeedback[entry.id]
-        if entry.showsResyncAction || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint {
+        let showsResync = entry.showsResyncAction(feedback: feedback)
+        if showsResync || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 HStack(spacing: FachuanSpacing.sm) {
-                    if entry.showsResyncAction {
-                        Button("重新同步") { onResync() }
+                    if showsResync {
+                        Button("重新同步") { resync(clearing: entry.id) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
                             .disabled(isResyncing)
+                            .accessibilityIdentifier("taskCenter.resync.\(entry.id)")
                     }
                     if entry.isFailed, let sessionId = entry.sessionId, !sessionId.isEmpty {
                         Button("查看") { onOpenSession(sessionId) }
@@ -353,6 +401,16 @@ public struct TaskCenterView: View {
             cancelFeedback[entry.id] = TaskCenterModel.cancelFeedback(for: outcome)
             cancelling.remove(entry.id)
         }
+    }
+
+    /// 手动重新同步前清掉未落定的取消反馈，避免旧红字挂在新状态旁。
+    private func resync(clearing entryId: String?) {
+        if let entryId {
+            cancelFeedback.removeValue(forKey: entryId)
+        } else {
+            cancelFeedback.removeAll()
+        }
+        onResync()
     }
 
     private func tag(_ text: String) -> some View {

@@ -37,6 +37,7 @@ struct FachuanApp: App {
                 .frame(minWidth: 900, minHeight: 600)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .commands { FachuanCommands(settings: settings) }
 
         Settings { SettingsView(settings: settings, model: model).fachuanTextScale(settings.textScale) }
 
@@ -458,7 +459,7 @@ private struct FachuanMenuBarView: View {
         } else {
             openWindow(id: "main")
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     var body: some View {
@@ -537,7 +538,7 @@ private struct FachuanMenuBarView: View {
 
                 Button("新建独立办案窗口") {
                     openWindow(id: "secondary-bot")
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                 }
                 .buttonStyle(.plain)
             }

@@ -325,41 +325,17 @@ public struct WorkspaceView: View {
 
     /// C2：成果区里的引用动作。引用载荷带可信归属+路径且目标匹配时才能组成选段，
     /// 否则只能显式作为文字摘录插入或复制，不伪造结构化引用。
+    /// 按钮实现统一在 `EvidenceActionBar`（与证据卡 `EvidenceView` 共用）。
     @ViewBuilder
     private var citationActions: some View {
-        let evidence = citationEvidence
-        let quoteResult = EvidenceModel.buildSelectionQuote(evidence: evidence, scope: evidenceScope)
-        let excerpt = bodyState.text ?? sourceCitation?.text
-        HStack(spacing: FachuanSpacing.sm) {
-            Button("引用此段") {
-                if let quote = quoteResult.quote { onQuoteEvidence?(quote) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(quoteResult.quote == nil || onQuoteEvidence == nil)
-            .help(quoteResult.quote == nil
-                ? "来源缺少可信归属或路径，只能作为文字摘录插入"
-                : "作为选段引用随下一条消息发送")
-
-            Button("作为文字摘录插入") {
-                if let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    onInsertExcerpt?(excerpt)
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(excerpt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true || onInsertExcerpt == nil)
-
-            Button("复制") {
-                if let excerpt, !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    fachuanCopy(excerpt)
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(excerpt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            Spacer(minLength: 0)
-        }
+        let quoteResult = EvidenceModel.buildSelectionQuote(evidence: citationEvidence, scope: evidenceScope)
+        EvidenceActionBar(
+            quote: quoteResult.quote,
+            excerpt: bodyState.text ?? sourceCitation?.text,
+            onQuote: onQuoteEvidence,
+            onInsertExcerpt: onInsertExcerpt,
+            onCopy: { fachuanCopy($0) }
+        )
     }
 
     private var citationEvidence: EvidenceItem {

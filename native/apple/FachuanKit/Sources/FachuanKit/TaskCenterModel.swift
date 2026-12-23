@@ -111,6 +111,11 @@ public struct TaskCenterEntry: Identifiable, Equatable, Sendable {
 
     public var showsResyncAction: Bool { isFailed || requiresResync }
 
+    /// 行内「重新同步」显示条件：任务本身需要重新同步，或最近一次取消请求失败（状态未落定）。
+    public func showsResyncAction(feedback: TaskCenterCancelFeedback?) -> Bool {
+        showsResyncAction || (feedback?.needsResync ?? false)
+    }
+
     /// 运行中的独立任务不支持强停（取消只对排队中开放）。
     /// 用结构化字段（kind / category / statusTone）判定，不比较展示文案，避免文案微调让锁提示静默消失。
     public var showsRunningLockHint: Bool {
@@ -130,6 +135,22 @@ public struct TaskCenterCancelFeedback: Equatable, Sendable {
     public let text: String
     public let tone: TaskCenterStatusTone
     public let isSettled: Bool
+
+    /// 只有 `.failed`（网络/服务异常，任务状态未知）为 true；其余三种回执都有确定结论。
+    public var needsResync: Bool { !isSettled }
+}
+
+/// 空态主操作：被案件筛选困住时给「查看全部案件」，其余空态给「重新同步」。
+public enum TaskCenterEmptyAction: Equatable, Sendable {
+    case resync
+    case clearCaseFilter
+
+    public var title: String {
+        switch self {
+        case .resync: return "重新同步"
+        case .clearCaseFilter: return "查看全部案件"
+        }
+    }
 }
 
 /// 任务中心分组 / 筛选 / 排序 / 空状态纯模型。数据源只吃 `TaskMonitor` 的值。
@@ -248,6 +269,16 @@ public struct TaskCenterModel: Equatable, Sendable {
         }
     }
 
+    /// 空态动作：筛选后为空、但该分类全量有任务 → 解除筛选；其余空态 → 重新同步。
+    public func emptyStateAction(for category: TaskCenterCategory, caseId: Int? = nil) -> TaskCenterEmptyAction {
+        guard let caseId,
+              entries(in: category, caseId: caseId).isEmpty,
+              count(in: category) > 0 else {
+            return .resync
+        }
+        return .clearCaseFilter
+    }
+
     public static func cancelFeedback(for outcome: TaskCancelOutcome) -> TaskCenterCancelFeedback {
         switch outcome {
         case .cancelled:
@@ -269,8 +300,10 @@ public struct TaskCenterModel: Equatable, Sendable {
                 isSettled: true
             )
         case .failed(let message):
+            let raw = message.isEmpty ? "网络或服务异常" : message
+            let detail = raw.hasSuffix("。") ? String(raw.dropLast()) : raw
             return TaskCenterCancelFeedback(
-                text: "取消请求失败：\(message.isEmpty ? "网络或服务异常" : message)。任务状态以重新同步为准。",
+                text: "取消请求失败：\(detail)。请点「重新同步」确认任务状态。",
                 tone: .failure,
                 isSettled: false
             )

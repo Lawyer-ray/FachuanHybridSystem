@@ -122,14 +122,8 @@ final class ShareViewController: UIViewController {
 
     private func loadFileURL(from provider: NSItemProvider) async -> URL? {
         await withCheckedContinuation { continuation in
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                if let url = item as? URL {
-                    continuation.resume(returning: url)
-                } else if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    continuation.resume(returning: url)
-                } else {
-                    continuation.resume(returning: nil)
-                }
+            provider.loadObject(ofClass: NSURL.self) { item, _ in
+                continuation.resume(returning: item as? URL)
             }
         }
     }
@@ -145,14 +139,14 @@ final class ShareViewController: UIViewController {
     private func loadPlainText(from provider: NSItemProvider) async -> String? {
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             return await withCheckedContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                provider.loadObject(ofClass: NSString.self) { item, _ in
                     continuation.resume(returning: item as? String)
                 }
             }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             return await withCheckedContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { item, _ in
+                provider.loadObject(ofClass: NSURL.self) { item, _ in
                     continuation.resume(returning: (item as? URL)?.absoluteString)
                 }
             }

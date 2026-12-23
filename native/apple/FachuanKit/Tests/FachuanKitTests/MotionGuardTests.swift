@@ -121,6 +121,9 @@ final class MotionGuardTests: XCTestCase {
             "QuestionSheet.swift": 1,
             "RunStatusView.swift": 1,
         ], "审批/提问时限、重试冷却、后台耗时的每秒刷新是信息时钟，不得按 Reduce Motion 关掉")
-        XCTAssertEqual(everyMinute, ["LoginScene.swift": 1], "分钟级换光是日历时钟，不按 Reduce Motion 冻结")
+        XCTAssertEqual(everyMinute, [
+            "EvidencePreviewView.swift": 1,
+            "LoginScene.swift": 1,
+        ], "分钟级换光是日历时钟，不按 Reduce Motion 冻结；EvidencePreviewView 的核验相对时间同为信息时钟")
     }
 }

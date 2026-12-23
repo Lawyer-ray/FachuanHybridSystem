@@ -81,9 +81,21 @@ public final class SpeechDictationController {
             let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             inputNode.removeTap(onBus: 0)
+            #if compiler(>=6.4)
+            if #available(macOS 27.0, iOS 27.0, *) {
+                try inputNode.__installTap(onBus: 0, bufferSize: 1024, format: format, error: ()) { buffer, _ in
+                    req.append(buffer)
+                }
+            } else {
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                    req.append(buffer)
+                }
+            }
+            #else
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 req.append(buffer)
             }
+            #endif
 
             engine.prepare()
             try engine.start()

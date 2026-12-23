@@ -224,7 +224,9 @@ private struct CopilotScreen: View {
         for session in store.sessions where SessionFilter.isRunning(session) {
             ids.insert(session.sessionId)
         }
-        return ids
+        // 状态优先级统一（待处理 > 运行中）：两集合在源头就互斥，行内点、命令面板、
+        // 快捷筛选与底部/实时活动计数自然同口径，不会同一条会话既算待处理又算运行中。
+        return ids.subtracting(pendingSessionIDs)
     }
 
     private func crossDeviceBannerModel(accountKey: String) -> CrossDeviceBannerModel? {
@@ -292,6 +294,22 @@ private struct CopilotScreen: View {
                   let entries = await store.loadFolderEntries(scope: scope, subpath: subpath),
                   store.draftOwner == owner else { return FolderEntries(browsable: false, message: "目录不可达") }
             return entries
+        }
+        // C13：顶栏「取消排队」与任务中心共用这一条取消链路，返回同一份服务端回执结果。
+        let cancelTaskWithReceipt: (String) async -> TaskCancelOutcome = { sessionId in
+            if let monitor = model.taskMonitor {
+                let outcome = await monitor.cancelTask(sessionId: sessionId)
+                // 取消回执已由顶栏 / 任务中心同源展示；清掉 actionMessage，避免 errorBanner 再重复一条。
+                monitor.clearActionMessage()
+                await store.loadSessions()
+                return outcome
+            }
+            if let receipt = await store.cancelTask(sessionId: sessionId) {
+                if receipt.success { return .cancelled }
+                let message = receipt.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .notCancelled(message: message.isEmpty ? "任务未能取消。" : message)
+            }
+            return .failed(message: "未收到服务端回执")
         }
         // 本机偏好按 `AccountNamespace` 隔离：用户名可能改名或在不同部署/租户重名，
         // 不能作为跨部署/跨账号的 UserDefaults 键。
@@ -460,15 +478,10 @@ private struct CopilotScreen: View {
             },
             onLoadOlder: { Task { if store.selection == epoch { await store.loadOlderHistory() } } },
             onCancelTask: { sessionId in
-                guard let target = sessionId, store.selection == epoch else { return }
-                Task {
-                    if let monitor = model.taskMonitor {
-                        _ = await monitor.cancelTask(sessionId: target)
-                        await store.loadSessions()
-                    } else {
-                        _ = await store.cancelTask(sessionId: target)
-                    }
+                guard store.selection == epoch else {
+                    return .failed(message: "当前会话已切换，未发送取消请求。")
                 }
+                return await cancelTaskWithReceipt(sessionId)
             },
             onLoadFolder: loadFolder,
             onInsertToDraft: { text in
@@ -596,14 +609,7 @@ private struct CopilotScreen: View {
             isResyncing: model.taskMonitor?.isRefreshing ?? false,
             onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
             onResync: { model.taskMonitor?.requestRefresh() },
-            onCancel: { sessionId in
-                if let monitor = model.taskMonitor {
-                    let outcome = await monitor.cancelTask(sessionId: sessionId)
-                    await store.loadSessions()
-                    return outcome
-                }
-                return .failed(message: "任务监控器不可用")
-            },
+            onCancel: cancelTaskWithReceipt,
             onAskAboutIntake: { record in
                 if let contractId = record.contractId {
                     let scope = SessionScope(kind: .contract, refId: contractId, title: record.contractName)
@@ -1073,8 +1079,9 @@ private struct CopilotScreen: View {
         writeConfirmModel = updating
         do {
             let response: DocApplyResponse
+            let httpStatus: Int?
             if pendingWritePatches.count == 1, let patch = pendingWritePatches.first {
-                response = try await api.applySpan(DocApplySpanRequest(
+                let result = try await api.applySpanWithStatus(DocApplySpanRequest(
                     kind: wm.preflight.ownerKind,
                     ownerId: wm.preflight.ownerID,
                     subpath: wm.preflight.subpath,
@@ -1082,22 +1089,21 @@ private struct CopilotScreen: View {
                     suggested: patch.suggested,
                     baseMtime: wm.preflight.baseMtime
                 ))
+                response = result.response
+                httpStatus = result.httpStatus
             } else {
-                response = try await api.applyBatch(DocApplyBatchRequest(
+                let result = try await api.applyBatchWithStatus(DocApplyBatchRequest(
                     kind: wm.preflight.ownerKind,
                     ownerId: wm.preflight.ownerID,
                     subpath: wm.preflight.subpath,
                     patches: pendingWritePatches,
                     baseMtime: wm.preflight.baseMtime
                 ))
+                response = result.response
+                httpStatus = result.httpStatus
             }
-            let receipt = WriteReceipt(
-                applied: response.applied,
-                mode: response.mode ?? "disk",
-                wroteDisk: response.wroteDisk ?? response.applied,
-                mirrorToCanvas: response.mirrorToCanvas ?? false,
-                reason: response.reason ?? ""
-            )
+            // httpStatus 从成功响应的 HTTPURLResponse 补传；仅作辅助，不参与成功判定。
+            let receipt = WriteReceipt(response: response, httpStatus: httpStatus)
             let outcome = WriteReceiptInterpreter.interpret(receipt)
             if outcome == .written {
                 writeConfirmModel = nil

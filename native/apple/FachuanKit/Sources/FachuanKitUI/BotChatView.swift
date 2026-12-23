@@ -59,7 +59,8 @@ public struct BotChatView: View {
     public let hasOlder: Bool
     public let isLoadingOlder: Bool
     public let currentScope: SessionScope?
-    public let onCancelTask: ((String?) -> Void)?
+    /// C13：顶栏「取消排队」与任务中心同源，返回服务端回执映射后的 `TaskCancelOutcome`。
+    public let onCancelTask: ((String) async -> TaskCancelOutcome)?
     public let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
     /// B6：取回到草稿 / 编辑另发 / 复制到新会话（壳层负责不覆盖已有草稿与材料校验）。
     public let onInsertToDraft: ((String) -> Void)?
@@ -201,13 +202,17 @@ public struct BotChatView: View {
     /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
     @State private var localVerificationRecords: [String: [EvidenceVerificationRecord]] = [:]
     @State private var showMultiLane = false
-    @State private var multiLaneSelection = MultiLaneSelection()
+    @State private var multiLaneSelection: MultiLaneSelection
     @State private var showMemoryNote = false
     @State private var memoryDraft = MemoryNoteDraft()
     @State private var memoryRetainReason: MemoryNoteRetainReason?
     @State private var isSubmittingMemoryNote = false
     @State private var showReviewSynthesis = false
     @State private var lastHandledTaskCenterTrigger: UUID?
+    /// C13：正在取消排队的会话集合（按会话防连点，切会话不互相禁用）。
+    @State private var cancellingTaskSessionIds: Set<String> = []
+    /// C13：按会话保存最近一次取消回执（同一份任务中心同源文案；切走不串显、切回仍可看到）。
+    @State private var taskCancelNotices: [String: TaskCancelTopBarModel.Notice] = [:]
     @State private var composerFocusRequest: UUID?
 
 
@@ -254,7 +259,7 @@ public struct BotChatView: View {
         hasOlder: Bool = false,
         isLoadingOlder: Bool = false,
         currentScope: SessionScope? = nil,
-        onCancelTask: ((String?) -> Void)? = nil,
+        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
@@ -972,7 +977,10 @@ public struct BotChatView: View {
             windowToken: windowToken,
             usageSummary: usageSummary,
             onRefresh: onRefreshSessions,
-            onOpenSettings: onOpenSettings
+            onOpenSettings: onOpenSettings,
+            networkStatus: networkStatus,
+            onNetworkRecheck: onNetworkRecheck,
+            onNetworkDismiss: onNetworkDismiss
         )
     }
 
@@ -1058,6 +1066,9 @@ public struct BotChatView: View {
                     .padding(.top, FachuanSpacing.xs)
             }
             if showsTopBar { topBar }
+            if let notice = visibleTaskCancelNotice {
+                taskCancelNoticeView(notice)
+            }
             if let networkStatus, networkStatus.isVisible {
                 NetworkStatusBanner(
                     model: networkStatus,
@@ -1168,11 +1179,9 @@ public struct BotChatView: View {
 
     @ViewBuilder
     private var draftStatus: some View {
-        if !input.scopeConfirmed || input.memoryOnly || !input.localDrafts.isEmpty || !input.recoverable.isEmpty {
+        if input.memoryOnly || !input.localDrafts.isEmpty || !input.recoverable.isEmpty {
             HStack(spacing: FachuanSpacing.sm) {
-                if !input.scopeConfirmed {
-                    Label("正在确认归属，暂不能发送", systemImage: "lock")
-                } else if input.memoryOnly {
+                if input.memoryOnly {
                     Label("草稿仅本次可用", systemImage: "lock.slash")
                 }
                 Spacer(minLength: 0)
@@ -1244,8 +1253,21 @@ public struct BotChatView: View {
     }
 
     private var composer: some View {
+        Group {
+            if input.scopeConfirmed {
+                composerView
+                    .transition(.opacity)
+            } else {
+                ComposerScopePlaceholder(isPending: isLoadingHistory)
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: input.scopeConfirmed)
+    }
+
+    private var composerView: some View {
         ComposerView(
-            text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory && input.scopeConfirmed,
+            text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory,
             isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true,
             canSteer: canSteer,
             background: input.background, onSubmit: input.submit,
@@ -1340,11 +1362,26 @@ public struct BotChatView: View {
                         .padding(.vertical, 1)
                         .background(tone.bg, in: Capsule())
                 }
-                if isCurrentTask, taskIsActive, let onCancelTask {
-                    Button("取消任务") { onCancelTask(currentSessionId) }
-                        .font(FachuanType.micro)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(FachuanColor.destructive)
+                if isCurrentTask {
+                    switch topBarCancelAction {
+                    case .cancel(let title):
+                        if let onCancelTask {
+                            Button(title) { runCancelTask(onCancelTask) }
+                                .font(FachuanType.micro)
+                                .buttonStyle(.plain)
+                                .foregroundStyle(FachuanColor.destructive)
+                                .disabled(currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false)
+                                .accessibilityIdentifier("bot.topBar.cancelTask")
+                        }
+                    case .runningLockHint(let title):
+                        Label(title, systemImage: "lock")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .help("任务已开始运行，暂不支持中途终止；它会跑到自然结束")
+                            .accessibilityIdentifier("bot.topBar.cancelRunningHint")
+                    case .none:
+                        EmptyView()
+                    }
                 }
             }
             Spacer(minLength: FachuanSpacing.sm)
@@ -1467,10 +1504,75 @@ public struct BotChatView: View {
         return sessions.first { $0.sessionId == currentSessionId }
     }
 
-    /// 任务式会话还在跑（只有这两个态才能取消）
-    private var taskIsActive: Bool {
-        guard let state = currentSession?.taskState else { return false }
-        return state == "queued" || state == "running"
+    /// C13：顶栏取消动作与任务中心同一判定：排队中给「取消排队」，运行中只提示不支持强停。
+    private var topBarCancelAction: TaskCancelTopBarModel.Action {
+        TaskCancelTopBarModel.action(
+            taskState: currentSession?.taskState,
+            isTaskSession: isCurrentTask,
+            isCancelling: currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false
+        )
+    }
+
+    private var visibleTaskCancelNotice: TaskCancelTopBarModel.Notice? {
+        guard let sessionId = currentSessionId else { return nil }
+        return TaskCancelTopBarModel.visibleNotice(currentSessionId: sessionId, notice: taskCancelNotices[sessionId])
+    }
+
+    /// 顶栏取消排队回执行：文案、语气、是否需要「重新同步」全部取任务中心同一份纯模型。
+    private func taskCancelNoticeView(_ notice: TaskCancelTopBarModel.Notice) -> some View {
+        let isFailure = notice.tone == .failure
+        let canResync = notice.needsResync && onTaskCenterResync != nil
+        return HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: isFailure ? "exclamationmark.triangle" : "info.circle")
+                .font(FachuanType.micro)
+            Text(TaskCancelTopBarModel.displayText(for: notice, canResync: canResync))
+                .font(FachuanType.meta)
+                .lineLimit(2)
+                .accessibilityIdentifier("bot.topBar.cancelFeedback")
+            Spacer(minLength: 0)
+            if canResync, let onTaskCenterResync {
+                Button("重新同步") {
+                    // MF-1：重新同步后立即清掉失败回执，避免红条与「重新同步」文案残留到手动关闭。
+                    taskCancelNotices[notice.sessionId] = nil
+                    onTaskCenterResync()
+                }
+                    .font(FachuanType.meta)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("bot.topBar.cancelResync")
+            }
+            Button {
+                taskCancelNotices[notice.sessionId] = nil
+            } label: {
+                Image(systemName: "xmark").font(FachuanType.micro)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭取消回执")
+        }
+        .foregroundStyle(isFailure ? FachuanColor.statusRedFg : FachuanColor.statusBlueFg)
+        .padding(.horizontal, FachuanSpacing.lg)
+        .padding(.vertical, FachuanSpacing.xs)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isFailure ? FachuanColor.statusRedBg : FachuanColor.statusBlueBg)
+    }
+
+    /// C13：走与任务中心相同的回执链路（`TaskCancelOutcome` → `TaskCenterModel.cancelFeedback`）。
+    /// 请求中禁用按钮显示「取消中…」；回执按会话归属展示，成功 3 秒自动收起，失败保留到重新同步/关闭。
+    private func runCancelTask(_ cancel: @escaping (String) async -> TaskCancelOutcome) {
+        guard let sessionId = currentSessionId, !cancellingTaskSessionIds.contains(sessionId) else { return }
+        cancellingTaskSessionIds.insert(sessionId)
+        taskCancelNotices[sessionId] = nil
+        Task { @MainActor in
+            let outcome = await cancel(sessionId)
+            cancellingTaskSessionIds.remove(sessionId)
+            let notice = TaskCancelTopBarModel.notice(sessionId: sessionId, outcome: outcome)
+            taskCancelNotices[sessionId] = notice
+            if let delay = notice.autoDismissAfter {
+                try? await Task.sleep(for: delay)
+                if taskCancelNotices[sessionId] == notice {
+                    taskCancelNotices[sessionId] = nil
+                }
+            }
+        }
     }
 
     /// 「本委托 · 项目名」/「本案 · 案件名」；任务式会话没业务范围时退回会话标题。
@@ -2290,12 +2392,8 @@ public struct BotChatView: View {
             var urls: [URL] = []
             for provider in files {
                 let url: URL? = await withCheckedContinuation { continuation in
-                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                        if let data = item as? Data {
-                            continuation.resume(returning: URL(dataRepresentation: data, relativeTo: nil))
-                        } else {
-                            continuation.resume(returning: item as? URL)
-                        }
+                    provider.loadObject(ofClass: NSURL.self) { item, _ in
+                        continuation.resume(returning: item as? URL)
                     }
                 }
                 guard input.isCurrent(), !Task.isCancelled else { return }

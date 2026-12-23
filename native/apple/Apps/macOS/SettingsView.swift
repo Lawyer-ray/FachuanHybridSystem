@@ -19,6 +19,8 @@ struct SettingsView: View {
     @State private var updateStatusText: String?
     @State private var isCheckingUpdate = false
     @State private var diagnosticNotice: String?
+    @State private var settingsNotice: String?
+    @State private var showResetConfirmation = false
 
     var body: some View {
         Form {
@@ -202,6 +204,35 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            Section("备份与重置") {
+                HStack {
+                    Button("导出设置…") {
+                        exportPortableSettings()
+                    }
+                    if let settingsNotice {
+                        Text(settingsNotice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text("只导出 12 项非敏感外观与行为开关；连接地址、默认后端、登录凭据、本地缓存与草稿都不会写入文件。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button("恢复默认设置…", role: .destructive) {
+                    showResetConfirmation = true
+                }
+                .alert("恢复默认设置？", isPresented: $showResetConfirmation) {
+                    Button("恢复默认设置", role: .destructive) { resetSettings() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("外观跟随系统、切出自动遮挡关闭、写回原 DOCX 关闭、Touch ID 解锁关闭、Spotlight 索引关闭、通知开启、全局热键开启、离线缓存开启、自动更新开启、退出窗口恢复跟随系统、界面字号恢复默认；连接地址恢复默认，重启后生效（环境变量覆盖的地址重启后仍会优先）。不会退出登录，也不会删除本地加密缓存与草稿。若通知此前关闭，恢复默认后可能再次请求系统通知授权。")
+                }
+                Text("15 项设备偏好恢复为默认值；不会退出登录，也不会删除本地加密缓存与草稿。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(minWidth: 480, minHeight: 520)
@@ -331,6 +362,39 @@ struct SettingsView: View {
         cacheResetTask?.cancel()
         cacheResetTask = nil
         cacheCleared = false
+    }
+
+    private func exportPortableSettings() {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        guard let data = try? settings.exportPortableSettings(appVersion: version, platform: "macOS") else {
+            settingsNotice = "生成设置文件失败"
+            return
+        }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "fachuan-settings-\(formatter.string(from: Date())).json"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                try data.write(to: url, options: .atomic)
+                settingsNotice = "已导出设置"
+            } catch {
+                settingsNotice = "写入失败：\(error.localizedDescription)"
+            }
+        } else {
+            settingsNotice = nil
+        }
+    }
+
+    /// 恢复设备偏好；连接地址走草稿校验流并需重启；外观与热键立即生效（主窗口关闭时也生效）。
+    private func resetSettings() {
+        settings.resetToDefaults()
+        model.applyAppearance()
+        GlobalHotKeyManager.shared.configure(enabled: settings.globalHotKeyEnabled) { [model] in
+            QuickAskPanelController.shared.toggle(model: model)
+        }
+        settingsNotice = "已恢复默认设置（连接地址重启后生效）"
     }
 
     private func checkUpdates() async {

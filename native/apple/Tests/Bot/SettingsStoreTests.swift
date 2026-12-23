@@ -159,4 +159,107 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.apiBaseURLValue?.absoluteString, SettingsStore.defaultAPIBaseURL)
         XCTAssertEqual(defaults.string(forKey: storedKey), SettingsStore.defaultAPIBaseURL)
     }
+
+    // MARK: - B09 导出 / 重置
+
+    func testExportPortableSettingsUsesWhitelistAndExcludesConnectionValues() throws {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        let apiCanary = "https://internal-canary.example.test/api/v1"
+        let webCanary = "https://web-canary.example.test"
+        let backendCanary = "backend-canary"
+        settings.apiBaseURLDraft = apiCanary
+        settings.webURL = webCanary
+        settings.defaultBackend = backendCanary
+        settings.appearance = "dark"
+        settings.textScale = 1.2
+        let data = try settings.exportPortableSettings(
+            appVersion: "1.0",
+            platform: "macOS",
+            exportedAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let json = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(json.contains(apiCanary))
+        XCTAssertFalse(json.contains(webCanary))
+        XCTAssertFalse(json.contains(backendCanary))
+        XCTAssertFalse(json.contains("internal-canary.example.test"))
+        XCTAssertFalse(json.contains("machineName"))
+        XCTAssertFalse(json.contains("userName"))
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let payload = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
+        XCTAssertEqual(payload.excludedKeyCount, 3)
+        XCTAssertEqual(Set(payload.settings.keys), Set(SettingsStore.PortableKey.allCases.map(\.rawValue)))
+        XCTAssertEqual(SettingsStore.PortableKey.allCases.count, 12)
+        XCTAssertEqual(payload.settings["appearance"], .string("dark"))
+        XCTAssertEqual(payload.settings["windowRestorationPolicy"], .string("system"))
+        XCTAssertEqual(payload.settings["textScale"], .double(1.2))
+    }
+
+    func testResetToDefaultsRestoresAllPreferencesAndResetsAPIBaseURLDraft() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        settings.apiBaseURLDraft = "https://first.example.test/api/v1"
+        settings.webURL = "https://web.example.test"
+        settings.appearance = "dark"
+        settings.notificationsEnabled = false
+        settings.defaultBackend = "backend-canary"
+        settings.lockOnInactive = true
+        settings.docWriteBackEnabled = true
+        settings.biometricLockEnabled = true
+        settings.biometricLockTimeoutMinutes = 15
+        settings.globalHotKeyEnabled = false
+        settings.windowRestorationPolicy = "always"
+        settings.offlineCacheEnabled = false
+        settings.spotlightIndexingEnabled = true
+        settings.autoCheckUpdates = false
+        settings.textScale = 1.3
+        defaults.set(["s1"], forKey: "fachuan.sessionLocal.v1.canary")
+
+        settings.resetToDefaults()
+
+        XCTAssertEqual(settings.appearance, SettingsStore.defaultAppearance)
+        XCTAssertTrue(settings.notificationsEnabled)
+        XCTAssertEqual(settings.defaultBackend, "")
+        XCTAssertFalse(settings.lockOnInactive)
+        XCTAssertFalse(settings.docWriteBackEnabled)
+        XCTAssertFalse(settings.biometricLockEnabled)
+        XCTAssertEqual(settings.biometricLockTimeoutMinutes, 5)
+        XCTAssertTrue(settings.globalHotKeyEnabled)
+        XCTAssertEqual(settings.windowRestorationPolicy, SettingsStore.defaultWindowRestorationPolicy)
+        XCTAssertEqual(settings.textScale, FachuanTextScale.defaultValue, accuracy: 1e-9)
+        XCTAssertTrue(settings.offlineCacheEnabled)
+        XCTAssertFalse(settings.spotlightIndexingEnabled)
+        XCTAssertTrue(settings.autoCheckUpdates)
+        XCTAssertEqual(settings.apiBaseURLDraft, SettingsStore.defaultAPIBaseURL)
+        XCTAssertNil(settings.apiBaseURLIssue)
+        XCTAssertEqual(settings.apiBaseURL, SettingsStore.defaultAPIBaseURL)
+        XCTAssertEqual(settings.apiBaseURLValue?.absoluteString, SettingsStore.defaultAPIBaseURL)
+        XCTAssertEqual(settings.webURL, SettingsStore.defaultWebURL)
+        XCTAssertEqual(defaults.stringArray(forKey: "fachuan.sessionLocal.v1.canary"), ["s1"])
+    }
+
+    func testPortableSettingsRoundTripsWithISO8601() throws {
+        let payload = SettingsStore.PortableSettings(
+            exportedAt: Date(timeIntervalSince1970: 1_700_000_000),
+            appVersion: "1.0",
+            platform: "macOS",
+            excludedKeyCount: 3,
+            settings: [
+                "appearance": .string("system"),
+                "notificationsEnabled": .bool(true),
+                "biometricLockTimeoutMinutes": .int(5),
+                "textScale": .double(1.2),
+                "windowRestorationPolicy": .string("always"),
+            ]
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = try encoder.encode(payload)
+        let decoded = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
+        XCTAssertEqual(decoded, payload)
+    }
 }

@@ -80,6 +80,17 @@ public struct APIClient: Sendable {
         return try await execute(request)
     }
 
+    /// 与 `post` 相同，但把成功响应的 HTTP 状态一并带回（仅作回执辅助信息，
+    /// 不得用于推断业务成功；非 2xx 仍抛 `FachuanAPIError.http`）。
+    public func postWithStatus<T: Decodable, B: Encodable>(
+        _ path: String,
+        body: B
+    ) async throws -> (value: T, httpStatus: Int) {
+        let data = try encodeBody(body)
+        let request = makeRequest(method: "POST", path: path, body: data)
+        return try await executeWithStatus(request)
+    }
+
     public func post<T: Decodable>(_ path: String) async throws -> T {
         let request = makeRequest(method: "POST", path: path)
         return try await execute(request)
@@ -189,6 +200,11 @@ public struct APIClient: Sendable {
     }
 
     func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
+        return try await executeWithStatus(request).value
+    }
+
+    /// 成功时返回解码值与真实 HTTP 状态；非 2xx 仍走 `FachuanAPIError.http(status:body:)`。
+    func executeWithStatus<T: Decodable>(_ request: URLRequest) async throws -> (value: T, httpStatus: Int) {
         let signpost = FachuanLog.beginInterval("api_request")
         let started = ContinuousClock.now
         defer { FachuanLog.endInterval("api_request", signpost) }
@@ -226,7 +242,7 @@ public struct APIClient: Sendable {
         do {
             let decoded = try FachuanJSON.decoder().decode(T.self, from: data)
             await monitor?.markSuccess()
-            return decoded
+            return (decoded, http.statusCode)
         } catch {
             FachuanLog.record(.api_decode_failed, level: .error, metadata: [
                 "method": request.httpMethod ?? "GET",

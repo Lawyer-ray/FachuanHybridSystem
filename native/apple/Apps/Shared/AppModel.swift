@@ -512,7 +512,7 @@ final class AppModel {
         }
         requestedTab = (UUID(), true)
         #if os(macOS)
-        NSApp?.activate(ignoringOtherApps: true)
+        NSApp?.activate()
         #endif
     }
 
@@ -526,7 +526,7 @@ final class AppModel {
         store.addAttachments(attachments, for: store.draftOwner)
         requestedTab = (UUID(), true)
         #if os(macOS)
-        NSApp?.activate(ignoringOtherApps: true)
+        NSApp?.activate()
         #endif
     }
 

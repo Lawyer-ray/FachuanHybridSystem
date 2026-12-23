@@ -251,4 +251,37 @@ struct BestPracticesUpgradeTests {
         let view = BotChatView(config: config)
         #expect(view.offlineCacheBanner == "缓存模式")
     }
+
+    @Test("侧栏网络横幅：复用单一 NetworkStatusModel，默认 nil 且传入后透传")
+    @MainActor
+    func sidebarNetworkStatusParameter() {
+        let plain = SessionListView(
+            sessions: [],
+            currentSessionId: nil,
+            onSelect: { _ in },
+            onNewSession: { _ in },
+            onDelete: { _ in }
+        )
+        #expect(plain.networkStatus == nil)
+        let cached = NetworkStatusModel(
+            kind: .cachedOnly,
+            tone: .info,
+            title: "正在显示本地加密只读缓存",
+            detail: "联网后自动同步最新内容；不会自动重发消息",
+            showsRecheckAction: false,
+            showsDismissAction: true,
+            isVisible: true
+        )
+        let banner = SessionListView(
+            sessions: [],
+            currentSessionId: nil,
+            onSelect: { _ in },
+            onNewSession: { _ in },
+            onDelete: { _ in },
+            networkStatus: cached,
+            onNetworkRecheck: {},
+            onNetworkDismiss: {}
+        )
+        #expect(banner.networkStatus?.kind == .cachedOnly)
+    }
 }
