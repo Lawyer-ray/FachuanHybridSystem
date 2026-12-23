@@ -1144,6 +1144,9 @@ impl Composer {
         match item.kind.as_str() {
             "skill" => {
                 self.set_text(&format!("/skill:{} ", item.id));
+                // 程序化 set_text 不触发 on_text_changed，这里补排自动保存，免得选完技能候选
+                // 后的 `/skill:x ` 只留在输入框、崩溃时与 store 脱节（UX-238，review/UX-237 低-1）。
+                (self.callbacks.on_text_edited)();
                 self.input_view.grab_focus();
             }
             _ => match item.id.as_str() {
