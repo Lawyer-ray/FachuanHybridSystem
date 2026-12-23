@@ -36,7 +36,8 @@ pub struct ComposerCallbacks {
     /// 草稿发生用户可见变更（打字/粘贴/删除，或附件、@ 提及、引用等材料变化）
     /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。
     /// 注意：程序化 `set_text`/`clear_text` 因 `updating` 守卫**不触发** `on_text_changed`，
-    /// 需调用方显式补排（见 accept_attachment / add_mention / pick_slash / chips 回调）。
+    /// 需调用方显式补排（accept_attachment / add_mention / pick_mention / pick_slash / chips 回调）；
+    /// bot_tab 侧程序化换稿走 `spawn_flush_if_dirty()` 直刷，登出与发送成功则故意不排。
     pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
@@ -1123,6 +1124,10 @@ impl Composer {
             }
         };
         self.set_text(&next);
+        // 程序化 set_text 不触发 on_text_changed；此处先补排一次，免得 add_mention 校验失败/
+        // store 拒绝早退时，输入框已换成 `@label ` 但没有任何定时器覆盖，崩溃即丢（UX-240，
+        // review/UX-239 低-1）。成功路径 add_mention 再排一次是幂等的（先 cancel 再 re-arm）。
+        (self.callbacks.on_text_edited)();
         let buffer = self.input_view.buffer();
         let mut iter = buffer.start_iter();
         let mut consumed = 0usize;
