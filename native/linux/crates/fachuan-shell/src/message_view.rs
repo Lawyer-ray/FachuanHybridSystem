@@ -95,6 +95,8 @@ pub struct MessageList {
     ctx: Arc<AppContext>,
     callbacks: MessageCallbacks,
     context_key: RefCell<String>,
+    /// 空态占位当前是「加载历史」还是「空态」（切两者时要重建 empty_holder，UX-252）。
+    empty_mode: RefCell<String>,
     load_more_digest: RefCell<String>,
     rows: RefCell<Vec<RenderedRow>>,
     pending_rows: RefCell<Vec<RenderedPending>>,
@@ -218,6 +220,7 @@ impl MessageList {
             ctx,
             callbacks,
             context_key: RefCell::new(String::new()),
+            empty_mode: RefCell::new(String::new()),
             load_more_digest: RefCell::new(String::new()),
             rows: RefCell::new(Vec::new()),
             pending_rows: RefCell::new(Vec::new()),
@@ -286,10 +289,26 @@ impl MessageList {
             self.clear_all_rows();
             clear_box(&self.load_more_holder);
             self.load_more_digest.replace(String::new());
-            if self.empty_holder.first_child().is_none() || session_switched {
+            // 首次选会话加载历史时显示「正在加载历史…」而不是空态（对标 Apple
+            // `isLoadingHistory && messages.isEmpty`，UX-252）。
+            let show_loading = shows_loading_history(
+                draft_mode,
+                store.is_loading_history(),
+                messages.is_empty(),
+                approvals.is_empty(),
+                questions.is_empty(),
+            );
+            let mode_key = if show_loading { "loading" } else { "empty" };
+            let mode_changed = *self.empty_mode.borrow() != mode_key;
+            if self.empty_holder.first_child().is_none() || session_switched || mode_changed {
                 clear_box(&self.empty_holder);
-                self.empty_holder
-                    .append(&self.empty_state(draft_mode, scope_label));
+                self.empty_mode.replace(mode_key.to_string());
+                if show_loading {
+                    self.empty_holder.append(&self.loading_history_state());
+                } else {
+                    self.empty_holder
+                        .append(&self.empty_state(draft_mode, scope_label));
+                }
             }
             self.empty_holder.set_visible(true);
             return;
@@ -637,6 +656,23 @@ impl MessageList {
                 live: None,
             },
         }
+    }
+
+    /// 首次加载会话历史时的占位（对标 Apple `ProgressView + "正在加载历史…"`，UX-252）。
+    fn loading_history_state(&self) -> gtk4::Widget {
+        let box_ = gtk4::Box::new(Orientation::Vertical, 8);
+        box_.set_halign(Align::Center);
+        box_.set_valign(Align::Center);
+        box_.set_vexpand(true);
+        box_.set_margin_top(80);
+        let spinner = gtk4::Spinner::new();
+        spinner.set_spinning(true);
+        spinner.update_property(&[gtk4::accessible::Property::Label("正在加载历史")]);
+        let label = gtk4::Label::new(Some("正在加载历史…"));
+        label.add_css_class("dim-label");
+        box_.append(&spinner);
+        box_.append(&label);
+        box_.upcast()
     }
 
     fn empty_state(&self, draft_mode: bool, scope_label: &str) -> gtk4::Widget {
@@ -2135,6 +2171,18 @@ const SCOPE_QUICK_PROMPTS: &[QuickPromptCard] = &[
     },
 ];
 
+/// 空占位该显示「正在加载历史…」还是正常空态（对标 Apple
+/// `isLoadingHistory && messages.isEmpty`，UX-252）。草稿页/已有 pending 卡片时不算加载。
+fn shows_loading_history(
+    draft_mode: bool,
+    loading_history: bool,
+    messages_empty: bool,
+    approvals_empty: bool,
+    questions_empty: bool,
+) -> bool {
+    !draft_mode && loading_history && messages_empty && approvals_empty && questions_empty
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -2147,8 +2195,19 @@ fn truncate_chars(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_fingerprint, message_digest};
+    use super::{content_fingerprint, message_digest, shows_loading_history};
     use fachuan_core::{Citation, CopilotMessage};
+
+    /// 正在加载历史时显示加载占位；草稿页 / 已有消息 / 已有待办卡时都不算（UX-252）。
+    #[test]
+    fn shows_loading_history_matches_apple_condition() {
+        assert!(shows_loading_history(false, true, true, true, true));
+        assert!(!shows_loading_history(true, true, true, true, true), "草稿页不是加载历史");
+        assert!(!shows_loading_history(false, false, true, true, true), "未在加载");
+        assert!(!shows_loading_history(false, true, false, true, true), "已有消息");
+        assert!(!shows_loading_history(false, true, true, false, true), "有待审批");
+        assert!(!shows_loading_history(false, true, true, true, false), "有待回答");
+    }
 
     /// 指纹确定性 + 空串等于 FNV-1a 初始常量 + 同长度异内容可区分（UX-220）。
     #[test]
