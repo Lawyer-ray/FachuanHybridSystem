@@ -48,6 +48,15 @@ public sealed partial class BotChatView : UserControl
     private bool _suppressDraftSync;
     private bool _hiddenForTray;
     private readonly ImeGuard _composerIme = new();
+    private readonly ImeGuard _messageSearchIme = new();
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _messageSearchDebounce;
+    private MessageSearchResult _messageSearchResult = MessageSearchResult.Empty;
+    private int _messageSearchIndex = -1;
+    private bool _messageSearchActive;
+    private bool _messageSearchDirty;
+    private bool _messageSearchStickBefore = true;
+    private bool _messageSearchUserScrolled;
+    private RowEntry? _highlightedSearchEntry;
     private bool _stickToBottom = true;
     private bool _isProgrammaticScroll;
     private bool _userScrollInFlight;
@@ -75,6 +84,15 @@ public sealed partial class BotChatView : UserControl
     public BotChatView()
     {
         InitializeComponent();
+        // In-conversation search is pure in-memory over the loaded window; debounce keystrokes so
+        // long legal transcripts do not rescan on every IME/TextChanged tick.
+        _messageSearchDebounce = DispatcherQueue.CreateTimer();
+        _messageSearchDebounce.Interval = TimeSpan.FromMilliseconds(120);
+        _messageSearchDebounce.IsRepeating = false;
+        _messageSearchDebounce.OnTick(_ =>
+        {
+            if (_messageSearchActive) FlushMessageSearchPending();
+        });
         ComposerActionsGrid.SizeChanged += (_, _) => UpdateComposerDensity();
         AttachFadeIn(ScrollToBottomButton);
         AttachFadeIn(DropOverlay);
@@ -393,6 +411,9 @@ public sealed partial class BotChatView : UserControl
 
         var layoutStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         MessageScroller.UpdateLayout();
+        // Search results are derived from the loaded window: recompute after any row rebuild/trim
+        // and re-apply the frame highlight without touching rows or scroll intent.
+        if (_messageSearchActive) RunMessageSearch(resetIndex: false, navigate: false, messages);
         var layoutMs = AppDiagnostics.Enabled ? Stopwatch.GetElapsedTime(layoutStart).TotalMilliseconds : 0;
         if (messages.Count == 0)
         {
@@ -463,6 +484,8 @@ public sealed partial class BotChatView : UserControl
     {
         public required string Key;
         public required FrameworkElement Row;
+        /// <summary>Constant 2px wrapper in MessagePanel: highlighting only swaps its BorderBrush.</summary>
+        public Border Frame = null!;
         public StreamingBubbleHandles? Handles;
         public string? StreamingId;
         public bool IsEmpty;
@@ -570,6 +593,21 @@ public sealed partial class BotChatView : UserControl
 
     private RowEntry BuildEntry(RowSpec spec)
     {
+        var entry = BuildEntryCore(spec);
+        // A constant 2px transparent frame reserves space so search highlighting never reflows the
+        // list; only BorderBrush changes (no row rebuild, no inline/highlighter churn).
+        entry.Frame = new Border
+        {
+            Child = entry.Row,
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(10),
+            BorderBrush = new SolidColorBrush(Colors.Transparent),
+        };
+        return entry;
+    }
+
+    private RowEntry BuildEntryCore(RowSpec spec)
+    {
         _rowsBuilt++;
         var entry = new RowEntry { Key = spec.Key, Row = null! };
         if (spec.IsEmpty)
@@ -620,6 +658,7 @@ public sealed partial class BotChatView : UserControl
         var rebuildStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         MessagePanel.Children.Clear();
         _rowEntries.Clear();
+        _highlightedSearchEntry = null;
         _streamingHandles.Clear();
         _lastStreamingId = null;
         _lastScrolledLength = -1;
@@ -627,7 +666,7 @@ public sealed partial class BotChatView : UserControl
         {
             var entry = BuildEntry(spec);
             _rowEntries.Add(entry);
-            MessagePanel.Children.Add(entry.Row);
+            MessagePanel.Children.Add(entry.Frame);
         }
         RegisterStreamingHandles(resetThrottle: true);
         if (AppDiagnostics.Enabled)
@@ -692,7 +731,7 @@ public sealed partial class BotChatView : UserControl
         var hadFocus = focused != null && IsFocusWithin(focused, oldRow);
         var replacement = BuildEntry(spec);
         _rowEntries[index] = replacement;
-        MessagePanel.Children[index] = replacement.Row;
+        MessagePanel.Children[index] = replacement.Frame;
         if (hadFocus)
         {
             MessageScroller.Focus(FocusState.Programmatic);
@@ -712,7 +751,7 @@ public sealed partial class BotChatView : UserControl
     {
         var entry = BuildEntry(spec);
         _rowEntries.Insert(index, entry);
-        MessagePanel.Children.Insert(index, entry.Row);
+        MessagePanel.Children.Insert(index, entry.Frame);
     }
 
     private void RegisterStreamingHandles(bool resetThrottle)
@@ -887,6 +926,7 @@ public sealed partial class BotChatView : UserControl
         if (userDriven)
         {
             _stickToBottom = atBottom; // only user scrolling may stop following the tail
+            if (_messageSearchActive) _messageSearchUserScrolled = true;
         }
         else if (atBottom)
         {
@@ -992,6 +1032,287 @@ public sealed partial class BotChatView : UserControl
         {
             MessageScroller.Focus(FocusState.Programmatic); // IsTabStop=True: keep PgUp/PgDn working
         }
+    }
+
+    // MARK: - In-conversation message search (loaded window only)
+
+    /// <summary>Opens the find bar and moves focus into it (Ctrl+Shift+F / toolbar button).</summary>
+    public void FocusMessageSearch()
+    {
+        // Defer to Low so it lands after any tab-switch/layout pass, same as the sidebar search.
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!IsLoaded || Visibility != Visibility.Visible) return;
+                OpenMessageSearchAndFocus();
+            }))
+        {
+            if (IsLoaded) OpenMessageSearchAndFocus();
+        }
+    }
+
+    private void OpenMessageSearchAndFocus()
+    {
+        if (MessageSearchBar.Visibility != Visibility.Visible)
+        {
+            _messageSearchStickBefore = _stickToBottom;
+            _messageSearchUserScrolled = false;
+            _messageSearchActive = true;
+            MessageSearchBar.Visibility = Visibility.Visible;
+            // The bar shrinks the viewport: keep the tail pinned when we were following it.
+            MessageScroller.UpdateLayout();
+            if (_stickToBottom) ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        }
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        var hasQuery = !string.IsNullOrWhiteSpace(MessageSearchBox.Text);
+        RunMessageSearch(resetIndex: _messageSearchIndex < 0, navigate: hasQuery);
+        MessageSearchBox.Focus(FocusState.Programmatic);
+        MessageSearchBox.SelectAll();
+    }
+
+    private void MessageSearchOpenButton_Click(object sender, RoutedEventArgs e) => FocusMessageSearch();
+
+    private void CloseMessageSearch()
+    {
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        ApplyMessageSearchHighlight(null);
+        var wasVisible = MessageSearchBar.Visibility == Visibility.Visible;
+        MessageSearchBar.Visibility = Visibility.Collapsed;
+        _messageSearchActive = false;
+        _messageSearchIndex = -1;
+        _messageSearchResult = MessageSearchResult.Empty;
+        if (MessageSearchBox.Text.Length > 0) MessageSearchBox.Text = ""; // TextChanged ignores inactive bar
+        if (wasVisible)
+        {
+            // Restore the follow-tail intent captured on open unless the user scrolled meanwhile.
+            if (!_messageSearchUserScrolled) _stickToBottom = _messageSearchStickBefore;
+            _userScrollInFlight = false;
+            MessageScroller.UpdateLayout();
+            if (_stickToBottom) ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+            else UpdateScrollChrome();
+        }
+        if (Visibility == Visibility.Visible && IsLoaded) ComposerBox.Focus(FocusState.Programmatic);
+    }
+
+    private void MessageSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        // IME composition fires TextChanged with intermediate pinyin; wait for the committed text.
+        if (!_messageSearchActive || _messageSearchIme.IsComposing) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
+        => _messageSearchIme.OnStarted();
+
+    private void MessageSearchBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
+    {
+        _messageSearchIme.OnEnded(NowMs);
+        if (!_messageSearchActive) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Safety net: an IME composition interrupted by focus loss may never raise Ended.
+        var wasComposing = _messageSearchIme.IsComposing;
+        _messageSearchIme.OnLostFocus(NowMs);
+        if (!wasComposing || !_messageSearchActive) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // IME guard: VK_PROCESSKEY(229), active composition, or a confirming Enter/Escape within the
+        // 80ms trailing window must stay with the IME, never navigate or close the bar.
+        var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        var imeSensitive = e.Key is VirtualKey.Escape or VirtualKey.Enter or VirtualKey.Tab
+            or VirtualKey.Up or VirtualKey.Down;
+        if (_messageSearchIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
+        if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            CloseMessageSearch();
+            return;
+        }
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            StepMessageSearch(shiftDown ? -1 : 1);
+        }
+    }
+
+    private void MessageSearchBar_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Esc while focus sits on the prev/next/close buttons (the TextBox handles its own Esc).
+        if (e.Key != VirtualKey.Escape) return;
+        e.Handled = true;
+        CloseMessageSearch();
+    }
+
+    private void MessageSearchPrevButton_Click(object sender, RoutedEventArgs e) => StepMessageSearch(-1);
+
+    private void MessageSearchNextButton_Click(object sender, RoutedEventArgs e) => StepMessageSearch(1);
+
+    private void MessageSearchCloseButton_Click(object sender, RoutedEventArgs e) => CloseMessageSearch();
+
+    private void StepMessageSearch(int delta)
+    {
+        if (!_messageSearchActive) return;
+        // Pending debounce: apply the latest text first (RunMessageSearch jumps to the first hit).
+        if (FlushMessageSearchPending()) return;
+        if (_messageSearchResult.Hits.Count == 0) return;
+        NavigateToMessageSearchHit(_messageSearchIndex + delta, announce: true);
+    }
+
+    private bool FlushMessageSearchPending()
+    {
+        _messageSearchDebounce?.Stop();
+        if (!_messageSearchDirty) return false;
+        _messageSearchDirty = false;
+        RunMessageSearch(resetIndex: true, navigate: true);
+        return true;
+    }
+
+    private void RunMessageSearch(bool resetIndex, bool navigate, IReadOnlyList<CopilotMessage>? snapshot = null)
+    {
+        var messages = snapshot ?? _store?.GetMessagesSnapshot() ?? Array.Empty<CopilotMessage>();
+        var query = MessageSearchBox.Text ?? "";
+        var previousId = _messageSearchIndex >= 0 && _messageSearchIndex < _messageSearchResult.Hits.Count
+            ? _messageSearchResult.Hits[_messageSearchIndex].MessageId
+            : null;
+        var result = MessageSearch.Search(messages, query);
+        _messageSearchResult = result;
+
+        if (result.Hits.Count == 0)
+        {
+            _messageSearchIndex = -1;
+            ApplyMessageSearchHighlight(null);
+        }
+        else if (resetIndex)
+        {
+            _messageSearchIndex = 0;
+        }
+        else if (previousId != null)
+        {
+            // Keep the same message after a re-render/streaming update when it still has hits.
+            var same = -1;
+            for (var i = 0; i < result.Hits.Count; i++)
+            {
+                if (result.Hits[i].MessageId == previousId) { same = i; break; }
+            }
+            _messageSearchIndex = same >= 0 ? same : Math.Min(Math.Max(_messageSearchIndex, 0), result.Hits.Count - 1);
+        }
+        else
+        {
+            _messageSearchIndex = Math.Min(Math.Max(_messageSearchIndex, 0), result.Hits.Count - 1);
+        }
+
+        if (result.Hits.Count > 0)
+        {
+            if (navigate) NavigateToMessageSearchHit(_messageSearchIndex, announce: false);
+            else ApplyMessageSearchHighlight(FindRowForMessage(result.Hits[_messageSearchIndex].MessageId));
+        }
+        UpdateMessageSearchUi();
+    }
+
+    private void NavigateToMessageSearchHit(int index, bool announce)
+    {
+        var hits = _messageSearchResult.Hits;
+        if (hits.Count == 0) return;
+        index = ((index % hits.Count) + hits.Count) % hits.Count;
+        _messageSearchIndex = index;
+        var hit = hits[index];
+        var entry = FindRowForMessage(hit.MessageId);
+        ApplyMessageSearchHighlight(entry);
+        UpdateMessageSearchUi();
+        if (entry != null && MessageScroller.IsLoaded)
+        {
+            MessageScroller.UpdateLayout();
+            double rowTop;
+            try
+            {
+                rowTop = entry.Frame.TransformToVisual(MessagePanel)
+                    .TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            }
+            catch (Exception)
+            {
+                rowTop = EstimateRowTop(entry);
+            }
+            var centered = rowTop - Math.Max(0, (MessageScroller.ViewportHeight - entry.Frame.ActualHeight) / 2);
+            var target = Math.Clamp(centered, 0, Math.Max(0, MessageScroller.ScrollableHeight));
+            // An explicit jump is user intent: stop following the tail so streaming does not yank the
+            // viewport back. Closing the bar restores the intent captured when it was opened.
+            _stickToBottom = MessageScroller.ScrollableHeight - target <= FollowThreshold;
+            _userScrollInFlight = false;
+            ProgrammaticScrollTo(target);
+            UpdateScrollChrome();
+        }
+        if (announce)
+        {
+            var role = hit.Role == MessageRole.User ? "你" : "助手";
+            ScreenReaderService.Announce($"第 {index + 1}/{hits.Count} 处匹配（{role}）");
+        }
+    }
+
+    private double EstimateRowTop(RowEntry target)
+    {
+        var top = MessagePanel.Padding.Top;
+        foreach (var entry in _rowEntries)
+        {
+            if (ReferenceEquals(entry, target)) break;
+            top += entry.Frame.ActualHeight + MessagePanel.Spacing;
+        }
+        return top;
+    }
+
+    private RowEntry? FindRowForMessage(string messageId)
+    {
+        foreach (var entry in _rowEntries)
+        {
+            if (entry.Message is { } m && m.Id == messageId && !entry.IsGroup) return entry;
+        }
+        return null;
+    }
+
+    private void ApplyMessageSearchHighlight(RowEntry? target)
+    {
+        if (_highlightedSearchEntry != null && !ReferenceEquals(_highlightedSearchEntry, target))
+        {
+            _highlightedSearchEntry.Frame.BorderBrush = new SolidColorBrush(Colors.Transparent);
+        }
+        _highlightedSearchEntry = target;
+        if (target == null) return;
+        var accent = _theme?.Brush("FachuanBlueFg");
+        if (accent != null) target.Frame.BorderBrush = accent;
+    }
+
+    private void UpdateMessageSearchUi()
+    {
+        var result = _messageSearchResult;
+        if (!result.HasQuery)
+        {
+            MessageSearchCount.Text = MessageSearch.EmptyHint(result.LoadedCount);
+        }
+        else if (result.Hits.Count == 0)
+        {
+            MessageSearchCount.Text = $"无匹配 · {MessageSearch.EmptyHint(result.LoadedCount)}";
+        }
+        else
+        {
+            var i = Math.Clamp(_messageSearchIndex, 0, result.Hits.Count - 1);
+            MessageSearchCount.Text = $"第 {i + 1}/{result.Hits.Count} 处";
+        }
+        var hasHits = result.Hits.Count > 0;
+        MessageSearchPrevButton.IsEnabled = hasHits;
+        MessageSearchNextButton.IsEnabled = hasHits;
     }
 
     // MARK: - Backends / model / thinking pills
@@ -1461,7 +1782,11 @@ public sealed partial class BotChatView : UserControl
     }
 
     /// <summary>Resets IME state before the window deactivates/hides (Ended may never arrive).</summary>
-    public void ResetImeState() => _composerIme.Reset();
+    public void ResetImeState()
+    {
+        _composerIme.Reset();
+        _messageSearchIme.Reset();
+    }
 
     private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {

@@ -1342,6 +1342,16 @@ public sealed partial class MainWindow : Window
         SidebarView.FocusSearch();
     }
 
+    private void AccelMessageSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (_dialogs.HasOpenDialog) return;
+        args.Handled = true;
+        if (MainRoot.Visibility != Visibility.Visible) return;
+        // Ctrl+Shift+F on the Web tab switches back to Bot first, like Ctrl+K does for the sidebar.
+        if (BotPanel.Visibility != Visibility.Visible) ShowBotTab();
+        BotView.FocusMessageSearch();
+    }
+
     private void AccelDismissError_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
         if (_dialogs.HasOpenDialog) return;

@@ -8,6 +8,7 @@
             <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="AccelNewChat_Invoked" />
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="AccelFocusSearch_Invoked" />
             <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="AccelDismissError_Invoked" />
+            <KeyboardAccelerator Key="F" Modifiers="Control,Shift" Invoked="AccelMessageSearch_Invoked" />
             <KeyboardAccelerator Key="R" Modifiers="Control" Invoked="AccelReload_Invoked" />
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="AccelTabBot_Invoked" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="AccelTabWeb_Invoked" />

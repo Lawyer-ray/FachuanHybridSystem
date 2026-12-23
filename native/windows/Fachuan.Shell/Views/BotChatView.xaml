@@ -6,6 +6,7 @@
           DragLeave="DropTarget_DragLeave" Drop="DropTarget_Drop" Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -22,6 +23,11 @@
                            Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
                            AutomationProperties.HeadingLevel="Level1" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="MessageSearchOpenButton" FontSize="11" Padding="6,4" Click="MessageSearchOpenButton_Click"
+                            ToolTipService.ToolTip="搜索已加载消息（Ctrl+Shift+F）" AutomationProperties.Name="搜索已加载消息"
+                            AutomationProperties.AcceleratorKey="Ctrl+Shift+F">
+                        <FontIcon Glyph="&#xE721;" FontSize="12" />
+                    </Button>
                     <Button x:Name="ReloadButton" FontSize="11" Padding="6,4" Click="ReloadButton_Click"
                             ToolTipService.ToolTip="重新加载当前会话（Ctrl+R）" AutomationProperties.Name="重新加载当前会话"
                             AutomationProperties.AcceleratorKey="Ctrl+R">
@@ -31,8 +37,50 @@
             </Grid>
         </Border>
 
+        <!-- In-conversation message search bar (Ctrl+Shift+F); searches only loaded messages. -->
+        <Border Grid.Row="1" x:Name="MessageSearchBar" Visibility="Collapsed" Padding="12,6"
+                BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,0,0,1"
+                Background="{ThemeResource FachuanAcrylicHeader}" KeyDown="MessageSearchBar_KeyDown">
+            <Grid ColumnSpacing="6" MaxWidth="860" HorizontalAlignment="Stretch">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" x:Name="MessageSearchBox" FontSize="12"
+                         PlaceholderText="搜索已加载消息（Enter 下一处 / Shift+Enter 上一处 / Esc 关闭）"
+                         TextChanged="MessageSearchBox_TextChanged" KeyDown="MessageSearchBox_KeyDown"
+                         TextCompositionStarted="MessageSearchBox_TextCompositionStarted"
+                         TextCompositionEnded="MessageSearchBox_TextCompositionEnded"
+                         LostFocus="MessageSearchBox_LostFocus"
+                         AutomationProperties.Name="搜索已加载消息"
+                         AutomationProperties.AcceleratorKey="Ctrl+Shift+F"
+                         ToolTipService.ToolTip="搜索已加载消息（Ctrl+Shift+F）" />
+                <TextBlock Grid.Column="1" x:Name="MessageSearchCount" FontSize="11"
+                           Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="260" />
+                <Button Grid.Column="2" x:Name="MessageSearchPrevButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchPrevButton_Click" ToolTipService.ToolTip="上一处（Shift+Enter）"
+                        AutomationProperties.Name="上一处">
+                    <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                </Button>
+                <Button Grid.Column="3" x:Name="MessageSearchNextButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchNextButton_Click" ToolTipService.ToolTip="下一处（Enter）"
+                        AutomationProperties.Name="下一处">
+                    <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                </Button>
+                <Button Grid.Column="4" x:Name="MessageSearchCloseButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchCloseButton_Click" ToolTipService.ToolTip="关闭搜索（Esc）"
+                        AutomationProperties.Name="关闭搜索">
+                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                </Button>
+            </Grid>
+        </Border>
+
         <!-- Messages -->
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="2">
             <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged"
                           IsTabStop="True" IsVerticalScrollChainingEnabled="True"
                           AutomationProperties.Name="消息列表"
@@ -51,7 +99,7 @@
         </Grid>
 
         <!-- Composer -->
-        <Border Grid.Row="2" Padding="16,10,16,12" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="3" Padding="16,10,16,12" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0"
                 Background="{ThemeResource FachuanAcrylicHeader}">
             <StackPanel MaxWidth="860" HorizontalAlignment="Stretch" Spacing="6">
                 <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True"
@@ -172,7 +220,7 @@
         </Border>
 
         <!-- Drag-and-drop overlay -->
-        <Border x:Name="DropOverlay" Grid.RowSpan="3" Visibility="Collapsed"
+        <Border x:Name="DropOverlay" Grid.RowSpan="4" Visibility="Collapsed"
                 Background="{ThemeResource FachuanAcrylic}" BorderBrush="{ThemeResource FachuanBlueFg}"
                 BorderThickness="2" CornerRadius="12" Margin="16" IsHitTestVisible="False">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">

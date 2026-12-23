@@ -27,6 +27,7 @@ public static class ShortcutCatalog
         new ShortcutDescriptor("Ctrl+N", "新建对话"),
         new ShortcutDescriptor("Ctrl+K", "搜索会话（切到 Bot 并展开侧栏）"),
         new ShortcutDescriptor("Ctrl+F", "关闭错误提示条"),
+        new ShortcutDescriptor("Ctrl+Shift+F", "搜索当前会话已加载消息"),
         new ShortcutDescriptor("Ctrl+R", "重新加载当前会话 / 网页"),
         new ShortcutDescriptor("Ctrl+1", "切换到 Bot 标签页"),
         new ShortcutDescriptor("Ctrl+2", "切换到 Web 标签页"),
