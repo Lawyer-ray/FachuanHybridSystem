@@ -1242,7 +1242,7 @@ impl BotTab {
     }
 
     /// 空态快捷卡（对齐 Apple `CopilotStore.quickPrompt`，UX-251）：
-    /// 草稿为空且非后台模式 → 填入提示词后直接发送；已有草稿或后台模式 → 只插入到草稿尾部
+    /// 输入框为空且无材料、非后台模式 → 填入提示词后直接发送；否则只插入到草稿尾部
     /// （不覆盖已有文字、不自动发送）。
     fn quick_prompt(&self, prompt: String) {
         if self.ctx.store.is_loading_history()
@@ -1251,20 +1251,21 @@ impl BotTab {
         {
             return;
         }
-        let draft = self.ctx.store.draft();
+        // 以输入框真值为基线：store 里的草稿文本最多晚 1.5s（打字去抖），拿它当判据会把
+        // 用户刚打的字覆盖掉、甚至在 Apple 只预填的场景直接发出（review/UX-251 中-1）。
+        let current_text = self.composer.text();
+        let has_materials = self.ctx.store.draft().has_materials();
         let background = self.state.borrow().draft.background;
-        let prefill_only = !draft.is_empty() || background;
-        let next = if draft.text.is_empty() {
-            prompt
-        } else {
-            format!("{}\n{prompt}", draft.text)
-        };
+        let (next, prefill_only) =
+            quick_prompt_plan(&current_text, has_materials, background, &prompt);
         // composer.set_text 自带 refresh_send_state；程序化换稿不触发 on_text_edited，
         // 这里手动同步 store 并投递落盘（与 UX-237 同口径）。
         self.composer.set_text(&next);
         self.save_current_text_to_store();
         self.spawn_flush_if_dirty();
         if prefill_only {
+            // 预填是「只插入不发送」：把焦点交给输入框，用户可以直接接着编辑（review/UX-251 低-1）。
+            self.composer.focus_input();
             self.refresh_ui();
         } else {
             self.send_draft();
@@ -1863,5 +1864,58 @@ fn truncate_chars(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max).collect();
         out.push('…');
         out
+    }
+}
+
+/// 快捷卡的下一步（对齐 Apple `QuickPromptAction` + `CopilotStore.quickPrompt`，UX-251/251b）：
+/// 返回 `(填入后的正文, 是否只预填不发送)`。`current_text` 必须是**输入框真值**（不是 1.5s
+/// 去抖后才落进 store 的草稿文本），否则会吞掉用户刚打的字（review/UX-251 中-1）。
+fn quick_prompt_plan(
+    current_text: &str,
+    has_materials: bool,
+    background: bool,
+    prompt: &str,
+) -> (String, bool) {
+    let prefill_only = !current_text.is_empty() || has_materials || background;
+    let next = if current_text.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{current_text}\n{prompt}")
+    };
+    (next, prefill_only)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quick_prompt_plan;
+
+    /// 空稿 + 无材料 + 非后台 → 直接发送；其余一律只预填（对齐 Apple quickPrompt）。
+    #[test]
+    fn quick_prompt_plan_matches_apple_semantics() {
+        // 1) 完全空白：填入 prompt 并发送。
+        assert_eq!(
+            quick_prompt_plan("", false, false, "今天要跟进什么？"),
+            ("今天要跟进什么？".to_string(), false)
+        );
+        // 2) 已有文字（哪怕 store 还没同步）：只预填，追加到尾部，保留原文。
+        assert_eq!(
+            quick_prompt_plan("帮我看看合同", false, false, "整理时间线"),
+            ("帮我看看合同\n整理时间线".to_string(), true)
+        );
+        // 3) 只有附件/引用（正文空）：只预填，正文只填 prompt。
+        assert_eq!(
+            quick_prompt_plan("", true, false, "核对证据缺口"),
+            ("核对证据缺口".to_string(), true)
+        );
+        // 4) 后台模式：即使空白也只预填，不自动发送。
+        assert_eq!(
+            quick_prompt_plan("", false, true, "到期期限"),
+            ("到期期限".to_string(), true)
+        );
+        // 5) 已有文字 + 后台：追加并预填。
+        assert_eq!(
+            quick_prompt_plan("已有草稿", false, true, "p"),
+            ("已有草稿\np".to_string(), true)
+        );
     }
 }
