@@ -1562,7 +1562,9 @@ impl CopilotStore {
                         drop(state);
                         self.emit(StoreEvent::Messages);
                     } else {
-                        // 压缩完成但用户已切走：也要刷新一次退出「压缩中」状态（UX-254）。
+                        // 压缩完成但用户已切走：本分支不动 is_compacting（它属于另一个会话，
+                        // 切走时 reset_projection 已清；当前会话若有压缩在途更不能被清），
+                        // 只补一次幂等 Messages 刷新（UX-254/UX-254c）。
                         drop(state);
                         self.emit(StoreEvent::Messages);
                     }
@@ -5302,6 +5304,10 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().is_empty(),
+            "任务必须已进入 compact()（gate 已被弹出）"
+        );
         assert!(store.is_compacting(), "压缩在途时应为 true");
         assert!(
             drain(&rx).iter().any(|event| matches!(event, StoreEvent::Messages)),
@@ -5353,6 +5359,10 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().len() == 1,
+            "s-1 的 compact 必须已弹出第一个 gate"
+        );
         assert!(store.is_compacting());
 
         // 切到 s-2 并开始压缩 s-2（begin_selection 的 reset_projection 会清掉 s-1 的压缩标志）。
@@ -5366,6 +5376,10 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().is_empty(),
+            "s-2 的 compact 必须已弹出第二个 gate"
+        );
         assert!(store.is_compacting(), "s-2 压缩在途");
 
         // 旧的 s-1 压缩此刻返回：不能清掉 s-2 的「压缩中」。
