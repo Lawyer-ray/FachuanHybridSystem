@@ -277,8 +277,8 @@ impl DraftFlushJob {
     /// 返回 true = 成功或已过期跳过，false = 写盘失败（UX-109）。
     pub fn run(self) -> bool {
         // 锁序不变量：持 `state` 写锁的线程不得再取 `flush_gate`，也不得做磁盘/keyring I/O
-        // （job 是 gate → state；`DraftBook::flush` 只允许在锁外调用：configure_account /
-        // invalidate / flush_drafts / 关窗，UX-109c 起锁内不再有同步写盘）。
+        // （job 是 gate → state；`DraftBook::flush` 只允许在锁外调用：换账号 configure_account /
+        // 登出封存前 invalidate / 单测；关窗与显式 flush_drafts 走本 job。UX-109c 起锁内无同步写盘）。
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
         let state = self.state.read().unwrap_or_else(|error| error.into_inner());
         // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。

@@ -603,7 +603,7 @@ impl BotTab {
     }
 
     /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
-    /// 在途后台任务可能重复写同一份档案（内容一致），关窗以同步结果为准。
+    /// 在途后台任务若已写成功，同 epoch 快照会因 `is_dirty == false` 被跳过；关窗仍以同步结果为准。
     pub fn flush_drafts(&self) {
         // 下面已经同步落盘，挂起的自动保存定时器没意义。
         self.cancel_draft_autosave();
