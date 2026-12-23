@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
     private Windows.Foundation.TypedEventHandler<Windows.UI.ViewManagement.UISettings, object>? _uiSettingsHandler;
     private EventHandler<object>? _energySaverHandler;
     private readonly TrayIconService _tray;
+    private readonly TaskbarThumbBar _thumbBar;
     private bool _exiting;
     // True until BootBotAsync has restored the saved session/backend preferences: Store events raised
     // during the initial loads must not persist their default values over the user's saved ones.
@@ -108,6 +109,7 @@ public sealed partial class MainWindow : Window
 
         RegisterExtraAccelerators();
         _tray = new TrayIconService(this, OnTrayOpen, OnTrayExit);
+        _thumbBar = new TaskbarThumbBar(this, OnThumbBarClick);
         // When the toast platform is unavailable/disabled, fall back to a tray balloon so
         // background completions/approvals are not silently dropped.
         _notifications.SetBalloonFallback((title, body, activation) =>
@@ -205,6 +207,7 @@ public sealed partial class MainWindow : Window
             Cleanup("backend", DisposeBackendClients);
             Cleanup("notifications", () => _notifications.Dispose());
             Cleanup("dialogs", () => _dialogs.Dispose());
+            Cleanup("thumbbar", () => _thumbBar.Dispose());
             Cleanup("taskbar", () => TaskbarProgress.Clear(this));
             App.ClearWindowReference(this);
         };
@@ -387,6 +390,8 @@ public sealed partial class MainWindow : Window
             {
                 try { AppTitleBar.Subtitle = _sessionSubtitle; } catch (Exception) { }
             }
+            // Taskbar preview tooltip carries the full session title (not the 24-char bar subtitle).
+            _thumbBar.SetTooltip(string.IsNullOrWhiteSpace(title) ? null : $"法穿SI Copilot — {title.Trim()}");
         };
 
         SidebarView.SessionSelected += sessionId =>
@@ -470,6 +475,7 @@ public sealed partial class MainWindow : Window
         {
             if (_closed) return;
             if (!_tray.Show()) AppLogger.Warn("tray", "Tray icon not registered yet; will retry on close");
+            if (!_thumbBar.EnsureAdded()) AppLogger.Warn("thumbbar", "Taskbar thumbnail buttons not added yet (will retry on TaskbarButtonCreated)");
             AppLogger.Checkpoint("tray_ready", Program.ElapsedMs);
         }))
         {
@@ -1172,7 +1178,25 @@ public sealed partial class MainWindow : Window
         if (streaming == _taskbarStreaming) return;
         _taskbarStreaming = streaming;
         TaskbarProgress.SetIndeterminate(this, streaming);
+        _thumbBar.SetStreaming(streaming);
         _tray.SetStatus(streaming ? "法穿SI Copilot — 正在生成…" : null);
+    }
+
+    // Taskbar thumbnail toolbar buttons: 0 = 新建对话, 1 = 停止生成 (only visible while streaming).
+    // Same guards as the in-window accelerators: a modal dialog blocks new-chat, and Stop is a
+    // no-op unless a stream is actually running (a stale thumbnail click must not cancel anything).
+    private void OnThumbBarClick(int id)
+    {
+        if (_closed) return;
+        if (id == 0)
+        {
+            if (_dialogs.HasOpenDialog || MainRoot.Visibility != Visibility.Visible || _store == null) return;
+            AppLogger.RunSafe(() => _store.CreateSessionAsync("", null, SessionScope.Chat()), "bot");
+        }
+        else if (id == 1 && _store?.IsStreaming == true)
+        {
+            AppLogger.RunSafe(() => _store.StopAsync(), "bot");
+        }
     }
 
     // MARK: - Session & Settings dialogs
