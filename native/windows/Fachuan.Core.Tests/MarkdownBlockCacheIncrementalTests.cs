@@ -169,6 +169,17 @@ public class MarkdownBlockCacheIncrementalTests
     }
 
     [Fact]
+    public void DoubleCarriageReturn_DoubleNormalizationDoesNotDiverge()
+    {
+        // "\r\r\n" normalizes to "\r\n" (still a CRLF) on a single pass; slicing the normalized
+        // tail and normalizing it again would eat the leftover '\r'. The cache must parse the tail
+        // as already-normalized text so every prefix matches a full parse.
+        AssertEveryPrefixMatchesFullParse("[\r\r\n", 1);
+        AssertEveryPrefixMatchesFullParse("para\r\r\n| a | b |\r\r\n|---|---|\r\r\n| 1 | 2 |", 1);
+        AssertEveryPrefixMatchesFullParse("# h\r\n\r\nbody\r\r\nmore", 1);
+    }
+
+    [Fact]
     public void EmptyAndNull_AreSafe()
     {
         var cache = new MarkdownBlockCache();

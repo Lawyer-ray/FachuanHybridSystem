@@ -72,7 +72,7 @@ public sealed class MarkdownBlockCache
             var tailStart = _lastStarts[k];
             if (IsStableBlockStart(_lastNorm, tailStart))
             {
-                var parsedTail = MarkdownParser.ParseWithStarts(norm[tailStart..], streaming: true);
+                var parsedTail = MarkdownParser.ParseNormalized(norm[tailStart..], streaming: true);
                 if (parsedTail.Blocks.Count > 0)
                 {
                     var combined = new List<MarkdownBlock>(k + parsedTail.Blocks.Count);
@@ -90,7 +90,7 @@ public sealed class MarkdownBlockCache
                 }
             }
         }
-        var parsed = MarkdownParser.ParseWithStarts(norm, streaming);
+        var parsed = MarkdownParser.ParseNormalized(norm, streaming);
         _lastBlocks = parsed.Blocks;
         _lastStarts = parsed.Starts;
         _lastNorm = norm;
@@ -188,8 +188,18 @@ public static class MarkdownParser
     internal static (IReadOnlyList<MarkdownBlock> Blocks, IReadOnlyList<int> Starts) ParseWithStarts(
         string? text,
         bool streaming = false)
+        => ParseNormalized((text ?? "").Replace("\r\n", "\n"), streaming);
+
+    /// <summary>
+    /// Core parser over text that is already CRLF-normalized. <see cref="MarkdownBlockCache"/>
+    /// calls this directly with a tail sliced from normalized text: running the CRLF replace a
+    /// second time would eat a leftover '\r' in "\r\r\n" and make the incremental result differ
+    /// from a full parse.
+    /// </summary>
+    internal static (IReadOnlyList<MarkdownBlock> Blocks, IReadOnlyList<int> Starts) ParseNormalized(
+        string norm,
+        bool streaming = false)
     {
-        var norm = (text ?? "").Replace("\r\n", "\n");
         var lines = norm.Split('\n');
         var lineStart = new int[lines.Length];
         var running = 0;
