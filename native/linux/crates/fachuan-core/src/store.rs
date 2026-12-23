@@ -1011,12 +1011,20 @@ impl CopilotStore {
         if !self.sessions().iter().any(|session| session.session_id == session_id) {
             self.refresh_sessions(true).await;
         }
-        let expected = {
+        let (expected, still_selected) = {
             let state = self.read_state();
-            state
-                .selected_session()
-                .and_then(|session| session.business_scope())
+            (
+                state
+                    .selected_session()
+                    .and_then(|session| session.business_scope()),
+                state.selection_key().session_id() == Some(session_id),
+            )
         };
+        // 陈旧请求（期间用户又切了别的会话）：整条丢弃——不改选中、不清 is_loading_history
+        // （review/UX-253 中-1，UX-253b）。
+        if !still_selected {
+            return;
+        }
         let Some(expected) = expected else {
             // 无论有没有旧错都要发一次事件：清掉 is_loading_history 后 UI 必须重跑
             // refresh，否则「正在加载历史…」占位会一直停着（review/UX-252 低-1，UX-252b）。
@@ -1048,6 +1056,10 @@ impl CopilotStore {
             Ok(rows) => rows,
             Err(error) => {
                 let mut state = self.write_state();
+                // 陈旧响应（期间又切了会话）：丢弃，别清当前选择的 loading（UX-253b）。
+                if state.selection_key() != key {
+                    return;
+                }
                 state.is_loading_history = false;
                 let message = state.set_error(error.to_string());
                 drop(state);
@@ -1057,6 +1069,11 @@ impl CopilotStore {
         };
         let applied = {
             let mut state = self.write_state();
+            // 陈旧响应：期间又切了会话（selection_key 已变）→ 整条丢弃，别清当前选择的
+            // is_loading_history，也别把消息写进别的会话（UX-253b，review/UX-253 中-1）。
+            if state.selection_key() != key {
+                return;
+            }
             state.is_loading_history = false;
             // The scope may have changed while the history was in flight; a
             // same-named contract is not the original case.
@@ -5038,6 +5055,48 @@ mod tests {
         assert!(!store.pick_mention(candidate.clone(), &owner));
         let message = store.error_message().expect("归属未确认必须有提示");
         assert!(message.contains("尚未确认当前归属"), "{}", message);
+    }
+
+    /// 陈旧 finish_selection（期间又切了会话）必须整条丢弃：不抢回选中、不清当前 loading（UX-253b，review/UX-253 中-1）。
+    #[tokio::test]
+    async fn stale_finish_selection_does_not_steal_selection_or_clear_loading() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().extend([
+            AgentSession {
+                session_id: "s-1".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+            AgentSession {
+                session_id: "s-2".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+        ]);
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        assert!(store.begin_selection("s-2"));
+        assert_eq!(store.active_session_id().as_deref(), Some("s-2"));
+        let _ = drain(&rx);
+        // 旧请求迟到：应被整条丢弃。
+        store.finish_selection("s-1").await;
+        assert_eq!(
+            store.active_session_id().as_deref(),
+            Some("s-2"),
+            "陈旧请求不得把选中抢回 s-1"
+        );
+        assert!(
+            store.is_loading_history(),
+            "陈旧请求不得清掉 s-2 的加载标志"
+        );
+        let events = drain(&rx);
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "陈旧请求不应发出任何 Messages 事件: {events:?}"
+        );
     }
 
     /// 无归属时 finish_selection 的清标志分支：无论有无旧错都要发一次事件，否则加载占位停住（UX-252c，review/UX-252b 低-1）。

@@ -1303,6 +1303,11 @@ impl Composer {
     }
 
     fn submit(&self) {
+        // 加载历史期间整 composer 不可发（对齐 Apple canSend 的 isEnabled，UX-253b，review/UX-253 低-2）：
+        // 按钮已置灰，但 Ctrl+Enter 仍走这里，不拦会被 core 拒并弹一次多余错误。
+        if self.ctx.store.is_loading_history() {
+            return;
+        }
         let text = self.text();
         if text.trim().is_empty() {
             return;
@@ -1500,8 +1505,8 @@ impl Composer {
             }
         }
         // 加载历史期间整体不可发：对齐 Apple `isEnabled = !isLoadingHistory && scopeConfirmed`
-        // （BotChatView 传入 ComposerView，canSend/controlsDisabled 都含 isEnabled，UX-253；
-        // review/UX-252 低-6）。
+        // 的 !isLoadingHistory 一项（scopeConfirmed 未见对应 UI 位，未映射；UX-253；
+        // review/UX-252 低-6 / UX-253 低-1）。
         let loading_history = self.ctx.store.is_loading_history();
         // 发送按钮：非流式且无正文时置灰（对齐 Apple canSend 的 .disabled(!canSend)），
         // 免得空输入框上亮着「发送」、点了却静默无反应（UX-247）；流式时按钮是「停止」，始终可点。
@@ -1511,10 +1516,12 @@ impl Composer {
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
         self.follow_up_button.set_sensitive(has_text);
-        // 预览按钮：对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`（UX-249）。
-        let preview_ok = preview_button_available(loading_history, streaming, has_text);
-        self.preview_button.set_visible(preview_ok);
-        self.preview_button.set_sensitive(preview_ok);
+        // 预览按钮：可见性对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`，
+        // 加载历史时保持可见但置灰（Apple 是 .disabled(!canSend) 而非隐藏，UX-249/UX-253b）。
+        self.preview_button
+            .set_visible(preview_button_visible(streaming, has_text));
+        self.preview_button
+            .set_sensitive(preview_button_available(loading_history, streaming, has_text));
         // 流式/插话在途/加载历史时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
         // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c；
         // Linux 只映射 isStreaming || isSteering || isLoadingHistory，submitting/creating/
@@ -1645,7 +1652,7 @@ impl Composer {
     /// 三个选单的敏感度：流式或插话/追问提交中一律置灰（对齐 Apple `controlsDisabled`
     /// 的 `isStreaming || isSteering` 两项，UX-250/UX-250c）；提前 return 与重建尾两条
     /// 分支共用，避免一处漏设导致永久置灰（review/UX-250 中-1）。
-    /// 注：Apple 的 `!isEnabled` 在 Linux 无对应状态（composer 不整体禁用）。
+    /// Linux 侧 `!isEnabled` 映射为 `is_loading_history`（见 `composer_busy`，UX-253）。
     fn apply_control_sensitivity(
         &self,
         has_backend: bool,
@@ -2134,10 +2141,14 @@ fn send_button_sensitive(loading_history: bool, streaming: bool, has_text: bool)
     !loading_history && (streaming || has_text)
 }
 
-/// 预览按钮是否显示/可点（对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`
-/// 加 isEnabled，UX-249/UX-253）。
+/// 预览按钮是否可见（对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`，UX-249/UX-253b）。
+fn preview_button_visible(streaming: bool, has_text: bool) -> bool {
+    !streaming && has_text
+}
+
+/// 预览按钮是否可点（在可见基础上再叠 isEnabled = !isLoadingHistory，UX-253/UX-253b）。
 fn preview_button_available(loading_history: bool, streaming: bool, has_text: bool) -> bool {
-    !loading_history && !streaming && has_text
+    !loading_history && preview_button_visible(streaming, has_text)
 }
 
 /// 空输入框占位文案（对齐 Apple `ComposerView.placeholder` 的优先级）：
