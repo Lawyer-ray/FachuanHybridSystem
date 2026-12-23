@@ -777,7 +777,7 @@ impl BotTab {
             return;
         };
         self.ctx.store.restore_send(&snapshot.id, &owner);
-        // restore_send 内部已在锁内 flush 当前稿；这里再投递后台任务只为覆盖早退情形（UX-109c）。
+        // restore_send 已在锁外补投递落盘；这里再投递只为覆盖它早退或写盘失败的情形（UX-109c）。
         self.spawn_flush_if_dirty();
         // restore_send 只改 store 状态、不 emit 事件，需手动把文本回填输入框再整体刷新。
         self.sync_composer_from_store();
@@ -954,7 +954,7 @@ impl BotTab {
         }
     }
 
-    /// 只投递当前 store 快照（不再把输入框文本写回 store）：用于 store 已完成锁内 flush 之后（UX-109c）。
+    /// 只投递当前 store 快照（不再把输入框文本写回 store）：用于 store 已在锁外补投递之后兜底（UX-109c）。
     fn spawn_flush_if_dirty(&self) {
         if self.draft_flush_in_flight.get() {
             self.draft_flush_pending.set(true);
@@ -1005,7 +1005,7 @@ impl BotTab {
     fn select_session(&self, session_id: &str) {
         // 切换后旧自动保存定时器会把新对话的文本重复调度，先撤掉。
         self.cancel_draft_autosave();
-        // 先把旧会话文本写进旧草稿，再切选中：切选中会触发锁内 flush（UX-109c）。
+        // 先把旧会话文本写进旧草稿，再切选中：切选中后 Store 会在锁外补投递落盘（UX-109c）。
         self.save_current_text_to_store();
         let session = self
             .ctx
@@ -1037,7 +1037,7 @@ impl BotTab {
                 store.finish_selection(&session_id).await;
             });
         }
-        // begin_selection 已在锁内 flush；这里补投递只为覆盖它早退未 flush 的情形（UX-109c）。
+        // begin_selection 已在锁外补投递落盘；这里补投递只为覆盖它早退或写盘失败的情形（UX-109c）。
         self.spawn_flush_if_dirty();
         self.refresh_ui();
     }
@@ -1066,7 +1066,7 @@ impl BotTab {
 
     fn new_draft(&self, scope: SessionScope) {
         self.cancel_draft_autosave();
-        // 先把旧草稿的输入文本写回 store，再新建草稿（select 内部会锁内 flush，UX-109c）。
+        // 先把旧草稿的输入文本写回 store，再新建草稿（Store 会在锁外补投递落盘，UX-109c）。
         self.save_current_text_to_store();
         self.ctx.store.start_draft(scope.clone());
         // 与 select_local_draft 同口径：draft_mode 按 store 真值推导，start_draft 早退
@@ -1078,7 +1078,7 @@ impl BotTab {
             state.draft_mode = draft_mode;
             state.selected_scope = selected_scope;
         }
-        // start_draft 已在锁内 flush；早退（草稿本已封存）时由这里补刷（UX-109c）。
+        // start_draft 已在锁外补投递落盘；早退（草稿本已封存）或写盘失败时由这里补刷（UX-109c）。
         self.spawn_flush_if_dirty();
         self.sync_composer_from_store();
         self.composer.focus_input();

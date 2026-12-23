@@ -56,8 +56,10 @@
    按 epoch latest-wins 丢弃过期快照；shell 交互路径经 `tokio::task::spawn_blocking`（经 `runtime.handle().spawn_blocking`）
    执行（single-flight），关窗 / 重启路径保留一次同步刷盘。`DraftBook::select/stage/finish/recover/discard_session/bind_local/invalidate`
    与 `edit` 一样只 `mark_dirty()`，不自带 `flush()`；Store 在释放写锁后经 `flush_drafts_after_mutation()` 补投递
-   （生产走 `spawn_blocking`，单测无 runtime 同步执行），`DraftBook::flush` 只用于关窗 / 换账号 /
-   登出封存前 / 显式 `flush_drafts()`。持 Store 写锁的代码不做磁盘或 keyring I/O（UX-109c）。
+   （生产走 `spawn_blocking`，单测无 runtime 同步执行），`DraftBook::flush` 只用于换账号（`configure_account`）/
+   登出封存前（`invalidate`）与测试；关窗与显式 `flush_drafts()` 走 `begin_flush_drafts()` + `DraftFlushJob::run()`。
+   `edit` 家族（`set_draft_text`/附件/引用/提及）仍只 `mark_dirty()`，持久化靠 shell 的自动保存定时器与关窗同步刷盘
+   （`DraftFlushJob::run` 用 epoch + `is_dirty` 跳过过期/重复快照）。持 Store 写锁的代码不做磁盘或 keyring I/O（UX-109c）。
 5. **WebView 边界**：临时 `NetworkSession`、`nativeAuth` 仅对允许源的顶层框架生效、拒绝摄像头/定位等敏感权限、
    Cloudflare Access 验证页在独立 `WebView` 中打开且不挂桥；`Response` 策略不误拦截合法 `<iframe>` 渲染。
    Web 桥 `nativeAuth` 消息必须携带 per-document nonce：主框架 document-start 脚本由原生注入每次导航轮换的 nonce

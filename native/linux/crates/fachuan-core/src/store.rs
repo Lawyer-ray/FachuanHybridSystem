@@ -282,7 +282,12 @@ impl DraftFlushJob {
         let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
         let state = self.state.read().unwrap_or_else(|error| error.into_inner());
         // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。
-        if state.drafts.flush_epoch() != self.epoch || !state.drafts.is_active() {
+        // 同 epoch 但已不脏（另一份同代快照先写成功，如 core 补投递 + shell 单飞各投一份）：
+        // 同样跳过，省一次 AES-GCM + fsync（UX-109c review 低-3）。
+        if state.drafts.flush_epoch() != self.epoch
+            || !state.drafts.is_active()
+            || !state.drafts.is_dirty()
+        {
             return true;
         }
         // 读锁罩住整个写盘：与所有持 `state` 写锁的同步写者互斥，epoch 校验与写盘原子。
@@ -748,8 +753,9 @@ impl CopilotStore {
 
     /// 锁外补投递脏快照落盘（UX-109c）：DraftBook 变更方法只 mark_dirty，
     /// 调用方释放写锁后调本方法。已绑定 runtime（生产）走 spawn_blocking，不阻塞调用线程；
-    /// 无 runtime（单测）同步执行保证确定性。flush_gate + epoch latest-wins 保证与 shell
-    /// 单飞路径并存时也只落最新一份。
+    /// 无 runtime（单测）同步执行保证确定性（刻意不回退 `Handle::try_current()`，
+    /// 生产正确性依赖启动时 `set_runtime_handle`，见 main.rs；review/UX-109c 低-4）。
+    /// `flush_gate` + epoch latest-wins + `is_dirty` 保证与 shell 单飞路径并存时只落一份。
     fn flush_drafts_after_mutation(&self) {
         let Some(job) = self.begin_flush_drafts() else {
             return;
@@ -4977,6 +4983,7 @@ mod tests {
     #[derive(Default)]
     struct MemoryDraftStorage {
         files: Mutex<Vec<(String, Vec<u8>)>>,
+        writes: Mutex<usize>,
     }
 
     impl MemoryDraftStorage {
@@ -4987,6 +4994,10 @@ mod tests {
                 .iter()
                 .find(|(id, _)| id == account.identifier())
                 .map(|(_, bytes)| bytes.clone())
+        }
+
+        fn writes(&self) -> usize {
+            *self.writes.lock().unwrap()
         }
     }
 
@@ -5006,6 +5017,7 @@ mod tests {
             let mut files = self.files.lock().unwrap();
             files.retain(|(id, _)| id != account.identifier());
             files.push((account.identifier().to_string(), data.to_vec()));
+            *self.writes.lock().unwrap() += 1;
             Ok(())
         }
     }
@@ -5089,6 +5101,27 @@ mod tests {
             .expect("utf8");
         assert!(raw.contains("登出前的草稿"), "封存前的最后落盘不得丢失");
         assert!(store.draft().text.is_empty(), "封存后的草稿本已清空");
+    }
+
+    /// 同 epoch 的第二份快照在首份写成功后应跳过，不再重复写盘（UX-109c review 低-3）。
+    #[tokio::test]
+    async fn second_flush_job_for_same_epoch_skips_when_not_dirty() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("只该写一次", &owner);
+        // 两次快照取自同一脏状态（同 epoch）：模拟 core 补投递 + shell 单飞各投一份。
+        let first = store.begin_flush_drafts().expect("第一份");
+        let second = store.begin_flush_drafts().expect("第二份");
+        let before = storage.writes();
+        assert!(first.run());
+        assert_eq!(storage.writes(), before + 1, "第一份快照应写入");
+        assert!(second.run(), "已不脏的同 epoch 快照跳过仍算成功");
+        assert_eq!(storage.writes(), before + 1, "第二份快照不得重复写盘");
     }
 
     /// 同账号重复认证：新书必须读到旧书最后一次落盘的最新存档（UX-109b/109d 不变量）。

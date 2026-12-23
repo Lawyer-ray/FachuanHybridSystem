@@ -24,8 +24,9 @@
 //! `discard_session` / `invalidate`); the shell flushes on its own debounce /
 //! single-flight path, and `CopilotStore` delivers a dirty snapshot right after
 //! releasing its lock (`flush_drafts_after_mutation()`, UX-109c). `flush()` is
-//! kept for closing the window, switching accounts, the final flush before
-//! `invalidate()` seals the book, and tests.
+//! kept for switching accounts (`configure_account`), the final flush before
+//! `invalidate()` seals the book, and tests (closing the window and explicit
+//! `flush_drafts()` go through `begin_flush_drafts()` + `DraftFlushJob::run()`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -518,6 +519,11 @@ impl DraftBook {
 
     pub fn flush_epoch(&self) -> u64 {
         self.flush_epoch
+    }
+
+    /// 存档是否还有未落盘的改动（`DraftFlushJob::run` 用它跳过同 epoch 的重复写盘，UX-109c）。
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
     }
 
     /// 锁内取快照：只有 dirty、有 storage 且处于激活态才返回计划（UX-109）。
