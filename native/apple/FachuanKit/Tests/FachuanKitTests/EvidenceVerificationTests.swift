@@ -511,4 +511,142 @@ final class EvidenceVerificationTests: XCTestCase {
         XCTAssertFalse(enabled.hasLocalOnlyRecords)
         XCTAssertNil(enabled.trimmedExcerpt)
     }
+
+    // MARK: - EvidencePageAnchor → UI / PDF 定位接线
+
+    func testPageAnchorLocatabilityExcerptAndPageIndex() {
+        XCTAssertTrue(EvidencePageAnchor.physicalPage(12).isLocatable)
+        XCTAssertNil(EvidencePageAnchor.physicalPage(12).excerptText)
+        XCTAssertEqual(EvidencePageAnchor.physicalPage(12).pageIndex(pageCount: 20), 11)
+        XCTAssertNil(EvidencePageAnchor.physicalPage(21).pageIndex(pageCount: 20))
+        XCTAssertNil(EvidencePageAnchor.physicalPage(0).pageIndex(pageCount: 20))
+        XCTAssertTrue(EvidencePageAnchor.findInExcerpt(" 示例节选 ").isLocatable)
+        XCTAssertEqual(EvidencePageAnchor.findInExcerpt(" 示例节选 ").excerptText, "示例节选")
+        XCTAssertTrue(EvidencePageAnchor.multipleMatches("示例节选", count: 3).isLocatable)
+        XCTAssertEqual(EvidencePageAnchor.multipleMatches("示例节选", count: 3).excerptText, "示例节选")
+        XCTAssertFalse(EvidencePageAnchor.findInExcerpt("   ").isLocatable)
+        XCTAssertNil(EvidencePageAnchor.findInExcerpt("   ").excerptText)
+        XCTAssertFalse(EvidencePageAnchor.unavailable.isLocatable)
+        XCTAssertNil(EvidencePageAnchor.unavailable.pageIndex(pageCount: 10))
+    }
+
+    @MainActor
+    func testEvidencePreviewViewLocateRequiresCallbackAndLocatableAnchor() {
+        let withCallback = EvidencePreviewView(
+            layer: .citationSnapshot,
+            state: .excerptOnly,
+            sourceName: "示例合同.pdf",
+            excerpt: "示例节选",
+            anchor: .findInExcerpt("示例节选"),
+            onLocate: {}
+        )
+        XCTAssertTrue(withCallback.canLocate)
+
+        let withoutCallback = EvidencePreviewView(
+            layer: .citationSnapshot,
+            state: .excerptOnly,
+            sourceName: "示例合同.pdf",
+            excerpt: "示例节选",
+            anchor: .findInExcerpt("示例节选")
+        )
+        XCTAssertFalse(withoutCallback.canLocate, "未提供定位回调时不能显示可用定位入口")
+
+        let unavailable = EvidencePreviewView(
+            layer: .citationSnapshot,
+            state: .noExcerpt,
+            sourceName: "示例合同.pdf",
+            excerpt: nil,
+            anchor: .unavailable,
+            onLocate: {}
+        )
+        XCTAssertFalse(unavailable.canLocate, "无法定位的锚点必须禁用定位按钮")
+    }
+
+    @MainActor
+    func testWorkspaceViewDerivesEvidenceAnchorFromCitationAndBody() {
+        let account = AccountNamespace(
+            apiURL: URL(string: "https://app.example.test/api/v1")!,
+            userID: 7
+        )
+        var state = WindowWorkspaceState(account: account, session: "s1")
+        let key = SourceKey(
+            account: account,
+            session: "s1",
+            stableMessageID: "m1",
+            lane: nil,
+            citeNo: 1
+        )
+        let contract = Citation(
+            citeNo: 1,
+            kind: "contract",
+            refId: 9,
+            name: "示例采购合同.pdf",
+            page: 4,
+            clause: nil,
+            chunkId: nil,
+            text: "示例违约金条款",
+            keywords: nil
+        )
+        XCTAssertTrue(state.openCitation(key, citation: contract))
+
+        let withBody = WorkspaceView(
+            state: state,
+            bodyState: .available("示例违约金条款（本轮保存正文）"),
+            onSelectTab: { _ in },
+            onClose: {},
+            sourceCitation: contract
+        )
+        XCTAssertEqual(withBody.evidencePageAnchor, .findInExcerpt("示例违约金条款（本轮保存正文）"))
+
+        let missingBody = WorkspaceView(
+            state: state,
+            bodyState: .missing,
+            onSelectTab: { _ in },
+            onClose: {},
+            sourceCitation: contract
+        )
+        XCTAssertEqual(missingBody.evidencePageAnchor, .findInExcerpt("示例违约金条款"))
+
+        // 解析器分段页码（contract.page）不得被当成物理页。
+        let statute = Citation(
+            citeNo: 2,
+            kind: "statute",
+            refId: nil,
+            name: "示例法条",
+            page: 12,
+            clause: nil,
+            chunkId: nil,
+            text: "第五百七十七条 示例内容",
+            keywords: nil
+        )
+        let statuteView = WorkspaceView(
+            state: state,
+            bodyState: .missing,
+            onSelectTab: { _ in },
+            onClose: {},
+            sourceCitation: statute
+        )
+        XCTAssertEqual(statuteView.evidencePageAnchor, .findInExcerpt("第五百七十七条 示例内容"))
+        XCTAssertNil(statuteView.evidencePageAnchor.physicalPageNumber)
+
+        let empty = Citation(
+            citeNo: 3,
+            kind: "contract",
+            refId: 9,
+            name: "示例采购合同.pdf",
+            page: nil,
+            clause: nil,
+            chunkId: nil,
+            text: "   ",
+            keywords: nil
+        )
+        let emptyView = WorkspaceView(
+            state: state,
+            bodyState: .missing,
+            onSelectTab: { _ in },
+            onClose: {},
+            sourceCitation: empty
+        )
+        XCTAssertEqual(emptyView.evidencePageAnchor, .unavailable)
+    }
 }

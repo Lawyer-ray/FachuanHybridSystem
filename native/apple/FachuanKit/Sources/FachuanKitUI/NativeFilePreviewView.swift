@@ -17,6 +17,10 @@ import QuickLook
 public struct NativeFilePreviewView: View {
     public let file: DownloadedFolderFile
     public let searchQuery: String?
+    /// 引用定位锚点：物理页直接跳到该页，节选锚点跳到查找命中。
+    public let pageAnchor: EvidencePageAnchor?
+    /// 父视图点「定位」时递增的令牌；变化时重新执行一次跳转。
+    public let locateRequest: Int
 
     @State private var tempURL: URL?
     @State private var activeMatchIndex = 0
@@ -34,10 +38,25 @@ public struct NativeFilePreviewView: View {
     @State private var isRecognizing = false
     @State private var ocrTask: Task<Void, Never>?
     @State private var dragHint: String?
+    @State private var isSearching = false
+    @State private var currentPageIndex = 0
+    @State private var pageCount = 0
+    @State private var zoomScale: CGFloat = 1
+    @State private var command: PDFViewerCommand?
+    @State private var commandCounter = 0
+    @State private var showingGoToPage = false
+    @State private var localLocateToken = 0
 
-    public init(file: DownloadedFolderFile, searchQuery: String? = nil) {
+    public init(
+        file: DownloadedFolderFile,
+        searchQuery: String? = nil,
+        pageAnchor: EvidencePageAnchor? = nil,
+        locateRequest: Int = 0
+    ) {
         self.file = file
         self.searchQuery = searchQuery
+        self.pageAnchor = pageAnchor
+        self.locateRequest = locateRequest
     }
 
     private var isPDF: Bool {
@@ -51,6 +70,16 @@ public struct NativeFilePreviewView: View {
 
     private var isExtractable: Bool {
         !file.isDangerousInline && DocumentTextExtractor.supports(filename: file.filename)
+    }
+
+    /// 只有可定位的锚点才驱动跳转与显示定位入口。
+    private var activeAnchor: EvidencePageAnchor? {
+        guard let pageAnchor, pageAnchor.isLocatable else { return nil }
+        return pageAnchor
+    }
+
+    private var effectiveLocateRequest: Int {
+        locateRequest &+ localLocateToken
     }
 
     public var body: some View {
@@ -70,39 +99,55 @@ public struct NativeFilePreviewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
             } else if isPDF {
-                if matchCount > 0 {
+                if let anchor = activeAnchor {
                     HStack(spacing: FachuanSpacing.xs) {
-                        Image(systemName: "magnifyingglass")
+                        Image(systemName: "mappin.and.ellipse")
                             .font(FachuanType.micro)
                             .accessibilityHidden(true)
-                        Text("节选命中 \(activeMatchIndex + 1)/\(matchCount)")
+                        Text(anchor.label)
                             .font(FachuanType.micro)
-                            .monospacedDigit()
                         Spacer(minLength: 0)
-                        Button("上一处") { activeMatchIndex = max(0, activeMatchIndex - 1) }
+                        Button("定位到引用处") { localLocateToken &+= 1 }
                             .buttonStyle(.borderless)
-                            .disabled(activeMatchIndex <= 0)
-                        Button("下一处") { activeMatchIndex = min(matchCount - 1, activeMatchIndex + 1) }
-                            .buttonStyle(.borderless)
-                            .disabled(activeMatchIndex >= matchCount - 1)
+                            .controlSize(.mini)
                     }
-                    .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 }
                 pdfLayerNotice
-                NativePDFRepresentable(
-                    loadID: file.loadID,
-                    data: file.data,
-                    searchQuery: searchQuery,
-                    activeMatchIndex: activeMatchIndex,
-                    layerStatus: pdfLayer,
-                    onMatchCount: { count in
-                        if matchCount != count { matchCount = count }
+                if pdfLayer == .present, !cleanedSearchSeed.isEmpty {
+                    pdfSearchStatusBar
+                }
+                VStack(spacing: FachuanSpacing.xs) {
+                    NativePDFRepresentable(
+                        loadID: file.loadID,
+                        data: file.data,
+                        searchQuery: searchQuery,
+                        pageAnchor: activeAnchor,
+                        locateRequest: effectiveLocateRequest,
+                        activeMatchIndex: activeMatchIndex,
+                        layerStatus: pdfLayer,
+                        command: command,
+                        onSearchChange: { count, searching in
+                            if matchCount != count { matchCount = count }
+                            if isSearching != searching { isSearching = searching }
+                            let clamped = PDFFindMatchNavigator.clampedIndex(activeMatchIndex, count: count)
+                            if activeMatchIndex != clamped { activeMatchIndex = clamped }
+                        },
+                        onPageChange: { index, total in
+                            if pageCount != total { pageCount = total }
+                            if currentPageIndex != index { currentPageIndex = index }
+                        },
+                        onScaleChange: { scale in
+                            if abs(zoomScale - scale) > 0.0005 { zoomScale = scale }
+                        }
+                    )
+                    .frame(minHeight: 320, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
+                    .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border, lineWidth: 1))
+                    if pageCount > 0 {
+                        pdfPageZoomBar
                     }
-                )
-                .frame(minHeight: 320, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.card))
-                .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border, lineWidth: 1))
+                }
                 pdfOCRPanel
             } else if isPlainText {
                 if let text = plainText {
@@ -164,6 +209,13 @@ public struct NativeFilePreviewView: View {
             #endif
             activeMatchIndex = 0
             matchCount = 0
+            isSearching = false
+            currentPageIndex = 0
+            pageCount = 0
+            zoomScale = 1
+            command = nil
+            showingGoToPage = false
+            localLocateToken = 0
             plainMatchCount = 0
             plainMatchTruncated = false
             dragHint = nil
@@ -171,9 +223,18 @@ public struct NativeFilePreviewView: View {
             resetExtractionState()
             prepareTempFileIfNeeded()
         }
+        .onChange(of: searchQuery) { _, _ in
+            activeMatchIndex = 0
+        }
         .onDisappear {
             ocrTask?.cancel()
             cleanupTempFile()
+        }
+        .sheet(isPresented: $showingGoToPage) {
+            PDFGoToPageSheet(pageCount: pageCount) { index in
+                send(.goToPage(index))
+                return nil
+            }
         }
     }
 
@@ -188,6 +249,123 @@ public struct NativeFilePreviewView: View {
                 .joined(separator: " ")
                 .prefix(48) ?? ""
         )
+    }
+
+    private var cleanedSearchSeed: String {
+        let normalized = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let raw = normalized.isEmpty ? (activeAnchor?.excerptText ?? "") : normalized
+        return PDFSearchSeed.cleaned(raw)
+    }
+
+    private var zoomRange: PDFZoomRange { .preview }
+
+    private var pdfSearchStatusBar: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Image(systemName: "magnifyingglass")
+                .font(FachuanType.micro)
+                .accessibilityHidden(true)
+            if isSearching {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(matchCount > 0 ? "正在查找… \(activeMatchIndex + 1)/\(matchCount)" : "正在查找…")
+                    .font(FachuanType.micro)
+                    .monospacedDigit()
+            } else if matchCount > 0 {
+                Text("节选命中 \(activeMatchIndex + 1)/\(matchCount)")
+                    .font(FachuanType.micro)
+                    .monospacedDigit()
+            } else {
+                Text("未找到节选关键词")
+                    .font(FachuanType.micro)
+            }
+            Spacer(minLength: 0)
+            if matchCount > 0 {
+                Button("上一处") {
+                    activeMatchIndex = PDFFindMatchNavigator.previousIndex(from: activeMatchIndex, count: matchCount)
+                }
+                .buttonStyle(.borderless)
+                Button("下一处") {
+                    activeMatchIndex = PDFFindMatchNavigator.nextIndex(from: activeMatchIndex, count: matchCount)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+        .font(FachuanType.micro)
+        .foregroundStyle(FachuanColor.mutedForeground)
+    }
+
+    private var pdfPageZoomBar: some View {
+        HStack(spacing: FachuanSpacing.xs) {
+            Button { send(.previousPage) } label: {
+                Image(systemName: "chevron.left")
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.borderless)
+            .disabled(currentPageIndex <= 0)
+            .accessibilityLabel("上一页")
+            .pdfPreviewHelp("上一页")
+
+            Button { showingGoToPage = true } label: {
+                Text("第 \(currentPageIndex + 1) / \(pageCount) 页")
+                    .font(FachuanType.micro)
+                    .monospacedDigit()
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("第 \(currentPageIndex + 1) 页，共 \(pageCount) 页，点击跳页")
+            .pdfPreviewHelp("点击跳页")
+
+            Button { send(.nextPage) } label: {
+                Image(systemName: "chevron.right")
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.borderless)
+            .disabled(currentPageIndex >= pageCount - 1)
+            .accessibilityLabel("下一页")
+            .pdfPreviewHelp("下一页")
+
+            Spacer(minLength: 0)
+
+            Button { send(.zoomOut) } label: {
+                Image(systemName: "minus.magnifyingglass")
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!zoomRange.canStepOut(from: zoomScale))
+            .accessibilityLabel("缩小")
+            .pdfPreviewHelp("缩小")
+
+            Text(zoomRange.percentText(for: zoomScale))
+                .font(FachuanType.micro)
+                .monospacedDigit()
+                .frame(minWidth: 34, alignment: .center)
+
+            Button { send(.zoomIn) } label: {
+                Image(systemName: "plus.magnifyingglass")
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.borderless)
+            .disabled(!zoomRange.canStepIn(from: zoomScale))
+            .accessibilityLabel("放大")
+            .pdfPreviewHelp("放大")
+
+            Button("适合宽度") { send(.fitWidth) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("适合宽度")
+                .pdfPreviewHelp("适合宽度")
+
+            Button("100%") { send(.actualSize) }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("实际大小")
+                .pdfPreviewHelp("实际大小")
+        }
+        .font(FachuanType.micro)
+        .foregroundStyle(FachuanColor.mutedForeground)
+        .padding(.horizontal, FachuanSpacing.xs)
+    }
+
+    private func send(_ action: PDFViewerCommand.Action) {
+        commandCounter += 1
+        command = PDFViewerCommand(id: commandCounter, action: action)
     }
 
     private var extractedMatchCount: Int {
@@ -226,11 +404,7 @@ public struct NativeFilePreviewView: View {
             case .unreadable:
                 noticeBanner("该 PDF 无法打开（可能已损坏）。", systemImage: "exclamationmark.triangle")
             case .present:
-                if matchCount == 0, !searchSeed.isEmpty {
-                    Text("未找到节选关键词（可放宽关键词）")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
+                EmptyView()
             }
         }
     }
@@ -654,62 +828,441 @@ private struct NativePlainTextPreview: View {
 
 // MARK: - PDFKit 封装
 
+private struct PDFViewerCommand: Equatable {
+    enum Action: Equatable {
+        case previousPage
+        case nextPage
+        case goToPage(Int)
+        case zoomIn
+        case zoomOut
+        case fitWidth
+        case actualSize
+    }
+
+    let id: Int
+    let action: Action
+}
+
+private struct PDFMatchBatch: @unchecked Sendable {
+    let generation: Int
+    let selections: [PDFSelection]
+}
+
+/// PDFKit 在后台查找线程回调；用锁缓冲 + 代际号合并到主线程，阻止旧查询的迟到批次。
+private final class PDFFindDelegate: NSObject, PDFDocumentDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var buffer: [(generation: Int, selection: PDFSelection)] = []
+    private var generation = 0
+    private var flushScheduled = false
+
+    var onBatch: (@MainActor @Sendable (PDFMatchBatch) -> Void)?
+    var onEnd: (@MainActor @Sendable (Int) -> Void)?
+
+    func newSession() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        generation += 1
+        buffer.removeAll()
+        flushScheduled = false
+        return generation
+    }
+
+    func currentGeneration() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    // Called on PDFKit's background find thread. The instance is reused across
+    // callbacks, so copy it to keep the match around.
+    func didMatchString(_ instance: PDFSelection) {
+        guard let copy = instance.copy() as? PDFSelection else { return }
+        lock.lock()
+        // 代际号随命中到达时打标：flush 发生在主线程，可能晚于下一次 newSession；
+        // 若在 flush 时才读 generation，旧搜索的命中会被误标成新代际。
+        let arrivalGeneration = generation
+        buffer.append((generation: arrivalGeneration, selection: copy))
+        let shouldSchedule = !flushScheduled
+        flushScheduled = true
+        lock.unlock()
+        if shouldSchedule {
+            Task { @MainActor [weak self] in self?.flush() }
+        }
+    }
+
+    func documentDidEndDocumentFind(_ notification: Notification) {
+        // Capture the generation at callback time: cancelFindString() reports
+        // end synchronously, before a newer session has been started.
+        let endedGeneration = currentGeneration()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.flush()
+            self.onEnd?(endedGeneration)
+        }
+    }
+
+    @MainActor
+    private func flush() {
+        lock.lock()
+        flushScheduled = false
+        let pending = buffer
+        buffer.removeAll()
+        lock.unlock()
+        guard !pending.isEmpty else { return }
+        // 按命中到达时打标的代际分桶；旧代际批次由 Coordinator 的 batch.generation == generation 丢弃。
+        let grouped = Dictionary(grouping: pending, by: { $0.generation })
+        for gen in grouped.keys.sorted() {
+            guard let items = grouped[gen], !items.isEmpty else { continue }
+            onBatch?(PDFMatchBatch(generation: gen, selections: items.map(\.selection)))
+        }
+    }
+}
+
 @MainActor
 private struct NativePDFRepresentable {
     let loadID: UUID
     let data: Data
     let searchQuery: String?
+    let pageAnchor: EvidencePageAnchor?
+    let locateRequest: Int
     let activeMatchIndex: Int
+    /// 文本层状态：只有 `.present` 才启动异步查找（扫描件/加密/损坏 PDF 不做无效全文扫描）。
     let layerStatus: PDFTextLayerStatus?
-    let onMatchCount: @MainActor (Int) -> Void
+    let command: PDFViewerCommand?
+    let onSearchChange: @MainActor (Int, Bool) -> Void
+    let onPageChange: @MainActor (Int, Int) -> Void
+    let onScaleChange: @MainActor (CGFloat) -> Void
 
     @MainActor
-    final class Coordinator {
+    final class Coordinator: NSObject {
         var lastLoadID: UUID?
         var lastQuery = ""
         var lastSearchEnabled = false
+        var generation = 0
+        var debounceTask: Task<Void, Never>?
+        var lastAnchorKey = ""
+        var lastLocateRequest = -1
         var selections: [PDFSelection] = []
+        var pendingSelections: [PDFSelection] = []
+        var isSearching = false
+        var activeMatchIndex = 0
+        var reportedMatchCount = -1
+        var reportedIsSearching: Bool?
+        var lastCommandID: Int?
+        var lastNavigatedGeneration = -1
+        var lastNavigatedIndex = -1
+        var lastReportedPageIndex = -1
+        var lastReportedPageCount = -1
+        var lastReportedScale: CGFloat = -1
+        weak var hostView: PDFView?
+
+        let findDelegate = PDFFindDelegate()
+        var onSearchChange: @MainActor (Int, Bool) -> Void = { _, _ in }
+        var onPageChange: @MainActor (Int, Int) -> Void = { _, _ in }
+        var onScaleChange: @MainActor (CGFloat) -> Void = { _ in }
+
+        func attach(_ view: PDFView) {
+            hostView = view
+            let center = NotificationCenter.default
+            center.addObserver(self, selector: #selector(handlePageChanged(_:)),
+                               name: .PDFViewPageChanged, object: view)
+            center.addObserver(self, selector: #selector(handleScaleChanged(_:)),
+                               name: .PDFViewScaleChanged, object: view)
+        }
+
+        func dismantle(_ view: PDFView) {
+            debounceTask?.cancel()
+            debounceTask = nil
+            NotificationCenter.default.removeObserver(self)
+            if let document = view.document {
+                document.cancelFindString()
+                document.delegate = nil
+            }
+            view.highlightedSelections = nil
+            generation = findDelegate.newSession()
+            view.document = nil
+            hostView = nil
+        }
+
+        func prepareForNewDocument(_ view: PDFView) {
+            debounceTask?.cancel()
+            debounceTask = nil
+            if let oldDocument = view.document {
+                oldDocument.cancelFindString()
+                oldDocument.delegate = nil
+            }
+            generation = findDelegate.newSession()
+            selections = []
+            pendingSelections = []
+            view.highlightedSelections = nil
+            isSearching = false
+            activeMatchIndex = 0
+            lastQuery = ""
+            lastSearchEnabled = false
+            reportedMatchCount = -1
+            reportedIsSearching = nil
+            lastNavigatedGeneration = -1
+            lastNavigatedIndex = -1
+            lastReportedPageIndex = -1
+            lastReportedPageCount = -1
+            lastReportedScale = -1
+        }
+
+        func setQuery(_ term: String, pdfView: PDFView) {
+            lastQuery = term
+            debounceTask?.cancel()
+            debounceTask = nil
+            // Cancel before bumping the generation: cancelFindString() reports
+            // end synchronously, and that end must belong to the old generation.
+            pdfView.document?.cancelFindString()
+            generation = findDelegate.newSession()
+            pendingSelections = []
+            selections = []
+            pdfView.highlightedSelections = nil
+            activeMatchIndex = 0
+            lastNavigatedGeneration = -1
+            lastNavigatedIndex = -1
+            guard !term.isEmpty else {
+                isSearching = false
+                reportSearchIfNeeded()
+                return
+            }
+            isSearching = true
+            reportSearchIfNeeded()
+            debounceTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                self?.beginFind(term, pdfView: pdfView)
+            }
+        }
+
+        func clearSearch(pdfView: PDFView) {
+            debounceTask?.cancel()
+            debounceTask = nil
+            pdfView.document?.cancelFindString()
+            generation = findDelegate.newSession()
+            pendingSelections = []
+            selections = []
+            pdfView.highlightedSelections = nil
+            activeMatchIndex = 0
+            lastNavigatedGeneration = -1
+            lastNavigatedIndex = -1
+            isSearching = false
+            reportSearchIfNeeded()
+        }
+
+        private func beginFind(_ term: String, pdfView: PDFView) {
+            guard lastQuery == term, let document = pdfView.document else { return }
+            document.cancelFindString()
+            let session = findDelegate.newSession()
+            generation = session
+            pendingSelections = []
+            selections = []
+            pdfView.highlightedSelections = nil
+            lastNavigatedGeneration = -1
+            lastNavigatedIndex = -1
+            isSearching = true
+            reportSearchIfNeeded()
+            document.beginFindString(term, withOptions: [.caseInsensitive, .diacriticInsensitive])
+        }
+
+        func handleBatch(_ batch: PDFMatchBatch) {
+            guard batch.generation == generation else { return }
+            pendingSelections.append(contentsOf: batch.selections)
+            selections = pendingSelections
+            hostView?.highlightedSelections = selections
+            reportSearchIfNeeded()
+            navigateIfNeeded()
+        }
+
+        func handleEnd(_ endedGeneration: Int) {
+            guard endedGeneration == generation else { return }
+            selections = pendingSelections
+            hostView?.highlightedSelections = selections
+            isSearching = false
+            reportSearchIfNeeded()
+            navigateIfNeeded()
+        }
+
+        private func reportSearchIfNeeded() {
+            let count = selections.count
+            guard count != reportedMatchCount || reportedIsSearching != isSearching else { return }
+            reportedMatchCount = count
+            reportedIsSearching = isSearching
+            let callback = onSearchChange
+            let searching = isSearching
+            Task { @MainActor in callback(count, searching) }
+        }
+
+        func navigateIfNeeded(force: Bool = false) {
+            guard let pdfView = hostView, selections.indices.contains(activeMatchIndex) else { return }
+            guard force || lastNavigatedGeneration != generation || lastNavigatedIndex != activeMatchIndex else { return }
+            let selection = selections[activeMatchIndex]
+            lastNavigatedGeneration = generation
+            lastNavigatedIndex = activeMatchIndex
+            pdfView.setCurrentSelection(selection, animate: true)
+            if let page = selection.pages.first {
+                let rect = selection.bounds(for: page)
+                if !rect.isNull, !rect.isEmpty {
+                    pdfView.go(to: rect.insetBy(dx: 0, dy: -60), on: page)
+                    return
+                }
+            }
+            pdfView.go(to: selection)
+        }
+
+        func apply(_ action: PDFViewerCommand.Action, to pdfView: PDFView) {
+            let range = PDFZoomRange.preview
+            if let document = pdfView.document, document.pageCount > 0 {
+                let currentIndex: Int
+                if let page = pdfView.currentPage {
+                    let raw = document.index(for: page)
+                    currentIndex = raw == NSNotFound ? 0 : raw
+                } else {
+                    currentIndex = 0
+                }
+                switch action {
+                case .previousPage:
+                    let target = PDFPageNavigator.previousIndex(from: currentIndex, pageCount: document.pageCount)
+                    if let page = document.page(at: target) { pdfView.go(to: page) }
+                case .nextPage:
+                    let target = PDFPageNavigator.nextIndex(from: currentIndex, pageCount: document.pageCount)
+                    if let page = document.page(at: target) { pdfView.go(to: page) }
+                case .goToPage(let index):
+                    let target = PDFPageNavigator.clampedIndex(index, pageCount: document.pageCount)
+                    if let page = document.page(at: target) { pdfView.go(to: page) }
+                case .zoomIn, .zoomOut, .fitWidth, .actualSize:
+                    break
+                }
+            }
+            let currentScale = pdfView.scaleFactor > 0 ? pdfView.scaleFactor : 1
+            switch action {
+            case .zoomIn:
+                pdfView.autoScales = false
+                pdfView.scaleFactor = range.steppedIn(from: currentScale)
+            case .zoomOut:
+                pdfView.autoScales = false
+                pdfView.scaleFactor = range.steppedOut(from: currentScale)
+            case .fitWidth:
+                pdfView.autoScales = true
+            case .actualSize:
+                pdfView.autoScales = false
+                pdfView.scaleFactor = range.clamp(1)
+            case .previousPage, .nextPage, .goToPage:
+                break
+            }
+            reportPageIfNeeded(pdfView)
+            reportScaleIfNeeded(pdfView)
+        }
+
+        @objc private func handlePageChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView else { return }
+            reportPageIfNeeded(view)
+        }
+
+        @objc private func handleScaleChanged(_ notification: Notification) {
+            guard let view = notification.object as? PDFView else { return }
+            reportScaleIfNeeded(view)
+        }
+
+        func reportPageIfNeeded(_ view: PDFView) {
+            let total = view.document?.pageCount ?? 0
+            var index = 0
+            if let document = view.document, let page = view.currentPage {
+                let raw = document.index(for: page)
+                if raw != NSNotFound { index = raw }
+            }
+            let clamped = PDFPageNavigator.clampedIndex(index, pageCount: total)
+            guard clamped != lastReportedPageIndex || total != lastReportedPageCount else { return }
+            lastReportedPageIndex = clamped
+            lastReportedPageCount = total
+            let callback = onPageChange
+            Task { @MainActor in callback(clamped, total) }
+        }
+
+        func reportScaleIfNeeded(_ view: PDFView) {
+            let raw = view.scaleFactor
+            guard raw.isFinite, raw > 0 else { return }
+            let clamped = PDFZoomRange.preview.clamp(raw)
+            guard abs(clamped - lastReportedScale) > 0.0005 else { return }
+            lastReportedScale = clamped
+            let callback = onScaleChange
+            Task { @MainActor in callback(clamped) }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    private static func anchorKey(_ anchor: EvidencePageAnchor) -> String {
+        switch anchor {
+        case .physicalPage(let page): return "page:\(page)"
+        case .findInExcerpt(let text): return "find:\(text)"
+        case .multipleMatches(let text, let count): return "multi:\(count):\(text)"
+        case .unavailable: return ""
+        }
+    }
+
     func configure(_ pdfView: PDFView, coordinator: Coordinator) {
+        coordinator.onSearchChange = onSearchChange
+        coordinator.onPageChange = onPageChange
+        coordinator.onScaleChange = onScaleChange
+        coordinator.findDelegate.onBatch = { [weak coordinator] batch in
+            coordinator?.handleBatch(batch)
+        }
+        coordinator.findDelegate.onEnd = { [weak coordinator] endedGeneration in
+            coordinator?.handleEnd(endedGeneration)
+        }
+        coordinator.activeMatchIndex = activeMatchIndex
+
+        var didLoad = false
         if coordinator.lastLoadID != loadID || pdfView.document == nil {
             coordinator.lastLoadID = loadID
-            pdfView.document = PDFDocument(data: data)
-            coordinator.lastQuery = ""
-            coordinator.lastSearchEnabled = false
-            coordinator.selections = []
+            coordinator.prepareForNewDocument(pdfView)
+            let document = PDFDocument(data: data)
+            pdfView.document = document
+            document?.delegate = coordinator.findDelegate
+            pdfView.autoScales = true
+            coordinator.lastAnchorKey = ""
+            coordinator.lastLocateRequest = -1
+            didLoad = true
         }
-        let cleaned = searchQuery?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0.isWhitespace })
-            .prefix(8)
-            .joined(separator: " ") ?? ""
-        // 只有确认有文本层（.present）才调 findString，避免对扫描件做无效全文扫描。
+        let normalizedSearch = searchQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let anchorQuery = pageAnchor?.excerptText ?? ""
+        let cleaned = PDFSearchSeed.cleaned(normalizedSearch.isEmpty ? anchorQuery : normalizedSearch)
+        // 只有确认有文本层（.present）才启动查找，避免对扫描件做无效全文扫描。
         let canSearch = layerStatus == .present
-        if cleaned != coordinator.lastQuery || canSearch != coordinator.lastSearchEnabled {
+        if didLoad || cleaned != coordinator.lastQuery || canSearch != coordinator.lastSearchEnabled {
             coordinator.lastQuery = cleaned
             coordinator.lastSearchEnabled = canSearch
-            let callback = onMatchCount
-            if canSearch, !cleaned.isEmpty, let doc = pdfView.document {
-                let seed = String(cleaned.prefix(48))
-                let hits = doc.findString(seed, withOptions: [.caseInsensitive])
-                coordinator.selections = hits
-                pdfView.highlightedSelections = hits
-                let count = hits.count
-                Task { @MainActor in callback(count) }
+            if canSearch {
+                coordinator.setQuery(cleaned, pdfView: pdfView)
             } else {
-                coordinator.selections = []
-                pdfView.highlightedSelections = nil
-                Task { @MainActor in callback(0) }
+                coordinator.clearSearch(pdfView: pdfView)
             }
         }
-        if coordinator.selections.indices.contains(activeMatchIndex) {
-            let selection = coordinator.selections[activeMatchIndex]
-            pdfView.setCurrentSelection(selection, animate: true)
-            pdfView.go(to: selection)
+        if didLoad {
+            coordinator.lastCommandID = command?.id
+        } else if let command, coordinator.lastCommandID != command.id {
+            coordinator.lastCommandID = command.id
+            coordinator.apply(command.action, to: pdfView)
         }
+        let anchorKey = pageAnchor.map(Self.anchorKey) ?? ""
+        let anchorChanged = !anchorKey.isEmpty && anchorKey != coordinator.lastAnchorKey
+        let locateChanged = locateRequest != coordinator.lastLocateRequest
+        if locateChanged { coordinator.lastLocateRequest = locateRequest }
+        if let pageAnchor, pageAnchor.physicalPageNumber != nil, anchorChanged || locateChanged {
+            if let doc = pdfView.document,
+               let index = pageAnchor.pageIndex(pageCount: doc.pageCount),
+               let target = doc.page(at: index) {
+                pdfView.go(to: target)
+            }
+        }
+        if !anchorKey.isEmpty {
+            coordinator.lastAnchorKey = anchorKey
+        }
+        coordinator.navigateIfNeeded(force: locateChanged || anchorChanged)
+        coordinator.reportPageIfNeeded(pdfView)
+        coordinator.reportScaleIfNeeded(pdfView)
     }
 }
 
@@ -727,15 +1280,22 @@ extension NativePDFRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> PDFView {
         let view = FachuanPDFView()
         view.autoScales = true
+        view.minScaleFactor = PDFZoomRange.preview.minimum
+        view.maxScaleFactor = PDFZoomRange.preview.maximum
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
         view.backgroundColor = NSColor(FachuanColor.muted)
+        context.coordinator.attach(view)
         configure(view, coordinator: context.coordinator)
         return view
     }
 
     func updateNSView(_ nsView: PDFView, context: Context) {
         configure(nsView, coordinator: context.coordinator)
+    }
+
+    static func dismantleNSView(_ nsView: PDFView, coordinator: Coordinator) {
+        coordinator.dismantle(nsView)
     }
 }
 
@@ -876,14 +1436,21 @@ extension NativePDFRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> PDFView {
         let view = PDFView()
         view.autoScales = true
+        view.minScaleFactor = PDFZoomRange.preview.minimum
+        view.maxScaleFactor = PDFZoomRange.preview.maximum
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true
+        context.coordinator.attach(view)
         configure(view, coordinator: context.coordinator)
         return view
     }
 
     func updateUIView(_ uiView: PDFView, context: Context) {
         configure(uiView, coordinator: context.coordinator)
+    }
+
+    static func dismantleUIView(_ uiView: PDFView, coordinator: Coordinator) {
+        coordinator.dismantle(uiView)
     }
 }
 
@@ -913,3 +1480,63 @@ private struct NativeQuickLookView: UIViewControllerRepresentable {
     }
 }
 #endif
+
+
+// MARK: - 跳页输入
+
+private struct PDFGoToPageSheet: View {
+    let pageCount: Int
+    let onJump: (Int) -> String?
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var input = ""
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.md) {
+            Text("跳转到页码")
+                .font(FachuanType.body)
+            Text("共 \(pageCount) 页")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+            TextField("页码（1–\(pageCount)）", text: $input)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(submit)
+            if let error {
+                Text(error)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.statusRedFg)
+            }
+            HStack {
+                Spacer(minLength: 0)
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("前往") { submit() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(FachuanSpacing.lg)
+        .frame(minWidth: 220)
+    }
+
+    private func submit() {
+        guard let index = PDFPageNavigator.parseJumpInput(input, pageCount: pageCount) else {
+            error = "请输入 1–\(pageCount) 之间的页码"
+            return
+        }
+        error = onJump(index)
+        if error == nil { dismiss() }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func pdfPreviewHelp(_ text: String) -> some View {
+        #if os(macOS)
+        self.help(text)
+        #else
+        self
+        #endif
+    }
+}

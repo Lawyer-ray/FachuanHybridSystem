@@ -11,6 +11,8 @@ public struct EvidencePreviewView: View {
     public let anchor: EvidencePageAnchor?
     public let records: [EvidenceVerificationRecord]
     public let onRecord: ((VerificationDecision, String) -> Void)?
+    /// 点「在原件中定位」时触发；未提供时按钮不渲染，无法定位的锚点按钮禁用。
+    public let onLocate: (() -> Void)?
 
     @State private var note: String = ""
 
@@ -21,7 +23,8 @@ public struct EvidencePreviewView: View {
         excerpt: String? = nil,
         anchor: EvidencePageAnchor? = nil,
         records: [EvidenceVerificationRecord] = [],
-        onRecord: ((VerificationDecision, String) -> Void)? = nil
+        onRecord: ((VerificationDecision, String) -> Void)? = nil,
+        onLocate: (() -> Void)? = nil
     ) {
         self.layer = layer
         self.state = state
@@ -30,11 +33,17 @@ public struct EvidencePreviewView: View {
         self.anchor = anchor
         self.records = records
         self.onRecord = onRecord
+        self.onLocate = onLocate
     }
 
     /// 只有调用方提供 `onRecord` 时才允许提交核验，避免看起来能记录却没有写入。
     var verificationActionsEnabled: Bool {
         onRecord != nil
+    }
+
+    /// 提供了定位回调且锚点本身可定位时，才允许「在原件中定位」。
+    var canLocate: Bool {
+        onLocate != nil && (anchor?.isLocatable ?? false)
     }
 
     /// 记录列表里是否存在仅本机、尚未同步的条目。
@@ -135,9 +144,18 @@ public struct EvidencePreviewView: View {
         HStack(spacing: FachuanSpacing.xs) {
             Image(systemName: "mappin.and.ellipse")
                 .font(FachuanType.meta)
+                .accessibilityHidden(true)
             Text(anchor.label)
                 .font(FachuanType.meta)
             Spacer(minLength: 0)
+            if onLocate != nil {
+                Button("在原件中定位") { onLocate?() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!canLocate)
+                    .help(canLocate ? "读取原件并跳到引用位置" : "当前无法定位原件位置")
+                    .accessibilityIdentifier("evidence.anchor.locate")
+            }
         }
         .foregroundStyle(FachuanColor.mutedForeground)
     }
