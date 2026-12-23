@@ -81,6 +81,34 @@ public sealed class DraftStorage
             _loaded = true;
             _drafts.Clear();
             SaveLocked();
+            DeleteResidueLocked();
+        }
+    }
+
+    /// <summary>
+    /// Best-effort removal of leftovers that may still hold the previous account's text: the
+    /// corrupt/read-failure backups (drafts.json.corrupt-*) and orphaned temp files
+    /// (drafts.json.&lt;pid&gt;.&lt;guid&gt;.tmp). Only files with this exact prefix are touched.
+    /// </summary>
+    private void DeleteResidueLocked()
+    {
+        if (string.IsNullOrEmpty(_filePath)) return;
+        try
+        {
+            var dir = Path.GetDirectoryName(_filePath);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            var name = Path.GetFileName(_filePath);
+            foreach (var pattern in new[] { name + ".corrupt-*", name + ".*.tmp" })
+            {
+                foreach (var file in Directory.EnumerateFiles(dir, pattern))
+                {
+                    try { File.Delete(file); } catch (Exception) { }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Best effort: drafts.json itself is already rewritten as {}.
         }
     }
 

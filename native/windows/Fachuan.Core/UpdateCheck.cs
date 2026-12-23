@@ -79,7 +79,13 @@ public static class UpdateChecker
         {
             if (c == '\n' || c == '\r') { sb.Append(c); continue; }
             if (char.IsControl(c)) continue;
-            if (c is (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069') or '\u200E' or '\u200F' or '\u061C' or '\uFEFF') continue;
+            // Every Unicode Format character (bidi overrides, zero-width joiners/spaces, soft
+            // hyphen, BOM...) plus the line/paragraph separators: invisible characters that can
+            // reorder text or hide words from sighted readers while screen readers still read them.
+            var category = System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c);
+            if (category is System.Globalization.UnicodeCategory.Format
+                or System.Globalization.UnicodeCategory.LineSeparator
+                or System.Globalization.UnicodeCategory.ParagraphSeparator) continue;
             sb.Append(c);
         }
         return sb.ToString();
@@ -115,7 +121,14 @@ public static class UpdateChecker
             return new UpdateCheckResult(UpdateCheckStatus.Failed, currentVersion, Error: "当前版本号无效");
         }
         var notes = SanitizeNotes(manifest.Notes ?? "");
-        if (notes.Length > 500) notes = notes[..500];
+        if (notes.Length > 500)
+        {
+            // Never cut a surrogate pair in half: a lone high surrogate would render as a
+            // replacement glyph in the update dialog.
+            var cut = 500;
+            if (char.IsHighSurrogate(notes[cut - 1]) && cut < notes.Length && char.IsLowSurrogate(notes[cut])) cut--;
+            notes = notes[..cut];
+        }
         // Version precedence comes first: an older/same manifest must report UpToDate even if its
         // asset block is incomplete. Manual checks deliberately include pre-releases.
         if (latest.CompareTo(current) <= 0)

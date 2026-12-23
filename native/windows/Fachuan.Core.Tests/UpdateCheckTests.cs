@@ -226,4 +226,27 @@ public class UpdateCheckTests
             Assert.Equal("更新清单过大", over2.Error);
         }
     }
+
+    [Fact]
+    public void Notes_StripFormatAndSeparators_KeepNewlines()
+    {
+        var m = Manifest("1.2.0");
+        m.Notes = "a\u200Bb\u200Cc\u200Dd\u2060e\u00ADf\u2028g\u2029h\nline2";
+        var r = UpdateChecker.Check("https://example.test/u.json", m, "1.1.0", "win-x64");
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, r.Status);
+        Assert.Equal("abcdefgh\nline2", r.Notes);
+    }
+
+    [Fact]
+    public void Notes_Truncation_NeverSplitsSurrogatePair()
+    {
+        var m = Manifest("1.2.0");
+        // 499 ASCII + an emoji (2 UTF-16 units) straddling the 500 boundary.
+        m.Notes = new string('x', 499) + "\U0001F600" + "tail";
+        var r = UpdateChecker.Check("https://example.test/u.json", m, "1.1.0", "win-x64");
+        Assert.Equal(UpdateCheckStatus.UpdateAvailable, r.Status);
+        Assert.True(r.Notes.Length <= 500);
+        Assert.False(char.IsHighSurrogate(r.Notes[^1]));
+        Assert.Equal(499, r.Notes.Length);
+    }
 }

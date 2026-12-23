@@ -183,6 +183,33 @@ public sealed class DraftClearAllTests : IDisposable
     }
 
     [Fact]
+    public void ClearAll_RemovesCorruptBackupAndTempResidue()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "fc-draft-res-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var path = Path.Combine(dir, "drafts.json");
+            var storage = new DraftStorage(path);
+            storage.Set("s-1", "旧账号残稿");
+            // Residue that may hold the previous account's text: a corrupt backup and an orphaned tmp.
+            File.WriteAllText(path + ".corrupt-20260101-000000", "{\"s-1\":\"旧账号残稿\"}");
+            File.WriteAllText(path + ".1234." + Guid.NewGuid().ToString("N") + ".tmp", "残留");
+            File.WriteAllText(Path.Combine(dir, "unrelated.txt"), "保留");
+            storage.ClearAll();
+            Assert.Empty(Directory.GetFiles(dir, "drafts.json.corrupt-*"));
+            Assert.Empty(Directory.GetFiles(dir, "drafts.json.*.tmp"));
+            Assert.True(File.Exists(Path.Combine(dir, "unrelated.txt")));
+            Assert.Equal("{}", File.ReadAllText(path).Trim());
+            Assert.Equal("", new DraftStorage(path).Get("s-1"));
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
     public void ClearAll_FromFreshInstance_StillWipesExistingFile()
     {
         var storage = new DraftStorage(_path);
