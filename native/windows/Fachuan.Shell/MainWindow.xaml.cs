@@ -1300,7 +1300,7 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Global accelerators stay inert on the login gate and while a modal dialog is open.</summary>
     private bool CanHandleWindowAccelerator() =>
-        MainRoot.Visibility == Visibility.Visible && !_dialogs.HasOpenDialog;
+        !_closed && MainRoot.Visibility == Visibility.Visible && !_dialogs.HasOpenDialog;
 
     /// <summary>
     /// Throttles switch-like accelerators (Ctrl+Tab / Ctrl+N / Ctrl+R) so a held key or key-repeat
