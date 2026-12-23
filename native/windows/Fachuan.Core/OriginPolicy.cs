@@ -31,8 +31,10 @@ public static class OriginPolicy
         && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
         && a.Port == b.Port;
 
-    /// <summary>Host name as returned by <see cref="Uri.Host"/> (IPv6 keeps its brackets).</summary>
+    /// <summary>True for 127.0.0.1 / localhost / ::1 (also used for the plain-http warning).</summary>
     public static bool IsLoopbackHost(string? host) => !string.IsNullOrEmpty(host) && IsLoopback(host!);
+
+    /// <summary>Host name as returned by <see cref="Uri.Host"/> (IPv6 keeps its brackets).</summary>
 
     private static bool IsLoopback(string host) =>
         host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)

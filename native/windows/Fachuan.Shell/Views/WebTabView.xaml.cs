@@ -182,8 +182,18 @@ public sealed partial class WebTabView : UserControl
             if (!cleared)
             {
                 WebView.CoreWebView2.CookieManager.DeleteAllCookies();
-                await WebView.CoreWebView2.ExecuteScriptAsync(
-                    "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                var src = WebView.CoreWebView2.Source;
+                if (!string.IsNullOrEmpty(src) && IsAllowedWebUrl(src))
+                {
+                    await WebView.CoreWebView2.ExecuteScriptAsync(
+                        "try { localStorage.removeItem('access_token'); localStorage.removeItem('refresh_token'); } catch (e) {}");
+                }
+                else
+                {
+                    // about:blank (or another origin): executing a script here cannot touch the app
+                    // origin's localStorage, so defer the wipe to the next real navigation.
+                    _needsClearLocalStorageOnInit = true;
+                }
             }
             WebView.CoreWebView2.Navigate("about:blank");
         }
@@ -261,7 +271,9 @@ public sealed partial class WebTabView : UserControl
             }
             else if (_ready)
             {
-                AppLogger.RunSafe(PushTokensAsync, "web");
+                // Tokens restored (e.g. after a session clear): push cookies and navigate home if the
+                // page is still on about:blank.
+                AppLogger.RunSafe(EnsureInitializedAsync, "web");
             }
         });
     }
@@ -580,6 +592,8 @@ public sealed partial class WebTabView : UserControl
         {
             _autoReloadedAfterCrash = false;
             WebErrorPanel.Visibility = Visibility.Collapsed;
+            // Navigation to an allowed origin completed: normal bridge messages are valid again.
+            try { if (IsAllowedWebUrl(sender.Source)) _needsNavigate = false; } catch (Exception) { }
             return;
         }
         if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
@@ -888,11 +902,24 @@ public sealed partial class WebTabView : UserControl
                 _webRefreshCts = cts;
                 try
                 {
+                    var startEpoch = Interlocked.Read(ref _sessionEpoch);
                     if (auth != null)
                     {
                         tokens = await auth.RefreshTokensAsync(cts.Token);
-                        if (ReferenceEquals(_auth, auth)) await PushTokensAsync();
-                        else tokens = null; // auth replaced mid-refresh: never hand old tokens to the new page
+                        // A logout may have run while the refresh was in flight: never push tokens
+                        // back into the cleared profile or resolve the old page.
+                        if (Interlocked.Read(ref _sessionEpoch) != startEpoch || _needsNavigate)
+                        {
+                            tokens = null;
+                        }
+                        else if (ReferenceEquals(_auth, auth))
+                        {
+                            await PushTokensAsync();
+                        }
+                        else
+                        {
+                            tokens = null; // auth replaced mid-refresh: never hand old tokens to the new page
+                        }
                     }
                 }
                 catch (OperationCanceledException)

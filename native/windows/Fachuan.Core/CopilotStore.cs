@@ -411,6 +411,7 @@ public sealed class CopilotStore : IDisposable
             Questions = new List<PendingQuestion>();
             PendingAttachments = new List<PendingAttachment>();
             SetContextUsage(null, null);
+            Stats = null; // stats belong to the previous session
             HasMoreHistory = true;
             IsLoadingHistory = true;
         }

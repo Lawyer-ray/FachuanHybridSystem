@@ -38,6 +38,19 @@ public static class ContextBudget
     {
         var percent = Percent(used, total, draftApprox);
         if (percent == null) return ContextLevel.None;
+        return ClassifyValue(percent.Value, warnPercent, dangerPercent);
+    }
+
+    /// <summary>Classifies a server-provided percentage (null/NaN → None).</summary>
+    public static ContextLevel ClassifyPercent(double? percent,
+        double warnPercent = DefaultWarnPercent, double dangerPercent = DefaultDangerPercent)
+    {
+        if (percent is not { } p || !double.IsFinite(p)) return ContextLevel.None;
+        return ClassifyValue(Math.Clamp(Math.Round(p, 1), 0, 100), warnPercent, dangerPercent);
+    }
+
+    private static ContextLevel ClassifyValue(double percent, double warnPercent, double dangerPercent)
+    {
         var warn = double.IsFinite(warnPercent) ? Math.Clamp(warnPercent, 1, 99) : DefaultWarnPercent;
         var danger = double.IsFinite(dangerPercent) ? Math.Clamp(dangerPercent, warn + 0.01, 100) : DefaultDangerPercent;
         if (percent >= danger) return ContextLevel.Danger;

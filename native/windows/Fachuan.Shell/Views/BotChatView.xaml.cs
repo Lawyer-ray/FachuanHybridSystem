@@ -1631,10 +1631,11 @@ public sealed partial class BotChatView : UserControl
         {
             if (_store == null || _store.IsCompacting) return;
             var store = _store;
+            var compactSession = store.ActiveSessionId;
             AppLogger.RunSafe(async () =>
             {
                 var ok = await store.CompactAsync();
-                if (!ReferenceEquals(_store, store)) return;
+                if (!ReferenceEquals(_store, store) || store.ActiveSessionId != compactSession) return;
                 if (ok)
                 {
                     store.DismissError();
@@ -1711,8 +1712,13 @@ public sealed partial class BotChatView : UserControl
         var used = _store.ContextUsedTokens;
         var total = _store.ContextTotalTokens;
         var draftTokens = TokenEstimate.ApproximateTokens(ComposerBox.Text);
-        var level = ContextBudget.Classify(used, total, draftTokens);
-        ContextLabel.Text = ContextBudget.Format(used, total, draftTokens, _store.Stats?.ContextPercent);
+        var serverPercent = _store.Stats?.ContextPercent;
+        // When the server reports a percentage, use it for both the text and the level so the color
+        // can never disagree with the number shown.
+        var level = serverPercent is { } sp && used != null && total != null
+            ? ContextBudget.ClassifyPercent(sp)
+            : ContextBudget.Classify(used, total, draftTokens);
+        ContextLabel.Text = ContextBudget.Format(used, total, draftTokens, serverPercent);
         if (level != ContextLevel.None && _theme != null)
         {
             ContextLabel.Foreground = _theme.Brush(level switch
@@ -1760,14 +1766,14 @@ public sealed partial class BotChatView : UserControl
             AutomationProperties.SetName(ErrorActionButton, "打开设置");
             ErrorActionButton.Visibility = Visibility.Visible;
         }
-        else if (err.Length > 0 && !streaming && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        else if (err.Length > 0 && !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId))
         {
             ErrorActionButton.Content = "重新加载";
             ErrorActionButton.Tag = "reload";
             AutomationProperties.SetName(ErrorActionButton, "重新加载当前会话");
             ErrorActionButton.Visibility = Visibility.Visible;
         }
-        else if (err.Length > 0)
+        else if (err.Length > 0 && !_store.IsCompacting)
         {
             ErrorActionButton.Content = "打开日志";
             ErrorActionButton.Tag = "logs";

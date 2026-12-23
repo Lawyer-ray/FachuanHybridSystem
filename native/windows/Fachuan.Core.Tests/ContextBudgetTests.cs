@@ -40,6 +40,28 @@ public class ContextBudgetTests
     }
 
     [Fact]
+    public void ClassifyPercent_HandlesServerValue()
+    {
+        Assert.Equal(ContextLevel.None, ContextBudget.ClassifyPercent(null));
+        Assert.Equal(ContextLevel.None, ContextBudget.ClassifyPercent(double.NaN));
+        Assert.Equal(ContextLevel.Warning, ContextBudget.ClassifyPercent(82));
+        Assert.Equal(ContextLevel.Danger, ContextBudget.ClassifyPercent(95));
+        Assert.Equal(ContextLevel.Ok, ContextBudget.ClassifyPercent(12.5));
+    }
+
+    [Fact]
+    public void OriginPolicy_IsLoopbackHost()
+    {
+        Assert.True(OriginPolicy.IsLoopbackHost("127.0.0.1"));
+        Assert.True(OriginPolicy.IsLoopbackHost("localhost"));
+        Assert.True(OriginPolicy.IsLoopbackHost("[::1]"));
+        Assert.True(OriginPolicy.IsLoopbackHost("::1"));
+        Assert.False(OriginPolicy.IsLoopbackHost("192.168.100.109"));
+        Assert.False(OriginPolicy.IsLoopbackHost(null));
+        Assert.False(OriginPolicy.IsLoopbackHost(""));
+    }
+
+    [Fact]
     public void ErrorClassifier_MapsCategories()
     {
         Assert.Equal(ErrorCategory.ContextOverflow, ErrorClassifier.Classify("This model's maximum context length is 8192 tokens").Category);
