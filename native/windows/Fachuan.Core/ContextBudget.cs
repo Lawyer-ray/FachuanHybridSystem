@@ -159,10 +159,11 @@ public static class ErrorClassifier
             if (message.AsSpan(cs, ce - cs).StartsWith("http", StringComparison.OrdinalIgnoreCase)) return true;
 
             var k = digitStart - 1;
-            while (k >= 0 && message[k] == ' ') k--;
+            // ':' is a separator in "HTTP: 400" / "HTTP:400" as well as plain whitespace.
+            while (k >= 0 && (message[k] == ' ' || message[k] == ':')) k--;
             var end = k + 1;
             while (k >= 0 && (char.IsAsciiLetterOrDigit(message[k]) || message[k] is '.' or '/')) k--;
-            var token = message.AsSpan(k + 1, end - k - 1);
+            var token = message.AsSpan(k + 1, end - k - 1).TrimEnd('/');
             // Strip an HTTP-version suffix ("HTTP/1.1" → "HTTP") so the method word survives.
             var slash = token.LastIndexOf('/');
             if (slash >= 0 && slash + 1 < token.Length && char.IsAsciiDigit(token[slash + 1]))

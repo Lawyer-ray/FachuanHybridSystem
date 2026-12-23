@@ -109,6 +109,12 @@ public class ContextBudgetTests
             ErrorClassifier.Classify("x/http 400: context length 8192 but got 9000 tokens").ContextTokens));
         Assert.Equal((9000, 8192), (ErrorClassifier.Classify("/HTTP 400: context length 8192 but got 9000 tokens").RequestTokens,
             ErrorClassifier.Classify("/HTTP 400: context length 8192 but got 9000 tokens").ContextTokens));
+        // Colon form and trailing slash in a path also resolve the http segment (w34 review P2-3/P2-4).
+        foreach (var prefix in new[] { "HTTP: 400", "HTTP:400", "a/http/1.1 400" })
+        {
+            var r = ErrorClassifier.Classify(prefix + ": context length 8192 but got 9000 tokens");
+            Assert.Equal((9000, 8192), (r.RequestTokens, r.ContextTokens));
+        }
         Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("HTTP 413: payload too large").Category);
     }
 }

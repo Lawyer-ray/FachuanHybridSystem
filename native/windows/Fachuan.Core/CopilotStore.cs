@@ -396,7 +396,9 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            if (_disposed) return;
+            // A stale load (superseded by a newer load, rename or delete) must not pop an error bar
+            // for a list the user already replaced.
+            if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
