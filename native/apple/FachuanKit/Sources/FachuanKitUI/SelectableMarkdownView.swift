@@ -340,6 +340,10 @@ private final class SelectableMarkdownNSTextView: NSTextView {
                 keyEquivalent: ""
             )
             item.target = self
+            // [macOS 27] 回归：仅设 title 的菜单项会被截断，27 上补 attributedTitle 兜底（MarkEdit #1794）。
+            if #available(macOS 27.0, *) {
+                item.attributedTitle = NSAttributedString(string: item.title)
+            }
             base.insertItem(NSMenuItem.separator(), at: 0)
             base.insertItem(item, at: 0)
         }
