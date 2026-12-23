@@ -1256,9 +1256,12 @@ impl BotTab {
         let Some(intent) = self.prepare_send_intent() else {
             return;
         };
+        // 先清掉上一次的残留错误：validate_intent 的 owner 失配分支不设 error
+        // （store.rs:1795-1797），不清的话下面取到的会是上一次无关失败的旧错
+        // （review/UX-249b 低-1）。
+        self.ctx.store.dismiss_error();
         let Some(snapshot) = self.ctx.store.preview_send(intent) else {
-            // 校验失败的 owner 失配分支不设 error（store.rs:1795-1797）：别静默也别弹旧错
-            // （review/UX-249 低-4）。
+            // 现在 error_message() 要么是刚才这次校验刚写的，要么为空 → 兜底，不再静默。
             let message = self
                 .ctx
                 .store

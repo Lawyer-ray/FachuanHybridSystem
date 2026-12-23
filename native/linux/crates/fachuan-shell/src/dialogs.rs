@@ -767,7 +767,6 @@ pub fn send_preview_dialog(
     toolbar.set_content(Some(&root));
     dialog.set_child(Some(&toolbar));
 
-    let on_confirm = Rc::new(on_confirm);
     // 按钮闭包只持 dialog 的弱引用：强持会与对话框子树成环，每次开预览泄漏整棵控件树
     // （review/UX-249 中-1，同 rename_dialog 既有写法的教训）。
     {
@@ -833,19 +832,25 @@ pub fn rename_dialog(
     dialog.set_child(Some(&toolbar));
 
     let on_rename = Rc::new(on_rename);
+    // 与 send_preview_dialog 同型：按钮/输入框回调只持 dialog 弱引用，避免与子树成环
+    // （review/UX-249b 低-3）。
     {
-        let dialog = dialog.clone();
+        let dialog_weak = dialog.downgrade();
         cancel_button.connect_clicked(move |_| {
-            dialog.close();
+            if let Some(dialog) = dialog_weak.upgrade() {
+                dialog.close();
+            }
         });
     }
     let commit = {
-        let dialog = dialog.clone();
+        let dialog_weak = dialog.downgrade();
         let entry = entry.clone();
         let on_rename = on_rename.clone();
         Rc::new(move || {
             let title = entry.text().trim().to_string();
-            dialog.close();
+            if let Some(dialog) = dialog_weak.upgrade() {
+                dialog.close();
+            }
             if !title.is_empty() {
                 on_rename(title);
             }
