@@ -2007,9 +2007,12 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
     public var wroteDisk: Bool?
     /// 后端为 `list[dict[str, str]]`（orig/sug），不是字符串数组。
     public var patches: [JSONValue]?
+    /// 写回前旧内容的快照号（`previous_seq`，0 = 本次未产生快照）。
+    /// `.convertFromSnakeCase` 解码后键为 `previousSeq`，CodingKeys 必须写 camelCase。
+    public var previousSeq: Int?
     private enum CodingKeys: String, CodingKey {
         case applied, mode, reason, candidates, how, author, revIds, commentIds, fileUrl,
-             mirrorToCanvas, failedIndex, count, failures, wroteDisk, patches
+             mirrorToCanvas, failedIndex, count, failures, wroteDisk, patches, previousSeq
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -2028,6 +2031,7 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
         failures = try c.decodeIfPresent([JSONValue].self, forKey: .failures)
         wroteDisk = try c.decodeIfPresent(Bool.self, forKey: .wroteDisk)
         patches = try c.decodeIfPresent([JSONValue].self, forKey: .patches)
+        previousSeq = try c.decodeIfPresent(Int.self, forKey: .previousSeq)
     }
 }
 

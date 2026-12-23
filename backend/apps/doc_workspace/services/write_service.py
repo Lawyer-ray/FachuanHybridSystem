@@ -252,7 +252,7 @@ def apply_span(
     # 反过来一旦写盘中途失败，旧内容就永远没了。
     from . import snapshot_service
 
-    snapshot_service.capture(
+    snapshot = snapshot_service.capture(
         kind=kind,
         owner_id=owner_id,
         subpath=subpath,
@@ -293,6 +293,8 @@ def apply_span(
         "mode": "disk",
         "author": author or DEFAULT_AUTHOR,
         "rev_ids": list(result.rev_ids),
+        # 落笔前旧内容的快照号：想撤销这次落笔就回滚到它（0/缺省 = 没产生快照）
+        "previous_seq": snapshot.seq,
         "file_url": editor_source_path(kind, owner_id, subpath),
         # 画布开着时前端要把这条修订重放进当前画布（免整页重载）。
         # 重放成功必须调 `/onlyoffice/canvas-ack`，否则后续保存会被当成旧画布丢掉。
@@ -384,7 +386,7 @@ def apply_batch(
 
     from . import snapshot_service
 
-    snapshot_service.capture(
+    snapshot = snapshot_service.capture(
         kind=kind,
         owner_id=owner_id,
         subpath=subpath,
@@ -411,6 +413,7 @@ def apply_batch(
         "count": len(patches),
         "author": author or DEFAULT_AUTHOR,
         "rev_ids": rev_ids,
+        "previous_seq": snapshot.seq,
         "file_url": editor_source_path(kind, owner_id, subpath),
         "mirror_to_canvas": write_target(kind=kind, owner_id=owner_id, subpath=subpath, user=user) == TARGET_CANVAS,
     }
@@ -470,7 +473,7 @@ def apply_comments(
     doc.save(buffer)
     from . import snapshot_service
 
-    snapshot_service.capture(
+    snapshot = snapshot_service.capture(
         kind=kind,
         owner_id=owner_id,
         subpath=subpath,
@@ -494,6 +497,7 @@ def apply_comments(
         "applied": True,
         "mode": "disk",
         "comment_ids": landed,
+        "previous_seq": snapshot.seq,
         "failures": failures,
         "file_url": editor_source_path(kind, owner_id, subpath),
         "mirror_to_canvas": write_target(kind=kind, owner_id=owner_id, subpath=subpath, user=user) == TARGET_CANVAS,

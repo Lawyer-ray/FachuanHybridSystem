@@ -232,7 +232,7 @@ public extension WriteReceipt {
             mode: response.mode ?? "disk",
             wroteDisk: response.wroteDisk ?? response.applied,
             mirrorToCanvas: response.mirrorToCanvas ?? false,
-            previousSeq: nil,
+            previousSeq: response.previousSeq,
             reason: response.reason ?? "",
             httpStatus: httpStatus
         )
