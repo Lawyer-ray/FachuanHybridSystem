@@ -965,6 +965,12 @@ public sealed class CopilotStore : IDisposable
                     IsSubmitting = false;
                     return false;
                 }
+                // This send bumps generation, so a still-running previous pump will early-out in
+                // FinishStream without sealing its bubble: release any streaming buffers now.
+                foreach (var m in Messages)
+                {
+                    if (m.Streaming) m.SealStreamingText();
+                }
                 Messages.Add(userMessage);
                 Messages.Add(assistantPlaceholder);
                 PendingAttachments = new List<PendingAttachment>();
@@ -1165,6 +1171,13 @@ public sealed class CopilotStore : IDisposable
             else if (evt.EventType == "error")
             {
                 IsStreaming = false;
+                // The stream is failing: the pump's FinishStream runs soon, but a SendAsync that
+                // slips in before it would bump generation and skip that seal, so seal here too
+                // (the message stays Streaming so a late delta/error still attaches).
+                foreach (var m in Messages)
+                {
+                    if (m.Streaming) m.SealStreamingText();
+                }
             }
             switch (evt.EventType)
             {
@@ -1259,6 +1272,12 @@ public sealed class CopilotStore : IDisposable
                 }
                 // For regenerate keep the transcript up to the user message before it;
                 // for continue keep everything (append a new bubble after the target).
+                // Bumping generation below makes any previous pump skip FinishStream; seal its
+                // streaming text first (also covers the rows dropped by the regenerate truncation).
+                foreach (var m in Messages)
+                {
+                    if (m.Streaming) m.SealStreamingText();
+                }
                 if (replayMode == ReplayMode.Regenerate)
                 {
                     // Keep everything up to and including the user message that prompted the
@@ -1472,6 +1491,11 @@ public sealed class CopilotStore : IDisposable
         {
             if (_disposed) return;
             _disposed = true;
+            // Orphaned pumps early-out in FinishStream once generation moves, so seal here.
+            foreach (var m in Messages)
+            {
+                if (m.Streaming) m.SealStreamingText();
+            }
             Interlocked.Increment(ref _streamGeneration);
             orphan = Volatile.Read(ref _streamCts);
             Volatile.Write(ref _streamCts, null);

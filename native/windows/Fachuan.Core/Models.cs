@@ -367,14 +367,16 @@ public sealed class CopilotMessage
     {
         lock (_textLock)
         {
+            // Append* nulls the snapshot, so a non-null snapshot is already the exact current text:
+            // reuse it instead of allocating a fresh (possibly LOH-sized) copy on every seal.
             if (_contentBuf != null)
             {
-                _contentSnapshot = _contentBuf.ToString();
+                _contentSnapshot ??= _contentBuf.ToString();
                 _contentBuf = null;
             }
             if (_thinkingBuf != null)
             {
-                _thinkingSnapshot = _thinkingBuf.ToString();
+                _thinkingSnapshot ??= _thinkingBuf.ToString();
                 _thinkingBuf = null;
             }
         }

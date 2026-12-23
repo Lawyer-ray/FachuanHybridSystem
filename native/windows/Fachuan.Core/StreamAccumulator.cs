@@ -109,6 +109,7 @@ public static class StreamAccumulator
                 var index = ToolIndex(evt, messages);
                 if (index < 0) return;
                 messages[index].Streaming = false;
+                messages[index].SealStreamingText();
                 if (messages[index].ToolState is null or ToolState.Running or ToolState.Paused)
                 {
                     messages[index].ToolState = ToolState.Stopped;

@@ -33,26 +33,21 @@ public sealed class MarkdownBlockCache
     private IReadOnlyList<MarkdownBlock> _lastBlocks = Array.Empty<MarkdownBlock>();
     private IReadOnlyList<int> _lastStarts = Array.Empty<int>();
 
-    // True when the text between two block starts holds a blank line (i.e. the blocks are
-    // separated by an empty line rather than just a single newline).
-    private static bool BlankSeparated(string norm, int previousStart, int nextStart)
+    // True when the block starting at `start` begins the document or begins right after a blank
+    // line. Such a boundary cannot be invalidated by appending text at the end, because every
+    // block before it was already terminated by that blank line (a Table ended by a blank line
+    // can no longer absorb later rows, a lookahead-based paragraph/table split only looks inside
+    // the tail, etc.). Anything else (e.g. "para\n| a | b |\n|---|---|x" where appending "x"
+    // turns a Table back into paragraph text, or a Table that absorbs a trailing "1 |" line)
+    // must fall back to a full parse.
+    private static bool IsStableBlockStart(string norm, int start)
     {
-        var end = nextStart - 1; // index of the newline right before nextStart
-        if (end < previousStart) return false;
-        // Count newlines at the end of the slice, skipping spaces/tabs between them.
-        var newlines = 0;
-        for (var i = end; i >= previousStart; i--)
-        {
-            var ch = norm[i];
-            if (ch == '\n') newlines++;
-            else if (ch != ' ' && ch != '\t')
-            {
-                // A non-blank line ended right before the newline: stop at the first real char.
-                break;
-            }
-            if (newlines >= 2) return true;
-        }
-        return false;
+        if (start <= 0) return true;
+        if (start >= norm.Length || norm[start - 1] != '\n') return false;
+        // The line that ends right before `start` must be blank (only spaces/tabs).
+        var i = start - 2;
+        while (i >= 0 && (norm[i] == ' ' || norm[i] == '\t')) i--;
+        return i < 0 || norm[i] == '\n';
     }
 
     public IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming)
@@ -62,43 +57,37 @@ public sealed class MarkdownBlockCache
             return _lastBlocks;
         }
         var norm = (text ?? "").Replace("\r\n", "\n");
-        // Incremental append fast path: while streaming the text only grows at the end, so only
-        // the trailing block can change (grow, gain lines, a streaming table tail gaining a
-        // separator). Re-parse from the last block's start and reuse every earlier block
-        // instance — which also makes StablePrefixCount's ReferenceEquals fast path O(1) per
-        // prefix block. Appending can also turn a partial trailing line into a continuation of
-        // the previous block (e.g. "- a\n-" was a Paragraph, appending " b" makes the Bullet
-        // above absorb it), so when the reparsed tail's first block could merge with the kept
-        // block (same type and no blank line between them) we step back one block and reparse.
+        // Incremental append fast path: while streaming the text only grows at the end, so when
+        // the previous trailing block started after a blank line (a stable boundary) every block
+        // before it is final and only that tail block can change (grow, gain lines, a streaming
+        // table tail gaining a separator). Re-parse from the tail block's start and reuse all
+        // earlier block instances — which also makes StablePrefixCount's ReferenceEquals fast
+        // path O(1) per prefix block. Any rewrite, shrink, non-prefix edit, streaming flip or
+        // unstable boundary falls back to a full parse.
         if (streaming && _lastStreaming && _lastBlocks.Count > 0 && _lastStarts.Count == _lastBlocks.Count
             && norm.Length > _lastNorm.Length
             && norm.AsSpan(0, _lastNorm.Length).SequenceEqual(_lastNorm))
         {
             var k = _lastBlocks.Count - 1;
-            while (k >= 0)
+            var tailStart = _lastStarts[k];
+            if (IsStableBlockStart(_lastNorm, tailStart))
             {
-                var tailStart = _lastStarts[k];
                 var parsedTail = MarkdownParser.ParseWithStarts(norm[tailStart..], streaming: true);
-                if (parsedTail.Blocks.Count == 0) break;
-                if (k > 0
-                    && parsedTail.Blocks[0].GetType() == _lastBlocks[k - 1].GetType()
-                    && !BlankSeparated(_lastNorm, _lastStarts[k - 1], tailStart))
+                if (parsedTail.Blocks.Count > 0)
                 {
-                    k--;
-                    continue;
+                    var combined = new List<MarkdownBlock>(k + parsedTail.Blocks.Count);
+                    for (var i = 0; i < k; i++) combined.Add(_lastBlocks[i]);
+                    combined.AddRange(parsedTail.Blocks);
+                    var starts = new List<int>(k + parsedTail.Starts.Count);
+                    for (var i = 0; i < k; i++) starts.Add(_lastStarts[i]);
+                    foreach (var st in parsedTail.Starts) starts.Add(tailStart + st);
+                    _lastBlocks = combined;
+                    _lastStarts = starts;
+                    _lastNorm = norm;
+                    _lastText = text ?? "";
+                    _lastStreaming = streaming;
+                    return _lastBlocks;
                 }
-                var combined = new List<MarkdownBlock>(k + parsedTail.Blocks.Count);
-                for (var i = 0; i < k; i++) combined.Add(_lastBlocks[i]);
-                combined.AddRange(parsedTail.Blocks);
-                var starts = new List<int>(k + parsedTail.Starts.Count);
-                for (var i = 0; i < k; i++) starts.Add(_lastStarts[i]);
-                foreach (var s in parsedTail.Starts) starts.Add(tailStart + s);
-                _lastBlocks = combined;
-                _lastStarts = starts;
-                _lastNorm = norm;
-                _lastText = text ?? "";
-                _lastStreaming = streaming;
-                return _lastBlocks;
             }
         }
         var parsed = MarkdownParser.ParseWithStarts(norm, streaming);

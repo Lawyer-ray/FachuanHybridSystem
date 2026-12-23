@@ -135,6 +135,40 @@ public class MarkdownBlockCacheIncrementalTests
     }
 
     [Fact]
+    public void UnstableBoundary_TableAbsorbingTrailingPipeLineMatchesFullParse()
+    {
+        // A table row loop absorbs any following line containing '|'. Appending "1 |" after the
+        // table's last row must turn into a new row of the same table, not a Paragraph after it.
+        var doc = "| 列A | 列B |\n| --- | --- |\n| 值1 | 值2 |\n1 |";
+        AssertEveryPrefixMatchesFullParse(doc, 1);
+        // Same shape with a quote line that contains '|' (also absorbed as a table row).
+        AssertEveryPrefixMatchesFullParse("| a | b |\n|---|---|\n> x |", 1);
+        // Paragraph followed by a lookahead table: appending "x" to the separator's tail makes the
+        // table invalid, so the whole thing collapses back into one paragraph.
+        AssertEveryPrefixMatchesFullParse("para\n| a | b |\n|---|---|x", 1);
+    }
+
+    [Fact]
+    public void UnstableBoundary_HeadingListWithoutBlankLinesFallsBackSafely()
+    {
+        // 4096 heading blocks with no blank lines: the tail block's start is not a blank-line
+        // boundary, so each append falls back to a full parse (no O(blocks) backtracking).
+        var hd = string.Join("\n", Enumerable.Range(0, 4096).Select(i => $"# h{i}")) + "\n";
+        var cache = new MarkdownBlockCache();
+        var blocks = cache.Parse(hd, streaming: true);
+        Assert.Equal(4096, blocks.Count);
+        var next = cache.Parse(hd + "x", streaming: true);
+        AssertSameBlocks(MarkdownParser.Parse(hd + "x", streaming: true), next);
+        // And it stays fast enough to be a non-issue (well under a frame at 30Hz).
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 10; i++)
+        {
+            cache.Parse(hd + "x" + new string('y', i), streaming: true);
+        }
+        Assert.True(sw.ElapsedMilliseconds < 500, $"worst-case fallback took {sw.ElapsedMilliseconds}ms");
+    }
+
+    [Fact]
     public void EmptyAndNull_AreSafe()
     {
         var cache = new MarkdownBlockCache();
