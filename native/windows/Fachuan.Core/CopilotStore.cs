@@ -407,20 +407,22 @@ public sealed class CopilotStore : IDisposable
     public async Task SelectSessionAsync(string sessionId, CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(sessionId) || _disposed) return;
-        var previous = ActiveSessionId;
         // Always persist any pending draft first: a same-session reload (Reload button / duplicate
         // click) must not overwrite the in-memory dirty draft with the older on-disk copy.
         FlushDraft();
-        if (previous == sessionId && IsStreaming)
-        {
-            // Reloading the session that is currently streaming would clear Messages and orphan the
-            // live bubble (old pump would keep streaming into nothing, then announce completion).
-            // Defer the reload until the turn ends instead of destroying the in-flight answer.
-            return;
-        }
         CancellationTokenSource? orphan = null;
+        long request;
         lock (_lock)
         {
+            if (_disposed) return;
+            var previous = ActiveSessionId;
+            if (previous == sessionId && IsStreaming)
+            {
+                // Reloading the session that is currently streaming would clear Messages and orphan the
+                // live bubble (old pump would keep streaming into nothing, then announce completion).
+                // Defer the reload until the turn ends instead of destroying the in-flight answer.
+                return;
+            }
             if (previous != sessionId)
             {
                 // Always bump the generation on a real switch (even if the done frame already
@@ -438,6 +440,10 @@ public sealed class CopilotStore : IDisposable
                 IsStreaming = false;
                 Interlocked.And(ref _tickFlags, ~RowsFlag);
             }
+            // Bump the history request under the SAME lock that resets the transcript: any
+            // in-flight history/older-page continuation is invalidated before this method yields
+            // or raises, so it can never commit a stale page into the fresh session state.
+            request = Interlocked.Increment(ref _historyRequest);
             ActiveSessionId = sessionId;
             Messages = new List<CopilotMessage>();
             Approvals = new List<PendingApproval>();
@@ -456,13 +462,15 @@ public sealed class CopilotStore : IDisposable
         Raise(StoreEvent.Attachments);
         Raise(StoreEvent.Status);
 
-        var request = Interlocked.Increment(ref _historyRequest);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, null, ct);
-            if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                // Re-check under the same lock that commits: a newer selection / reload must win
+                // even if it ran between the pre-check and acquiring this lock.
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 var fresh = Transcript.HistoryToMessages(rows);
                 // A send started while history was loading already appended bubbles (ServerId == null
                 // for pending, non-null once the done frame assigns MessageId): keep every local
@@ -491,8 +499,8 @@ public sealed class CopilotStore : IDisposable
                         SetContextUsage(last.ContextUsedTokens, last.ContextTotalTokens);
                     }
                 }
+                IsLoadingHistory = false;
             }
-            IsLoadingHistory = false;
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.Backends);
             _ = LoadPendingAsync(ct);
@@ -500,20 +508,32 @@ public sealed class CopilotStore : IDisposable
         catch (FachuanException e)
         {
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return; // superseded by a newer selection
-            IsLoadingHistory = false;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest)) return;
+                IsLoadingHistory = false;
+            }
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
         catch (OperationCanceledException)
         {
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
-            IsLoadingHistory = false;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest)) return;
+                IsLoadingHistory = false;
+            }
             Raise(StoreEvent.Status); // let the status row leave "加载中…"
         }
         catch (Exception e)
         {
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
-            IsLoadingHistory = false;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest)) return;
+                IsLoadingHistory = false;
+            }
             SetError("内部错误，请重试");
             try { PumpFaulted?.Invoke(e); } catch (Exception) { }
             Raise(StoreEvent.Error);
@@ -522,54 +542,74 @@ public sealed class CopilotStore : IDisposable
 
     public async Task LoadOlderHistoryAsync(CancellationToken ct = default)
     {
-        var sessionId = ActiveSessionId;
-        if (string.IsNullOrEmpty(sessionId) || !HasMoreHistory || IsLoadingHistory) return;
-        var firstId = Messages.FirstOrDefault(m => m.ServerId != null)?.ServerId;
-        if (firstId == null)
+        string? sessionId;
+        long? firstId;
+        long request;
+        lock (_lock)
         {
-            HasMoreHistory = false;
-            return;
+            if (_disposed || IsLoadingHistory) return;
+            sessionId = ActiveSessionId;
+            if (string.IsNullOrEmpty(sessionId) || !HasMoreHistory) return;
+            firstId = Messages.FirstOrDefault(m => m.ServerId != null)?.ServerId;
+            if (firstId == null)
+            {
+                HasMoreHistory = false;
+                return;
+            }
+            IsLoadingHistory = true;
+            // Snapshot the history-request generation under the same lock that reads Messages:
+            // SelectSessionAsync bumps it under this lock, so a same-session re-select (s1→s2→s1
+            // or Ctrl+R) invalidates this page before any await below.
+            request = Interlocked.Read(ref _historyRequest);
         }
-        IsLoadingHistory = true;
-        // Snapshot the history-request generation: a same-session re-select (s1→s2→s1 or Ctrl+R)
-        // bumps _historyRequest, so a page from the previous round is stale even if the session id
-        // matches again.
-        var request = Interlocked.Read(ref _historyRequest);
         // Status-only: RenderStatus reads IsLoadingHistory; raising Messages here would rebuild the
         // whole message list twice per page (start + finally) for no visual change.
         Raise(StoreEvent.Status);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, firstId, ct);
-            if (_disposed || request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                // Re-check under the lock that commits: a session switch / reload running between
+                // this page's pre-lock check and here must never see the old page merged in.
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 var older = Transcript.HistoryToMessages(rows);
                 var existingIds = Messages.Where(m => m.ServerId != null).Select(m => m.ServerId!.Value).ToHashSet();
                 var merged = older.Where(m => m.ServerId == null || !existingIds.Contains(m.ServerId.Value)).ToList();
                 merged.AddRange(Messages);
                 Messages = merged;
                 HasMoreHistory = rows.Count >= 200;
+                IsLoadingHistory = false;
             }
+            Raise(StoreEvent.Messages);
         }
         catch (FachuanException e)
         {
             // A stale page (switched session, or same session reloaded meanwhile) must not surface
             // on the newer/refreshed session.
-            if (!_disposed && request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId)
+            if (_disposed) return;
+            lock (_lock)
             {
-                SetError(e.Message);
-                Raise(StoreEvent.Error);
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                IsLoadingHistory = false;
             }
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
         }
         finally
         {
             // Only the still-current load owns the shared loading flag; a stale page finishing
             // after a switch or reload must not clear the new spinner or rebuild its list.
-            if (!_disposed && request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId)
+            if (!_disposed)
             {
-                IsLoadingHistory = false;
-                Raise(StoreEvent.Messages);
+                bool current;
+                lock (_lock) current = request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId && IsLoadingHistory;
+                if (current)
+                {
+                    lock (_lock) { if (request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId) IsLoadingHistory = false; }
+                    Raise(StoreEvent.Status);
+                }
             }
         }
     }

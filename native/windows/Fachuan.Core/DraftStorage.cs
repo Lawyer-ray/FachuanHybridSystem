@@ -131,6 +131,8 @@ public sealed class DraftStorage
         try
         {
             // Never overwrite an existing file we failed to parse/read: back it up first (once).
+            // If the backup itself fails (the same sharing violation / permission problem that
+            // blocked the load), skip the write instead of replacing drafts we never read.
             if (!_loaded && File.Exists(_filePath))
             {
                 try
@@ -139,6 +141,7 @@ public sealed class DraftStorage
                 }
                 catch (Exception)
                 {
+                    return;
                 }
                 _loaded = true;
             }
