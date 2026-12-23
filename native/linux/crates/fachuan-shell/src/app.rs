@@ -218,7 +218,7 @@ impl ResilientDraftStorage {
         {
             tracing::warn!("draft archive unreadable or corrupt; keeping memory-only");
             let _ = self.ui_tx.try_send(UiEvent::Notice(
-                "草稿存档无法读取（已损坏或格式不兼容），为避免覆盖未动原文件；本次草稿仅保存在内存中，关闭窗口后将丢失"
+                "草稿存档无法读取（已损坏、格式不兼容或暂时无法访问），未改动原文件；本次草稿仅保存在内存中，关闭窗口后将丢失"
                     .to_string(),
             ));
         }
