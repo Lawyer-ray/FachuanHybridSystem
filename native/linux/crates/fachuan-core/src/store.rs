@@ -1543,7 +1543,11 @@ impl CopilotStore {
         self.emit(StoreEvent::Messages);
         let result = self.api.compact(&session_id).await;
         let mut state = self.write_state();
-        state.is_compacting = false;
+        // 只清自己的标志：用户可能已切到别的会话并开始了新的压缩，无条件清零会把
+        // 那个会话的「正在压缩上下文…」提前抹掉（review/UX-254 低-3）。
+        if state.selection_key().session_id() == Some(session_id.as_str()) {
+            state.is_compacting = false;
+        }
         match result {
             Ok(receipt) => {
                 if receipt.compacted {
@@ -4034,6 +4038,8 @@ mod tests {
         history: Mutex<HashMap<String, Vec<AgentHistoryMessage>>>,
         /// 每次 fetch_history 依次弹出一个 gate 并等待它被 notify（模拟慢响应/并发在途，UX-253c）。
         history_gates: Mutex<std::collections::VecDeque<Arc<tokio::sync::Notify>>>,
+        /// 每次 compact 依次弹出一个 gate 并等待 notify（模拟压缩在途，UX-254b）。
+        compact_gates: Mutex<std::collections::VecDeque<Arc<tokio::sync::Notify>>>,
         approvals: Mutex<Vec<PendingApproval>>,
         questions: Mutex<Vec<PendingQuestion>>,
         sent: Mutex<Vec<SentCall>>,
@@ -4057,6 +4063,7 @@ mod tests {
                 sessions: Mutex::new(Vec::new()),
                 history: Mutex::new(HashMap::new()),
                 history_gates: Mutex::new(std::collections::VecDeque::new()),
+                compact_gates: Mutex::new(std::collections::VecDeque::new()),
                 approvals: Mutex::new(Vec::new()),
                 questions: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
@@ -4213,7 +4220,11 @@ mod tests {
             &'a self,
             _session_id: &'a str,
         ) -> BoxFuture<'a, Result<CompactReceipt, FachuanError>> {
-            Box::pin(async {
+            Box::pin(async move {
+                let gate = self.inner.compact_gates.lock().unwrap().pop_front();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
                 Ok(CompactReceipt {
                     compacted: true,
                     ..Default::default()
@@ -5264,6 +5275,109 @@ mod tests {
         assert!(store
             .error_message()
             .is_some_and(|message| message.contains("未能确认会话归属")));
+    }
+
+    /// 压缩进入/退出各发一次 Messages，is_compacting 随之翻转（UX-254b，review/UX-254 低-2）。
+    #[tokio::test]
+    async fn compact_emits_messages_on_enter_and_exit() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        let gate = Arc::new(tokio::sync::Notify::new());
+        mock.inner.compact_gates.lock().unwrap().push_back(gate.clone());
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        let _ = drain(&rx);
+        let store_for_task = store.clone();
+        let task = tokio::spawn(async move { store_for_task.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(store.is_compacting(), "压缩在途时应为 true");
+        assert!(
+            drain(&rx).iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "进入压缩要发 Messages 让 UI 显示「正在压缩上下文…」"
+        );
+        gate.notify_one();
+        task.await.unwrap();
+        assert!(!store.is_compacting(), "压缩结束应清标志");
+        assert!(
+            drain(&rx).iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "退出压缩也要发 Messages 让 UI 恢复"
+        );
+    }
+
+    /// 压缩别的会话完成时不得清掉当前会话的 is_compacting（UX-254b，review/UX-254 低-3）。
+    #[tokio::test]
+    async fn compact_completion_of_other_session_keeps_current_compacting() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().extend([
+            AgentSession {
+                session_id: "s-1".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+            AgentSession {
+                session_id: "s-2".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+        ]);
+        let gate_a = Arc::new(tokio::sync::Notify::new());
+        let gate_b = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut gates = mock.inner.compact_gates.lock().unwrap();
+            gates.push_back(gate_a.clone());
+            gates.push_back(gate_b.clone());
+        }
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        let _ = drain(&rx);
+        let store_a = store.clone();
+        let task_a = tokio::spawn(async move { store_a.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().len() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(store.is_compacting());
+
+        // 切到 s-2 并开始压缩 s-2（begin_selection 的 reset_projection 会清掉 s-1 的压缩标志）。
+        assert!(store.begin_selection("s-2"));
+        let _ = drain(&rx);
+        let store_b = store.clone();
+        let task_b = tokio::spawn(async move { store_b.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(store.is_compacting(), "s-2 压缩在途");
+
+        // 旧的 s-1 压缩此刻返回：不能清掉 s-2 的「压缩中」。
+        gate_a.notify_one();
+        task_a.await.unwrap();
+        assert!(
+            store.is_compacting(),
+            "别的会话的压缩完成不得清当前会话的 is_compacting"
+        );
+        gate_b.notify_one();
+        task_b.await.unwrap();
+        assert!(!store.is_compacting(), "s-2 自己完成才清");
     }
 
     /// 内存草稿存储：不碰真实文件与密钥环，只记最后一次写入内容（UX-109 单测用）。

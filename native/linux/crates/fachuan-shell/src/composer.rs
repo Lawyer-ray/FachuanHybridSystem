@@ -108,6 +108,8 @@ pub struct ComposerInner {
     controls_fingerprint: RefCell<String>,
     send_label: RefCell<String>,
     context_text: RefCell<String>,
+    /// 上下文按钮当前 tooltip（压缩中/平常两态，变化才写，UX-254b）。
+    context_tooltip: RefCell<String>,
     chips_fingerprint: RefCell<String>,
     /// 本地草稿菜单的上次渲染指纹，相同就不拆建菜单项（UX-229）。
     local_drafts_fingerprint: RefCell<String>,
@@ -370,6 +372,7 @@ impl Composer {
                 controls_fingerprint: RefCell::new(String::new()),
                 send_label: RefCell::new(String::new()),
                 context_text: RefCell::new(String::new()),
+                context_tooltip: RefCell::new("点击压缩上下文".to_string()),
                 chips_fingerprint: RefCell::new(String::new()),
                 local_drafts_fingerprint: RefCell::new(String::new()),
                 mention_token: RefCell::new(None),
@@ -1565,8 +1568,19 @@ impl Composer {
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
+        // 压缩中按钮已被禁用，tooltip 也要跟着换，免得悬停仍提示「点击压缩上下文」
+        // （review/UX-254 低-4）。
+        let tooltip = if compacting {
+            "正在压缩上下文…"
+        } else {
+            "点击压缩上下文"
+        };
+        if self.context_tooltip.borrow().as_str() != tooltip {
+            self.context_tooltip.replace(tooltip.to_string());
+            self.context_button.set_tooltip_text(Some(tooltip));
+        }
         // 流式/插话在途/压缩中时压缩无意义且 Apple 同样 .disabled(… || isCompacting || isStreaming)
-        // （UX-250/250c/UX-254）。注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读锁，
+        // （UX-250/250c/UX-254）。注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读读锁，
         // 仅相邻读取收缩窗口，非原子（review/UX-250c 低-1）。
         self.context_button
             .set_sensitive(has_session && !compacting && !self.composer_busy());
@@ -2130,8 +2144,10 @@ fn uuid_like(seed: &str) -> String {
     format!("att-{:016x}", hasher.finish())
 }
 
-/// 上下文控件文案：压缩中显示「正在压缩上下文…」（对齐 Apple `isCompacting` 分支，UX-254），
-/// 否则按用量拼 `上下文 used / total · percent%`。
+/// 上下文控件文案（对齐 Apple `isCompacting` 分支，UX-254）：
+/// - 压缩中 → 「正在压缩上下文…」（无视用量）；
+/// - 否则 `total > 0` → `上下文 u / t · p%`；`total <= 0` → `上下文 u / t`；
+///   无 total → `上下文 u`；其余 → 空串。
 fn context_label(used: Option<i64>, total: Option<i64>, compacting: bool) -> String {
     if compacting {
         return "正在压缩上下文…".to_string();
@@ -2263,5 +2279,8 @@ mod tests {
         );
         assert_eq!(context_label(Some(100), None, false), "上下文 100");
         assert_eq!(context_label(None, None, false), "");
+        // total <= 0 是除法保护分支（不出现百分比）；只有 total 无 used 时也没有文案。
+        assert_eq!(context_label(Some(100), Some(0), false), "上下文 100 / 0");
+        assert_eq!(context_label(None, Some(200), false), "");
     }
 }
