@@ -1499,22 +1499,28 @@ impl Composer {
                 self.send_button.add_css_class("suggested-action");
             }
         }
+        // 加载历史期间整体不可发：对齐 Apple `isEnabled = !isLoadingHistory && scopeConfirmed`
+        // （BotChatView 传入 ComposerView，canSend/controlsDisabled 都含 isEnabled，UX-253；
+        // review/UX-252 低-6）。
+        let loading_history = self.ctx.store.is_loading_history();
         // 发送按钮：非流式且无正文时置灰（对齐 Apple canSend 的 .disabled(!canSend)），
         // 免得空输入框上亮着「发送」、点了却静默无反应（UX-247）；流式时按钮是「停止」，始终可点。
-        self.send_button.set_sensitive(streaming || has_text);
+        self.send_button
+            .set_sensitive(send_button_sensitive(loading_history, streaming, has_text));
         self.steer_button.set_visible(streaming && has_text);
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
         self.follow_up_button.set_sensitive(has_text);
         // 预览按钮：对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`（UX-249）。
-        self.preview_button.set_visible(!streaming && has_text);
-        self.preview_button.set_sensitive(!streaming && has_text);
-        // 流式/插话在途时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
+        let preview_ok = preview_button_available(loading_history, streaming, has_text);
+        self.preview_button.set_visible(preview_ok);
+        self.preview_button.set_sensitive(preview_ok);
+        // 流式/插话在途/加载历史时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
         // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c；
-        // Linux 只映射 isStreaming || isSteering，submitting/creating/blocksSend 未映射；
-        // 动作按钮不在范围内）。复用上面已读的 streaming，免得同一次刷新里读两遍出现一帧错位
+        // Linux 只映射 isStreaming || isSteering || isLoadingHistory，submitting/creating/
+        // blocksSend 未映射）。复用上面已读的 streaming，免得同一次刷新里读两遍出现一帧错位
         // （review/UX-250c 低-2）。
-        let busy = streaming || self.ctx.store.is_steering();
+        let busy = loading_history || streaming || self.ctx.store.is_steering();
         self.attach_button.set_sensitive(!busy);
         self.folder_button.set_sensitive(!busy);
         self.background_check.set_sensitive(!busy);
@@ -1651,9 +1657,13 @@ impl Composer {
         self.thinking_dropdown.set_sensitive(backend_selected && !busy);
     }
 
-    /// 发送配置类控件是否该置灰：流式或插话/追问在途（对齐 Apple controlsDisabled，UX-250c）。
+    /// 发送配置类控件是否该置灰：流式、插话/追问在途或正在加载历史
+    /// （对齐 Apple controlsDisabled 的 isStreaming || isSteering 与 isEnabled 的
+    /// !isLoadingHistory，UX-250c/UX-253）。
     fn composer_busy(&self) -> bool {
-        self.ctx.store.is_streaming() || self.ctx.store.is_steering()
+        self.ctx.store.is_streaming()
+            || self.ctx.store.is_steering()
+            || self.ctx.store.is_loading_history()
     }
 
     /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
@@ -2118,6 +2128,18 @@ fn uuid_like(seed: &str) -> String {
     format!("att-{:016x}", hasher.finish())
 }
 
+/// 发送按钮是否可点（对齐 Apple `canSend = isEnabled && !isStreaming && !trimmedText.isEmpty
+/// && !isSteering` 的 isEnabled/isStreaming/文本三项，UX-253）。流式时按钮是「停止」。
+fn send_button_sensitive(loading_history: bool, streaming: bool, has_text: bool) -> bool {
+    !loading_history && (streaming || has_text)
+}
+
+/// 预览按钮是否显示/可点（对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`
+/// 加 isEnabled，UX-249/UX-253）。
+fn preview_button_available(loading_history: bool, streaming: bool, has_text: bool) -> bool {
+    !loading_history && !streaming && has_text
+}
+
 /// 空输入框占位文案（对齐 Apple `ComposerView.placeholder` 的优先级）：
 /// 流式（可插话 / 生成中）→ 后台模式 → 归属（本案 / 本委托）→ 默认（UX-248）。
 fn placeholder_text(
@@ -2181,5 +2203,22 @@ mod tests {
             placeholder_text(false, false, false, ScopeKind::Chat),
             "发消息给法穿 Bot…"
         );
+    }
+
+    /// 加载历史期间发送/预览都不可用；其余按 canSend/onPreview 原条件（UX-253）。
+    #[test]
+    fn send_and_preview_disabled_while_loading_history() {
+        use super::{preview_button_available, send_button_sensitive};
+        // 加载历史中：一律不可发、不可预览（即使有正文）。
+        assert!(!send_button_sensitive(true, false, true));
+        assert!(!preview_button_available(true, false, true));
+        // 正常：非流式 + 有正文 → 可发可预览；无正文 → 不可发不可预览。
+        assert!(send_button_sensitive(false, false, true));
+        assert!(preview_button_available(false, false, true));
+        assert!(!send_button_sensitive(false, false, false));
+        assert!(!preview_button_available(false, false, false));
+        // 流式：发送按钮是「停止」仍可点；预览不可用。
+        assert!(send_button_sensitive(false, true, false));
+        assert!(!preview_button_available(false, true, true));
     }
 }
