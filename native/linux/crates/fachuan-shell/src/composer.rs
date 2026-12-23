@@ -1549,15 +1549,17 @@ impl Composer {
             _ => String::new(),
         };
         let has_session = self.ctx.store.active_session_id().is_some();
+        let streaming = self.ctx.store.is_streaming();
         if *self.context_text.borrow() != text {
             self.context_text.replace(text.clone());
             self.context_button.set_label(&text);
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
-        // 流式期间压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250）。
+        // 流式期间压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250）；
+        // 与 has_session 同一次取状态，避免两次读锁间状态漂移（review/UX-250 低-4）。
         self.context_button
-            .set_sensitive(has_session && !self.ctx.store.is_streaming());
+            .set_sensitive(has_session && !streaming);
     }
 
     fn refresh_status(&self) {
@@ -1630,6 +1632,17 @@ impl Composer {
         }
     }
 
+    /// 三个选单的敏感度：流式期间一律置灰（对齐 Apple controlsDisabled，UX-250）；
+    /// 提前 return 与重建尾两条分支共用，避免一处漏设导致永久置灰（review/UX-250 中-1）。
+    fn apply_control_sensitivity(&self, has_backend: bool, backend_selected: bool, streaming: bool) {
+        self.agent_dropdown
+            .set_sensitive(has_backend && !streaming);
+        self.model_dropdown
+            .set_sensitive(backend_selected && !streaming);
+        self.thinking_dropdown
+            .set_sensitive(backend_selected && !streaming);
+    }
+
     /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
     pub fn refresh_controls(&self) {
         let backends = self.ctx.store.backends();
@@ -1679,8 +1692,11 @@ impl Composer {
 
         let streaming = self.ctx.store.is_streaming();
         if *self.controls_fingerprint.borrow() == fingerprint {
-            self.agent_dropdown
-                .set_sensitive(!backends.is_empty() && !streaming);
+            self.apply_control_sensitivity(
+                !backends.is_empty(),
+                !selected.0.is_empty(),
+                streaming,
+            );
             return;
         }
         self.controls_fingerprint.replace(fingerprint);
@@ -1761,13 +1777,11 @@ impl Composer {
         self.background_check.set_active(selected.3);
         self.updating.set(false);
 
-        // 流式期间三个选单置灰（对齐 Apple controlsDisabled，UX-250）。
-        self.agent_dropdown
-            .set_sensitive(!backends.is_empty() && !streaming);
-        self.model_dropdown
-            .set_sensitive(!selected.0.is_empty() && !streaming);
-        self.thinking_dropdown
-            .set_sensitive(!selected.0.is_empty() && !streaming);
+        self.apply_control_sensitivity(
+            !backends.is_empty(),
+            !selected.0.is_empty(),
+            streaming,
+        );
     }
 
     pub fn refresh_mentions_display(&self) {
