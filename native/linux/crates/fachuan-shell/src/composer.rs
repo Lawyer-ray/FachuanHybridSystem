@@ -90,6 +90,8 @@ pub struct ComposerInner {
     mention_debounce: Cell<Option<glib::SourceId>>,
     /// 待触发的状态条 spinner 延迟显示定时器（短回答不闪，UX-217）。
     status_spinner_timer: Cell<Option<glib::SourceId>>,
+    /// `@` 候选序数播报的尾缘补播定时器（长按方向键松手后补播最终项，UX-241）。
+    mention_announce_timer: Cell<Option<glib::SourceId>>,
     /// `@` 浮层里当前键盘高亮的候选下标。
     mention_highlight: Cell<usize>,
     updating: Cell<bool>,
@@ -318,6 +320,7 @@ impl Composer {
                 mention_ticket: Cell::new(0),
                 mention_debounce: Cell::new(None),
                 status_spinner_timer: Cell::new(None),
+                mention_announce_timer: Cell::new(None),
                 mention_highlight: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
@@ -856,6 +859,8 @@ impl Composer {
                 &format!("第 {} 项，共 {} 项", next + 1, buttons.len()),
                 gtk4::AccessibleAnnouncementPriority::Low,
             );
+            // 前缘被 250ms 节流拦下时读屏会停在旧序号：排尾缘补播，松手后念最终项。
+            self.schedule_mention_announce(next, buttons.len());
         }
         true
     }
@@ -988,10 +993,54 @@ impl Composer {
     }
 
     /// 取消还在等待的 `@` 去抖计时器（重复输入、离开 token、关闭浮层时）。
+    /// 顺手撤掉挂起的序数尾缘补播：收合/换稿后不该再念过期序号（UX-241）。
     fn cancel_mention_debounce(&self) {
         if let Some(source) = self.mention_debounce.take() {
             source.remove();
         }
+        self.cancel_mention_announce();
+    }
+
+    /// 取消待触发的 `@` 序数尾缘补播定时器。
+    fn cancel_mention_announce(&self) {
+        if let Some(source) = self.mention_announce_timer.take() {
+            source.remove();
+        }
+    }
+
+    /// 序数播报尾缘补播：长按方向键时 `a11y::announce_status` 的 Low 同宿主节流只放行
+    /// 前缘（每 250ms 一条），松手后可能停在过期序号；这里在最后一次移动 250ms 后
+    /// 若高亮未再变化则补播最终项（review/UX-241 中-1）。同文案仍会被 300ms 去重拦下，
+    /// 不会与前缘播报重复。
+    fn schedule_mention_announce(&self, highlight: usize, total: usize) {
+        self.cancel_mention_announce();
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(
+            crate::a11y::LOW_HOST_THROTTLE,
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                inner.mention_announce_timer.take();
+                let composer = Composer { inner };
+                if !composer.mention_popover.is_visible() {
+                    return;
+                }
+                let buttons = composer.mention_buttons().len();
+                if buttons <= 1
+                    || buttons != total
+                    || composer.mention_highlight.get() != highlight
+                {
+                    return;
+                }
+                crate::a11y::announce_status(
+                    &composer.input_view,
+                    &format!("第 {} 项，共 {} 项", highlight + 1, buttons),
+                    gtk4::AccessibleAnnouncementPriority::Low,
+                );
+            },
+        );
+        self.mention_announce_timer.set(Some(source));
     }
 
     /// 去抖后发起 `@` 查询：输入连续变化时只保留最后一次请求。
