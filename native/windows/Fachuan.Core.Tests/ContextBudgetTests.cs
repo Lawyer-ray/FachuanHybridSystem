@@ -117,4 +117,19 @@ public class ContextBudgetTests
         }
         Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("HTTP 413: payload too large").Category);
     }
+
+    [Fact]
+    public void ErrorClassifier_BackendChineseDefaultsAndStatusOnly()
+    {
+        // Backend errors.py class-default Chinese wordings must classify (w41 F1).
+        Assert.Equal(ErrorCategory.ContextOverflow,
+            ErrorClassifier.Classify("上下文已超出模型窗口，请先压缩上下文或新开会话").Category);
+        Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("请求过于频繁，已限流").Category);
+        Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("当前使用人数较多，请稍后再试").Category);
+        Assert.Equal(ErrorCategory.Auth, ErrorClassifier.Classify("访问凭证已失效，请重新登录").Category);
+        // status-only classification works even when the message text is empty.
+        Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("", status: 429).Category);
+        Assert.Equal(ErrorCategory.Auth, ErrorClassifier.Classify(null, status: 401).Category);
+        Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("", status: 500).Category);
+    }
 }

@@ -124,4 +124,28 @@ public class WindowPlacementTests
         Assert.Equal((1, 2, 3, 4, 96), (restored.X, restored.Y, restored.Width, restored.Height, restored.Dpi));
         Assert.False(restored.Maximized);
     }
+
+    [Fact]
+    public void Restore_SmallWorkArea_MinimumNeverExceedsWorkArea()
+    {
+        // 1280x720 @2.0 → 900/620 DIP minimum would be 1800x1240 > work area; must clamp.
+        var small = new PixelRect(0, 0, 1280, 720);
+        var p1 = WindowPlacementEngine.Restore(small, null, 2.0);
+        Assert.True(p1.MinWidthPx <= small.Width, $"minW={p1.MinWidthPx}");
+        Assert.True(p1.MinHeightPx <= small.Height, $"minH={p1.MinHeightPx}");
+        Assert.Equal(1280, p1.MinWidthPx);
+        Assert.Equal(720, p1.MinHeightPx);
+        // Final rect still fits the work area.
+        Assert.True(p1.FinalRect.Width <= small.Width);
+        Assert.True(p1.FinalRect.Height <= small.Height);
+
+        var laptop = new PixelRect(0, 0, 1366, 728);
+        var p2 = WindowPlacementEngine.Restore(laptop, null, 1.5);
+        Assert.True(p2.MinHeightPx <= laptop.Height, $"minH={p2.MinHeightPx}");
+        // Normal screens keep the DIP minimum unchanged (1350/930 @1.5 on 1920x1040).
+        var normal = new PixelRect(0, 0, 1920, 1040);
+        var p3 = WindowPlacementEngine.Restore(normal, null, 1.5);
+        Assert.Equal(1350, p3.MinWidthPx);
+        Assert.Equal(930, p3.MinHeightPx);
+    }
 }

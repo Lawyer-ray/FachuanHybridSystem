@@ -1188,6 +1188,7 @@ public sealed class CopilotStore : IDisposable
                 if (msg.Streaming)
                 {
                     msg.Streaming = false;
+                    msg.ThinkingDone = true; // terminal: collapse the "正在思考…" header
                     // Release the streaming StringBuilder (cancelled/error streams never see a done
                     // frame, so without this the buffer would live as long as the message).
                     msg.SealStreamingText();

@@ -273,4 +273,18 @@ public class StreamAccumulatorTests
         Assert.Equal("x", messages[0].Content);
         Assert.Equal("", messages[1].Content);
     }
+
+    [Fact]
+    public void DoneAfterThinking_MarksThinkingDone()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("thinking", e => e.Content = "想"), messages, approvals, questions);
+        Assert.False(messages[0].ThinkingDone);
+        StreamAccumulator.Apply(Ev("done", e => { e.MessageId = 5; e.FinishReason = "ok"; }), messages, approvals, questions);
+        Assert.False(messages[0].Streaming);
+        Assert.True(messages[0].ThinkingDone);
+        Assert.Equal("想", messages[0].Thinking);
+    }
 }

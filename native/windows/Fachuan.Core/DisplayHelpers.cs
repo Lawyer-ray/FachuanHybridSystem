@@ -52,8 +52,10 @@ public static class DisplayText
     public static string TitleBarSubtitle(string? title, int maxChars = 24)
     {
         var t = (title ?? "").Trim();
-        if (t.Length <= maxChars) return t;
         var si = new StringInfo(t);
+        // Compare text elements (graphemes/surrogate pairs), not UTF-16 code units: 13 emoji are
+        // 26 chars but only 13 elements and must not get an ellipsis at maxChars=24.
+        if (si.LengthInTextElements <= maxChars) return t;
         var count = Math.Min(Math.Max(0, maxChars - 1), si.LengthInTextElements);
         return si.SubstringByTextElements(0, count) + "…";
     }

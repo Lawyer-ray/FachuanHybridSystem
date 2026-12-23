@@ -173,6 +173,8 @@ public static class StreamAccumulator
                 var index = assistantIndex(messages);
                 if (index < 0) return;
                 messages[index].Streaming = false;
+                // Terminal: never leave the thinking header at "正在思考…" after the turn ended.
+                messages[index].ThinkingDone = true;
                 messages[index].SealStreamingText();
                 if (evt.MessageId is { } messageId) messages[index].ServerId = messageId;
                 // The persisted assistant row carries agent_kind; mirror it on the live bubble so

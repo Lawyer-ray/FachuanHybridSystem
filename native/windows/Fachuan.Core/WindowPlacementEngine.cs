@@ -90,8 +90,10 @@ public static class WindowPlacementEngine
             y = work.Y + (work.Height - h) / 2;
         }
 
-        var minW = (int)Math.Round(MinWidthDip * scale);
-        var minH = (int)Math.Round(MinHeightDip * scale);
+        // Clamp the minimum to the work area itself: on small/high-DPI screens (e.g. 1280x720 @2x)
+        // an unclamped 900/620 DIP minimum exceeds the work area and blocks any shrinking.
+        var minW = Math.Min((int)Math.Round(MinWidthDip * scale), work.Width);
+        var minH = Math.Min((int)Math.Round(MinHeightDip * scale), work.Height);
         // Always enforce the DIP minimum in physical pixels (unless the work area is smaller).
         w = Math.Min(Math.Max(w, minW), work.Width);
         h = Math.Min(Math.Max(h, minH), work.Height);

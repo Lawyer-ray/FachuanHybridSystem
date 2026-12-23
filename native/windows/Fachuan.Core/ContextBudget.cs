@@ -94,23 +94,25 @@ public static class ErrorClassifier
     public static ErrorClassInfo Classify(string? message, int? status = null)
     {
         var m = (message ?? "").ToLowerInvariant();
-        if (m.Length == 0) return new ErrorClassInfo(ErrorCategory.Unknown);
         // Deliberately NOT HTTP 413: that is a request-byte limit, not the context window.
         if (m.Contains("context length") || m.Contains("context size") || m.Contains("context limit")
             || m.Contains("context_length_exceeded") || m.Contains("prompt is too long")
             || m.Contains("maximum context") || m.Contains("too many tokens")
             || m.Contains("context window") || m.Contains("context is too long")
             || m.Contains("上下文长度") || m.Contains("上下文超限") || m.Contains("超出上下文")
-            || m.Contains("上下文超出") || m.Contains("超过上下文") || m.Contains("上下文窗口") || m.Contains("上下文已满"))
+            || m.Contains("上下文超出") || m.Contains("超过上下文") || m.Contains("上下文窗口") || m.Contains("上下文已满")
+            || m.Contains("上下文已超出"))
         {
             var (req, ctx) = ParseContextOverflow(message ?? "");
             return new ErrorClassInfo(ErrorCategory.ContextOverflow, req, ctx);
         }
-        if (m.Contains("rate limit") || m.Contains("too many requests") || status == 429)
+        if (m.Contains("rate limit") || m.Contains("too many requests") || m.Contains("限流")
+            || m.Contains("使用人数较多") || status == 429)
             return new ErrorClassInfo(ErrorCategory.RateLimit);
         if (m.Contains("quota") || m.Contains("insufficient_quota") || m.Contains("余额"))
             return new ErrorClassInfo(ErrorCategory.Quota);
-        if (m.Contains("未登录") || m.Contains("unauthorized") || m.Contains("登录已过期") || status == 401)
+        if (m.Contains("未登录") || m.Contains("unauthorized") || m.Contains("登录已过期")
+            || m.Contains("访问凭证") || status == 401)
             return new ErrorClassInfo(ErrorCategory.Auth);
         if (m.Contains("timeout") || m.Contains("超时"))
             return new ErrorClassInfo(ErrorCategory.Timeout);

@@ -56,6 +56,12 @@ public class DisplayHelpersTests
         Assert.Equal(exactly24, DisplayText.TitleBarSubtitle(exactly24));
         var longTitle = new string('a', 25);
         Assert.Equal(new string('a', 23) + "…", DisplayText.TitleBarSubtitle(longTitle));
+        // 13 emoji = 26 UTF-16 units but 13 text elements: must NOT get an ellipsis at maxChars=24.
+        var emoji13 = string.Concat(Enumerable.Repeat("😀", 13));
+        Assert.Equal(emoji13, DisplayText.TitleBarSubtitle(emoji13));
+        // 25 emoji (> 24 elements) still truncates by elements.
+        var emoji25 = string.Concat(Enumerable.Repeat("😀", 25));
+        Assert.Equal(string.Concat(Enumerable.Repeat("😀", 23)) + "…", DisplayText.TitleBarSubtitle(emoji25));
         Assert.Equal("默认", ThinkingText.Label(""));
         Assert.Equal("最大", ThinkingText.Label("max"));
         Assert.Equal("custom", ThinkingText.Label("custom"));
