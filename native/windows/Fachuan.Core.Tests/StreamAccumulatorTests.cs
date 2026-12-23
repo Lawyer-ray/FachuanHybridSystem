@@ -208,6 +208,58 @@ public class StreamAccumulatorTests
     }
 
     [Fact]
+    public void DeltaAndThinkingAppendWithoutRebuildingStrings()
+    {
+        // Streaming accumulation must not reassign Content per delta (O(n^2) + LOH); the getter
+        // must still return the same string reference until the next append (UI row diffing
+        // compares Content by ReferenceEquals).
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("thinking", e => e.Content = "想"), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "你"), messages, approvals, questions);
+        var snapshot = messages[0].Content;
+        Assert.Same(snapshot, messages[0].Content);
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "好"), messages, approvals, questions);
+        Assert.Equal("你好", messages[0].Content);
+        Assert.NotSame(snapshot, messages[0].Content);
+
+        // 10k tiny deltas stay linear and the final text is exact.
+        var big = StreamingAssistant();
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "ab"), big, approvals, questions);
+        for (var i = 0; i < 5000; i++)
+        {
+            StreamAccumulator.Apply(Ev("delta", e => e.Content = "xy"), big, approvals, questions);
+        }
+        Assert.Equal(2 + 5000 * 2, big[0].Content.Length);
+        Assert.StartsWith("abxy", big[0].Content);
+    }
+
+    [Fact]
+    public void DoneSealsStreamingTextAndSetterResetsBuffer()
+    {
+        var messages = StreamingAssistant();
+        var approvals = new List<PendingApproval>();
+        var questions = new List<PendingQuestion>();
+        StreamAccumulator.Apply(Ev("delta", e => e.Content = "第一段"), messages, approvals, questions);
+        StreamAccumulator.Apply(Ev("done", e => e.MessageId = 42), messages, approvals, questions);
+        Assert.False(messages[0].Streaming);
+        Assert.Equal("第一段", messages[0].Content);
+        // After sealing, the setter replaces the text and the old buffer no longer leaks in.
+        messages[0].Content = "替换";
+        Assert.Equal("替换", messages[0].Content);
+        messages[0].AppendContent("续");
+        Assert.Equal("替换续", messages[0].Content);
+        messages[0].AppendContent("");
+        Assert.Equal("替换续", messages[0].Content);
+        // Thinking behaves the same way.
+        Assert.Equal("", messages[0].Thinking);
+        messages[0].AppendThinking("思");
+        messages[0].AppendThinking("考");
+        Assert.Equal("思考", messages[0].Thinking);
+    }
+
+    [Fact]
     public void ApplyToBubbleTargetsTheGivenPlaceholder()
     {
         var messages = new List<CopilotMessage>

@@ -280,16 +280,105 @@ public sealed class PendingAttachment
 
 public sealed class CopilotMessage
 {
+    // Streaming deltas append into a StringBuilder instead of `Content += chunk`: each `+=` on a
+    // long answer reallocated the whole string (O(n^2), ~29k LOH allocations for 100k @2 chars).
+    // The getter snapshots lazily and keeps returning the same string reference until the next
+    // append, which is what the UI's ReferenceEquals-based row diffing relies on. The store
+    // thread appends under its own lock while the UI thread reads the snapshot outside that
+    // lock, so the lazy materialization is guarded by a per-message lock (a string reference
+    // read is atomic; only the null -> ToString() path locks).
+    private readonly object _textLock = new();
+    private System.Text.StringBuilder? _contentBuf;
+    private volatile string? _contentSnapshot;
+    private System.Text.StringBuilder? _thinkingBuf;
+    private volatile string? _thinkingSnapshot;
+
     public string Id { get; set; } = Guid.NewGuid().ToString();
     public long? ServerId { get; set; }
     public MessageRole Role { get; set; } = MessageRole.User;
-    public string Content { get; set; } = "";
+    public string Content
+    {
+        get
+        {
+            var snap = _contentSnapshot;
+            if (snap != null) return snap;
+            lock (_textLock) return _contentSnapshot ??= _contentBuf?.ToString() ?? "";
+        }
+        set
+        {
+            lock (_textLock)
+            {
+                _contentSnapshot = value ?? "";
+                _contentBuf = null;
+            }
+        }
+    }
     public DateTime? CreatedAt { get; set; }
     public bool Streaming { get; set; }
     public bool Failed { get; set; }
     public bool Truncated { get; set; }
-    public string Thinking { get; set; } = "";
+    public string Thinking
+    {
+        get
+        {
+            var snap = _thinkingSnapshot;
+            if (snap != null) return snap;
+            lock (_textLock) return _thinkingSnapshot ??= _thinkingBuf?.ToString() ?? "";
+        }
+        set
+        {
+            lock (_textLock)
+            {
+                _thinkingSnapshot = value ?? "";
+                _thinkingBuf = null;
+            }
+        }
+    }
     public bool ThinkingDone { get; set; }
+
+    /// <summary>Appends a streaming answer delta (see <see cref="Content"/> for why this exists).</summary>
+    public void AppendContent(string? chunk)
+    {
+        if (string.IsNullOrEmpty(chunk)) return;
+        lock (_textLock)
+        {
+            // Seed the buffer from an earlier setter/snapshot so a later append continues the
+            // existing text instead of silently dropping it.
+            _contentBuf ??= new System.Text.StringBuilder(_contentSnapshot ?? "");
+            _contentBuf.Append(chunk);
+            _contentSnapshot = null;
+        }
+    }
+
+    /// <summary>Appends a streaming thinking delta (see <see cref="Thinking"/>).</summary>
+    public void AppendThinking(string? chunk)
+    {
+        if (string.IsNullOrEmpty(chunk)) return;
+        lock (_textLock)
+        {
+            _thinkingBuf ??= new System.Text.StringBuilder(_thinkingSnapshot ?? "");
+            _thinkingBuf.Append(chunk);
+            _thinkingSnapshot = null;
+        }
+    }
+
+    /// <summary>Materializes the final strings and releases the streaming buffers (done/stop).</summary>
+    public void SealStreamingText()
+    {
+        lock (_textLock)
+        {
+            if (_contentBuf != null)
+            {
+                _contentSnapshot = _contentBuf.ToString();
+                _contentBuf = null;
+            }
+            if (_thinkingBuf != null)
+            {
+                _thinkingSnapshot = _thinkingBuf.ToString();
+                _thinkingBuf = null;
+            }
+        }
+    }
     public string? AgentKind { get; set; }
     public string? Model { get; set; }
     public string? ToolName { get; set; }
