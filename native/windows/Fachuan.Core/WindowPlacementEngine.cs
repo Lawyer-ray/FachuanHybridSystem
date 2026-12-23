@@ -50,7 +50,7 @@ public static class WindowPlacementEngine
     /// to <see cref="MinWorkFraction"/> of the work area so it never pins the window to the screen.</summary>
     public static int MinimumPixels(int dip, double scale, int workPx) =>
         Math.Min((int)Math.Round(dip * NormalizeDpiScale(scale)),
-                 (int)Math.Round(workPx * MinWorkFraction));
+                 Math.Max(1, (int)Math.Floor(workPx * MinWorkFraction)));
 
     public static PlacementPlan Restore(PixelRect work, WindowPlacementState? saved, double dpiScale)
     {
@@ -104,7 +104,7 @@ public static class WindowPlacementEngine
         // to the work area itself would still pin the window to the full screen.
         var minW = MinimumPixels(MinWidthDip, scale, work.Width);
         var minH = MinimumPixels(MinHeightDip, scale, work.Height);
-        // Always enforce the DIP minimum in physical pixels (unless the work area is smaller).
+        // Always enforce the DIP minimum in physical pixels (unless 90% of the work area is smaller).
         w = Math.Min(Math.Max(w, minW), work.Width);
         h = Math.Min(Math.Max(h, minH), work.Height);
         x = Math.Clamp(x, work.X, work.X + Math.Max(0, work.Width - w));

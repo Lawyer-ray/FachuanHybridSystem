@@ -223,7 +223,7 @@ public static class WindowService
                     {
                         // Clamp to the display the window is on now: dragging from a large screen to
                         // a small high-DPI one (e.g. 1280x720 @2x) must not set a minimum larger
-                        // than the work area (same rule as WindowPlacementEngine.Restore).
+                        // than 90% of the work area (same rule as WindowPlacementEngine.Restore).
                         var work = ResolveFallbackArea(sender).WorkArea;
                         p.PreferredMinimumWidth = WindowPlacementEngine.MinimumPixels(WindowPlacementEngine.MinWidthDip, next, work.Width);
                         p.PreferredMinimumHeight = WindowPlacementEngine.MinimumPixels(WindowPlacementEngine.MinHeightDip, next, work.Height);

@@ -161,5 +161,10 @@ public class DisplayHelpersTests
         var emoji2001 = string.Concat(Enumerable.Repeat("\U0001F600", 2001));
         var cut = ToolView.TruncateContent(emoji2001);
         Assert.Equal(emoji2000 + "\n…（内容过长，已截断）", cut);
+        // Edge shapes: empty stays empty (no suffix), a lone surrogate is kept as one unit,
+        // and maxChars=0 keeps only the suffix.
+        Assert.Equal("", ToolView.TruncateContent(""));
+        Assert.Equal("\uD83D", ToolView.TruncateContent("\uD83D", 1));
+        Assert.Equal("\n…（内容过长，已截断）", ToolView.TruncateContent("abc", 0));
     }
 }

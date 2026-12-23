@@ -152,7 +152,11 @@ public class WindowPlacementTests
         Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, 1.0, 1920));
         Assert.Equal(1152, WindowPlacementEngine.MinimumPixels(900, 2.0, 1280));
         Assert.Equal(648, WindowPlacementEngine.MinimumPixels(620, 2.0, 720));
-        // NaN/0 scale falls back to 1.0 (NormalizeDpiScale).
+        // NaN/0/negative scale falls back to 1.0 (NormalizeDpiScale).
         Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, double.NaN, 1920));
+        Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, 0, 1920));
+        Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, -1, 1920));
+        // Degenerate work area still yields a positive minimum (never 0 / negative).
+        Assert.Equal(1, WindowPlacementEngine.MinimumPixels(900, 1.0, 0));
     }
 }
