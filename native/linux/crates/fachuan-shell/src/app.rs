@@ -287,19 +287,18 @@ impl DraftStorage for ResilientDraftStorage {
         match self.encrypted.write(data, account) {
             Ok(()) => Ok(()),
             // 密钥环不可用（无默认 store / 不支持）：降级写 0600 明文文件。
+            // 提示等写成功后再发，免得「已降级为本地文件」后紧跟「仅保存在内存中」自相矛盾
+            // （同类取舍见读路径 UX-108c；review/UX-234 低-1）。
             Err(DraftStorageError::KeyringUnavailable(_)) => {
-                self.warn_once();
                 let result = self.fallback.write(data, account);
-                if matches!(
-                    &result,
-                    Err(DraftStorageError::Corrupt(_) | DraftStorageError::Io(_))
-                ) {
-                    self.notice_once_write_failed();
+                match &result {
+                    Ok(()) => self.warn_once(),
+                    Err(DraftStorageError::TemporaryAccount) => {}
+                    Err(_) => self.notice_once_write_failed(),
                 }
                 result
             }
-            // 密钥环被锁、密钥缺失、存档损坏都原样上报，绝不静默写明文；
-            // 其中 locked / missing-key 再给用户一次性提示。
+            // 密钥环被锁、密钥缺失原样上报，绝不静默写明文；并给用户一次性提示。
             Err(
                 err @ (DraftStorageError::KeyringLocked(_) | DraftStorageError::KeyringMissingKey),
             ) => {
@@ -2060,5 +2059,31 @@ mod tests {
         assert!(notices[0].contains("仅保存在内存中"), "{}", notices[0]);
         assert!(!storage.fallback.path_for(&account).exists());
         let _ = std::fs::remove_dir_all(&root);
+
+        // 密钥环不可用 + fallback 也写不进去（root 被同名文件占住）：只出「仅内存」一条，
+        // 不得先「已降级为本地文件」再「仅保存在内存中」（review/UX-234 低-1/低-3）。
+        let blocker = resilient_temp_root("fallback-blocker");
+        std::fs::write(&blocker, b"x").expect("write blocker file");
+        let blocked_root = blocker.join("sub");
+        let (blocked, blocked_rx) = resilient_storage(
+            &blocked_root,
+            Some(DraftStorageError::KeyringUnavailable(
+                "初始化系统密钥环失败：无默认密钥环".to_string(),
+            )),
+        );
+        for _ in 0..2 {
+            assert!(matches!(
+                blocked.write(br#"{"drafts":[]}"#, &account),
+                Err(DraftStorageError::Io(_))
+            ));
+        }
+        let notices = drain_notices(&blocked_rx);
+        assert_eq!(notices.len(), 1, "unexpected notices: {notices:?}");
+        assert!(notices[0].contains("草稿保存失败"), "{}", notices[0]);
+        assert!(
+            !notices.iter().any(|text| text.contains("降级")),
+            "must not claim plaintext fallback when the fallback write failed: {notices:?}"
+        );
+        let _ = std::fs::remove_file(&blocker);
     }
 }

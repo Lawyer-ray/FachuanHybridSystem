@@ -47,7 +47,9 @@
    退登切回临时内存命名空间。
    草稿存储错误按类型区分：仅 `KeyringUnavailable` 允许降级写 `0600` 明文 fallback；
    `KeyringLocked` / `KeyringMissingKey` / `Corrupt` 绝不写明文（前两者读路径可回退读 legacy 明文、
-   写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）。
+   写路径只提示一次「仅内存」，`Corrupt` 读路径同样不降级）；读路径 `Corrupt`/`Io` 与写路径
+   `Corrupt`/`Io`（含 `KeyringUnavailable` 降级到 fallback 后写失败）各自一次性提示「仅存内存」，
+   不提示「已降级为本地文件」（UX-233/UX-234）。
 4. **草稿落盘锁内只做快照**：经 `CopilotStore::flush_drafts()` / `begin_flush_drafts()` 触发的落盘不得在持有
    Store 锁期间做磁盘或 keyring I/O（`DraftFlushJob::run` 持 `state` 读锁罩住 epoch 校验与写盘以保证原子性；
    读锁不阻塞读者，写者会等待）：锁内只取快照并记进程级 epoch，写盘在锁外经 `flush_gate` 串行执行，
