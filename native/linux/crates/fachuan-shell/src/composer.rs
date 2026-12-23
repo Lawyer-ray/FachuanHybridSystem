@@ -33,6 +33,8 @@ pub struct ComposerCallbacks {
     pub on_open_skills: Rc<dyn Fn()>,
     pub on_pick_mention: Rc<dyn Fn(MentionCandidate)>,
     pub on_changed: Rc<dyn Fn()>,
+    /// 用户输入文本发生变化（打字/粘贴/删除；程序化 set_text 不触发）——供草稿去抖自动保存（UX-232）。
+    pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
     pub on_select_local_draft: Rc<dyn Fn(fachuan_core::draft::DraftKey)>,
@@ -908,6 +910,9 @@ impl Composer {
             return;
         }
         self.adjust_input_height();
+        // 先通知外部「用户改过正文」（草稿去抖自动保存，UX-232）：必须在下面 `/` 与 `@`
+        // 分支提前 return 之前调用，否则带触发符的输入会漏掉通知。
+        (self.callbacks.on_text_edited)();
         let text = self.text();
         self.refresh_send_state(&text);
 

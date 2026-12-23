@@ -28,6 +28,10 @@ use crate::session_sidebar::{SessionSidebar, SidebarCallbacks};
 use crate::skill_drawer;
 use crate::task_center;
 
+/// 输入停顿时长：到点后自动把输入框正文同步进 store 并异步落盘（UX-232）。
+/// rnote 侧用 ~5s；聊天输入用 1.5s 更稳，同时因为计时器随输入重置，不会每键写盘。
+const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 1500;
+
 /// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via callbacks).
 #[derive(Clone)]
 pub struct BotState {
@@ -114,6 +118,8 @@ pub struct BotTabInner {
     draft_flush_in_flight: Cell<bool>,
     /// 在途期间又有新编辑：完成后补刷一次（latest-wins）。
     draft_flush_pending: Cell<bool>,
+    /// 待触发的草稿自动保存定时器（输入停顿 `DRAFT_AUTOSAVE_DEBOUNCE_MS` 后落盘，UX-232）。
+    draft_autosave_timer: Cell<Option<glib::SourceId>>,
 }
 
 #[derive(Clone)]
@@ -349,6 +355,7 @@ impl BotTab {
             on_open_skills: weak_cb0(&slot, BotTab::open_skill_drawer),
             on_pick_mention: Rc::new(|_: fachuan_core::mention::MentionCandidate| {}),
             on_changed: weak_cb0(&slot, BotTab::refresh_ui),
+            on_text_edited: weak_cb0(&slot, BotTab::schedule_draft_autosave),
             on_notice: weak_cb(&slot, |bot, message: String| bot.show_notice(message)),
             on_select_local_draft: weak_cb(&slot, |bot, key: fachuan_core::draft::DraftKey| {
                 bot.select_local_draft(key)
@@ -381,6 +388,7 @@ impl BotTab {
             outcome_tx,
             draft_flush_in_flight: Cell::new(false),
             draft_flush_pending: Cell::new(false),
+            draft_autosave_timer: Cell::new(None),
         });
         *slot.borrow_mut() = Rc::downgrade(&inner);
         let bot = Self { inner };
@@ -523,6 +531,8 @@ impl BotTab {
     // MARK: - Account / lifecycle
 
     pub fn set_account(&self, username: &str, display: &str) {
+        // 换账号后旧自动保存定时器会把新输入框文本写进旧上下文，先撤掉。
+        self.cancel_draft_autosave();
         {
             let mut state = self.state.borrow_mut();
             state.account_key = username.to_string();
@@ -572,6 +582,8 @@ impl BotTab {
             state.search_query = String::new();
         }
         self.composer.clear_text();
+        // 登出后不许再有挂起的自动保存定时器（否则会把空文本写回去）。
+        self.cancel_draft_autosave();
         self.sidebar.clear_search();
         self.cached_title.replace(String::new());
         // 登出立即收起「生成中」指示并取消待触发的延迟定时器（UX-217b）。
@@ -593,6 +605,8 @@ impl BotTab {
     /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
     /// 在途后台任务可能重复写同一份档案（内容一致），关窗以同步结果为准。
     pub fn flush_drafts(&self) {
+        // 下面已经同步落盘，挂起的自动保存定时器没意义。
+        self.cancel_draft_autosave();
         self.save_current_text_to_store();
         self.ctx.store.flush_drafts();
     }
@@ -912,6 +926,32 @@ impl BotTab {
         self.spawn_flush_if_dirty();
     }
 
+    /// 输入停顿 1.5s 后自动把输入框文本同步进 store 并异步落盘（UX-232）。
+    /// 单次 oneshot 定时器，非轮询（符合 CONTRACT §2.1）；连续打字时旧定时器被撤掉重排。
+    fn schedule_draft_autosave(&self) {
+        self.cancel_draft_autosave();
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(DRAFT_AUTOSAVE_DEBOUNCE_MS),
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                // 计时器已在触发：只清 Cell，不要再 remove（同 mention_debounce 模式）。
+                inner.draft_autosave_timer.take();
+                BotTab { inner }.schedule_flush_drafts();
+            },
+        );
+        self.draft_autosave_timer.set(Some(source));
+    }
+
+    /// 取消还在等待的草稿自动保存定时器（切会话/落盘/登出时）。
+    fn cancel_draft_autosave(&self) {
+        if let Some(source) = self.draft_autosave_timer.take() {
+            source.remove();
+        }
+    }
+
     /// 只投递当前 store 快照（不再把输入框文本写回 store）：用于 store 已完成锁内 flush 之后（UX-109c）。
     fn spawn_flush_if_dirty(&self) {
         if self.draft_flush_in_flight.get() {
@@ -956,6 +996,8 @@ impl BotTab {
     }
 
     fn select_session(&self, session_id: &str) {
+        // 切换后旧自动保存定时器会把新对话的文本重复调度，先撤掉。
+        self.cancel_draft_autosave();
         // 先把旧会话文本写进旧草稿，再切选中：切选中会触发锁内 flush（UX-109c）。
         self.save_current_text_to_store();
         let session = self
@@ -995,6 +1037,7 @@ impl BotTab {
 
     /// 切换到另一条本地草稿：先把当前输入写回旧草稿，再切选中并同步输入框（UX-226b）。
     fn select_local_draft(&self, key: fachuan_core::draft::DraftKey) {
+        self.cancel_draft_autosave();
         self.save_current_text_to_store();
         self.ctx.store.select_local_draft(&key);
         // 切换成功时 store 会把 current_scope 设为该草稿的 scope（非 chat 的 case/contract）：
@@ -1015,6 +1058,7 @@ impl BotTab {
     }
 
     fn new_draft(&self, scope: SessionScope) {
+        self.cancel_draft_autosave();
         // 先把旧草稿的输入文本写回 store，再新建草稿（select 内部会锁内 flush，UX-109c）。
         self.save_current_text_to_store();
         self.ctx.store.start_draft(scope.clone());
