@@ -603,8 +603,9 @@ impl BotTab {
     }
 
     /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
-    /// 若在途后台任务已写成功，同 epoch 快照会因 `is_dirty == false` 被跳过，此时 `flush_drafts`
-    /// 不再写盘（`begin_flush` 返回 None）；写盘失败归后台提示路径，这里不吞也不查结果。
+    /// 若后台任务已写成功（`dirty == false`）或草稿本仅内存（无 storage），`begin_flush` 返回 None，
+    /// 本次不写盘。`CopilotStore::flush_drafts()` 丢弃 `job.run()` 的 bool：失败只留在 `DraftBook`
+    /// 状态（`memory_only = true` 且保留 `dirty`），仅后台单飞路径另记一条 `tracing::warn!`。
     pub fn flush_drafts(&self) {
         // 下面已经同步落盘，挂起的自动保存定时器没意义。
         self.cancel_draft_autosave();
