@@ -53,6 +53,7 @@ public sealed partial class BotChatView : UserControl
     private MessageSearchResult _messageSearchResult = MessageSearchResult.Empty;
     private int _messageSearchIndex = -1;
     private bool _messageSearchActive;
+    private int _anchorRestoreCount;
     private bool _messageSearchDirty;
     private bool _messageSearchStickBefore = true;
     private bool _messageSearchUserScrolled;
@@ -405,6 +406,17 @@ public sealed partial class BotChatView : UserControl
             _userScrollInFlight = false;
             _suppressTopLoad = false;
         }
+        // Reading anchor: only when the user is not following the tail. Capture before either
+        // FullRebuild or TryReconcile mutates rows, measure after a synchronous layout so
+        // TransformToVisual sees current geometry, and restore by row key after the post-rebuild
+        // layout. The streaming tick path (PatchStreamingBubble) never rebuilds and is untouched.
+        var oldOffset = MessageScroller.VerticalOffset;
+        ScrollAnchor? anchor = null;
+        if (ShouldPreserveReadingAnchor())
+        {
+            MessageScroller.UpdateLayout();
+            anchor = ScrollAnchorMath.Capture(MeasureRows(), oldOffset);
+        }
         var specs = BuildRowSpecs(messages);
         var full = _forceFullRender
             || _renderedSessionId != _store.ActiveSessionId
@@ -439,12 +451,67 @@ public sealed partial class BotChatView : UserControl
         }
         else
         {
+            RestoreReadingAnchor(anchor, oldOffset);
             UpdateScrollChrome();
         }
         if (AppDiagnostics.Enabled)
         {
             AppDiagnostics.Perf("chat.render", renderStart, full ? 50 : 16,
                 $"mode={(full ? "full" : "inplace")} messages={messages.Count} rows_built={_rowsBuilt} rows_total={_rowEntries.Count} layout_ms={layoutMs:0.0}");
+        }
+    }
+
+    private bool ShouldPreserveReadingAnchor()
+    {
+        if (_stickToBottom || _hiddenForTray || _store == null) return false;
+        if (_renderedSessionId != _store.ActiveSessionId || _rowEntries.Count == 0) return false;
+        if (!MessageScroller.IsLoaded || MessageScroller.ActualHeight <= 0) return false;
+        // BotPanel can be Collapsed while the Web tab is active (theme refresh still calls
+        // RefreshAll); a collapsed subtree has stale/zero geometry, so do not capture there.
+        for (DependencyObject? cur = this; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (cur is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+        return true;
+    }
+
+    // Measure rows relative to MessagePanel (content coordinates) and delegate the pure geometry
+    // (capture first visible row + delta, resolve after rebuild) to Core. The iterator stops as
+    // soon as Capture finds the first visible row, so long sessions do not measure every row.
+    private IEnumerable<AnchorRow> MeasureRows()
+    {
+        foreach (var entry in _rowEntries)
+        {
+            if (!TryGetRowTop(entry.Frame, out var top)) yield break;
+            yield return new AnchorRow(entry.Key, top, entry.Frame.ActualHeight);
+        }
+    }
+
+    private bool TryGetRowTop(FrameworkElement frame, out double top)
+    {
+        try
+        {
+            top = frame.TransformToVisual(MessagePanel).TransformPoint(default).Y;
+            return true;
+        }
+        catch (Exception)
+        {
+            top = 0;
+            return false;
+        }
+    }
+
+    private void RestoreReadingAnchor(ScrollAnchor? anchor, double oldOffset)
+    {
+        if (anchor is not { } a) return;
+        var target = ScrollAnchorMath.Resolve(a, MeasureRows(), MessageScroller.ScrollableHeight)
+            ?? Math.Min(oldOffset, MessageScroller.ScrollableHeight);
+        // No-op guards (tool-event appends below the viewport resolve to the same offset): avoid
+        // churning ChangeView / _isProgrammaticScroll and clearing a just-arrived user scroll.
+        if (Math.Abs(target - MessageScroller.VerticalOffset) > 0.5)
+        {
+            ProgrammaticScrollTo(target);
+            _anchorRestoreCount++;
         }
     }
 
@@ -1017,6 +1084,7 @@ public sealed partial class BotChatView : UserControl
     {
         var beforeHeight = MessageScroller.ScrollableHeight;
         var beforeOffset = MessageScroller.VerticalOffset;
+        var anchorRestoresBefore = _anchorRestoreCount;
         try
         {
             if (_store != null) await _store.LoadOlderHistoryAsync();
@@ -1032,7 +1100,9 @@ public sealed partial class BotChatView : UserControl
             MessageScroller.UpdateLayout();
             var delta = MessageScroller.ScrollableHeight - beforeHeight;
             _suppressTopLoad = true; // also cool down empty/duplicate pages that did not grow
-            if (delta > 0.5)
+            // If RenderMessages already restored the keyed anchor for this page, its target is
+            // fresher (and avoids overriding a scroll made during the await with stale beforeOffset).
+            if (delta > 0.5 && _anchorRestoreCount == anchorRestoresBefore)
             {
                 ProgrammaticScrollTo(beforeOffset + delta); // clears the cooldown on completion
             }
