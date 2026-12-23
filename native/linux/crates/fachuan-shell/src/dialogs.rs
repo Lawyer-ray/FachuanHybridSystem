@@ -831,9 +831,8 @@ pub fn rename_dialog(
     toolbar.set_content(Some(&root));
     dialog.set_child(Some(&toolbar));
 
-    let on_rename = Rc::new(on_rename);
-    // 与 send_preview_dialog 同型：按钮/输入框回调只持 dialog 弱引用，避免与子树成环
-    // （review/UX-249b 低-3）。
+    // 与 send_preview_dialog 同型：按钮/输入框回调只持 dialog / entry 弱引用，避免成环
+    // （review/UX-249b 低-3；entry 自己也会与挂在它 activate 上的 commit 成环，review/UX-249c 中-1）。
     {
         let dialog_weak = dialog.downgrade();
         cancel_button.connect_clicked(move |_| {
@@ -844,9 +843,11 @@ pub fn rename_dialog(
     }
     let commit = {
         let dialog_weak = dialog.downgrade();
-        let entry = entry.clone();
-        let on_rename = on_rename.clone();
+        let entry_weak = entry.downgrade();
         Rc::new(move || {
+            let Some(entry) = entry_weak.upgrade() else {
+                return;
+            };
             let title = entry.text().trim().to_string();
             if let Some(dialog) = dialog_weak.upgrade() {
                 dialog.close();

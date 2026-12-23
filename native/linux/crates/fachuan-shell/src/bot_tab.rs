@@ -1238,6 +1238,9 @@ impl BotTab {
         let Some(intent) = self.prepare_send_intent() else {
             return;
         };
+        // 与 preview_draft 同口径：只在这次提交写了新错时才展示，否则兜底，不再静默
+        // （review/UX-249c 低-3）。
+        let before = self.ctx.store.error_message();
         let ok = self.ctx.store.submit_send(intent);
         if ok {
             // 发送成功：清空输入框并取消挂起的自动保存定时器。否则 1.5s 后它会把 "" 写回 store，
@@ -1245,8 +1248,12 @@ impl BotTab {
             self.cancel_draft_autosave();
             self.composer.clear_text();
             self.refresh_ui();
-        } else if let Some(error) = self.ctx.store.error_message() {
-            self.show_notice(error);
+        } else {
+            let message = match self.ctx.store.error_message() {
+                Some(current) if Some(&current) != before.as_ref() => current,
+                _ => "当前无法发送，请稍后重试".to_string(),
+            };
+            self.show_notice(message);
         }
     }
 
@@ -1256,17 +1263,16 @@ impl BotTab {
         let Some(intent) = self.prepare_send_intent() else {
             return;
         };
-        // 先清掉上一次的残留错误：validate_intent 的 owner 失配分支不设 error
-        // （store.rs:1795-1797），不清的话下面取到的会是上一次无关失败的旧错
-        // （review/UX-249b 低-1）。
-        self.ctx.store.dismiss_error();
+        // 记下调用前的错误：validate_intent 的 owner 失配分支不设 error（store.rs:1795-1797），
+        // 只有「这次校验真的写了新错」才展示它，否则用兜底——避免弹上一次无关失败的旧错
+        // （review/UX-249b 低-1）。不用 dismiss_error：它只清 store 不发事件，界面横幅会停在
+        // 空内容上（review/UX-249c 低-2）。
+        let before = self.ctx.store.error_message();
         let Some(snapshot) = self.ctx.store.preview_send(intent) else {
-            // 现在 error_message() 要么是刚才这次校验刚写的，要么为空 → 兜底，不再静默。
-            let message = self
-                .ctx
-                .store
-                .error_message()
-                .unwrap_or_else(|| "当前无法预览，请稍后重试".to_string());
+            let message = match self.ctx.store.error_message() {
+                Some(current) if Some(&current) != before.as_ref() => current,
+                _ => "当前无法预览，请稍后重试".to_string(),
+            };
             self.show_notice(message);
             return;
         };
