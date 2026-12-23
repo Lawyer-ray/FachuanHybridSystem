@@ -45,6 +45,8 @@ public struct WorkspaceView: View {
     @State private var fileLoadError: String?
     @State private var loadedFileKey: String?
     @State private var draftSaveNotice: String?
+    /// 每次点「在原件中定位」递增，驱动 PDF 预览重新跳到锚点位置。
+    @State private var locateRequest = 0
 
     public init(
         state: WindowWorkspaceState,
@@ -225,6 +227,7 @@ public struct WorkspaceView: View {
     private func originalTab(_ selection: WorkspaceSelection) -> some View {
         let anchor = trustedFileAnchor
         let currentKey = anchor.map(fileAnchorKey)
+        let evidenceAnchor = evidencePageAnchor
         ScrollView {
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                 if case .citation = selection.target {
@@ -235,9 +238,10 @@ public struct WorkspaceView: View {
                             : (bodyState.isMissing ? .noExcerpt : .excerptOnly),
                         sourceName: targetTitle,
                         excerpt: bodyState.text,
-                        anchor: nil,
+                        anchor: evidenceAnchor,
                         records: verificationRecords,
-                        onRecord: onRecordVerification
+                        onRecord: onRecordVerification,
+                        onLocate: locateAction(anchor: anchor, currentKey: currentKey, evidenceAnchor: evidenceAnchor)
                     )
                     citationActions
                 } else {
@@ -274,7 +278,9 @@ public struct WorkspaceView: View {
                 if let loadedFile, loadedFileKey == currentKey {
                     NativeFilePreviewView(
                         file: loadedFile,
-                        searchQuery: bodyState.text ?? sourceCitation?.text
+                        searchQuery: bodyState.text ?? sourceCitation?.text,
+                        pageAnchor: evidenceAnchor,
+                        locateRequest: locateRequest
                     )
                     .frame(minHeight: 340)
                 }
@@ -297,6 +303,22 @@ public struct WorkspaceView: View {
                 loadedFile = nil
                 fileLoadError = nil
                 loadedFileKey = nil
+                locateRequest = 0
+            }
+        }
+    }
+
+    /// 点「在原件中定位」：原件未打开时先读取，已打开时只递增定位令牌让 PDF 重新跳转。
+    private func locateAction(
+        anchor: (ownerKind: String, ownerId: Int, subpath: String)?,
+        currentKey: String?,
+        evidenceAnchor: EvidencePageAnchor
+    ) -> (() -> Void)? {
+        guard evidenceAnchor.isLocatable, let anchor, let onLoadFolderFile else { return nil }
+        return {
+            locateRequest &+= 1
+            if loadedFile == nil || loadedFileKey != currentKey {
+                loadOriginalFile(anchor: anchor, loader: onLoadFolderFile)
             }
         }
     }
@@ -346,6 +368,27 @@ public struct WorkspaceView: View {
         if let text = bodyState.text, !text.isEmpty { item.text = text }
         if item.name.isEmpty { item.name = targetTitle }
         return item
+    }
+
+    /// 引用节选优先取本轮保存的正文，其次回退到引用载荷。
+    private var evidenceExcerpt: String? {
+        if let text = bodyState.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
+        return sourceCitation?.text
+    }
+
+    /// 把 `Citation` 交给纯函数 `EvidenceVerifier.pageAnchor`：
+    /// 没有可核验的版本/页映射时，contract 等类型只会落到按节选查找，不伪造物理页。
+    var evidencePageAnchor: EvidencePageAnchor {
+        EvidenceVerifier.pageAnchor(
+            kind: sourceCitation?.kind ?? "",
+            page: sourceCitation?.page,
+            excerpt: evidenceExcerpt,
+            citationVersion: nil,
+            verifiedVersion: nil,
+            pageMappingMatches: false
+        )
     }
 
     private var hasWriteBackHandler: Bool {
