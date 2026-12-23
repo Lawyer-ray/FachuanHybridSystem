@@ -1457,14 +1457,18 @@ public struct BotChatView: View {
                     showMemoryNote = true
                 }
                 Divider()
-                Button("导出 Markdown") { exportSession(markdown: true) }
+                Button("导出 Markdown") { exportSession(format: .markdown) }
                     .disabled(messages.isEmpty)
-                Button("导出纯文本") { exportSession(markdown: false) }
+                Button("导出纯文本") { exportSession(format: .plainText) }
                     .disabled(messages.isEmpty)
                 Button("导出 Markdown（含思考与工具）") {
-                    exportSession(markdown: true, includeThinking: true, includeTools: true)
+                    exportSession(format: .markdown, includeThinking: true, includeTools: true)
                 }
                 .disabled(messages.isEmpty)
+                Button("导出 JSON") { exportSession(format: .json) }
+                    .disabled(messages.isEmpty)
+                Button("导出 JSON（精简）") { exportSession(format: .json, jsonMode: .simple) }
+                    .disabled(messages.isEmpty)
             } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(FachuanType.meta)
@@ -2306,15 +2310,25 @@ public struct BotChatView: View {
         }
     }
 
-    private func exportSession(markdown: Bool, includeThinking: Bool = false, includeTools: Bool = false) {
+    private func exportSession(
+        format: SessionExportFormat,
+        includeThinking: Bool = false,
+        includeTools: Bool = false,
+        jsonMode: SessionJSONExportMode = .full
+    ) {
         let options = SessionExportOptions(includeThinking: includeThinking, includeTools: includeTools)
         let preflight = SessionExporter.preflight(messages, options: options)
         exportNotice = [preflight.rangeNotice, preflight.sensitivityNotice].compactMap { $0 }.joined(separator: " ")
-        let text = markdown ? SessionExporter.toMarkdown(messages, options: options)
-            : SessionExporter.toPlainText(messages, options: options)
+        let text: String
+        switch format {
+        case .markdown: text = SessionExporter.toMarkdown(messages, options: options)
+        case .plainText: text = SessionExporter.toPlainText(messages, options: options)
+        case .json: text = SessionExporter.toJSON(messages, mode: jsonMode, options: options)
+        }
         #if os(macOS)
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = SessionExporter.filename(messages)
+        panel.nameFieldStringValue = SessionExporter.filename(messages, format: format)
+        panel.isExtensionHidden = false
         panel.canCreateDirectories = true
         if panel.runModal() == .OK, let url = panel.url {
             do {
@@ -2326,7 +2340,7 @@ public struct BotChatView: View {
         }
         #else
         // iOS：写到临时目录并调起系统分享；分享结束后删除本应用生成的临时文件。
-        let url = SessionExportTemporaryFiles.temporaryURL(filename: SessionExporter.filename(messages))
+        let url = SessionExportTemporaryFiles.temporaryURL(filename: SessionExporter.filename(messages, format: format))
         if (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil {
             let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             activity.completionWithItemsHandler = { (_: UIActivity.ActivityType?, _: Bool, _: [Any]?, _: Error?) in

@@ -10,7 +10,7 @@ import Foundation
 /// - 隐藏业务/协议块、界面按钮名与工具参数不进入 Markdown / 纯文本。
 ///
 /// 临时文件生命周期（iOS 分享路径）：
-/// 1. 写入 `FileManager.default.temporaryDirectory/法穿问答-<时间>.md`（`SessionExportTemporaryFiles.temporaryURL`）；
+/// 1. 写入 `FileManager.default.temporaryDirectory/法穿问答-<时间>.{md,txt,json}`（`SessionExportTemporaryFiles.temporaryURL`）；
 /// 2. 系统分享面板完成/取消回调后调用 `removeTemporaryFile(at:)` 立即删除本次文件；
 /// 3. 每次导出前与应用启动时调用 `cleanup()` 清理超过 24 小时的旧导出；
 /// 4. macOS `NSSavePanel` 写用户选定路径，不产生临时文件，也绝不清理用户文件。
@@ -22,19 +22,23 @@ public struct SessionExportOptions: Sendable {
     public var completeness: ExportCompleteness
     /// 导出范围声明；nil 时按 `completeness` 与消息条数自动生成。
     public var rangeNotice: String?
+    /// 是否把 `citations` 来源列表写进 Markdown / 纯文本正文与单条复制（默认包含）。
+    public var includeCitations: Bool
 
     public init(
         includeThinking: Bool = false,
         includeTools: Bool = false,
         title: String = "法穿问答",
         completeness: ExportCompleteness = .partial,
-        rangeNotice: String? = nil
+        rangeNotice: String? = nil,
+        includeCitations: Bool = true
     ) {
         self.includeThinking = includeThinking
         self.includeTools = includeTools
         self.title = title
         self.completeness = completeness
         self.rangeNotice = rangeNotice
+        self.includeCitations = includeCitations
     }
 
     public var includesSensitiveData: Bool { includeThinking || includeTools }
@@ -63,6 +67,60 @@ public struct ExportPreflight: Equatable, Sendable {
     }
 }
 
+/// 导出文件格式；默认 `.markdown` 保持既有 `filename(_:)` 行为不变。
+public enum SessionExportFormat: String, CaseIterable, Sendable {
+    case markdown = "md"
+    case plainText = "txt"
+    case json = "json"
+
+    public var fileExtension: String { rawValue }
+}
+
+/// JSON 导出模式：`simple` 只含 `role`/`content`（喂给外部工具）；
+/// `full` 带白名单元数据与来源（只读归档，不做导入）。
+public enum SessionJSONExportMode: String, Codable, Sendable {
+    case simple
+    case full
+}
+
+/// JSON 导出的来源白名单：`refId`/`chunkId`/`keywords` 等内部字段一律不出现。
+public struct SessionExportCitation: Codable, Equatable, Sendable {
+    public var citeNo: Int
+    public var kind: String
+    public var name: String
+    public var page: Int?
+    public var clause: String?
+    public var text: String?
+    public var conflict: Bool?
+}
+
+/// JSON 导出的消息白名单：`evidence`、`toolArgs`、`attachmentNames` 等内部字段不序列化。
+public struct SessionExportMessage: Codable, Equatable, Sendable {
+    public var role: String
+    public var content: String
+    public var createdAt: String?
+    public var model: String?
+    public var agentKind: String?
+    public var truncated: Bool?
+    public var finishReason: String?
+    public var citations: [SessionExportCitation]?
+    public var thinking: String?
+    public var toolName: String?
+    public var toolOutput: String?
+}
+
+/// 顶层导出文档：`version` + `exportedAt` 便于只读归档与将来演进。
+public struct SessionExportDocument: Codable, Equatable, Sendable {
+    public var version: String
+    public var exportedAt: String
+    public var title: String
+    public var source: String
+    public var completeness: String
+    public var rangeNotice: String
+    public var sensitivityNotice: String?
+    public var messages: [SessionExportMessage]
+}
+
 public enum SessionExporter {
     public static func toMarkdown(_ messages: [CopilotMessage], options: SessionExportOptions = .init()) -> String {
         render(messages, options: options, markdown: true)
@@ -70,6 +128,137 @@ public enum SessionExporter {
 
     public static func toPlainText(_ messages: [CopilotMessage], options: SessionExportOptions = .init()) -> String {
         render(messages, options: options, markdown: false)
+    }
+
+    /// JSON 结构化导出（只读归档）：simple 仅 role/content，full 带白名单元数据与来源。
+    public static func toJSON(
+        _ messages: [CopilotMessage],
+        mode: SessionJSONExportMode = .full,
+        options: SessionExportOptions = .init(),
+        now: Date = Date()
+    ) -> String {
+        let title = sanitizeText(options.title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        var exported: [SessionExportMessage] = []
+        for message in messages {
+            switch message.role {
+            case .user:
+                exported.append(SessionExportMessage(
+                    role: "user",
+                    content: sanitizeText(message.content),
+                    createdAt: mode == .full ? isoDate(message.createdAt, iso) : nil,
+                    model: nil, agentKind: nil, truncated: nil, finishReason: nil,
+                    citations: nil, thinking: nil, toolName: nil, toolOutput: nil
+                ))
+            case .tool:
+                guard options.includeTools else { continue }
+                let output = sanitizeText(message.content, toolOutput: true)
+                exported.append(SessionExportMessage(
+                    role: "tool",
+                    content: mode == .simple ? output : "",
+                    createdAt: mode == .full ? isoDate(message.createdAt, iso) : nil,
+                    model: nil, agentKind: nil, truncated: nil, finishReason: nil,
+                    citations: nil, thinking: nil,
+                    toolName: mode == .full ? sanitizeText(message.toolName ?? "工具调用") : nil,
+                    toolOutput: mode == .full ? clip(output, 200) : nil
+                ))
+            case .assistant:
+                var row = SessionExportMessage(
+                    role: "assistant",
+                    content: sanitizeText(message.content),
+                    createdAt: mode == .full ? isoDate(message.createdAt, iso) : nil,
+                    model: mode == .full ? optionalSanitized(message.model) : nil,
+                    agentKind: mode == .full ? optionalSanitized(message.agentKind) : nil,
+                    truncated: mode == .full && message.truncated ? true : nil,
+                    finishReason: mode == .full ? optionalSanitized(message.finishReason) : nil,
+                    citations: nil, thinking: nil, toolName: nil, toolOutput: nil
+                )
+                if mode == .full, options.includeCitations {
+                    let items = EvidenceModel.normalizeCitations(message.citations)
+                    if !items.isEmpty {
+                        row.citations = items.map { item in
+                            if item.conflict {
+                                return SessionExportCitation(citeNo: item.citeNo, kind: "file", name: "来源冲突", page: nil, clause: nil, text: nil, conflict: true)
+                            }
+                            let excerpt = item.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            return SessionExportCitation(
+                                citeNo: item.citeNo,
+                                kind: sanitizeText(item.kind),
+                                name: sanitizeText(item.displayName),
+                                page: item.page,
+                                clause: item.clause.map { sanitizeText($0) },
+                                text: excerpt.isEmpty ? nil : clip(sanitizeText(excerpt), 120),
+                                conflict: nil
+                            )
+                        }
+                    }
+                }
+                if mode == .full, options.includeThinking {
+                    let thinking = sanitizeText(message.thinking)
+                    if !thinking.isEmpty { row.thinking = thinking }
+                }
+                exported.append(row)
+            }
+        }
+        #if os(macOS)
+        let exportSource = "apple-macos"
+        #else
+        let exportSource = "apple-ios"
+        #endif
+        let doc = SessionExportDocument(
+            version: "2.0",
+            exportedAt: iso.string(from: now),
+            title: title.isEmpty ? "法穿问答" : title,
+            source: exportSource,
+            completeness: options.completeness.rawValue,
+            rangeNotice: options.rangeNotice ?? rangeNotice(loadedCount: messages.count, completeness: options.completeness),
+            sensitivityNotice: sensitivityNotice(includeThinking: options.includeThinking, includeTools: options.includeTools),
+            messages: exported
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(doc), let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text + "\n"
+    }
+
+    /// 单条消息复制正文：与导出共用同一来源列表（无 citations 时输出与旧行为一致）。
+    public static func messageCopyText(_ message: CopilotMessage, markdown: Bool) -> String {
+        let body = markdown ? message.content : MarkdownPlainText.render(message.content)
+        guard let appendix = citationAppendix(for: message, markdown: markdown) else { return body }
+        return body.isEmpty ? appendix : body + "\n\n" + appendix
+    }
+
+    /// 来源列表：与界面底部 `K1` 来源 chip 同一编号体系（`EvidenceModel.normalizeCitations`），
+    /// 同号不同内容标「来源冲突」；不输出节选原文，避免把未在回答里出现的段落带出。
+    public static func citationAppendix(for message: CopilotMessage, markdown: Bool) -> String? {
+        guard message.role == .assistant else { return nil }
+        let items = EvidenceModel.normalizeCitations(message.citations)
+        guard !items.isEmpty else { return nil }
+        var lines: [String] = []
+        for item in items {
+            if item.conflict {
+                lines.append("[K\(item.citeNo)] 来源冲突")
+                continue
+            }
+            let kind = CitationView.kindLabel(kind: item.kind)
+            let location = CitationView.locationNote(page: item.page, clause: item.clause, kind: item.kind)
+            lines.append("[K\(item.citeNo)] \(kind) · \(sanitizeText(item.displayName)) · \(location)")
+        }
+        if markdown {
+            return (["**来源：**"] + lines.map { "- \($0)" }).joined(separator: "\n")
+        }
+        return (["来源："] + lines).joined(separator: "\n")
+    }
+
+    private static func isoDate(_ date: Date?, _ formatter: ISO8601DateFormatter) -> String? {
+        date.map { formatter.string(from: $0) }
+    }
+
+    private static func optionalSanitized(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let cleaned = sanitizeText(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
     }
 
     /// 导出前说明：范围（当前已加载 N 条 / partial）与扩展导出敏感性。
@@ -122,12 +311,16 @@ public enum SessionExporter {
         return "敏感导出：包含\(parts.joined(separator: "与"))，可能含有模型内部推理、工具入参与材料摘录；仅供内部复核，请勿外传。"
     }
 
-    /// `法穿问答-2026-11-20-0930.md`
-    public static func filename(_ messages: [CopilotMessage] = [], now: Date = Date()) -> String {
+    /// `法穿问答-2026-11-20-0930.md` / `.txt` / `.json`（由 `format` 决定，默认 `.md` 保兼容）。
+    public static func filename(
+        _ messages: [CopilotMessage] = [],
+        format: SessionExportFormat = .markdown,
+        now: Date = Date()
+    ) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd-HHmm"
-        return "法穿问答-\(formatter.string(from: now)).md"
+        return "法穿问答-\(formatter.string(from: now)).\(format.fileExtension)"
     }
 
     private static func render(_ messages: [CopilotMessage], options: SessionExportOptions, markdown: Bool) -> String {
@@ -176,6 +369,10 @@ public enum SessionExporter {
                 let body = sanitizeText(message.content)
                 if !body.isEmpty {
                     out.append(body)
+                    out.append("")
+                }
+                if options.includeCitations, let appendix = citationAppendix(for: message, markdown: markdown) {
+                    out.append(appendix)
                     out.append("")
                 }
                 if message.truncated {
@@ -278,10 +475,11 @@ public enum SessionExporter {
     }
 }
 
-/// 导出临时文件生命周期策略（见文件头说明）。只清理本应用生成的 `法穿问答-*.md`，不碰用户文件。
+/// 导出临时文件生命周期策略（见文件头说明）。只清理本应用生成的 `法穿问答-*.{md,txt,json}`，不碰用户文件。
 public enum SessionExportTemporaryFiles {
     public static let maxAge: TimeInterval = 24 * 60 * 60
     public static let filenamePrefix = "法穿问答-"
+    public static let allowedExtensions: Set<String> = ["md", "txt", "json"]
 
     public static func temporaryURL(filename: String, directory: URL = FileManager.default.temporaryDirectory) -> URL {
         directory.appendingPathComponent(filename)
@@ -290,7 +488,8 @@ public enum SessionExportTemporaryFiles {
     /// 分享面板完成/取消回调后的即时清理点；只接受本应用导出文件名。
     @discardableResult
     public static func removeTemporaryFile(at url: URL) -> Bool {
-        guard url.lastPathComponent.hasPrefix(filenamePrefix), url.lastPathComponent.hasSuffix(".md") else { return false }
+        guard url.lastPathComponent.hasPrefix(filenamePrefix),
+              allowedExtensions.contains(url.pathExtension.lowercased()) else { return false }
         return (try? FileManager.default.removeItem(at: url)) != nil
     }
 
@@ -310,7 +509,8 @@ public enum SessionExportTemporaryFiles {
         var removed: [URL] = []
         for url in urls {
             let name = url.lastPathComponent
-            guard name.hasPrefix(filenamePrefix), name.hasSuffix(".md") else { continue }
+            guard name.hasPrefix(filenamePrefix),
+                  allowedExtensions.contains(url.pathExtension.lowercased()) else { continue }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             guard now.timeIntervalSince(modified) >= olderThan else { continue }
             if (try? fm.removeItem(at: url)) != nil { removed.append(url) }

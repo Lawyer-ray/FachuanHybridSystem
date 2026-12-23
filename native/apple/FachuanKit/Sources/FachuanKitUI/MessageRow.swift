@@ -381,7 +381,7 @@ public struct MessageRow: View {
                     accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
                     identifier: "bot.message.copy"
                 ) {
-                    fachuanCopy(message.content)
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
@@ -391,7 +391,7 @@ public struct MessageRow: View {
                     accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyPlainText),
                     identifier: "bot.message.copy.plain"
                 ) {
-                    fachuanCopy(MarkdownPlainText.render(message.content))
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
                 }
             }
             if !newActionMenuItems.isEmpty {
