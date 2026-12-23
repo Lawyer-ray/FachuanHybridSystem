@@ -642,19 +642,28 @@ public static class MarkdownInline
                 var leftBlocked = c == '_' && i > 0 && char.IsLetterOrDigit(source[i - 1]);
                 if (!leftBlocked && run == 3)
                 {
-                    var marker3 = new string(c, 3);
+                    var marker3 = c == '*' ? "***" : "___";
                     var close3 = source.IndexOf(marker3, i + 3, StringComparison.Ordinal);
                     var rightBlocked3 = close3 >= 0 && c == '_' && close3 + 3 < n && char.IsLetterOrDigit(source[close3 + 3]);
                     if (close3 > i + 3 && !rightBlocked3)
                     {
                         Flush();
-                        var inner = Parse(source[(i + 3)..close3], knownCitations);
-                        foreach (var s in inner)
+                        if (!HasInlineMarkup(source, i + 3, close3))
                         {
-                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
-                                spans.Add(s);
-                            else
-                                spans.Add(s with { Style = InlineStyle.BoldItalic });
+                            // Single-span fast path: no inner markup means the recursive parse would
+                            // yield exactly one Normal span covering the whole inner text.
+                            spans.Add(new InlineSpan(source[(i + 3)..close3], InlineStyle.BoldItalic));
+                        }
+                        else
+                        {
+                            var inner = Parse(source[(i + 3)..close3], knownCitations);
+                            foreach (var s in inner)
+                            {
+                                if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                    spans.Add(s);
+                                else
+                                    spans.Add(s with { Style = InlineStyle.BoldItalic });
+                            }
                         }
                         i = close3 + 3;
                         continue;
@@ -662,19 +671,26 @@ public static class MarkdownInline
                 }
                 if (!leftBlocked && run >= 2)
                 {
-                    var marker = new string(c, 2);
+                    var marker = c == '*' ? "**" : "__";
                     var close = source.IndexOf(marker, i + 2, StringComparison.Ordinal);
                     var rightBlocked = close >= 0 && c == '_' && close + 2 < n && char.IsLetterOrDigit(source[close + 2]);
                     if (close > i + 2 && !rightBlocked)
                     {
                         Flush();
-                        var inner = Parse(source[(i + 2)..close], knownCitations);
-                        foreach (var s in inner)
+                        if (!HasInlineMarkup(source, i + 2, close))
                         {
-                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
-                                spans.Add(s);
-                            else
-                                spans.Add(s with { Style = s.Style == InlineStyle.Italic ? InlineStyle.BoldItalic : InlineStyle.Bold });
+                            spans.Add(new InlineSpan(source[(i + 2)..close], InlineStyle.Bold));
+                        }
+                        else
+                        {
+                            var inner = Parse(source[(i + 2)..close], knownCitations);
+                            foreach (var s in inner)
+                            {
+                                if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                    spans.Add(s);
+                                else
+                                    spans.Add(s with { Style = s.Style == InlineStyle.Italic ? InlineStyle.BoldItalic : InlineStyle.Bold });
+                            }
                         }
                         i = close + 2;
                         continue;
@@ -687,13 +703,20 @@ public static class MarkdownInline
                     if (close > i + 1 && !rightBlocked && !char.IsWhiteSpace(source[i + 1]) && !char.IsWhiteSpace(source[close - 1]))
                     {
                         Flush();
-                        var inner = Parse(source[(i + 1)..close], knownCitations);
-                        foreach (var s in inner)
+                        if (!HasInlineMarkup(source, i + 1, close))
                         {
-                            if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
-                                spans.Add(s);
-                            else
-                                spans.Add(s with { Style = s.Style == InlineStyle.Bold ? InlineStyle.BoldItalic : InlineStyle.Italic });
+                            spans.Add(new InlineSpan(source[(i + 1)..close], InlineStyle.Italic));
+                        }
+                        else
+                        {
+                            var inner = Parse(source[(i + 1)..close], knownCitations);
+                            foreach (var s in inner)
+                            {
+                                if (s.Style is InlineStyle.Citation or InlineStyle.Link or InlineStyle.Code)
+                                    spans.Add(s);
+                                else
+                                    spans.Add(s with { Style = s.Style == InlineStyle.Bold ? InlineStyle.BoldItalic : InlineStyle.Italic });
+                            }
                         }
                         i = close + 1;
                         continue;
@@ -770,6 +793,21 @@ public static class MarkdownInline
         }
         Flush();
         return spans;
+    }
+
+    /// <summary>
+    /// True when the slice contains any character the inline parser treats as markup. When false
+    /// the recursive <see cref="Parse"/> would return exactly one Normal span covering the whole
+    /// slice, so the bold/italic branches can skip it and emit the styled span directly (avoids a
+    /// per-span recursive Parse + List/StringBuilder allocation on pathological input).
+    /// </summary>
+    private static bool HasInlineMarkup(string source, int start, int end)
+    {
+        for (var k = start; k < end; k++)
+        {
+            if (source[k] is '\\' or '`' or '*' or '_' or '~' or '[') return true;
+        }
+        return false;
     }
 
     private static bool IsEscapable(char c) =>

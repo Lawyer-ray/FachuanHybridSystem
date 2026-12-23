@@ -135,4 +135,49 @@ public class MarkdownEdgeTests
         sw.Stop();
         Assert.True(sw.ElapsedMilliseconds < 500, $"elapsed={sw.ElapsedMilliseconds}ms");
     }
+
+    [Fact]
+    public void InlineSimpleStyledSpansMatchNestedAndEscapedEdges()
+    {
+        static string Dump(IReadOnlyList<InlineSpan> spans) =>
+            string.Join("|", spans.Select(s => $"{s.Style}:{s.Text}"));
+
+        // Simple inner text (fast path) must match the recursive shape exactly.
+        Assert.Equal("Bold:原告：|Normal:张三", Dump(MarkdownInline.Parse("**原告：**张三")));
+        Assert.Equal("Italic:斜体", Dump(MarkdownInline.Parse("*斜体*")));
+        Assert.Equal("BoldItalic:双斜", Dump(MarkdownInline.Parse("***双斜***")));
+        Assert.Equal("Bold:粗体", Dump(MarkdownInline.Parse("**粗体**")));
+
+        // Nested / escaped / link / citation still take the recursive branch unchanged.
+        Assert.Equal("BoldItalic:a", Dump(MarkdownInline.Parse("**_a_**")));
+        Assert.Equal("Bold:a*b", Dump(MarkdownInline.Parse("**a\\*b**")));
+        Assert.Equal("Bold:a_b_c", Dump(MarkdownInline.Parse("**a_b_c**")));
+        var nested = MarkdownInline.Parse("**a *b* c**");
+        Assert.Contains(nested, sp => sp.Style == InlineStyle.BoldItalic && sp.Text == "b");
+        var withLink = MarkdownInline.Parse("**a [链接](u) b**");
+        Assert.Contains(withLink, sp => sp.Style == InlineStyle.Link && sp.Text == "链接");
+        var withCite = MarkdownInline.Parse("**见 [K1] 处**", new HashSet<int> { 1 });
+        Assert.Contains(withCite, sp => sp.Style == InlineStyle.Citation && sp.CiteNo == 1);
+    }
+
+    [Fact]
+    public void InlinePathologicalAlternatingMarkersKeepExactSpanShapeAndStayFast()
+    {
+        var pathological = string.Concat(Enumerable.Repeat("*a", 50_000)); // 100k chars
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var spans = MarkdownInline.Parse(pathological);
+        sw.Stop();
+        Assert.Equal(50_000, spans.Count);
+        Assert.Equal(InlineStyle.Italic, spans[0].Style);
+        Assert.Equal("a", spans[0].Text);
+        Assert.Equal(InlineStyle.Normal, spans[1].Style);
+        Assert.Equal("a", spans[1].Text);
+        Assert.Equal(InlineStyle.Normal, spans[^1].Style);
+        Assert.True(sw.ElapsedMilliseconds < 500, $"elapsed={sw.ElapsedMilliseconds}ms");
+
+        // Bold-only pathological input must also stay bounded and exact.
+        var bold = string.Concat(Enumerable.Repeat("**a", 25_000));
+        var spans2 = MarkdownInline.Parse(bold);
+        Assert.All(spans2, sp => Assert.False(string.IsNullOrEmpty(sp.Text)));
+    }
 }

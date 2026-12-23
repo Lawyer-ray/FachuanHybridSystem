@@ -52,7 +52,8 @@ public static class ContextBudget
     private static ContextLevel ClassifyValue(double percent, double warnPercent, double dangerPercent)
     {
         var warn = double.IsFinite(warnPercent) ? Math.Clamp(warnPercent, 1, 99) : DefaultWarnPercent;
-        var danger = double.IsFinite(dangerPercent) ? Math.Clamp(dangerPercent, warn + 0.01, 100) : DefaultDangerPercent;
+        // Clamp the fallback too: a NaN dangerPercent with a low warn made danger < warn.
+        var danger = Math.Clamp(double.IsFinite(dangerPercent) ? dangerPercent : DefaultDangerPercent, warn + 0.01, 100);
         if (percent >= danger) return ContextLevel.Danger;
         if (percent >= warn) return ContextLevel.Warning;
         return ContextLevel.Ok;
@@ -98,7 +99,9 @@ public static class ErrorClassifier
         if (m.Contains("context length") || m.Contains("context size") || m.Contains("context limit")
             || m.Contains("context_length_exceeded") || m.Contains("prompt is too long")
             || m.Contains("maximum context") || m.Contains("too many tokens")
-            || m.Contains("上下文长度") || m.Contains("上下文超限") || m.Contains("超出上下文"))
+            || m.Contains("context window") || m.Contains("context is too long")
+            || m.Contains("上下文长度") || m.Contains("上下文超限") || m.Contains("超出上下文")
+            || m.Contains("上下文超出") || m.Contains("超过上下文") || m.Contains("上下文窗口") || m.Contains("上下文已满"))
         {
             var (req, ctx) = ParseContextOverflow(message ?? "");
             return new ErrorClassInfo(ErrorCategory.ContextOverflow, req, ctx);
@@ -127,7 +130,7 @@ public static class ErrorClassifier
             {
                 var j = i;
                 while (j < message.Length && char.IsAsciiDigit(message[j])) j++;
-                if (int.TryParse(message.AsSpan(i, j - i), out var n)) nums.Add(n);
+                if (int.TryParse(message.AsSpan(i, j - i), out var n) && !PrecededByHttp(message, i)) nums.Add(n);
                 i = j;
             }
             else
@@ -141,5 +144,15 @@ public static class ErrorClassifier
             return nums[0] > nums[1] ? (nums[0], nums[1]) : (nums[1], nums[0]);
         }
         return (null, null);
+
+        // Skip HTTP status codes ("HTTP 400: context length ...") so they are not read as token counts.
+        static bool PrecededByHttp(string message, int digitStart)
+        {
+            var k = digitStart - 1;
+            while (k >= 0 && message[k] == ' ') k--;
+            var end = k + 1;
+            while (k >= 0 && char.IsAsciiLetter(message[k])) k--;
+            return message.AsSpan(k + 1, end - k - 1).Equals("http", StringComparison.OrdinalIgnoreCase);
+        }
     }
 }
