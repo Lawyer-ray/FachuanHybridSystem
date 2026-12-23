@@ -325,6 +325,7 @@ impl BotTab {
             on_open_question_window: weak_cb(&slot, |bot, question: PendingQuestion| {
                 bot.open_question_dialog(question)
             }),
+            on_quick_prompt: weak_cb(&slot, |bot, prompt: String| bot.quick_prompt(prompt)),
         };
         let messages = Rc::new(MessageList::new(ctx.clone(), message_callbacks));
 
@@ -1238,6 +1239,36 @@ impl BotTab {
             fachuan_core::draft::SendMode::Message
         };
         Some(self.ctx.store.intent(Some(mode)))
+    }
+
+    /// 空态快捷卡（对齐 Apple `CopilotStore.quickPrompt`，UX-251）：
+    /// 草稿为空且非后台模式 → 填入提示词后直接发送；已有草稿或后台模式 → 只插入到草稿尾部
+    /// （不覆盖已有文字、不自动发送）。
+    fn quick_prompt(&self, prompt: String) {
+        if self.ctx.store.is_loading_history()
+            || self.ctx.store.is_streaming()
+            || self.ctx.store.is_steering()
+        {
+            return;
+        }
+        let draft = self.ctx.store.draft();
+        let background = self.state.borrow().draft.background;
+        let prefill_only = !draft.is_empty() || background;
+        let next = if draft.text.is_empty() {
+            prompt
+        } else {
+            format!("{}\n{prompt}", draft.text)
+        };
+        // composer.set_text 自带 refresh_send_state；程序化换稿不触发 on_text_edited，
+        // 这里手动同步 store 并投递落盘（与 UX-237 同口径）。
+        self.composer.set_text(&next);
+        self.save_current_text_to_store();
+        self.spawn_flush_if_dirty();
+        if prefill_only {
+            self.refresh_ui();
+        } else {
+            self.send_draft();
+        }
     }
 
     fn send_draft(&self) {

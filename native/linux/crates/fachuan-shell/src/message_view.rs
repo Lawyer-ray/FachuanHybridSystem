@@ -35,6 +35,8 @@ pub struct MessageCallbacks {
     pub on_notice: Rc<dyn Fn(String)>,
     pub on_open_approval_window: Rc<dyn Fn(PendingApproval)>,
     pub on_open_question_window: Rc<dyn Fn(PendingQuestion)>,
+    /// 空态快捷卡点击（参数为要插入/发送的提示词，对齐 Apple `quickPrompt`，UX-251）。
+    pub on_quick_prompt: Rc<dyn Fn(String)>,
 }
 
 struct Countdown {
@@ -263,6 +265,7 @@ impl MessageList {
                 .collect()
         };
 
+        // 快捷卡按 scope 分组：把 scope 也放进空态重建键，切归属时卡片跟着换（UX-251）。
         let ctx_key = format!(
             "{}|{}|{}",
             if draft_mode { "draft" } else { "chat" },
@@ -659,6 +662,28 @@ impl MessageList {
         hint.set_justify(gtk4::Justification::Center);
         box_.append(&title_label);
         box_.append(&hint);
+        // 空态快捷卡（对齐 Apple QuickPromptCard，UX-251）：有业务归属时给 3 张本案/本委托卡，
+        // 否则给 2 张通用卡。点一下把提示词交给 bot_tab（空稿直接发，非空/后台模式只插入）。
+        let scope = self.ctx.store.selected_scope();
+        let cards: &[QuickPromptCard] = if scope.kind == fachuan_core::ScopeKind::Chat {
+            GENERAL_QUICK_PROMPTS
+        } else {
+            SCOPE_QUICK_PROMPTS
+        };
+        let grid = gtk4::Box::new(Orientation::Vertical, 6);
+        grid.set_halign(Align::Center);
+        grid.set_margin_top(8);
+        for card in cards {
+            let button = gtk4::Button::with_label(card.label);
+            button.add_css_class("flat");
+            button.set_tooltip_text(Some(card.prompt));
+            button.update_property(&[gtk4::accessible::Property::Label(card.label)]);
+            let on_prompt = self.callbacks.on_quick_prompt.clone();
+            let prompt = card.prompt.to_string();
+            button.connect_clicked(move |_| on_prompt(prompt.clone()));
+            grid.append(&button);
+        }
+        box_.append(&grid);
         box_.upcast()
     }
 
@@ -2075,6 +2100,40 @@ fn citation_headline(citation: &Citation) -> String {
     );
     format!("[{kind}] {} · {location}", citation.name)
 }
+
+/// 空态快捷卡（对齐 Apple `QuickPromptCard`，UX-251）：`label` 是卡面文字，`prompt` 是给模型的完整问法。
+struct QuickPromptCard {
+    label: &'static str,
+    prompt: &'static str,
+}
+
+/// 通用归属下的两张卡（对齐 Apple `generalQuickPrompts`）。
+const GENERAL_QUICK_PROMPTS: &[QuickPromptCard] = &[
+    QuickPromptCard {
+        label: "今日待跟进",
+        prompt: "我今天有哪些需要跟进的事项？",
+    },
+    QuickPromptCard {
+        label: "到期期限",
+        prompt: "近两周有哪些到期的期限？按紧急程度排一下。",
+    },
+];
+
+/// 本案/本委托下的三张卡（对齐 Apple `scopeQuickPrompts`）。
+const SCOPE_QUICK_PROMPTS: &[QuickPromptCard] = &[
+    QuickPromptCard {
+        label: "核对证据缺口",
+        prompt: "结合本案已绑定材料核对证据链缺口，列出还需要补充的证据与材料。",
+    },
+    QuickPromptCard {
+        label: "整理时间线",
+        prompt: "根据本案材料整理关键事件时间线，并标注对应证据。",
+    },
+    QuickPromptCard {
+        label: "起草条款",
+        prompt: "结合本案材料，起草一段可直接使用的条款或文书段落，并标明依据。",
+    },
+];
 
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
