@@ -1454,6 +1454,9 @@ impl Composer {
                 self.send_button.add_css_class("suggested-action");
             }
         }
+        // 发送按钮：非流式且无正文时置灰（对齐 Apple canSend 的 .disabled(!canSend)），
+        // 免得空输入框上亮着「发送」、点了却静默无反应（UX-247）；流式时按钮是「停止」，始终可点。
+        self.send_button.set_sensitive(streaming || has_text);
         self.steer_button.set_visible(streaming && has_text);
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
