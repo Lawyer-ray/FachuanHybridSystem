@@ -74,6 +74,7 @@ public static class MessageReplay
         // lane, all named tool rows in this turn must agree on one lane (single-lane turn); two
         // different named lanes mean a multi-lane turn we cannot safely truncate.
         var inferredLane = "";
+        var sawEmptyLane = false;
 
         bool LaneCompatible(string rowLane)
         {
@@ -85,9 +86,15 @@ public static class MessageReplay
                 // truncated it locally. Only allow empty-lane tool rows when the target itself
                 // has no lane (the backend then matches agent_kind="").
                 if (targetLane.Length > 0 || inferredLane.Length > 0) return false;
+                sawEmptyLane = true;
                 return true;
             }
             if (targetLane.Length > 0) return rowLane == targetLane;
+            // A target without a lane plus both empty and named tool rows in the same turn is
+            // ambiguous regardless of order: the persisted target may be legacy (lane "") or a
+            // live bubble that will persist with the named lane. Either way the backend's exact
+            // (turn_no, agent_kind) filter leaves one of the two groups visible after reload.
+            if (sawEmptyLane) return false;
             if (inferredLane.Length == 0)
             {
                 inferredLane = rowLane;

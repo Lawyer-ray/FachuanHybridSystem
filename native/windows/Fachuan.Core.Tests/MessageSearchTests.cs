@@ -255,25 +255,41 @@ public class MessageSearchTests
         var sensitiveLower = MessageSearch.Search(new[] { M("u2", MessageRole.User, "Contract contract") }, "contract contract", caseSensitive: true);
         Assert.Single(sensitiveLower.Tokens);
 
-        // More than MaxTokens distinct tokens: narrowed to the first MaxTokens and flagged.
+        // Case-insensitive dedupe truly folds case (distinct spellings collapse to one token).
+        var folded = MessageSearch.Search(new[] { M("u2", MessageRole.User, "Contract contract") }, "Contract contract", caseSensitive: false);
+        Assert.Single(folded.Tokens);
+        Assert.False(folded.Truncated);
+
+        // Exactly MaxTokens distinct tokens is not truncated; the next distinct one is.
+        var exactly = string.Join(' ', Enumerable.Range(0, MessageSearch.MaxTokens).Select(i => $"t{i}"));
+        var atLimit = MessageSearch.Search(messages, exactly);
+        Assert.Equal(MessageSearch.MaxTokens, atLimit.Tokens.Count);
+        Assert.False(atLimit.Truncated);
         var query = string.Join(' ', Enumerable.Range(0, MessageSearch.MaxTokens + 1).Select(i => $"t{i}"));
         var capped = MessageSearch.Search(messages, query);
         Assert.Equal(MessageSearch.MaxTokens, capped.Tokens.Count);
         Assert.True(capped.Truncated);
+        // Repetition after the cap must not flip the flag either way.
+        Assert.True(MessageSearch.Search(messages, query + " t0 t0").Truncated);
+        Assert.False(MessageSearch.Search(messages, exactly + " t0").Truncated);
     }
 
     [Fact]
     public void Search_RawIsCappedBeforeMarkdownStripping()
     {
-        // 100k of bold text + a unique word only after the cap: the cap bounds work before
-        // normalization, so the tail beyond MaxTextChars is not searched and Truncated is set.
-        var head = new string('a', MessageSearch.MaxTextChars);
+        // "**a** " x 33000 = 198k raw chars but only ~66k normalized chars. If normalization ran
+        // first the tail would survive (< MaxTextChars) and be found; capping the raw text first
+        // cuts it at 100k so the unique tail is outside the window and Truncated is set.
+        var head = string.Concat(Enumerable.Repeat("**a** ", 33000));
         var tail = "尾部唯一词";
         var messages = new[] { M("a1", MessageRole.Assistant, head + tail) };
         var result = MessageSearch.Search(messages, tail);
         Assert.Empty(result.Hits);
         Assert.True(result.Truncated);
         Assert.Equal(1, result.SearchedCount);
+        // Control: the same tail inside the raw window is still searched after markdown stripping.
+        var shortMsg = new[] { M("a2", MessageRole.Assistant, "**a** " + tail) };
+        Assert.Single(MessageSearch.Search(shortMsg, tail).Hits);
     }
 
     [Fact]

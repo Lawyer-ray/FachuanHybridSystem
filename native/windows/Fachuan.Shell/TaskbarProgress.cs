@@ -3,10 +3,11 @@ using System.Runtime.InteropServices;
 namespace Fachuan.Shell;
 
 /// <summary>
-/// Win32 ITaskbarList3 wrapper: shows the Windows taskbar button progress state
-/// (TBPF_INDETERMINATE = the spinner you also see in Explorer during file copies).
-/// WinUI 3 / Windows App SDK has no taskbar progress API, so this uses the same
-/// COM interface every Win11 app (Explorer, Edge, Terminal) uses.
+/// Win32 ITaskbarList3 wrapper: taskbar button progress state (TBPF_INDETERMINATE = the spinner
+/// Explorer shows during file copies), the thumbnail toolbar buttons (ThumbBarAddButtons /
+/// UpdateButtons) and the taskbar preview tooltip. WinUI 3 / Windows App SDK has no wrapper, so
+/// this uses the same COM interface every Win11 app (Explorer, Edge, Terminal) uses.
+/// Unpackaged-safe (Win7+ desktop API, no package identity).
 /// </summary>
 public static class TaskbarProgress
 {
@@ -38,7 +39,7 @@ public static class TaskbarProgress
         void ThumbBarUpdateButtons(IntPtr hwnd, uint cButtons, IntPtr pButtons);
         void ThumbBarSetImageList(IntPtr hwnd, IntPtr himl);
         void SetOverlayIcon(IntPtr hwnd, IntPtr hIcon, [MarshalAs(UnmanagedType.LPWStr)] string pszDescription);
-        void SetThumbnailTooltip(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string pszTip);
+        void SetThumbnailTooltip(IntPtr hwnd, [MarshalAs(UnmanagedType.LPWStr)] string? pszTip);
         void SetThumbnailClip(IntPtr hwnd, IntPtr prcClip);
     }
 
@@ -181,7 +182,10 @@ public static class TaskbarProgress
         }
     }
 
-    /// <summary>Taskbar preview tooltip (null/empty restores the default window title).</summary>
+    /// <summary>
+    /// Taskbar preview tooltip. Only NULL restores the default window title (MS docs); an empty
+    /// string has undefined semantics, so blank input is normalized to null.
+    /// </summary>
     public static void SetThumbnailTooltip(Microsoft.UI.Xaml.Window window, string? tip)
     {
         try
@@ -189,7 +193,7 @@ public static class TaskbarProgress
             var hwnd = Hwnd(window);
             var list = GetList();
             if (hwnd == IntPtr.Zero || list == null) return;
-            list.SetThumbnailTooltip(hwnd, tip ?? "");
+            list.SetThumbnailTooltip(hwnd, string.IsNullOrWhiteSpace(tip) ? null : tip);
         }
         catch (Exception)
         {

@@ -46,6 +46,7 @@ public sealed class TaskbarThumbBar : IDisposable
     private bool _added;
     private bool _streaming;
     private bool _disposed;
+    private string? _tooltip;
 
     public TaskbarThumbBar(Window window, Action<int> onClick)
     {
@@ -57,6 +58,7 @@ public sealed class TaskbarThumbBar : IDisposable
             _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
             _dispatcher = window.DispatcherQueue;
             _subclassInstalled = SetWindowSubclass(_hwnd, _subclassProc, SubclassId, (nuint)0);
+            if (!_subclassInstalled) AppLogger.Warn("thumbbar", "SetWindowSubclass returned false");
         }
         catch (Exception ex)
         {
@@ -92,7 +94,9 @@ public sealed class TaskbarThumbBar : IDisposable
     public void SetTooltip(string? tip)
     {
         if (_disposed) return;
-        TaskbarProgress.SetThumbnailTooltip(_window, tip);
+        var normalized = string.IsNullOrWhiteSpace(tip) ? null : tip;
+        _tooltip = normalized;
+        TaskbarProgress.SetThumbnailTooltip(_window, normalized);
     }
 
     private IntPtr LoadButtonIcon()
@@ -142,8 +146,14 @@ public sealed class TaskbarThumbBar : IDisposable
                 {
                     if (_disposed) return;
                     EnsureAdded();
-                    SetStreaming(_streaming);
-                    if (!_added) AppLogger.Warn("thumbbar", "ThumbBar add failed after TaskbarButtonCreated");
+                    if (!_added)
+                    {
+                        AppLogger.Warn("thumbbar", "ThumbBar add failed after TaskbarButtonCreated");
+                        return;
+                    }
+                    // EnsureAdded already passed the current streaming flag as visibility; replay
+                    // the tooltip because the shell forgets it when the taskbar button is recreated.
+                    TaskbarProgress.SetThumbnailTooltip(_window, _tooltip);
                 }
                 if (_dispatcher is null || !_dispatcher.SafeEnqueue(ReAdd))
                 {

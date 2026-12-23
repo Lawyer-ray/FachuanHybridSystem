@@ -110,6 +110,18 @@ public class MessageReplayTests
         // Two different named lanes around an unlabelled placeholder = ambiguous multi-lane turn.
         var ambiguous = new[] { User(1), Assistant(2, null), Tool(3, "pi"), Tool(4, "dsh") };
         Assert.False(MessageReplay.CanStart(ambiguous, 1, ReplayMode.Regenerate));
+
+        // Mixed empty + named tool rows around an unlabelled target: ambiguous regardless of the
+        // row order (legacy/compaction rows vs a live bubble that persists with the named lane).
+        var emptyFirst = new[] { User(1), Assistant(2, null), Tool(3, null), Tool(4, "pi") };
+        Assert.False(MessageReplay.CanStart(emptyFirst, 1, ReplayMode.Regenerate));
+        var namedFirst = new[] { User(1), Assistant(2, null), Tool(3, "pi"), Tool(4, null) };
+        Assert.False(MessageReplay.CanStart(namedFirst, 1, ReplayMode.Regenerate));
+        // Leading-scan order (from index-1 backwards) must reach the same verdict.
+        var leadingEmptyFirst = new[] { User(1), Tool(2, null), Tool(3, "pi"), Assistant(4, null) };
+        Assert.False(MessageReplay.CanStart(leadingEmptyFirst, 3, ReplayMode.Regenerate));
+        var leadingNamedFirst = new[] { User(1), Tool(2, "pi"), Tool(3, null), Assistant(4, null) };
+        Assert.False(MessageReplay.CanStart(leadingNamedFirst, 3, ReplayMode.Regenerate));
     }
 
     [Fact]

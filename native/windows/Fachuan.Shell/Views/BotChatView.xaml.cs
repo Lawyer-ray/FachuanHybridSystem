@@ -250,11 +250,17 @@ public sealed partial class BotChatView : UserControl
     /// </summary>
     public void EnsureTailVisible()
     {
-        if (Visibility != Visibility.Visible || !IsLoaded) return;
+        if (!IsLoaded || !IsEffectivelyVisible()) return;
         MessageScroller.UpdateLayout();
         // RenderMessages skips the search recompute while the panel is collapsed (Web tab), so
-        // refresh the hits once the panel is back on screen.
-        if (_messageSearchActive) RunMessageSearch(resetIndex: false, navigate: false);
+        // refresh the hits once the panel is back on screen. A pending debounce would otherwise
+        // fire later with resetIndex:true and jump back to the first hit, so consume it here.
+        if (_messageSearchActive)
+        {
+            _messageSearchDebounce?.Stop();
+            _messageSearchDirty = false;
+            RunMessageSearch(resetIndex: false, navigate: false);
+        }
         if (!_stickToBottom)
         {
             UpdateScrollChrome();
@@ -1446,7 +1452,8 @@ public sealed partial class BotChatView : UserControl
         }
         else if (result.Hits.Count == 0)
         {
-            MessageSearchCount.Text = $"无匹配 · {MessageSearch.EmptyHint(result.LoadedCount)}";
+            var hint = $"无匹配 · {MessageSearch.EmptyHint(result.LoadedCount)}";
+            MessageSearchCount.Text = result.Truncated ? hint + "（已截断）" : hint;
         }
         else
         {

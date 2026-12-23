@@ -1191,6 +1191,9 @@ public sealed partial class MainWindow : Window
         if (id == 0)
         {
             if (_dialogs.HasOpenDialog || MainRoot.Visibility != Visibility.Visible || _store == null) return;
+            // Share the keyboard accelerator's 250ms repeat throttle: a fast double-click on the
+            // thumbnail button must not create two empty sessions.
+            if (!TryAcceptRepeatSensitiveAccelerator("new-chat")) return;
             AppLogger.RunSafe(() => _store.CreateSessionAsync("", null, SessionScope.Chat()), "bot");
         }
         else if (id == 1 && _store?.IsStreaming == true)
