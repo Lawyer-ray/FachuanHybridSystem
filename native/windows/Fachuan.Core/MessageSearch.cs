@@ -79,6 +79,16 @@ public sealed class MessageSearchResult
 }
 
 /// <summary>
+/// One message's cached normalization for <see cref="MessageSearch.SearchCached"/>: reusable only
+/// while <see cref="Content"/> is the same string instance and <see cref="Role"/> matches.
+/// </summary>
+public readonly record struct MessageSearchTextCacheEntry(
+    string Content,
+    MessageRole Role,
+    string Normalized,
+    bool Truncated);
+
+/// <summary>
 /// Pure in-conversation message search over the already-loaded <see cref="CopilotMessage"/>
 /// window (no UI, no network, no history fetch). Multi-token AND semantics match
 /// <see cref="SessionSearch"/>: every whitespace-separated token must appear in the message.
@@ -102,6 +112,28 @@ public static class MessageSearch
         IReadOnlyList<CopilotMessage>? messages,
         string? query,
         bool caseSensitive = false)
+        => SearchCore(messages, query, caseSensitive, null);
+
+    /// <summary>
+    /// Same as <see cref="Search"/> but reuses per-message normalized text from a caller-owned
+    /// cache keyed by <see cref="CopilotMessage.Id"/>. An entry is reused only when the message's
+    /// current <see cref="CopilotMessage.Content"/> is the exact same string instance (a streaming
+    /// append drops the snapshot, so the next read yields a new reference) and the role matches;
+    /// otherwise the message is re-normalized and its entry replaced. The cache only accelerates
+    /// the scan and can never change the result.
+    /// </summary>
+    public static MessageSearchResult SearchCached(
+        IReadOnlyList<CopilotMessage>? messages,
+        string? query,
+        IDictionary<string, MessageSearchTextCacheEntry>? cache,
+        bool caseSensitive = false)
+        => SearchCore(messages, query, caseSensitive, cache);
+
+    private static MessageSearchResult SearchCore(
+        IReadOnlyList<CopilotMessage>? messages,
+        string? query,
+        bool caseSensitive,
+        IDictionary<string, MessageSearchTextCacheEntry>? cache)
     {
         var tokens = DeduplicateTokens(Tokenize(query), caseSensitive, out var tokensCapped);
         var loadedCount = messages?.Count ?? 0;
@@ -122,22 +154,42 @@ public static class MessageSearch
             var message = messages[i];
             if (message == null) continue;
             if (message.Role is not (MessageRole.User or MessageRole.Assistant)) continue;
-            // Cap the raw input *before* markdown stripping/whitespace collapsing so a huge message
-            // cannot make the regex-heavy normalization run over megabytes (the cap must bound work,
-            // not just the final string).
-            var raw = message.Content ?? "";
-            if (raw.Length > MaxTextChars)
+            var content = message.Content ?? "";
+            var id = message.Id;
+            string text;
+            if (cache != null && !string.IsNullOrEmpty(id)
+                && cache.TryGetValue(id, out var cached)
+                && cached.Role == message.Role
+                && ReferenceEquals(cached.Content, content))
             {
-                raw = raw[..MaxTextChars];
-                truncated = true;
+                text = cached.Normalized;
+                if (cached.Truncated) truncated = true;
             }
-            var text = NormalizeText(raw, message.Role);
+            else
+            {
+                // Cap the raw input *before* markdown stripping/whitespace collapsing so a huge
+                // message cannot make the regex-heavy normalization run over megabytes (the cap
+                // must bound work, not just the final string).
+                var raw = content;
+                var messageTruncated = false;
+                if (raw.Length > MaxTextChars)
+                {
+                    raw = raw[..MaxTextChars];
+                    messageTruncated = true;
+                }
+                text = NormalizeText(raw, message.Role);
+                if (text.Length > MaxTextChars)
+                {
+                    text = text[..MaxTextChars];
+                    messageTruncated = true;
+                }
+                if (cache != null && !string.IsNullOrEmpty(id))
+                {
+                    cache[id] = new MessageSearchTextCacheEntry(content, message.Role, text, messageTruncated);
+                }
+                if (messageTruncated) truncated = true;
+            }
             if (text.Length == 0) continue;
-            if (text.Length > MaxTextChars)
-            {
-                text = text[..MaxTextChars];
-                truncated = true;
-            }
             searchedCount++;
 
             if (!ContainsAllTokens(text, tokens, comparison)) continue;

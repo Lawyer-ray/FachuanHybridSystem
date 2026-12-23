@@ -298,4 +298,136 @@ public class MessageSearchTests
         Assert.Equal("仅搜索已加载的 0 条消息", MessageSearch.EmptyHint(0));
         Assert.Equal("仅搜索已加载的 12 条消息", MessageSearch.EmptyHint(12));
     }
+
+    private static void AssertSameResult(MessageSearchResult expected, MessageSearchResult actual)
+    {
+        Assert.Equal(expected.Tokens, actual.Tokens);
+        Assert.Equal(expected.LoadedCount, actual.LoadedCount);
+        Assert.Equal(expected.SearchedCount, actual.SearchedCount);
+        Assert.Equal(expected.Truncated, actual.Truncated);
+        Assert.Equal(expected.HasQuery, actual.HasQuery);
+        Assert.Equal(expected.Hits.Count, actual.Hits.Count);
+        for (var i = 0; i < expected.Hits.Count; i++)
+        {
+            var e = expected.Hits[i];
+            var a = actual.Hits[i];
+            Assert.Equal(
+                (e.MessageId, e.Role, e.MessageIndex, e.OccurrenceIndex, e.OccurrenceTotal,
+                    e.Start, e.Length, e.Snippet, e.SnippetStart, e.SnippetLength),
+                (a.MessageId, a.Role, a.MessageIndex, a.OccurrenceIndex, a.OccurrenceTotal,
+                    a.Start, a.Length, a.Snippet, a.SnippetStart, a.SnippetLength));
+        }
+    }
+
+    [Fact]
+    public void SearchCached_MatchesUncachedResult_AndFillsCacheOncePerMessage()
+    {
+        var messages = new[]
+        {
+            M("a1", MessageRole.Assistant, "**合同** 第一条\n\n第二条 `违约金` 与 [链接](https://example.com)"),
+            M("u1", MessageRole.User, " 合同   原样输入 "),
+            M("t1", MessageRole.Tool, "合同 工具行"),
+        };
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>();
+        foreach (var query in new[] { "合同", "违约金", "条 合同", "不存在的词", "合同 合同" })
+        {
+            var expected = MessageSearch.Search(messages, query);
+            var first = MessageSearch.SearchCached(messages, query, cache);
+            var second = MessageSearch.SearchCached(messages, query, cache);
+            AssertSameResult(expected, first);
+            AssertSameResult(expected, second);
+        }
+        // Only user/assistant rows with a non-empty id enter the cache; tool rows are skipped.
+        Assert.Equal(new[] { "a1", "u1" }, cache.Keys.OrderBy(k => k).ToArray());
+    }
+
+    [Fact]
+    public void SearchCached_HitReusesEntryWhenContentReferenceAndRoleMatch()
+    {
+        var content = "**合同**";
+        var message = M("a1", MessageRole.Assistant, content);
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>
+        {
+            ["a1"] = new MessageSearchTextCacheEntry(content, MessageRole.Assistant, "缓存代替文本", false),
+        };
+
+        var hit = Assert.Single(MessageSearch.SearchCached(new[] { message }, "缓存代替", cache).Hits);
+        Assert.Equal("缓存代替文本", hit.Snippet);
+        Assert.Single(cache);
+        Assert.Same(content, cache["a1"].Content);
+    }
+
+    [Fact]
+    public void SearchCached_InvalidatesWhenContentReplacedOrAppended()
+    {
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>();
+        var message = M("a1", MessageRole.Assistant, "旧合同");
+        Assert.Single(MessageSearch.SearchCached(new[] { message }, "旧合同", cache).Hits);
+
+        message.Content = "新合同";
+        Assert.Empty(MessageSearch.SearchCached(new[] { message }, "旧合同", cache).Hits);
+        Assert.Single(MessageSearch.SearchCached(new[] { message }, "新合同", cache).Hits);
+
+        var streamed = M("a2", MessageRole.Assistant, "开头");
+        Assert.Single(MessageSearch.SearchCached(new[] { streamed }, "开头", cache).Hits);
+        streamed.AppendContent("合同");
+        var appended = Assert.Single(MessageSearch.SearchCached(new[] { streamed }, "开头合同", cache).Hits);
+        Assert.Equal("开头合同", appended.Snippet);
+    }
+
+    [Fact]
+    public void SearchCached_InvalidatesWhenRoleChangesWithSameContentReference()
+    {
+        var content = "**原样**";
+        var message = M("x", MessageRole.User, content);
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>();
+        Assert.Single(MessageSearch.SearchCached(new[] { message }, "**原样**", cache).Hits); // user is verbatim
+
+        message.Role = MessageRole.Assistant; // same Content instance, different normalization
+        Assert.Empty(MessageSearch.SearchCached(new[] { message }, "**原样**", cache).Hits);
+        Assert.Single(MessageSearch.SearchCached(new[] { message }, "原样", cache).Hits);
+    }
+
+    [Fact]
+    public void SearchCached_SkipsNullOrEmptyMessageIds()
+    {
+        var messages = new[]
+        {
+            M("", MessageRole.User, "合同"),
+            M(null!, MessageRole.Assistant, "**合同**"),
+        };
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>();
+        var result = MessageSearch.SearchCached(messages, "合同", cache);
+        Assert.Equal(2, result.Hits.Count);
+        Assert.Empty(cache);
+    }
+
+    [Fact]
+    public void SearchCached_MatchesUncachedForCappedLongMessage()
+    {
+        var head = string.Concat(Enumerable.Repeat("**a** ", 33000));
+        var messages = new[] { M("long", MessageRole.Assistant, head + "尾部唯一词") };
+        var cache = new Dictionary<string, MessageSearchTextCacheEntry>();
+        foreach (var query in new[] { "尾部唯一词", "a" })
+        {
+            var expected = MessageSearch.Search(messages, query);
+            var first = MessageSearch.SearchCached(messages, query, cache);
+            var second = MessageSearch.SearchCached(messages, query, cache);
+            AssertSameResult(expected, first);
+            AssertSameResult(expected, second);
+            Assert.True(expected.Truncated);
+        }
+    }
+
+    [Fact]
+    public void SearchCached_NullCacheFallsBackToUncachedBehavior()
+    {
+        var messages = new[] { M("u1", MessageRole.User, "合同") };
+        AssertSameResult(
+            MessageSearch.Search(messages, "合同"),
+            MessageSearch.SearchCached(messages, "合同", null));
+        AssertSameResult(
+            MessageSearch.Search(messages, "合同", caseSensitive: true),
+            MessageSearch.SearchCached(messages, "合同", null, caseSensitive: true));
+    }
 }

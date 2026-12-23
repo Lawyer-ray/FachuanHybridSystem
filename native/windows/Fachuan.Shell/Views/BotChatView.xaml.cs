@@ -51,6 +51,9 @@ public sealed partial class BotChatView : UserControl
     private readonly ImeGuard _messageSearchIme = new();
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _messageSearchDebounce;
     private MessageSearchResult _messageSearchResult = MessageSearchResult.Empty;
+    // Per-message normalized search text; entries self-invalidate when Content's reference or
+    // Role changes, and are dropped on session switch/close/store switch.
+    private readonly Dictionary<string, MessageSearchTextCacheEntry> _messageSearchTextCache = new(StringComparer.Ordinal);
     private int _messageSearchIndex = -1;
     private bool _messageSearchActive;
     private int _anchorRestoreCount;
@@ -207,6 +210,7 @@ public sealed partial class BotChatView : UserControl
         _approvalDismissed.Clear();
         _questionDismissed.Clear();
         _lastAnnouncedError = "";
+        _messageSearchTextCache.Clear();
         RefreshAll();
     }
 
@@ -382,6 +386,7 @@ public sealed partial class BotChatView : UserControl
                 _messageSearchIndex = -1;
                 _messageSearchUserScrolled = false;
                 _messageSearchStickBefore = true;
+                _messageSearchTextCache.Clear();
             }
             UpdateScrollChrome();
             _suppressDraftSync = true;
@@ -1189,6 +1194,7 @@ public sealed partial class BotChatView : UserControl
         _messageSearchActive = false;
         _messageSearchIndex = -1;
         _messageSearchResult = MessageSearchResult.Empty;
+        _messageSearchTextCache.Clear();
         if (MessageSearchBox.Text.Length > 0) MessageSearchBox.Text = ""; // TextChanged ignores inactive bar
         if (wasVisible)
         {
@@ -1328,7 +1334,7 @@ public sealed partial class BotChatView : UserControl
         var previousId = _messageSearchIndex >= 0 && _messageSearchIndex < _messageSearchResult.Hits.Count
             ? _messageSearchResult.Hits[_messageSearchIndex].MessageId
             : null;
-        var result = MessageSearch.Search(messages, query);
+        var result = MessageSearch.SearchCached(messages, query, _messageSearchTextCache);
         _messageSearchResult = result;
 
         if (result.Hits.Count == 0)

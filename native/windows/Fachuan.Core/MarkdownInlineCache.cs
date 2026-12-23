@@ -7,7 +7,9 @@ namespace Fachuan.Core;
 /// </summary>
 public sealed class MarkdownInlineCache
 {
-    public const int MaxEntries = 512;
+    // 732-cell (12x60) streaming tables used to thrash at 512 entries (23 whole-table clears,
+    // 52% miss); 2048 keeps such tables resident without changing the bounded clear-all policy.
+    public const int MaxEntries = 2048;
     public const int MaxTotalChars = 64 * 1024;
     public const int MaxSingleChars = 4096;
 
@@ -18,9 +20,16 @@ public sealed class MarkdownInlineCache
 
     public int Count => _map.Count;
 
-    public IReadOnlyList<InlineSpan> GetOrParse(string source, IReadOnlySet<int>? known)
+    /// <summary>
+    /// Parses <paramref name="source"/> or returns the cached spans. When
+    /// <paramref name="cacheResult"/> is false the call neither reads nor writes the cache (used
+    /// for a streaming tail paragraph/heading/quote whose text grows every tick and can never
+    /// hit). Results are identical either way.
+    /// </summary>
+    public IReadOnlyList<InlineSpan> GetOrParse(string source, IReadOnlySet<int>? known, bool cacheResult = true)
     {
         if (source.Length > MaxSingleChars) return MarkdownInline.Parse(source, known);
+        if (!cacheResult) return MarkdownInline.Parse(source, known);
         var key = (source, KnownKey(known));
         if (_map.TryGetValue(key, out var cached)) return cached;
         if (_map.Count >= MaxEntries || _chars + source.Length > MaxTotalChars)

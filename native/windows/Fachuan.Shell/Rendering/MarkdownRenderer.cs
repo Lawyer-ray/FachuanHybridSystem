@@ -71,10 +71,20 @@ public sealed class MarkdownRenderer
             panel.Children.RemoveAt(panel.Children.Count - 1);
         }
 
+        // A newly appended block finalizes the previous tail: entries cached while it was the
+        // tail are never looked up again, so drop them before building the new tail.
+        if (streaming && blocks.Count > state.LastBlocks.Count) state.InlineCache.Clear();
+
         // Append newly created / updated trailing blocks.
         for (var i = keep; i < blocks.Count; i++)
         {
-            panel.Children.Add(BuildBlock(blocks[i], known, onCite, state.InlineCache));
+            // Only the streaming tail block is rebuilt every tick. A trailing paragraph/heading/
+            // quote is a single inline source that grows each tick, so caching it can never hit
+            // and would evict still-useful table/list entries; multi-source blocks (table/list)
+            // keep caching because unchanged cells/items keep hitting.
+            var cacheInline = !(streaming && i == blocks.Count - 1
+                && (blocks[i] is MarkdownBlock.Paragraph or MarkdownBlock.Heading or MarkdownBlock.Quote));
+            panel.Children.Add(BuildBlock(blocks[i], known, onCite, state.InlineCache, cacheInline));
         }
 
         state.LastBlocks = blocks;
@@ -83,17 +93,17 @@ public sealed class MarkdownRenderer
         if (!streaming) state.InlineCache.Clear();
     }
 
-    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
+    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         return block switch
         {
-            MarkdownBlock.Heading h => BuildHeading(h, known, onCite, cache),
-            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite, cache),
+            MarkdownBlock.Heading h => BuildHeading(h, known, onCite, cache, cacheInline),
+            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite, cache, cacheInline),
             MarkdownBlock.Code c => BuildCodeBlock(c),
             MarkdownBlock.Table t => BuildTable(t, known, onCite, cache),
             MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite, cache),
             MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite, cache),
-            MarkdownBlock.Quote q => BuildQuote(q, known, onCite, cache),
+            MarkdownBlock.Quote q => BuildQuote(q, known, onCite, cache, cacheInline),
             MarkdownBlock.Divider => new Rectangle
             {
                 Height = 1,
@@ -104,13 +114,13 @@ public sealed class MarkdownRenderer
         };
     }
 
-    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
+    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
         var host = BuildTextHost(
             h.Text, known, onCite, cache, size,
             h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
-            _theme.Brush("FachuanForeground"));
+            _theme.Brush("FachuanForeground"), cacheInline: cacheInline);
         // Expose heading level to UIA so Narrator/heading navigation can jump between sections.
         try
         {
@@ -130,11 +140,11 @@ public sealed class MarkdownRenderer
         return host;
     }
 
-    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
+    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         return BuildTextHost(
             p.Text, known, onCite, cache, 13, FontWeights.Normal,
-            _theme.Brush("FachuanForeground"), lineHeight: 21);
+            _theme.Brush("FachuanForeground"), lineHeight: 21, cacheInline: cacheInline);
     }
 
     /// <summary>
@@ -153,9 +163,10 @@ public sealed class MarkdownRenderer
         double lineHeight = 0,
         double maxWidth = double.PositiveInfinity,
         bool selectable = true,
-        TextAlignment alignment = TextAlignment.Left)
+        TextAlignment alignment = TextAlignment.Left,
+        bool cacheInline = true)
     {
-        var spans = cache.GetOrParse(source, known);
+        var spans = cache.GetOrParse(source, known, cacheInline);
         if (MarkdownInline.IsPlain(spans))
         {
             var tb = new TextBlock
@@ -264,7 +275,7 @@ public sealed class MarkdownRenderer
         return grid;
     }
 
-    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
+    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         var border = new Border
         {
@@ -274,7 +285,7 @@ public sealed class MarkdownRenderer
         };
         border.Child = BuildTextHost(
             q.Text, known, onCite, cache, 13, FontWeights.Normal,
-            _theme.Brush("FachuanMutedForeground"), lineHeight: 20);
+            _theme.Brush("FachuanMutedForeground"), lineHeight: 20, cacheInline: cacheInline);
         return border;
     }
 
