@@ -519,7 +519,13 @@ impl BotTab {
                     };
                     let bot = BotTab { inner };
                     match outcome {
-                        BotOutcome::Notice(message) => bot.show_notice(message),
+                        BotOutcome::Notice(message) => {
+                            bot.show_notice(message);
+                            // 插话/追问 POST 返回后 core 清 `is_steering` 但不发 StoreEvent
+                            // （store.rs:2250）：不顺手刷新一遍，流式先结束时被 composer_busy()
+                            // 置灰的 5 个控件会灰住不恢复（review/UX-250c 中-1）。
+                            bot.update_state();
+                        }
                     }
                 }
             });

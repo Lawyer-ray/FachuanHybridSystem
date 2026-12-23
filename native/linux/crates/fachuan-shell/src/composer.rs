@@ -1510,8 +1510,11 @@ impl Composer {
         self.preview_button.set_visible(!streaming && has_text);
         self.preview_button.set_sensitive(!streaming && has_text);
         // 流式/插话在途时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
-        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c）。
-        let busy = self.composer_busy();
+        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c；
+        // Linux 只映射 isStreaming || isSteering，submitting/creating/blocksSend 未映射；
+        // 动作按钮不在范围内）。复用上面已读的 streaming，免得同一次刷新里读两遍出现一帧错位
+        // （review/UX-250c 低-2）。
+        let busy = streaming || self.ctx.store.is_steering();
         self.attach_button.set_sensitive(!busy);
         self.folder_button.set_sensitive(!busy);
         self.background_check.set_sensitive(!busy);
@@ -1557,8 +1560,8 @@ impl Composer {
         self.context_button
             .set_visible(!text.is_empty() && has_session);
         // 流式/插话在途时压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250/250c）。
-        // 注：has_session 与 streaming 是两次独立读锁（仅相邻读取收缩窗口，非原子；
-        // review/UX-250b 低-1）。
+        // 注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读锁，仅相邻读取收缩窗口，
+        // 非原子（review/UX-250c 低-1）。
         self.context_button
             .set_sensitive(has_session && !self.composer_busy());
     }
