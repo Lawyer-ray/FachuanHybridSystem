@@ -33,6 +33,7 @@ public struct NativeFilePreviewView: View {
     @State private var ocrFailure: String?
     @State private var isRecognizing = false
     @State private var ocrTask: Task<Void, Never>?
+    @State private var dragHint: String?
 
     public init(file: DownloadedFolderFile, searchQuery: String? = nil) {
         self.file = file
@@ -54,6 +55,11 @@ public struct NativeFilePreviewView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            #if os(macOS)
+            if !file.isDangerousInline {
+                fileActionBar
+            }
+            #endif
             if file.isDangerousInline {
                 VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                     Label("为防止脚本执行，已禁用该格式的内联预览（\(file.filename)）。", systemImage: "shield.slash")
@@ -160,6 +166,7 @@ public struct NativeFilePreviewView: View {
             matchCount = 0
             plainMatchCount = 0
             plainMatchTruncated = false
+            dragHint = nil
             refreshPlainText()
             resetExtractionState()
             prepareTempFileIfNeeded()
@@ -470,6 +477,34 @@ public struct NativeFilePreviewView: View {
     }
 
     #if os(macOS)
+    /// 原件标题条：文件名 + 「拖出」（NSFilePromiseProvider，沙盒安全）+「保存副本…」兜底。
+    /// 「保存副本…」同时是拖出失败/目标应用不接受 promise 时的手动回退。
+    private var fileActionBar: some View {
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            HStack(spacing: FachuanSpacing.xs) {
+                Text(file.filename)
+                    .font(FachuanType.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                FilePromiseDragHandle(file: file) { operation in
+                    dragHint = operation.isEmpty
+                        ? "拖出未完成；目标应用若不接受拖拽，请改用「保存副本…」。"
+                        : nil
+                }
+                Button("保存副本…") { saveCopy() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+            if let dragHint {
+                Text(dragHint)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.statusYellowFg)
+            }
+        }
+    }
+
     private func saveCopy() {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = file.filename
