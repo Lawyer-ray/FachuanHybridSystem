@@ -365,6 +365,14 @@ public sealed partial class BotChatView : UserControl
             // Switching sessions re-arms deferred approvals/questions for the new session.
             _approvalDismissed.Clear();
             _questionDismissed.Clear();
+            if (_messageSearchActive)
+            {
+                // The search bar searches the loaded window: a new session's hits are unrelated, so
+                // reset the index and forget the old session's follow-tail intent.
+                _messageSearchIndex = -1;
+                _messageSearchUserScrolled = false;
+                _messageSearchStickBefore = true;
+            }
             UpdateScrollChrome();
             _suppressDraftSync = true;
             try
@@ -413,7 +421,7 @@ public sealed partial class BotChatView : UserControl
         MessageScroller.UpdateLayout();
         // Search results are derived from the loaded window: recompute after any row rebuild/trim
         // and re-apply the frame highlight without touching rows or scroll intent.
-        if (_messageSearchActive) RunMessageSearch(resetIndex: false, navigate: false, messages);
+        if (_messageSearchActive && Visibility == Visibility.Visible) RunMessageSearch(resetIndex: false, navigate: false, messages);
         var layoutMs = AppDiagnostics.Enabled ? Stopwatch.GetElapsedTime(layoutStart).TotalMilliseconds : 0;
         if (messages.Count == 0)
         {
@@ -1168,6 +1176,9 @@ public sealed partial class BotChatView : UserControl
     {
         // Esc while focus sits on the prev/next/close buttons (the TextBox handles its own Esc).
         if (e.Key != VirtualKey.Escape) return;
+        // Same IME guard as the TextBox: a confirming/cancelling Esc during composition (or its
+        // 80ms trailing window) must stay with the IME and never close the bar.
+        if (_messageSearchIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitiveKey: true)) return;
         e.Handled = true;
         CloseMessageSearch();
     }
@@ -1182,9 +1193,26 @@ public sealed partial class BotChatView : UserControl
     {
         if (!_messageSearchActive) return;
         // Pending debounce: apply the latest text first (RunMessageSearch jumps to the first hit).
-        if (FlushMessageSearchPending()) return;
-        if (_messageSearchResult.Hits.Count == 0) return;
-        NavigateToMessageSearchHit(_messageSearchIndex + delta, announce: true);
+        if (FlushMessageSearchPending())
+        {
+            // User pressed Enter while a debounce was pending: announce the landed hit so the first
+            // navigation isn't silent for screen-reader users.
+            if (_messageSearchResult.Hits.Count > 0) AnnounceMessageSearchHit(_messageSearchIndex);
+            return;
+        }
+        var hits = _messageSearchResult.Hits;
+        if (hits.Count == 0) return;
+        // Row-level highlight/scroll only changes per message; step across message boundaries so
+        // repeated Enter presses don't stall on multiple occurrences inside one long message.
+        var next = _messageSearchIndex;
+        for (var guard = 0; guard < hits.Count; guard++)
+        {
+            next += delta;
+            if (next < 0) next = hits.Count - 1;
+            if (next >= hits.Count) next = 0;
+            if (hits[next].MessageId != hits[_messageSearchIndex].MessageId) break;
+        }
+        NavigateToMessageSearchHit(next, announce: true);
     }
 
     private bool FlushMessageSearchPending()
@@ -1272,9 +1300,16 @@ public sealed partial class BotChatView : UserControl
         }
         if (announce)
         {
-            var role = hit.Role == MessageRole.User ? "你" : "助手";
-            ScreenReaderService.Announce($"第 {index + 1}/{hits.Count} 处匹配（{role}）");
+            AnnounceMessageSearchHit(index);
         }
+    }
+
+    private void AnnounceMessageSearchHit(int index)
+    {
+        var hits = _messageSearchResult.Hits;
+        if (index < 0 || index >= hits.Count) return;
+        var role = hits[index].Role == MessageRole.User ? "你" : "助手";
+        ScreenReaderService.Announce($"第 {index + 1}/{hits.Count} 处匹配（{role}）");
     }
 
     private double EstimateRowTop(RowEntry target)
@@ -1297,11 +1332,13 @@ public sealed partial class BotChatView : UserControl
         return null;
     }
 
+    private static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
+
     private void ApplyMessageSearchHighlight(RowEntry? target)
     {
         if (_highlightedSearchEntry != null && !ReferenceEquals(_highlightedSearchEntry, target))
         {
-            _highlightedSearchEntry.Frame.BorderBrush = new SolidColorBrush(Colors.Transparent);
+            _highlightedSearchEntry.Frame.BorderBrush = TransparentBrush;
         }
         _highlightedSearchEntry = target;
         if (target == null) return;

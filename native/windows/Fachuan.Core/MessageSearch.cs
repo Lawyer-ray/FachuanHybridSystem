@@ -103,7 +103,7 @@ public static class MessageSearch
         string? query,
         bool caseSensitive = false)
     {
-        var tokens = Tokenize(query);
+        var tokens = DeduplicateTokens(Tokenize(query), caseSensitive);
         var loadedCount = messages?.Count ?? 0;
         if (messages == null || messages.Count == 0 || tokens.Count == 0)
         {
@@ -120,7 +120,16 @@ public static class MessageSearch
             var message = messages[i];
             if (message == null) continue;
             if (message.Role is not (MessageRole.User or MessageRole.Assistant)) continue;
-            var text = NormalizeSearchText(message);
+            // Cap the raw input *before* markdown stripping/whitespace collapsing so a huge message
+            // cannot make the regex-heavy normalization run over megabytes (the cap must bound work,
+            // not just the final string).
+            var raw = message.Content ?? "";
+            if (raw.Length > MaxTextChars)
+            {
+                raw = raw[..MaxTextChars];
+                truncated = true;
+            }
+            var text = NormalizeText(raw, message.Role);
             if (text.Length == 0) continue;
             if (text.Length > MaxTextChars)
             {
@@ -188,6 +197,22 @@ public static class MessageSearch
         return new MessageSearchResult(tokens, hits, loadedCount, searchedCount, truncated);
     }
 
+    public const int MaxTokens = 16;
+
+    /// <summary>Deduplicates query tokens (so "合同 合同 合同…" doesn't multiply scanning) and caps
+    /// the list so a pathological pasted query stays bounded.</summary>
+    private static List<string> DeduplicateTokens(List<string> tokens, bool caseSensitive)
+    {
+        var seen = new HashSet<string>(caseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>(tokens.Count);
+        foreach (var token in tokens)
+        {
+            if (result.Count >= MaxTokens) break;
+            if (seen.Add(token)) result.Add(token);
+        }
+        return result;
+    }
+
     /// <summary>Whitespace-separated tokens (same splitting rule as <see cref="SessionSearch"/>).</summary>
     public static List<string> Tokenize(string? query)
     {
@@ -208,10 +233,11 @@ public static class MessageSearch
     /// single-line and offsets are stable.
     /// </summary>
     public static string NormalizeSearchText(CopilotMessage message)
+        => message == null ? "" : NormalizeText(message.Content ?? "", message.Role);
+
+    private static string NormalizeText(string raw, MessageRole role)
     {
-        if (message == null) return "";
-        var raw = message.Content ?? "";
-        if (message.Role == MessageRole.Assistant)
+        if (role == MessageRole.Assistant)
         {
             try
             {
