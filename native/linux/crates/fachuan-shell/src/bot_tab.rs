@@ -1062,6 +1062,10 @@ impl BotTab {
             state.draft_mode = draft_mode;
             state.selected_scope = selected_scope;
         }
+        // 与 new_draft 同口径：store.select_local_draft 已在锁外补投递；早退（!is_active /
+        // key 不在 local_drafts / local_scope_for 解析失败）或写盘失败时由这里补刷（UX-236，
+        // review/UX-235 低-2）。
+        self.spawn_flush_if_dirty();
         self.sync_composer_from_store();
         self.refresh_ui();
     }
