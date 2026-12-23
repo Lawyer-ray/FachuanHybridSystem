@@ -647,6 +647,8 @@ pub fn rename_dialog(
     root.set_margin_end(16);
 
     let entry = gtk4::Entry::new();
+    // 重命名输入框无 placeholder：补 a11y 名称（UX-244）。
+    entry.update_property(&[gtk4::accessible::Property::Label("会话名称")]);
     entry.set_text(initial);
     entry.set_hexpand(true);
     entry.select_region(0, -1);

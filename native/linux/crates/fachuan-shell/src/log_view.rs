@@ -34,6 +34,8 @@ pub fn open_log_dialog(window: &libadwaita::ApplicationWindow) {
     toolbar.add_top_bar(&header);
 
     let text_view = gtk4::TextView::new();
+    // 只读日志正文无可见 Label：补 a11y 名称（UX-244）。
+    text_view.update_property(&[gtk4::accessible::Property::Label("运行日志内容")]);
     text_view.set_editable(false);
     text_view.set_monospace(true);
     text_view.set_wrap_mode(gtk4::WrapMode::Char);

@@ -182,6 +182,8 @@ impl Composer {
         composer_box.add_css_class("composer-box");
 
         let input_view = gtk4::TextView::new();
+        // 输入框无可见 Label：补 a11y 名称，读屏聚焦时知道这是「消息输入框」（UX-244）。
+        input_view.update_property(&[gtk4::accessible::Property::Label("消息输入框")]);
         input_view.set_wrap_mode(gtk4::WrapMode::WordChar);
         input_view.set_top_margin(6);
         input_view.set_bottom_margin(6);
