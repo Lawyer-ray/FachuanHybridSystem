@@ -34,7 +34,9 @@ pub struct ComposerCallbacks {
     pub on_pick_mention: Rc<dyn Fn(MentionCandidate)>,
     pub on_changed: Rc<dyn Fn()>,
     /// 草稿发生用户可见变更（打字/粘贴/删除，或附件、@ 提及、引用等材料变化）
-    /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。程序化 set_text 不触发。
+    /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。
+    /// 注意：程序化 `set_text`/`clear_text` 因 `updating` 守卫**不触发** `on_text_changed`，
+    /// 需调用方显式补排（见 accept_attachment / add_mention / pick_slash / chips 回调）。
     pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
@@ -1149,11 +1151,16 @@ impl Composer {
                 (self.callbacks.on_text_edited)();
                 self.input_view.grab_focus();
             }
-            _ => match item.id.as_str() {
-                "compact" => (self.callbacks.on_compact)(),
-                "manage-skills" => (self.callbacks.on_open_skills)(),
-                _ => {}
-            },
+            _ => {
+                match item.id.as_str() {
+                    "compact" => (self.callbacks.on_compact)(),
+                    "manage-skills" => (self.callbacks.on_open_skills)(),
+                    _ => {}
+                }
+                // clear_text 也是程序化 set_text：不补排就会让 store 里留着已清空的 `/com`
+                // 旧稿，崩溃重启后错恢复进输入框（UX-239，review/UX-238 低-1）。
+                (self.callbacks.on_text_edited)();
+            }
         }
     }
 
