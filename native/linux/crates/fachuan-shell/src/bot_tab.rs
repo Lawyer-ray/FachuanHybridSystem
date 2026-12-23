@@ -981,11 +981,16 @@ impl BotTab {
     }
 
     /// 后台落盘完成（主线程）：清 in-flight；若期间又有编辑则再刷一次（UX-109b）。
+    ///
+    /// 这里只投递 store 里已有的脏快照（`spawn_flush_if_dirty`），不再从输入框回读文本：
+    /// 发送成功清空输入框、core 用 `finish(false)` 把原文恢复回 store 时，字符串输入框是空的，
+    /// 回读会把刚恢复的草稿覆成 ""（review/UX-232b 低-2）。输入框的新编辑由 1.5s
+    /// 自动保存定时器负责同步。
     pub fn on_draft_flush_finished(&self) {
         self.draft_flush_in_flight.set(false);
         if self.draft_flush_pending.get() {
             self.draft_flush_pending.set(false);
-            self.schedule_flush_drafts();
+            self.spawn_flush_if_dirty();
         }
     }
 
