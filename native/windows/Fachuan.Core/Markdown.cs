@@ -28,8 +28,32 @@ public abstract record MarkdownBlock
 public sealed class MarkdownBlockCache
 {
     private string _lastText = "";
+    private string _lastNorm = "";
     private bool _lastStreaming;
     private IReadOnlyList<MarkdownBlock> _lastBlocks = Array.Empty<MarkdownBlock>();
+    private IReadOnlyList<int> _lastStarts = Array.Empty<int>();
+
+    // True when the text between two block starts holds a blank line (i.e. the blocks are
+    // separated by an empty line rather than just a single newline).
+    private static bool BlankSeparated(string norm, int previousStart, int nextStart)
+    {
+        var end = nextStart - 1; // index of the newline right before nextStart
+        if (end < previousStart) return false;
+        // Count newlines at the end of the slice, skipping spaces/tabs between them.
+        var newlines = 0;
+        for (var i = end; i >= previousStart; i--)
+        {
+            var ch = norm[i];
+            if (ch == '\n') newlines++;
+            else if (ch != ' ' && ch != '\t')
+            {
+                // A non-blank line ended right before the newline: stop at the first real char.
+                break;
+            }
+            if (newlines >= 2) return true;
+        }
+        return false;
+    }
 
     public IReadOnlyList<MarkdownBlock> Parse(string text, bool streaming)
     {
@@ -37,8 +61,51 @@ public sealed class MarkdownBlockCache
         {
             return _lastBlocks;
         }
-        _lastBlocks = MarkdownParser.Parse(text, streaming);
-        _lastText = text;
+        var norm = (text ?? "").Replace("\r\n", "\n");
+        // Incremental append fast path: while streaming the text only grows at the end, so only
+        // the trailing block can change (grow, gain lines, a streaming table tail gaining a
+        // separator). Re-parse from the last block's start and reuse every earlier block
+        // instance — which also makes StablePrefixCount's ReferenceEquals fast path O(1) per
+        // prefix block. Appending can also turn a partial trailing line into a continuation of
+        // the previous block (e.g. "- a\n-" was a Paragraph, appending " b" makes the Bullet
+        // above absorb it), so when the reparsed tail's first block could merge with the kept
+        // block (same type and no blank line between them) we step back one block and reparse.
+        if (streaming && _lastStreaming && _lastBlocks.Count > 0 && _lastStarts.Count == _lastBlocks.Count
+            && norm.Length > _lastNorm.Length
+            && norm.AsSpan(0, _lastNorm.Length).SequenceEqual(_lastNorm))
+        {
+            var k = _lastBlocks.Count - 1;
+            while (k >= 0)
+            {
+                var tailStart = _lastStarts[k];
+                var parsedTail = MarkdownParser.ParseWithStarts(norm[tailStart..], streaming: true);
+                if (parsedTail.Blocks.Count == 0) break;
+                if (k > 0
+                    && parsedTail.Blocks[0].GetType() == _lastBlocks[k - 1].GetType()
+                    && !BlankSeparated(_lastNorm, _lastStarts[k - 1], tailStart))
+                {
+                    k--;
+                    continue;
+                }
+                var combined = new List<MarkdownBlock>(k + parsedTail.Blocks.Count);
+                for (var i = 0; i < k; i++) combined.Add(_lastBlocks[i]);
+                combined.AddRange(parsedTail.Blocks);
+                var starts = new List<int>(k + parsedTail.Starts.Count);
+                for (var i = 0; i < k; i++) starts.Add(_lastStarts[i]);
+                foreach (var s in parsedTail.Starts) starts.Add(tailStart + s);
+                _lastBlocks = combined;
+                _lastStarts = starts;
+                _lastNorm = norm;
+                _lastText = text ?? "";
+                _lastStreaming = streaming;
+                return _lastBlocks;
+            }
+        }
+        var parsed = MarkdownParser.ParseWithStarts(norm, streaming);
+        _lastBlocks = parsed.Blocks;
+        _lastStarts = parsed.Starts;
+        _lastNorm = norm;
+        _lastText = text ?? "";
         _lastStreaming = streaming;
         return _lastBlocks;
     }
@@ -122,9 +189,28 @@ public sealed class MarkdownBlockCache
 public static class MarkdownParser
 {
     public static IReadOnlyList<MarkdownBlock> Parse(string? text, bool streaming = false)
+        => ParseWithStarts(text, streaming).Blocks;
+
+    /// <summary>
+    /// Same as <see cref="Parse"/> but also returns each block's starting char offset into the
+    /// CRLF-normalized text. <see cref="MarkdownBlockCache"/> uses the last block's offset to
+    /// re-parse only the trailing block while a streamed answer grows (pure append).
+    /// </summary>
+    internal static (IReadOnlyList<MarkdownBlock> Blocks, IReadOnlyList<int> Starts) ParseWithStarts(
+        string? text,
+        bool streaming = false)
     {
-        var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
+        var norm = (text ?? "").Replace("\r\n", "\n");
+        var lines = norm.Split('\n');
+        var lineStart = new int[lines.Length];
+        var running = 0;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            lineStart[i] = running;
+            running += lines[i].Length + 1;
+        }
         var blocks = new List<MarkdownBlock>();
+        var starts = new List<int>();
         var index = 0;
 
         (string Marker, string Language)? Fence(string line)
@@ -243,11 +329,17 @@ public static class MarkdownParser
                 continue;
             }
 
+            var blockLine = index;
+            void AddBlock(MarkdownBlock block)
+            {
+                blocks.Add(block);
+                starts.Add(lineStart[blockLine]);
+            }
+
             // Fenced code block
             var fence = Fence(line);
             if (fence != null)
             {
-                var start = index;
                 var code = new List<string>();
                 index++;
                 while (index < lines.Length)
@@ -264,8 +356,7 @@ public static class MarkdownParser
                     code.Add(lines[index]);
                     index++;
                 }
-                _ = start;
-                blocks.Add(new MarkdownBlock.Code(fence.Value.Language, string.Join("\n", code)));
+                AddBlock(new MarkdownBlock.Code(fence.Value.Language, string.Join("\n", code)));
                 continue;
             }
 
@@ -283,7 +374,7 @@ public static class MarkdownParser
                     rows.Add(SplitRow(lines[index]));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Table(header, rows, align));
+                AddBlock(new MarkdownBlock.Table(header, rows, align));
                 continue;
             }
 
@@ -300,7 +391,7 @@ public static class MarkdownParser
                     rows.Add(SplitRow(lines[index]));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Table(header, rows));
+                AddBlock(new MarkdownBlock.Table(header, rows));
                 continue;
             }
 
@@ -314,7 +405,7 @@ public static class MarkdownParser
                     var rest = trimmed[hashes..];
                     if (rest.Length == 0 || rest[0] == ' ')
                     {
-                        blocks.Add(new MarkdownBlock.Heading(hashes, rest.Trim()));
+                        AddBlock(new MarkdownBlock.Heading(hashes, rest.Trim()));
                         index++;
                         continue;
                     }
@@ -324,7 +415,7 @@ public static class MarkdownParser
             // Divider
             if (trimmed is "---" or "***" or "___")
             {
-                blocks.Add(new MarkdownBlock.Divider());
+                AddBlock(new MarkdownBlock.Divider());
                 index++;
                 continue;
             }
@@ -340,7 +431,7 @@ public static class MarkdownParser
                     quote.Add(candidate[1..].Trim());
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Quote(string.Join("\n", quote)));
+                AddBlock(new MarkdownBlock.Quote(string.Join("\n", quote)));
                 continue;
             }
 
@@ -355,7 +446,7 @@ public static class MarkdownParser
                     rich.Add(new MarkdownListItem(item, indent, check));
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Bullet(items, rich));
+                AddBlock(new MarkdownBlock.Bullet(items, rich));
                 continue;
             }
 
@@ -372,7 +463,7 @@ public static class MarkdownParser
                 }
                 // Preserve the source start number: blank-line-separated "1./2./3." lists are parsed
                 // as separate blocks and must keep their numbers instead of all restarting at 1.
-                blocks.Add(new MarkdownBlock.Numbered(items, rich, firstNumber));
+                AddBlock(new MarkdownBlock.Numbered(items, rich, firstNumber));
                 continue;
             }
 
@@ -387,11 +478,11 @@ public static class MarkdownParser
                     para.Add(lines[index]);
                     index++;
                 }
-                blocks.Add(new MarkdownBlock.Paragraph(string.Join("\n", para)));
+                AddBlock(new MarkdownBlock.Paragraph(string.Join("\n", para)));
             }
         }
 
-        return blocks;
+        return (blocks, starts);
     }
 
     private static bool StartsBlock(string[] lines, int index, Func<string, (string, string)?> fence, Func<string, bool> tableSep)
