@@ -1018,12 +1018,17 @@ impl CopilotStore {
                 .and_then(|session| session.business_scope())
         };
         let Some(expected) = expected else {
+            // 无论有没有旧错都要发一次事件：清掉 is_loading_history 后 UI 必须重跑
+            // refresh，否则「正在加载历史…」占位会一直停着（review/UX-252 低-1，UX-252b）。
             let mut state = self.write_state();
             state.is_loading_history = false;
             if state.error_message().is_none() {
                 let message = state.set_error("未能确认会话归属，请刷新列表后重新选择。");
                 drop(state);
                 self.emit(StoreEvent::Error(message));
+            } else {
+                drop(state);
+                self.emit(StoreEvent::Messages);
             }
             return;
         };
