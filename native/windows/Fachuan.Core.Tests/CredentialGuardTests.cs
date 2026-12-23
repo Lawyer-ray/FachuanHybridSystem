@@ -103,6 +103,38 @@ public sealed class CredentialGuardTests : IDisposable
     }
 
     [Fact]
+    public void MalformedTruncatedSentinel_FailsClosedAndDiscardsLeftover()
+    {
+        // A partially written / corrupted sentinel (not "missing", not "*", not a 64-hex hash) must
+        // fail closed: dropping the sentinel and reading the leftover would silently auto-login.
+        foreach (var junk in new[] { "garbage", "*x", "0123456789abcdef" })
+        {
+            var path = PathFor("tokens-" + Math.Abs(junk.GetHashCode()) + ".bin");
+            var store = FileCredentialStore.ForPath("tokens", path);
+            store.Save(Pair("a1", "r1"));
+            var sentinel = CredentialClearGuard.SentinelPath(path);
+            File.WriteAllText(sentinel, junk);
+
+            var nextProcess = FileCredentialStore.ForPath("tokens", path);
+            Assert.Null(nextProcess.Load());
+            Assert.False(File.Exists(path));
+            Assert.False(File.Exists(sentinel));
+        }
+    }
+
+    [Fact]
+    public void Clear_WhenFileMissing_IsNoOpSuccess()
+    {
+        var path = PathFor("tokens-missing.bin");
+        var store = FileCredentialStore.ForPath("tokens", path);
+        store.Save(Pair("a1", "r1"));
+        File.Delete(path);
+        store.Clear(); // must not throw and must not leave a sentinel
+        Assert.False(File.Exists(CredentialClearGuard.SentinelPath(path)));
+        Assert.Null(store.Load());
+    }
+
+    [Fact]
     public void StaleSentinelWithoutFile_DoesNotBlockNextSave()
     {
         var path = PathFor();

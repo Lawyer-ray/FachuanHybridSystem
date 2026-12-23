@@ -151,7 +151,15 @@ public sealed class FileCredentialStore : ICredentialStore
             if (_filePath == null) return;
             try
             {
-                if (File.Exists(_filePath)) File.Delete(_filePath);
+                // No File.Exists gate: it swallows UnauthorizedAccessException and returns false on
+                // an ACL-denied path, which would make Clear() look successful and skip the
+                // sentinel while the credential file is still on disk. Delete unconditionally and
+                // treat a still-present file as a failure.
+                File.Delete(_filePath);
+                if (File.Exists(_filePath))
+                {
+                    throw new IOException("credential file still present after delete");
+                }
                 _diskClearFailed = false;
             }
             catch (Exception e)
@@ -243,15 +251,33 @@ internal static class CredentialClearGuard
                 try
                 {
                     var current = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)));
-                    discard = string.Equals(recorded, current, StringComparison.OrdinalIgnoreCase);
+                    if (string.Equals(recorded, current, StringComparison.OrdinalIgnoreCase))
+                    {
+                        discard = true;
+                    }
+                    else if (IsHexFingerprint(recorded))
+                    {
+                        // A well-formed hash that no longer matches: a Save() wrote a new credential
+                        // and could not remove the sentinel. Let the new credential through.
+                        discard = false;
+                    }
+                    else
+                    {
+                        // Truncated / garbage sentinel (partial write, full disk): fail closed, the
+                        // same as an unreadable sentinel, so a leftover can never auto-restore.
+                        discard = true;
+                    }
                 }
                 catch (Exception)
                 {
                     discard = true; // leftover unreadable: fail closed, never auto-restore
                 }
             }
+            // Delete the credential FIRST: if it is still locked (the usual reason Clear failed),
+            // the sentinel must stay so the next process tries again. Deleting the sentinel first
+            // would leave "no sentinel + leftover file" and the next Load would silently restore it.
+            if (discard && !TryDelete(filePath)) return true; // keep the sentinel for the next Load
             TryDelete(sentinel);
-            if (discard) TryDelete(filePath);
             return discard;
         }
         catch (Exception)
@@ -260,17 +286,31 @@ internal static class CredentialClearGuard
         }
     }
 
+    private static bool IsHexFingerprint(string value)
+    {
+        if (value.Length != 64) return false;
+        foreach (var ch in value)
+        {
+            if (!Uri.IsHexDigit(ch)) return false;
+        }
+        return true;
+    }
+
     public static void ClearOnSave(string filePath) => TryDelete(SentinelPath(filePath));
 
-    private static void TryDelete(string path)
+    /// <summary>Best-effort delete; returns false when the file still exists afterwards (e.g. a
+    /// Windows sharing violation), which tells ShouldDiscard to keep the sentinel in place.</summary>
+    private static bool TryDelete(string path)
     {
         try
         {
-            if (File.Exists(path)) File.Delete(path);
+            if (!File.Exists(path)) return true;
+            File.Delete(path);
+            return !File.Exists(path);
         }
         catch (Exception)
         {
-            // Best effort; a stale sentinel with a different hash is ignored on the next Load().
+            return false;
         }
     }
 }

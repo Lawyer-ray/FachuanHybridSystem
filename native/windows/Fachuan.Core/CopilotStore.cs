@@ -213,7 +213,10 @@ public sealed class CopilotStore : IDisposable
 
     private void Raise(StoreEvent evt)
     {
-        if (_sync != null) _sync.Post(_ => Changed?.Invoke(evt), null);
+        // Disposed stores never surface events: closes the window between the timer callback's
+        // _disposed check and its Raise call (Dispose can run on another thread in between).
+        if (_disposed) return;
+        if (_sync != null) _sync.Post(_ => { if (!_disposed) Changed?.Invoke(evt); }, null);
         else Changed?.Invoke(evt);
     }
 

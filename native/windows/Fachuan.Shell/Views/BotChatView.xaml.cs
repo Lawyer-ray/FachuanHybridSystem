@@ -210,7 +210,19 @@ public sealed partial class BotChatView : UserControl
         _approvalDismissed.Clear();
         _questionDismissed.Clear();
         _lastAnnouncedError = "";
+        // A new store is a new login/account: never leave the previous account's search query
+        // (may contain a client name) visible in the in-chat search bar, nor its hits cached.
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        _messageSearchActive = false;
+        _messageSearchIndex = -1;
+        _messageSearchUserScrolled = false;
+        _messageSearchStickBefore = true;
+        _messageSearchResult = MessageSearchResult.Empty;
         _messageSearchTextCache.Clear();
+        ApplyMessageSearchHighlight(null);
+        if (MessageSearchBar.Visibility == Visibility.Visible) MessageSearchBar.Visibility = Visibility.Collapsed;
+        if (MessageSearchBox.Text.Length > 0) MessageSearchBox.Text = "";
         // New store = new login/account: never leave the previous account's composer text on
         // screen when the new store starts with no active session (SyncSessionTitleAndDraft skips
         // its draft sync while activeId is null).
