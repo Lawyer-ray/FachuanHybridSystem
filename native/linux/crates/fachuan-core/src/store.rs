@@ -699,7 +699,8 @@ impl CopilotStore {
             return false;
         }
         if !state.is_scope_confirmed() {
-            state.set_error("尚未确认当前归属，暂时不能引用材料，请稍后再试。");
+            // 归属解析不出来时「稍后再试」是错的引导：与同文件会话归属失配口径一致（review/UX-243 低-1）。
+            state.set_error("尚未确认当前归属，暂时不能引用材料，请重新选择会话或刷新列表后重试。");
             return false;
         }
         let scope = state.send_scope();
