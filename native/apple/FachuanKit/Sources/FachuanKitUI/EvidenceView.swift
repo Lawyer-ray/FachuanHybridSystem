@@ -7,9 +7,9 @@ import FachuanKit
 
 public struct EvidenceView: View {
     public static let missingExcerptMessage = "本轮没有保存原文"
-    public static let quoteActionTitle = "引用此段"
-    public static let insertExcerptActionTitle = "作为文字摘录插入"
-    public static let copyActionTitle = "复制"
+    public static let quoteActionTitle = EvidenceActionBar.quoteActionTitle
+    public static let insertExcerptActionTitle = EvidenceActionBar.insertExcerptActionTitle
+    public static let copyActionTitle = EvidenceActionBar.copyActionTitle
 
     public let evidence: EvidenceItem
     public let state: EvidenceSourceState
@@ -145,38 +145,13 @@ public struct EvidenceView: View {
     }
 
     private var actions: some View {
-        HStack(spacing: FachuanSpacing.sm) {
-            Button {
-                if let quote = quoteResult.quote { onQuote?(quote) }
-            } label: {
-                Label(Self.quoteActionTitle, systemImage: "quote.opening")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(quoteResult.quote == nil)
-            .help(quoteResult.quote == nil
-                ? "来源缺少可信归属或路径，只能作为文字摘录插入"
-                : "作为选段引用随下一条消息发送")
-
-            Button {
-                if let excerpt { onInsertExcerpt?(excerpt) }
-            } label: {
-                Label(Self.insertExcerptActionTitle, systemImage: "text.insert")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(excerpt == nil)
-            .help("只把文字插入输入框，不建立业务引用")
-
-            Button {
-                if let excerpt { onCopy?(excerpt) }
-            } label: {
-                Label(Self.copyActionTitle, systemImage: "doc.on.doc")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(excerpt == nil)
-        }
+        EvidenceActionBar(
+            quote: quoteResult.quote,
+            excerpt: excerpt,
+            onQuote: onQuote,
+            onInsertExcerpt: onInsertExcerpt,
+            onCopy: onCopy
+        )
     }
 
     /// 正文按命中关键词涂黄底；关键词缺失或为空时整段不高亮。

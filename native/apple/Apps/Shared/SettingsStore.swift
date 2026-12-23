@@ -49,6 +49,73 @@ final class SettingsStore {
         static let textScale = "fachuan.textScale"
     }
 
+    // MARK: - 导出 / 重置（B09）
+
+    /// 可导出的非敏感设备偏好键（12/15）。
+    enum PortableKey: String, CaseIterable, Sendable {
+        case appearance
+        case notificationsEnabled
+        case lockOnInactive
+        case docWriteBackEnabled
+        case biometricLockEnabled
+        case biometricLockTimeoutMinutes
+        case globalHotKeyEnabled
+        case offlineCacheEnabled
+        case spotlightIndexingEnabled
+        case autoCheckUpdates
+        case windowRestorationPolicy
+        case textScale
+    }
+
+    /// 隐私边界：这 3 个键可能暴露内网地址 / 部署标识，导出时只记数量、不写值（仅计数用）。
+    static let excludedPortableKeys = [
+        DefaultsKey.apiBaseURL,
+        DefaultsKey.webURL,
+        DefaultsKey.defaultBackend,
+    ]
+
+    /// 导出 JSON 的值类型：只允许字符串 / 布尔 / 整数 / 浮点（现有偏好只用到这几类）。
+    enum PortableValue: Codable, Equatable, Sendable {
+        case string(String)
+        case bool(Bool)
+        case int(Int)
+        case double(Double)
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            if let value = try? container.decode(Bool.self) {
+                self = .bool(value)
+            } else if let value = try? container.decode(Int.self) {
+                self = .int(value)
+            } else if let value = try? container.decode(Double.self) {
+                self = .double(value)
+            } else {
+                self = .string(try container.decode(String.self))
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case let .string(value): try container.encode(value)
+            case let .bool(value): try container.encode(value)
+            case let .int(value): try container.encode(value)
+            case let .double(value): try container.encode(value)
+            }
+        }
+    }
+
+    struct PortableSettings: Codable, Equatable, Sendable {
+        static let currentFormatVersion = 1
+        var app: String = "Fachuan"
+        var formatVersion: Int = PortableSettings.currentFormatVersion
+        var exportedAt: Date
+        var appVersion: String
+        var platform: String
+        var excludedKeyCount: Int
+        var settings: [String: PortableValue]
+    }
+
     /// 已校验并持久化的 API 地址。只允许经 `apiBaseURLDraft` 修改：非法输入永远写不到这里。
     private(set) var apiBaseURL: String {
         didSet { defaults.set(apiBaseURL, forKey: DefaultsKey.apiBaseURL) }
@@ -271,6 +338,71 @@ final class SettingsStore {
             defaults.removeObject(forKey: Self.quitAlwaysKeepsWindowsKey)
         }
         #endif
+    }
+
+    // MARK: - 导出 / 重置（B09）
+
+    /// 导出非敏感设备偏好（JSON）。只包含 `PortableKey` 的 12 个键；
+    /// 连接地址 / 默认后端（`excludedPortableKeys`）只写数量、不写值；
+    /// 不包含登录凭据、离线缓存、草稿，也不写设备名 / 用户名。
+    func exportPortableSettings(
+        appVersion: String,
+        platform: String,
+        exportedAt: Date = Date()
+    ) throws -> Data {
+        var settings: [String: PortableValue] = [:]
+        for key in PortableKey.allCases {
+            switch key {
+            case .appearance: settings[key.rawValue] = .string(appearance)
+            case .notificationsEnabled: settings[key.rawValue] = .bool(notificationsEnabled)
+            case .lockOnInactive: settings[key.rawValue] = .bool(lockOnInactive)
+            case .docWriteBackEnabled: settings[key.rawValue] = .bool(docWriteBackEnabled)
+            case .biometricLockEnabled: settings[key.rawValue] = .bool(biometricLockEnabled)
+            case .biometricLockTimeoutMinutes: settings[key.rawValue] = .int(biometricLockTimeoutMinutes)
+            case .globalHotKeyEnabled: settings[key.rawValue] = .bool(globalHotKeyEnabled)
+            case .offlineCacheEnabled: settings[key.rawValue] = .bool(offlineCacheEnabled)
+            case .spotlightIndexingEnabled: settings[key.rawValue] = .bool(spotlightIndexingEnabled)
+            case .autoCheckUpdates: settings[key.rawValue] = .bool(autoCheckUpdates)
+            case .windowRestorationPolicy: settings[key.rawValue] = .string(windowRestorationPolicy)
+            case .textScale: settings[key.rawValue] = .double(Double(textScale))
+            }
+        }
+        let payload = PortableSettings(
+            exportedAt: exportedAt,
+            appVersion: appVersion,
+            platform: platform,
+            excludedKeyCount: Self.excludedPortableKeys.count,
+            settings: settings
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(payload)
+    }
+
+    /// 把 15 个设备偏好恢复为默认值。不清凭据、离线缓存、草稿；
+    /// 连接地址走 `apiBaseURLDraft` 校验流（同步更新生效地址、清掉非法输入报错），恢复后需重启生效；
+    /// Spotlight 索引由设置页现有 `.onChange` 重新同步。
+    func resetToDefaults() {
+        appearance = Self.defaultAppearance
+        notificationsEnabled = true
+        defaultBackend = ""
+        #if os(macOS)
+        lockOnInactive = false
+        #else
+        lockOnInactive = true
+        #endif
+        docWriteBackEnabled = false
+        biometricLockEnabled = false
+        biometricLockTimeoutMinutes = 5
+        globalHotKeyEnabled = true
+        windowRestorationPolicy = Self.defaultWindowRestorationPolicy
+        textScale = FachuanTextScale.defaultValue
+        offlineCacheEnabled = true
+        spotlightIndexingEnabled = false
+        autoCheckUpdates = true
+        apiBaseURLDraft = Self.defaultAPIBaseURL
+        webURL = Self.defaultWebURL
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

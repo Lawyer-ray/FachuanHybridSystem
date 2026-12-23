@@ -228,14 +228,14 @@ public struct EvidencePreviewView: View {
             } else {
                 VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                     ForEach(records.indices, id: \.self) { index in
-                        recordRow(records[index])
+                        recordRow(records[index], index: index)
                     }
                 }
             }
         }
     }
 
-    private func recordRow(_ record: EvidenceVerificationRecord) -> some View {
+    private func recordRow(_ record: EvidenceVerificationRecord, index: Int) -> some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
             HStack(spacing: FachuanSpacing.xs) {
                 Text(record.decision.label)
@@ -253,10 +253,17 @@ public struct EvidencePreviewView: View {
                         .background(FachuanColor.statusPurpleBg, in: Capsule())
                 }
                 Spacer(minLength: 0)
-                Text(timeText(record.time))
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .monospacedDigit()
+                // 核验记录时间：相对时间每分钟重算；悬停显示完整绝对时间（`timeText`）。
+                TimelineView(.everyMinute) { context in
+                    Text(fachuanRelativeDateTime(record.time, now: context.date))
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .help(timeText(record.time))
+                        .accessibilityIdentifier("evidence.record.time.\(index)")
+                }
             }
             Text(recordMeta(record))
                 .font(FachuanType.micro)

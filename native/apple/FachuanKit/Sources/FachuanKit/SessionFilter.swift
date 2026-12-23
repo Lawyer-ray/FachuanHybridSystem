@@ -76,6 +76,49 @@ public struct SessionLocalStore {
     }
 }
 
+/// 侧边栏分组「显示更多 / 收起」的本机存储。
+///
+/// 独立 key 而不是给 `SessionLocalState` 加字段：旧版本存下的 JSON 没有新字段，
+/// 合成 `Codable` 解码失败会让 `SessionLocalStore.load()` 整包回退默认值，静默清掉置顶/归档/已读。
+public struct SessionGroupExpansionStore {
+    public let accountKey: String
+    private let defaults: UserDefaults
+
+    public init(accountKey: String, defaults: UserDefaults = .standard) {
+        let trimmed = accountKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accountKey = trimmed.isEmpty ? "anonymous" : trimmed
+        self.defaults = defaults
+    }
+
+    public var storageKey: String { "fachuan.sessionGroupExpansion.v1.\(accountKey)" }
+
+    public func load() -> Set<String> {
+        Set(defaults.stringArray(forKey: storageKey) ?? [])
+    }
+
+    public func save(_ groupIDs: Set<String>) {
+        if groupIDs.isEmpty {
+            defaults.removeObject(forKey: storageKey)
+        } else {
+            defaults.set(groupIDs.sorted(), forKey: storageKey)
+        }
+    }
+}
+
+/// 分组内折叠结果：`visible` 为当前显示的会话，`hiddenCount` 为折叠时被收起的条数，
+/// `isOverflowing` 表示该组超过默认显示上限（展开后视图据此保留「收起」出口）。
+public struct SessionGroupFold: Equatable, Sendable {
+    public let visible: [AgentSession]
+    public let hiddenCount: Int
+    public let isOverflowing: Bool
+
+    public init(visible: [AgentSession], hiddenCount: Int, isOverflowing: Bool) {
+        self.visible = visible
+        self.hiddenCount = hiddenCount
+        self.isOverflowing = isOverflowing
+    }
+}
+
 // MARK: - 命令面板模型
 
 public enum SessionCommandGroup: String, CaseIterable, Sendable {
@@ -90,7 +133,8 @@ public enum SessionCommandGroup: String, CaseIterable, Sendable {
         switch self {
         case .recentSessions: return "最近会话"
         case .scopes: return "案件与合同"
-        case .pending: return "待处理"
+        // 分组同时收纳「待处理 / 运行中」；标题与行内/筛选同一套状态词，避免标题只写「待处理」却列着「运行中」。
+        case .pending: return "待处理与运行中"
         case .actions: return "动作"
         }
     }
@@ -166,6 +210,28 @@ public struct SessionCommandSection: Identifiable, Equatable, Sendable {
 
 // MARK: - 纯函数筛选 / 排序
 
+/// 会话的进行中状态（行内状态点 / 命令面板副标题 / 快捷筛选共用的唯一取值）；
+/// 终态（已完成/失败/已取消）仍由 `TaskBadge` 呈现。
+public enum SessionRowStatus: Equatable, Sendable {
+    case running
+    case pending
+
+    public var label: String {
+        switch self {
+        case .running: return "运行中"
+        case .pending: return "待处理"
+        }
+    }
+
+    /// 与 `SessionQuickFilter.systemImage` 同源：待处理=bell.badge、运行中=play.circle。
+    public var systemImage: String {
+        switch self {
+        case .running: return "play.circle"
+        case .pending: return "bell.badge"
+        }
+    }
+}
+
 public enum SessionFilter {
     /// 任务状态里算「待处理」（排队 / 等待用户输入 / 等待审批）的取值。
     public static let pendingTaskStates: Set<String> = [
@@ -182,6 +248,21 @@ public enum SessionFilter {
     public static func isRunning(_ session: AgentSession, runningSessionIds: Set<String> = []) -> Bool {
         if runningSessionIds.contains(session.sessionId) { return true }
         return runningTaskStates.contains(normalizedTaskState(session.taskState))
+    }
+
+    /// 进行中状态优先级：**待处理 > 运行中**；都不命中返回 nil（交由终态徽标）。
+    /// 为什么待处理优先：审批/提问等待时本轮流仍然活跃（`approval_request` 在流内、
+    /// 未 `done`），`runningSessionIds` 与 `pendingSessionIds` 会同时命中；
+    /// 此时必须先让用户看见「待处理」（与 Linux 端 `session_sidebar.rs` 的
+    /// `is_running && !is_pending` 口径一致）。
+    public static func rowStatus(
+        for session: AgentSession,
+        pendingSessionIds: Set<String> = [],
+        runningSessionIds: Set<String> = []
+    ) -> SessionRowStatus? {
+        if isPending(session, pendingSessionIds: pendingSessionIds) { return .pending }
+        if isRunning(session, runningSessionIds: runningSessionIds) { return .running }
+        return nil
     }
 
     /// 快捷筛选：返回原 `AgentSession` 值（只按会话 ID 判断，不复制不改归属），并排除本机已归档会话。
@@ -201,11 +282,49 @@ public enum SessionFilter {
             case .pinned:
                 return pinnedIDs.contains(session.sessionId)
             case .pending:
-                return isPending(session, pendingSessionIds: pendingSessionIds)
+                return rowStatus(
+                    for: session,
+                    pendingSessionIds: pendingSessionIds,
+                    runningSessionIds: runningSessionIds
+                ) == .pending
             case .running:
-                return isRunning(session, runningSessionIds: runningSessionIds)
+                return rowStatus(
+                    for: session,
+                    pendingSessionIds: pendingSessionIds,
+                    runningSessionIds: runningSessionIds
+                ) == .running
             }
         }
+    }
+
+    /// 四个快捷筛选的条数：一次遍历算完，口径与 `filter(_:quickFilter:...)` 一致（先排除本机归档）。
+    /// 侧栏筛选条用它替代「对 4 个筛选各跑一遍全量过滤」的 O(4n) 计数。
+    public static func quickFilterCounts(
+        _ sessions: [AgentSession],
+        pinnedIDs: Set<String> = [],
+        archivedIDs: Set<String> = [],
+        pendingSessionIds: Set<String> = [],
+        runningSessionIds: Set<String> = []
+    ) -> [SessionQuickFilter: Int] {
+        var counts: [SessionQuickFilter: Int] = [:]
+        for filter in SessionQuickFilter.allCases { counts[filter] = 0 }
+        for session in sessions {
+            guard !archivedIDs.contains(session.sessionId) else { continue }
+            counts[.recent, default: 0] += 1
+            if pinnedIDs.contains(session.sessionId) { counts[.pinned, default: 0] += 1 }
+            // 状态只有 `rowStatus` 一个入口（待处理 > 运行中）：与 `filter` 共用同一优先级，
+            // 同一条会话同时命中两集合（如审批等待时流仍活跃）不会在「待处理」「运行中」各计一次。
+            switch rowStatus(
+                for: session,
+                pendingSessionIds: pendingSessionIds,
+                runningSessionIds: runningSessionIds
+            ) {
+            case .pending: counts[.pending, default: 0] += 1
+            case .running: counts[.running, default: 0] += 1
+            case nil: break
+            }
+        }
+        return counts
     }
 
     /// 本机已归档会话（可折叠分区内容）：按更新时间倒序，不删除会话。
@@ -257,6 +376,29 @@ public enum SessionFilter {
             next.archivedIDs.insert(sessionId)
         }
         return next
+    }
+
+    // MARK: 分组「显示更多 / 收起」
+
+    /// 分组折叠纯函数：未超上限全显示；展开或搜索时全显示；否则只显示前 `limit` 条。
+    /// 搜索态只影响本次渲染，不改写调用方持有的 `expanded` 状态，清空搜索后自动回到原折叠态。
+    public static func foldingGroup(
+        _ sessions: [AgentSession],
+        expanded: Bool,
+        isSearching: Bool = false,
+        limit: Int = 8
+    ) -> SessionGroupFold {
+        guard limit > 0, sessions.count > limit else {
+            return SessionGroupFold(visible: sessions, hiddenCount: 0, isOverflowing: false)
+        }
+        if expanded || isSearching {
+            return SessionGroupFold(visible: sessions, hiddenCount: 0, isOverflowing: true)
+        }
+        return SessionGroupFold(
+            visible: Array(sessions.prefix(limit)),
+            hiddenCount: sessions.count - limit,
+            isOverflowing: true
+        )
     }
 
     // MARK: 已读 / 未读（会话级时间戳，不计数）
@@ -357,24 +499,30 @@ public enum SessionFilter {
             sections.append(SessionCommandSection(group: .scopes, items: Array(scopeEntries)))
         }
 
-        // 待处理（含运行中任务）
+        // 待处理与运行中：与侧栏行、快捷筛选共用 `rowStatus`（待处理 > 运行中），
+        // 副标题、图标、搜索词都取同一个 `status`，不再手写第二套判断。
         let pendingItems = sortedByUpdatedAtDesc(sessions.filter { session in
-            let pending = isPending(session, pendingSessionIds: pendingSessionIds)
-            let running = isRunning(session, runningSessionIds: runningSessionIds)
-            guard pending || running else { return false }
-            return matches([session.title, session.scopeName ?? "", pending ? "待处理" : "运行中"], query: query)
+            guard let status = rowStatus(
+                for: session,
+                pendingSessionIds: pendingSessionIds,
+                runningSessionIds: runningSessionIds
+            ) else { return false }
+            return matches([session.title, session.scopeName ?? "", status.label], query: query)
         })
         .prefix(maxRecent)
-        .map { session in
-            let pending = isPending(session, pendingSessionIds: pendingSessionIds)
-            let stateText = pending ? "待处理" : "运行中"
+        .compactMap { session -> SessionCommandItem? in
+            guard let status = rowStatus(
+                for: session,
+                pendingSessionIds: pendingSessionIds,
+                runningSessionIds: runningSessionIds
+            ) else { return nil }
             let scopeText = scopeSubtitle(session)
-            let subtitle = scopeText.isEmpty ? stateText : "\(stateText) · \(scopeText)"
+            let subtitle = scopeText.isEmpty ? status.label : "\(status.label) · \(scopeText)"
             return SessionCommandItem(
                 id: "pending:\(session.sessionId)",
                 title: displayTitle(session),
                 subtitle: subtitle,
-                systemImage: pending ? "bell.badge" : "play.circle",
+                systemImage: status.systemImage,
                 group: .pending,
                 target: .session(session.sessionId)
             )

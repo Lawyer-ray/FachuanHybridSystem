@@ -57,13 +57,13 @@ final class OpenEventBridge {
         } else {
             openMainWindow?()
         }
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
     }
 
     /// Dock 图标点击 / 关闭主窗后重新打开：只做激活与唤起，不重复投递业务事件。
     func handleReopen(hasVisibleWindows: Bool) {
         if hasVisibleWindows {
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         } else {
             showMainWindow()
         }

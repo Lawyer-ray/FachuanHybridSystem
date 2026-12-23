@@ -213,6 +213,33 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertEqual(valid, .written)
     }
 
+    func testWriteReceiptFromHTTPResponseCarriesStatusWithoutChangingVerdict() throws {
+        let json = #"{"applied":true,"mode":"disk","wrote_disk":true,"mirror_to_canvas":false,"reason":""}"#
+        let response = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(json.utf8))
+
+        let ok = WriteReceipt(response: response, httpStatus: 200)
+        XCTAssertEqual(ok.httpStatus, 200)
+        XCTAssertNil(ok.previousSeq, "previous_seq 尚未由后端写回接口返回")
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(ok), .written)
+
+        let wrapped = DocApplyHTTPResponse(response: response, httpStatus: 201)
+        XCTAssertEqual(wrapped.httpStatus, 201)
+        XCTAssertEqual(wrapped.response, response)
+
+        // HTTP 状态进入回执后仍按原判据：200 不证明成功、500 也不能被 applied=true 掩盖。
+        let failed = WriteReceipt(response: response, httpStatus: 500)
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(failed), .needsVerification)
+
+        // DocApplySpanOut 没有 wrote_disk：沿用旧口径 wroteDisk ?? applied。
+        let spanJSON = #"{"applied":true,"mode":"disk","reason":"","candidates":1,"how":"unique","rev_ids":[5],"file_url":"/file","mirror_to_canvas":true}"#
+        let span = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(spanJSON.utf8))
+        let spanReceipt = WriteReceipt(response: span, httpStatus: 201)
+        XCTAssertTrue(spanReceipt.wroteDisk)
+        XCTAssertTrue(spanReceipt.mirrorToCanvas)
+        XCTAssertEqual(spanReceipt.httpStatus, 201)
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(spanReceipt), .awaitingEditor)
+    }
+
     func testReceiptDecodesSnakeCaseAndDefaults() throws {
         // 真实网络路径走 `FachuanJSON.decoder()`（.convertFromSnakeCase）；
         // 用裸 JSONDecoder 测会把 CodingKeys rawValue 写错的 bug 漏过去。
@@ -245,6 +272,7 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertTrue(minimal.wroteDisk)
         XCTAssertFalse(minimal.mirrorToCanvas)
         XCTAssertNil(minimal.previousSeq)
+        XCTAssertNil(minimal.httpStatus, "响应体不含 http_status，解码器恒置 nil；状态码由传输层补传")
         XCTAssertEqual(WriteReceiptInterpreter.interpret(minimal), .written)
     }
 

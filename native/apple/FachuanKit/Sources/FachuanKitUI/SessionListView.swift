@@ -2,6 +2,9 @@
 // 顶部「新对话」+ 归属切换、分组「显示更多」、底部账号行。
 import SwiftUI
 import FachuanKit
+#if os(macOS)
+import AppKit
+#endif
 
 private extension Notification.Name {
     /// 与 App 层 `Notification.Name.fachuanFocusSearch` 同名字符串（跨模块按字符串汇合）。
@@ -114,6 +117,11 @@ public struct SessionListView: View {
     public let onRefresh: (() async -> Void)?
     /// iOS 原生设置面板入口。
     public let onOpenSettings: (() -> Void)?
+    /// 单一网络/可达性横幅模型（nil 不显示）；复用聊天区同一 `NetworkStatusModel`，
+    /// 让侧栏与聊天区共享 dismiss / errorBanner 优先级，避免两套离线可见性模型。
+    public let networkStatus: NetworkStatusModel?
+    public let onNetworkRecheck: (() -> Void)?
+    public let onNetworkDismiss: (() -> Void)?
 
     @Environment(\.sessionCommandContext) private var commandContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -121,6 +129,7 @@ public struct SessionListView: View {
     @State private var collapsed: Set<String> = []
     @State private var expandedGroups: Set<String> = []
     @State private var showScopePicker = false
+    @State private var scopePickerAvailableHeight: CGFloat?
     @State private var showUsagePopover = false
     @State private var query = ""
     @State private var debouncedQuery = ""
@@ -130,6 +139,8 @@ public struct SessionListView: View {
     @State private var hoveredGroupId: String?
     @State private var hoveredSessionId: String?
     @State private var quickFilter: SessionQuickFilter = .recent
+    /// 快捷筛选计数缓存：只在会话/本机偏好/待办集合变化时重算（见 `refreshQuickFilterCounts()`）。
+    @State private var cachedQuickFilterCounts: [SessionQuickFilter: Int] = [:]
     @State private var archivedExpanded = false
     @State private var localState = SessionLocalState()
     @State private var loadedAccountKey: String?
@@ -166,7 +177,10 @@ public struct SessionListView: View {
         windowToken: UUID? = nil,
         usageSummary: UsageSummary? = nil,
         onRefresh: (() async -> Void)? = nil,
-        onOpenSettings: (() -> Void)? = nil
+        onOpenSettings: (() -> Void)? = nil,
+        networkStatus: NetworkStatusModel? = nil,
+        onNetworkRecheck: (() -> Void)? = nil,
+        onNetworkDismiss: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -188,6 +202,9 @@ public struct SessionListView: View {
         self.usageSummary = usageSummary
         self.onRefresh = onRefresh
         self.onOpenSettings = onOpenSettings
+        self.networkStatus = networkStatus
+        self.onNetworkRecheck = onNetworkRecheck
+        self.onNetworkDismiss = onNetworkDismiss
     }
 
     // MARK: 窗口上下文 / 本机偏好
@@ -223,6 +240,7 @@ public struct SessionListView: View {
         guard loadedAccountKey != key else { return }
         loadedAccountKey = key
         localState = SessionLocalStore(accountKey: key).load()
+        expandedGroups = SessionGroupExpansionStore(accountKey: key).load()
     }
 
     private func updateLocalState(_ transform: (inout SessionLocalState) -> Void) {
@@ -231,6 +249,14 @@ public struct SessionListView: View {
         guard next != localState else { return }
         localState = next
         SessionLocalStore(accountKey: effectiveAccountKey).save(next)
+    }
+
+    /// 记录某分组的展开状态并按账号落盘；搜索态的自动展开不经过这里，不污染持久化偏好。
+    private func setGroupExpanded(_ groupID: String, _ expanded: Bool) {
+        let next = expanded ? expandedGroups.union([groupID]) : expandedGroups.subtracting([groupID])
+        guard next != expandedGroups else { return }
+        expandedGroups = next
+        SessionGroupExpansionStore(accountKey: effectiveAccountKey).save(next)
     }
 
     private func markRead(_ session: AgentSession) {
@@ -245,6 +271,34 @@ public struct SessionListView: View {
         guard let currentSessionId,
               let session = sessions.first(where: { $0.sessionId == currentSessionId }) else { return }
         markRead(session)
+    }
+
+    /// 计数缓存：首帧（缓存为空）同步算一次，之后只由 `refreshQuickFilterCounts()` 在输入变化时更新。
+    private var quickFilterCounts: [SessionQuickFilter: Int] {
+        cachedQuickFilterCounts.isEmpty ? computeQuickFilterCounts() : cachedQuickFilterCounts
+    }
+
+    private func computeQuickFilterCounts() -> [SessionQuickFilter: Int] {
+        SessionFilter.quickFilterCounts(
+            sessions,
+            pinnedIDs: localState.pinnedIDs,
+            archivedIDs: localState.archivedIDs,
+            pendingSessionIds: effectivePendingSessionIds,
+            runningSessionIds: effectiveRunningSessionIds
+        )
+    }
+
+    private func refreshQuickFilterCounts() {
+        let next = computeQuickFilterCounts()
+        if next != cachedQuickFilterCounts { cachedQuickFilterCounts = next }
+    }
+
+    /// 顶栏压缩：默认「最近」且无置顶/待处理/运行中会话时整行隐藏筛选条（改由搜索框右侧菜单进入）。
+    private var showsQuickFilterBar: Bool {
+        if quickFilter != .recent { return true }
+        return (quickFilterCounts[.pinned] ?? 0) > 0
+            || (quickFilterCounts[.pending] ?? 0) > 0
+            || (quickFilterCounts[.running] ?? 0) > 0
     }
 
     private func filteredSessions(for filter: SessionQuickFilter) -> [AgentSession] {
@@ -288,9 +342,21 @@ public struct SessionListView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
+            if let networkStatus, networkStatus.isVisible,
+               networkStatus.kind == .cachedOnly || networkStatus.kind == .offline {
+                NetworkStatusBanner(
+                    model: networkStatus,
+                    onRecheck: onNetworkRecheck,
+                    onDismiss: onNetworkDismiss
+                )
+                .padding(.horizontal, FachuanSpacing.sm)
+                .padding(.top, FachuanSpacing.xs)
+            }
             newChatRow
             searchField
-            quickFilterBar
+            if showsQuickFilterBar {
+                quickFilterBar
+            }
             Divider().overlay(FachuanColor.border.opacity(0.7))
             if sessions.isEmpty || (tree.isEmpty && archivedSessions.isEmpty) {
                 emptyState
@@ -303,16 +369,28 @@ public struct SessionListView: View {
         .onAppear {
             loadLocalStateForAccount()
             markCurrentSessionRead()
+            refreshQuickFilterCounts()
         }
         .onChange(of: effectiveAccountKey) { _, _ in
             loadLocalStateForAccount()
             markCurrentSessionRead()
+            refreshQuickFilterCounts()
         }
         .onChange(of: currentSessionId) { _, _ in
             markCurrentSessionRead()
         }
         .onChange(of: sessions) { _, _ in
             markCurrentSessionRead()
+            refreshQuickFilterCounts()
+        }
+        .onChange(of: localState) { _, _ in
+            refreshQuickFilterCounts()
+        }
+        .onChange(of: effectivePendingSessionIds) { _, _ in
+            refreshQuickFilterCounts()
+        }
+        .onChange(of: effectiveRunningSessionIds) { _, _ in
+            refreshQuickFilterCounts()
         }
         .task(id: query) {
             // W22-02 #5：侧栏搜索 250ms 防抖。新按键会取消旧任务，过期查询绝不回写；
@@ -434,6 +512,13 @@ public struct SessionListView: View {
 
     private var scopeChip: some View {
         Button {
+            // 在弹窗打开前记录宿主窗口/屏幕可用高度，避免 popover 自身成为 keyWindow 后量到自己。
+            #if os(macOS)
+            let window = NSApp.keyWindow ?? NSApp.mainWindow
+            let windowHeight = window?.contentLayoutRect.height
+            let screenHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height
+            scopePickerAvailableHeight = [windowHeight, screenHeight].compactMap { $0 }.min()
+            #endif
             showScopePicker = true
         } label: {
             HStack(spacing: 3) {
@@ -475,7 +560,8 @@ public struct SessionListView: View {
                 showScopePicker = false
                 onSelectScope(scope)
             },
-            onCancel: { showScopePicker = false }
+            onCancel: { showScopePicker = false },
+            availableHeight: scopePickerAvailableHeight
         )
     }
 
@@ -511,6 +597,9 @@ public struct SessionListView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("清空搜索")
             }
+            if !showsQuickFilterBar {
+                quickFilterMenu
+            }
         }
         .padding(.horizontal, FachuanSpacing.sm)
         .frame(height: 28)
@@ -525,43 +614,72 @@ public struct SessionListView: View {
             HStack(spacing: 4) {
                 ForEach(SessionQuickFilter.allCases) { filter in
                     let selected = quickFilter == filter
-                    let count = filteredSessions(for: filter).count
-                    Button {
-                        quickFilter = filter
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: filter.systemImage)
-                                .font(.system(size: 9, weight: .medium))
-                            Text(filter.title)
-                                .font(FachuanType.meta.weight(selected ? .semibold : .regular))
-                            if filter != .recent, count > 0 {
-                                Text("\(count)")
-                                    .font(FachuanType.micro)
-                                    .monospacedDigit()
-                                    .opacity(0.8)
+                    let count = quickFilterCounts[filter] ?? 0
+                    // 零计数的非「最近」筛选不占位；被选中的筛选始终保留，避免选中态突然消失。
+                    if filter == .recent || selected || count > 0 {
+                        Button {
+                            quickFilter = filter
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: filter.systemImage)
+                                    .font(.system(size: 9, weight: .medium))
+                                Text(filter.title)
+                                    .font(FachuanType.meta.weight(selected ? .semibold : .regular))
+                                if filter != .recent, count > 0 {
+                                    Text("\(count)")
+                                        .font(FachuanType.micro)
+                                        .monospacedDigit()
+                                        .opacity(0.8)
+                                }
                             }
+                            .foregroundStyle(selected ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                            .padding(.horizontal, 7)
+                            .frame(height: 24)
+                            .background(
+                                selected ? FachuanColor.sidebarActive : FachuanColor.card.opacity(0.55),
+                                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                                    .stroke(FachuanColor.border.opacity(selected ? 0.9 : 0.55), lineWidth: 1)
+                            )
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(selected ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                        .background(
-                            selected ? FachuanColor.sidebarActive : FachuanColor.card.opacity(0.55),
-                            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                                .stroke(FachuanColor.border.opacity(selected ? 0.9 : 0.55), lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(count > 0 ? "\(filter.title)筛选，\(count) 条" : "\(filter.title)筛选")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(filter.title)筛选")
-                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, FachuanSpacing.sm)
         }
         .padding(.bottom, FachuanSpacing.sm)
+    }
+
+    /// 筛选条收起时的紧凑入口：搜索框右侧菜单，四项筛选始终可达（含计数）。
+    private var quickFilterMenu: some View {
+        Menu {
+            ForEach(SessionQuickFilter.allCases) { filter in
+                let count = quickFilterCounts[filter] ?? 0
+                Button {
+                    quickFilter = filter
+                } label: {
+                    Label(filter != .recent && count > 0 ? "\(filter.title)（\(count)）" : filter.title,
+                          systemImage: filter.systemImage)
+                }
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(width: 18, height: 18)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("筛选会话：最近 / 置顶 / 待处理 / 运行中")
+        .accessibilityLabel("筛选会话")
     }
 
     // MARK: 命令面板 / 材料
@@ -883,6 +1001,7 @@ public struct SessionListView: View {
                     onNewSession(SessionScope(kind: .contract, refId: refId, title: group.label))
                 } label: {
                     Label("在此项目新建会话", systemImage: "plus.bubble")
+                        .labelStyle(.titleAndIcon)
                 }
             }
             if group.kind == .caseGroup, let refId = group.refId {
@@ -890,33 +1009,39 @@ public struct SessionListView: View {
                     onNewSession(SessionScope(kind: .caseGroup, refId: refId, title: group.label))
                 } label: {
                     Label("在此子项目新建会话", systemImage: "plus.bubble")
+                        .labelStyle(.titleAndIcon)
                 }
             }
         }
 
         if !isCollapsed {
             if !group.sessions.isEmpty {
-                let expanded = expandedGroups.contains(group.id) || isSearching
-                let visible = expanded ? group.sessions : Array(group.sessions.prefix(visibleLimit))
-                let hidden = group.sessions.count - visible.count
+                let folded = SessionFilter.foldingGroup(
+                    group.sessions,
+                    expanded: expandedGroups.contains(group.id),
+                    isSearching: isSearching,
+                    limit: visibleLimit
+                )
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(visible) { session in
+                    ForEach(folded.visible) { session in
                         sessionRow(session)
                     }
-                    if hidden > 0 {
-                        Button {
-                            expandedGroups.insert(group.id)
-                        } label: {
-                            Text("显示更多（\(hidden)）")
-                                .font(FachuanType.meta)
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.leading, FachuanSpacing.sm)
-                                .frame(height: 24)
-                                .contentShape(Rectangle())
+                    if folded.hiddenCount > 0 {
+                        foldButton(
+                            title: "显示更多（\(folded.hiddenCount)）",
+                            help: "展开「\(group.label)」其余 \(folded.hiddenCount) 个会话",
+                            accessibility: "展开「\(group.label)」其余 \(folded.hiddenCount) 个会话"
+                        ) {
+                            setGroupExpanded(group.id, true)
                         }
-                        .buttonStyle(.plain)
-                        .help("展开「\(group.label)」其余 \(hidden) 个会话")
+                    } else if folded.isOverflowing && !isSearching {
+                        foldButton(
+                            title: "收起",
+                            help: "收起「\(group.label)」为最近 \(visibleLimit) 个会话",
+                            accessibility: "收起「\(group.label)」"
+                        ) {
+                            setGroupExpanded(group.id, false)
+                        }
                     }
                 }
                 .padding(.leading, CGFloat(depth) * 10 + 12)
@@ -932,6 +1057,23 @@ public struct SessionListView: View {
                 groupView(child, depth: depth + 1)
             }
         }
+    }
+
+    /// 分组底部「显示更多 / 收起」同款低干扰文字按钮。
+    private func foldButton(title: String, help: String, accessibility: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(FachuanType.meta)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, FachuanSpacing.sm)
+                .frame(height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(accessibility)
     }
 
     private func groupIcon(_ kind: SessionGroupNode.Kind) -> String {
@@ -956,6 +1098,11 @@ public struct SessionListView: View {
         let isPinned = localState.pinnedIDs.contains(session.sessionId)
         let isArchived = localState.archivedIDs.contains(session.sessionId)
         let isUnread = !isCurrent && SessionFilter.isUnread(session, lastReadUpdatedAt: localState.lastReadUpdatedAt)
+        let rowStatus = SessionFilter.rowStatus(
+            for: session,
+            pendingSessionIds: effectivePendingSessionIds,
+            runningSessionIds: effectiveRunningSessionIds
+        )
         if renamingSessionId == session.sessionId {
             renameRow(session)
         } else {
@@ -979,6 +1126,9 @@ public struct SessionListView: View {
                         )
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let rowStatus {
+                        statusDot(rowStatus)
+                    }
                     if isPinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9, weight: .medium))
@@ -987,7 +1137,8 @@ public struct SessionListView: View {
                             .accessibilityLabel("已置顶")
                     }
                     Spacer(minLength: 4)
-                    if let badge = TaskBadge.badge(for: session.taskState) {
+                    // 进行中/待处理已由状态点承载，徽标只保留终态（已完成/失败/已取消）。
+                    if rowStatus == nil, let badge = TaskBadge.badge(for: session.taskState) {
                         taskBadge(badge).fixedSize()
                     }
                     Text(fachuanShortDate(session.updatedAt))
@@ -1002,6 +1153,14 @@ public struct SessionListView: View {
                 .padding(.leading, FachuanSpacing.sm)
                 .padding(.trailing, 6)
                 .frame(height: 28)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel(Text(rowAccessibilityLabel(
+                    session,
+                    status: rowStatus,
+                    isUnread: isUnread,
+                    isPinned: isPinned
+                )))
             }
             .buttonStyle(FachuanRowButtonStyle(
                 isSelected: isCurrent,
@@ -1019,12 +1178,14 @@ public struct SessionListView: View {
                             updateLocalState { $0 = SessionFilter.togglingPinned(session.sessionId, in: $0) }
                         } label: {
                             Label(isPinned ? "取消置顶" : "置顶（仅本机）", systemImage: isPinned ? "pin.slash" : "pin")
+                                .labelStyle(.titleAndIcon)
                         }
                         Button {
                             updateLocalState { $0 = SessionFilter.togglingArchived(session.sessionId, in: $0) }
                         } label: {
                             Label(isArchived ? "取消归档" : "归档（仅本机）",
                                   systemImage: isArchived ? "tray.and.arrow.up" : "archivebox")
+                                .labelStyle(.titleAndIcon)
                         }
                         if onRename != nil {
                             Button {
@@ -1064,12 +1225,14 @@ public struct SessionListView: View {
                     updateLocalState { $0 = SessionFilter.togglingPinned(session.sessionId, in: $0) }
                 } label: {
                     Label(isPinned ? "取消置顶" : "置顶（仅本机）", systemImage: isPinned ? "pin.slash" : "pin")
+                        .labelStyle(.titleAndIcon)
                 }
                 Button {
                     updateLocalState { $0 = SessionFilter.togglingArchived(session.sessionId, in: $0) }
                 } label: {
                     Label(isArchived ? "取消归档" : "归档（仅本机）",
                           systemImage: isArchived ? "tray.and.arrow.up" : "archivebox")
+                        .labelStyle(.titleAndIcon)
                 }
                 Divider()
                 if onRename != nil {
@@ -1137,6 +1300,33 @@ public struct SessionListView: View {
         if !title.isEmpty, title != session.title {
             onRename?(session.sessionId, title)
         }
+    }
+
+    @ViewBuilder
+    private func statusDot(_ status: SessionRowStatus) -> some View {
+        Circle()
+            .fill(status == .running ? FachuanColor.statusBlueFg : FachuanColor.statusYellowFg)
+            .frame(width: 6, height: 6)
+            .fixedSize()
+            .accessibilityLabel(status.label)
+    }
+
+    private func rowAccessibilityLabel(
+        _ session: AgentSession,
+        status: SessionRowStatus?,
+        isUnread: Bool,
+        isPinned: Bool
+    ) -> String {
+        var parts = [displayTitle(session)]
+        if let status {
+            parts.append(status.label)
+        } else if let badge = TaskBadge.badge(for: session.taskState) {
+            // 与行内可见态一致：进行中/待处理由状态点承载，终态徽标（已完成/失败/已取消）必须进整行朗读。
+            parts.append(badge.label)
+        }
+        if isUnread { parts.append("未读") }
+        if isPinned { parts.append("已置顶") }
+        return parts.joined(separator: "，")
     }
 
     private func taskBadge(_ badge: TaskBadge.Badge) -> some View {
@@ -1209,6 +1399,57 @@ public struct SessionListView: View {
     }
 }
 
+/// 归属选择器的弹性尺寸：列表随可见行数伸缩，长列表封顶滚动，矮窗口/小屏再按可用高度压低。
+/// `rowHeight` 与 `scopeRow` 的显式行高共用，避免度量与布局各改一个数后错位。
+private enum ScopePickerMetrics {
+    static let width: CGFloat = 340
+    static let rowHeight: CGFloat = 30
+    static let sectionHeight: CGFloat = 30   // sectionTitle 实际约 28pt，向上取整防裁切
+    static let itemSpacing: CGFloat = 1
+    static let bottomPadding: CGFloat = FachuanSpacing.lg
+    static let chromeHeight: CGFloat = 92    // 标题栏 45 + Divider 1 + 搜索区 44 + 2 余量
+    static let preferredMaxHeight: CGFloat = 420
+    static let minimumListHeight: CGFloat = 60
+    static let verticalMargin: CGFloat = 140 // chip 距窗口顶 ~70 + 箭头/窗口边距
+    /// W32-05 空匹配提示（三行文案 + 清空按钮 + 上下 padding）的估算高度；合并进视口，避免被裁切在 46pt 里。
+    static let emptyHintHeight: CGFloat = 96
+
+    /// `rowCount` 由调用方把 `scopeEmptyHint` 也计入 1 行（见 `ScopePickerSheet.rowCount`）；
+    /// 这里把该行从 30pt 行高补足到 `emptyHintHeight`（96pt），并参与 itemSpacing 计算。
+    static func listContentHeight(rowCount: Int, sectionCount: Int, hasEmptyHint: Bool = false) -> CGFloat {
+        let totalSlots = rowCount + sectionCount
+        let spacing = CGFloat(max(totalSlots - 1, 0)) * itemSpacing
+        let hintExtra = hasEmptyHint ? max(emptyHintHeight - rowHeight, 0) : 0
+        return CGFloat(rowCount) * rowHeight
+            + CGFloat(sectionCount) * sectionHeight
+            + hintExtra
+            + spacing
+            + bottomPadding
+    }
+
+    /// `availableHeight` 是宿主窗口内容高与屏幕可见高里的较矮者；nil 时只用 420pt 上限。
+    static func listViewportHeight(
+        rowCount: Int,
+        sectionCount: Int,
+        hasEmptyHint: Bool = false,
+        availableHeight: CGFloat?
+    ) -> CGFloat {
+        let natural = listContentHeight(
+            rowCount: rowCount,
+            sectionCount: sectionCount,
+            hasEmptyHint: hasEmptyHint
+        )
+        let maxTotal: CGFloat
+        if let availableHeight {
+            maxTotal = min(preferredMaxHeight, max(chromeHeight + minimumListHeight, availableHeight - verticalMargin))
+        } else {
+            maxTotal = preferredMaxHeight
+        }
+        let maxList = max(minimumListHeight, maxTotal - chromeHeight)
+        return min(natural, maxList)
+    }
+}
+
 /// 新建会话归属选择：通用 / 项目（合同）/ 子项目（案件，按所属项目分组展示）。
 /// macOS 以 popover 从归属 chip 弹出，iOS 用 sheet。
 struct ScopePickerSheet: View {
@@ -1217,19 +1458,57 @@ struct ScopePickerSheet: View {
     let selected: SessionScope
     let onPick: (SessionScope) -> Void
     var onCancel: (() -> Void)?
+    /// 宿主窗口/屏幕可用高度（macOS 在点击 chip 时采样）；nil 表示不按屏幕夹紧。
+    var availableHeight: CGFloat? = nil
 
     @State private var search = ""
     @Environment(\.dismiss) private var dismiss
 
+    private var trimmedSearch: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var filteredProjects: [ScopeOption] {
-        guard !search.isEmpty else { return projectOptions }
-        return projectOptions.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        guard !trimmedSearch.isEmpty else { return projectOptions }
+        return projectOptions.filter { $0.name.localizedCaseInsensitiveContains(trimmedSearch) }
     }
 
     private var filteredCases: [ScopeOption] {
-        guard !search.isEmpty else { return caseOptions }
-        return caseOptions.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        guard !trimmedSearch.isEmpty else { return caseOptions }
+        return caseOptions.filter { $0.name.localizedCaseInsensitiveContains(trimmedSearch) }
     }
+
+    /// 搜索词非空但项目、子项目都无匹配：给出明确空态（保留「通用对话」入口）。
+    private var hasNoScopeMatches: Bool {
+        !trimmedSearch.isEmpty && filteredProjects.isEmpty && filteredCases.isEmpty
+    }
+
+    /// 与列表实际渲染的行一一对应：「通用对话」固定 1 行 + 可解析 id 的项目/案件行，
+    /// 外加 W32-05 无匹配空态 `scopeEmptyHint`（计入 1 行，实际高度由 `emptyHintHeight` 补足）。
+    private var rowCount: Int {
+        let projects = filteredProjects.filter { $0.contractId != nil }.count
+        let cases = filteredCases.filter { Int($0.id.split(separator: ":").last ?? "") != nil }.count
+        return 1 + projects + cases + (hasNoScopeMatches ? 1 : 0)
+    }
+
+    private var sectionCount: Int {
+        (filteredProjects.isEmpty ? 0 : 1) + (filteredCases.isEmpty ? 0 : 1)
+    }
+
+    private var listViewportHeight: CGFloat {
+        ScopePickerMetrics.listViewportHeight(
+            rowCount: rowCount,
+            sectionCount: sectionCount,
+            hasEmptyHint: hasNoScopeMatches,
+            availableHeight: availableHeight
+        )
+    }
+
+    #if os(iOS)
+    private var sheetHeight: CGFloat {
+        ScopePickerMetrics.chromeHeight + listViewportHeight
+    }
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1254,6 +1533,18 @@ struct ScopePickerSheet: View {
                 TextField("搜索项目 / 子项目", text: $search)
                     .textFieldStyle(.plain)
                     .font(FachuanType.small)
+                if !search.isEmpty {
+                    Button {
+                        search = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(FachuanType.meta)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清空归属搜索")
+                }
             }
             .padding(.horizontal, FachuanSpacing.sm)
             .frame(height: 28)
@@ -1261,8 +1552,11 @@ struct ScopePickerSheet: View {
             .padding(.horizontal, FachuanSpacing.md)
             .padding(.vertical, FachuanSpacing.sm)
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1) {
+                LazyVStack(alignment: .leading, spacing: ScopePickerMetrics.itemSpacing) {
                     scopeRow(SessionScope.chat, icon: "bubble.left", subtitle: "通用对话", detail: "不绑定任何项目")
+                    if hasNoScopeMatches {
+                        scopeEmptyHint
+                    }
                     if !filteredProjects.isEmpty {
                         sectionTitle("项目（合同）")
                         ForEach(filteredProjects) { option in
@@ -1291,12 +1585,40 @@ struct ScopePickerSheet: View {
                     }
                 }
                 .padding(.horizontal, FachuanSpacing.sm)
-                .padding(.bottom, FachuanSpacing.lg)
+                .padding(.bottom, ScopePickerMetrics.bottomPadding)
             }
+            .frame(height: listViewportHeight)
         }
-        .frame(minWidth: 340, idealWidth: 340, maxWidth: 340,
-               minHeight: 420, idealHeight: 420, maxHeight: 420)
+        .frame(width: ScopePickerMetrics.width)
         .background(FachuanColor.background)
+        #if os(iOS)
+        .presentationDetents([.height(sheetHeight)])
+        #endif
+    }
+
+    /// 空匹配提示：回显搜索词 + 一条可执行出路（清空搜索），不是只有一行灰字。
+    private var scopeEmptyHint: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("没有匹配的项目或子项目")
+                .font(FachuanType.small.weight(.medium))
+                .foregroundStyle(FachuanColor.foreground)
+            Text("没有找到「\(trimmedSearch)」；试试更短的关键词，或清空搜索查看全部。")
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("清空搜索") {
+                search = ""
+            }
+            .buttonStyle(.plain)
+            .font(FachuanType.meta.weight(.medium))
+            .foregroundStyle(FachuanColor.primary)
+            .padding(.top, 2)
+            .help("清空归属搜索并显示全部项目 / 子项目")
+            .accessibilityLabel("清空归属搜索")
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func sectionTitle(_ text: String) -> some View {
@@ -1336,6 +1658,7 @@ struct ScopePickerSheet: View {
             }
             .padding(.horizontal, FachuanSpacing.sm)
             .padding(.vertical, 7)
+            .frame(height: ScopePickerMetrics.rowHeight)
             .background(
                 isCurrent ? FachuanColor.muted : Color.clear,
                 in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
@@ -1381,6 +1704,10 @@ struct SessionCommandPaletteView: View {
 
     private var items: [SessionCommandItem] { sections.flatMap(\.items) }
 
+    private var paletteQueryTrimmed: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private var highlightedIndex: Int {
         guard !items.isEmpty else { return -1 }
         return min(max(selectedIndex, 0), items.count - 1)
@@ -1394,14 +1721,34 @@ struct SessionCommandPaletteView: View {
                 VStack(spacing: 6) {
                     Spacer()
                     Text("没有匹配的会话、案件或动作")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                    Text("试试案件名、会话标题或动作；按 Esc 返回")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.foreground.opacity(0.85))
                         .multilineTextAlignment(.center)
+                    if paletteQueryTrimmed.isEmpty {
+                        Text("试试案件名、会话标题或动作；按 Esc 返回")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        Text("没有找到「\(paletteQueryTrimmed)」；试试案件名、会话标题或动作，按 Esc 返回")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("清空搜索") {
+                            query = ""
+                            searchFocused = true
+                        }
+                        .buttonStyle(.plain)
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.primary)
+                        .padding(.top, 2)
+                        .help("清空命令搜索（Esc 关闭面板）")
+                        .accessibilityLabel("清空命令搜索")
+                    }
                     Spacer()
                 }
+                .padding(.horizontal, FachuanSpacing.lg)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in

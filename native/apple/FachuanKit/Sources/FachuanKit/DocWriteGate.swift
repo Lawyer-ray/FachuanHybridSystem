@@ -175,6 +175,7 @@ public struct WriteReceipt: Equatable, Sendable, Decodable {
     public var previousSeq: Int?
     public var reason: String
     /// 仅作辅助信息，绝不作为成功依据：HTTP 200 也必须由回执字段自证。
+    /// 由传输层从成功响应补传（`DocApplyHTTPResponse.httpStatus`）；响应体不含此字段。
     public var httpStatus: Int?
 
     public init(
@@ -215,7 +216,26 @@ public struct WriteReceipt: Equatable, Sendable, Decodable {
         mirrorToCanvas = try container.decodeIfPresent(Bool.self, forKey: .mirrorToCanvas) ?? false
         previousSeq = try container.decodeIfPresent(Int.self, forKey: .previousSeq)
         reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        // 响应体没有 http_status：状态码由传输层在构造回执时补传（见下方 extension）。
         httpStatus = nil
+    }
+}
+
+public extension WriteReceipt {
+    /// 从写回响应构造客户端回执：`httpStatus` 来自传输层（非响应体），
+    /// 缺省字段沿用旧口径（mode=disk、wroteDisk ?? applied）。
+    /// 注意：`previous_seq` 尚未由后端写回接口返回，`previousSeq` 保持 nil；
+    /// 后端补字段后再在此透传 `response.previousSeq`。
+    init(response: DocApplyResponse, httpStatus: Int? = nil) {
+        self.init(
+            applied: response.applied,
+            mode: response.mode ?? "disk",
+            wroteDisk: response.wroteDisk ?? response.applied,
+            mirrorToCanvas: response.mirrorToCanvas ?? false,
+            previousSeq: nil,
+            reason: response.reason ?? "",
+            httpStatus: httpStatus
+        )
     }
 }
 

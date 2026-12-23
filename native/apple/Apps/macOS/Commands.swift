@@ -33,6 +33,7 @@ struct FachuanCommands: Commands {
     let settings: SettingsStore
     @FocusedValue(\.fachuanWindowCommands) private var windowCommands
     @FocusedValue(\.fachuanSwitchTab) private var switchTab
+    @Environment(\.openWindow) private var openWindow
 
     /// 显式 init 必须写：结构体含 `private` 的 `@FocusedValue` 属性，合成的 memberwise init 会降为 private。
     init(settings: SettingsStore) {
@@ -52,6 +53,11 @@ struct FachuanCommands: Commands {
                 performNewSession()
             }
             .keyboardShortcut("n", modifiers: .command)
+
+            Button("新建独立办案窗口") {
+                performOpenSecondaryWindow()
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
 
             Button("命令面板") {
                 performOpenCommandPalette()
@@ -138,6 +144,10 @@ struct FachuanCommands: Commands {
             return
         }
         postFallback(.fachuanNewSession)
+    }
+
+    private func performOpenSecondaryWindow() {
+        openWindow(id: "secondary-bot")
     }
 
     private func performOpenCommandPalette() {

@@ -135,6 +135,88 @@ final class SessionFilterTests: XCTestCase {
         XCTAssertFalse(SessionFilter.isRunning(done))
     }
 
+    func testRowStatusPriorityAndNormalization() {
+        XCTAssertEqual(
+            SessionFilter.rowStatus(for: session("a", taskState: nil), runningSessionIds: ["a"]),
+            .running
+        )
+        XCTAssertEqual(
+            SessionFilter.rowStatus(for: session("b", taskState: "succeeded"), pendingSessionIds: ["b"]),
+            .pending
+        )
+        XCTAssertEqual(SessionFilter.rowStatus(for: session("c", taskState: "awaiting_approval")), .pending)
+        XCTAssertEqual(SessionFilter.rowStatus(for: session("d", taskState: " Running ")), .running)
+        XCTAssertEqual(SessionFilter.rowStatus(for: session("g", taskState: "queued")), .pending)
+        XCTAssertEqual(
+            SessionFilter.rowStatus(
+                for: session("e", taskState: nil),
+                pendingSessionIds: ["e"],
+                runningSessionIds: ["e"]
+            ),
+            .pending,
+            "同时命中时待处理优先：审批/提问等待时流仍活跃，必须先让用户看见待处理"
+        )
+        XCTAssertNil(SessionFilter.rowStatus(for: session("f", taskState: "succeeded")))
+        XCTAssertEqual(SessionRowStatus.running.label, "运行中")
+        XCTAssertEqual(SessionRowStatus.pending.label, "待处理")
+        XCTAssertEqual(SessionRowStatus.running.systemImage, "play.circle")
+        XCTAssertEqual(SessionRowStatus.pending.systemImage, "bell.badge")
+    }
+
+    func testCommandPaletteAndQuickFilterShareStatusPriority() {
+        let both = session("both", title: "等待审批的会话", origin: nil, taskState: "running",
+                           updatedAt: "2026-12-20T12:00:00+08:00")
+        let runningOnly = session("run", title: "正在生成的会话", origin: nil, taskState: "running",
+                                  updatedAt: "2026-12-20T11:00:00+08:00")
+        let rows = [both, runningOnly]
+        let pendingIds: Set<String> = ["both"]
+        let runningIds: Set<String> = ["both", "run"]
+
+        // 快捷筛选：同时命中只归「待处理」，两档互斥、计数不重复。
+        XCTAssertEqual(
+            SessionFilter.filter(rows, quickFilter: .pending,
+                                 pendingSessionIds: pendingIds, runningSessionIds: runningIds)
+                .map(\.sessionId),
+            ["both"]
+        )
+        XCTAssertEqual(
+            SessionFilter.filter(rows, quickFilter: .running,
+                                 pendingSessionIds: pendingIds, runningSessionIds: runningIds)
+                .map(\.sessionId),
+            ["run"],
+            "同时命中时只归入待处理，运行中筛选与计数不重复"
+        )
+
+        // 快捷筛选计数（侧栏筛选条 / quickFilterCounts）与 filter 同口径：
+        // 同时命中者只计「待处理」，不在「待处理」「运行中」两档重复计数。
+        let counts = SessionFilter.quickFilterCounts(
+            rows, pendingSessionIds: pendingIds, runningSessionIds: runningIds
+        )
+        XCTAssertEqual(counts[.pending], 1)
+        XCTAssertEqual(counts[.running], 1, "同时命中者只归待处理：运行中计数不再包含 both")
+        XCTAssertEqual(counts[.recent], 2)
+
+        // 命令面板：副标题/图标/搜索词都取同一个 rowStatus，优先级与行内一致。
+        let sections = SessionFilter.commandSections(
+            sessions: rows, scopeOptions: [], selectedScope: .chat,
+            pendingSessionIds: pendingIds, runningSessionIds: runningIds, query: ""
+        )
+        let items = sections.first { $0.group == .pending }?.items ?? []
+        XCTAssertEqual(items.map(\.title), ["等待审批的会话", "正在生成的会话"])
+        XCTAssertEqual(items.first?.subtitle, "待处理")
+        XCTAssertEqual(items.first?.systemImage, "bell.badge")
+        XCTAssertEqual(items.last?.subtitle, "运行中")
+        XCTAssertEqual(items.last?.systemImage, "play.circle")
+        XCTAssertEqual(SessionCommandGroup.pending.title, "待处理与运行中")
+
+        // 搜索词只看当前显示的状态词：同时命中者显示「待处理」，不再以「运行中」命中。
+        let runningQuery = SessionFilter.commandSections(
+            sessions: rows, scopeOptions: [], selectedScope: .chat,
+            pendingSessionIds: pendingIds, runningSessionIds: runningIds, query: "运行中"
+        )
+        XCTAssertEqual(runningQuery.first { $0.group == .pending }?.items.map(\.title), ["正在生成的会话"])
+    }
+
     // MARK: 5. 命令面板：中文过滤 + 分组（无破坏性动作）
 
     func testCommandPaletteChineseFilterGroupingAndNoDestructiveActions() {
@@ -266,6 +348,44 @@ final class SessionFilterTests: XCTestCase {
         XCTAssertNil(state.lastReadUpdatedAt["s2"])
     }
 
+    // MARK: 快捷筛选计数：一次遍历，口径与 filter 一致
+
+    func testQuickFilterCountsMatchFilterForEveryFilter() {
+        let rows = [
+            session("c1", title: "通用咨询"),
+            session("m1", title: "合同会话", origin: "contract", contractId: 5),
+            session("p1", title: "等待审批", taskState: "awaiting_approval"),
+            session("r1", title: "运行中", taskState: "running"),
+            session("r2", title: "运行中（参数）", taskState: "running"),
+            session("archived", title: "已归档"),
+        ]
+        let pinned: Set<String> = ["m1", "archived"]
+        let archived: Set<String> = ["archived"]
+        let pending: Set<String> = ["c1"]
+        let running: Set<String> = ["r1"]
+
+        let counts = SessionFilter.quickFilterCounts(
+            rows, pinnedIDs: pinned, archivedIDs: archived,
+            pendingSessionIds: pending, runningSessionIds: running
+        )
+        for filter in SessionQuickFilter.allCases {
+            let expected = SessionFilter.filter(
+                rows, quickFilter: filter, pinnedIDs: pinned, archivedIDs: archived,
+                pendingSessionIds: pending, runningSessionIds: running
+            ).count
+            XCTAssertEqual(counts[filter], expected, "计数必须与 filter 同口径：\(filter.rawValue)")
+        }
+        XCTAssertEqual(counts[.recent], 5, "已归档会话不计入任何快捷筛选")
+        XCTAssertEqual(counts[.pinned], 1, "已归档的置顶会话不计入置顶")
+        XCTAssertEqual(counts[.pending], 2, "任务状态命中与 ID 命中都计入待处理")
+        XCTAssertEqual(counts[.running], 2)
+    }
+
+    func testQuickFilterCountsEmptySessionsReturnZeroForAllFilters() {
+        let counts = SessionFilter.quickFilterCounts([])
+        XCTAssertEqual(SessionQuickFilter.allCases.map { counts[$0] ?? -1 }, [0, 0, 0, 0])
+    }
+
     // MARK: 7. 兜底通知按窗口令牌过滤
 
     func testWindowNotificationMatchesOnlyTargetToken() {
@@ -285,5 +405,53 @@ final class SessionFilterTests: XCTestCase {
             userInfo: [SessionWindowNotification.windowTokenKey: tokenB.uuidString],
             windowToken: tokenA
         ))
+    }
+
+    // MARK: 8. 分组「显示更多 / 收起」
+
+    func testGroupFoldShowsLimitAndKeepsCollapseExit() {
+        let rows = (1...10).map { session("s\($0)", title: "会话\($0)") }
+
+        let collapsed = SessionFilter.foldingGroup(rows, expanded: false, limit: 8)
+        XCTAssertEqual(collapsed.visible.map(\.sessionId), (1...8).map { "s\($0)" })
+        XCTAssertEqual(collapsed.hiddenCount, 2)
+        XCTAssertTrue(collapsed.isOverflowing)
+
+        let expanded = SessionFilter.foldingGroup(rows, expanded: true, limit: 8)
+        XCTAssertEqual(expanded.visible.map(\.sessionId), rows.map(\.sessionId))
+        XCTAssertEqual(expanded.hiddenCount, 0)
+        XCTAssertTrue(expanded.isOverflowing, "展开后保留「收起」出口")
+
+        // 搜索态强制全展开，但不改调用方的 expanded 状态；视图用 !isSearching 抑制「收起」。
+        let searching = SessionFilter.foldingGroup(rows, expanded: false, isSearching: true, limit: 8)
+        XCTAssertEqual(searching.visible.count, 10)
+        XCTAssertEqual(searching.hiddenCount, 0)
+        XCTAssertTrue(searching.isOverflowing)
+
+        let small = SessionFilter.foldingGroup(Array(rows.prefix(8)), expanded: false, limit: 8)
+        XCTAssertEqual(small.visible.count, 8)
+        XCTAssertEqual(small.hiddenCount, 0)
+        XCTAssertFalse(small.isOverflowing, "未超过上限的组不出现展开/收起按钮")
+    }
+
+    func testGroupExpansionStoreIsLocalPerAccountAndCleansUp() {
+        let suiteName = "SessionFilterTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let storeA = SessionGroupExpansionStore(accountKey: "alice", defaults: defaults) // pragma: allowlist secret
+        let storeB = SessionGroupExpansionStore(accountKey: "bob", defaults: defaults)
+        storeA.save(["contract:5", "case:10"])
+
+        XCTAssertEqual(storeA.load(), ["contract:5", "case:10"])
+        XCTAssertTrue(storeB.load().isEmpty, "展开状态按账号隔离，不跨登录泄漏")
+
+        storeA.save([])
+        XCTAssertTrue(storeA.load().isEmpty)
+        XCTAssertNil(defaults.object(forKey: storeA.storageKey), "全部收起后移除 key，不残留空数组")
+
+        XCTAssertNotEqual(storeA.storageKey,
+                          SessionLocalStore(accountKey: "alice", defaults: defaults).storageKey, // pragma: allowlist secret
+                          "展开状态用独立 key，不改动 SessionLocalState 的 Codable 形状")
     }
 }

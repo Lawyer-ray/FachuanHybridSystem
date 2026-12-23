@@ -40,7 +40,7 @@ final class FachuanServicesProvider: NSObject, @unchecked Sendable {
                     userInfo: ["text": text, "autoSend": false]
                 )
             }
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
         }
     }
 }

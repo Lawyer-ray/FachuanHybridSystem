@@ -99,6 +99,28 @@ final class NetAPIClientTests: XCTestCase {
         }
     }
 
+    func testPostWithStatusReturnsStatusCodeAndKeepsErrorContract() async throws {
+        let store = NetMockTokenStore(access: "ok")
+        NetMockURLProtocol.install { _ in
+            .json(#"{"ok":true}"#, status: 201)
+        }
+        let result: (value: Ping, httpStatus: Int) = try await makeClient(store: store)
+            .postWithStatus("doc-workspace/apply", body: ["selection": "a"])
+        XCTAssertEqual(result.value, Ping(ok: true))
+        XCTAssertEqual(result.httpStatus, 201)
+
+        NetMockURLProtocol.install { _ in
+            .json("conflict", status: 409)
+        }
+        do {
+            let _: (value: Ping, httpStatus: Int) = try await makeClient(store: store)
+                .postWithStatus("doc-workspace/apply", body: ["selection": "a"])
+            XCTFail("expected http error")
+        } catch let error as FachuanAPIError {
+            XCTAssertEqual(error, .http(status: 409, body: "conflict"))
+        }
+    }
+
     func testUploadBuildsMultipartBody() async throws {
         let store = NetMockTokenStore(access: "tok")
         let recorder = NetRequestRecorder()

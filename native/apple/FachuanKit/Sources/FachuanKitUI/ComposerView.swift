@@ -826,6 +826,7 @@ public struct ComposerView: View {
                     } label: {
                         if option.kind == effectiveBackend {
                             Label(option.label, systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(option.label)
                         }
@@ -853,6 +854,7 @@ public struct ComposerView: View {
                 } label: {
                     if selectedModel.isEmpty {
                         Label("默认模型", systemImage: "checkmark")
+                            .labelStyle(.titleAndIcon)
                     } else {
                         Text("默认模型")
                     }
@@ -863,6 +865,7 @@ public struct ComposerView: View {
                     } label: {
                         if selectedModel == model {
                             Label(model, systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(model)
                         }
@@ -891,6 +894,7 @@ public struct ComposerView: View {
                     } label: {
                         if level == selectedThinkingLevel {
                             Label(thinkingLabel(level), systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(thinkingLabel(level))
                         }
@@ -1022,14 +1026,8 @@ public struct ComposerView: View {
         guard let onPasteAttachment else { return }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL?
-                    if let data = item as? Data {
-                        url = URL(dataRepresentation: data, relativeTo: nil)
-                    } else {
-                        url = item as? URL
-                    }
-                    guard let url, url.isFileURL else { return }
+                provider.loadObject(ofClass: NSURL.self) { item, _ in
+                    guard let url = item as? URL, url.isFileURL else { return }
                     let ext = url.pathExtension.lowercased()
                     guard DraftAttachment.allowedExtensions.contains(ext) else { return }
                     let scoped = url.startAccessingSecurityScopedResource()

@@ -134,7 +134,8 @@ public struct BotConversationSlice {
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
-    public var onCancelTask: ((String?) -> Void)?
+    /// C13：顶栏「取消排队」与任务中心同源——返回服务端回执映射后的 `TaskCancelOutcome`。
+    public var onCancelTask: ((String) async -> TaskCancelOutcome)?
     public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
     public var onInsertToDraft: ((String) -> Void)?
     public var onEditAndResend: ((CopilotMessage) -> Void)?
@@ -203,7 +204,7 @@ public struct BotConversationSlice {
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
-        onCancelTask: ((String?) -> Void)? = nil,
+        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
