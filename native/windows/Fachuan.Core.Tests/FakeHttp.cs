@@ -39,6 +39,11 @@ internal sealed class MemoryCredentialStore : ICredentialStore
 internal sealed class FakeCopilotApi : ICopilotApi
 {
     public List<AgentSession> Sessions { get; } = new();
+    private int _listSessionsCalls;
+    public int ListSessionsCalls => Volatile.Read(ref _listSessionsCalls);
+    public Queue<TaskCompletionSource> ListSessionsGates { get; } = new();
+    public Exception? ListSessionsError { get; set; }
+    public List<AgentSession>? ListSessionsResultOverride { get; set; }
     public List<AgentHistoryMessage> History { get; } = new();
     public List<PendingApproval> PendingApprovals { get; } = new();
     public List<PendingQuestion> PendingQuestions { get; } = new();
@@ -54,8 +59,18 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Exception? StreamError { get; set; }
     public Exception? AbortError { get; set; }
 
-    public Task<List<AgentSession>> ListSessionsAsync(string? origin = null, CancellationToken ct = default) =>
-        Task.FromResult(Sessions.ToList());
+    public async Task<List<AgentSession>> ListSessionsAsync(string? origin = null, CancellationToken ct = default)
+    {
+        TaskCompletionSource? gate;
+        lock (ListSessionsGates)
+        {
+            Interlocked.Increment(ref _listSessionsCalls);
+            gate = ListSessionsGates.Count > 0 ? ListSessionsGates.Dequeue() : null;
+        }
+        if (gate != null) await gate.Task.WaitAsync(ct);
+        if (ListSessionsError != null) throw ListSessionsError;
+        return (ListSessionsResultOverride ?? Sessions).ToList();
+    }
 
     /// <summary>When set, CreateSessionAsync returns this SessionId (may be "" to simulate a bad response).</summary>
     public string? CreateSessionIdOverride { get; set; }

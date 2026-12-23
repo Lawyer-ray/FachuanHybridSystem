@@ -46,7 +46,8 @@ public sealed class CopilotStore : IDisposable
     private const int TickFlag = 1, RowsFlag = 2;
     private int _tickFlags;
     private System.Threading.Timer? _tickTimer;
-    private long _sessionsRequest;
+    private long _sessionsQuietRequest;
+    private long _sessionsEpoch; // explicit Load + local Rename/Delete; guards against stale snapshots
     private long _historyRequest;
 
     public event Action<StoreEvent>? Changed;
@@ -346,17 +347,25 @@ public sealed class CopilotStore : IDisposable
     /// <summary>
     /// Best-effort session list refresh (e.g. to pick up the auto-generated title after the first
     /// turn). Never sets LastError / raises Error: a failed refresh must not disturb a just-finished
-    /// answer. Shares _sessionsRequest with LoadSessionsAsync so stale responses are dropped.
+    /// answer. Does not bump _sessionsEpoch, so it can never drop an explicit LoadSessionsAsync;
+    /// an explicit load or local rename/delete drops an in-flight quiet snapshot instead.
     /// </summary>
     public async Task RefreshSessionsQuietAsync(CancellationToken ct = default)
     {
-        var request = Interlocked.Increment(ref _sessionsRequest);
+        long request, epoch;
+        lock (_lock)
+        {
+            request = Interlocked.Increment(ref _sessionsQuietRequest);
+            epoch = Interlocked.Read(ref _sessionsEpoch);
+        }
         try
         {
             var sessions = await _api.ListSessionsAsync(null, ct);
-            if (_disposed || request != Interlocked.Read(ref _sessionsRequest)) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                if (_disposed || request != Interlocked.Read(ref _sessionsQuietRequest) ||
+                    epoch != Interlocked.Read(ref _sessionsEpoch)) return;
                 Sessions = sessions;
             }
             Raise(StoreEvent.Sessions);
@@ -369,13 +378,18 @@ public sealed class CopilotStore : IDisposable
 
     public async Task LoadSessionsAsync(CancellationToken ct = default)
     {
-        var request = Interlocked.Increment(ref _sessionsRequest);
+        long epoch;
+        lock (_lock)
+        {
+            epoch = Interlocked.Increment(ref _sessionsEpoch);
+        }
         try
         {
             var sessions = await _api.ListSessionsAsync(null, ct);
-            if (_disposed || request != Interlocked.Read(ref _sessionsRequest)) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
                 Sessions = sessions;
             }
             Raise(StoreEvent.Sessions);
@@ -598,6 +612,7 @@ public sealed class CopilotStore : IDisposable
             var updated = await _api.RenameSessionAsync(sessionId, title, ct);
             lock (_lock)
             {
+                Interlocked.Increment(ref _sessionsEpoch);
                 for (var i = 0; i < Sessions.Count; i++)
                 {
                     if (Sessions[i].SessionId == sessionId)
@@ -624,6 +639,7 @@ public sealed class CopilotStore : IDisposable
             if (_disposed) return;
             lock (_lock)
             {
+                Interlocked.Increment(ref _sessionsEpoch);
                 Sessions = Sessions.Where(s => s.SessionId != sessionId).ToList();
             }
             if (ActiveSessionId == sessionId)

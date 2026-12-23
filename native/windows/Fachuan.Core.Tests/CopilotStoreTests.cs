@@ -81,6 +81,133 @@ public class CopilotStoreTests
     }
 
     [Fact]
+    public async Task QuietRefresh_Failure_DoesNotSwallowInFlightLoad()
+    {
+        var (store, api, _) = Make();
+        var loadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quietGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ListSessionsGates.Enqueue(loadGate);
+        api.ListSessionsGates.Enqueue(quietGate);
+
+        var load = store.LoadSessionsAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 1);
+        var quiet = store.RefreshSessionsQuietAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 2);
+
+        api.ListSessionsError = FachuanException.Http(500, "quiet list failed");
+        quietGate.TrySetResult();
+        await quiet;
+        Assert.Null(store.LastError);
+        Assert.Empty(store.Sessions);
+
+        api.ListSessionsError = null;
+        api.Sessions.Add(new AgentSession { SessionId = "s-load", Title = "已加载" });
+        loadGate.TrySetResult();
+        await load;
+        Assert.Equal("已加载", Assert.Single(store.Sessions).Title);
+    }
+
+    [Fact]
+    public async Task QuietRefresh_Success_DoesNotSwallowInFlightLoad()
+    {
+        var (store, api, _) = Make();
+        var loadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var quietGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ListSessionsGates.Enqueue(loadGate);
+        api.ListSessionsGates.Enqueue(quietGate);
+
+        var load = store.LoadSessionsAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 1);
+        var quiet = store.RefreshSessionsQuietAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 2);
+
+        api.Sessions.Add(new AgentSession { SessionId = "s-quiet", Title = "quiet" });
+        quietGate.TrySetResult();
+        await quiet;
+        Assert.Equal("quiet", Assert.Single(store.Sessions).Title);
+
+        api.Sessions.Clear();
+        api.Sessions.Add(new AgentSession { SessionId = "s-load", Title = "load" });
+        loadGate.TrySetResult();
+        await load;
+        Assert.Equal("load", Assert.Single(store.Sessions).Title);
+    }
+
+    [Fact]
+    public async Task Rename_WhileQuietInFlight_StaleSnapshotDoesNotOverwrite()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "旧标题" });
+        await store.LoadSessionsAsync();
+
+        var quietGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ListSessionsGates.Enqueue(quietGate);
+        api.ListSessionsResultOverride = new List<AgentSession>
+        {
+            new() { SessionId = "s-1", Title = "旧快照" },
+        };
+        var quiet = store.RefreshSessionsQuietAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 2);
+
+        await store.RenameSessionAsync("s-1", "新标题");
+        Assert.Equal("新标题", Assert.Single(store.Sessions).Title);
+
+        quietGate.TrySetResult();
+        await quiet;
+        Assert.Equal("新标题", Assert.Single(store.Sessions).Title);
+    }
+
+    [Fact]
+    public async Task Load_WhileRenameInFlight_StaleSnapshotDoesNotOverwrite()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1", Title = "旧标题" });
+        await store.LoadSessionsAsync();
+
+        var loadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ListSessionsGates.Enqueue(loadGate);
+        api.ListSessionsResultOverride = new List<AgentSession>
+        {
+            new() { SessionId = "s-1", Title = "旧快照" },
+        };
+        var load = store.LoadSessionsAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 2);
+
+        await store.RenameSessionAsync("s-1", "新标题");
+        Assert.Equal("新标题", Assert.Single(store.Sessions).Title);
+
+        loadGate.TrySetResult();
+        await load;
+        Assert.Equal("新标题", Assert.Single(store.Sessions).Title);
+    }
+
+    [Fact]
+    public async Task Delete_WhileQuietInFlight_StaleSnapshotDoesNotResurrect()
+    {
+        var (store, api, _) = Make();
+        api.Sessions.Add(new AgentSession { SessionId = "s-1" });
+        api.Sessions.Add(new AgentSession { SessionId = "s-2" });
+        await store.LoadSessionsAsync();
+
+        var quietGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        api.ListSessionsGates.Enqueue(quietGate);
+        api.ListSessionsResultOverride = new List<AgentSession>
+        {
+            new() { SessionId = "s-1" },
+            new() { SessionId = "s-2" },
+        };
+        var quiet = store.RefreshSessionsQuietAsync();
+        await WaitUntil(() => api.ListSessionsCalls == 2);
+
+        await store.DeleteSessionAsync("s-1");
+        Assert.Equal("s-2", Assert.Single(store.Sessions).SessionId);
+
+        quietGate.TrySetResult();
+        await quiet;
+        Assert.Equal("s-2", Assert.Single(store.Sessions).SessionId);
+    }
+
+    [Fact]
     public async Task SelectSessionLoadsHistoryAsBubbles()
     {
         var (store, api, _) = Make();
