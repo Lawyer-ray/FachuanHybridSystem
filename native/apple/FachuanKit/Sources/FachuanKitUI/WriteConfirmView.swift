@@ -9,15 +9,22 @@ public struct WriteConfirmView: View {
     public let model: WriteConfirmModel
     public let onConfirm: () -> Void
     public let onCancel: (() -> Void)?
+    /// C5：写回结果未确认时由宿主注入的「重新打开成果区核对」动作；默认 nil（预览与单测保持可用）。
+    public let onReopenWorkspace: (() -> Void)?
+    @State private var showReceipt = false
+    @State private var copiedReceipt = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     public init(
         model: WriteConfirmModel,
         onConfirm: @escaping () -> Void = {},
-        onCancel: (() -> Void)? = nil
+        onCancel: (() -> Void)? = nil,
+        onReopenWorkspace: (() -> Void)? = nil
     ) {
         self.model = model
         self.onConfirm = onConfirm
         self.onCancel = onCancel
+        self.onReopenWorkspace = onReopenWorkspace
     }
 
     public var body: some View {
@@ -76,11 +83,24 @@ public struct WriteConfirmView: View {
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
         } else if model.requiresReopen {
-            Text("本次提交结果尚未确认落盘；请关闭后重新打开成果区核对，再发起新的写回。")
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.statusYellowFg)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("writeConfirm.requiresReopen")
+            HStack(alignment: .center, spacing: FachuanSpacing.sm) {
+                Text("本次提交结果尚未确认落盘，确认键已锁定。")
+                    .font(FachuanType.small)
+                    .foregroundStyle(FachuanColor.statusYellowFg)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("writeConfirm.requiresReopen")
+                Spacer(minLength: 0)
+                if let onReopenWorkspace {
+                    Button("重新打开成果区核对") { onReopenWorkspace() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("writeConfirm.reopenWorkspace")
+                        .help("关闭面板、清除错误并重新打开成果区定位到该文件")
+                }
+            }
+            .padding(FachuanSpacing.sm)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         }
         if let notice = model.outcomeNotice?.trimmingCharacters(in: .whitespacesAndNewlines), !notice.isEmpty {
             HStack(alignment: .top, spacing: FachuanSpacing.xs) {
@@ -118,6 +138,10 @@ public struct WriteConfirmView: View {
             detailRow("影响编辑器", model.editorImpactText)
             Divider().overlay(FachuanColor.border)
             detailRow("能否恢复", model.recoverabilityText)
+            if model.receipt != nil {
+                Divider().overlay(FachuanColor.border)
+                receiptSection
+            }
         }
         .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         .overlay(
@@ -127,12 +151,69 @@ public struct WriteConfirmView: View {
         .accessibilityIdentifier("writeConfirm.details")
     }
 
+    private var receiptSection: some View {
+        DisclosureGroup("回执详情", isExpanded: $showReceipt) {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(model.receiptDetailRows.enumerated()), id: \.offset) { item in
+                    if item.offset > 0 {
+                        Divider().overlay(FachuanColor.border)
+                    }
+                    detailRow(item.element.label, item.element.value)
+                }
+                Text("HTTP 状态仅作辅助信息；成功与否以回执字段为准。")
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, FachuanSpacing.sm)
+                    .padding(.bottom, FachuanSpacing.xs)
+                HStack(spacing: FachuanSpacing.sm) {
+                    if model.receiptIsClientOnly {
+                        Text("客户端记录：未收到服务端回执")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    Spacer(minLength: 0)
+                    if let copyText = model.receiptCopyText {
+                        Button(copiedReceipt ? "已复制" : "复制回执") {
+                            copyReceipt(copyText)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("writeConfirm.copyReceipt")
+                        .help("复制回执字段（不含范围/文件名）；原因字段保留服务端原文（折叠空白、截断 200 字）")
+                    }
+                }
+                .padding(.horizontal, FachuanSpacing.sm)
+                .padding(.bottom, FachuanSpacing.sm)
+            }
+            .padding(.top, FachuanSpacing.xs)
+        }
+        .padding(.horizontal, FachuanSpacing.sm)
+        .padding(.vertical, FachuanSpacing.sm)
+        .accessibilityIdentifier("writeConfirm.receiptDetails")
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
+        }
+    }
+
+    private func copyReceipt(_ text: String) {
+        fachuanCopyReceipt(text)
+        copiedReceipt = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            copiedReceipt = false
+        }
+    }
+
     private func detailRow(_ label: String, _ value: String) -> some View {
         HStack(alignment: .top, spacing: FachuanSpacing.sm) {
             Text(label)
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
-                .frame(minWidth: 72, alignment: .leading)
+                .frame(minWidth: 88, alignment: .leading)
             Text(value)
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.foreground)

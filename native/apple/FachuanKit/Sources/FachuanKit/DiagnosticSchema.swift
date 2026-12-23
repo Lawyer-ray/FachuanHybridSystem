@@ -44,8 +44,8 @@ public struct DiagnosticEventSpec: Equatable, Sendable {
 
 /// 封闭诊断事件枚举：rawValue 即事件码，也是诊断导出 JSON 中 `event` 字段的编码形状。
 ///
-/// 共 38 个事件 = 既有 37 个生产事件（W05-06 实测清单）+ 新增
-/// `keychain_legacy_migration_failed`（PR-8 B 的 Keychain 旧 account 迁移失败，无 metadata）。
+/// 共 47 个事件：既有生产事件清单（W05-06 实测）+ 后续 PR-8 / W25-01 / W40-06 新增。
+/// 任何新增事件都必须同步更新 `DiagnosticRedactionTests` 的 `allCases.count`。
 public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
     // 网络 / 鉴权
     case api_401_refresh_retry
@@ -71,6 +71,8 @@ public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
     case global_hotkey_registered
     case global_hotkey_handler_failed
     case global_hotkey_register_failed
+    case global_hotkey_conflict
+    case global_hotkey_blocked_by_system
     case biometric_relock_account_changed
     case biometric_lock_engaged
     case biometric_unlock_succeeded
@@ -134,9 +136,26 @@ public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
                 "bytes": .integer(min: 0, max: 1_000_000_000),
             ])
         case .global_hotkey_registered:
+            return .init(category: .ecosystem, keys: [
+                "shortcut": .enumeration(["option+space"]),
+                "symbolic_conflict": .boolean,
+                "symbolic_probe_available": .boolean,
+            ])
+        case .global_hotkey_conflict:
+            return .init(category: .ecosystem, keys: [
+                "shortcut": .enumeration(["option+space"]),
+                "status": .integer(min: -100_000, max: 100_000),
+                "symbolic_conflict": .boolean,
+            ])
+        case .global_hotkey_blocked_by_system:
             return .init(category: .ecosystem, keys: ["shortcut": .enumeration(["option+space"])])
-        case .global_hotkey_handler_failed, .global_hotkey_register_failed:
+        case .global_hotkey_handler_failed:
             return .init(category: .ecosystem, keys: ["status": .integer(min: -100_000, max: 100_000)])
+        case .global_hotkey_register_failed:
+            return .init(category: .ecosystem, keys: [
+                "shortcut": .enumeration(["option+space"]),
+                "status": .integer(min: -100_000, max: 100_000),
+            ])
         case .biometric_relock_account_changed, .biometric_unlock_succeeded, .biometric_unavailable:
             return .init(category: .security)
         case .biometric_lock_engaged:

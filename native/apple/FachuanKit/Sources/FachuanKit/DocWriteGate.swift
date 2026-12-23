@@ -603,6 +603,42 @@ public struct SnapshotTimelineModel: Equatable, Sendable {
         next.recoverySeq = receipt.previousSeq > 0 ? receipt.previousSeq : nil
         return next
     }
+
+    /// 刷新时间线后的状态合并（写回/手动刷新共用）：
+    /// 1) 只有「此前在跟最新版」（currentSeq == 旧最新）且服务端出现更大 seq 时才把 currentSeq 推进到新最新；
+    ///    恢复回执把 currentSeq 指向旧版（≠ max）时绝不推进——留底版不是当前版。
+    /// 2) 用户没手选旧版本（selectedSeq 为 nil 或正指向旧 current）时，选中跟到新的当前版；
+    ///    手选了别的旧版就保留用户的选择。
+    /// 3) 选中项已不在新列表 → 清空；选中项发生变化 → 丢弃旧对照，避免摘要错配。
+    public func applyingReload(_ items: [SnapshotMetadata]) -> SnapshotTimelineModel {
+        let oldNewest = newestSeq
+        let oldCurrent = currentSeq
+        let oldSelected = selectedSeq
+        guard !items.isEmpty else {
+            return SnapshotTimelineModel(snapshots: [], recoverySeq: recoverySeq, lastRestore: lastRestore)
+        }
+        var next = SnapshotTimelineModel(
+            snapshots: items,
+            currentSeq: oldCurrent,
+            recoverySeq: recoverySeq,
+            selectedSeq: oldSelected,
+            compare: compare,
+            lastRestore: lastRestore
+        )
+        if let oldNewest, oldCurrent == oldNewest, let newNewest = next.newestSeq, newNewest > oldNewest {
+            next.currentSeq = newNewest
+            if oldSelected == nil || oldSelected == oldNewest {
+                next.selectedSeq = newNewest
+            }
+        }
+        if let selected = next.selectedSeq, next.snapshot(for: selected) == nil {
+            next.selectedSeq = nil
+        }
+        if next.selectedSeq != oldSelected {
+            next.compare = nil
+        }
+        return next
+    }
 }
 
 // MARK: - 画布 ack 策略
@@ -720,6 +756,10 @@ public struct WriteConfirmModel: Equatable, Sendable {
     public var outcomeNotice: String?
     /// 已提交过但未确认落盘，或结果未知：锁住确认键，避免对同一批修订盲重发。
     public var requiresReopen: Bool
+    /// 最近一次提交的回执（只读展示；不参与门禁/成功判定）。
+    public var receipt: WriteReceipt?
+    /// true 表示这条回执由客户端补记（未收到服务端回执），不能当作服务端原文。
+    public var receiptIsClientOnly: Bool
 
     public init(
         preflight: WritePreflight,
@@ -731,7 +771,9 @@ public struct WriteConfirmModel: Equatable, Sendable {
         restoreNote: String? = nil,
         isSubmitting: Bool = false,
         outcomeNotice: String? = nil,
-        requiresReopen: Bool = false
+        requiresReopen: Bool = false,
+        receipt: WriteReceipt? = nil,
+        receiptIsClientOnly: Bool = false
     ) {
         self.preflight = preflight
         self.settings = settings
@@ -743,6 +785,8 @@ public struct WriteConfirmModel: Equatable, Sendable {
         self.isSubmitting = isSubmitting
         self.outcomeNotice = outcomeNotice
         self.requiresReopen = requiresReopen
+        self.receipt = receipt
+        self.receiptIsClientOnly = receiptIsClientOnly
     }
 
     private static func defaultOriginalVersion(_ baseMtime: Double?) -> String {
@@ -808,6 +852,76 @@ public struct WriteConfirmModel: Equatable, Sendable {
         return canRestore
             ? "可恢复：恢复前会先留存当前稿，可用 previous_seq 再次恢复。"
             : "不可恢复：缺少并发保护或可恢复版本。"
+    }
+
+    /// 回执详情固定 7 行：缺失字段显示「未采集」；客户端补记不推断写盘结果。
+    public var receiptDetailRows: [(label: String, value: String)] {
+        guard let receipt else { return [] }
+        if receiptIsClientOnly {
+            return [
+                (label: "结论", value: "未确认（未收到服务端回执）"),
+                (label: "模式", value: "未确认"),
+                (label: "写盘", value: "未确认"),
+                (label: "画布镜像", value: "未确认"),
+                (label: "上一版本", value: "未采集"),
+                (label: "HTTP 状态", value: receipt.httpStatus.map { String($0) } ?? "未采集"),
+                (label: "原因", value: Self.receiptReasonText(receipt.reason)),
+            ]
+        }
+        return [
+            (label: "结论", value: receipt.applied ? "是（applied=true）" : "否（applied=false）"),
+            (label: "模式", value: Self.receiptModeText(receipt.mode)),
+            (label: "写盘", value: receipt.wroteDisk ? "是（wroteDisk=true）" : "否（wroteDisk=false）"),
+            (label: "画布镜像", value: receipt.mirrorToCanvas ? "是（mirrorToCanvas=true）" : "否（mirrorToCanvas=false）"),
+            (label: "上一版本", value: receipt.previousSeq.map { String($0) } ?? "未采集"),
+            (label: "HTTP 状态", value: receipt.httpStatus.map { String($0) } ?? "未采集"),
+            (label: "原因", value: Self.receiptReasonText(receipt.reason)),
+        ]
+    }
+
+    /// 复制回执只带固定字段，不带 scope / filename / subpath 等案件路径。
+    public var receiptCopyText: String? {
+        guard let receipt else { return nil }
+        let header = receiptIsClientOnly
+            ? "法穿写回回执（客户端记录，不作为成功判定）"
+            : "法穿写回回执（只读展示，不作为成功判定）"
+        let rows: [(key: String, value: String)]
+        if receiptIsClientOnly {
+            rows = [
+                (key: "applied", value: "未确认"),
+                (key: "mode", value: "未确认"),
+                (key: "wroteDisk", value: "未确认"),
+                (key: "mirrorToCanvas", value: "未确认"),
+                (key: "previousSeq", value: "未采集"),
+                (key: "httpStatus", value: receipt.httpStatus.map { String($0) } ?? "未采集"),
+                (key: "reason", value: Self.receiptReasonText(receipt.reason)),
+            ]
+        } else {
+            rows = [
+                (key: "applied", value: receipt.applied ? "true" : "false"),
+                (key: "mode", value: Self.receiptModeText(receipt.mode)),
+                (key: "wroteDisk", value: receipt.wroteDisk ? "true" : "false"),
+                (key: "mirrorToCanvas", value: receipt.mirrorToCanvas ? "true" : "false"),
+                (key: "previousSeq", value: receipt.previousSeq.map { String($0) } ?? "未采集"),
+                (key: "httpStatus", value: receipt.httpStatus.map { String($0) } ?? "未采集"),
+                (key: "reason", value: Self.receiptReasonText(receipt.reason)),
+            ]
+        }
+        return ([header] + rows.map { "\($0.key): \($0.value)" }).joined(separator: "\n")
+    }
+
+    private static func receiptModeText(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "—" : trimmed
+    }
+
+    /// 控制字符（含 `\n`/`\t`）先替换为空格再折叠空白，避免英文/中文词粘连。
+    private static func receiptReasonText(_ raw: String) -> String {
+        let cleaned = raw.components(separatedBy: .controlCharacters).joined(separator: " ")
+        let collapsed = cleaned.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !collapsed.isEmpty else { return "—" }
+        if collapsed.count <= 200 { return collapsed }
+        return String(collapsed.prefix(200)) + "…"
     }
 
     public var confirmButtonTitle: String {

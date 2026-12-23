@@ -4,6 +4,21 @@ import Testing
 @testable import FachuanKit
 @testable import FachuanKitUI
 
+private final class KeyReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
 @Suite("Apple 客户端最佳实践升级验证")
 struct BestPracticesUpgradeTests {
     // MARK: - 1. 加密 SQLite 离线缓存
@@ -65,6 +80,52 @@ struct BestPracticesUpgradeTests {
         await store.deleteSession("sess-1", for: accountA)
         #expect(await store.loadHistory(sessionId: "sess-1", for: accountA) == nil)
         await store.clear(for: accountA)
+        #expect(await store.loadSessions(for: accountA) == nil)
+    }
+
+    // MARK: - 1b. 密钥生命周期：可零化容器 + 屏锁驱逐 + 销毁闭环
+
+    @Test("密钥生命周期：SecureKeyBox 零化、evictKey 仅驱逐内存密钥、destroyKey 删文件与内存密钥")
+    func keyLifecycleEvictionAndDestruction() async throws {
+        // 可零化容器：wipe() 后字节全零，deinit 兜底
+        let raw = SymmetricKey(size: .bits256)
+        let box = SecureKeyBox(raw)
+        #expect(!box.isWiped)
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) } == raw.withUnsafeBytes { Array($0) })
+        box.wipe()
+        #expect(box.isWiped)
+        // 擦除后缓冲区已释放/清零：原 32 字节密钥不可恢复（空或全零）。
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) }.allSatisfy { $0 == 0 })
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) } != raw.withUnsafeBytes { Array($0) })
+
+        let dir = URL.temporaryDirectory.appending(path: "fachuan-key-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keyA = SymmetricKey(size: .bits256)
+        let accountA = AccountNamespace(apiURL: URL(string: "https://cache.test/api/v1")!, userID: 303)
+        let counter = KeyReadCounter()
+        let store = EncryptedSQLiteCacheStore(directory: dir) { _, _ in
+            counter.bump()
+            return keyA
+        }
+
+        let title = "虚构样例-屏锁驱逐与销毁"
+        let session = AgentSession(sessionId: "sess-evict", title: title, agentKind: "pi", origin: "case", caseId: 9)
+        await store.saveSessions([session], for: accountA)
+        #expect(counter.value == 1)
+        #expect(await store.loadSessions(for: accountA)?.first?.title == title)
+        #expect(counter.value == 1, "未驱逐前命中内存密钥缓存")
+
+        // 屏锁/退后台：只驱逐内存密钥，磁盘密文仍可解密（解锁后透明重取）
+        await store.evictKey(for: accountA)
+        let reloaded = await store.loadSessions(for: accountA)
+        #expect(counter.value == 2, "驱逐后必须重新向 Keychain/Provider 取密钥")
+        #expect(reloaded?.first?.title == title, "驱逐内存密钥不得丢失磁盘密文")
+
+        // 销毁闭环：删密文文件 + 擦内存密钥，再读返回 nil
+        let db = dir.appending(path: "\(accountA.identifier).sqlite")
+        #expect(FileManager.default.fileExists(atPath: db.path))
+        await store.destroyKey(for: accountA)
+        #expect(!FileManager.default.fileExists(atPath: db.path))
         #expect(await store.loadSessions(for: accountA) == nil)
     }
 
@@ -201,6 +262,22 @@ struct BestPracticesUpgradeTests {
         #expect(newer == .updateAvailable(current: "1.2.0", release: newerRelease))
     }
 
+    @Test("更新结果文案映射与 AppVersionInfo 版本展示（缺值不伪装成 1.0）")
+    func updateResultPresentationAndVersionInfo() {
+        let release = AppReleaseInfo(version: "1.3.0")
+        #expect(AppUpdateCheckResult.upToDate(current: "1.2.0").summaryText == "已是最新版本（v1.2.0）")
+        #expect(AppUpdateCheckResult.updateAvailable(current: "1.2.0", release: release).summaryText == "发现新版本 v1.3.0")
+        let failed = AppUpdateCheckResult.unavailable(reason: "无法连接更新服务")
+        #expect(failed.summaryText == "无法连接更新服务")
+        #expect(failed.failureReason == "无法连接更新服务")
+        #expect(AppUpdateCheckResult.upToDate(current: "1.2.0").failureReason == nil)
+
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "45").displayText == "v1.2.3 (45)")
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "45").diagnosticVersion == "1.2.3")
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "").displayText == "v1.2.3")
+        #expect(AppVersionInfo(shortVersion: "", build: "45").displayText == "—")
+    }
+
     @Test("BotChatConfiguration 领域切片构造与 BotChatView 绑定")
     @MainActor
     func botChatConfigurationAssembly() {
@@ -283,5 +360,13 @@ struct BestPracticesUpgradeTests {
             onNetworkDismiss: {}
         )
         #expect(banner.networkStatus?.kind == .cachedOnly)
+    }
+
+    // MARK: - 窗口命令双门控默认值
+
+    @Test("窗口命令上下文与任务中心切片默认激活，既有构造不破")
+    func windowCommandGateDefaultsToActive() {
+        #expect(SessionCommandContext().isActive)
+        #expect(BotTaskCenterSlice().isActive)
     }
 }

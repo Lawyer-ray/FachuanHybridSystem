@@ -77,7 +77,10 @@ public struct SnapshotTimelineView: View {
                 }
                 VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                     ForEach(timeline.snapshots) { snapshot in
-                        row(snapshot)
+                        // 每分钟重算相对时间（行本身无内部 @State，销毁重建不丢状态）。
+                        TimelineView(.everyMinute) { context in
+                            row(snapshot, now: context.date)
+                        }
                     }
                 }
             }
@@ -139,7 +142,7 @@ public struct SnapshotTimelineView: View {
         }
     }
 
-    private func row(_ snapshot: SnapshotMetadata) -> some View {
+    private func row(_ snapshot: SnapshotMetadata, now: Date) -> some View {
         let selected = timeline.selectedSeq == snapshot.seq
         let plan = timeline.restorePlan(for: snapshot.seq, concurrencyProtected: state.concurrencyProtected)
         let isCurrent = timeline.currentSeq == snapshot.seq
@@ -158,10 +161,13 @@ public struct SnapshotTimelineView: View {
                 }
                 Spacer(minLength: 0)
                 if !snapshot.createdAt.isEmpty {
-                    Text(String(snapshot.createdAt.prefix(16)).replacingOccurrences(of: "T", with: " "))
+                    Text(fachuanRelativeDate(snapshot.createdAt, now: now))
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
+                        .lineLimit(1)
+                        .help(fachuanAbsoluteDate(snapshot.createdAt))
+                        .accessibilityIdentifier("snapshot.createdAt.\(snapshot.seq)")
                 }
             }
             Text(snapshot.summaryText)

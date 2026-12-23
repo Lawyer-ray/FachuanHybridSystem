@@ -3,7 +3,7 @@ import XCTest
 
 final class DiagnosticRedactionTests: XCTestCase {
     func testRegistryIsClosedAndAllKeysAreValidIdentifiers() {
-        XCTAssertEqual(DiagnosticEvent.allCases.count, 45)
+        XCTAssertEqual(DiagnosticEvent.allCases.count, 47)
         for event in DiagnosticEvent.allCases {
             for key in event.spec.keys.keys {
                 XCTAssertTrue(DiagnosticSchema.isValidKeyName(key), "\(event.rawValue) 的键 \(key) 不合规")
@@ -98,6 +98,35 @@ final class DiagnosticRedactionTests: XCTestCase {
         )
         XCTAssertTrue(unregistered.metadata.isEmpty, "未注册键必须整条丢弃")
         XCTAssertEqual(unregistered.droppedKeys, 3)
+    }
+
+    /// W40-06：热键冲突 / 系统限制事件进入封闭注册表，且注册事件新增的布尔键被接受。
+    func testHotKeyV2EventsAreRegistered() {
+        let registered = DiagnosticRedaction.sanitize([
+            "shortcut": "option+space",
+            "symbolic_conflict": "true",
+            "symbolic_probe_available": "false",
+        ], for: .global_hotkey_registered)
+        XCTAssertEqual(registered.metadata, [
+            "shortcut": "option+space",
+            "symbolic_conflict": "true",
+            "symbolic_probe_available": "false",
+        ])
+        XCTAssertEqual(registered.droppedKeys, 0)
+
+        let conflict = DiagnosticRedaction.sanitize([
+            "shortcut": "option+space", "status": "-9878", "symbolic_conflict": "false",
+        ], for: .global_hotkey_conflict)
+        XCTAssertEqual(conflict.metadata, [
+            "shortcut": "option+space", "status": "-9878", "symbolic_conflict": "false",
+        ])
+
+        let blocked = DiagnosticRedaction.sanitize(
+            ["shortcut": "option+space", "os": "Version 15.0"],
+            for: .global_hotkey_blocked_by_system
+        )
+        XCTAssertEqual(blocked.metadata, ["shortcut": "option+space"])
+        XCTAssertEqual(blocked.droppedKeys, 1)
     }
 
     func testEntriesWithNoMetadataDropEverything() {

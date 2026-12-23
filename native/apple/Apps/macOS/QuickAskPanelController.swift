@@ -89,8 +89,18 @@ private struct QuickAskPanelView: View {
     @Bindable var model: AppModel
     let onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     @State private var prompt = ""
     @FocusState private var isFocused: Bool
+
+    private var chrome: FachuanChromePlan {
+        FachuanMaterial.panelChrome(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: colorSchemeContrast == .increased
+        )
+    }
 
     private var canDirectSend: Bool {
         guard let store = model.store else { return false }
@@ -114,7 +124,7 @@ private struct QuickAskPanelView: View {
                     .font(FachuanType.lead)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer()
-                Text("⌥Space / Esc 关闭")
+                Text(GlobalHotKeyManager.shared.status.registration == .active ? "⌥Space / Esc 关闭" : "Esc 关闭")
                     .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
@@ -131,7 +141,7 @@ private struct QuickAskPanelView: View {
                     .lineLimit(2...5)
                     .focused($isFocused)
                     .padding(10)
-                    .background(FachuanColor.card.opacity(0.85), in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+                    .background(FachuanColor.card.opacity(reduceTransparency ? 1 : 0.85), in: RoundedRectangle(cornerRadius: FachuanRadius.card))
                     .overlay(
                         RoundedRectangle(cornerRadius: FachuanRadius.card)
                             .stroke(FachuanColor.border, lineWidth: 1)
@@ -169,11 +179,21 @@ private struct QuickAskPanelView: View {
         }
         .padding(14)
         .frame(width: 580)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FachuanRadius.panel + 2))
-        .overlay(
+        .background {
+            let shape = RoundedRectangle(cornerRadius: FachuanRadius.panel + 2)
+            if chrome.usesMaterial {
+                shape.fill(.ultraThinMaterial)
+            } else {
+                shape.fill(FachuanColor.card)
+            }
+        }
+        .overlay {
             RoundedRectangle(cornerRadius: FachuanRadius.panel + 2)
-                .stroke(FachuanColor.border.opacity(0.8), lineWidth: 1)
-        )
+                .stroke(
+                    chrome.usesStrongBorder ? FachuanColor.borderStrong : FachuanColor.border.opacity(chrome.borderOpacity),
+                    lineWidth: chrome.borderWidth
+                )
+        }
         .onAppear { isFocused = true }
         .onExitCommand { onDismiss() }
     }

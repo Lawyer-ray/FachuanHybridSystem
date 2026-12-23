@@ -124,6 +124,7 @@ final class MotionGuardTests: XCTestCase {
         XCTAssertEqual(everyMinute, [
             "EvidencePreviewView.swift": 1,
             "LoginScene.swift": 1,
-        ], "分钟级换光是日历时钟，不按 Reduce Motion 冻结；EvidencePreviewView 的核验相对时间同为信息时钟")
+            "SnapshotTimelineView.swift": 1,
+        ], "分钟级换光是日历时钟，不按 Reduce Motion 冻结；EvidencePreviewView 的核验相对时间与 SnapshotTimelineView 的版本相对时间同为信息时钟")
     }
 }

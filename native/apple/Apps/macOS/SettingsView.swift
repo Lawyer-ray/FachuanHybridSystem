@@ -16,11 +16,13 @@ struct SettingsView: View {
     @State private var showClearCacheConfirm = false
     @State private var showWriteBackConfirm = false
     @State private var permissions = SettingsPermissionMonitor()
-    @State private var updateStatusText: String?
+    @State private var updateResult: AppUpdateCheckResult?
     @State private var isCheckingUpdate = false
     @State private var diagnosticNotice: String?
     @State private var settingsNotice: String?
     @State private var showResetConfirmation = false
+    @State private var showLockOffConfirm = false
+    @State private var showBiometricOffConfirm = false
 
     var body: some View {
         Form {
@@ -58,6 +60,8 @@ struct SettingsView: View {
                     Text("深色").tag("dark")
                 }
                 .pickerStyle(.segmented)
+                // 主窗关闭、只剩设置窗时也要立即生效（AppRootView 的 onChange 此时不会触发）。
+                .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
 
                 HStack {
                     Stepper(value: $settings.textScale, in: FachuanTextScale.range, step: FachuanTextScale.step) {
@@ -73,6 +77,7 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
 
                 Toggle("启用全局热键 ⌥Space 唤出悬浮速问窗", isOn: $settings.globalHotKeyEnabled)
+                hotKeyStatusRow
                 Text("在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -99,19 +104,61 @@ struct SettingsView: View {
                             await permissions.refresh()
                         }
                     }
-                Toggle("切出窗口时自动遮挡内容", isOn: $settings.lockOnInactive)
-                Text("关闭后便于双屏对照 Word / PDF；系统锁屏时仍会自动遮挡。")
+                Toggle("切到其他应用时遮挡窗口内容", isOn: Binding(
+                    get: { settings.lockOnInactive },
+                    set: { newValue in
+                        if !newValue && settings.lockOnInactive {
+                            showLockOffConfirm = true
+                        } else {
+                            settings.lockOnInactive = newValue
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("settings.lockOnInactive")
+                .accessibilityHint("开启后，切到其他应用时自动遮住窗口内容；系统锁屏时始终遮挡。")
+                .alert("关闭切到其他应用时遮挡？", isPresented: $showLockOffConfirm) {
+                    Button("取消", role: .cancel) {}
+                    Button("关闭遮挡", role: .destructive) {
+                        settings.lockOnInactive = false
+                    }
+                } message: {
+                    Text("关闭后，切到其他应用时窗口内容会保持可见，便于双屏对照 Word / PDF。系统锁屏时仍会遮挡；已开启的 Touch ID 锁定不受影响。")
+                }
+                Text("开启后，切到其他应用时自动遮住窗口内容（如在 Word / PDF 上双屏对照时）。系统锁屏时始终遮挡；默认关闭。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Toggle("启用 Touch ID / 系统口令解锁", isOn: $settings.biometricLockEnabled)
+                Toggle("启用 Touch ID / 系统口令锁定", isOn: Binding(
+                    get: { settings.biometricLockEnabled },
+                    set: { newValue in
+                        if !newValue && settings.biometricLockEnabled {
+                            showBiometricOffConfirm = true
+                        } else {
+                            settings.biometricLockEnabled = newValue
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("settings.biometricLockEnabled")
+                .accessibilityHint("关闭后，离开应用返回或系统锁屏时将不再要求验证。")
+                .alert("关闭 Touch ID / 系统口令锁定？", isPresented: $showBiometricOffConfirm) {
+                    Button("取消", role: .cancel) {}
+                    Button("关闭锁定", role: .destructive) {
+                        settings.biometricLockEnabled = false
+                        model.biometricLock.reset()
+                    }
+                } message: {
+                    Text("关闭后，离开应用返回或系统锁屏时将不再要求验证，案件内容可直接查看。可随时在此重新开启。")
+                }
                 if settings.biometricLockEnabled {
-                    Picker("锁屏/切后台锁定超时", selection: $settings.biometricLockTimeoutMinutes) {
-                        Text("立即锁定").tag(0)
+                    Picker("离开应用后重新解锁的等待时间", selection: $settings.biometricLockTimeoutMinutes) {
+                        Text("返回时立即验证").tag(0)
                         Text("1 分钟").tag(1)
                         Text("5 分钟").tag(5)
                         Text("15 分钟").tag(15)
                     }
+                    Text("离开应用再返回时，若离开时间超过该时间，需要解锁；系统锁屏会立即锁定，不受此时间影响。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Toggle("允许 Spotlight 索引会话标题", isOn: $settings.spotlightIndexingEnabled)
@@ -180,6 +227,16 @@ struct SettingsView: View {
 
             Section("版本与脱敏诊断") {
                 Toggle("自动检查更新", isOn: $settings.autoCheckUpdates)
+                LabeledContent("当前版本") {
+                    Text(AppVersionInfo.current.displayText)
+                        .monospacedDigit()
+                }
+                .accessibilityIdentifier("settings.update.currentVersion")
+                LabeledContent("上次检查") {
+                    Text(lastCheckedText)
+                        .monospacedDigit()
+                }
+                .accessibilityIdentifier("settings.update.lastChecked")
                 HStack {
                     Button("检查新版本") {
                         Task { await checkUpdates() }
@@ -187,11 +244,10 @@ struct SettingsView: View {
                     .disabled(isCheckingUpdate)
                     if isCheckingUpdate {
                         ProgressView().controlSize(.small)
-                    } else if let updateStatusText {
-                        Text(updateStatusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                     }
+                }
+                if let updateResult {
+                    updateResultRow(updateResult)
                 }
                 HStack {
                     Button("导出脱敏诊断包…") {
@@ -236,6 +292,9 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 480, minHeight: 520)
+        .onAppear {
+            GlobalHotKeyManager.shared.recheck(enabled: settings.globalHotKeyEnabled)
+        }
         .task { await permissions.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await permissions.refresh() }
@@ -332,13 +391,136 @@ struct SettingsView: View {
     }
 
     private var hotKeyDetail: String {
-        switch GlobalHotKeyManager.shared.registrationState {
+        switch GlobalHotKeyManager.shared.status.registration {
         case .disabled:
             return "⌥Space 唤出悬浮速问窗（当前关闭）。"
-        case .registered:
+        case .active:
             return "⌥Space 已注册，可在任意应用上唤出悬浮速问窗。"
+        case .registrationConflict:
+            return "⌥Space 注册冲突（错误码 -9878）：可能本应用重复注册，或与其他应用同时使用了系统独占注册；可重试注册或查看下方热键状态。"
         case let .failed(status):
-            return "⌥Space 注册失败（错误码 \(status)），可能被其他应用占用；可重试或检查系统键盘快捷键。"
+            return "⌥Space 注册失败（错误码 \(status)）；可重试或检查系统键盘快捷键。"
+        case .blockedBySystem:
+            return "当前 macOS 版本限制沙盒应用使用仅 Option 的组合键，请升级系统后重试。"
+        }
+    }
+
+    // MARK: - 全局热键状态行
+
+    @ViewBuilder
+    private var hotKeyStatusRow: some View {
+        let status = GlobalHotKeyManager.shared.status
+        let lastCheckedAt = GlobalHotKeyManager.shared.lastCheckedAt
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Image(systemName: hotKeyStatusSymbol(status))
+                        .foregroundStyle(hotKeyStatusColor(status))
+                        .accessibilityHidden(true)
+                    Text(hotKeyStatusTitle(status))
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                }
+                if let detail = hotKeyStatusDetail(status) {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let lastCheckedAt {
+                    Text("上次检测：\(lastCheckedAt.formatted(.dateTime.hour().minute().second()))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("全局热键状态")
+            .accessibilityValue(hotKeyStatusAccessibilityValue(status, lastCheckedAt: lastCheckedAt))
+            .accessibilityIdentifier("settings.hotkeyStatus")
+
+            Spacer(minLength: 8)
+
+            Button("重新检测") {
+                GlobalHotKeyManager.shared.recheck(enabled: settings.globalHotKeyEnabled)
+            }
+            .controlSize(.small)
+            .disabled(!settings.globalHotKeyEnabled)
+            .accessibilityLabel("重新检测全局热键状态")
+            .accessibilityHint("重新读取系统快捷键并验证 ⌥Space 是否成功注册")
+            .help("重新读取系统快捷键并验证 ⌥Space 是否成功注册")
+        }
+    }
+
+    private func hotKeyStatusAccessibilityValue(
+        _ status: GlobalHotKeyManager.Status,
+        lastCheckedAt: Date?
+    ) -> String {
+        var parts = [hotKeyStatusTitle(status)]
+        if let detail = hotKeyStatusDetail(status) {
+            parts.append(detail)
+        }
+        if let lastCheckedAt {
+            parts.append("上次检测 \(lastCheckedAt.formatted(.dateTime.hour().minute().second()))")
+        }
+        return parts.joined(separator: "，")
+    }
+
+    private func hotKeyStatusSymbol(_ status: GlobalHotKeyManager.Status) -> String {
+        switch status.registration {
+        case .disabled: return "minus.circle"
+        case .active: return status.symbolicConflict ? "exclamationmark.triangle" : "checkmark.circle"
+        case .registrationConflict, .failed: return "xmark.circle"
+        case .blockedBySystem: return "nosign"
+        }
+    }
+
+    private func hotKeyStatusColor(_ status: GlobalHotKeyManager.Status) -> Color {
+        switch status.registration {
+        case .disabled: return .secondary
+        case .active: return status.symbolicConflict ? .orange : .green
+        case .registrationConflict, .failed, .blockedBySystem: return .orange
+        }
+    }
+
+    private func hotKeyStatusTitle(_ status: GlobalHotKeyManager.Status) -> String {
+        switch status.registration {
+        case .disabled:
+            return "未启用：全局热键 ⌥Space 已关闭"
+        case .active:
+            if status.symbolicConflict {
+                return "已注册：但与系统快捷键冲突，可能不生效"
+            }
+            if !status.symbolicProbeAvailable {
+                return "已注册：未能读取系统快捷键列表，无法排除系统冲突"
+            }
+            return "已注册：⌥Space 可用"
+        case .registrationConflict:
+            return "注册失败：热键注册冲突（错误码 -9878）"
+        case .failed(let code):
+            return "注册失败：错误码 \(code)"
+        case .blockedBySystem:
+            return "注册失败：当前系统限制仅 Option 的组合键"
+        }
+    }
+
+    private func hotKeyStatusDetail(_ status: GlobalHotKeyManager.Status) -> String? {
+        switch status.registration {
+        case .disabled:
+            return "打开上方开关后启用 ⌥Space 唤出悬浮速问窗；开启后会自动检测注册状态。"
+        case .active:
+            if status.symbolicConflict {
+                return "⌥Space 同时是已启用的系统快捷键（可能是输入源切换、聚焦等）。可到「系统设置 › 键盘 › 键盘快捷键」关闭或改键，再点「重新检测」。"
+            }
+            if !status.symbolicProbeAvailable {
+                return "系统未返回快捷键列表（不影响热键本身）。可点「重新检测」重试，或到「系统设置 › 键盘 › 键盘快捷键」自行确认。"
+            }
+            return nil
+        case .registrationConflict:
+            return "可能本应用重复注册，或与其他应用同时使用了系统独占注册；Carbon 无法检测其他应用的非独占同键注册，若其他应用也用 ⌥Space，双方都可能触发。点「重新检测」可重试，也可从菜单栏图标使用速问。"
+        case .failed:
+            return "点「重新检测」可重试；若仍失败，重启应用或导出诊断包查看 global_hotkey_* 事件。也可从菜单栏图标使用速问。"
+        case .blockedBySystem:
+            return "macOS 15.0 / 15.1 的沙盒应用不允许仅 Option 的组合键；请升级到最新版 macOS 后点「重新检测」。也可从菜单栏图标使用速问。"
         }
     }
 
@@ -397,15 +579,52 @@ struct SettingsView: View {
         settingsNotice = "已恢复默认设置（连接地址重启后生效）"
     }
 
+    /// 「上次检查」文案：本地时区绝对时间；无记录显示「从未」。
+    private var lastCheckedText: String {
+        guard let lastCheckedAt = settings.lastUpdateCheckAt else { return "从未" }
+        return lastCheckedAt.formatted(date: .abbreviated, time: .standard)
+    }
+
+    /// 上次结果独立成行：检查中保留旧结果；失败态红字 + 行内「重试」。
+    @ViewBuilder
+    private func updateResultRow(_ result: AppUpdateCheckResult) -> some View {
+        if let reason = result.failureReason {
+            HStack(spacing: 8) {
+                Text("检查失败：\(reason)")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button("重试") {
+                    Task { await checkUpdates() }
+                }
+                .controlSize(.small)
+                .disabled(isCheckingUpdate)
+                .accessibilityIdentifier("settings.update.retry")
+            }
+            .accessibilityIdentifier("settings.update.result")
+        } else {
+            Text(result.summaryText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("settings.update.result")
+        }
+    }
+
     private func checkUpdates() async {
         isCheckingUpdate = true
         defer { isCheckingUpdate = false }
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        updateStatusText = await model.checkForUpdates(currentVersion: version)
+        // 「上次检查」= 上次发起检查（失败也算），故在 await 之前写入。
+        settings.lastUpdateCheckAt = Date()
+        let version = AppVersionInfo.current.shortVersion
+        updateResult = await model.checkForUpdates(currentVersion: version)
     }
 
     private func exportDiagnosticJSON() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let version = AppVersionInfo.current.diagnosticVersion
         let data: Data
         do {
             data = try DiagnosticLogStore.shared.exportJSON(appVersion: version)

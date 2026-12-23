@@ -158,13 +158,13 @@ struct iOSSettingsView: View {
     private func checkUpdates() async {
         isCheckingUpdate = true
         defer { isCheckingUpdate = false }
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let status = await model.checkForUpdates(currentVersion: version)
-        updateStatusText = status
+        let version = AppVersionInfo.current.shortVersion
+        let result = await model.checkForUpdates(currentVersion: version)
+        updateStatusText = result.summaryText
     }
 
     private func prepareDiagnosticBundle() {
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+        let version = AppVersionInfo.current.diagnosticVersion
         let data: Data
         do {
             data = try DiagnosticLogStore.shared.exportJSON(appVersion: version)

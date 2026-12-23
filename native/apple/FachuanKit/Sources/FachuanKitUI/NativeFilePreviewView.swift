@@ -714,9 +714,18 @@ private struct NativePDFRepresentable {
 }
 
 #if os(macOS)
+/// PDFView 不会在系统外观切换时自行重设 backgroundColor；用子类在外观变化时重新解析动态 token。
+private final class FachuanPDFView: PDFView {
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        backgroundColor = NSColor(FachuanColor.muted)
+        needsDisplay = true
+    }
+}
+
 extension NativePDFRepresentable: NSViewRepresentable {
     func makeNSView(context: Context) -> PDFView {
-        let view = PDFView()
+        let view = FachuanPDFView()
         view.autoScales = true
         view.displayMode = .singlePageContinuous
         view.displaysPageBreaks = true

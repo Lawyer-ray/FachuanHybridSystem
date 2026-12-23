@@ -45,6 +45,7 @@ final class SettingsStore {
         static let offlineCacheEnabled = "fachuan.offlineCacheEnabled"
         static let spotlightIndexingEnabled = "fachuan.spotlightIndexingEnabled"
         static let autoCheckUpdates = "fachuan.autoCheckUpdates"
+        static let lastUpdateCheckAt = "fachuan.lastUpdateCheckAt"
         static let windowRestorationPolicy = "fachuan.windowRestorationPolicy"
         static let textScale = "fachuan.textScale"
     }
@@ -209,6 +210,17 @@ final class SettingsStore {
         didSet { defaults.set(autoCheckUpdates, forKey: DefaultsKey.autoCheckUpdates) }
     }
 
+    /// 上次发起更新检查的时间（失败也记录）；nil = 从未检查（设置页显示「从未」）。
+    var lastUpdateCheckAt: Date? {
+        didSet {
+            if let lastUpdateCheckAt {
+                defaults.set(lastUpdateCheckAt, forKey: DefaultsKey.lastUpdateCheckAt)
+            } else {
+                defaults.removeObject(forKey: DefaultsKey.lastUpdateCheckAt)
+            }
+        }
+    }
+
     @ObservationIgnored
     private let defaults: UserDefaults
 
@@ -270,6 +282,7 @@ final class SettingsStore {
         self.offlineCacheEnabled = (defaults.object(forKey: DefaultsKey.offlineCacheEnabled) as? Bool) ?? true
         self.spotlightIndexingEnabled = (defaults.object(forKey: DefaultsKey.spotlightIndexingEnabled) as? Bool) ?? false
         self.autoCheckUpdates = (defaults.object(forKey: DefaultsKey.autoCheckUpdates) as? Bool) ?? true
+        self.lastUpdateCheckAt = defaults.object(forKey: DefaultsKey.lastUpdateCheckAt) as? Date
         // didSet 不会在 init 赋值时触发；末尾回放一次，已存 "always"/"never" 但 Darwin 键被外部删除时自愈。
         self.applyWindowRestorationPolicy()
     }

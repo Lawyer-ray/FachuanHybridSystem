@@ -500,6 +500,95 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), sealed)
     }
 
+    func testProtectedDraftStorageEvictsMemoryKeyWipesArchiveAndHardensPermissions() throws {
+        let base = URL(string: "https://h1.test/api/v1")!
+        let account = AccountNamespace(apiURL: base, userID: 7)
+        var reads = 0
+        let storage = ProtectedDraftStorage(directory: directory) { [key] _, _ in
+            reads += 1
+            return key
+        }
+        let plaintext = Data("虚构草稿：屏锁驱逐内存密钥验证".utf8)
+        try storage.write(plaintext, for: account)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(try storage.read(for: account), plaintext)
+        XCTAssertEqual(reads, 1, "未驱逐前命中内存密钥")
+
+        // 屏锁/退后台：只擦内存密钥，磁盘密文保留，下次读取按需重取密钥
+        storage.evictMemoryKeys()
+        XCTAssertEqual(try storage.read(for: account), plaintext, "驱逐后仍可解密同一份密文")
+        XCTAssertEqual(reads, 2, "驱逐后必须重新向 Provider/Keychain 取密钥")
+
+        // 静态加密补全：目录 0700、密文文件 0600
+        let file = directory.appending(path: account.identifier)
+        let dirPerms = (try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber)?.intValue
+        let filePerms = (try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(dirPerms, 0o700)
+        XCTAssertEqual(filePerms, 0o600)
+
+        // 销毁闭环：删密文文件 + 擦内存密钥 + 删 Keychain 项（此处自定义 Provider 不碰系统钥匙串），幂等
+        try storage.wipe(for: account)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(try storage.read(for: account))
+        try storage.wipe(for: account)
+    }
+
+    func testScreenLockEvictsInMemoryKeysAndKeepsEncryptedDraftReadableAfterUnlock() async throws {
+        let defaults = UserDefaults(suiteName: "w2608-\(UUID().uuidString)")!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1", "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        settings.biometricLockEnabled = true
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureTransport.self]
+        var draftKeyReads = 0
+        let directory = self.directory
+        let key = self.key
+        let app = AppModel(
+            settings: settings,
+            session: URLSession(configuration: config),
+            auth: auth,
+            draftStorage: {
+                ProtectedDraftStorage(directory: directory) { _, _ in
+                    draftKeyReads += 1
+                    return key
+                }
+            },
+            cacheStore: EncryptedSQLiteCacheStore(
+                directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+                keyProvider: { _, _ in key }
+            )
+        )
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        store.setDraftText("虚构草稿：锁屏即擦", for: store.draftOwner)
+        store.flushDrafts()
+        let baseline = draftKeyReads
+        XCTAssertGreaterThanOrEqual(baseline, 1)
+        store.setDraftText("虚构草稿：未锁屏时命中内存密钥", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertEqual(draftKeyReads, baseline, "未驱逐前命中内存密钥")
+
+        // 与 AppModel 注册的 DistributedNotificationCenter 回调同一处理入口：系统锁屏 → 驱逐内存密钥。
+        // 用 applyMacScreenLockState 而不是真的 post 系统通知，避免把 com.apple.screenIsLocked 广播给本机其它 App。
+        await MainActor.run { app.applyMacScreenLockState(true) }
+        XCTAssertTrue(app.isMacScreenLocked)
+        store.setDraftText("虚构草稿：解锁后透明重取", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertEqual(draftKeyReads, baseline + 1, "锁屏必须驱逐草稿内存密钥")
+
+        await MainActor.run { app.applyMacScreenLockState(false) }
+        XCTAssertFalse(app.isMacScreenLocked)
+        XCTAssertEqual(store.draft.text, "虚构草稿：解锁后透明重取")
+
+        // 显式销毁本机加密数据：草稿密文文件与缓存库一并删除
+        try await app.destroyLocalEncryptedData()
+        let draftLeftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.count == 64 }
+        XCTAssertTrue(draftLeftovers.isEmpty, "销毁后不得残留草稿密文文件")
+        await app.logout()
+    }
+
     func testD4SecondaryWindowIsolatesSelectionAndNeverClobbersPrimaryEncryptedDraftArchive() async throws {
         let app = model()
         await app.login(username: "1", password: "")

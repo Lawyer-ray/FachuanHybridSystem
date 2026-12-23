@@ -661,6 +661,17 @@ public enum SessionWindowNotification {
         if let raw = userInfo?[windowTokenKey] as? String { return UUID(uuidString: raw) == windowToken }
         return false
     }
+
+    /// 「窗口令牌 && 所在标签激活」双门控：隐藏标签（如停在 Web 标签时的 Bot 视图）
+    /// 仍留在视图树内，`.disabled` 不会阻止 `.onReceive`，必须在接收方按 `isActive` 拦截。
+    /// `allowUntargeted` 只给无窗口令牌的旧嵌入 / 预览兼容，默认严格（无令牌不响应）。
+    public static func shouldHandle(notificationObject: Any?, userInfo: [AnyHashable: Any]? = nil,
+                                    windowToken: UUID?, isActive: Bool,
+                                    allowUntargeted: Bool = false) -> Bool {
+        guard isActive else { return false }
+        guard let windowToken else { return allowUntargeted }
+        return matches(notificationObject: notificationObject, userInfo: userInfo, windowToken: windowToken)
+    }
 }
 
 private extension SessionScope.Kind {
