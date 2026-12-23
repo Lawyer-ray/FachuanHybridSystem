@@ -33,7 +33,8 @@ pub struct ComposerCallbacks {
     pub on_open_skills: Rc<dyn Fn()>,
     pub on_pick_mention: Rc<dyn Fn(MentionCandidate)>,
     pub on_changed: Rc<dyn Fn()>,
-    /// 用户输入文本发生变化（打字/粘贴/删除；程序化 set_text 不触发）——供草稿去抖自动保存（UX-232）。
+    /// 草稿发生用户可见变更（打字/粘贴/删除，或附件、@ 提及、引用等材料变化）
+    /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。程序化 set_text 不触发。
     pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
     /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
@@ -385,13 +386,18 @@ impl Composer {
             .attachments
             .iter()
             .any(|existing| existing.filename == attachment.filename);
-        if !duplicate {
+        let added = !duplicate;
+        if added {
             self.ctx.store.add_attachment(attachment, &owner);
         } else {
             (self.callbacks.on_notice)("已添加同名附件".to_string());
         }
         self.refresh_chips();
         (self.callbacks.on_changed)();
+        // 附件只存在 store 草稿里（mark_dirty），不排去抖定时器则崩溃即丢（UX-237）。
+        if added {
+            (self.callbacks.on_text_edited)();
+        }
     }
 
     // MARK: - Public text API
@@ -1255,6 +1261,8 @@ impl Composer {
             return;
         }
         (self.callbacks.on_changed)();
+        // pick_mention 走程序化 set_text（不触发 on_text_changed），正文与提及都得靠这里排自动保存（UX-237）。
+        (self.callbacks.on_text_edited)();
     }
 
     // MARK: - State refresh
@@ -1609,6 +1617,7 @@ impl Composer {
             let label = format!("选段：{}", quote.name);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             self.chips_row.append(&removable_chip(
                 &label,
                 "chip-meta",
@@ -1617,6 +1626,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.set_pending_quote(None, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
@@ -1624,6 +1634,7 @@ impl Composer {
             let label = format!("@{}", mention.label);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             self.chips_row.append(&removable_chip(
                 &label,
                 "chip-cite",
@@ -1632,6 +1643,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.remove_mention(index, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
@@ -1639,6 +1651,7 @@ impl Composer {
             let label = format!("📎 {}", attachment.filename);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             let id = attachment.id.clone();
             self.chips_row.append(&removable_chip(
                 &label,
@@ -1648,6 +1661,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.remove_attachment(&id, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
