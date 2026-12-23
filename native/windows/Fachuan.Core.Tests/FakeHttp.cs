@@ -193,13 +193,15 @@ internal sealed class FakeCopilotApi : ICopilotApi
     public Task<List<PendingApproval>> PendingApprovalsAsync(CancellationToken ct = default) => Task.FromResult(PendingApprovals.ToList());
 
     public int AnswerQuestionCalls { get; private set; }
+    public TaskCompletionSource? AnswerGate { get; set; }
 
-    public Task<QuestionAnswerReceipt> AnswerQuestionAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
+    public async Task<QuestionAnswerReceipt> AnswerQuestionAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
     {
         AnswerQuestionCalls++;
+        if (AnswerGate is { } gate) await gate.Task.WaitAsync(ct);
         LastAnswerItem = answers.FirstOrDefault();
         LastAnswerSkipped = skipped;
-        return Task.FromResult(AnswerResultOverride ?? new QuestionAnswerReceipt { Success = true, Accepted = true });
+        return AnswerResultOverride ?? new QuestionAnswerReceipt { Success = true, Accepted = true };
     }
 
     public Task<List<PendingQuestion>> PendingQuestionsAsync(CancellationToken ct = default) => Task.FromResult(PendingQuestions.ToList());

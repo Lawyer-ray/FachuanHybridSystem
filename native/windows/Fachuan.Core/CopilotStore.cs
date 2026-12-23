@@ -855,9 +855,10 @@ public sealed class CopilotStore : IDisposable
         {
             var approvals = await _api.PendingApprovalsAsync(ct);
             var questions = await _api.PendingQuestionsAsync(ct);
-            var active = ActiveSessionId;
             lock (_lock)
             {
+                // Read active under the lock that commits (Select switches + clears cards here).
+                var active = ActiveSessionId;
                 // Keep cards delivered by the live SSE stream while this pull was in flight: merge
                 // the snapshot with any existing pending ids instead of replacing them.
                 var fetchedApprovals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
@@ -886,18 +887,21 @@ public sealed class CopilotStore : IDisposable
 
     public async Task ApproveAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
     {
+        string? sessionId;
         lock (_lock)
         {
             // A stale card / duplicate click after the approval was already removed must not call
             // the API again; in-flight de-dup handles concurrent double submits.
             if (!Approvals.Any(a => a.ApprovalId == approvalId)) return;
             if (!_inflightDecisions.Add("a:" + approvalId)) return; // double-click / duplicate submit
+            sessionId = ActiveSessionId;
         }
         try
         {
             var result = await _api.DecideApprovalAsync(approvalId, approved, reason, ct);
             if (!result.Success)
             {
+                if (_disposed || ActiveSessionId != sessionId) return; // stale failure after switch/dispose
                 SetError(result.Error ?? "审批失败");
                 Raise(StoreEvent.Error);
                 return;
@@ -910,6 +914,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
@@ -921,16 +926,19 @@ public sealed class CopilotStore : IDisposable
 
     public async Task AnswerAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
     {
+        string? sessionId;
         lock (_lock)
         {
             if (!Questions.Any(q => q.QuestionId == questionId)) return;
             if (!_inflightDecisions.Add("q:" + questionId)) return; // double-click / duplicate submit
+            sessionId = ActiveSessionId;
         }
         try
         {
             var result = await _api.AnswerQuestionAsync(questionId, answers, skipped, ct);
             if (!result.Success)
             {
+                if (_disposed || ActiveSessionId != sessionId) return; // stale failure after switch/dispose
                 SetError(result.Error ?? "提交失败");
                 Raise(StoreEvent.Error);
                 return;
@@ -943,6 +951,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
@@ -954,6 +963,7 @@ public sealed class CopilotStore : IDisposable
 
     public async Task RateAsync(long messageId, string rating, CancellationToken ct = default)
     {
+        var sessionId = ActiveSessionId;
         try
         {
             await _api.RateMessageAsync(messageId, rating, ct);
@@ -966,6 +976,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
@@ -1493,6 +1504,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return (false, "");
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return (false, "");
@@ -1524,7 +1536,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            if (_disposed) return false;
+            if (_disposed || ActiveSessionId != sessionId) return false;
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return false;
@@ -1557,8 +1569,8 @@ public sealed class CopilotStore : IDisposable
         try
         {
             var stats = await _api.SessionStatsAsync(sessionId, ct);
-            if (_disposed || ActiveSessionId != sessionId) return; // switched sessions or disposed while loading
-            Stats = stats;
+            // Check + write under the lock Select uses to switch and clear Stats.
+            lock (_lock) { if (_disposed || ActiveSessionId != sessionId) return; Stats = stats; }
             Raise(StoreEvent.Status);
         }
         catch (FachuanException)
@@ -1569,9 +1581,10 @@ public sealed class CopilotStore : IDisposable
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        var sessionId = ActiveSessionId;
+        string? sessionId;
+        CancellationTokenSource? cts;
+        lock (_lock) { if (_disposed) return; sessionId = ActiveSessionId; cts = Volatile.Read(ref _streamCts); }
         if (string.IsNullOrEmpty(sessionId)) return;
-        var cts = Volatile.Read(ref _streamCts);
         // Cancel the local SSE read first so the UI settles immediately even if the server-side
         // abort request is slow or fails; the abort is still requested so the turn doesn't keep running.
         try
@@ -1592,7 +1605,7 @@ public sealed class CopilotStore : IDisposable
             {
                 // 409 not_running is expected when the turn already finished.
             }
-            else
+            else if (!_disposed && ActiveSessionId == sessionId)
             {
                 SetError(e.Message);
                 Raise(StoreEvent.Error);
