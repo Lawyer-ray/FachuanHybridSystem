@@ -254,7 +254,8 @@ public sealed class MessageRowFactory
         return outer;
     }
 
-    public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(CopilotMessage m)
+    public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(
+        CopilotMessage m, bool canRegenerate = false, bool canContinue = false)
     {
         var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 780 };
         outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -368,7 +369,7 @@ public sealed class MessageRowFactory
         }
 
         if (m.Citations.Count > 0) col.Children.Add(BuildCitationsRow(m));
-        if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m));
+        if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m, canRegenerate, canContinue));
 
         outer.Children.Add(col);
         return (outer, handles);
@@ -623,7 +624,7 @@ public sealed class MessageRowFactory
         return row;
     }
 
-    private FrameworkElement BuildActionRow(CopilotMessage m)
+    private FrameworkElement BuildActionRow(CopilotMessage m, bool canRegenerate, bool canContinue)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
         Button IconButton(string glyph, string tip, Action onClick, bool active = false)
@@ -652,8 +653,10 @@ public sealed class MessageRowFactory
 
         if (m.ServerId is { } sid)
         {
-            if (MessageActions.CanRegenerate(m)) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
-            if (MessageActions.CanContinue(m)) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
+            // Gate is computed by MessageReplay in BotChatView (final turn + single lane); history
+            // rows keep MessageActions semantics, but only the last safe row gets the buttons.
+            if (canRegenerate) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
+            if (canContinue) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
         }
         if (!string.IsNullOrEmpty(m.Content))
         {

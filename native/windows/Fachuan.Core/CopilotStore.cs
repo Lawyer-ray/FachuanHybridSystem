@@ -1213,6 +1213,8 @@ public sealed class CopilotStore : IDisposable
     {
         var sessionId = ActiveSessionId;
         if (string.IsNullOrEmpty(sessionId)) return Task.FromResult(false);
+        if (!MessageReplay.TryParseMode(mode, out var replayMode)) return Task.FromResult(false);
+        var canonicalMode = replayMode == ReplayMode.Continue ? "continue" : "regenerate";
         lock (_lock)
         {
             if (_disposed || IsStreaming || IsSubmitting || IsCompacting || ActiveSessionId != sessionId)
@@ -1242,19 +1244,26 @@ public sealed class CopilotStore : IDisposable
                     return Task.FromResult(false);
                 }
                 var index = Messages.FindIndex(m => m.ServerId == fromMessageId);
-                if (index >= 0)
+                // Defensive gate: the backend only supersedes the target's (turn_no, lane), while
+                // the local truncation below drops everything after the prompting user row. Reject
+                // anything but the final single-lane assistant so a reload cannot revive rows the
+                // client already dropped (old turns, sibling lanes, trailing other-lane tools).
+                if (index < 0 || !MessageReplay.CanStart(Messages, index, replayMode))
                 {
-                    // For regenerate keep the transcript up to the user message before it;
-                    // for continue keep everything (append a new bubble after the target).
-                    if (mode == "regenerate")
-                    {
-                        // Keep everything up to and including the user message that prompted the
-                        // target assistant bubble; drop the target answer (and any tool rows after
-                        // the prompt). The loop leaves cut = userIndex + 1 (or 0 when no user row).
-                        var cut = index;
-                        while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
-                        Messages = Messages.Take(cut).ToList();
-                    }
+                    IsSubmitting = false;
+                    cts.Dispose();
+                    return Task.FromResult(false);
+                }
+                // For regenerate keep the transcript up to the user message before it;
+                // for continue keep everything (append a new bubble after the target).
+                if (replayMode == ReplayMode.Regenerate)
+                {
+                    // Keep everything up to and including the user message that prompted the
+                    // target assistant bubble; drop the target answer (and any tool rows after
+                    // the prompt). The loop leaves cut = userIndex + 1 (or 0 when no user row).
+                    var cut = index;
+                    while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
+                    Messages = Messages.Take(cut).ToList();
                 }
                 Messages.Add(placeholder);
                 IsSubmitting = false;
@@ -1271,7 +1280,7 @@ public sealed class CopilotStore : IDisposable
             var sendCts = cts;
             _ = Task.Run(async () =>
             {
-                await PumpRegenerateAsync(targetSession, fromMessageId, mode, placeholder.Id, generation, sendCts);
+                await PumpRegenerateAsync(targetSession, fromMessageId, canonicalMode, placeholder.Id, generation, sendCts);
             }, CancellationToken.None);
             return Task.FromResult(true);
         }

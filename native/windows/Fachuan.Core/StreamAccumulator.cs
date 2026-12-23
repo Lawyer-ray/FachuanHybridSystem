@@ -173,6 +173,9 @@ public static class StreamAccumulator
                 if (index < 0) return;
                 messages[index].Streaming = false;
                 if (evt.MessageId is { } messageId) messages[index].ServerId = messageId;
+                // The persisted assistant row carries agent_kind; mirror it on the live bubble so
+                // MessageReplay lane checks match what a history reload would show.
+                if (!string.IsNullOrEmpty(evt.Agent)) messages[index].AgentKind ??= evt.Agent;
                 messages[index].FinishReason = evt.FinishReason ?? "ok";
                 if (evt.ContextUsedTokens is { } used) messages[index].ContextUsedTokens = used;
                 if (evt.ContextTotalTokens is { } total) messages[index].ContextTotalTokens = total;

@@ -447,6 +447,8 @@ public sealed partial class BotChatView : UserControl
         public bool IsEmpty;
         public CopilotMessage? Message;
         public List<CopilotMessage>? Run;
+        public bool CanRegenerate;
+        public bool CanContinue;
     }
 
     private sealed class ToolSnap
@@ -497,6 +499,7 @@ public sealed partial class BotChatView : UserControl
         public DateTime? CreatedAt;
         public object? ContentRef, ThinkingRef, CitationsRef;
         public int CitationCount;
+        public bool CanRegenerate, CanContinue;
         public List<ToolSnap>? RunSnaps;
 
         public bool Matches(RowSpec spec)
@@ -519,6 +522,7 @@ public sealed partial class BotChatView : UserControl
                 return Message == m && ReferenceEquals(ContentRef, m.Content);
             }
             if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
+            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue) return false;
             if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
                 || FinishReason != m.FinishReason
                 || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId
@@ -585,7 +589,16 @@ public sealed partial class BotChatView : UserControl
                 specs.Add(new RowSpec { Key = Unique("t:" + run[0].Id), Run = run });
                 continue;
             }
-            specs.Add(new RowSpec { Key = Unique("m:" + m.Id), Message = m });
+            var index = i;
+            specs.Add(new RowSpec
+            {
+                Key = Unique("m:" + m.Id),
+                Message = m,
+                // Only the final single-lane assistant may replay: backend mark_superseded is per
+                // (turn_no, lane) while the client truncates locally, so older turns would revive.
+                CanRegenerate = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Regenerate),
+                CanContinue = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Continue),
+            });
             i++;
         }
         return specs;
@@ -632,10 +645,12 @@ public sealed partial class BotChatView : UserControl
             entry.ContentRef = m.Content;
             return entry;
         }
-        var (row, handles) = _rows!.BuildAssistantRow(m);
+        var (row, handles) = _rows!.BuildAssistantRow(m, spec.CanRegenerate, spec.CanContinue);
         entry.Row = row;
         entry.Handles = handles;
         entry.Message = m;
+        entry.CanRegenerate = spec.CanRegenerate;
+        entry.CanContinue = spec.CanContinue;
         entry.Streaming = m.Streaming;
         entry.Failed = m.Failed;
         entry.Truncated = m.Truncated;
