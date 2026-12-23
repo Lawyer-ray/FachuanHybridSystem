@@ -1792,10 +1792,12 @@ impl CopilotStore {
     /// Full validation of one send intent. Reports the reason on the runtime.
     fn validate_intent(&self, intent: &SendIntent) -> bool {
         let mut state = self.write_state();
-        if !state.drafts.matches_owner(&intent.owner) {
-            return false;
-        }
         let result = (|| -> Result<(), String> {
+            // owner 失配也写可读原因：保证「校验失败必有本次的 error_message」，
+            // shell 不必靠文本比对猜哪条错是本次写的（UX-249e，review/UX-249d 中-1）。
+            if !state.drafts.matches_owner(&intent.owner) {
+                return Err("草稿已变化，请重新预览。".to_string());
+            }
             let draft = state.drafts.current();
             if intent.revision != draft.revision {
                 return Err("草稿已更改，请重新确认。".to_string());
@@ -5273,6 +5275,30 @@ mod tests {
         store.set_draft_text("   ", &owner);
         let intent = store.intent(Some(SendMode::Message));
         assert!(!store.submit_send(intent));
+    }
+
+    /// 同一无效 intent 重复提交：每次都保留本次真实拒绝原因，不退化成兜底文案（UX-249e）。
+    #[tokio::test]
+    async fn repeated_invalid_submit_keeps_the_real_reason() {
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("正文含 [当前业务：本委托“虚构” contract_id=1]", &owner);
+        for attempt in 0..2 {
+            let intent = store.intent(Some(SendMode::Message));
+            assert!(!store.submit_send(intent), "attempt {attempt}");
+            let error = store.error_message().expect("必须留错误");
+            assert!(error.contains("引用或归属标记"), "attempt {attempt}: {error}");
+        }
+        // 陈旧 owner 拒绝也要写原因（以前这一支不设 error，shell 只能弹旧错或兜底）。
+        let stale_intent = store.intent(Some(SendMode::Message));
+        store.start_draft(SessionScope::chat());
+        store.set_draft_text("新稿", &store.draft_owner());
+        assert!(!store.submit_send(stale_intent));
+        let error = store.error_message().expect("陈旧 owner 也必须有原因");
+        assert!(error.contains("草稿已变化"), "{error}");
     }
 
     #[tokio::test]
