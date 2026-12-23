@@ -106,7 +106,7 @@ public static class Transcript
             var kept = new List<string>();
             foreach (var line in message.Content.Split('\n'))
             {
-                var name = ParseAttachmentLine(line);
+                var name = ParseAttachmentLine(line.Trim());
                 if (name != null) message.AttachmentNames.Add(name);
                 else kept.Add(line);
             }
@@ -516,16 +516,16 @@ public static class Transcript
     private static string TrimNewlines(string value)
     {
         var start = 0;
-        while (start < value.Length && value[start] == '\n') start++;
+        while (start < value.Length && value[start] is '\n' or '\r') start++;
         var end = value.Length;
-        while (end > start && value[end - 1] == '\n') end--;
+        while (end > start && value[end - 1] is '\n' or '\r') end--;
         return value[start..end];
     }
 
     private static string TrimLeadingNewlines(string value)
     {
         var start = 0;
-        while (start < value.Length && value[start] == '\n') start++;
+        while (start < value.Length && value[start] is '\n' or '\r') start++;
         return value[start..];
     }
 
@@ -592,7 +592,27 @@ public static class Transcript
         return NarrowCitations(parsed);
     }
 
-    private static int CountChars(string value) => value.Length;
+    private static int CountChars(string value)
+    {
+        var count = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])) i++;
+            count++;
+        }
+        return count;
+    }
 
-    private static string TakeChars(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string TakeChars(string value, int max)
+    {
+        if (value.Length <= max) return value;
+        var count = 0;
+        var i = 0;
+        while (i < value.Length && count < max)
+        {
+            i += char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) ? 2 : 1;
+            count++;
+        }
+        return value[..i];
+    }
 }

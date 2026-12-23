@@ -987,9 +987,13 @@ public sealed class CopilotStore : IDisposable
 
     // MARK: - Send / stream / stop
 
+    // Wire format is LF-only; WinUI TextBox.Text separates lines with a bare '\r'.
+    private static string NormalizeWireText(string text) =>
+        text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+
     public async Task<bool> SendAsync(string text, IReadOnlyList<AgentSpec>? agents = null, CancellationToken ct = default)
     {
-        var trimmed = text.Trim();
+        var trimmed = NormalizeWireText(text);
         List<PendingAttachment> attachments;
         lock (_lock)
         {
@@ -1500,7 +1504,7 @@ public sealed class CopilotStore : IDisposable
     {
         var sessionId = ActiveSessionId;
         if (_disposed) return (false, "");
-        var trimmed = text.Trim();
+        var trimmed = NormalizeWireText(text);
         if (string.IsNullOrEmpty(sessionId) || trimmed.Length == 0) return (false, "");
         try
         {
