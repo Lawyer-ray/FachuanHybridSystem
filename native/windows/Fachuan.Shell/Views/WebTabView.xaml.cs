@@ -284,6 +284,15 @@ public sealed partial class WebTabView : UserControl
         var core = WebView.CoreWebView2;
         if (core == null) return;
         if (!_needsClearCookiesOnInit && !_needsClearLocalStorageOnInit) return;
+        // A deferred wipe belongs to a cleared session (ClearSessionAsync sets _needsNavigate; only a
+        // successful navigation back clears it). Drop a leftover flag instead of deleting the NEW
+        // account's cookies/localStorage tokens from the live logged-in document.
+        if (!_needsNavigate)
+        {
+            _needsClearCookiesOnInit = false;
+            _needsClearLocalStorageOnInit = false;
+            return;
+        }
         // Prefer ClearBrowsingData: unlike ExecuteScriptAsync it works regardless of the current
         // document (about:blank/opaque origin) and covers IndexedDB/CacheStorage/service workers.
         try

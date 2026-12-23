@@ -144,7 +144,7 @@ public class CoreRaceReproTests
     [Fact]
     public void Repro_DraftStorage_ReadFailure_OverwritesWithoutBackup()
     {
-        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess || Environment.UserName == "root") return;
         var dir = Path.Combine(Path.GetTempPath(), "w34draft-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, "drafts.json");
@@ -320,7 +320,7 @@ public class W36DeleteAndCorruptDraftTests
     [Fact]
     public void DraftStorage_CorruptBackupFailure_DoesNotOverwrite_ThenRecovers()
     {
-        if (OperatingSystem.IsWindows() || Environment.UserName == "root") return;
+        if (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess || Environment.UserName == "root") return;
         var dir = Path.Combine(Path.GetTempPath(), "w36draft-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var path = Path.Combine(dir, "drafts.json");

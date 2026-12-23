@@ -15,6 +15,7 @@ public sealed class DialogService : IDisposable
     private readonly FrameworkElement _root;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private ContentDialog? _activeDialog;
+    private bool _disposed;
 
     public DialogService(FrameworkElement root)
     {
@@ -40,6 +41,7 @@ public sealed class DialogService : IDisposable
 
     public async Task<ContentDialogResult> ShowAsync(ContentDialog dialog, Action? focusFallback = null)
     {
+        if (_disposed) return ContentDialogResult.None;
         await _gate.WaitAsync();
         object? previousFocus = null;
         var dialogAttempted = false;
@@ -91,7 +93,11 @@ public sealed class DialogService : IDisposable
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
         try { _root.ActualThemeChanged -= OnRootActualThemeChanged; } catch (Exception) { }
-        _gate.Dispose();
+        // Deliberately NOT disposed: SemaphoreSlim has no unmanaged resources here (no
+        // AvailableWaitHandle), and disposing it while a dialog is open makes the pending
+        // ShowAsync finally Release() throw ObjectDisposedException (measured).
     }
 }

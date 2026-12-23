@@ -857,6 +857,7 @@ public sealed class CopilotStore : IDisposable
             var questions = await _api.PendingQuestionsAsync(ct);
             lock (_lock)
             {
+                if (_disposed) return; // disposed while the pull was in flight: do not commit state
                 // Read active under the lock that commits (Select switches + clears cards here).
                 var active = ActiveSessionId;
                 // Keep cards delivered by the live SSE stream while this pull was in flight: merge
@@ -964,6 +965,7 @@ public sealed class CopilotStore : IDisposable
     public async Task RateAsync(long messageId, string rating, CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
+        if (_disposed) return;
         try
         {
             await _api.RateMessageAsync(messageId, rating, ct);
@@ -1495,6 +1497,7 @@ public sealed class CopilotStore : IDisposable
     public async Task<(bool Success, string Disposition)> SteerAsync(string text, CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
+        if (_disposed) return (false, "");
         var trimmed = text.Trim();
         if (string.IsNullOrEmpty(sessionId) || trimmed.Length == 0) return (false, "");
         try
