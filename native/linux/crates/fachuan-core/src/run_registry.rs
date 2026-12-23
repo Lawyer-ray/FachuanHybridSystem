@@ -452,8 +452,8 @@ impl SessionRun {
 pub struct SessionRuntime {
     pub key: DraftKey,
     pub turn: Option<SessionRun>,
-    /// Bumped whenever a history page is requested; a late page whose request
-    /// id no longer matches is dropped.
+    /// Bumped whenever a history page is requested (and on `begin()` of a new run);
+    /// a late page whose request id no longer matches is dropped.
     pub history_request: u64,
     pub messages: Vec<CopilotMessage>,
     /// Assistant server ids replaced by a regenerate in this session.

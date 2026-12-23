@@ -1011,13 +1011,16 @@ impl CopilotStore {
         if !self.sessions().iter().any(|session| session.session_id == session_id) {
             self.refresh_sessions(true).await;
         }
-        let (expected, still_selected) = {
+        let (expected, still_selected, entry_key) = {
             let state = self.read_state();
+            let key = state.selection_key();
+            let still = key.session_id() == Some(session_id);
             (
                 state
                     .selected_session()
                     .and_then(|session| session.business_scope()),
-                state.selection_key().session_id() == Some(session_id),
+                still,
+                key,
             )
         };
         // 陈旧请求（期间用户又切了别的会话）：整条丢弃——不改选中、不清 is_loading_history
@@ -1029,8 +1032,9 @@ impl CopilotStore {
             // 无论有没有旧错都要发一次事件：清掉 is_loading_history 后 UI 必须重跑
             // refresh，否则「正在加载历史…」占位会一直停着（review/UX-252 低-1，UX-252b）。
             let mut state = self.write_state();
-            // 读锁到写锁之间可能又被切走：同样只清自己的（review/UX-253b 低-1）。
-            if state.selection_key().session_id() != Some(session_id) {
+            // 读锁到写锁之间可能又被切走：比整 key（同 session 的归属也可能刚被确认 →
+            // 换 key），只清自己的（review/UX-253b 低-1 / UX-253c 低-1）。
+            if state.selection_key() != entry_key {
                 return;
             }
             state.is_loading_history = false;
@@ -1062,6 +1066,15 @@ impl CopilotStore {
                 let mut state = self.write_state();
                 // 陈旧响应（期间又切了会话）：丢弃，别清当前选择的 loading（UX-253b）。
                 if state.selection_key() != key {
+                    return;
+                }
+                // 同一会话被重选（两颗请求在途）：旧响应失败也别清 loading / 别报错，
+                // 等最新那次收尾（UX-253d，review/UX-253c 中-1）。
+                if state
+                    .runs
+                    .get(&key)
+                    .is_some_and(|runtime| runtime.history_request != request)
+                {
                     return;
                 }
                 state.is_loading_history = false;
@@ -5169,6 +5182,10 @@ mod tests {
         assert!(
             store.is_loading_history(),
             "旧响应不得清掉同一会话重选后的 loading 标志"
+        );
+        assert!(
+            drain(&rx).is_empty(),
+            "陈旧响应不应发任何事件（review/UX-253c 低-2）"
         );
 
         // 再放行最新请求：这时才清 loading 并落消息。
