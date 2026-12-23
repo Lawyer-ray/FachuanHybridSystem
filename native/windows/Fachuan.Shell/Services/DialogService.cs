@@ -43,6 +43,12 @@ public sealed class DialogService : IDisposable
     {
         if (_disposed) return ContentDialogResult.None;
         await _gate.WaitAsync();
+        if (_disposed)
+        {
+            // Dispose raced the wait: never touch XAML on a dying window, just release the gate.
+            _gate.Release();
+            return ContentDialogResult.None;
+        }
         object? previousFocus = null;
         var dialogAttempted = false;
         try

@@ -971,6 +971,7 @@ public sealed class CopilotStore : IDisposable
             await _api.RateMessageAsync(messageId, rating, ct);
             lock (_lock)
             {
+                if (_disposed) return; // disposed while the request was in flight: do not mutate state
                 var msg = Messages.FirstOrDefault(m => m.ServerId == messageId);
                 if (msg != null) msg.Rating = rating == "none" ? null : rating;
             }
