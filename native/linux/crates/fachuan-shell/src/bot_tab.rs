@@ -921,8 +921,8 @@ impl BotTab {
         }
     }
 
-    /// 用于完成回调补刷：先同步当前输入框文本，再投递后台落盘；
-    /// 三处交互路径已直调 `spawn_flush_if_dirty`（UX-109d）。
+    /// 先同步当前输入框文本到 store，再投递后台落盘；现在只剩 1.5s 自动保存定时器一个
+    /// 调用点（交互路径直调 `spawn_flush_if_dirty`，完成回调也不回读输入框，UX-109d/UX-232c）。
     fn schedule_flush_drafts(&self) {
         self.save_current_text_to_store();
         self.spawn_flush_if_dirty();
