@@ -223,10 +223,14 @@ impl Composer {
 
         let agent_dropdown = gtk4::DropDown::from_strings(&[]);
         agent_dropdown.set_tooltip_text(Some("Agent 后端"));
+        // DropDown 的读屏名称只取当前值（VALUE_TEXT），不认 tooltip：补 Label（UX-245，review/UX-244 低-1）。
+        agent_dropdown.update_property(&[gtk4::accessible::Property::Label("Agent 后端")]);
         let model_dropdown = gtk4::DropDown::from_strings(&["默认模型"]);
         model_dropdown.set_tooltip_text(Some("模型"));
+        model_dropdown.update_property(&[gtk4::accessible::Property::Label("模型")]);
         let thinking_dropdown = gtk4::DropDown::from_strings(&["默认思考档位"]);
         thinking_dropdown.set_tooltip_text(Some("思考档位"));
+        thinking_dropdown.update_property(&[gtk4::accessible::Property::Label("思考档位")]);
 
         let background_check = gtk4::CheckButton::with_label("后台");
         background_check.set_tooltip_text(Some("后台模式发送：任务在服务端持续运行"));
