@@ -9,13 +9,34 @@ final class ProtectedDraftStorage: DraftStorage {
     typealias KeyProvider = (AccountNamespace, Bool) throws -> SymmetricKey
     private let directory: URL
     private let keyProvider: KeyProvider
-    private var keys: [AccountNamespace: SymmetricKey] = [:]
+    private let usesKeychainKeys: Bool
+    private var keys: [AccountNamespace: SecureKeyBox] = [:]
 
     init(directory: URL? = nil, keyProvider: KeyProvider? = nil) {
         self.directory = directory ?? URL.applicationSupportDirectory
             .appending(path: Bundle.main.bundleIdentifier ?? "Fachuan")
             .appending(path: "Drafts-v1", directoryHint: .isDirectory)
+        self.usesKeychainKeys = keyProvider == nil
         self.keyProvider = keyProvider ?? Self.keychainKey
+    }
+
+    /// 屏锁 / 切后台：只擦除内存里的密钥并在下次读写时从 Keychain 重取；磁盘密文与 Keychain 项保留。
+    func evictMemoryKeys() {
+        for box in keys.values { box.wipe() }
+        keys.removeAll()
+    }
+
+    /// 彻底销毁某账号的本机草稿与密钥（账号注销 / 清除本机数据）：
+    /// 先删密文文件（不可恢复），再删 Keychain 项，最后擦内存密钥；幂等。
+    func wipe(for account: AccountNamespace) throws {
+        let url = try file(for: account)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        if usesKeychainKeys {
+            LocalKeychainKeyStore.delete(service: LocalKeychainKeyStore.draftsService, account: account.identifier)
+        }
+        keys.removeValue(forKey: account)?.wipe()
     }
 
     func read(for account: AccountNamespace) throws -> Data? {
@@ -35,6 +56,7 @@ final class ProtectedDraftStorage: DraftStorage {
         guard let bytes = box.combined else { throw CocoaError(.fileWriteUnknown) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         var folder = directory
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true
@@ -44,6 +66,7 @@ final class ProtectedDraftStorage: DraftStorage {
         #else
         try bytes.write(to: url, options: [.atomic])
         #endif
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private func file(for account: AccountNamespace) throws -> URL {
@@ -53,35 +76,17 @@ final class ProtectedDraftStorage: DraftStorage {
     }
 
     private func key(for account: AccountNamespace, create: Bool) throws -> SymmetricKey {
-        if let key = keys[account] { return key }
+        if let cached = keys[account] { return cached.symmetricKey }
         let value = try keyProvider(account, create)
-        keys[account] = value
+        keys[account] = SecureKeyBox(value)
         return value
     }
 
     private static func keychainKey(_ account: AccountNamespace, create: Bool) throws -> SymmetricKey {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "top.xlaw.fachuan.drafts.v1",
-            kSecAttrAccount as String: account.identifier,
-            kSecAttrSynchronizable as String: false,
-        ]
-        var query = base
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 {
-            return SymmetricKey(data: bytes)
-        }
-        guard status == errSecItemNotFound, create else { throw KeychainStoreError.unexpectedStatus(status) }
-        let key = SymmetricKey(size: .bits256)
-        var add = base
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        let result = SecItemAdd(add as CFDictionary, nil)
-        if result == errSecDuplicateItem { return try keychainKey(account, create: false) }
-        guard result == errSecSuccess else { throw KeychainStoreError.unexpectedStatus(result) }
-        return key
+        try LocalKeychainKeyStore.loadOrCreate(
+            service: LocalKeychainKeyStore.draftsService,
+            account: account.identifier,
+            create: create
+        )
     }
 }

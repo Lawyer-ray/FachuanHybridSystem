@@ -149,18 +149,50 @@ public extension View {
     }
 }
 
+/// 浮窗/侧栏 chrome 的纯值决策（W23-02 实践 5）：显式接收「降低透明度 × 增强对比度」两档，可单测。
+public struct FachuanChromePlan: Equatable, Sendable {
+    /// true = 用系统材质（磨砂）；false = 退回不透明实色（Reduce Transparency 兜底）。
+    public let usesMaterial: Bool
+    public let borderWidth: CGFloat
+    public let borderOpacity: Double
+    /// true = 描边改用过 SC 1.4.11 的 `borderStrong`（不再叠 0.8 alpha）。
+    public let usesStrongBorder: Bool
+
+    public init(usesMaterial: Bool, borderWidth: CGFloat, borderOpacity: Double, usesStrongBorder: Bool) {
+        self.usesMaterial = usesMaterial
+        self.borderWidth = borderWidth
+        self.borderOpacity = borderOpacity
+        self.usesStrongBorder = usesStrongBorder
+    }
+}
+
 /// 平台自适应原生材质（macOS 侧栏/浮窗支持 Vibrancy 磨砂，iOS 保持干净语义色）。
 public enum FachuanMaterial {
+    /// Reduce Transparency 开启时退回不透明实色（`.ultraThinMaterial` 上的 0.72 叠色必须自己兜底）。
     @ViewBuilder
-    public static func sidebarBackground() -> some View {
+    public static func sidebarBackground(reduceTransparency: Bool = false) -> some View {
         #if os(macOS)
-        ZStack {
-            Rectangle().fill(.ultraThinMaterial)
-            FachuanColor.sidebar.opacity(0.72)
+        if reduceTransparency {
+            FachuanColor.sidebar
+        } else {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                FachuanColor.sidebar.opacity(0.72)
+            }
         }
         #else
         FachuanColor.sidebar
         #endif
+    }
+
+    /// 浮窗材质/描边决策（QuickAsk 等）：降低透明度 → 实色；增强对比度 → 加粗描边 + 过检强描边。
+    public static func panelChrome(reduceTransparency: Bool, increaseContrast: Bool) -> FachuanChromePlan {
+        FachuanChromePlan(
+            usesMaterial: !reduceTransparency,
+            borderWidth: increaseContrast ? 1.5 : 1,
+            borderOpacity: increaseContrast ? 1.0 : 0.8,
+            usesStrongBorder: increaseContrast
+        )
     }
 }
 
@@ -311,6 +343,11 @@ enum FachuanPalette {
 
 // MARK: - Semantic colors (亮/暗两套)
 
+/// 强调色策略（W23-02 实践 4）：
+/// - 原生语义控件（Toggle / Picker / 列表选中 / NSTextView 选区）保留系统强调色，本仓不覆盖 selectedTextAttributes；
+/// - 品牌自绘按钮 / 选中条统一用 `FachuanColor.primary`（或 status* 语义色），不读 `controlAccentColor`；
+/// - 若自绘 chrome 需要跟随系统强调色，用 `FachuanSystemAccent.resolvedColor`（DisplayAccessibility.swift），
+///   并监听公开通知 `NSColor.systemColorsDidChangeNotification`，不要用私有 `AppleColorPreferencesChangedNotification`。
 public enum FachuanColor {
     // 基础语义令牌（hex 唯一真源在 FachuanPalette）
     public static let background = fachuanDynamic(FachuanPalette.background)

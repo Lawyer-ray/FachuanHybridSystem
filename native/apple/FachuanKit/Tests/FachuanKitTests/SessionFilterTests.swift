@@ -407,6 +407,35 @@ final class SessionFilterTests: XCTestCase {
         ))
     }
 
+    // MARK: 7b. 双门控：窗口令牌 && 所在标签激活
+
+    func testWindowNotificationShouldHandleRequiresActiveAndMatchingToken() {
+        let tokenA = UUID()
+        let tokenB = UUID()
+        let cases: [(object: Any?, userInfo: [AnyHashable: Any]?, windowToken: UUID?,
+                     isActive: Bool, allowUntargeted: Bool, expected: Bool)] = [
+            (tokenA, nil, tokenA, true, false, true),
+            (tokenA, nil, tokenA, false, false, false),
+            (tokenB, nil, tokenA, true, false, false),
+            (nil, [SessionWindowNotification.windowTokenKey: tokenA.uuidString], tokenA, true, false, true),
+            (nil, nil, nil, true, false, false),
+            (nil, nil, nil, true, true, true),
+            (nil, nil, nil, false, true, false)
+        ]
+        for item in cases {
+            XCTAssertEqual(
+                SessionWindowNotification.shouldHandle(
+                    notificationObject: item.object, userInfo: item.userInfo,
+                    windowToken: item.windowToken, isActive: item.isActive,
+                    allowUntargeted: item.allowUntargeted
+                ),
+                item.expected,
+                "token=\(String(describing: item.windowToken)) active=\(item.isActive) "
+                    + "allowUntargeted=\(item.allowUntargeted)"
+            )
+        }
+    }
+
     // MARK: 8. 分组「显示更多 / 收起」
 
     func testGroupFoldShowsLimitAndKeepsCollapseExit() {

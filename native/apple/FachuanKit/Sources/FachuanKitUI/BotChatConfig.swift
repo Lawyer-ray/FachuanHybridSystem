@@ -286,6 +286,22 @@ public struct BotConversationSlice {
     }
 }
 
+/// 写回结果未确认后，壳层请求成果区重新定位到可信文件锚点的一次性触发器。
+/// 只携带已通过 `WritePreflight.hasFileAnchor` 校验的锚点；消费方仍按 `DocumentKey` 再校验。
+public struct WorkspaceReopenRequest: Equatable, Sendable {
+    public var id: UUID
+    public var ownerKind: String
+    public var ownerID: Int
+    public var subpath: String
+
+    public init(id: UUID = UUID(), ownerKind: String, ownerID: Int, subpath: String) {
+        self.id = id
+        self.ownerKind = ownerKind
+        self.ownerID = ownerID
+        self.subpath = subpath
+    }
+}
+
 /// 右侧成果区、原件预览、候选稿写回、快照时间线与案件记忆切片。
 public struct BotWorkspaceSlice {
     public var workspaceAccount: AccountNamespace
@@ -310,6 +326,8 @@ public struct BotWorkspaceSlice {
     public var onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
     public var onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)?
     public var onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)?
+    /// C5：写回受阻后的「重新打开成果区核对」一次性触发器（UUID 去重）。
+    public var reopenTrigger: WorkspaceReopenRequest?
 
     public init(
         workspaceAccount: AccountNamespace = .temporary,
@@ -331,7 +349,8 @@ public struct BotWorkspaceSlice {
         onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
         onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
         onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)? = nil,
-        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil
+        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil,
+        reopenTrigger: WorkspaceReopenRequest? = nil
     ) {
         self.workspaceAccount = workspaceAccount
         self.snapshotTimeline = snapshotTimeline
@@ -353,12 +372,15 @@ public struct BotWorkspaceSlice {
         self.onConfirmMemoryFact = onConfirmMemoryFact
         self.onPublishMemoryAsync = onPublishMemoryAsync
         self.onConfirmMemoryFactAsync = onConfirmMemoryFactAsync
+        self.reopenTrigger = reopenTrigger
     }
 }
 
 /// 应用级任务中心、窗口命令与微信来件切片。
 public struct BotTaskCenterSlice {
     public var windowToken: UUID?
+    /// 所在标签是否激活（Web 标签下 Bot 视图仍在视图树内，命令通知须按此拦截）。
+    public var isActive: Bool
     public var accountKey: String?
     public var openTaskCenterTrigger: UUID?
     public var tasks: [TaskItem]
@@ -377,6 +399,7 @@ public struct BotTaskCenterSlice {
 
     public init(
         windowToken: UUID? = nil,
+        isActive: Bool = true,
         accountKey: String? = nil,
         openTaskCenterTrigger: UUID? = nil,
         tasks: [TaskItem] = [],
@@ -392,6 +415,7 @@ public struct BotTaskCenterSlice {
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
     ) {
         self.windowToken = windowToken
+        self.isActive = isActive
         self.accountKey = accountKey
         self.openTaskCenterTrigger = openTaskCenterTrigger
         self.tasks = tasks

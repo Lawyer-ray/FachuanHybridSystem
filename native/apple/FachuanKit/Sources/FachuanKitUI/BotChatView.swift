@@ -108,6 +108,8 @@ public struct BotChatView: View {
     public let layoutWidth: CGFloat?
     /// B2：当前窗口令牌与命令上下文（待处理/运行中筛选、任务中心、材料目录）。
     public let windowToken: UUID?
+    /// 所在标签是否激活（Web 标签下本视图仍在视图树内，窗口命令通知须按此拦截）。
+    public let isActive: Bool
     public let accountKey: String?
     public let pendingSessionIds: Set<String>
     public let runningSessionIds: Set<String>
@@ -138,6 +140,8 @@ public struct BotChatView: View {
     public let writeBackEnabled: Bool
     public let onRequestWriteBack: ((String, SessionScope?) -> Void)?
     public let onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)?
+    /// C5：写回受阻后重新打开成果区并定位文件锚点的一次性触发器（UUID 去重）。
+    public let workspaceReopenTrigger: WorkspaceReopenRequest?
     /// 应用级触发打开任务中心的单调令牌（解决菜单栏 / URL 深链无焦点窗口令牌问题）。
     public let openTaskCenterTrigger: UUID?
     /// 微信来件最近记录（展示在任务中心与空态态势卡）。
@@ -197,6 +201,7 @@ public struct BotChatView: View {
     @State private var workspaceBodyState: WorkspaceBodyState = .missing
     @State private var workspaceCitation: Citation?
     @State private var lastClosedSelection: WorkspaceSelection?
+    @State private var lastHandledWorkspaceReopenTrigger: UUID?
     /// C4：按 `DraftArtifactID` 隔离的候选稿与逐条修订历史（支持采纳/保留/撤回/重做）。
     @State private var draftArtifacts: [DraftArtifactID: DraftArtifact] = [:]
     /// C3：本机核验记录（仅本机未同步，按目标 key 存储）。
@@ -293,6 +298,7 @@ public struct BotChatView: View {
         questionEntries: [String: PendingEntry] = [:],
         layoutWidth: CGFloat? = nil,
         windowToken: UUID? = nil,
+        isActive: Bool = true,
         accountKey: String? = nil,
         pendingSessionIds: Set<String> = [],
         runningSessionIds: Set<String> = [],
@@ -313,6 +319,7 @@ public struct BotChatView: View {
         writeBackEnabled: Bool = false,
         onRequestWriteBack: ((String, SessionScope?) -> Void)? = nil,
         onRequestStructuredWriteBack: ((WorkspaceWriteBackRequest) -> Void)? = nil,
+        workspaceReopenTrigger: WorkspaceReopenRequest? = nil,
         openTaskCenterTrigger: UUID? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
@@ -413,6 +420,7 @@ public struct BotChatView: View {
         self.questionEntries = questionEntries
         self.layoutWidth = layoutWidth
         self.windowToken = windowToken
+        self.isActive = isActive
         self.accountKey = accountKey
         self.pendingSessionIds = pendingSessionIds
         self.runningSessionIds = runningSessionIds
@@ -433,6 +441,7 @@ public struct BotChatView: View {
         self.writeBackEnabled = writeBackEnabled
         self.onRequestWriteBack = onRequestWriteBack
         self.onRequestStructuredWriteBack = onRequestStructuredWriteBack
+        self.workspaceReopenTrigger = workspaceReopenTrigger
         self.openTaskCenterTrigger = openTaskCenterTrigger
         self.wechatIntakeRecords = wechatIntakeRecords
         self.onAskAboutIntake = onAskAboutIntake
@@ -541,6 +550,7 @@ public struct BotChatView: View {
             questionEntries: config.conversation.questionEntries,
             layoutWidth: config.layoutWidth,
             windowToken: config.taskCenter.windowToken,
+            isActive: config.taskCenter.isActive,
             accountKey: config.taskCenter.accountKey,
             pendingSessionIds: config.session.pendingSessionIds,
             runningSessionIds: config.session.runningSessionIds,
@@ -561,6 +571,7 @@ public struct BotChatView: View {
             writeBackEnabled: config.workspace.writeBackEnabled,
             onRequestWriteBack: config.workspace.onRequestWriteBack,
             onRequestStructuredWriteBack: config.workspace.onRequestStructuredWriteBack,
+            workspaceReopenTrigger: config.workspace.reopenTrigger,
             openTaskCenterTrigger: config.taskCenter.openTaskCenterTrigger,
             wechatIntakeRecords: config.taskCenter.wechatIntakeRecords,
             onAskAboutIntake: config.taskCenter.onAskAboutIntake,
@@ -739,6 +750,10 @@ public struct BotChatView: View {
                 lastClosedSelection = nil
                 onSnapshotAnchorChange?(nil)
             }
+            .onAppear { consumeWorkspaceReopenTrigger(workspaceReopenTrigger) }
+            .onChange(of: workspaceReopenTrigger) { _, next in
+                consumeWorkspaceReopenTrigger(next)
+            }
             .onChange(of: workspaceAccount) { _, account in
                 if workspace.account != account {
                     workspace = WindowWorkspaceState(account: account, session: currentSessionId ?? "local")
@@ -792,28 +807,36 @@ public struct BotChatView: View {
             }
             #if os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { note in
-                guard windowToken == nil || SessionWindowNotification.matches(
-                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
-                ) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: windowToken,
+                                                             isActive: isActive,
+                                                             allowUntargeted: true) else { return }
                 showFind = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanStopStreaming)) { note in
-                guard windowToken == nil || SessionWindowNotification.matches(
-                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
-                ) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: windowToken,
+                                                             isActive: isActive,
+                                                             allowUntargeted: true) else { return }
                 if isStreaming { onStop() }
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanToggleInspector)) { note in
-                guard windowToken == nil || SessionWindowNotification.matches(
-                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
-                ) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: windowToken,
+                                                             isActive: isActive,
+                                                             allowUntargeted: true) else { return }
                 toggleWorkspaceInspector()
             }
             #endif
             .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
-                guard windowToken == nil || SessionWindowNotification.matches(
-                    notificationObject: note.object, userInfo: note.userInfo, windowToken: windowToken
-                ) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: windowToken,
+                                                             isActive: isActive,
+                                                             allowUntargeted: true) else { return }
                 showTaskCenter = true
             }
             .sheet(item: $review) { snapshot in
@@ -866,6 +889,28 @@ public struct BotChatView: View {
         guard let trigger, trigger != lastHandledTaskCenterTrigger else { return }
         lastHandledTaskCenterTrigger = trigger
         showTaskCenter = true
+    }
+
+    /// C5：按可信文件锚点重新打开成果区原件页，不猜路径、不信任本地状态。
+    private func consumeWorkspaceReopenTrigger(_ trigger: WorkspaceReopenRequest?) {
+        guard let trigger, trigger.id != lastHandledWorkspaceReopenTrigger else { return }
+        lastHandledWorkspaceReopenTrigger = trigger.id
+        guard let ownerKind = WorkspaceOwnerKind(rawValue: trigger.ownerKind),
+              trigger.ownerID > 0,
+              DocumentKey.trustedSubpath(trigger.subpath) == trigger.subpath else { return }
+        if workspace.account != workspaceAccount {
+            workspace = WindowWorkspaceState(account: workspaceAccount, session: currentSessionId ?? "local")
+        }
+        let key = DocumentKey(
+            account: workspaceAccount,
+            ownerKind: ownerKind,
+            ownerID: trigger.ownerID,
+            subpath: trigger.subpath
+        )
+        guard workspace.openDocument(key) else { return }
+        _ = workspace.selectTab(.original)
+        workspaceCitation = nil
+        workspaceBodyState = workspace.currentBody ?? .missing
     }
 
     private var workspaceInspectorView: some View {

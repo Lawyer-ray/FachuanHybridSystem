@@ -262,4 +262,22 @@ final class SettingsStoreTests: XCTestCase {
         let decoded = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
         XCTAssertEqual(decoded, payload)
     }
+
+    // MARK: - 更新检查时间戳（B06）
+
+    func testLastUpdateCheckAtPersistsAndClears() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertNil(settings.lastUpdateCheckAt, "从未检查时为 nil，UI 显示「从未」")
+
+        let stamp = Date(timeIntervalSince1970: 1_767_225_600)
+        settings.lastUpdateCheckAt = stamp
+        XCTAssertEqual(defaults.object(forKey: "fachuan.lastUpdateCheckAt") as? Date, stamp)
+
+        let reread = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(reread.lastUpdateCheckAt, stamp, "重启后仍能读到上次检查时间")
+
+        settings.lastUpdateCheckAt = nil
+        XCTAssertNil(defaults.object(forKey: "fachuan.lastUpdateCheckAt"), "置 nil 须移除键，不留脏值")
+    }
 }

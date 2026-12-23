@@ -135,6 +135,42 @@ public func fachuanShortDate(
     }
 }
 
+/// 版本时间线行时间（字符串入口，可注入 `now` / `locale` / `timeZone` 便于单测）：
+/// 先按 `DocWriteTimestampParser` 解析为 `Date`，再委托 `fachuanRelativeDateTime`——
+/// `<60` 秒「刚刚」/ `<24` 小时系统相对时间 / 更早或明显未来回退 `fachuanAbsoluteDateTime`，
+/// 阈值只在 `FachuanRelativeTime.swift` 一处维护。
+/// 解析失败时保留原文截断（与旧行为一致），绝不伪造当前时间。
+public func fachuanRelativeDate(
+    _ raw: String,
+    now: Date = Date(),
+    locale: Locale = Locale(identifier: "zh_CN"),
+    timeZone: TimeZone = .current
+) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    guard let epoch = DocWriteTimestampParser.parseEpochSeconds(trimmed) else {
+        return String(trimmed.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
+    return fachuanRelativeDateTime(
+        Date(timeIntervalSince1970: epoch),
+        now: now,
+        locale: locale,
+        timeZone: timeZone
+    )
+}
+
+/// 行上悬停提示的绝对时间：`yyyy-MM-dd HH:mm`（本机时区）；解析失败回退原文。
+public func fachuanAbsoluteDate(_ raw: String, timeZone: TimeZone = .current) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    guard let epoch = DocWriteTimestampParser.parseEpochSeconds(trimmed) else { return trimmed }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    return formatter.string(from: Date(timeIntervalSince1970: epoch))
+}
+
 /// 时刻（时:分）——消息气泡下的时间戳；12/24 小时制由 locale 决定。
 public func fachuanClock(_ date: Date?, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
     guard let date else { return "" }
@@ -159,6 +195,19 @@ public func fachuanCopy(_ text: String) {
     #elseif os(macOS)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+    #endif
+}
+
+/// 复制回执：macOS 追加社区约定的隐藏/临时粘贴板类型，尽量让剪贴板历史工具跳过。
+public func fachuanCopyReceipt(_ text: String) {
+    #if os(iOS)
+    UIPasteboard.general.string = text
+    #elseif os(macOS)
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.setString(text, forType: .string)
+    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
     #endif
 }
 

@@ -88,3 +88,23 @@ public struct AppUpdateChecker: Sendable {
         return .upToDate(current: currentVersion)
     }
 }
+
+public extension AppUpdateCheckResult {
+    /// 设置页一行文案（沿用旧 `AppModel.checkForUpdates` 的三态中文串）。
+    var summaryText: String {
+        switch self {
+        case .upToDate(let current):
+            return "已是最新版本（v\(current)）"
+        case .updateAvailable(_, let release):
+            return "发现新版本 v\(release.version)"
+        case .unavailable(let reason):
+            return reason
+        }
+    }
+
+    /// 仅 `.unavailable` 时非 nil：设置页据此渲染红字错误 + 「重试」。
+    var failureReason: String? {
+        if case .unavailable(let reason) = self { return reason }
+        return nil
+    }
+}

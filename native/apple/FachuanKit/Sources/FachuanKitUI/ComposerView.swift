@@ -1214,6 +1214,13 @@ private final class ComposerNSTextView: NSTextView {
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)?
     var onPasteFileURLs: (([URL]) -> Void)?
 
+    /// 文本色是动态 NSColor；系统外观 / 高对比度切换后重设并重绘。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        textColor = NSColor(FachuanColor.foreground)
+        needsDisplay = true
+    }
+
     override func keyDown(with event: NSEvent) {
         if let onKey, onKey(.from(event: event)) { return }
         super.keyDown(with: event)

@@ -2255,18 +2255,8 @@ public final class SnapshotTimelineController {
         do {
             let list = try await api.fetchSnapshots(DocSnapshotQuery(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath))
             guard gen == generation else { return }
-            var timeline = SnapshotTimelineModel(snapshots: list.items)
-            if let current = state.timeline.currentSeq, list.items.contains(where: { $0.seq == current }) {
-                timeline = SnapshotTimelineModel(
-                    snapshots: list.items,
-                    currentSeq: current,
-                    recoverySeq: state.timeline.recoverySeq,
-                    selectedSeq: state.timeline.selectedSeq,
-                    compare: state.timeline.compare,
-                    lastRestore: state.timeline.lastRestore
-                )
-            }
-            state.timeline = timeline
+            // 写回/刷新后由纯函数推进 currentSeq 并自动选中新版本（见 SnapshotTimelineModel.applyingReload）。
+            state.timeline = state.timeline.applyingReload(list.items)
             state.isLoading = false
         } catch {
             guard gen == generation else { return }

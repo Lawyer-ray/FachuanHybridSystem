@@ -330,6 +330,16 @@ private final class SelectableMarkdownNSTextView: NSTextView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    /// 链接色是动态 NSColor；系统外观 / 高对比度切换后重设，避免继续用旧外观解析出的色值。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        linkTextAttributes = [
+            .foregroundColor: NSColor(FachuanColor.statusBlueFg),
+            .cursor: NSCursor.pointingHand
+        ]
+        needsDisplay = true
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let base = super.menu(for: event) ?? NSMenu()
         let selected = currentSelectedText()

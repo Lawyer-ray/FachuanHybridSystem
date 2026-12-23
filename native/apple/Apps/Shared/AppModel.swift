@@ -3,6 +3,7 @@ import Foundation
 import Observation
 import WebKit
 import FachuanKit
+import FachuanKitUI
 #if os(macOS)
 import AppKit
 #endif
@@ -64,6 +65,8 @@ final class AppModel {
     var needsAccessVerification = false
     private let authManager: (any AppAuthentication)?
     private let makeDraftStorage: () -> any DraftStorage
+    /// 当前登录代次持有的草稿存储实例（屏锁驱逐内存密钥用；不进持久化）。
+    private var activeDraftStorage: (any DraftStorage)?
     private var credentials: LoginCredentials?
     private var loginEpoch = UUID()
     private var bootstrap: Task<Void, Never>?
@@ -120,6 +123,8 @@ final class AppModel {
     private var isSessionResigned = false
     private var screenLockObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
+    /// 系统辅助显示开关（增强对比度 / 降低透明度）变化时重新应用外观覆盖。
+    private var displayAccessibilityObservers: [NSObjectProtocol] = []
     #endif
     private var currentAccount: AccountNamespace?
     var isLoggingIn = false
@@ -168,14 +173,10 @@ final class AppModel {
         #if os(macOS)
         let center = DistributedNotificationCenter.default()
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.isScreenLocked = true
-                self.biometricLock.noteBackgrounded(enabled: self.settings.biometricLockEnabled, immediateLock: true)
-            }
+            Task { @MainActor in self?.applyMacScreenLockState(true) }
         })
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isScreenLocked = false }
+            Task { @MainActor in self?.applyMacScreenLockState(false) }
         })
         // 显示睡眠 / 整机睡眠 / 快速用户切换也算系统级遮罩：与锁屏共用 isMacScreenLocked，
         // 只遮画面，不额外触发生物识别重锁（醒来即撤，不要求重新认证）。
@@ -197,6 +198,13 @@ final class AppModel {
         })
         workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.isSessionResigned = false }
+        })
+        displayAccessibilityObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAppearance() }
         })
         #endif
         PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
@@ -294,6 +302,7 @@ final class AppModel {
         secondaryStores.removeAll()
         store?.invalidate()
         store = nil
+        activeDraftStorage = nil
         memoryNoteAPI = nil
         reviewSynthesisAPI = nil
         docWorkspaceAPI = nil
@@ -537,6 +546,37 @@ final class AppModel {
         await store?.clearOfflineCache()
     }
 
+    /// 系统锁屏/解锁的唯一内存态处理：通知回调与壳层单测共用，测试不再广播系统通知。
+    func applyMacScreenLockState(_ locked: Bool) {
+        #if os(macOS)
+        isScreenLocked = locked
+        #endif
+        guard locked else { return }
+        biometricLock.noteBackgrounded(enabled: settings.biometricLockEnabled, immediateLock: true)
+        evictSensitiveMemoryKeys()
+    }
+
+    /// 屏锁 / 切后台 / 生物识别锁生效时驱逐内存里的对称密钥（缓存 + 草稿）。
+    /// 磁盘密文与 Keychain 项保留，解锁后读写按需重取；仅在确实会要求重新解锁（生物识别锁或
+    /// 切后台遮罩）时生效，避免普通切窗多一次 Keychain 读取。
+    func evictSensitiveMemoryKeys() {
+        guard settings.biometricLockEnabled || settings.lockOnInactive else { return }
+        if let account = currentAccount {
+            Task { [cacheStore] in await cacheStore.evictKey(for: account) }
+        }
+        (activeDraftStorage as? ProtectedDraftStorage)?.evictMemoryKeys()
+    }
+
+    /// 账号注销 / 清除本机数据：销毁当前账号的缓存与草稿密文及 Keychain 密钥。
+    /// 注意：普通退登保留加密草稿（既有契约：同账号重登恢复草稿），此方法供显式清本机数据路径调用。
+    func destroyLocalEncryptedData() async throws {
+        guard let account = currentAccount else { return }
+        await cacheStore.destroyKey(for: account)
+        if let drafts = activeDraftStorage as? ProtectedDraftStorage {
+            try drafts.wipe(for: account)
+        }
+    }
+
     func spotlightSettingChanged(_ enabled: Bool) {
         guard let accountID = monitorAccountID, let rows = store?.sessions else {
             spotlightIndexer.clearAll()
@@ -572,17 +612,11 @@ final class AppModel {
         handleNotificationTap(userInfo: ["accountID": route.accountID, "sessionId": route.sessionID])
     }
 
-    func checkForUpdates(currentVersion: String) async -> String {
+    /// 更新检查返回三态结果（不再压成 String），设置页据此区分「已是最新 / 有新版」与「失败 + 重试」。
+    func checkForUpdates(currentVersion: String) async -> AppUpdateCheckResult {
         let feedURL = webURL.appending(path: "releases/apple-appcast.json")
         let checker = AppUpdateChecker(feedURL: feedURL, session: session)
-        switch await checker.check(currentVersion: currentVersion) {
-        case .upToDate(let current):
-            return "已是最新版本（v\(current)）"
-        case .updateAvailable(_, let release):
-            return "发现新版本 v\(release.version)"
-        case .unavailable(let reason):
-            return reason
-        }
+        return await checker.check(currentVersion: currentVersion)
     }
 
     /// 校验某个 Store 是否仍归属当前有效登录代次（主窗口 Store 或当前账号派生的辅助窗口 Store）。
@@ -619,11 +653,10 @@ final class AppModel {
 
     func applyAppearance() {
         #if os(macOS)
-        switch settings.appearance {
-        case "light": NSApp.appearance = NSAppearance(named: .aqua)
-        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
-        default: NSApp.appearance = nil
-        }
+        // 高对比度开关开启时保留 .accessibilityHighContrast* 变体，不写死 .aqua / .darkAqua。
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let name = FachuanSystemAppearance.name(for: settings.appearance, increaseContrast: highContrast)
+        NSApp.appearance = name.flatMap { NSAppearance(named: $0) }
         #endif
     }
 
@@ -656,10 +689,12 @@ final class AppModel {
         let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session, monitor: networkMonitor)
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
         let activeCache: (any CopilotCacheStore)? = (account.isPersistent && settings.offlineCacheEnabled) ? cacheStore : nil
+        let storage: (any DraftStorage)? = account.isPersistent ? makeDraftStorage() : nil
+        activeDraftStorage = storage
         let created = CopilotStore(
             api: api,
             account: account,
-            storage: account.isPersistent ? makeDraftStorage() : nil,
+            storage: storage,
             cache: activeCache
         )
         let monitor = TaskMonitor(api: api, account: account)

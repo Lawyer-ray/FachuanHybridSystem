@@ -169,6 +169,9 @@ private struct CopilotScreen: View {
     // C6 文档快照时间线控制器（成果区打开可信文件锚点时自动绑定）
     @State private var snapshotController: SnapshotTimelineController?
     @State private var snapshotAnchorKey: String?
+    // C5：写回受阻后的「重新打开成果区核对」触发器与防连点状态
+    @State private var workspaceReopenRequest: WorkspaceReopenRequest?
+    @State private var isReopeningWorkspace = false
     // D2 评审与综合 live 模型
     @State private var reviewModel: ReviewModel?
     @State private var synthesisModel: SynthesisJobModel?
@@ -316,6 +319,7 @@ private struct CopilotScreen: View {
         let accountKey = store.draft.key.account.identifier
         let commandContext = SessionCommandContext(
             windowToken: commandWindowToken,
+            isActive: isActive,
             accountKey: accountKey,
             pendingSessionIds: pendingSessionIDs,
             runningSessionIds: runningSessionIDs,
@@ -594,11 +598,13 @@ private struct CopilotScreen: View {
             onTimelineCompare: { seq in Task { @MainActor in await snapshotController?.compare(seq: seq) } },
             onTimelineRestore: { seq in Task { @MainActor in await snapshotController?.restore(seq: seq, confirmed: true) } },
             onPublishMemoryAsync: { draft in await publishMemoryNoteOutcome(draft, store: store) },
-            onConfirmMemoryFactAsync: { draft in await confirmMemoryNoteOutcome(draft, store: store) }
+            onConfirmMemoryFactAsync: { draft in await confirmMemoryNoteOutcome(draft, store: store) },
+            reopenTrigger: workspaceReopenRequest
         )
 
         let taskCenterSlice = BotTaskCenterSlice(
             windowToken: commandWindowToken,
+            isActive: isActive,
             accountKey: accountKey,
             openTaskCenterTrigger: model.store === store ? model.requestedOpenTaskCenter : nil,
             tasks: model.taskMonitor?.tasks ?? [],
@@ -729,7 +735,10 @@ private struct CopilotScreen: View {
                     onConfirm: {
                         Task { @MainActor in await submitWriteBack(store: store) }
                     },
-                    onCancel: { writeConfirmModel = nil }
+                    onCancel: { writeConfirmModel = nil },
+                    onReopenWorkspace: {
+                        Task { @MainActor in await reopenWorkspaceForVerification(store: store) }
+                    }
                 )
                 .frame(minWidth: 440, minHeight: 380)
             }
@@ -773,6 +782,8 @@ private struct CopilotScreen: View {
                 if phase != .active {
                     store.flushDrafts()
                     model.biometricLock.noteBackgrounded(enabled: model.settings.biometricLockEnabled)
+                    // 先 flush 再驱逐：锁屏/切后台后内存不再驻留对称密钥，解锁时按需从 Keychain 重取。
+                    model.evictSensitiveMemoryKeys()
                     #if os(iOS)
                     PushNotificationManager.shared.scheduleBackgroundRefresh()
                     #endif
@@ -875,17 +886,17 @@ private struct CopilotScreen: View {
                 syncReviewScope(store: store)
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { note in
-                guard isActive,
-                      SessionWindowNotification.matches(notificationObject: note.object,
-                                                        userInfo: note.userInfo,
-                                                        windowToken: commandWindowToken) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: commandWindowToken,
+                                                             isActive: isActive) else { return }
                 newDraft(store.selectedScope)
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
-                guard isActive,
-                      SessionWindowNotification.matches(notificationObject: note.object,
-                                                        userInfo: note.userInfo,
-                                                        windowToken: commandWindowToken) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: commandWindowToken,
+                                                             isActive: isActive) else { return }
                 model.taskMonitor?.requestRefresh()
             }
     }
@@ -1113,28 +1124,75 @@ private struct CopilotScreen: View {
                 // 落盘成功但要求重放画布（awaitingEditor）也不得再次提交同一批修订；
                 // 其余（仅画布 / 待核对 / 失败）同样保留面板并展示真实回执，
                 // 同时锁住确认键，避免盲重发。
-                writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message)
+                writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message, receipt: receipt)
                 if outcome.isDiskWriteConfirmed {
                     pendingWritePatches = []
                     await snapshotController?.reload()
                 }
-                store.errorMessage = outcome.message
             }
         } catch {
             // 结果未知（超时 / 断网 / 409 冲突）：不允许直接再点确认造成第二次写入，
             // 必须关闭面板重新从成果区发起并经服务端版本校验。
             let notice = "写回请求失败：\(error.localizedDescription)。为避免重复写入，请重新打开成果区核对后再提交。"
-            writeConfirmModel = lockedWriteConfirm(after: wm, notice: notice)
-            store.errorMessage = notice
+            let httpStatus: Int?
+            if let apiError = error as? FachuanAPIError,
+               case .http(let status, _) = apiError {
+                httpStatus = status
+            } else {
+                httpStatus = nil
+            }
+            let clientReceipt = WriteReceipt(
+                applied: false,
+                mode: "",
+                wroteDisk: false,
+                mirrorToCanvas: false,
+                reason: error.localizedDescription,
+                httpStatus: httpStatus
+            )
+            writeConfirmModel = lockedWriteConfirm(
+                after: wm,
+                notice: notice,
+                receipt: clientReceipt,
+                receiptIsClientOnly: true
+            )
+            // lane1（W31-02）: 不给 store.errorMessage 重复写（面板内 outcomeNotice 已展示同一句）
         }
     }
 
-    private func lockedWriteConfirm(after wm: WriteConfirmModel, notice: String) -> WriteConfirmModel {
+    private func lockedWriteConfirm(
+        after wm: WriteConfirmModel,
+        notice: String,
+        receipt: WriteReceipt? = nil,
+        receiptIsClientOnly: Bool = false
+    ) -> WriteConfirmModel {
         var locked = wm
         locked.isSubmitting = false
         locked.outcomeNotice = notice
         locked.requiresReopen = true
+        locked.receipt = receipt
+        locked.receiptIsClientOnly = receiptIsClientOnly
         return locked
+    }
+
+    /// C5：写回受阻后的唯一出路：关面板 → 清错误横幅 → 刷新时间线 → 重新打开成果区定位到该文件锚点。
+    @MainActor
+    private func reopenWorkspaceForVerification(store: CopilotStore) async {
+        guard !isReopeningWorkspace else { return }
+        isReopeningWorkspace = true
+        defer { isReopeningWorkspace = false }
+        let preflight = writeConfirmModel?.preflight
+        writeConfirmModel = nil
+        pendingWritePatches = []
+        store.dismissError()
+        await snapshotController?.reload()
+        guard let preflight, preflight.hasFileAnchor else { return }
+        let normalizedKind = preflight.ownerKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let ownerKind = WorkspaceOwnerKind(rawValue: normalizedKind) else { return }
+        workspaceReopenRequest = WorkspaceReopenRequest(
+            ownerKind: ownerKind.rawValue,
+            ownerID: preflight.ownerID,
+            subpath: preflight.subpath
+        )
     }
 
     @MainActor

@@ -64,12 +64,15 @@ public struct SessionCommandContext: @unchecked Sendable {
     public var runningSessionIds: Set<String>
     public var onOpenTaskCenter: (() -> Void)?
     public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+    /// 所在标签是否激活（Web 标签下 Bot 视图仍在视图树内，命令通知须按此拦截）。
+    public var isActive: Bool
 
-    public init(windowToken: UUID? = nil, accountKey: String? = nil,
+    public init(windowToken: UUID? = nil, isActive: Bool = true, accountKey: String? = nil,
                 pendingSessionIds: Set<String> = [], runningSessionIds: Set<String> = [],
                 onOpenTaskCenter: (() -> Void)? = nil,
                 onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil) {
         self.windowToken = windowToken
+        self.isActive = isActive
         self.accountKey = accountKey
         self.pendingSessionIds = pendingSessionIds
         self.runningSessionIds = runningSessionIds
@@ -405,15 +408,17 @@ public struct SessionListView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanSidebarFocusSearch)) { note in
-            guard SessionWindowNotification.matches(notificationObject: note.object,
-                                                    userInfo: note.userInfo,
-                                                    windowToken: effectiveWindowToken) else { return }
+            guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                         userInfo: note.userInfo,
+                                                         windowToken: effectiveWindowToken,
+                                                         isActive: commandContext.isActive) else { return }
             searchFocused = true
         }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenCommandPalette)) { note in
-            guard SessionWindowNotification.matches(notificationObject: note.object,
-                                                    userInfo: note.userInfo,
-                                                    windowToken: effectiveWindowToken) else { return }
+            guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                         userInfo: note.userInfo,
+                                                         windowToken: effectiveWindowToken,
+                                                         isActive: commandContext.isActive) else { return }
             openCommandPalette()
         }
         .sheet(isPresented: $showCommandPalette, onDismiss: paletteDismissed) {
