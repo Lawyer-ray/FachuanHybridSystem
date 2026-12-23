@@ -1029,6 +1029,10 @@ impl CopilotStore {
             // 无论有没有旧错都要发一次事件：清掉 is_loading_history 后 UI 必须重跑
             // refresh，否则「正在加载历史…」占位会一直停着（review/UX-252 低-1，UX-252b）。
             let mut state = self.write_state();
+            // 读锁到写锁之间可能又被切走：同样只清自己的（review/UX-253b 低-1）。
+            if state.selection_key().session_id() != Some(session_id) {
+                return;
+            }
             state.is_loading_history = false;
             if state.error_message().is_none() {
                 let message = state.set_error("未能确认会话归属，请刷新列表后重新选择。");
@@ -1072,6 +1076,15 @@ impl CopilotStore {
             // 陈旧响应：期间又切了会话（selection_key 已变）→ 整条丢弃，别清当前选择的
             // is_loading_history，也别把消息写进别的会话（UX-253b，review/UX-253 中-1）。
             if state.selection_key() != key {
+                return;
+            }
+            // 同一会话被重选/双击（两颗请求在途，history_request 已前进）：等最新那次收尾再清
+            // loading，别被先到的旧响应清掉——否则占位还在、按钮却已恢复可发（UX-253c）。
+            if state
+                .runs
+                .get(&key)
+                .is_some_and(|runtime| runtime.history_request != request)
+            {
                 return;
             }
             state.is_loading_history = false;
@@ -3999,6 +4012,8 @@ mod tests {
     struct MockInner {
         sessions: Mutex<Vec<AgentSession>>,
         history: Mutex<HashMap<String, Vec<AgentHistoryMessage>>>,
+        /// 每次 fetch_history 依次弹出一个 gate 并等待它被 notify（模拟慢响应/并发在途，UX-253c）。
+        history_gates: Mutex<std::collections::VecDeque<Arc<tokio::sync::Notify>>>,
         approvals: Mutex<Vec<PendingApproval>>,
         questions: Mutex<Vec<PendingQuestion>>,
         sent: Mutex<Vec<SentCall>>,
@@ -4021,6 +4036,7 @@ mod tests {
             Self {
                 sessions: Mutex::new(Vec::new()),
                 history: Mutex::new(HashMap::new()),
+                history_gates: Mutex::new(std::collections::VecDeque::new()),
                 approvals: Mutex::new(Vec::new()),
                 questions: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
@@ -4147,6 +4163,10 @@ mod tests {
             _before_id: Option<i64>,
         ) -> BoxFuture<'a, Result<Vec<AgentHistoryMessage>, FachuanError>> {
             Box::pin(async move {
+                let gate = self.inner.history_gates.lock().unwrap().pop_front();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
                 Ok(self
                     .inner
                     .history
@@ -5080,6 +5100,7 @@ mod tests {
         assert!(store.begin_selection("s-1"));
         assert!(store.begin_selection("s-2"));
         assert_eq!(store.active_session_id().as_deref(), Some("s-2"));
+        assert!(store.is_loading_history(), "前提：s-2 正在加载历史");
         let _ = drain(&rx);
         // 旧请求迟到：应被整条丢弃。
         store.finish_selection("s-1").await;
@@ -5097,6 +5118,63 @@ mod tests {
             !events.iter().any(|event| matches!(event, StoreEvent::Messages)),
             "陈旧请求不应发出任何 Messages 事件: {events:?}"
         );
+    }
+
+    /// 同一会话被重选（两颗请求在途）：先到的旧响应不得清掉 is_loading_history（UX-253c，review/UX-253b 中-1）。
+    #[tokio::test]
+    async fn earlier_finish_selection_for_reselected_session_keeps_loading() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        // 两个 gate：让两颗 finish_selection 都挂在 fetch_history 上，模拟「两次请求在途」。
+        let gate1 = Arc::new(tokio::sync::Notify::new());
+        let gate2 = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut gates = mock.inner.history_gates.lock().unwrap();
+            gates.push_back(gate1.clone());
+            gates.push_back(gate2.clone());
+        }
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        // 连点同一会话两次。
+        assert!(store.begin_selection("s-1"));
+        assert!(store.begin_selection("s-1"));
+        assert!(store.is_loading_history());
+        let _ = drain(&rx);
+
+        let store1 = store.clone();
+        let first = tokio::spawn(async move { store1.finish_selection("s-1").await });
+        let store2 = store.clone();
+        let second = tokio::spawn(async move { store2.finish_selection("s-1").await });
+        // 等两个任务都推进到 fetch_history 的 gate 上（gate 队列被弹空）。
+        for _ in 0..20 {
+            if mock.inner.history_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            mock.inner.history_gates.lock().unwrap().is_empty(),
+            "两颗请求都必须已进入 fetch_history"
+        );
+
+        // 先放行「旧响应」（request 较旧，history_request 已被后来的请求推到更新）。
+        gate1.notify_one();
+        first.await.unwrap();
+        assert!(
+            store.is_loading_history(),
+            "旧响应不得清掉同一会话重选后的 loading 标志"
+        );
+
+        // 再放行最新请求：这时才清 loading 并落消息。
+        gate2.notify_one();
+        second.await.unwrap();
+        assert!(!store.is_loading_history(), "最新请求收尾后应清 loading");
     }
 
     /// 无归属时 finish_selection 的清标志分支：无论有无旧错都要发一次事件，否则加载占位停住（UX-252c，review/UX-252b 低-1）。

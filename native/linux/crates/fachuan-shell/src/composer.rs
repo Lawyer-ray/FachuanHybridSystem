@@ -1505,8 +1505,8 @@ impl Composer {
             }
         }
         // 加载历史期间整体不可发：对齐 Apple `isEnabled = !isLoadingHistory && scopeConfirmed`
-        // 的 !isLoadingHistory 一项（scopeConfirmed 未见对应 UI 位，未映射；UX-253；
-        // review/UX-252 低-6 / UX-253 低-1）。
+        // 的 !isLoadingHistory 一项；scopeConfirmed 未接入（core 有只读 `is_scope_confirmed`，
+        // 发送路径由 core `check_destination` 兜底拒发；UX-253，review/UX-253b 低-4）。
         let loading_history = self.ctx.store.is_loading_history();
         // 发送按钮：非流式且无正文时置灰（对齐 Apple canSend 的 .disabled(!canSend)），
         // 免得空输入框上亮着「发送」、点了却静默无反应（UX-247）；流式时按钮是「停止」，始终可点。
@@ -1649,10 +1649,12 @@ impl Composer {
         }
     }
 
-    /// 三个选单的敏感度：流式或插话/追问提交中一律置灰（对齐 Apple `controlsDisabled`
-    /// 的 `isStreaming || isSteering` 两项，UX-250/UX-250c）；提前 return 与重建尾两条
-    /// 分支共用，避免一处漏设导致永久置灰（review/UX-250 中-1）。
-    /// Linux 侧 `!isEnabled` 映射为 `is_loading_history`（见 `composer_busy`，UX-253）。
+    /// 三个选单的敏感度：流式、插话/追问提交中或加载历史时一律置灰（对齐 Apple
+    /// `controlsDisabled` 的 `isStreaming || isSteering` 与 `isEnabled` 的
+    /// `!isLoadingHistory`，UX-250/UX-250c/UX-253）；提前 return 与重建尾两条分支共用，
+    /// 避免一处漏设导致永久置灰（review/UX-250 中-1）。
+    /// 注：`context_button` 也经 `composer_busy()` 在加载期置灰，比 Apple `onCompact == nil
+    /// || isCompacting || isStreaming` 更严（方向更保守，review/UX-253b 低-5）。
     fn apply_control_sensitivity(
         &self,
         has_backend: bool,
@@ -2219,10 +2221,13 @@ mod tests {
     /// 加载历史期间发送/预览都不可用；其余按 canSend/onPreview 原条件（UX-253）。
     #[test]
     fn send_and_preview_disabled_while_loading_history() {
-        use super::{preview_button_available, send_button_sensitive};
-        // 加载历史中：一律不可发、不可预览（即使有正文）。
+        use super::{preview_button_available, preview_button_visible, send_button_sensitive};
+        // 加载历史中：一律不可发、不可预览（即使有正文）——但预览按钮仍「可见仅置灰」
+        // （UX-253b 低-2：visible 与 loading_history 正交）。
         assert!(!send_button_sensitive(true, false, true));
         assert!(!preview_button_available(true, false, true));
+        assert!(preview_button_visible(false, true));
+        assert!(!preview_button_visible(true, true));
         // 正常：非流式 + 有正文 → 可发可预览；无正文 → 不可发不可预览。
         assert!(send_button_sensitive(false, false, true));
         assert!(preview_button_available(false, false, true));
