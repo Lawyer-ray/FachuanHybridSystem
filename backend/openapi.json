@@ -59412,6 +59412,11 @@
             "default": true,
             "title": "Wrote Disk",
             "type": "boolean"
+          },
+          "previous_seq": {
+            "default": 0,
+            "title": "Previous Seq",
+            "type": "integer"
           }
         },
         "required": [
@@ -59678,6 +59683,11 @@
             "default": false,
             "title": "Mirror To Canvas",
             "type": "boolean"
+          },
+          "previous_seq": {
+            "default": 0,
+            "title": "Previous Seq",
+            "type": "integer"
           }
         },
         "required": [
