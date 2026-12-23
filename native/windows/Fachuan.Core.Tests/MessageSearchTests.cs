@@ -236,6 +236,47 @@ public class MessageSearchTests
     }
 
     [Fact]
+    public void Search_DeduplicatesTokensAndCapsAtMaxTokens()
+    {
+        var messages = new[] { M("u1", MessageRole.User, "合同 合同 付款") };
+        var repeated = MessageSearch.Search(messages, "合同 合同 合同 付款");
+        Assert.Equal(new[] { "合同", "付款" }, repeated.Tokens);
+        // Dedupe must not double-count occurrences: 2x 合同 + 1x 付款 = 3 hits (same as a
+        // single-token query for each word).
+        Assert.Equal(3, repeated.Hits.Count);
+        Assert.All(repeated.Hits, h => Assert.Equal("u1", h.MessageId));
+        Assert.False(repeated.Truncated);
+
+        // Case folding follows the caseSensitive flag for dedupe as well.
+        var insensitive = MessageSearch.Search(messages, "合同 合同", caseSensitive: false);
+        Assert.Single(insensitive.Tokens);
+        var sensitiveUpper = MessageSearch.Search(new[] { M("u2", MessageRole.User, "Contract contract") }, "Contract contract", caseSensitive: true);
+        Assert.Equal(2, sensitiveUpper.Tokens.Count);
+        var sensitiveLower = MessageSearch.Search(new[] { M("u2", MessageRole.User, "Contract contract") }, "contract contract", caseSensitive: true);
+        Assert.Single(sensitiveLower.Tokens);
+
+        // More than MaxTokens distinct tokens: narrowed to the first MaxTokens and flagged.
+        var query = string.Join(' ', Enumerable.Range(0, MessageSearch.MaxTokens + 1).Select(i => $"t{i}"));
+        var capped = MessageSearch.Search(messages, query);
+        Assert.Equal(MessageSearch.MaxTokens, capped.Tokens.Count);
+        Assert.True(capped.Truncated);
+    }
+
+    [Fact]
+    public void Search_RawIsCappedBeforeMarkdownStripping()
+    {
+        // 100k of bold text + a unique word only after the cap: the cap bounds work before
+        // normalization, so the tail beyond MaxTextChars is not searched and Truncated is set.
+        var head = new string('a', MessageSearch.MaxTextChars);
+        var tail = "尾部唯一词";
+        var messages = new[] { M("a1", MessageRole.Assistant, head + tail) };
+        var result = MessageSearch.Search(messages, tail);
+        Assert.Empty(result.Hits);
+        Assert.True(result.Truncated);
+        Assert.Equal(1, result.SearchedCount);
+    }
+
+    [Fact]
     public void EmptyHint_FormatsLoadedCount()
     {
         Assert.Equal("仅搜索已加载的 0 条消息", MessageSearch.EmptyHint(0));

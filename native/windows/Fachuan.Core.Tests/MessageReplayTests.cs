@@ -93,9 +93,15 @@ public class MessageReplayTests
         var otherLane = new[] { User(1), Assistant(2, "pi"), Tool(3, "dsh") };
         Assert.False(MessageReplay.CanStart(otherLane, 1, ReplayMode.Regenerate));
 
-        // Legacy / compaction rows carry no lane and must not hide the action.
+        // An unlabelled tool row (context_compaction / legacy) in a named-lane turn is NOT
+        // superseded by the backend (it filters by exact agent_kind) and would reappear after a
+        // reload, so the gate must reject it.
         var anonymous = new[] { User(1), Assistant(2, "pi"), Tool(3, null) };
-        Assert.True(MessageReplay.CanStart(anonymous, 1, ReplayMode.Regenerate));
+        Assert.False(MessageReplay.CanStart(anonymous, 1, ReplayMode.Regenerate));
+
+        // Target itself has no lane: backend matches agent_kind="" and supersedes empty-lane rows.
+        var allEmpty = new[] { User(1), Assistant(2, null), Tool(3, null) };
+        Assert.True(MessageReplay.CanStart(allEmpty, 1, ReplayMode.Regenerate));
 
         // Live bubble: placeholder has no AgentKind yet, tool row is tagged with the backend kind.
         var live = new[] { User(1), Assistant(2, null), Tool(3, "pi") };
@@ -116,7 +122,19 @@ public class MessageReplayTests
         Assert.True(MessageReplay.CanStart(sameLane, 2, ReplayMode.Regenerate));
 
         var compaction = new[] { User(1), Tool(2, null), Assistant(3, "pi") };
-        Assert.True(MessageReplay.CanStart(compaction, 2, ReplayMode.Regenerate));
+        Assert.False(MessageReplay.CanStart(compaction, 2, ReplayMode.Regenerate));
+    }
+
+    [Fact]
+    public void CanStart_RejectsSynthesisSummaryRow()
+    {
+        // Backend regenerate.py answers regenerate_synthesis for the synthesis row; the button
+        // should not be offered at all.
+        var synth = new[] { User(1), Assistant(2, "synthesis") };
+        Assert.False(MessageReplay.CanStart(synth, 1, ReplayMode.Regenerate));
+        Assert.False(MessageReplay.CanStart(synth, 1, ReplayMode.Continue));
+        var pi = new[] { User(1), Assistant(2, "pi") };
+        Assert.True(MessageReplay.CanStart(pi, 1, ReplayMode.Regenerate));
     }
 
     [Fact]

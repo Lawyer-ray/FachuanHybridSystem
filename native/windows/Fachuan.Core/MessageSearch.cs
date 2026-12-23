@@ -103,17 +103,19 @@ public static class MessageSearch
         string? query,
         bool caseSensitive = false)
     {
-        var tokens = DeduplicateTokens(Tokenize(query), caseSensitive);
+        var tokens = DeduplicateTokens(Tokenize(query), caseSensitive, out var tokensCapped);
         var loadedCount = messages?.Count ?? 0;
+        // A query with more than MaxTokens distinct tokens is silently narrowed to the first
+        // MaxTokens; surface that through Truncated so the UI can warn about partial matching.
+        var truncated = tokensCapped;
         if (messages == null || messages.Count == 0 || tokens.Count == 0)
         {
-            return new MessageSearchResult(tokens, Array.Empty<MessageSearchHit>(), loadedCount, 0, false);
+            return new MessageSearchResult(tokens, Array.Empty<MessageSearchHit>(), loadedCount, 0, truncated);
         }
 
         var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var pending = new List<PendingHit>();
         var searchedCount = 0;
-        var truncated = false;
 
         for (var i = 0; i < messages.Count; i++)
         {
@@ -201,14 +203,22 @@ public static class MessageSearch
 
     /// <summary>Deduplicates query tokens (so "合同 合同 合同…" doesn't multiply scanning) and caps
     /// the list so a pathological pasted query stays bounded.</summary>
-    private static List<string> DeduplicateTokens(List<string> tokens, bool caseSensitive)
+    private static List<string> DeduplicateTokens(List<string> tokens, bool caseSensitive, out bool capped)
     {
+        capped = false;
         var seen = new HashSet<string>(caseSensitive ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         var result = new List<string>(tokens.Count);
         foreach (var token in tokens)
         {
-            if (result.Count >= MaxTokens) break;
-            if (seen.Add(token)) result.Add(token);
+            if (seen.Add(token))
+            {
+                if (result.Count >= MaxTokens)
+                {
+                    capped = true;
+                    break;
+                }
+                result.Add(token);
+            }
         }
         return result;
     }
@@ -230,7 +240,10 @@ public static class MessageSearch
     /// Normalized search text for one message: assistant markdown is stripped with
     /// <see cref="MarkdownInline.ToPlainText"/> (mirroring the copy-as-plain-text action), user
     /// text is kept verbatim; whitespace runs are collapsed to single spaces so snippets are
-    /// single-line and offsets are stable.
+    /// single-line and offsets are stable. Not length-capped: <see cref="Search"/> truncates the
+    /// raw content to <see cref="MaxTextChars"/> *before* stripping (which bounds the regex work
+    /// but can cut a markdown construct in half at the 100k boundary), so for messages longer
+    /// than that the two texts differ only in the tail.
     /// </summary>
     public static string NormalizeSearchText(CopilotMessage message)
         => message == null ? "" : NormalizeText(message.Content ?? "", message.Role);

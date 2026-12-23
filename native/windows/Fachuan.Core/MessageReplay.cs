@@ -54,6 +54,9 @@ public static class MessageReplay
         if (messages is null || index < 0 || index >= messages.Count) return false;
         var target = messages[index];
         if (target.Role != MessageRole.Assistant || target.ServerId == null || target.Streaming) return false;
+        // Backend regenerate.py rejects the synthesis summary row with regenerate_synthesis; hide
+        // the action up front instead of letting the click fail with a server-side hint.
+        if (string.Equals(target.AgentKind, "synthesis", StringComparison.Ordinal)) return false;
         if (mode == ReplayMode.Regenerate)
         {
             if (!MessageActions.CanRegenerate(target)) return false;
@@ -74,7 +77,16 @@ public static class MessageReplay
 
         bool LaneCompatible(string rowLane)
         {
-            if (rowLane.Length == 0) return true; // legacy / context_compaction rows carry no lane
+            if (rowLane.Length == 0)
+            {
+                // Backend _mark_superseded_sync filters by exact agent_kind when the lane is
+                // non-empty, so an unlabelled tool row (context_compaction / legacy) in the same
+                // turn is NOT superseded and would reappear after a reload once the client
+                // truncated it locally. Only allow empty-lane tool rows when the target itself
+                // has no lane (the backend then matches agent_kind="").
+                if (targetLane.Length > 0 || inferredLane.Length > 0) return false;
+                return true;
+            }
             if (targetLane.Length > 0) return rowLane == targetLane;
             if (inferredLane.Length == 0)
             {

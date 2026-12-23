@@ -252,6 +252,9 @@ public sealed partial class BotChatView : UserControl
     {
         if (Visibility != Visibility.Visible || !IsLoaded) return;
         MessageScroller.UpdateLayout();
+        // RenderMessages skips the search recompute while the panel is collapsed (Web tab), so
+        // refresh the hits once the panel is back on screen.
+        if (_messageSearchActive) RunMessageSearch(resetIndex: false, navigate: false);
         if (!_stickToBottom)
         {
             UpdateScrollChrome();
@@ -433,7 +436,7 @@ public sealed partial class BotChatView : UserControl
         MessageScroller.UpdateLayout();
         // Search results are derived from the loaded window: recompute after any row rebuild/trim
         // and re-apply the frame highlight without touching rows or scroll intent.
-        if (_messageSearchActive && Visibility == Visibility.Visible) RunMessageSearch(resetIndex: false, navigate: false, messages);
+        if (_messageSearchActive && IsEffectivelyVisible()) RunMessageSearch(resetIndex: false, navigate: false, messages);
         var layoutMs = AppDiagnostics.Enabled ? Stopwatch.GetElapsedTime(layoutStart).TotalMilliseconds : 0;
         if (messages.Count == 0)
         {
@@ -466,8 +469,13 @@ public sealed partial class BotChatView : UserControl
         if (_stickToBottom || _hiddenForTray || _store == null) return false;
         if (_renderedSessionId != _store.ActiveSessionId || _rowEntries.Count == 0) return false;
         if (!MessageScroller.IsLoaded || MessageScroller.ActualHeight <= 0) return false;
-        // BotPanel can be Collapsed while the Web tab is active (theme refresh still calls
-        // RefreshAll); a collapsed subtree has stale/zero geometry, so do not capture there.
+        return IsEffectivelyVisible();
+    }
+
+    // Visibility is a local property in WinUI, so BotChatView.Visibility stays Visible even when
+    // the ancestor BotPanel is Collapsed (Web tab active): walk the visual tree to the root.
+    private bool IsEffectivelyVisible()
+    {
         for (DependencyObject? cur = this; cur != null; cur = VisualTreeHelper.GetParent(cur))
         {
             if (cur is UIElement { Visibility: not Visibility.Visible }) return false;
@@ -1272,16 +1280,29 @@ public sealed partial class BotChatView : UserControl
         }
         var hits = _messageSearchResult.Hits;
         if (hits.Count == 0) return;
+        if (_messageSearchIndex < 0 || _messageSearchIndex >= hits.Count)
+        {
+            NavigateToMessageSearchHit(0, announce: true);
+            return;
+        }
         // Row-level highlight/scroll only changes per message; step across message boundaries so
         // repeated Enter presses don't stall on multiple occurrences inside one long message.
+        var currentId = hits[_messageSearchIndex].MessageId;
         var next = _messageSearchIndex;
+        var moved = false;
         for (var guard = 0; guard < hits.Count; guard++)
         {
             next += delta;
             if (next < 0) next = hits.Count - 1;
             if (next >= hits.Count) next = 0;
-            if (hits[next].MessageId != hits[_messageSearchIndex].MessageId) break;
+            if (hits[next].MessageId != currentId)
+            {
+                moved = true;
+                break;
+            }
         }
+        // Every hit lives in the same message: nothing would move on screen, so do not re-announce.
+        if (!moved) return;
         NavigateToMessageSearchHit(next, announce: true);
     }
 
@@ -1430,7 +1451,9 @@ public sealed partial class BotChatView : UserControl
         else
         {
             var i = Math.Clamp(_messageSearchIndex, 0, result.Hits.Count - 1);
-            MessageSearchCount.Text = $"第 {i + 1}/{result.Hits.Count} 处";
+            MessageSearchCount.Text = result.Truncated
+                ? $"第 {i + 1}/{result.Hits.Count} 处（已截断）"
+                : $"第 {i + 1}/{result.Hits.Count} 处";
         }
         var hasHits = result.Hits.Count > 0;
         MessageSearchPrevButton.IsEnabled = hasHits;
