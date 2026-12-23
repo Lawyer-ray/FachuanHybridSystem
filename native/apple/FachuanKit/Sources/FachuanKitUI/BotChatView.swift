@@ -613,6 +613,10 @@ public struct BotChatView: View {
     }
 
     public var body: some View {
+        bodyWithSessionActions
+    }
+
+    private var bodyWithLayoutChrome: some View {
         rootLayout
             .environment(\.markdownRenderCache, renderCache)
             .background(GeometryReader { proxy in
@@ -633,6 +637,10 @@ public struct BotChatView: View {
                 layoutPreferences.inspectorOpen = isOpen
                 saveLayoutPreferences()
             }
+    }
+
+    private var bodyWithPrimarySheets: some View {
+        bodyWithLayoutChrome
             .sheet(isPresented: $showTaskCenter) {
                 TaskCenterView(
                     tasks: taskCenterTasks,
@@ -763,6 +771,10 @@ public struct BotChatView: View {
                 )
                 .frame(minWidth: 420, minHeight: 480)
             }
+    }
+
+    private var bodyWithWorkspaceSheets: some View {
+        bodyWithPrimarySheets
             .sheet(isPresented: $showReviewSynthesis) {
                 if let reviewSynthesis {
                     ScrollView { reviewSynthesis.padding(FachuanSpacing.md) }
@@ -830,6 +842,10 @@ public struct BotChatView: View {
                     }
                 )
             }
+    }
+
+    private var bodyWithSessionActions: some View {
+        bodyWithWorkspaceSheets
             .onChange(of: input.owner) { _, _ in
                 importerOwner = nil
                 showFolderSheet = false
