@@ -1509,6 +1509,11 @@ impl Composer {
         // 预览按钮：对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`（UX-249）。
         self.preview_button.set_visible(!streaming && has_text);
         self.preview_button.set_sensitive(!streaming && has_text);
+        // 流式期间禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
+        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250）。
+        self.attach_button.set_sensitive(!streaming);
+        self.folder_button.set_sensitive(!streaming);
+        self.background_check.set_sensitive(!streaming);
         self.refresh_placeholder(text, streaming);
     }
 
@@ -1550,7 +1555,9 @@ impl Composer {
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
-        self.context_button.set_sensitive(has_session);
+        // 流式期间压缩无意义且 Apple 同样 .disabled(… || isStreaming)（UX-250）。
+        self.context_button
+            .set_sensitive(has_session && !self.ctx.store.is_streaming());
     }
 
     fn refresh_status(&self) {
@@ -1670,8 +1677,10 @@ impl Composer {
         }
         fingerprint.push_str(&format!("{selected:?}"));
 
+        let streaming = self.ctx.store.is_streaming();
         if *self.controls_fingerprint.borrow() == fingerprint {
-            self.agent_dropdown.set_sensitive(!backends.is_empty());
+            self.agent_dropdown
+                .set_sensitive(!backends.is_empty() && !streaming);
             return;
         }
         self.controls_fingerprint.replace(fingerprint);
@@ -1752,9 +1761,13 @@ impl Composer {
         self.background_check.set_active(selected.3);
         self.updating.set(false);
 
-        self.agent_dropdown.set_sensitive(!backends.is_empty());
-        self.model_dropdown.set_sensitive(!selected.0.is_empty());
-        self.thinking_dropdown.set_sensitive(!selected.0.is_empty());
+        // 流式期间三个选单置灰（对齐 Apple controlsDisabled，UX-250）。
+        self.agent_dropdown
+            .set_sensitive(!backends.is_empty() && !streaming);
+        self.model_dropdown
+            .set_sensitive(!selected.0.is_empty() && !streaming);
+        self.thinking_dropdown
+            .set_sensitive(!selected.0.is_empty() && !streaming);
     }
 
     pub fn refresh_mentions_display(&self) {
