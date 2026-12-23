@@ -3,9 +3,12 @@ import Foundation
 /// 逐行读 `text/event-stream`，按空行切帧并解码 `AgentStreamEvent`。
 public struct SSEClient: Sendable {
     public let session: URLSession
+    /// 可选的 App 级网络监视器：只在建连成功/传输失败时上报，不做自动重连或自动重发。
+    public let monitor: NetworkMonitor?
 
-    public init(session: URLSession = .shared) {
+    public init(session: URLSession = .shared, monitor: NetworkMonitor? = nil) {
         self.session = session
+        self.monitor = monitor
     }
 
     /// 读一条 SSE 流。`onUnauthorized` 非 nil 时，收到 401 会调它拿到新请求并重放一次
@@ -15,7 +18,9 @@ public struct SSEClient: Sendable {
         onUnauthorized: (@Sendable () async throws -> URLRequest)? = nil
     ) -> AsyncThrowingStream<SSEFrame, Error> {
         let session = self.session
+        let monitor = self.monitor
         return AsyncThrowingStream { continuation in
+            let box = SSETaskBox()
             let task = Task {
                 do {
                     var currentRequest = request
@@ -25,14 +30,22 @@ public struct SSEClient: Sendable {
 
                     while true {
                         (bytes, response) = try await session.bytes(for: currentRequest)
+                        box.attach(bytes.task)
                         guard let http = response as? HTTPURLResponse else {
                             throw FachuanAPIError.invalidResponse
                         }
-                        if (200..<300).contains(http.statusCode) { break }
+                        if (200..<300).contains(http.statusCode) {
+                            await monitor?.markSuccess()
+                            break
+                        }
                         var body = Data()
                         for try await byte in bytes {
                             body.append(byte)
-                            if body.count >= 2048 { break }
+                            if body.count >= 2048 {
+                                // 读满上限立刻断开底层连接；否则 401 走 onUnauthorized() 时旧连接仍在跑。
+                                bytes.task.cancel()
+                                break
+                            }
                         }
                         if http.statusCode == 401, !retried, let onUnauthorized {
                             retried = true
@@ -76,11 +89,15 @@ public struct SSEClient: Sendable {
                     continuation.finish(throwing: CancellationError())
                 } catch let error as URLError where error.code == .cancelled {
                     continuation.finish(throwing: CancellationError())
+                } catch let error as URLError {
+                    await monitor?.record(urlError: error)
+                    continuation.finish(throwing: error)
                 } catch {
                     continuation.finish(throwing: error)
                 }
             }
             continuation.onTermination = { @Sendable _ in
+                box.cancel()
                 task.cancel()
             }
         }
@@ -92,6 +109,33 @@ public struct SSEClient: Sendable {
         var line = String(decoding: slice, as: UTF8.self)
         if line.hasPrefix("\u{FEFF}") { line.removeFirst() }
         return line
+    }
+}
+
+/// 持有当前 SSE 底层 `URLSessionDataTask`，兜住「取消早于 task 建立」的竞态：
+/// 若 `cancel()` 先到，`attach(_:)` 会立刻补一刀；否则由 `cancel()` 取消已挂上的 task。
+private final class SSETaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    func attach(_ task: URLSessionDataTask) {
+        lock.lock()
+        let alreadyCancelled = cancelled
+        let previous = self.task
+        if !alreadyCancelled { self.task = task }
+        lock.unlock()
+        previous?.cancel()
+        if alreadyCancelled { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let current = task
+        task = nil
+        lock.unlock()
+        current?.cancel()
     }
 }
 

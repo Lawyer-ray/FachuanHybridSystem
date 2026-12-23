@@ -21,24 +21,15 @@ final class FachuanServicesProvider: NSObject, @unchecked Sendable {
 
         Task { @MainActor in
             if !urls.isEmpty {
-                var attachments: [OutgoingAttachment] = []
-                for url in urls.prefix(10) {
-                    let ext = url.pathExtension.lowercased()
-                    guard DraftAttachment.allowedExtensions.contains(ext) else { continue }
-                    guard let data = try? Data(contentsOf: url),
-                          !data.isEmpty,
-                          data.count <= DraftAttachment.maxBytes else { continue }
-                    attachments.append(OutgoingAttachment(
-                        filename: url.lastPathComponent,
-                        mime: Self.mime(for: ext),
-                        data: data
-                    ))
-                }
-                if !attachments.isEmpty {
+                let files = urls
+                let intake = await Task.detached(priority: .userInitiated) {
+                    AttachmentIntake.load(from: files)
+                }.value
+                if !intake.loaded.isEmpty {
                     NotificationCenter.default.post(
                         name: .fachuanSharedAttachmentsFromEcosystem,
                         object: nil,
-                        userInfo: ["attachments": attachments]
+                        userInfo: ["attachments": intake.loaded]
                     )
                 }
             }
@@ -50,19 +41,6 @@ final class FachuanServicesProvider: NSObject, @unchecked Sendable {
                 )
             }
             NSApp.activate(ignoringOtherApps: true)
-        }
-    }
-
-    private static func mime(for ext: String) -> String {
-        switch ext {
-        case "pdf": return "application/pdf"
-        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        case "doc": return "application/msword"
-        case "png": return "image/png"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "tif", "tiff": return "image/tiff"
-        case "txt": return "text/plain"
-        default: return "application/octet-stream"
         }
     }
 }

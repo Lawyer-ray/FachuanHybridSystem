@@ -91,7 +91,7 @@ public final class SpeechDictationController {
             self.audioEngine = engine
             self.request = req
             self.isRecording = true
-            FachuanLog.record(.ui, level: .info, event: "speech_dictation_started", metadata: [
+            FachuanLog.record(.speech_dictation_started, level: .info, metadata: [
                 "on_device": recognizer.supportsOnDeviceRecognition ? "true" : "false"
             ])
 
@@ -122,7 +122,7 @@ public final class SpeechDictationController {
         } catch {
             stop()
             errorMessage = "无法启动语音听写：\(error.localizedDescription)"
-            FachuanLog.record(.ui, level: .warning, event: "speech_dictation_failed")
+            FachuanLog.record(.speech_dictation_failed, level: .warning)
         }
     }
 
@@ -141,7 +141,7 @@ public final class SpeechDictationController {
         #endif
         if isRecording {
             isRecording = false
-            FachuanLog.record(.ui, level: .info, event: "speech_dictation_stopped")
+            FachuanLog.record(.speech_dictation_stopped, level: .info)
         }
     }
 

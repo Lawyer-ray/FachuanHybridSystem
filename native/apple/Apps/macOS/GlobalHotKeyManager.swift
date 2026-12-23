@@ -2,16 +2,35 @@
 import AppKit
 import Carbon.HIToolbox
 import Foundation
+import Observation
 import FachuanKit
 
 /// macOS 全局热键管理器（默认 `⌥Space`，零第三方依赖，基于系统 Carbon `RegisterEventHotKey`）。
 @MainActor
+@Observable
 final class GlobalHotKeyManager {
+    /// 设置页热键回显三态：未启用 / 已注册 / 注册失败（被占用或 handler 安装失败）。
+    enum RegistrationState: Equatable, Sendable {
+        case disabled
+        case registered
+        case failed(OSStatus)
+
+        var permissionState: SettingsPermissionState {
+            switch self {
+            case .disabled: return .disabled
+            case .registered: return .enabled
+            case .failed: return .failed
+            }
+        }
+    }
+
     static let shared = GlobalHotKeyManager()
 
-    private var hotKeyRef: EventHotKeyRef?
-    private var eventHandlerRef: EventHandlerRef?
-    private var onTrigger: (@MainActor () -> Void)?
+    private(set) var registrationState: RegistrationState = .disabled
+
+    @ObservationIgnored private var hotKeyRef: EventHotKeyRef?
+    @ObservationIgnored private var eventHandlerRef: EventHandlerRef?
+    @ObservationIgnored private var onTrigger: (@MainActor () -> Void)?
     private let signature: OSType = 0x4643_484B // 'FCHK'
     private let hotKeyIDValue: UInt32 = 1
 
@@ -58,7 +77,8 @@ final class GlobalHotKeyManager {
             &eventHandlerRef
         )
         guard status == noErr else {
-            FachuanLog.record(.ecosystem, level: .warning, event: "global_hotkey_handler_failed", metadata: [
+            registrationState = .failed(status)
+            FachuanLog.record(.global_hotkey_handler_failed, level: .warning, metadata: [
                 "status": "\(status)"
             ])
             return
@@ -74,14 +94,22 @@ final class GlobalHotKeyManager {
             &hotKeyRef
         )
         if regStatus == noErr {
-            FachuanLog.record(.ecosystem, level: .info, event: "global_hotkey_registered", metadata: [
+            registrationState = .registered
+            FachuanLog.record(.global_hotkey_registered, level: .info, metadata: [
                 "shortcut": "option+space"
             ])
         } else {
-            FachuanLog.record(.ecosystem, level: .warning, event: "global_hotkey_register_failed", metadata: [
+            registrationState = .failed(regStatus)
+            FachuanLog.record(.global_hotkey_register_failed, level: .warning, metadata: [
                 "status": "\(regStatus)"
             ])
         }
+    }
+
+    /// 设置页「重试注册」：保留原触发回调，重新尝试登记 `⌥Space`。
+    func retryRegistration() {
+        guard onTrigger != nil else { return }
+        registerOptionSpace()
     }
 
     func unregister() {
@@ -93,6 +121,7 @@ final class GlobalHotKeyManager {
             RemoveEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil
         }
+        registrationState = .disabled
     }
 
     private func handleHotKey(id: UInt32) {

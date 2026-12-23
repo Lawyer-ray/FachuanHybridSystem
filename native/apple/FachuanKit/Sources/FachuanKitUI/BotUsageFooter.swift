@@ -49,6 +49,7 @@ public struct CaseSituationCard: View {
                             Text("在 Web 打开")
                             Image(systemName: "arrow.up.right")
                                 .font(.system(size: 8))
+                                .accessibilityHidden(true)
                         }
                     }
                     .font(FachuanType.micro)

@@ -339,11 +339,7 @@ public struct EvidencePreviewView: View {
     }
 
     private func timeText(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.timeZone = .current
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        return formatter.string(from: date)
+        date.formatted(.dateTime.year().month().day().hour().minute())
     }
 }
 

@@ -620,4 +620,85 @@ final class TaskCenterTests: XCTestCase {
         XCTAssertTrue(failed.text.contains("重新同步"))
         XCTAssertFalse(failed.isSettled)
     }
+
+    // MARK: 9. 运行中锁提示按结构化状态判断（不比较展示文案）
+
+    func testRunningLockHintUsesStructuredStateNotStatusText() {
+        let runningTask = TaskItem(
+            sessionId: "task-run",
+            taskId: "job-run",
+            title: "整理证据目录",
+            state: .running,
+            updatedAt: "2026-12-20T10:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let queuedTask = TaskItem(
+            sessionId: "task-queued",
+            taskId: "job-queued",
+            title: "排队任务",
+            state: .queued,
+            updatedAt: "2026-12-20T11:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let unverifiedTask = TaskItem(
+            sessionId: "task-unverified",
+            taskId: "job-unverified",
+            title: "状态不可用任务",
+            state: .running,
+            updatedAt: "2026-12-20T12:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件"),
+            verification: .unavailable
+        )
+        let model = TaskCenterModel(
+            tasks: [runningTask, queuedTask, unverifiedTask],
+            pendingEntries: [],
+            backgroundById: [
+                "chat-1": BackgroundOut(
+                    sessionId: "chat-1",
+                    items: [
+                        BackgroundItem(kind: "task", id: "bg-task", label: "独立后台任务", status: "running", agent: "pi", startedAt: "2026-12-20T09:30:00Z"),
+                        BackgroundItem(kind: "turn", id: "turn-1", label: "在线聊天轮次", status: "running", agent: "pi", startedAt: "2026-12-20T09:20:00Z"),
+                    ],
+                    running: 2
+                ),
+            ]
+        )
+        let byId = Dictionary(uniqueKeysWithValues: model.entries(in: .running, caseId: nil).map { ($0.id, $0) })
+
+        // 运行中的独立任务：statusTone == .running → 提示运行中不支持强停。
+        XCTAssertEqual(byId["task|task-run"]?.statusText, "运行中")
+        XCTAssertEqual(byId["task|task-run"]?.showsRunningLockHint, true)
+        // 排队中的独立任务（同属 running 分类，tone 为 pending）→ 不提示。
+        XCTAssertEqual(byId["task|task-queued"]?.showsRunningLockHint, false)
+        // 状态不可用（tone 已降级为 muted）→ 不提示，也不冒充运行中。
+        XCTAssertEqual(byId["task|task-unverified"]?.showsRunningLockHint, false)
+        // /background 的 kind=task 运行中项同样是独立任务 → 提示；kind=turn 不是。
+        XCTAssertEqual(byId["background|chat-1|task|bg-task"]?.showsRunningLockHint, true)
+        XCTAssertEqual(byId["background|chat-1|turn|turn-1"]?.showsRunningLockHint, false)
+
+        // 回归：展示文案被改写为「评审中…」但 tone 仍为 running 时，锁提示仍在
+        // （旧实现比较 statusText == "运行中" 会静默消失）。
+        let renamed = TaskCenterEntry(
+            id: "task|renamed",
+            kind: .standaloneTask,
+            category: .running,
+            scopeText: "",
+            caseId: nil,
+            title: "改名任务",
+            typeText: "独立任务",
+            updatedAt: nil,
+            statusText: "评审中…",
+            statusTone: .running,
+            nextStepText: "",
+            failureReason: nil,
+            sessionId: "renamed",
+            isFailed: false,
+            supportsCancel: false,
+            requiresResync: false,
+            sortPriority: 0,
+            sortTimestamp: "",
+            sortSequence: 0
+        )
+        XCTAssertTrue(renamed.showsRunningLockHint)
+    }
 }

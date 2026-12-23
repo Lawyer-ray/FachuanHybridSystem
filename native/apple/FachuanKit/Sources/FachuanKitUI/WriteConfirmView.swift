@@ -38,6 +38,7 @@ public struct WriteConfirmView: View {
                 .foregroundStyle(FachuanColor.foreground)
             HStack(spacing: FachuanSpacing.xs) {
                 Image(systemName: model.canConfirm ? "checkmark.shield" : "lock.shield")
+                    .accessibilityHidden(true)
                 Text(model.gateStatusText)
             }
             .font(FachuanType.meta)
@@ -85,6 +86,7 @@ public struct WriteConfirmView: View {
             HStack(alignment: .top, spacing: FachuanSpacing.xs) {
                 Image(systemName: "info.circle")
                     .font(FachuanType.small)
+                    .accessibilityHidden(true)
                 Text(notice)
                     .font(FachuanType.small)
                     .fixedSize(horizontal: false, vertical: true)

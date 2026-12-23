@@ -470,10 +470,15 @@ public final class TaskMonitor {
     public private(set) var background: [String: BackgroundOut] = [:]
     public private(set) var sessionsState: TaskSyncState = .initial
     public private(set) var pendingState: TaskSyncState = .initial
+    /// 最近一次同步失败的传输分类；`.stale` 语义不变，仅供横幅区分“离线/服务器不可达”与普通同步失败。
+    public private(set) var lastSyncFailureKind: TransportFailureKind?
     public private(set) var backgroundState: TaskSyncState = .initial
     public private(set) var actionMessage: String?
     public private(set) var peerHandledNoticeCount = 0
     public private(set) var isRunning = false
+    /// 是否有刷新轮在途（含已排队等待尾随刷新）。由 `refreshTask` / `queuedRefresh` 推导，
+    /// 与 `waitUntilIdle()` 同口径，不额外维护第二份状态；供任务中心「同步中…」busy 态只读订阅。
+    public var isRefreshing: Bool { refreshTask != nil || queuedRefresh }
     public private(set) var selectedSessionID: String?
 
     public var onNotice: ((TaskNotice) -> Void)?
@@ -875,10 +880,12 @@ public final class TaskMonitor {
             let rows = try await api.listSessions(limit: policy.sessionsLimit, origin: nil, caseId: nil, contractId: nil)
             guard isRunning, gen == generation, !Task.isCancelled else { return }
             sessionsState = .fresh
+            lastSyncFailureKind = nil
             await applySessionRows(rows)
         } catch {
             guard isRunning, gen == generation else { return }
             sessionsState = Self.isUnauthorized(error) ? .unauthorized : .stale
+            lastSyncFailureKind = Self.connectivityFailureKind(error)
             failed = true
         }
 
@@ -1008,6 +1015,7 @@ public final class TaskMonitor {
             guard isRunning, gen == generation else { return failed }
             failed = true
             pendingState = Self.isUnauthorized(error) ? .unauthorized : .stale
+            lastSyncFailureKind = Self.connectivityFailureKind(error)
         }
         let startedQuestions = pending.beginSnapshot()
         do {
@@ -1022,6 +1030,7 @@ public final class TaskMonitor {
             guard isRunning, gen == generation else { return failed }
             failed = true
             pendingState = Self.isUnauthorized(error) ? .unauthorized : .stale
+            lastSyncFailureKind = Self.connectivityFailureKind(error)
         }
         return failed
     }
@@ -1092,6 +1101,22 @@ public final class TaskMonitor {
                                 state: item.state, version: item.terminalVersion)
         guard notified.insert(notice.dedupeKey).inserted else { return }
         onNotice?(notice)
+    }
+
+    /// `APIClient` 会把 `URLError` 包装成 `FachuanAPIError.network(_, urlErrorCode:)`，
+    /// 因此必须先解出保留的错误码再分类；直接抛裸 `URLError` 的调用方仍然兼容。
+    /// 设备路径不在 TaskMonitor 手里，按 `.satisfied` 分类：`.notConnectedToInternet`
+    /// 等纯离线码仍映射 `.offline`，超时/连接失败映射服务器不可达。
+    private static func connectivityFailureKind(_ error: Error) -> TransportFailureKind? {
+        if let apiError = error as? FachuanAPIError,
+           case .network(_, let urlErrorCode) = apiError,
+           let code = urlErrorCode {
+            return TransportFailureClassifier.classify(URLError(code), path: .satisfied)
+        }
+        if let urlError = error as? URLError {
+            return TransportFailureClassifier.classify(urlError, path: .satisfied)
+        }
+        return nil
     }
 
     private static func isUnauthorized(_ error: Error) -> Bool {

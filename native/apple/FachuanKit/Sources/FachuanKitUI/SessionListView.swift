@@ -12,6 +12,9 @@ private extension Notification.Name {
 /// macOS 菜单命令（`FachuanCommands`）经 `@FocusedValue` 只调用前台窗口的处理器。
 public struct FachuanWindowCommandHandler {
     public var windowToken: UUID
+    /// 菜单启用性/动态标题需要的只读窗口状态（由 `CopilotScreen` 随视图刷新重新注入）。
+    public var isStreaming: Bool
+    public var inspectorOpen: Bool
     public var newSession: () -> Void
     public var openCommandPalette: () -> Void
     public var focusSearch: (() -> Void)?
@@ -20,11 +23,14 @@ public struct FachuanWindowCommandHandler {
     public var toggleInspector: (() -> Void)?
     public var openTaskCenter: (() -> Void)?
 
-    public init(windowToken: UUID, newSession: @escaping () -> Void,
+    public init(windowToken: UUID, isStreaming: Bool = false, inspectorOpen: Bool = false,
+                newSession: @escaping () -> Void,
                 openCommandPalette: @escaping () -> Void, focusSearch: (() -> Void)? = nil,
                 findInSession: (() -> Void)? = nil, stopStreaming: (() -> Void)? = nil,
                 toggleInspector: (() -> Void)? = nil, openTaskCenter: (() -> Void)? = nil) {
         self.windowToken = windowToken
+        self.isStreaming = isStreaming
+        self.inspectorOpen = inspectorOpen
         self.newSession = newSession
         self.openCommandPalette = openCommandPalette
         self.focusSearch = focusSearch
@@ -110,12 +116,14 @@ public struct SessionListView: View {
     public let onOpenSettings: (() -> Void)?
 
     @Environment(\.sessionCommandContext) private var commandContext
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var collapsed: Set<String> = []
     @State private var expandedGroups: Set<String> = []
     @State private var showScopePicker = false
     @State private var showUsagePopover = false
     @State private var query = ""
+    @State private var debouncedQuery = ""
     @State private var renamingSessionId: String?
     @State private var renameDraft = ""
     @State private var deletingSession: AgentSession?
@@ -131,6 +139,9 @@ public struct SessionListView: View {
     @State private var showMaterialsSheet = false
     @FocusState private var searchFocused: Bool
     @FocusState private var renameFocused: String?
+    /// 行级键盘焦点（macOS 全键盘访问）：驱动 `RowStateStyle` 的 keyboardFocus 态。
+    @FocusState private var focusedRowId: String?
+    @FocusState private var focusedGroupId: String?
 
     /// 每组默认显示的会话行数；其余收进「显示更多」。
     private let visibleLimit = 8
@@ -249,11 +260,11 @@ public struct SessionListView: View {
 
     private var tree: [SessionGroupNode] {
         let base = SessionTreeBuilder.build(sessions: filteredSessions(for: quickFilter), scopeOptions: scopeOptions)
-        return SessionTreeBuilder.filter(base, query: query)
+        return SessionTreeBuilder.filter(base, query: debouncedQuery)
     }
 
     private var archivedSessions: [AgentSession] {
-        SessionFilter.archived(sessions, archivedIDs: localState.archivedIDs, query: query)
+        SessionFilter.archived(sessions, archivedIDs: localState.archivedIDs, query: debouncedQuery)
     }
 
     private var projectOptions: [ScopeOption] {
@@ -264,8 +275,14 @@ public struct SessionListView: View {
         scopeOptions.filter { $0.kind == "case" }
     }
 
+    /// 已生效（防抖后）的搜索态：空态文案与分组自动展开按它判断，输入期间不闪「无匹配会话」。
     private var isSearching: Bool {
-        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        SessionSidebarSearch.isSearching(query: debouncedQuery)
+    }
+
+    /// 防抖窗口内（已按键但 `debouncedQuery` 尚未追上）：保留旧结果，搜索框右侧显示 mini 进度。
+    private var isDebouncingQuery: Bool {
+        SessionSidebarSearch.isPending(query: query, debouncedQuery: debouncedQuery)
     }
 
     public var body: some View {
@@ -296,6 +313,18 @@ public struct SessionListView: View {
         }
         .onChange(of: sessions) { _, _ in
             markCurrentSessionRead()
+        }
+        .task(id: query) {
+            // W22-02 #5：侧栏搜索 250ms 防抖。新按键会取消旧任务，过期查询绝不回写；
+            // 窗口内 `tree` 仍按 debouncedQuery 过滤，旧结果保留。
+            if query.isEmpty {
+                debouncedQuery = ""
+                return
+            }
+            guard query != debouncedQuery else { return }
+            if let settled = await SessionSidebarSearch.settledQuery(query) {
+                debouncedQuery = settled
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .fachuanSidebarFocusSearch)) { note in
             guard SessionWindowNotification.matches(notificationObject: note.object,
@@ -462,11 +491,16 @@ public struct SessionListView: View {
                 .focused($searchFocused)
             if query.isEmpty {
                 #if os(macOS)
-                Text("⌘K")
+                Text("⌥⌘F")
                     .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.65))
+                    .foregroundStyle(FachuanColor.mutedForeground)
                 #endif
             } else {
+                if isDebouncingQuery {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("搜索中")
+                }
                 Button {
                     query = ""
                 } label: {
@@ -600,24 +634,93 @@ public struct SessionListView: View {
     private var emptyState: some View {
         VStack(spacing: 6) {
             Spacer()
-            Image(systemName: "bubble.left.and.bubble.right")
+            Image(systemName: emptyStateIcon)
                 .font(.system(size: 18, weight: .regular))
+                // a11y-allow-nontext-alpha: 空态装饰图标（SC 1.4.11 非文本 3:1，已过）
                 .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
             Text(emptyStateTitle)
-                .font(FachuanType.meta)
+                .font(FachuanType.meta.weight(.medium))
+                .foregroundStyle(FachuanColor.foreground.opacity(0.85))
+                .multilineTextAlignment(.center)
+            // 空态三件套：图标 + 原因句（为什么空、去哪） + 唯一主操作。
+            Text(emptyStateMessage)
+                .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            if let action = emptyStateAction {
+                Button(action: action.run) {
+                    Label(action.title, systemImage: action.icon)
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.primaryForeground)
+                        .padding(.horizontal, FachuanSpacing.md)
+                        .frame(height: 26)
+                        .background(FachuanColor.primary, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .help(action.help)
+                .accessibilityLabel(action.title)
+            }
             Spacer()
         }
+        .padding(.horizontal, FachuanSpacing.lg)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var emptyStateTitle: String {
-        if isSearching { return "无匹配会话" }
+    /// 空态唯一主操作：搜索无结果清空搜索、筛选无结果回到全部、真无会话才新建。
+    private var emptyStateAction: (title: String, icon: String, help: String, run: () -> Void)? {
+        if isSearching {
+            return ("清空搜索", "xmark.circle", "清空搜索并查看全部会话", {
+                query = ""
+                searchFocused = true
+            })
+        }
+        if sessions.isEmpty {
+            return ("新对话", "square.and.pencil", "在「\(scopeChipTitle)」新建会话", {
+                onNewSession(selectedScope)
+            })
+        }
+        if quickFilter != .recent {
+            return ("查看全部会话", "list.bullet", "回到「最近」筛选", {
+                quickFilter = .recent
+            })
+        }
+        return nil
+    }
+
+    private var emptyStateIcon: String {
+        if isSearching { return "magnifyingglass" }
         switch quickFilter {
-        case .recent: return "暂无会话"
-        case .pinned: return "暂无置顶会话"
-        case .pending: return "暂无待处理会话"
-        case .running: return "暂无运行中会话"
+        case .recent: return "bubble.left.and.bubble.right"
+        case .pinned: return "pin.fill"
+        case .pending: return "tray"
+        case .running: return "play.circle"
+        }
+    }
+
+    private var emptyStateTitle: String {
+        SessionSidebarSearch.emptyStateTitle(
+            query: query,
+            debouncedQuery: debouncedQuery,
+            quickFilter: quickFilter
+        )
+    }
+
+    /// 原因句：解释「为什么是空的」以及下一步去哪，搜索态带出真实查询词。
+    private var emptyStateMessage: String {
+        if isSearching {
+            return "没有找到「\(query.trimmingCharacters(in: .whitespacesAndNewlines))」；搜索范围为会话标题与分组/项目名。"
+        }
+        if sessions.isEmpty {
+            return "「\(scopeChipTitle)」下还没有会话；点「新对话」开始第一次对话。"
+        }
+        switch quickFilter {
+        case .recent: return "当前筛选下没有会话；可切换筛选，或点上方「新对话」开始新会话。"
+        case .pinned: return "还没有置顶会话；在会话行的「…」菜单里可置顶。"
+        case .pending: return "没有等待你处理的会话；需要审批或确认的会话会自动出现在这里。"
+        case .running: return "没有正在运行的会话；回答进行中或后台任务运行时会出现在这里。"
         }
     }
 
@@ -653,37 +756,44 @@ public struct SessionListView: View {
     private var archivedSection: some View {
         if !archivedSessions.isEmpty {
             VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.75))
-                        .rotationEffect(.degrees(archivedExpanded ? 90 : 0))
-                        .animation(.easeInOut(duration: 0.15), value: archivedExpanded)
-                        .frame(width: 10)
-                    Image(systemName: "archivebox")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .frame(width: 14)
-                    Text("已归档")
-                        .font(FachuanType.small.weight(.medium))
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                    Text("\(archivedSessions.count)")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
-                        .monospacedDigit()
-                    Spacer(minLength: 0)
-                    Text("仅本机")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
+                Button {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
+                        archivedExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            // a11y-allow-nontext-alpha: 折叠箭头图标（SC 1.4.11 非文本 3:1，已过）
+                            .foregroundStyle(FachuanColor.mutedForeground.opacity(0.75))
+                            .rotationEffect(.degrees(archivedExpanded ? 90 : 0))
+                            .animation(FachuanMotion.animation(.easeInOut(duration: 0.15), reduceMotion: reduceMotion),
+                                       value: archivedExpanded)
+                            .frame(width: 10)
+                        Image(systemName: "archivebox")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .frame(width: 14)
+                        Text("已归档")
+                            .font(FachuanType.small.weight(.medium))
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                        Text("\(archivedSessions.count)")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                        Spacer(minLength: 0)
+                        Text("仅本机")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    .padding(.leading, 6)
+                    .padding(.trailing, 6)
+                    .frame(height: 28)
                 }
-                .padding(.leading, 6)
-                .padding(.trailing, 6)
-                .frame(height: 28)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.15)) { archivedExpanded.toggle() }
-                }
+                .buttonStyle(FachuanRowButtonStyle())
                 .help("已归档会话只保存在本机，不删除原会话")
+                .accessibilityLabel("已归档会话")
+                .accessibilityValue("\(archivedSessions.count) 个，\(archivedExpanded ? "已展开" : "已折叠")")
 
                 if archivedExpanded {
                     ForEach(archivedSessions) { session in
@@ -709,38 +819,45 @@ public struct SessionListView: View {
         let isHovered = hoveredGroupId == group.id
         let count = group.flattenedSessionCount()
 
-        HStack(spacing: 6) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.75))
-                .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                .animation(.easeInOut(duration: 0.15), value: isCollapsed)
-                .frame(width: 10)
-            Image(systemName: groupIcon(group.kind))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                .frame(width: 14)
-            Text(group.label)
-                .font(FachuanType.small.weight(isCurrentGroup ? .semibold : .medium))
-                .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            if count > 1 {
-                Text("\(count)")
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.85))
-                    .monospacedDigit()
+        Button {
+            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.15)) {
+                if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
             }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    // a11y-allow-nontext-alpha: 折叠箭头图标（SC 1.4.11 非文本 3:1，已过）
+                    .foregroundStyle(FachuanColor.mutedForeground.opacity(0.75))
+                    .rotationEffect(.degrees(isCollapsed ? 0 : 90))
+                    .animation(FachuanMotion.animation(.easeInOut(duration: 0.15), reduceMotion: reduceMotion),
+                               value: isCollapsed)
+                    .frame(width: 10)
+                Image(systemName: groupIcon(group.kind))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                    .frame(width: 14)
+                Text(group.label)
+                    .font(FachuanType.small.weight(isCurrentGroup ? .semibold : .medium))
+                    .foregroundStyle(isCurrentGroup ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if count > 1 {
+                    Text("\(count)")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.leading, CGFloat(depth) * 10 + 6)
+            .padding(.trailing, 6)
+            .frame(height: 28)
         }
-        .padding(.leading, CGFloat(depth) * 10 + 6)
-        .padding(.trailing, 6)
-        .frame(height: 28)
-        .background(
-            isCurrentGroup
-                ? FachuanColor.sidebarHover
-                : (isHovered ? FachuanColor.sidebarHover.opacity(0.6) : Color.clear),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-        )
+        .buttonStyle(FachuanRowButtonStyle(
+            isSelected: isCurrentGroup,
+            isHovered: isHovered,
+            isKeyboardFocused: focusedGroupId == group.id
+        ))
         .overlay(alignment: .leading) {
             if isCurrentGroup {
                 RoundedRectangle(cornerRadius: 1.5)
@@ -750,17 +867,16 @@ public struct SessionListView: View {
                     .padding(.leading, CGFloat(depth) * 10 + 1)
             }
         }
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.15)) {
-                if isCollapsed { collapsed.remove(group.id) } else { collapsed.insert(group.id) }
-            }
-        }
         .onHover { hovering in
             if hovering { hoveredGroupId = group.id }
             else if hoveredGroupId == group.id { hoveredGroupId = nil }
         }
+        #if os(macOS)
+        .focused($focusedGroupId, equals: group.id)
+        #endif
         .help(group.label)
+        .accessibilityLabel(group.label)
+        .accessibilityValue("\(count) 个会话，\(isCollapsed ? "已折叠" : "已展开")")
         .contextMenu {
             if group.kind == .contract, let refId = group.refId {
                 Button {
@@ -886,16 +1002,16 @@ public struct SessionListView: View {
                 .padding(.leading, FachuanSpacing.sm)
                 .padding(.trailing, 6)
                 .frame(height: 28)
-                .background(
-                    isCurrent
-                        ? FachuanColor.sidebarActive
-                        : (isHovered ? FachuanColor.sidebarHover.opacity(0.7) : Color.clear),
-                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                )
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FachuanRowButtonStyle(
+                isSelected: isCurrent,
+                isHovered: isHovered,
+                isKeyboardFocused: focusedRowId == session.sessionId
+            ))
             .disabled(renamingSessionId != nil)
+            #if os(macOS)
+            .focused($focusedRowId, equals: session.sessionId)
+            #endif
             .overlay(alignment: .trailing) {
                 if isHovered {
                     Menu {
@@ -933,6 +1049,8 @@ public struct SessionListView: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .padding(.trailing, 2)
+                    .accessibilityLabel("「\(displayTitle(session))」的更多操作")
+                    .help("更多操作：置顶、归档、重命名、删除")
                 }
             }
             .onHover { hovering in
@@ -1243,6 +1361,7 @@ struct SessionCommandPaletteView: View {
     let onAction: (SessionCommandAction) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var selectedIndex = 0
     @FocusState private var searchFocused: Bool
@@ -1277,6 +1396,10 @@ struct SessionCommandPaletteView: View {
                     Text("没有匹配的会话、案件或动作")
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
+                    Text("试试案件名、会话标题或动作；按 Esc 返回")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .multilineTextAlignment(.center)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1298,7 +1421,7 @@ struct SessionCommandPaletteView: View {
                     }
                     .onChange(of: highlightedIndex) { _, index in
                         guard index >= 0, index < items.count else { return }
-                        withAnimation(.easeInOut(duration: 0.1)) {
+                        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.1)) {
                             proxy.scrollTo(items[index].id, anchor: .center)
                         }
                     }
@@ -1350,7 +1473,7 @@ struct SessionCommandPaletteView: View {
             Text("Esc 返回")
             Spacer(minLength: 0)
             Text("不直接执行审批 / 删除 / 写回")
-                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
+                .foregroundStyle(FachuanColor.mutedForeground)
         }
         .font(FachuanType.micro)
         .foregroundStyle(FachuanColor.mutedForeground)
@@ -1398,17 +1521,13 @@ struct SessionCommandPaletteView: View {
             }
             .padding(.horizontal, FachuanSpacing.sm)
             .padding(.vertical, 6)
-            .background(
-                selected ? FachuanColor.muted : Color.clear,
-                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FachuanRowButtonStyle(isSelected: selected))
         .onHover { hovering in
             if hovering { selectedIndex = index }
         }
         .accessibilityLabel("\(item.title)，\(item.subtitle)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func indexOffset(of section: SessionCommandSection) -> Int {

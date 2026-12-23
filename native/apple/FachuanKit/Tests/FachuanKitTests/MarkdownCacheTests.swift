@@ -370,4 +370,79 @@ final class MarkdownCacheTests: XCTestCase {
         let shrunk = model.open(sessionID: "A", availableIDs: ["m1"])
         XCTAssertEqual(shrunk, [.keepAnchor(id: "m1", offset: -30)])
     }
+
+    // MARK: - 15. 行内/文档/代码高亮缓存 + 查找上限（W26-07）
+
+    func testInlineAttributedCacheHitsAndInvalidatesOnCitations() {
+        let cache = MarkdownRenderCache(capacity: 4)
+        let first = cache.inlineAttributed("**原告：**张三 [K1]", knownCitations: [1])
+        let second = cache.inlineAttributed("**原告：**张三 [K1]", knownCitations: [1])
+        XCTAssertEqual(String(first.characters), String(second.characters))
+        XCTAssertEqual(cache.statistics.inlineParseCount, 1)
+        XCTAssertEqual(cache.statistics.inlineHitCount, 1)
+
+        _ = cache.inlineAttributed("**原告：**张三 [K1]", knownCitations: [2])
+        XCTAssertEqual(cache.statistics.inlineParseCount, 2, "citation 集合变化必须重新链接")
+        XCTAssertEqual(cache.statistics.inlineHitCount, 1)
+    }
+
+    func testDocumentCacheReusesBuiltAttributedString() {
+        let cache = MarkdownRenderCache(capacity: 4)
+        let version = MarkdownRenderCache.contentVersion("段落")
+        var builds = 0
+        let blocks = MarkdownParser.parse("**原告：**张三 [K1]")
+        let build: () -> NSAttributedString = {
+            builds += 1
+            return UnifiedMarkdownDocumentBuilder.build(blocks: blocks, knownCitations: [1])
+        }
+        let first = cache.document(for: "m1", version: version, knownCitations: [1], sliceIndex: 0, build: build)
+        let second = cache.document(for: "m1", version: version, knownCitations: [1], sliceIndex: 0, build: build)
+        XCTAssertEqual(builds, 1, "同版本同 citation 应命中缓存")
+        XCTAssertEqual(first.string, second.string)
+        XCTAssertEqual(cache.statistics.documentBuildCount, 1)
+        XCTAssertEqual(cache.statistics.documentHitCount, 1)
+
+        _ = cache.document(for: "m1", version: version, knownCitations: [2], sliceIndex: 0, build: build)
+        XCTAssertEqual(builds, 2, "citation 集合变化应重建")
+
+        _ = cache.document(for: "m1", version: version &+ 1, knownCitations: [1], sliceIndex: 0, build: build)
+        XCTAssertEqual(builds, 3, "内容版本变化应重建")
+
+        cache.invalidate("m1")
+        _ = cache.document(for: "m1", version: version, knownCitations: [1], sliceIndex: 0, build: build)
+        XCTAssertEqual(builds, 4, "invalidate 应清掉文档缓存")
+    }
+
+    func testCodeHighlightCacheAndLargeCodeCap() {
+        let cache = MarkdownRenderCache(capacity: 4)
+        let code = "let count = 42 // note"
+        let first = cache.highlightedCode(code, language: "swift")
+        let second = cache.highlightedCode(code, language: "swift")
+        XCTAssertEqual(String(first.characters), String(second.characters))
+        XCTAssertEqual(cache.statistics.codeHighlightBuildCount, 1)
+        XCTAssertEqual(cache.statistics.codeHighlightHitCount, 1)
+
+        let huge = String(repeating: "let x = 1\n", count: 4000)
+        XCTAssertGreaterThan(huge.count, MarkdownSyntaxHighlighter.maxHighlightCharacters)
+        let plain = MarkdownSyntaxHighlighter.highlight(huge, language: "swift")
+        XCTAssertEqual(String(plain.characters), huge)
+        XCTAssertEqual(plain.runs.count, 1, "超长代码块应跳过 tokenize，只保留等宽基础样式")
+    }
+
+    func testSearchMatchScannerCapsMatchesAndStopsScanning() {
+        let text = "示例 示例 示例 示例"
+        let capped = SearchMatchScanner.matches(in: text, query: "示例", limit: 2)
+        XCTAssertEqual(capped.ranges.count, 2)
+        XCTAssertTrue(capped.isTruncated)
+        XCTAssertEqual(capped.ranges.map { (text as NSString).substring(with: $0) }, ["示例", "示例"])
+
+        let exact = SearchMatchScanner.matches(in: "Alpha beta ALPHA", query: "alpha", limit: 2)
+        XCTAssertEqual(exact.ranges.count, 2)
+        XCTAssertFalse(exact.isTruncated, "恰好等于上限且无更多命中时不算截断")
+
+        let none = SearchMatchScanner.matches(in: text, query: "  ", limit: 10)
+        XCTAssertTrue(none.ranges.isEmpty)
+        XCTAssertFalse(none.isTruncated)
+        XCTAssertTrue(SearchMatchScanner.matches(in: text, query: "不存在", limit: 10).ranges.isEmpty)
+    }
 }

@@ -13,6 +13,9 @@ private actor FixtureAuth: AppAuthentication {
     private var paused: CheckedContinuation<Void, Never>?
     private var unavailable = false
     var isPaused: Bool { paused != nil }
+    private var restoreCalls = 0
+    private var loginCalls = 0
+    var calls: (restore: Int, login: Int) { (restoreCalls, loginCalls) }
     func pauseNextRestore() { hold = true }
     func failNextRestore() { unavailable = true }
     func release() { paused?.resume(); paused = nil }
@@ -27,10 +30,12 @@ private actor FixtureAuth: AppAuthentication {
         return pair
     }
     func login(username: String, password: String) throws -> LawyerUser {
+        loginCalls += 1
         save(tokens: TokenPair(access: username, refresh: UUID().uuidString))
         return user(username)
     }
     func restoreSession() async -> LawyerUser? {
+        restoreCalls += 1
         guard let name = pair?.access else { return nil }
         if unavailable { unavailable = false; return nil }
         if hold {
@@ -170,6 +175,44 @@ final class BotAssemblyTests: XCTestCase {
     private func ready(_ app: AppModel, session: String = "A") async throws -> CopilotStore {
         try await waitFor { app.store?.currentSessionId == session && app.store?.isScopeConfirmed == true }
         return try XCTUnwrap(app.store)
+    }
+
+    func testWindowRestorationPolicyMapsThreeStatesToQuitAlwaysKeepsWindows() {
+        let suite = "w1802-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(settings.windowRestorationPolicy, "system")
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
+
+        settings.windowRestorationPolicy = "always"
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+        XCTAssertEqual(defaults.string(forKey: "fachuan.windowRestorationPolicy"), "always")
+
+        // 重建实例：持久化值 + Darwin 键回放
+        let reloaded = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(reloaded.windowRestorationPolicy, "always")
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+
+        // 外部删除 Darwin 键后重建：init 回放自愈
+        defaults.removeObject(forKey: "NSQuitAlwaysKeepsWindows")
+        let healed = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(healed.windowRestorationPolicy, "always")
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+
+        settings.windowRestorationPolicy = "never"
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, false)
+
+        settings.windowRestorationPolicy = "system"
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
+
+        // 非法持久化值回退 system，且清掉外部残留的 Darwin 键
+        defaults.set("bogus", forKey: "fachuan.windowRestorationPolicy")
+        defaults.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        let normalized = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(normalized.windowRestorationPolicy, "system")
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
     }
 
     func testR04R05FirstQuickPromptAndManualRetryUseOneCreatedSessionAndKeepNextDraft() async throws {
@@ -533,6 +576,30 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertNil(app.requestedOpenTaskCenter)
     }
 
+    func testDeepLinkBeforeLoginQueuesUntilAttachAndLogoutClearsQueue() async throws {
+        let app = model()
+
+        // 未登录时收到深链：先入队，不提前改 UI 意图；登录 attach 后补消费
+        app.handleOpenURL(URL(string: "fachuan://case/2")!)
+        XCTAssertNil(app.requestedWebPath)
+        await app.login(username: "1", password: "")
+        _ = try await ready(app, session: "A")
+        XCTAssertEqual(app.requestedTab?.isBot, false)
+        XCTAssertEqual(app.requestedWebPath?.path, "/cases/2")
+
+        // 合同深链映射到前端真实路由 /projects/:id
+        app.handleOpenURL(URL(string: "fachuan://contract/7")!)
+        XCTAssertEqual(app.requestedWebPath?.path, "/projects/7")
+
+        // 显式登出清空待处理队列，换号后不会消费旧深链
+        app.handleOpenURL(URL(string: "fachuan://case/9")!)
+        await app.logout()
+        await app.login(username: "2", password: "")
+        _ = try await ready(app, session: "A")
+        XCTAssertNil(app.requestedWebPath)
+        await app.logout()
+    }
+
     func testSecondaryWindowInvalidatesOnAccountSwitchAndPreservesWebNavIntent() async throws {
         let app = model()
         await app.login(username: "1", password: "")
@@ -594,5 +661,35 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(app.requestedTab?.isBot, true)
 
         await app.logout()
+    }
+
+    func testInvalidStartupConfigurationIsFailClosedWithoutAuthOrNetwork() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "ftp://bad.example.test/api/v1",
+            "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureTransport.self]
+        let app = AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
+                           draftStorage: { [directory, key] in
+            ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
+        }, cacheStore: EncryptedSQLiteCacheStore(
+            directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+            keyProvider: { [key] _, _ in key }
+        ))
+        XCTAssertNil(app.apiURL, "启动配置非法时 AppModel 不得持有可用 API 地址")
+        XCTAssertEqual(app.startupConfigurationIssue, .unsupportedScheme("ftp"))
+
+        await app.restore()
+        XCTAssertFalse(app.isRestoring)
+        XCTAssertNil(app.user)
+        await app.login(username: "1", password: "")
+        XCTAssertNil(app.user)
+        XCTAssertEqual(app.loginError, "服务器地址配置无效，无法登录。请在设置中修正 API 地址后重新启动应用。")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.restore, 0, "fail-closed 启动不得读取钥匙串/恢复会话")
+        XCTAssertEqual(calls.login, 0, "fail-closed 启动不得发起登录请求")
+        XCTAssertNil(app.makeSecondaryWindowStore())
     }
 }

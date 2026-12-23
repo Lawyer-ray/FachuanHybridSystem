@@ -14,6 +14,8 @@ public struct TaskCenterView: View {
     public let sessionScopes: [String: SessionScope]
     public let onOpenSession: (String) -> Void
     public let onResync: () -> Void
+    /// 任务监控器是否有刷新轮在途；true 时「重新同步」进入「同步中…」busy 态（禁用 + 小 spinner）。
+    public let isResyncing: Bool
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
     /// 可选：微信来件自动入卷记录（`GET /api/v1/wechat-intake/records`）。
     public let wechatIntakeRecords: [WeChatIntakeRecord]
@@ -25,6 +27,8 @@ public struct TaskCenterView: View {
     @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
     @State private var cancelling: Set<String> = []
     @State private var showIntake = true
+    /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
+    @State private var lastSyncedAt: Date?
 
     public init(
         tasks: [TaskItem],
@@ -34,6 +38,7 @@ public struct TaskCenterView: View {
         sessionScopes: [String: SessionScope] = [:],
         onOpenSession: @escaping (String) -> Void,
         onResync: @escaping () -> Void = {},
+        isResyncing: Bool = false,
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
@@ -46,6 +51,7 @@ public struct TaskCenterView: View {
         self.sessionScopes = sessionScopes
         self.onOpenSession = onOpenSession
         self.onResync = onResync
+        self.isResyncing = isResyncing
         self.onCancelTask = onCancelTask
         self.wechatIntakeRecords = wechatIntakeRecords
         self.onAskAboutIntake = onAskAboutIntake
@@ -95,6 +101,11 @@ public struct TaskCenterView: View {
                 self.selectedCaseId = nil
             }
         }
+        .onChange(of: isResyncing) { wasResyncing, nowResyncing in
+            if wasResyncing && !nowResyncing {
+                lastSyncedAt = Date()
+            }
+        }
     }
 
     private func header(_ model: TaskCenterModel) -> some View {
@@ -104,13 +115,28 @@ public struct TaskCenterView: View {
                     .font(FachuanType.title)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer(minLength: 0)
+                if let lastSyncedAt, !isResyncing {
+                    Text("已同步 \(clockText(lastSyncedAt))")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("taskCenter.lastSynced")
+                }
                 Button {
                     onResync()
                 } label: {
-                    Label("重新同步", systemImage: "arrow.clockwise")
+                    if isResyncing {
+                        HStack(spacing: FachuanSpacing.xs) {
+                            ProgressView().controlSize(.mini)
+                            Text("同步中…")
+                        }
+                    } else {
+                        Label("重新同步", systemImage: "arrow.clockwise")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(isResyncing)
+                .accessibilityLabel(isResyncing ? "同步中" : "重新同步")
                 .accessibilityIdentifier("taskCenter.resync")
             }
 
@@ -278,13 +304,14 @@ public struct TaskCenterView: View {
     @ViewBuilder
     private func actionRow(_ entry: TaskCenterEntry) -> some View {
         let feedback = cancelFeedback[entry.id]
-        if entry.showsResyncAction || entry.supportsCancel || feedback != nil || showsRunningLockHint(entry) {
+        if entry.showsResyncAction || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 HStack(spacing: FachuanSpacing.sm) {
                     if entry.showsResyncAction {
                         Button("重新同步") { onResync() }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(isResyncing)
                     }
                     if entry.isFailed, let sessionId = entry.sessionId, !sessionId.isEmpty {
                         Button("查看") { onOpenSession(sessionId) }
@@ -300,7 +327,7 @@ public struct TaskCenterView: View {
                         .controlSize(.small)
                         .disabled(cancelling.contains(entry.id))
                         .accessibilityIdentifier("taskCenter.cancel.\(entry.id)")
-                    } else if showsRunningLockHint(entry) {
+                    } else if entry.showsRunningLockHint {
                         Label("运行中不支持强停", systemImage: "lock")
                             .font(FachuanType.micro)
                             .foregroundStyle(FachuanColor.mutedForeground)
@@ -315,10 +342,6 @@ public struct TaskCenterView: View {
                 }
             }
         }
-    }
-
-    private func showsRunningLockHint(_ entry: TaskCenterEntry) -> Bool {
-        entry.kind == .standaloneTask && entry.category == .running && entry.statusText == "运行中"
     }
 
     private func cancel(_ entry: TaskCenterEntry, sessionId: String,
@@ -363,15 +386,20 @@ public struct TaskCenterView: View {
         }
     }
 
+    /// 「已同步 HH:mm」用的本地钟点（只在本 sheet 同步完成后渲染一行，不是每行列表项）。
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
     private func timeText(_ entry: TaskCenterEntry) -> String {
         guard let raw = entry.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return "时间未知"
         }
         guard let date = FachuanTime.parse(raw) else { return raw }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+        return date.formatted(.dateTime.month().day().hour().minute())
     }
 }
 

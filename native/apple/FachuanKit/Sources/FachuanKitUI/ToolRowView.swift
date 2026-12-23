@@ -110,6 +110,7 @@ public struct ToolRowView: View {
         switch state {
         case .preparing:
             Circle()
+                // a11y-allow-nontext-alpha: 8pt 装饰圆点（SC 1.4.11 非文本 3:1，已过）
                 .fill(FachuanColor.mutedForeground.opacity(0.4))
                 .frame(width: 8, height: 8)
         case .running:

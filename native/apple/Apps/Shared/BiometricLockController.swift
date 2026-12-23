@@ -52,7 +52,7 @@ final class BiometricLockController {
         }
         if let previous = boundAccountID, previous != accountID, enabled {
             state.handle(.accountChanged(accountID))
-            FachuanLog.record(.security, level: .notice, event: "biometric_relock_account_changed")
+            FachuanLog.record(.biometric_relock_account_changed, level: .notice)
         } else {
             state = PrivacyShieldState(accountID: accountID, phase: .active, isDeviceLocked: false, isUnlocked: true)
         }
@@ -86,7 +86,7 @@ final class BiometricLockController {
         let elapsed = now().timeIntervalSince(since)
         if timeoutMinutes <= 0 || elapsed >= Double(timeoutMinutes) * 60 {
             state.handle(.lockNow)
-            FachuanLog.record(.security, level: .info, event: "biometric_lock_engaged", metadata: [
+            FachuanLog.record(.biometric_lock_engaged, level: .info, metadata: [
                 "timeout_min": "\(timeoutMinutes)"
             ])
         }
@@ -103,15 +103,15 @@ final class BiometricLockController {
             state.handle(.phaseChanged(.active))
             state.handle(.deviceLockChanged(false))
             state.handle(.unlockAttempt(.unlock))
-            FachuanLog.record(.security, level: .info, event: "biometric_unlock_succeeded")
+            FachuanLog.record(.biometric_unlock_succeeded, level: .info)
         case .cancelled, .failed:
             state.handle(.unlockAttempt(.denied))
-            FachuanLog.record(.security, level: .warning, event: "biometric_unlock_failed", metadata: [
+            FachuanLog.record(.biometric_unlock_failed, level: .warning, metadata: [
                 "result": result == .cancelled ? "cancelled" : "failed"
             ])
         case .unavailable:
             state.handle(.unlockAttempt(.sensorUnavailable))
-            FachuanLog.record(.security, level: .warning, event: "biometric_unavailable")
+            FachuanLog.record(.biometric_unavailable, level: .warning)
         }
     }
 

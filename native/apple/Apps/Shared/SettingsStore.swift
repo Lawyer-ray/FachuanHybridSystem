@@ -1,5 +1,8 @@
 import Foundation
+import CoreGraphics
 import Observation
+import FachuanKit
+import FachuanKitUI
 
 /// 壳层设备设置（Swift 6 Observation）。上次选择属于登录账号，随受保护的草稿档案保存。
 ///
@@ -13,11 +16,15 @@ final class SettingsStore {
     static let defaultAPIBaseURL = "http://127.0.0.1:8002/api/v1"
     static let defaultWebURL = "http://127.0.0.1:5090"
     #else
-    static let defaultAPIBaseURL = "https://app.xlaw.top/api/v1"
+    static let defaultAPIBaseURL = DeploymentIdentity.productionAPIBaseURLString
     static let defaultWebURL = "https://app.xlaw.top"
     #endif
     /// 外观取值："system"（跟随系统）/ "light" / "dark"。
     static let defaultAppearance = "system"
+    /// 退出时窗口恢复三态："system"（默认，跟随系统）/ "always" / "never"。
+    static let defaultWindowRestorationPolicy = "system"
+    /// Darwin 约定键（不在 AppKit 公开 SDK 常量里）：AppKit 在正常退出/启动时读取，必须写进 App 域 UserDefaults。
+    private static let quitAlwaysKeepsWindowsKey = "NSQuitAlwaysKeepsWindows"
 
     enum EnvironmentKey {
         static let apiBaseURL = "FACHUAN_API_BASE_URL"
@@ -38,11 +45,23 @@ final class SettingsStore {
         static let offlineCacheEnabled = "fachuan.offlineCacheEnabled"
         static let spotlightIndexingEnabled = "fachuan.spotlightIndexingEnabled"
         static let autoCheckUpdates = "fachuan.autoCheckUpdates"
+        static let windowRestorationPolicy = "fachuan.windowRestorationPolicy"
+        static let textScale = "fachuan.textScale"
     }
 
-    var apiBaseURL: String {
+    /// 已校验并持久化的 API 地址。只允许经 `apiBaseURLDraft` 修改：非法输入永远写不到这里。
+    private(set) var apiBaseURL: String {
         didSet { defaults.set(apiBaseURL, forKey: DefaultsKey.apiBaseURL) }
     }
+
+    /// 设置页输入框直接绑定的草稿（不持久化）。非法输入原样保留在输入框里，由 `apiBaseURLIssue` 显式报错，
+    /// 不会静默回退默认地址、也不会覆盖用户正在输入的内容。
+    var apiBaseURLDraft: String {
+        didSet { applyAPIBaseURLDraft() }
+    }
+
+    /// 草稿当前的校验问题（nil = 合法）。启动时若环境变量 / 历史配置非法也会在这里给出，供设置页显式展示。
+    private(set) var apiBaseURLIssue: DeploymentURLIssue?
 
     var webURL: String {
         didSet { defaults.set(webURL, forKey: DefaultsKey.webURL) }
@@ -51,6 +70,18 @@ final class SettingsStore {
     /// 外观："system" / "light" / "dark"（只读自 `UserDefaults`，不读环境变量）。
     var appearance: String {
         didSet { defaults.set(appearance, forKey: DefaultsKey.appearance) }
+    }
+
+    /// 原生界面字号乘数（1.0 = 默认；只驱动 EnvironmentKey `\.fachuanTextScale`，Web 标签页不缩放）。
+    /// `didSet` 先 clamp（含 NaN/越界）再写 `UserDefaults`，单一写入方。
+    var textScale: CGFloat {
+        didSet {
+            let normalized = FachuanTextScale.clamped(textScale)
+            if normalized != textScale {
+                textScale = normalized
+            }
+            defaults.set(Double(normalized), forKey: DefaultsKey.textScale)
+        }
     }
 
     /// 系统通知开关（任务完成提醒）；默认开。
@@ -88,6 +119,14 @@ final class SettingsStore {
         didSet { defaults.set(globalHotKeyEnabled, forKey: DefaultsKey.globalHotKeyEnabled) }
     }
 
+    /// 退出时窗口恢复："system"（默认）/ "always" / "never"。
+    var windowRestorationPolicy: String {
+        didSet {
+            defaults.set(windowRestorationPolicy, forKey: DefaultsKey.windowRestorationPolicy)
+            applyWindowRestorationPolicy()
+        }
+    }
+
     /// 本地加密 SQLite 只读离线缓存（冷启动秒开、弱网/法庭离线查阅）。
     var offlineCacheEnabled: Bool {
         didSet { defaults.set(offlineCacheEnabled, forKey: DefaultsKey.offlineCacheEnabled) }
@@ -106,6 +145,11 @@ final class SettingsStore {
     @ObservationIgnored
     private let defaults: UserDefaults
 
+    /// 最近一次校验通过的生效地址（`apiBaseURLValue` 的唯一来源，绝不因输入非法而跳到默认值）。
+    /// 启动配置非法时为 nil（fail-closed）：不回退生产默认地址，AppModel 也不构造网络/钥匙串依赖。
+    @ObservationIgnored
+    private var effectiveAPIBaseURL: URL?
+
     init(
         defaults: UserDefaults = .standard,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -115,10 +159,26 @@ final class SettingsStore {
         let storedWebURL = defaults.string(forKey: DefaultsKey.webURL)
         let storedAppearance = defaults.string(forKey: DefaultsKey.appearance)
         let storedDefaultBackend = defaults.string(forKey: DefaultsKey.defaultBackend)
+        let storedWindowRestorationPolicy = defaults.string(forKey: DefaultsKey.windowRestorationPolicy)
 
-        self.apiBaseURL = SettingsStore.nonEmpty(environment[EnvironmentKey.apiBaseURL])
+        let rawAPIBaseURL = SettingsStore.nonEmpty(environment[EnvironmentKey.apiBaseURL])
             ?? SettingsStore.nonEmpty(storedAPIBaseURL)
             ?? SettingsStore.defaultAPIBaseURL
+        switch DeploymentURLValidator.validate(rawAPIBaseURL) {
+        case let .success(url):
+            let normalized = rawAPIBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.apiBaseURL = normalized
+            self.apiBaseURLDraft = normalized
+            self.effectiveAPIBaseURL = url
+            self.apiBaseURLIssue = nil
+        case let .failure(issue):
+            // fail-closed：历史 / 环境变量里的非法配置不再静默回退默认地址（Release 即生产）。
+            // 原样保留输入并显式报错；生效地址留空，AppModel 不会构造 AuthManager / APIClient。
+            self.apiBaseURL = rawAPIBaseURL
+            self.apiBaseURLDraft = rawAPIBaseURL
+            self.effectiveAPIBaseURL = nil
+            self.apiBaseURLIssue = issue
+        }
         self.webURL = SettingsStore.nonEmpty(environment[EnvironmentKey.webURL])
             ?? SettingsStore.nonEmpty(storedWebURL)
             ?? SettingsStore.defaultWebURL
@@ -135,20 +195,82 @@ final class SettingsStore {
         self.biometricLockEnabled = (defaults.object(forKey: DefaultsKey.biometricLockEnabled) as? Bool) ?? false
         self.biometricLockTimeoutMinutes = (defaults.object(forKey: DefaultsKey.biometricLockTimeoutMinutes) as? Int) ?? 5
         self.globalHotKeyEnabled = (defaults.object(forKey: DefaultsKey.globalHotKeyEnabled) as? Bool) ?? true
+        self.windowRestorationPolicy = SettingsStore.normalizedWindowRestorationPolicy(storedWindowRestorationPolicy)
+        let storedTextScale = (defaults.object(forKey: DefaultsKey.textScale) as? NSNumber)?.doubleValue
+        self.textScale = FachuanTextScale.clamped(
+            CGFloat(storedTextScale ?? Double(FachuanTextScale.defaultValue))
+        )
         self.offlineCacheEnabled = (defaults.object(forKey: DefaultsKey.offlineCacheEnabled) as? Bool) ?? true
         self.spotlightIndexingEnabled = (defaults.object(forKey: DefaultsKey.spotlightIndexingEnabled) as? Bool) ?? false
         self.autoCheckUpdates = (defaults.object(forKey: DefaultsKey.autoCheckUpdates) as? Bool) ?? true
+        // didSet 不会在 init 赋值时触发；末尾回放一次，已存 "always"/"never" 但 Darwin 键被外部删除时自愈。
+        self.applyWindowRestorationPolicy()
     }
 
-    /// 供 WebView / 网络层直接使用的 URL（配置非法时回退到默认值）。
-    var apiBaseURLValue: URL {
-        URL(string: apiBaseURL.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: SettingsStore.defaultAPIBaseURL)!
+    /// 供 WebView / 网络层直接使用的 URL = 最近一次校验通过的生效地址。
+    /// 设置页输入非法时这里保持不变；启动配置非法时为 nil（fail-closed，不回退默认/生产地址）。
+    var apiBaseURLValue: URL? { effectiveAPIBaseURL }
+
+    /// 当前生效地址的展示串（没有生效地址时为 nil；不含 userinfo/query）。
+    var effectiveAPIBaseURLString: String? { effectiveAPIBaseURL?.absoluteString }
+
+    /// 设置页「改用当前生效地址」按钮：把草稿还原为生效地址（而不是默认地址）。
+    /// 启动配置非法（无生效地址）时无操作，避免变相回退默认地址。
+    func revertAPIBaseURLDraft() {
+        guard let effective = effectiveAPIBaseURL else { return }
+        apiBaseURLDraft = effective.absoluteString
+    }
+
+    /// 设置页「恢复默认地址」按钮：仅用户显式点击时执行，启动路径绝不自动调用。
+    func useDefaultAPIBaseURLDraft() {
+        apiBaseURLDraft = SettingsStore.defaultAPIBaseURL
+    }
+
+    /// 草稿校验 + 提交：合法才更新生效地址与持久化值；非法只记录 `apiBaseURLIssue`，保留输入与上一次有效值。
+    private func applyAPIBaseURLDraft() {
+        switch DeploymentURLValidator.validate(apiBaseURLDraft) {
+        case let .success(url):
+            apiBaseURLIssue = nil
+            effectiveAPIBaseURL = url
+            let normalized = apiBaseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            if normalized != apiBaseURL {
+                apiBaseURL = normalized
+            }
+        case let .failure(issue):
+            apiBaseURLIssue = issue
+        }
+    }
+
+    /// 兼容入口：等价于 `DeploymentURLValidator.validatedURL(_:)`（校验规则在 FachuanKit 内可单测）。
+    static func validatedDeploymentURL(_ raw: String) -> URL? {
+        DeploymentURLValidator.validatedURL(raw)
     }
 
     var webURLValue: URL {
         URL(string: webURL.trimmingCharacters(in: .whitespacesAndNewlines))
             ?? URL(string: SettingsStore.defaultWebURL)!
+    }
+
+    private static func normalizedWindowRestorationPolicy(_ value: String?) -> String {
+        guard let value, ["system", "always", "never"].contains(value) else {
+            return defaultWindowRestorationPolicy
+        }
+        return value
+    }
+
+    /// always→true、never→false、system→removeObject（恢复跟随系统）。
+    /// 生产 `SettingsStore()` 的 defaults 是 `.standard`，AppKit 才读得到；单测注入独立 suite 只断言该 suite。
+    private func applyWindowRestorationPolicy() {
+        #if os(macOS)
+        switch windowRestorationPolicy {
+        case "always":
+            defaults.set(true, forKey: Self.quitAlwaysKeepsWindowsKey)
+        case "never":
+            defaults.set(false, forKey: Self.quitAlwaysKeepsWindowsKey)
+        default:
+            defaults.removeObject(forKey: Self.quitAlwaysKeepsWindowsKey)
+        }
+        #endif
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

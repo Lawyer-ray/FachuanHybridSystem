@@ -47,9 +47,9 @@ final class LiveActivityCoordinator {
                     content: content,
                     pushType: nil
                 )
-                FachuanLog.record(.ecosystem, level: .info, event: "live_activity_started")
+                FachuanLog.record(.live_activity_started, level: .info)
             } catch {
-                FachuanLog.record(.ecosystem, level: .warning, event: "live_activity_start_failed")
+                FachuanLog.record(.live_activity_start_failed, level: .warning)
             }
         }
     }

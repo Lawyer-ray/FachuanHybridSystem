@@ -74,6 +74,7 @@ public struct EvidenceView: View {
             HStack(spacing: FachuanSpacing.xs) {
                 Image(systemName: "mappin.and.ellipse")
                     .font(FachuanType.micro)
+                    .accessibilityHidden(true)
                     .foregroundStyle(FachuanColor.mutedForeground)
                 Text(locationLabel)
                     .font(FachuanType.micro)

@@ -75,6 +75,8 @@ public struct BotChatView: View {
     /// C1：成果区打开回调（传来源 K 号和当前消息引用）；宿主可忽略，由内建检查器展示。
     public let workspaceAccount: AccountNamespace
     public let onOpenSource: ((String, Int, Citation) -> Void)?
+    /// 成果区开合回传（菜单动态标题「显示 / 隐藏成果区」用）。
+    public let onInspectorOpenChange: ((Bool) -> Void)?
     /// D1：多答选择回调（壳层写回 store.selectedAgents）；nil 时选择器仅展示。
     public let onSelectAgents: (([AgentSpec]) -> Void)?
     /// 当前真实参与栏（用于重开选择器时回显 Store 中的选择）。
@@ -117,6 +119,8 @@ public struct BotChatView: View {
     /// 会话 ID → 已核验业务归属（来自会话列表，供任务中心范围标签 / 按案件筛选）。
     public let taskCenterSessionScopes: [String: SessionScope]
     public let onTaskCenterResync: (() -> Void)?
+    /// A5：任务监控器是否有刷新轮在途（任务中心「同步中…」busy 态）。
+    public let taskCenterIsResyncing: Bool
     public let onTaskCenterCancel: ((String) async -> TaskCancelOutcome)?
     /// B4：返回会话级滚动状态释放信号（切会话/退登后清理缓存）。
     public let messageCacheNamespace: String?
@@ -148,8 +152,17 @@ public struct BotChatView: View {
     public let onRefreshSessions: (() async -> Void)?
     /// iOS 原生设置面板入口。
     public let onOpenSettings: (() -> Void)?
-    /// 离线缓存状态横幅文案（如冷启动先展示本地加密缓存，联网后静默刷新）。
+    /// 旧字段：保留兼容；视图不再直接渲染（内嵌蓝条已由单一 `NetworkStatusBanner` 取代）。
     public let offlineCacheBanner: String?
+    /// 壳层递增的显式焦点令牌（新建会话 / 切回 Bot 标签）；只转交给 Composer，不在视图层直接抢第一响应者。
+    public let focusComposerTrigger: UUID?
+    /// 单一网络/可达性横幅模型（nil 不显示）。
+    public let networkStatus: NetworkStatusModel?
+    public let onNetworkRecheck: (() -> Void)?
+    public let onNetworkDismiss: (() -> Void)?
+    /// 传给 `ComposerView` 的设备路径状态与传输失败分类（仅影响 `@` 菜单提示，不参与发送校验）。
+    public let networkPathStatus: NetworkPathStatus
+    public let transportFailureKind: TransportFailureKind?
 
     @State private var review: SendSnapshot?
     @State private var recovering = false
@@ -161,6 +174,7 @@ public struct BotChatView: View {
     #if os(macOS)
     @Environment(\.isEnabled) private var isEnabled
     #endif
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showSessions = false
     /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
     private struct ReadingAnchor {
@@ -194,6 +208,7 @@ public struct BotChatView: View {
     @State private var isSubmittingMemoryNote = false
     @State private var showReviewSynthesis = false
     @State private var lastHandledTaskCenterTrigger: UUID?
+    @State private var composerFocusRequest: UUID?
 
 
     public init(
@@ -251,6 +266,7 @@ public struct BotChatView: View {
         onCancelQuoteReplacement: (() -> Void)? = nil,
         workspaceAccount: AccountNamespace = .temporary,
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onInspectorOpenChange: ((Bool) -> Void)? = nil,
         onSelectAgents: (([AgentSpec]) -> Void)? = nil,
         selectedAgents: [AgentSpec] = [],
         memoryTargets: [MemoryNoteTarget] = [],
@@ -281,6 +297,7 @@ public struct BotChatView: View {
         taskCenterSynthesisJobs: [SynthesisTaskCenterRegistration] = [],
         taskCenterSessionScopes: [String: SessionScope] = [:],
         onTaskCenterResync: (() -> Void)? = nil,
+        taskCenterIsResyncing: Bool = false,
         onTaskCenterCancel: ((String) async -> TaskCancelOutcome)? = nil,
         messageCacheNamespace: String? = nil,
         turnOutputTokens: Int = 0,
@@ -300,7 +317,13 @@ public struct BotChatView: View {
         onSelectBot: ((AgentBotSummary) -> Void)? = nil,
         onRefreshSessions: (() async -> Void)? = nil,
         onOpenSettings: (() -> Void)? = nil,
-        offlineCacheBanner: String? = nil
+        offlineCacheBanner: String? = nil,
+        focusComposerTrigger: UUID? = nil,
+        networkStatus: NetworkStatusModel? = nil,
+        onNetworkRecheck: (() -> Void)? = nil,
+        onNetworkDismiss: (() -> Void)? = nil,
+        networkPathStatus: NetworkPathStatus = .unknown,
+        transportFailureKind: TransportFailureKind? = nil
     ) {
         self.messages = messages; self.sessions = sessions
         self.currentSessionId = currentSessionId; self.isStreaming = isStreaming
@@ -359,6 +382,7 @@ public struct BotChatView: View {
         self.onCancelQuoteReplacement = onCancelQuoteReplacement
         self.workspaceAccount = workspaceAccount
         self.onOpenSource = onOpenSource
+        self.onInspectorOpenChange = onInspectorOpenChange
         self.onSelectAgents = onSelectAgents
         self.selectedAgents = selectedAgents
         let initialLanes = selectedAgents.map {
@@ -393,6 +417,7 @@ public struct BotChatView: View {
         self.taskCenterSynthesisJobs = taskCenterSynthesisJobs
         self.taskCenterSessionScopes = taskCenterSessionScopes
         self.onTaskCenterResync = onTaskCenterResync
+        self.taskCenterIsResyncing = taskCenterIsResyncing
         self.onTaskCenterCancel = onTaskCenterCancel
         self.messageCacheNamespace = messageCacheNamespace
         self.turnOutputTokens = turnOutputTokens
@@ -413,6 +438,12 @@ public struct BotChatView: View {
         self.onRefreshSessions = onRefreshSessions
         self.onOpenSettings = onOpenSettings
         self.offlineCacheBanner = offlineCacheBanner
+        self.focusComposerTrigger = focusComposerTrigger
+        self.networkStatus = networkStatus
+        self.onNetworkRecheck = onNetworkRecheck
+        self.onNetworkDismiss = onNetworkDismiss
+        self.networkPathStatus = networkPathStatus
+        self.transportFailureKind = transportFailureKind
     }
 
     /// 推荐入口：使用领域聚合配置 `BotChatConfiguration`（替代 112 个离散入参）。
@@ -483,6 +514,7 @@ public struct BotChatView: View {
             onCancelQuoteReplacement: config.conversation.onCancelQuoteReplacement,
             workspaceAccount: config.workspace.workspaceAccount,
             onOpenSource: config.workspace.onOpenSource,
+            onInspectorOpenChange: config.workspace.onInspectorOpenChange,
             onSelectAgents: config.conversation.onSelectAgents,
             selectedAgents: config.conversation.selectedAgents,
             memoryTargets: config.workspace.memoryTargets,
@@ -513,6 +545,7 @@ public struct BotChatView: View {
             taskCenterSynthesisJobs: config.taskCenter.synthesisJobs,
             taskCenterSessionScopes: config.taskCenter.sessionScopes,
             onTaskCenterResync: config.taskCenter.onResync,
+            taskCenterIsResyncing: config.taskCenter.isResyncing,
             onTaskCenterCancel: config.taskCenter.onCancel,
             messageCacheNamespace: config.conversation.messageCacheNamespace,
             turnOutputTokens: config.conversation.turnOutputTokens,
@@ -532,7 +565,13 @@ public struct BotChatView: View {
             onSelectBot: config.session.onSelectBot,
             onRefreshSessions: config.session.onRefreshSessions,
             onOpenSettings: config.session.onOpenSettings,
-            offlineCacheBanner: config.conversation.offlineCacheBanner
+            offlineCacheBanner: config.conversation.offlineCacheBanner,
+            focusComposerTrigger: config.focusComposerTrigger,
+            networkStatus: config.conversation.networkStatus,
+            onNetworkRecheck: config.conversation.onNetworkRecheck,
+            onNetworkDismiss: config.conversation.onNetworkDismiss,
+            networkPathStatus: config.conversation.networkPathStatus,
+            transportFailureKind: config.conversation.transportFailureKind
         )
     }
 
@@ -556,6 +595,7 @@ public struct BotChatView: View {
                         onSelectSession(id)
                     },
                     onResync: { onTaskCenterResync?() },
+                    isResyncing: taskCenterIsResyncing,
                     onCancelTask: onTaskCenterCancel,
                     wechatIntakeRecords: wechatIntakeRecords,
                     onAskAboutIntake: onAskAboutIntake.map { handler in
@@ -704,11 +744,24 @@ public struct BotChatView: View {
                     onSnapshotAnchorChange?(nil)
                 }
             }
+            .onChange(of: workspace.isOpen) { _, open in
+                onInspectorOpenChange?(open)
+            }
             .onAppear {
                 consumeTaskCenterTrigger(openTaskCenterTrigger)
+                onInspectorOpenChange?(workspace.isOpen)
+                // 启动后只发令牌，由 ComposerNativeEditor 等窗口 key 再异步拉焦点（不 onAppear 硬抢）。
+                requestComposerFocus()
             }
             .onChange(of: openTaskCenterTrigger) { _, next in
                 consumeTaskCenterTrigger(next)
+            }
+            .onChange(of: focusComposerTrigger) { _, trigger in
+                guard trigger != nil else { return }
+                requestComposerFocus()
+            }
+            .onChange(of: showFind) { _, presented in
+                if !presented { requestComposerFocus() }
             }
             .sheet(item: pendingQuestionBinding) { pending in
                 QuestionSheet(
@@ -1005,6 +1058,17 @@ public struct BotChatView: View {
                     .padding(.top, FachuanSpacing.xs)
             }
             if showsTopBar { topBar }
+            if let networkStatus, networkStatus.isVisible {
+                NetworkStatusBanner(
+                    model: networkStatus,
+                    onRecheck: onNetworkRecheck,
+                    onDismiss: onNetworkDismiss
+                )
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, FachuanSpacing.lg)
+                    .padding(.top, FachuanSpacing.xs)
+            }
             if let uiActionBanner {
                 uiActionBannerView(uiActionBanner)
             }
@@ -1174,6 +1238,11 @@ public struct BotChatView: View {
         return "\(scope?.name ?? "通用对话") · \(text)"
     }
 
+    /// 显式 focus token：只递增令牌，不直接 makeFirstResponder；异步与 IME/sheet 守卫在 ComposerNativeEditor。
+    private func requestComposerFocus() {
+        composerFocusRequest = UUID()
+    }
+
     private var composer: some View {
         ComposerView(
             text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory && input.scopeConfirmed,
@@ -1202,7 +1271,10 @@ public struct BotChatView: View {
             mentionErrorText: [errorMessage, lastErrorDetail]
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
-                .joined(separator: " ")
+                .joined(separator: " "),
+            focusRequest: composerFocusRequest,
+            networkPathStatus: networkPathStatus,
+            transportFailureKind: transportFailureKind
         )
     }
 
@@ -1597,23 +1669,6 @@ public struct BotChatView: View {
                     emptyState
                 } else {
                     VStack(spacing: 0) {
-                        if let offlineCacheBanner {
-                            HStack(spacing: FachuanSpacing.xs) {
-                                Image(systemName: "internaldrive.fill")
-                                    .font(FachuanType.micro)
-                                    .foregroundStyle(FachuanColor.statusBlueFg)
-                                Text(offlineCacheBanner)
-                                    .font(FachuanType.meta)
-                                    .foregroundStyle(FachuanColor.statusBlueFg)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, FachuanSpacing.md)
-                            .padding(.vertical, FachuanSpacing.xs + 2)
-                            .background(FachuanColor.statusBlueBg, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
-                            .padding(.horizontal, FachuanSpacing.lg)
-                            .padding(.top, FachuanSpacing.sm)
-                            .frame(maxWidth: 780)
-                        }
                         if hasOlder {
                             loadOlderRow
                         }
@@ -1645,17 +1700,21 @@ public struct BotChatView: View {
             #if os(iOS)
             .scrollDismissesKeyboard(.interactively)
             #endif
-            .onChange(of: messages.last?.content.count) { _, _ in
-                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
-            }
+            // W24-09：在底部时把「流式内容增长跟随」交给系统滚动锚点
+            // （macOS 14 / iOS 17 的 defaultScrollAnchor），不再随 33ms 流式微批
+            // 反复调用 scrollToLast。用户上翻后 bottom-anchor 哨兵离开视口 →
+            // anchor.atBottom=false → 锚点置 nil，自动停止跟随；
+            // 显式跳转、回到底部与切会话恢复仍走 scrollToLast。
+            .defaultScrollAnchor(anchor.atBottom ? .bottom : nil)
             .onChange(of: messages.last?.id) { _, _ in
+                // 新消息只兜底滚一次（保留原语义）；流式逐字增长交给上面的锚点。
                 if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
             }
             .onChange(of: pendingJumpMessageID) { _, targetID in
                 guard let targetID else { return }
                 if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
                     reading[key, default: ReadingAnchor()].atBottom = false
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.2)) {
                         proxy.scrollTo(group.id, anchor: .center)
                     }
                 }
@@ -1880,7 +1939,7 @@ public struct BotChatView: View {
         showMemoryNote = true
     }
 
-    /// 快捷键 ⌘\ 切换成果区显示/隐藏：已打开时收起并记住上次选中，关闭时恢复上次选中或定位最近一条带引用的回复。
+    /// 快捷键 ⌥⌘I 切换成果区显示/隐藏：已打开时收起并记住上次选中，关闭时恢复上次选中或定位最近一条带引用的回复。
     private func toggleWorkspaceInspector() {
         if workspace.isOpen {
             lastClosedSelection = workspace.selection
@@ -2024,6 +2083,8 @@ public struct BotChatView: View {
                 ForEach(Self.quickPrompts(for: currentScope)) { item in
                     Button {
                         input.quickPrompt(item.prompt)
+                        // 「插入」语义下光标直接进输入框；「发送」语义下发送后焦点归位。
+                        requestComposerFocus()
                     } label: {
                         HStack(spacing: FachuanSpacing.sm) {
                             Image(systemName: item.icon)
@@ -2061,11 +2122,12 @@ public struct BotChatView: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .multilineTextAlignment(.center)
             }
-            Button(input.creating ? "正在新建…" : "新建会话") { onNewSession(selectedScope) }
-                .disabled(input.creating || input.submitting)
-                .buttonStyle(.borderedProminent)
-                .tint(FachuanColor.primary)
-                .controlSize(.small)
+            // 首屏单一主 CTA：主入口交给下方已聚焦的输入框；此处不再放"新建会话"
+            // （空态本身就在新草稿里，再点只会 startDraft 同 scope，观感是 no-op）。
+            Text(emptyInputHint)
+                .font(FachuanType.micro)
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .multilineTextAlignment(.center)
         }
         .padding(FachuanSpacing.xxl)
         .frame(maxWidth: .infinity)
@@ -2082,17 +2144,25 @@ public struct BotChatView: View {
 
     private var emptySubtitle: String {
         switch currentScope?.kind {
-        case .caseGroup: return "已关联本案材料；可直接核对证据缺口、整理时间线或起草条款。文件也能直接拖进来。"
-        case .contract: return "已关联本委托材料；可直接核对证据缺口、整理时间线或起草条款。文件也能直接拖进来。"
+        case .caseGroup: return "已关联本案材料；点一张卡片开始，或直接在下方输入框提问。文件也能直接拖进来。"
+        case .contract: return "已关联本委托材料；点一张卡片开始，或直接在下方输入框提问。文件也能直接拖进来。"
         default: return "可以帮你检索合同、案件材料，或起草文书。"
         }
     }
 
+    /// 空态输入引导：发送键位随平台不同（macOS 是 ⌘↩，iOS 只有按钮）。
+    private var emptyInputHint: String {
+        #if os(macOS)
+        "也可以直接在下方输入框输入问题，按 ⌘↩ 发送"
+        #else
+        "也可以直接在下方输入框输入问题，点发送即可"
+        #endif
+    }
+
     private func scrollToLast(_ proxy: ScrollViewProxy, animated: Bool = true) {
         guard !messages.isEmpty else { return }
-        if animated {
-            withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom-anchor", anchor: .bottom) }
-        } else {
+        // 流式期间（animated == false）与 Reduce Motion 下都直接跳转，不创建动画事务。
+        FachuanMotion.run(reduceMotion: !animated || reduceMotion, animation: .easeOut(duration: 0.15)) {
             proxy.scrollTo("bottom-anchor", anchor: .bottom)
         }
     }
@@ -2400,6 +2470,7 @@ public struct SessionFindSheet: View {
     @Binding public var index: Int
     public let onJumpToMessage: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var queryFocused: Bool
 
     public init(
         messages: [CopilotMessage],
@@ -2437,6 +2508,7 @@ public struct SessionFindSheet: View {
                 TextField("在当前会话已加载消息中查找", text: $query)
                     .textFieldStyle(.plain)
                     .font(FachuanType.body)
+                    .focused($queryFocused)
                 Text("已加载 \(messages.count) 条 · 仅当前会话")
                     .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
@@ -2493,5 +2565,12 @@ public struct SessionFindSheet: View {
         .presentationDetents([.medium])
         #endif
         .onChange(of: query) { _, _ in index = 0 }
+        .onAppear {
+            // sheet 首帧可能尚未挂好第一响应者，延后一个 runloop 再置焦点。
+            Task { @MainActor in queryFocused = true }
+        }
+        #if os(macOS)
+        .onExitCommand { dismiss() }
+        #endif
     }
 }

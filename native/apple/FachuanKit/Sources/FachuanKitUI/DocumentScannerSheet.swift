@@ -49,7 +49,7 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
             _ controller: VNDocumentCameraViewController,
             didFailWithError error: Error
         ) {
-            FachuanLog.record(.ui, level: .warning, event: "document_scanner_failed")
+            FachuanLog.record(.document_scanner_failed, level: .warning)
             parent.onError("文档扫描失败：\(error.localizedDescription)")
         }
 
@@ -80,7 +80,7 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
             formatter.dateFormat = "yyyyMMdd-HHmmss"
             let filename = "扫描材料-\(formatter.string(from: Date()))-\(pageCount)页.pdf"
             let attachment = OutgoingAttachment(filename: filename, mime: "application/pdf", data: data)
-            FachuanLog.record(.ui, level: .info, event: "document_scanner_completed", metadata: [
+            FachuanLog.record(.document_scanner_completed, level: .info, metadata: [
                 "pages": "\(pageCount)",
                 "bytes": "\(data.count)"
             ])
