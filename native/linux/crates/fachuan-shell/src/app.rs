@@ -166,6 +166,8 @@ struct ResilientDraftStorage {
     warned: std::sync::atomic::AtomicBool,
     /// 密钥环被锁 / 缺密钥的一次性提示；与 `warned` 独立，不互相吞掉。
     warned_locked: std::sync::atomic::AtomicBool,
+    /// 草稿存档损坏/不可读的一次性提示（UX-233，rnote #4）。
+    warned_corrupt: std::sync::atomic::AtomicBool,
 }
 
 impl ResilientDraftStorage {
@@ -176,6 +178,7 @@ impl ResilientDraftStorage {
             ui_tx,
             warned: std::sync::atomic::AtomicBool::new(false),
             warned_locked: std::sync::atomic::AtomicBool::new(false),
+            warned_corrupt: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -205,6 +208,21 @@ impl ResilientDraftStorage {
             ));
         }
     }
+
+    /// 草稿存档损坏/不可读时一次性告知用户：此后写入不会覆盖该存档，草稿暂时仅在内存中。
+    /// 日志与文案不带路径与密钥（UX-233，rnote #4）。
+    fn notice_once_corrupt(&self) {
+        if !self
+            .warned_corrupt
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!("draft archive unreadable or corrupt; keeping memory-only");
+            let _ = self.ui_tx.try_send(UiEvent::Notice(
+                "草稿存档无法读取（已损坏或格式不兼容），为避免覆盖未动原文件；本次草稿仅保存在内存中，关闭窗口后将丢失"
+                    .to_string(),
+            ));
+        }
+    }
 }
 
 impl DraftStorage for ResilientDraftStorage {
@@ -220,6 +238,8 @@ impl DraftStorage for ResilientDraftStorage {
                     DraftStorageError::KeyringLocked(_) | DraftStorageError::KeyringMissingKey
                 );
                 if !(unavailable || locked_or_missing) {
+                    // 损坏 / I/O 失败：不降级写明文，也要让用户知道此后草稿仅存内存（UX-233）。
+                    self.notice_once_corrupt();
                     return Err(err);
                 }
                 // 只有「密钥环不可用」才是真降级写 0600 明文那一档，才提示降级；
@@ -1786,6 +1806,7 @@ mod tests {
             ui_tx,
             warned: std::sync::atomic::AtomicBool::new(false),
             warned_locked: std::sync::atomic::AtomicBool::new(false),
+            warned_corrupt: std::sync::atomic::AtomicBool::new(false),
         };
         (storage, ui_rx)
     }
@@ -1805,9 +1826,9 @@ mod tests {
     fn resilient_storage_never_degrades_corrupt_or_locked_archive_to_plaintext() {
         let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(21), None);
 
-        // 1. 密文被篡改：报 `Corrupt`，不回落明文。
+        // 1. 密文被篡改：报 `Corrupt`，不回落明文，且一次性提示用户草稿仅存内存（UX-233）。
         let root = resilient_temp_root("corrupt");
-        let (storage, _ui_rx) = resilient_storage(&root, None);
+        let (storage, ui_rx) = resilient_storage(&root, None);
         storage
             .write(br#"{"drafts":[]}"#, &account)
             .expect("encrypted write");
@@ -1817,14 +1838,29 @@ mod tests {
         raw[last] ^= 0xff;
         std::fs::write(&archive_path, &raw).expect("write tampered");
 
-        let error = storage
-            .read(&account)
-            .expect_err("tampered archive must not fall back");
-        assert!(matches!(error, DraftStorageError::Corrupt(_)));
+        for _ in 0..2 {
+            let error = storage
+                .read(&account)
+                .expect_err("tampered archive must not fall back");
+            assert!(matches!(error, DraftStorageError::Corrupt(_)));
+        }
         assert_eq!(
             std::fs::read(&archive_path).expect("still on disk"),
             raw,
             "a corrupt archive must never be replaced by plaintext"
+        );
+        let notices = drain_notices(&ui_rx);
+        assert_eq!(
+            notices
+                .iter()
+                .filter(|text| text.contains("草稿存档无法读取"))
+                .count(),
+            1,
+            "corrupt archive must notify once: {notices:?}"
+        );
+        assert!(
+            !notices.iter().any(|text| text.contains("降级")),
+            "corrupt archive must not claim plaintext fallback: {notices:?}"
         );
         let _ = std::fs::remove_dir_all(&root);
 
