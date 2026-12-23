@@ -603,7 +603,8 @@ impl BotTab {
     }
 
     /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
-    /// 在途后台任务若已写成功，同 epoch 快照会因 `is_dirty == false` 被跳过；关窗仍以同步结果为准。
+    /// 若在途后台任务已写成功，同 epoch 快照会因 `is_dirty == false` 被跳过，此时 `flush_drafts`
+    /// 不再写盘（`begin_flush` 返回 None）；写盘失败归后台提示路径，这里不吞也不查结果。
     pub fn flush_drafts(&self) {
         // 下面已经同步落盘，挂起的自动保存定时器没意义。
         self.cancel_draft_autosave();

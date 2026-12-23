@@ -274,7 +274,8 @@ pub struct DraftFlushJob {
 
 impl DraftFlushJob {
     /// 执行写盘（阻塞当前线程：交互路径请用 `spawn_blocking`，关窗/重启必须同步）。
-    /// 返回 true = 成功或已过期跳过，false = 写盘失败（UX-109）。
+    /// 返回 true = 成功或跳过（epoch 过期、草稿本已封存、或同代已落盘不脏），
+    /// false = 写盘失败（UX-109）。
     pub fn run(self) -> bool {
         // 锁序不变量：持 `state` 写锁的线程不得再取 `flush_gate`，也不得做磁盘/keyring I/O
         // （job 是 gate → state；`DraftBook::flush` 只允许在锁外调用：换账号 configure_account /
