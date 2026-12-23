@@ -299,6 +299,9 @@ public static class Transcript
         var rest2 = afterKey[digitsEnd..];
         if (!rest2.StartsWith(", subpath=\"", StringComparison.Ordinal)) return null;
         if (!rest2.EndsWith("\"", StringComparison.Ordinal)) return null;
+        // A bare `, subpath="` tail (no value, no closing quote) would make [len..^1] an inverted
+        // range; treat it as a malformed line exactly like Rust strip_prefix?.strip_suffix?.
+        if (rest2.Length <= ", subpath=\"".Length) return null;
         var subpath = rest2[", subpath=\"".Length..^1];
         if (string.IsNullOrEmpty(subpath)) return null;
 
@@ -363,6 +366,7 @@ public static class Transcript
         var rest = afterKey[digitsEnd..];
         if (!rest.StartsWith(", subpath=\"", StringComparison.Ordinal)) return null;
         if (!rest.EndsWith("\"", StringComparison.Ordinal)) return null;
+        if (rest.Length <= ", subpath=\"".Length) return null; // bare `, subpath="`: inverted range
         var subpath = rest[", subpath=\"".Length..^1];
         if (string.IsNullOrEmpty(subpath)) return null;
 

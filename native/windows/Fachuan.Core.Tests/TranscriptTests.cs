@@ -209,4 +209,26 @@ public class TranscriptTests
         Assert.Equal("二新", merged[1].Name);
         Assert.Equal("三", merged[2].Name);
     }
+
+    [Fact]
+    public void MalformedSubpathTail_RefAndQuote_ReturnNoneNotThrow()
+    {
+        // A bare `, subpath="` tail (no value, no closing quote) used to slice [len..^1] with an
+        // inverted range and throw ArgumentOutOfRangeException; Rust strip_prefix?.strip_suffix?
+        // returns None, so the line must simply not parse as a ref/quote.
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\")]\n正文").Refs);
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用选段：\"abc\" (case_id=1, subpath=\")]\n正文").Refs);
+        // Legit shapes still parse.
+        Assert.Equal("a", Assert.Single(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\"a\")]").Refs).Subpath);
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\"\")]").Refs);
+    }
+
+    [Fact]
+    public void HistoryWithMalformedSubpathLine_DoesNotThrow()
+    {
+        // A transcript containing the malformed line must load whole (the bad line stays as text).
+        var bubble = Transcript.UserBubble("u1", "正文\n[已引用文件：x (case_id=1, subpath=\")]\n后续");
+        Assert.Empty(bubble.Refs);
+        Assert.Contains("后续", bubble.Content);
+    }
 }
