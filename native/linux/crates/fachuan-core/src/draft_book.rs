@@ -19,9 +19,13 @@
 //!   a final flush.
 //!
 //! Deviation from Apple: Apple debounces disk writes with a 250 ms task. Core
-//! has no background timer, so `edit` only marks the archive dirty; the shell
-//! calls `flush()` (store: `flush_drafts()`) on its own debounce, and
-//! `select` / `stage` / `finish` / `invalidate` flush synchronously.
+//! has no background timer, so **every** mutation only marks the archive dirty
+//! (`edit` plus `select` / `bind_local` / `stage` / `finish` / `recover` /
+//! `discard_session` / `invalidate`); the shell flushes on its own debounce /
+//! single-flight path, and `CopilotStore` delivers a dirty snapshot right after
+//! releasing its lock (`flush_drafts_after_mutation()`, UX-109c). `flush()` is
+//! kept for closing the window, switching accounts, the final flush before
+//! `invalidate()` seals the book, and tests.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -285,7 +289,6 @@ impl DraftBook {
             self.archive.last_key = Some(key);
             self.mark_dirty();
         }
-        self.flush();
     }
 
     /// A creation receipt migrates the local draft (and this send snapshot) to
@@ -340,7 +343,6 @@ impl DraftBook {
             self.archive.last_key = Some(real.clone());
         }
         self.mark_dirty();
-        self.flush();
         Some(real)
     }
 
@@ -383,7 +385,6 @@ impl DraftBook {
         ));
         self.archive.last_key = Some(original.key.clone());
         self.mark_dirty();
-        self.flush();
     }
 
     pub fn pending(&self, id: &str, for_key: &DraftKey) -> Option<SendSnapshot> {
@@ -444,7 +445,6 @@ impl DraftBook {
             }
         }
         self.mark_dirty();
-        self.flush();
         restored
     }
 
@@ -466,7 +466,6 @@ impl DraftBook {
         };
         self.restore(&saved, &current);
         self.mark_dirty();
-        self.flush();
         true
     }
 
@@ -507,7 +506,6 @@ impl DraftBook {
             self.archive.last_key = None;
         }
         self.mark_dirty();
-        self.flush();
     }
 
     // MARK: - Persistence
@@ -571,9 +569,9 @@ impl DraftBook {
         self.finish_flush(plan.epoch, ok);
     }
 
-    /// Seal everything: flush, then drop subscriptions and the archive.
+    /// Seal everything: drop subscriptions and the archive. The caller flushes
+    /// first (outside the Store lock), since this method no longer writes disk.
     pub fn invalidate(&mut self) {
-        self.flush();
         // 推进进程级代次：任何仍在途的旧快照由此失效（UX-109b 修复）。
         self.flush_epoch = next_flush_epoch();
         self.is_active = false;
@@ -942,6 +940,8 @@ mod tests {
         book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
         let owner = book.owner();
         let after_select = storage.writes();
+        // select 也不再自带 flush（UX-109c）：变更方法一律只 mark_dirty。
+        assert_eq!(after_select, 0, "select 只标记脏，落盘由调用方在锁外投递");
         book.edit(&owner, |draft| draft.text = "要落盘的草稿".into());
         assert_eq!(
             storage.writes(),
@@ -975,13 +975,15 @@ mod tests {
         book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
         let owner = book.owner();
         book.edit(&owner, |draft| draft.text = "登出前的草稿".into());
+        // 封存前最后一次落盘由调用方在锁外完成（UX-109c）：invalidate 本身只封存。
+        book.flush();
         book.invalidate();
         assert!(!book.is_active());
         assert!(book.current().text.is_empty());
         assert_eq!(book.current().key.kind, None);
         assert!(!book.edit(&owner, |draft| draft.text = "不应写入".into()));
         assert!(book.local_drafts().is_empty());
-        // The pre-invalidate flush already wrote the archive.
+        // 调用方在封存前已经落盘：封存不抹掉已写入的存档。
         assert!(storage.writes() >= 1);
     }
 
