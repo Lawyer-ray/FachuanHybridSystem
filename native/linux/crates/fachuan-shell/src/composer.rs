@@ -223,7 +223,8 @@ impl Composer {
 
         let agent_dropdown = gtk4::DropDown::from_strings(&[]);
         agent_dropdown.set_tooltip_text(Some("Agent 后端"));
-        // DropDown 的读屏名称只取当前值（VALUE_TEXT），不认 tooltip：补 Label（UX-245，review/UX-244 低-1）。
+        // GtkDropDown 的 accessible name 只认作者显式设置（NAME_FROM_AUTHOR），当前值不参与命名，
+        // tooltip 只是名称兜底；显式补 Label，免得 tooltip 调整时读屏名称漂移（UX-245，review/UX-245 低-1）。
         agent_dropdown.update_property(&[gtk4::accessible::Property::Label("Agent 后端")]);
         let model_dropdown = gtk4::DropDown::from_strings(&["默认模型"]);
         model_dropdown.set_tooltip_text(Some("模型"));
