@@ -5040,6 +5040,61 @@ mod tests {
         assert!(message.contains("尚未确认当前归属"), "{}", message);
     }
 
+    /// 无归属时 finish_selection 的清标志分支：无论有无旧错都要发一次事件，否则加载占位停住（UX-252c，review/UX-252b 低-1）。
+    #[tokio::test]
+    async fn finish_selection_without_scope_always_emits_after_clearing_loading() {
+        // 1) 已有旧错：清 is_loading_history 后发 Messages（不再补新错）。
+        // 会话必须在列表里但 business_scope() 为 None（origin=chat 却带 case_id），才会跳过
+        // 开头的 refresh_sessions（否则 refresh_sessions 会把不在列表里的 runtime 连旧错一起删掉）。
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-bad".into(),
+            origin: Some("chat".into()),
+            case_id: Some(5),
+            ..Default::default()
+        });
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-bad"));
+        assert!(store.is_loading_history());
+        // 旧错写在「切换后」的 runtime 上（begin_selection 会 reset_projection 换新 key）。
+        store.set_error_message(Some("旧错"));
+        let _ = drain(&rx);
+        store.finish_selection("s-bad").await;
+        assert!(!store.is_loading_history(), "必须清掉加载标志");
+        let events = drain(&rx);
+        assert!(
+            events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "已有旧错时也要发事件让 UI 重跑 refresh: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Error(_))),
+            "已有旧错时不该再补新错: {events:?}"
+        );
+        assert_eq!(store.error_message().as_deref(), Some("旧错"));
+
+        // 2) 没有旧错：写一条可读错误并发 Error。
+        let mock = MockApi::new();
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-unknown"));
+        assert!(store.is_loading_history());
+        let _ = drain(&rx);
+        store.finish_selection("s-unknown").await;
+        assert!(!store.is_loading_history());
+        let events = drain(&rx);
+        assert!(
+            events.iter().any(|event| matches!(event, StoreEvent::Error(_))),
+            "没有旧错时应补 Error 事件: {events:?}"
+        );
+        assert!(store
+            .error_message()
+            .is_some_and(|message| message.contains("未能确认会话归属")));
+    }
+
     /// 内存草稿存储：不碰真实文件与密钥环，只记最后一次写入内容（UX-109 单测用）。
     #[derive(Default)]
     struct MemoryDraftStorage {
