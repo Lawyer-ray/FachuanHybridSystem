@@ -13,8 +13,6 @@ namespace Fachuan.Shell.Services;
 /// </summary>
 public static class WindowService
 {
-    private const int MinWidth = 900;
-    private const int MinHeight = 620;
     private const int SwShow = 5;
     private const int SwRestore = 9;
 
@@ -227,8 +225,8 @@ public static class WindowService
                         // a small high-DPI one (e.g. 1280x720 @2x) must not set a minimum larger
                         // than the work area (same rule as WindowPlacementEngine.Restore).
                         var work = ResolveFallbackArea(sender).WorkArea;
-                        p.PreferredMinimumWidth = Math.Min((int)Math.Round(MinWidth * next), work.Width);
-                        p.PreferredMinimumHeight = Math.Min((int)Math.Round(MinHeight * next), work.Height);
+                        p.PreferredMinimumWidth = WindowPlacementEngine.MinimumPixels(WindowPlacementEngine.MinWidthDip, next, work.Width);
+                        p.PreferredMinimumHeight = WindowPlacementEngine.MinimumPixels(WindowPlacementEngine.MinHeightDip, next, work.Height);
                     }
                     catch (Exception)
                     {

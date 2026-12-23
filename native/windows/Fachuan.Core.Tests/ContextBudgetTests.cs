@@ -134,5 +134,8 @@ public class ContextBudgetTests
         // Shell's single call site passes no status; the HTTP status lives inside the message text.
         Assert.Equal(ErrorCategory.RateLimit, ErrorClassifier.Classify("请求失败（HTTP 429）").Category);
         Assert.Equal(ErrorCategory.Auth, ErrorClassifier.Classify("请求失败（HTTP 401）").Category);
+        // A 4-digit status sharing the prefix must not match (boundary check).
+        Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("请求失败（HTTP 4290）").Category);
+        Assert.Equal(ErrorCategory.Unknown, ErrorClassifier.Classify("请求失败（HTTP 4011）").Category);
     }
 }

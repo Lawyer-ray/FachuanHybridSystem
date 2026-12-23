@@ -109,18 +109,37 @@ public static class ErrorClassifier
         // "请求失败（HTTP 429）" style messages carry the status inside the text: the Shell's
         // single Classify call site passes no status argument.
         if (m.Contains("rate limit") || m.Contains("too many requests") || m.Contains("限流")
-            || m.Contains("使用人数较多") || m.Contains("http 429") || status == 429)
+            || m.Contains("使用人数较多") || HasHttpStatus(m, "429") || status == 429)
             return new ErrorClassInfo(ErrorCategory.RateLimit);
         if (m.Contains("quota") || m.Contains("insufficient_quota") || m.Contains("余额"))
             return new ErrorClassInfo(ErrorCategory.Quota);
         if (m.Contains("未登录") || m.Contains("unauthorized") || m.Contains("登录已过期")
-            || m.Contains("访问凭证") || m.Contains("http 401") || status == 401)
+            || m.Contains("访问凭证") || HasHttpStatus(m, "401") || status == 401)
             return new ErrorClassInfo(ErrorCategory.Auth);
         if (m.Contains("timeout") || m.Contains("超时"))
             return new ErrorClassInfo(ErrorCategory.Timeout);
         if (m.Contains("网络") || m.Contains("network") || m.Contains("无法连接") || m.Contains("connection") || status == null && m.Contains("dns"))
             return new ErrorClassInfo(ErrorCategory.Network);
         return new ErrorClassInfo(ErrorCategory.Unknown);
+    }
+
+    /// <summary>
+    /// True when the lowercase text contains "http {code}" followed by a non-digit (so
+    /// "HTTP 4290" does not match "429"). Kept as a text check because the only Shell caller
+    /// passes the message without a status argument.
+    /// </summary>
+    private static bool HasHttpStatus(string lower, string code)
+    {
+        var needle = "http " + code;
+        var pos = 0;
+        while (true)
+        {
+            var idx = lower.IndexOf(needle, pos, StringComparison.Ordinal);
+            if (idx < 0) return false;
+            var end = idx + needle.Length;
+            if (end >= lower.Length || !char.IsAsciiDigit(lower[end])) return true;
+            pos = idx + 1;
+        }
     }
 
     /// <summary>Pulls "(request tokens) ... (context tokens)" style numbers when present.</summary>

@@ -131,4 +131,35 @@ public class DisplayHelpersTests
             new IReadOnlyList<string>[] { new[] { "1" }, new[] { "1", "2", "3", "4" } });
         Assert.Equal(4, MarkdownLayout.TableColumnCount(odd));
     }
+
+    [Fact]
+    public void TruncateContent_NeverSplitsSurrogatePair()
+    {
+        // 1999 ASCII + emoji straddling the 2000 boundary: the emoji must be kept whole (2000
+        // scalars = 1999 + 1) and never leave a lone high surrogate.
+        var content = new string('a', 1999) + "\U0001F600" + "tail";
+        var truncated = ToolView.TruncateContent(content);
+        Assert.EndsWith("\n…（内容过长，已截断）", truncated);
+        var body = truncated[..truncated.IndexOf('\n')];
+        Assert.Equal(2000, new System.Globalization.StringInfo(body).LengthInTextElements);
+        Assert.Contains("\U0001F600", body);
+        for (var i = 0; i < body.Length; i++)
+        {
+            if (char.IsHighSurrogate(body[i])) { Assert.True(i + 1 < body.Length && char.IsLowSurrogate(body[i + 1])); i++; }
+            else Assert.False(char.IsLowSurrogate(body[i]));
+        }
+    }
+
+    [Fact]
+    public void TruncateContent_CountsEmojiAsOneScalar()
+    {
+        // 1000 emoji = 1000 scalars (2000 UTF-16 units): not truncated at maxChars=2000.
+        var emoji1000 = string.Concat(Enumerable.Repeat("\U0001F600", 1000));
+        Assert.Equal(emoji1000, ToolView.TruncateContent(emoji1000));
+        var emoji2000 = string.Concat(Enumerable.Repeat("\U0001F600", 2000));
+        Assert.Equal(emoji2000, ToolView.TruncateContent(emoji2000));
+        var emoji2001 = string.Concat(Enumerable.Repeat("\U0001F600", 2001));
+        var cut = ToolView.TruncateContent(emoji2001);
+        Assert.Equal(emoji2000 + "\n…（内容过长，已截断）", cut);
+    }
 }

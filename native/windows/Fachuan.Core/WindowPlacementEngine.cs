@@ -38,10 +38,19 @@ public static class WindowPlacementEngine
     public const int MinHeightDip = 620;
     public const int DefaultWidthDip = 1320;
     public const int DefaultHeightDip = 880;
+    /// <summary>On cramped/high-DPI screens the minimum is also capped to 90% of the work area so
+    /// the window can still be shrunk (900x620 DIP at 2x = 1800x1240 on a 1280x720 screen).</summary>
+    public const double MinWorkFraction = 0.9;
 
     /// <summary>DPI scale clamped to the same [0.5, 4.0] range as WindowService.DpiScale.</summary>
     public static double NormalizeDpiScale(double rawScale) =>
         double.IsNaN(rawScale) || rawScale <= 0 ? 1.0 : Math.Clamp(rawScale, 0.5, 4.0);
+
+    /// <summary>Minimum window dimension in physical pixels: the DIP floor scaled by DPI, capped
+    /// to <see cref="MinWorkFraction"/> of the work area so it never pins the window to the screen.</summary>
+    public static int MinimumPixels(int dip, double scale, int workPx) =>
+        Math.Min((int)Math.Round(dip * NormalizeDpiScale(scale)),
+                 (int)Math.Round(workPx * MinWorkFraction));
 
     public static PlacementPlan Restore(PixelRect work, WindowPlacementState? saved, double dpiScale)
     {
@@ -90,10 +99,11 @@ public static class WindowPlacementEngine
             y = work.Y + (work.Height - h) / 2;
         }
 
-        // Clamp the minimum to the work area itself: on small/high-DPI screens (e.g. 1280x720 @2x)
-        // an unclamped 900/620 DIP minimum exceeds the work area and blocks any shrinking.
-        var minW = Math.Min((int)Math.Round(MinWidthDip * scale), work.Width);
-        var minH = Math.Min((int)Math.Round(MinHeightDip * scale), work.Height);
+        // Cap the minimum to 90% of the work area: on small/high-DPI screens (e.g. 1280x720 @2x)
+        // an unclamped 900/620 DIP minimum exceeds the work area and blocks any shrinking; capping
+        // to the work area itself would still pin the window to the full screen.
+        var minW = MinimumPixels(MinWidthDip, scale, work.Width);
+        var minH = MinimumPixels(MinHeightDip, scale, work.Height);
         // Always enforce the DIP minimum in physical pixels (unless the work area is smaller).
         w = Math.Min(Math.Max(w, minW), work.Width);
         h = Math.Min(Math.Max(h, minH), work.Height);

@@ -128,24 +128,31 @@ public class WindowPlacementTests
     [Fact]
     public void Restore_SmallWorkArea_MinimumNeverExceedsWorkArea()
     {
-        // 1280x720 @2.0 → 900/620 DIP minimum would be 1800x1240 > work area; must clamp.
+        // 1280x720 @2.0 → 900/620 DIP minimum would be 1800x1240 > work area; capped to 90% of
+        // the work area (1152x648) so the window can still be shrunk on that screen.
         var small = new PixelRect(0, 0, 1280, 720);
         var p1 = WindowPlacementEngine.Restore(small, null, 2.0);
-        Assert.True(p1.MinWidthPx <= small.Width, $"minW={p1.MinWidthPx}");
-        Assert.True(p1.MinHeightPx <= small.Height, $"minH={p1.MinHeightPx}");
-        Assert.Equal(1280, p1.MinWidthPx);
-        Assert.Equal(720, p1.MinHeightPx);
+        Assert.Equal(1152, p1.MinWidthPx);
+        Assert.Equal(648, p1.MinHeightPx);
+        Assert.True(p1.MinWidthPx < small.Width, "must not be pinned to the full work area");
         // Final rect still fits the work area.
         Assert.True(p1.FinalRect.Width <= small.Width);
         Assert.True(p1.FinalRect.Height <= small.Height);
 
         var laptop = new PixelRect(0, 0, 1366, 728);
         var p2 = WindowPlacementEngine.Restore(laptop, null, 1.5);
-        Assert.True(p2.MinHeightPx <= laptop.Height, $"minH={p2.MinHeightPx}");
+        Assert.Equal(1229, p2.MinWidthPx);
+        Assert.Equal(655, p2.MinHeightPx);
         // Normal screens keep the DIP minimum unchanged (1350/930 @1.5 on 1920x1040).
         var normal = new PixelRect(0, 0, 1920, 1040);
         var p3 = WindowPlacementEngine.Restore(normal, null, 1.5);
         Assert.Equal(1350, p3.MinWidthPx);
         Assert.Equal(930, p3.MinHeightPx);
+        // Direct helper contract.
+        Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, 1.0, 1920));
+        Assert.Equal(1152, WindowPlacementEngine.MinimumPixels(900, 2.0, 1280));
+        Assert.Equal(648, WindowPlacementEngine.MinimumPixels(620, 2.0, 720));
+        // NaN/0 scale falls back to 1.0 (NormalizeDpiScale).
+        Assert.Equal(900, WindowPlacementEngine.MinimumPixels(900, double.NaN, 1920));
     }
 }
