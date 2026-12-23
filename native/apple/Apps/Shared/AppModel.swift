@@ -51,12 +51,18 @@ final class AppModel {
     let cacheStore: any CopilotCacheStore
     private let spotlightIndexer = SpotlightIndexer()
     // 一次运行使用固定的服务对，避免修改设置时把凭证发到另一台服务器。
-    let apiURL: URL
+    /// 启动配置合法时的 API 地址；nil = 启动配置非法（fail-closed，不构造认证/网络依赖）。
+    let apiURL: URL?
+    /// 启动配置非法时暴露给界面显式报错；合法时为 nil。
+    let startupConfigurationIssue: DeploymentURLIssue?
     let webURL: URL
     let session: URLSession
-    let webDataStore = WKWebsiteDataStore.nonPersistent()
+    /// 当前 Web 会话的 nonPersistent 数据存储：账号交接时整体轮换，旧 store 随旧 WebView 一起丢弃。
+    private(set) var webDataStore = WKWebsiteDataStore.nonPersistent()
+    /// 数据存储代次：WebTabView 用它做 `.id`，store 轮换时强制重建 WKWebView（`updateNSView` 不会因 store 变化重建）。
+    private(set) var webDataStoreGeneration = 0
     var needsAccessVerification = false
-    private let authManager: any AppAuthentication
+    private let authManager: (any AppAuthentication)?
     private let makeDraftStorage: () -> any DraftStorage
     private var credentials: LoginCredentials?
     private var loginEpoch = UUID()
@@ -66,9 +72,18 @@ final class AppModel {
     private var notificationIDs: [String] = []
     private var restoreStarted = false
     private let notificationSink: any AppNotificationSink
-    private var monitorAccountID: String?
+    private(set) var monitorAccountID: String?
     private var pendingRoute: (accountID: String, sessionId: String)?
     private var monitorPresence: [UUID: TaskPresence] = [:]
+
+    /// 外部唤起（深链 / file:// 附件）在未登录或尚未就绪时的待处理队列；仅显式登出时清空。
+    private enum PendingOpenEvent {
+        case destination(FachuanDeepLink.Destination)
+        case attachments([OutgoingAttachment])
+    }
+    private var pendingOpenEvents: [PendingOpenEvent] = []
+    /// Dock 拖入 / 「打开方式」被拒附件的原因；AppRootView 展示后用 alert 清空。
+    var attachmentRejectionNotice: String?
 
     private final class WeakStoreBox {
         weak var value: CopilotStore?
@@ -79,6 +94,8 @@ final class AppModel {
     private(set) var store: CopilotStore?
     private var secondaryStores: [WeakStoreBox] = []
     private(set) var taskMonitor: TaskMonitor?
+    /// App 级唯一网络监视器：主窗口与辅助窗口共享同一实例。
+    let networkMonitor = NetworkMonitor()
     private(set) var memoryNoteAPI: (any MemoryNoteAPI)?
     private(set) var reviewSynthesisAPI: (any ReviewSynthesisAPI)?
     private(set) var docWorkspaceAPI: (any DocWorkspaceAPI)?
@@ -88,10 +105,21 @@ final class AppModel {
     var requestedTab: (id: UUID, isBot: Bool)?
     var requestedWebPath: (id: UUID, path: String)?
     var requestedOpenTaskCenter: UUID?
-    /// macOS 系统屏幕锁定状态（替代失焦即遮罩，避免双屏对照被误挡）。
-    private(set) var isMacScreenLocked = false
+    /// macOS 系统级遮罩状态：锁屏 / 显示器睡眠 / 整机睡眠 / 快速用户切换任一成立
+    /// （替代失焦即遮罩，避免双屏对照被误挡）。
+    var isMacScreenLocked: Bool {
+        #if os(macOS)
+        return isScreenLocked || isDisplayAsleep || isSessionResigned
+        #else
+        return false
+        #endif
+    }
     #if os(macOS)
+    private var isScreenLocked = false
+    private var isDisplayAsleep = false
+    private var isSessionResigned = false
     private var screenLockObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
     #endif
     private var currentAccount: AccountNamespace?
     var isLoggingIn = false
@@ -105,35 +133,70 @@ final class AppModel {
         self.settings = settings
         self.biometricLock = biometricLock ?? BiometricLockController()
         self.cacheStore = cacheStore ?? EncryptedSQLiteCacheStore()
-        apiURL = settings.apiBaseURLValue
+        let resolvedAPIURL = settings.apiBaseURLValue
+        apiURL = resolvedAPIURL
+        startupConfigurationIssue = resolvedAPIURL == nil
+            ? (settings.apiBaseURLIssue ?? .malformed) : nil
         webURL = settings.webURLValue
         self.session = session
         self.notificationSink = notificationSink ?? SystemNotificationSink()
-        // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
-        let account = apiURL.absoluteString == "https://app.xlaw.top/api/v1"
-            ? KeychainStore.defaultAccount : "tokens:\(apiURL.absoluteString)"
-        #if os(macOS)
-        let useDP = true
-        #else
-        let useDP = false
-        #endif
-        authManager = auth ?? AuthManager(
-            store: KeychainStore(account: account, useDataProtectionKeychain: useDP),
-            baseURL: apiURL,
-            session: session
-        )
+        networkMonitor.start()
+        if let resolvedAPIURL {
+            // 保留正式站既有钥匙串；本机开发和其他部署不得复用正式站的 JWT。
+            // 部署身份归一化 + 旧 account（tokens:<raw>）回退/迁移统一走 DeploymentIdentity（PR-8 B）：
+            // 生产变体归一到 tokens；无效 URL 用 tokens:invalid:<sha256> 且不碰 tokens。
+            let keychainPlan = DeploymentIdentity.keychainPlan(apiURL: resolvedAPIURL)
+            #if os(macOS)
+            let useDP = true
+            #else
+            let useDP = false
+            #endif
+            authManager = auth ?? AuthManager(
+                store: KeychainStore(
+                    account: keychainPlan.account,
+                    legacyAccounts: keychainPlan.legacyAccounts,
+                    useDataProtectionKeychain: useDP
+                ),
+                baseURL: resolvedAPIURL,
+                session: session
+            )
+        } else {
+            // fail-closed：启动配置非法时不构造 AuthManager / KeychainStore / APIClient。
+            authManager = nil
+        }
         makeDraftStorage = draftStorage ?? { ProtectedDraftStorage() }
         #if os(macOS)
         let center = DistributedNotificationCenter.default()
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                self.isMacScreenLocked = true
+                self.isScreenLocked = true
                 self.biometricLock.noteBackgrounded(enabled: self.settings.biometricLockEnabled, immediateLock: true)
             }
         })
         screenLockObservers.append(center.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.isMacScreenLocked = false }
+            Task { @MainActor in self?.isScreenLocked = false }
+        })
+        // 显示睡眠 / 整机睡眠 / 快速用户切换也算系统级遮罩：与锁屏共用 isMacScreenLocked，
+        // 只遮画面，不额外触发生物识别重锁（醒来即撤，不要求重新认证）。
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = true }
+        })
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = true }
+        })
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = false }
+        })
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isDisplayAsleep = false }
+        })
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isSessionResigned = true }
+        })
+        workspaceObservers.append(workspaceCenter.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.isSessionResigned = false }
         })
         #endif
         PushNotificationManager.shared.onSilentRefreshRequested = { [weak self] in
@@ -148,6 +211,7 @@ final class AppModel {
     // MARK: - Session lifecycle
 
     private func observeTokens(_ epoch: UUID) async {
+        guard let authManager else { return }
         await authManager.setTokenChangeHandler { [weak self] pair in
             Task { @MainActor in
                 guard let self, self.loginEpoch == epoch else { return }
@@ -160,6 +224,11 @@ final class AppModel {
     func restore() async {
         guard !restoreStarted, isRestoring else { return }
         restoreStarted = true
+        guard let authManager else {
+            // fail-closed：启动配置非法时不读取任何钥匙串、不发任何请求。
+            isRestoring = false
+            return
+        }
         let epoch = loginEpoch
         await observeTokens(epoch)
         guard epoch == loginEpoch else { return }
@@ -169,6 +238,10 @@ final class AppModel {
 
     func login(username: String, password: String) async {
         guard !isLoggingIn else { return }
+        guard let authManager else {
+            loginError = "服务器地址配置无效，无法登录。请在设置中修正 API 地址后重新启动应用。"
+            return
+        }
         detachAccount()
         let epoch = loginEpoch
         isLoggingIn = true
@@ -188,8 +261,22 @@ final class AppModel {
         }
     }
 
+    /// 账号交接时彻底丢弃 Web 会话：轮换 nonPersistent store（`webDataStoreGeneration` 变化会
+    /// 让 WebTabView 重建 WKWebView，旧页面随旧 WebView 一起销毁），并对旧 store 发一次全量清理，
+    /// 确保上一账号的 cookie / localStorage 不留在内存记录里。
+    private func resetWebSession() {
+        let previous = webDataStore
+        webDataStore = WKWebsiteDataStore.nonPersistent()
+        webDataStoreGeneration &+= 1
+        previous.removeData(
+            ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(),
+            modifiedSince: .distantPast
+        ) {}
+    }
+
     private func detachAccount() {
         loginEpoch = UUID()
+        resetWebSession()
         credentials?.invalidate()
         credentials = nil
         bootstrap?.cancel()
@@ -235,6 +322,8 @@ final class AppModel {
 
     func webLogout() {
         detachAccount()
+        clearPendingOpenEvents()
+        guard let authManager else { return }
         signingOut = Task { [authManager, signingOut] in
             await signingOut?.value
             await authManager.logout()
@@ -252,6 +341,11 @@ final class AppModel {
         let id = UUID().uuidString
         notificationIDs.append(id)
         notificationSink.post(title: title, body: body, identifier: id, userInfo: userInfo)
+    }
+
+    /// 设置页显式请求系统通知授权（走注入 sink，授权结束后由设置页刷新三态回显）。
+    func requestNotificationPermission() async {
+        await notificationSink.requestAuthorization()
     }
 
     /// 只在用户打开通知开关时请求系统授权；关闭开关不弹窗。
@@ -310,38 +404,80 @@ final class AppModel {
         requestedTab = (UUID(), false)
     }
 
-    /// `fachuan://` URL 深链入口：只做导航，不直接审批、删除或写回。
+    /// `fachuan://` 与 LaunchServices `file://` 外部唤起入口：只做导航或带入附件，不直接审批、删除或写回。
+    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；解析与校验交给 `FachuanDeepLink`。
     func handleOpenURL(_ url: URL) {
-        guard url.scheme?.lowercased() == "fachuan" else { return }
-        let host = (url.host ?? "").lowercased()
-        let parts = url.pathComponents.filter { $0 != "/" }
-        switch host {
-        case "task-center", "tasks":
+        enqueueOpenURLs([url])
+    }
+
+    func enqueueOpenURLs(_ urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        let links = urls.filter { !$0.isFileURL }
+        for link in links {
+            guard let destination = FachuanDeepLink.parse(link) else { continue }
+            enqueueOpenEvent(.destination(destination))
+        }
+        guard !files.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let intake = AttachmentIntake.load(from: files)
+            await MainActor.run { [weak self] in
+                self?.acceptAttachmentIntake(intake)
+            }
+        }
+    }
+
+    private var isReadyForOpenEvents: Bool {
+        user != nil && store != nil && monitorAccountID != nil
+    }
+
+    private func enqueueOpenEvent(_ event: PendingOpenEvent) {
+        guard isReadyForOpenEvents else {
+            pendingOpenEvents.append(event)
+            return
+        }
+        consume(event)
+    }
+
+    private func acceptAttachmentIntake(_ intake: AttachmentIntake.Result) {
+        if !intake.rejected.isEmpty {
+            attachmentRejectionNotice = intake.rejected.joined(separator: "；")
+        }
+        guard !intake.loaded.isEmpty else { return }
+        enqueueOpenEvent(.attachments(intake.loaded))
+    }
+
+    private func consume(_ event: PendingOpenEvent) {
+        switch event {
+        case .attachments(let attachments):
+            ingestEcosystemAttachments(attachments)
+        case .destination(let destination):
+            consume(destination)
+        }
+    }
+
+    private func consume(_ destination: FachuanDeepLink.Destination) {
+        switch destination {
+        case .taskCenter:
             requestedTab = (UUID(), true)
             requestedOpenTaskCenter = UUID()
-        case "session":
-            guard let sessionId = parts.first, !sessionId.isEmpty,
-                  let store, let accountID = monitorAccountID else { return }
-            _ = store
+        case .session(let sessionId):
+            guard let accountID = monitorAccountID else { return }
             handleNotificationTap(userInfo: ["sessionId": sessionId, "accountID": accountID])
-        case "case":
-            guard let id = parts.first.flatMap(Int.init), id > 0 else { return }
+        case .caseDetail(let id):
             openInWeb(path: "/cases/\(id)")
-        case "contract":
-            guard let id = parts.first.flatMap(Int.init), id > 0 else { return }
-            openInWeb(path: "/contracts/\(id)")
-        case "web":
-            let rel = "/" + parts.joined(separator: "/")
-            openInWeb(path: rel)
-        case "wechat-intake":
+        case .contractDetail(let id):
+            // 前端合同/项目详情规范路由是 `/projects/:id`（`frontend/src/app/paths.ts`）。
+            openInWeb(path: "/projects/\(id)")
+        case .web(let path):
+            openInWeb(path: path)
+        case .wechatIntake:
             requestedTab = (UUID(), true)
             requestedOpenTaskCenter = UUID()
-        case "new-chat":
+        case .newChat:
             requestedTab = (UUID(), true)
             store?.startDraft(scope: .chat)
-        case "share-intake":
-            guard let batchID = parts.first,
-                  let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
+        case .shareIntake(let batchID):
+            guard let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
             requestedTab = (UUID(), true)
             if !batch.attachments.isEmpty {
                 ingestEcosystemAttachments(batch.attachments)
@@ -349,9 +485,18 @@ final class AppModel {
             if let text = batch.text, !text.isEmpty {
                 ingestEcosystemPrompt(text, autoSend: false)
             }
-        default:
-            break
         }
+    }
+
+    private func drainPendingOpenEvents() {
+        guard isReadyForOpenEvents, !pendingOpenEvents.isEmpty else { return }
+        let events = pendingOpenEvents
+        pendingOpenEvents.removeAll()
+        for event in events { consume(event) }
+    }
+
+    private func clearPendingOpenEvents() {
+        pendingOpenEvents.removeAll()
     }
 
     /// 供全局热键悬浮窗 / Siri 快捷指令 / macOS Services / Share Extension 统一带入提问。
@@ -371,9 +516,13 @@ final class AppModel {
         #endif
     }
 
-    /// 供 Share Extension / macOS Services 带入受检附件。
+    /// 供 Share Extension / macOS Services / Dock 拖入带入受检附件；未登录时入队，登录后补消费。
     func ingestEcosystemAttachments(_ attachments: [OutgoingAttachment]) {
-        guard !attachments.isEmpty, let store else { return }
+        guard !attachments.isEmpty else { return }
+        guard let store else {
+            enqueueOpenEvent(.attachments(attachments))
+            return
+        }
         store.addAttachments(attachments, for: store.draftOwner)
         requestedTab = (UUID(), true)
         #if os(macOS)
@@ -394,6 +543,21 @@ final class AppModel {
             return
         }
         spotlightIndexer.sync(sessions: rows, accountID: accountID, enabled: enabled)
+    }
+
+    /// 隐私遮罩（系统锁屏 / 切后台遮挡 / 生物识别锁）出现与撤下时同步 Spotlight 域。
+    /// 遮罩期间只清当前账号域并拦截后续写回；遮罩真正撤下后才重建。
+    func setSpotlightPrivacyShielded(_ shielded: Bool, accountID: String) {
+        guard accountID == monitorAccountID else { return }
+        if shielded {
+            spotlightIndexer.maskForLock(accountID: accountID)
+        } else {
+            spotlightIndexer.resume(
+                sessions: store?.sessions ?? [],
+                accountID: accountID,
+                enabled: settings.spotlightIndexingEnabled
+            )
+        }
     }
 
     func handleSpotlightActivity(_ activity: NSUserActivity) {
@@ -433,8 +597,8 @@ final class AppModel {
     /// 持久化遵循单写者原则：主窗口 `store` 独占 `ProtectedDraftStorage`，辅助窗口草稿仅驻留内存，
     /// 杜绝两窗口各自 flush 覆盖磁盘加密草稿档案。
     func makeSecondaryWindowStore() -> CopilotStore? {
-        guard let credentials, let currentAccount else { return nil }
-        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session)
+        guard let credentials, let currentAccount, let apiURL else { return nil }
+        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: credentials, session: session, monitor: networkMonitor)
         let secondary = CopilotStore(
             api: api,
             account: currentAccount,
@@ -472,6 +636,10 @@ final class AppModel {
             loginError = "当前账号不可用，请重新登录。"
             return
         }
+        guard let authManager, let apiURL else {
+            loginError = "服务器地址配置无效，无法恢复登录。请在设置中修正 API 地址后重新启动应用。"
+            return
+        }
         let access = await authManager.accessToken()
         let refresh = await authManager.refreshToken()
         guard epoch == loginEpoch else { return }
@@ -485,7 +653,7 @@ final class AppModel {
         user = identity
         let source = LoginCredentials(authManager)
         credentials = source
-        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session)
+        let api = LiveCopilotAPI(baseURL: apiURL, tokenStore: source, session: session, monitor: networkMonitor)
         let account = AccountNamespace(apiURL: apiURL, userID: identity.id)
         let activeCache: (any CopilotCacheStore)? = (account.isPersistent && settings.offlineCacheEnabled) ? cacheStore : nil
         let created = CopilotStore(
@@ -528,6 +696,7 @@ final class AppModel {
                 await created.selectSession(first.sessionId)
             }
         }
+        drainPendingOpenEvents()
     }
 
     /// 唯一装配点：Store → TaskMonitor 回执/待办事件、监控器 → 通知闸控、恢复登录后的PendingRoute。
@@ -568,7 +737,8 @@ final class AppModel {
 
     func refreshTokensForWeb() async -> (access: String, refresh: String)? {
         let epoch = loginEpoch
-        guard let pair = try? await authManager.refreshTokens(), epoch == loginEpoch else { return nil }
+        guard let authManager,
+              let pair = try? await authManager.refreshTokens(), epoch == loginEpoch else { return nil }
         tokens = (pair.access, pair.refresh)
         return tokens
     }
@@ -576,6 +746,10 @@ final class AppModel {
     /// Web 可能已换号，不能在旧 Store 上覆盖 user。相同凭据的回声不重建会话。
     func saveWebTokens(access: String, refresh: String) {
         guard !access.isEmpty, !refresh.isEmpty else { return }
+        guard let authManager, apiURL != nil else {
+            loginError = "服务器地址配置无效，无法使用 Web 登录。请在设置中修正 API 地址后重新启动应用。"
+            return
+        }
         if tokens?.access == access, tokens?.refresh == refresh,
            store != nil || isRestoring || isLoggingIn { return }
         // 上次 /me 暂时不可用时没有可复用的 Store，相同凭据也要允许重新确认身份。

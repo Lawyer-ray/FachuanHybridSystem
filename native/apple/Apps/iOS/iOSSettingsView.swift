@@ -12,15 +12,32 @@ struct iOSSettingsView: View {
     @State private var updateStatusText: String?
     @State private var isCheckingUpdate = false
     @State private var diagnosticExportURL: URL?
+    @State private var diagnosticNotice: String?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("API 地址", text: $settings.apiBaseURL)
+                    TextField("API 地址", text: $settings.apiBaseURLDraft)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                    if let issue = settings.apiBaseURLIssue {
+                        Label("API 地址无效：\(issue.message)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        if let effective = settings.effectiveAPIBaseURLString {
+                            Text("当前仍在使用上一次有效地址：\(effective)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("改用当前生效地址") { settings.revertAPIBaseURLDraft() }
+                        } else {
+                            Text("当前没有生效地址：应用已停止联网，修正为有效地址并重新启动后才能连接服务器。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button("恢复默认地址") { settings.useDefaultAPIBaseURLDraft() }
+                        }
+                    }
                     TextField("Web 地址", text: $settings.webURL)
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
@@ -121,6 +138,11 @@ struct iOSSettingsView: View {
                             prepareDiagnosticBundle()
                         }
                     }
+                    if let diagnosticNotice {
+                        Text(diagnosticNotice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .navigationTitle("设置")
@@ -143,11 +165,24 @@ struct iOSSettingsView: View {
 
     private func prepareDiagnosticBundle() {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        guard let data = try? DiagnosticLogStore.shared.exportJSON(appVersion: version) else { return }
+        let data: Data
+        do {
+            data = try DiagnosticLogStore.shared.exportJSON(appVersion: version)
+        } catch DiagnosticExportError.unsafeContent {
+            diagnosticNotice = "诊断包含敏感内容，已阻止导出"
+            return
+        } catch {
+            diagnosticNotice = "生成诊断包失败"
+            return
+        }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("fachuan-diagnostics-\(Int(Date().timeIntervalSince1970)).json")
-        if (try? data.write(to: url, options: .atomic)) != nil {
+        do {
+            try data.write(to: url, options: .atomic)
             diagnosticExportURL = url
+            diagnosticNotice = nil
+        } catch {
+            diagnosticNotice = "写入失败"
         }
     }
 }

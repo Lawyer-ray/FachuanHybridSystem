@@ -14,6 +14,8 @@ public struct KeychainStore: Sendable {
 
     public let service: String
     public let account: String
+    /// 旧命名空间 account（如部署 URL 归一化前的 `tokens:<raw>`）：只读回退 + 迁到 primary。
+    public let legacyAccounts: [String]
     /// 启用 Apple Data Protection Keychain（macOS 签名/沙盒环境消除旧版钥匙串授权弹窗；
     /// iOS 始终为 Data Protection；未签名 CLI/单测环境传 false 避免 errSecMissingEntitlement）。
     public let useDataProtectionKeychain: Bool
@@ -21,14 +23,16 @@ public struct KeychainStore: Sendable {
     public init(
         service: String = KeychainStore.defaultService,
         account: String = KeychainStore.defaultAccount,
+        legacyAccounts: [String] = [],
         useDataProtectionKeychain: Bool = false
     ) {
         self.service = service
         self.account = account
+        self.legacyAccounts = legacyAccounts.filter { $0 != account }
         self.useDataProtectionKeychain = useDataProtectionKeychain
     }
 
-    private func queryDictionary(dataProtection: Bool) -> [String: Any] {
+    private func queryDictionary(dataProtection: Bool, account: String) -> [String: Any] {
         var q: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -42,18 +46,32 @@ public struct KeychainStore: Sendable {
         return q
     }
 
-    private var baseQuery: [String: Any] {
-        queryDictionary(dataProtection: useDataProtectionKeychain)
+    /// 某 account 的查找区域序列：
+    /// 开启 DP 时 = `[DP, 旧 login]`（沿用既有升级兼容路径）；未开启 DP（未签名/单测）只查当前区。
+    private func zoneQueries(for account: String) -> [[String: Any]] {
+        let current = queryDictionary(dataProtection: useDataProtectionKeychain, account: account)
+        #if os(macOS)
+        if useDataProtectionKeychain {
+            return [current, queryDictionary(dataProtection: false, account: account)]
+        }
+        #endif
+        return [current]
     }
 
     public func load() -> TokenPair? {
-        if let pair = load(query: baseQuery) { return pair }
-        #if os(macOS)
-        // 兼容升级路径：开启 Data Protection Keychain 后首次读取若未命中，回读旧 login keychain。
-        if useDataProtectionKeychain {
-            return load(query: queryDictionary(dataProtection: false))
+        // 1) primary 区（DP → 旧 login 回退）
+        for query in zoneQueries(for: account) {
+            if let pair = load(query: query) { return pair }
         }
-        #endif
+        // 2) legacy account 回退：命中后尽力迁移到 primary；迁移失败仍返回 token。
+        for legacy in legacyAccounts {
+            for query in zoneQueries(for: legacy) {
+                if let pair = load(query: query) {
+                    migrate(pair, from: legacy)
+                    return pair
+                }
+            }
+        }
         return nil
     }
 
@@ -67,6 +85,20 @@ public struct KeychainStore: Sendable {
         return try? JSONDecoder().decode(TokenPair.self, from: data)
     }
 
+    /// 命中 legacy 后尽力迁移：save primary 成功才删 legacy 双区；失败保留 legacy 并记事件。
+    private func migrate(_ tokens: TokenPair, from legacy: String) {
+        do {
+            try save(tokens)
+            delete(account: legacy, dataProtection: true)
+            #if os(macOS)
+            delete(account: legacy, dataProtection: false)
+            #endif
+        } catch {
+            // 迁移失败不阻塞登录：不删旧项，下次 load() 会再次命中并重试。
+            FachuanLog.record(.keychain_legacy_migration_failed, level: .warning)
+        }
+    }
+
     public func save(_ tokens: TokenPair) throws {
         let data: Data
         do {
@@ -75,12 +107,13 @@ public struct KeychainStore: Sendable {
             throw KeychainStoreError.encodingFailed
         }
 
+        let primary = queryDictionary(dataProtection: useDataProtectionKeychain, account: account)
         do {
-            try save(data, query: baseQuery)
+            try save(data, query: primary)
         } catch KeychainStoreError.unexpectedStatus(errSecMissingEntitlement) where useDataProtectionKeychain {
             // 未签名/无 entitlement 运行时（如本地 Debug 无签名构建）自动回退，不阻塞登录。
-            FachuanLog.record(.auth, level: .warning, event: "keychain_dp_fallback_missing_entitlement")
-            try save(data, query: queryDictionary(dataProtection: false))
+            FachuanLog.record(.keychain_dp_fallback_missing_entitlement, level: .warning)
+            try save(data, query: queryDictionary(dataProtection: false, account: account))
         }
     }
 
@@ -108,12 +141,18 @@ public struct KeychainStore: Sendable {
         throw KeychainStoreError.unexpectedStatus(updateStatus)
     }
 
+    private func delete(account: String, dataProtection: Bool) {
+        let query = queryDictionary(dataProtection: dataProtection, account: account)
+        SecItemDelete(query as CFDictionary)
+    }
+
+    /// 登出清理必须覆盖 primary + 全部 legacy 的双区，否则下次 `load()` 会从 legacy 读回 → 「登出复活」。
     public func clear() {
-        SecItemDelete(baseQuery as CFDictionary)
-        #if os(macOS)
-        if useDataProtectionKeychain {
-            SecItemDelete(queryDictionary(dataProtection: false) as CFDictionary)
+        for target in [account] + legacyAccounts {
+            delete(account: target, dataProtection: true)
+            #if os(macOS)
+            delete(account: target, dataProtection: false)
+            #endif
         }
-        #endif
     }
 }

@@ -106,8 +106,15 @@ public struct BotConversationSlice {
     public var reviewSynthesis: ReviewSynthesisView?
     public var crossDeviceBanner: CrossDeviceBannerModel?
     public var messageCacheNamespace: String?
-    /// 离线缓存状态提示（如「正在展示本地加密缓存，联网后自动同步」）。
+    /// 旧字段：保留兼容（视图不再读取，内嵌蓝条已由单一 `NetworkStatusBanner` 取代）。
     public var offlineCacheBanner: String?
+    /// 单一网络/可达性横幅模型（nil 不显示）。
+    public var networkStatus: NetworkStatusModel?
+    public var onNetworkRecheck: (() -> Void)?
+    public var onNetworkDismiss: (() -> Void)?
+    /// 传给 ComposerView 的设备路径状态与传输失败分类（仅影响 `@` 菜单提示）。
+    public var networkPathStatus: NetworkPathStatus
+    public var transportFailureKind: TransportFailureKind?
 
     public var onStop: () -> Void
     public var onApprove: (String, Bool, String) -> Void
@@ -173,6 +180,11 @@ public struct BotConversationSlice {
         crossDeviceBanner: CrossDeviceBannerModel? = nil,
         messageCacheNamespace: String? = nil,
         offlineCacheBanner: String? = nil,
+        networkStatus: NetworkStatusModel? = nil,
+        onNetworkRecheck: (() -> Void)? = nil,
+        onNetworkDismiss: (() -> Void)? = nil,
+        networkPathStatus: NetworkPathStatus = .unknown,
+        transportFailureKind: TransportFailureKind? = nil,
         onStop: @escaping () -> Void,
         onApprove: @escaping (String, Bool, String) -> Void,
         onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
@@ -236,6 +248,11 @@ public struct BotConversationSlice {
         self.crossDeviceBanner = crossDeviceBanner
         self.messageCacheNamespace = messageCacheNamespace
         self.offlineCacheBanner = offlineCacheBanner
+        self.networkStatus = networkStatus
+        self.onNetworkRecheck = onNetworkRecheck
+        self.onNetworkDismiss = onNetworkDismiss
+        self.networkPathStatus = networkPathStatus
+        self.transportFailureKind = transportFailureKind
         self.onStop = onStop
         self.onApprove = onApprove
         self.onAnswer = onAnswer
@@ -276,6 +293,8 @@ public struct BotWorkspaceSlice {
     public var memoryTargets: [MemoryNoteTarget]
 
     public var onOpenSource: ((String, Int, Citation) -> Void)?
+    /// 成果区开合状态回传壳层（驱动菜单动态标题「显示成果区 / 隐藏成果区」）。
+    public var onInspectorOpenChange: ((Bool) -> Void)?
     public var onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
     public var onOpenCaseContext: (() -> Void)?
     public var onOpenInWeb: ((String) -> Void)?
@@ -297,6 +316,7 @@ public struct BotWorkspaceSlice {
         writeBackEnabled: Bool = false,
         memoryTargets: [MemoryNoteTarget] = [],
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onInspectorOpenChange: ((Bool) -> Void)? = nil,
         onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
         onOpenCaseContext: (() -> Void)? = nil,
         onOpenInWeb: ((String) -> Void)? = nil,
@@ -317,6 +337,7 @@ public struct BotWorkspaceSlice {
         self.writeBackEnabled = writeBackEnabled
         self.memoryTargets = memoryTargets
         self.onOpenSource = onOpenSource
+        self.onInspectorOpenChange = onInspectorOpenChange
         self.onLoadFolderFile = onLoadFolderFile
         self.onOpenCaseContext = onOpenCaseContext
         self.onOpenInWeb = onOpenInWeb
@@ -344,6 +365,8 @@ public struct BotTaskCenterSlice {
     public var synthesisJobs: [SynthesisTaskCenterRegistration]
     public var sessionScopes: [String: SessionScope]
     public var wechatIntakeRecords: [WeChatIntakeRecord]
+    /// 任务监控器是否有刷新轮在途（任务中心「同步中…」busy 态）。
+    public var isResyncing: Bool
 
     public var onOpenTaskCenter: (() -> Void)?
     public var onResync: (() -> Void)?
@@ -360,6 +383,7 @@ public struct BotTaskCenterSlice {
         synthesisJobs: [SynthesisTaskCenterRegistration] = [],
         sessionScopes: [String: SessionScope] = [:],
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        isResyncing: Bool = false,
         onOpenTaskCenter: (() -> Void)? = nil,
         onResync: (() -> Void)? = nil,
         onCancel: ((String) async -> TaskCancelOutcome)? = nil,
@@ -374,6 +398,7 @@ public struct BotTaskCenterSlice {
         self.synthesisJobs = synthesisJobs
         self.sessionScopes = sessionScopes
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.isResyncing = isResyncing
         self.onOpenTaskCenter = onOpenTaskCenter
         self.onResync = onResync
         self.onCancel = onCancel
@@ -390,6 +415,8 @@ public struct BotChatConfiguration {
     public var taskCenter: BotTaskCenterSlice
     public var input: BotComposerInput
     public var layoutWidth: CGFloat?
+    /// 壳层显式焦点令牌：新建会话 / 切回 Bot 标签时递增，触发器由 Composer 异步消费。
+    public var focusComposerTrigger: UUID?
 
     public init(
         session: BotSessionSlice,
@@ -397,7 +424,8 @@ public struct BotChatConfiguration {
         workspace: BotWorkspaceSlice = BotWorkspaceSlice(),
         taskCenter: BotTaskCenterSlice = BotTaskCenterSlice(),
         input: BotComposerInput,
-        layoutWidth: CGFloat? = nil
+        layoutWidth: CGFloat? = nil,
+        focusComposerTrigger: UUID? = nil
     ) {
         self.session = session
         self.conversation = conversation
@@ -405,5 +433,6 @@ public struct BotChatConfiguration {
         self.taskCenter = taskCenter
         self.input = input
         self.layoutWidth = layoutWidth
+        self.focusComposerTrigger = focusComposerTrigger
     }
 }

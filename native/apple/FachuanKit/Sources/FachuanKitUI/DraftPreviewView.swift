@@ -174,6 +174,7 @@ public struct DraftPreviewView: View {
         HStack(alignment: .top, spacing: FachuanSpacing.xs) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(FachuanColor.statusRedFg)
+                .accessibilityHidden(true)
             Text("有 \(preview.conflictCount) 条冲突，已阻断写回；冲突解决前不会应用，也不会修改原文件。")
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.statusRedFg)

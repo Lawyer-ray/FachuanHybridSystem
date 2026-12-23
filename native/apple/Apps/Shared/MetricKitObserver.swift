@@ -15,7 +15,7 @@ final class MetricKitObserver: NSObject, MXMetricManagerSubscriber, @unchecked S
         guard !installed else { return }
         installed = true
         MXMetricManager.shared.add(self)
-        FachuanLog.record(.ecosystem, level: .debug, event: "metrickit_installed")
+        FachuanLog.record(.metrickit_installed, level: .debug)
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
@@ -31,7 +31,7 @@ final class MetricKitObserver: NSObject, MXMetricManagerSubscriber, @unchecked S
                 meta["fg_abnormal_exits"] = "\(exits.foregroundExitData.cumulativeAbnormalExitCount)"
                 meta["bg_oom_exits"] = "\(exits.backgroundExitData.cumulativeMemoryResourceLimitExitCount)"
             }
-            FachuanLog.record(.ecosystem, level: .info, event: "metrickit_metric_payload", metadata: meta)
+            FachuanLog.record(.metrickit_metric_payload, level: .info, metadata: meta)
         }
     }
 
@@ -41,7 +41,7 @@ final class MetricKitObserver: NSObject, MXMetricManagerSubscriber, @unchecked S
             let hangs = payload.hangDiagnostics?.count ?? 0
             let diskWrites = payload.diskWriteExceptionDiagnostics?.count ?? 0
             let cpuExceptions = payload.cpuExceptionDiagnostics?.count ?? 0
-            FachuanLog.record(.ecosystem, level: .warning, event: "metrickit_diagnostic_payload", metadata: [
+            FachuanLog.record(.metrickit_diagnostic_payload, level: .warning, metadata: [
                 "crashes": "\(crashes)",
                 "hangs": "\(hangs)",
                 "disk_write_exceptions": "\(diskWrites)",

@@ -53,6 +53,7 @@ public struct CaseContextSheet: View {
             if let errorMessage, !errorMessage.isEmpty {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: "exclamationmark.triangle")
+                        .accessibilityHidden(true)
                     Text(errorMessage).lineLimit(2)
                     Spacer(minLength: 0)
                 }
@@ -72,6 +73,7 @@ public struct CaseContextSheet: View {
                         VStack(spacing: FachuanSpacing.sm) {
                             Image(systemName: "note.text")
                                 .font(.system(size: 24))
+                                .accessibilityHidden(true)
                                 .foregroundStyle(FachuanColor.mutedForeground)
                             Text("当前项目/案件还没有团队笔记")
                                 .font(FachuanType.small)

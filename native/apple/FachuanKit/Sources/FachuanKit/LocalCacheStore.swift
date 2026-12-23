@@ -83,7 +83,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             let candidate = URL(fileURLWithPath: dbURL.path + suffix)
             try? fm.removeItem(at: candidate)
         }
-        FachuanLog.record(.cache, level: .info, event: "offline_cache_cleared")
+        FachuanLog.record(.offline_cache_cleared, level: .info)
     }
 
     // MARK: - Encrypted SQLite I/O
@@ -113,7 +113,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             let plaintext = try AES.GCM.open(box, using: key, authenticating: aad)
             return try FachuanJSON.decoder().decode(T.self, from: plaintext)
         } catch {
-            FachuanLog.record(.cache, level: .warning, event: "cache_decrypt_or_decode_failed")
+            FachuanLog.record(.cache_decrypt_or_decode_failed, level: .warning)
             return nil
         }
     }
@@ -148,7 +148,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             }
             protectFile(at: dbURL)
         } catch {
-            FachuanLog.record(.cache, level: .warning, event: "cache_write_failed")
+            FachuanLog.record(.cache_write_failed, level: .warning)
         }
     }
 

@@ -35,16 +35,16 @@ struct LivePushDeviceRegistrar: PushDeviceRegistrar {
         )
         do {
             let _: EmptyAck = try await client.post("agent/devices/push", body: payload)
-            FachuanLog.record(.push, level: .info, event: "apns_token_registered")
+            FachuanLog.record(.apns_token_registered, level: .info)
         } catch {
             // 后端尚未上线该端点（404）或网络暂不可达时静默降级，由 TaskMonitor 兜底。
-            FachuanLog.record(.push, level: .debug, event: "apns_register_skipped")
+            FachuanLog.record(.apns_register_skipped, level: .debug)
         }
     }
 
     func revoke(deviceTokenHex: String) async {
         let _: EmptyAck? = try? await client.delete("agent/devices/push/\(deviceTokenHex)")
-        FachuanLog.record(.push, level: .info, event: "apns_token_revoked")
+        FachuanLog.record(.apns_token_revoked, level: .info)
     }
 }
 
@@ -88,7 +88,7 @@ final class PushNotificationManager {
     func didRegister(deviceToken data: Data) {
         let hex = data.map { String(format: "%02x", $0) }.joined()
         deviceTokenHex = hex
-        FachuanLog.record(.push, level: .info, event: "apns_device_token_received", metadata: [
+        FachuanLog.record(.apns_device_token_received, level: .info, metadata: [
             "bytes": "\(data.count)"
         ])
         if let registrar {
@@ -98,13 +98,13 @@ final class PushNotificationManager {
     }
 
     func didFailToRegister(_ error: Error) {
-        FachuanLog.record(.push, level: .warning, event: "apns_register_failed")
+        FachuanLog.record(.apns_register_failed, level: .warning)
     }
 
     func handleRemoteNotification(_ userInfo: [AnyHashable: Any]) {
         if let aps = userInfo["aps"] as? [AnyHashable: Any],
            (aps["content-available"] as? Int) == 1 {
-            FachuanLog.record(.push, level: .info, event: "apns_silent_wakeup")
+            FachuanLog.record(.apns_silent_wakeup, level: .info)
             onSilentRefreshRequested?()
             return
         }
@@ -129,7 +129,7 @@ final class PushNotificationManager {
             Task { @MainActor in
                 PushNotificationManager.shared.scheduleBackgroundRefresh()
                 PushNotificationManager.shared.onSilentRefreshRequested?()
-                FachuanLog.record(.push, level: .info, event: "bg_app_refresh_executed")
+                FachuanLog.record(.bg_app_refresh_executed, level: .info)
                 refreshTask.setTaskCompleted(success: true)
             }
         }
@@ -176,12 +176,38 @@ final class FachuanIOSAppDelegate: NSObject, UIApplicationDelegate {
             completionHandler(.newData)
         }
     }
+
+    /// iOS 深链统一入口（`fachuan://`）；与 macOS `application(_:open urls:)` 共走 `OpenEventBridge`。
+    func application(
+        _ application: UIApplication,
+        open url: URL,
+        options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+    ) -> Bool {
+        Task { @MainActor in OpenEventBridge.shared.receive([url]) }
+        return true
+    }
 }
 #elseif os(macOS)
 final class FachuanMacAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         MetricKitObserver.shared.installIfNeeded()
         NSApp.servicesProvider = FachuanServicesProvider.shared
+    }
+
+    /// macOS 14 起恢复状态必须支持 NSSecureCoding（Ghostty 同款 `applicationSupportsSecureRestorableState` 返回 true）。
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool {
+        true
+    }
+
+    /// 深链与 LaunchServices 文件投递唯一入口：`fachuan://` 与 `file://` 一次拿全 `[URL]`。
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in OpenEventBridge.shared.receive(urls) }
+    }
+
+    /// 主窗关闭后点 Dock 图标 / 外部唤起：只激活并唤起主窗，不在 reopen 里做重活。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        Task { @MainActor in OpenEventBridge.shared.handleReopen(hasVisibleWindows: flag) }
+        return true
     }
 
     func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {

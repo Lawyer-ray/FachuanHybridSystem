@@ -35,18 +35,26 @@ public struct MarkdownContentView: View {
     }
 
     public var body: some View {
-        let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
+        let version = MarkdownRenderCache.contentVersion(text)
+        let cacheKey = stableID ?? "anon-\(version)"
         let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             if !streaming, onQuoteSelection != nil {
-                ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { _, segment in
+                ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { offset, segment in
                     switch segment {
                     case .prose(let slice):
                         SelectableMarkdownView(
-                            attributedText: UnifiedMarkdownDocumentBuilder.build(
-                                blocks: slice,
-                                knownCitations: knownCitations
-                            ),
+                            attributedText: renderCache.document(
+                                for: cacheKey,
+                                version: version,
+                                knownCitations: knownCitations,
+                                sliceIndex: offset
+                            ) {
+                                UnifiedMarkdownDocumentBuilder.build(
+                                    blocks: slice,
+                                    knownCitations: knownCitations
+                                )
+                            },
                             knownCitations: knownCitations,
                             onCitationTap: onCitationTap,
                             onQuoteSelection: onQuoteSelection
@@ -138,7 +146,7 @@ public struct MarkdownContentView: View {
                     .accessibilityLabel("复制代码")
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
-                    Text(MarkdownSyntaxHighlighter.highlight(content, language: language))
+                    Text(renderCache.highlightedCode(content, language: language))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: true, vertical: false)
                 }
@@ -289,8 +297,7 @@ public struct MarkdownContentView: View {
     }
 
     private func inline(_ source: String) -> AttributedString {
-        let parsed = MarkdownInline.parse(source)
-        return MarkdownCitationLinker.linkCitations(in: parsed, known: knownCitations)
+        renderCache.inlineAttributed(source, knownCitations: knownCitations)
     }
 }
 

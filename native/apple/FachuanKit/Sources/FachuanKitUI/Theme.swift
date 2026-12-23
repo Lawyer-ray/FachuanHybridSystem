@@ -52,33 +52,100 @@ public enum FachuanType {
     public static let display = Font.system(size: 21, weight: .semibold)
     public static let hero = Font.system(size: 26, weight: .bold)
 
+    /// 非 View 路径（NSFont / headingFont / 缓存键）与单测用；默认 `textScale == 1.0` 时与上方 8 个静态令牌同值。
+    public static func font(
+        _ style: FachuanTypeStyle,
+        weight: Font.Weight? = nil,
+        design: Font.Design = .default,
+        textScale: CGFloat = FachuanTextScale.defaultValue
+    ) -> Font {
+        let size = (style.baseSize * textScale).rounded()
+        return Font.system(size: size, weight: weight ?? style.weight, design: design)
+    }
+
     /// 供真实 Dynamic Type 缩放使用（配合 `.fachuanFont(.body)` 修饰器）。
     public static func scaled(_ style: FachuanTypeStyle, scale: CGFloat) -> Font {
-        Font.system(size: (style.baseSize * scale).rounded(), weight: style.weight)
+        font(style, textScale: scale)
     }
 }
 
-/// 真正随系统 Dynamic Type 缩放的字号修饰器（修正固定 `Font.system(size:)` 不响应辅助功能字号的问题）。
-public struct FachuanScaledFontModifier: ViewModifier {
-    private let style: FachuanTypeStyle
-    private let weightOverride: Font.Weight?
-    @ScaledMetric private var scaledSize: CGFloat
+// MARK: - 应用内字号倍率（B0：默认 1.0 与现状一致；1.0 落在 0.1 步进网格上）
 
-    public init(style: FachuanTypeStyle, weight: Font.Weight? = nil) {
-        self.style = style
-        self.weightOverride = weight
-        _scaledSize = ScaledMetric(wrappedValue: style.baseSize, relativeTo: style.textStyle)
+public enum FachuanTextScale {
+    public static let defaultValue: CGFloat = 1.0
+    /// 用户可调区间：下限 0.9 保住 `micro=10pt` 不跌破 HIG macOS 最小 10pt。
+    public static let range: ClosedRange<CGFloat> = 0.9...1.6
+    /// 防御性 clamp（吸收越界持久化值 / NaN / iOS 系统 Dynamic Type 叠加）。
+    public static let clampRange: ClosedRange<CGFloat> = 0.85...1.65
+    public static let step: CGFloat = 0.1
+
+    public static func clamped(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return defaultValue }
+        return min(max(value, clampRange.lowerBound), clampRange.upperBound)
     }
 
-    public func body(content: Content) -> some View {
-        let clamped = min(max(scaledSize, style.baseSize * 0.85), style.baseSize * 1.65)
-        content.font(.system(size: clamped, weight: weightOverride ?? style.weight))
+    public static func stepped(_ value: CGFloat, by delta: CGFloat) -> CGFloat {
+        let snapped = ((value + delta) / step).rounded() * step
+        return min(max(snapped, range.lowerBound), range.upperBound)
+    }
+
+    public static func percent(_ value: CGFloat) -> Int {
+        Int((value * 100).rounded())
+    }
+
+    public static func isDefault(_ value: CGFloat) -> Bool {
+        abs(value - defaultValue) < 0.001
+    }
+}
+
+private struct FachuanTextScaleKey: EnvironmentKey {
+    static let defaultValue: CGFloat = FachuanTextScale.defaultValue
+}
+
+public extension EnvironmentValues {
+    /// 应用内字号乘数（`FachuanKitUI` 是独立 SwiftPM 包，不依赖 App 层 `SettingsStore`；由 App 根注入）。
+    var fachuanTextScale: CGFloat {
+        get { self[FachuanTextScaleKey.self] }
+        set { self[FachuanTextScaleKey.self] = newValue }
     }
 }
 
 public extension View {
-    func fachuanFont(_ style: FachuanTypeStyle, weight: Font.Weight? = nil) -> some View {
-        modifier(FachuanScaledFontModifier(style: style, weight: weight))
+    func fachuanTextScale(_ scale: CGFloat) -> some View {
+        environment(\.fachuanTextScale, FachuanTextScale.clamped(scale))
+    }
+}
+
+/// 真正随系统 Dynamic Type 缩放的字号修饰器（修正固定 `Font.system(size:)` 不响应辅助功能字号的问题）。
+/// 应用内乘数来自环境 `\.fachuanTextScale`（默认 1.0）；clamp 锚在 `scaledSize` 上，
+/// 保留 iOS 辅助功能字号的系统放大，同时把应用内倍率限制在 `FachuanTextScale.clampRange`。
+public struct FachuanScaledFontModifier: ViewModifier {
+    private let style: FachuanTypeStyle
+    private let weightOverride: Font.Weight?
+    private let design: Font.Design
+    @ScaledMetric private var scaledSize: CGFloat
+    @Environment(\.fachuanTextScale) private var textScale
+
+    public init(style: FachuanTypeStyle, weight: Font.Weight? = nil, design: Font.Design = .default) {
+        self.style = style
+        self.weightOverride = weight
+        self.design = design
+        _scaledSize = ScaledMetric(wrappedValue: style.baseSize, relativeTo: style.textStyle)
+    }
+
+    public func body(content: Content) -> some View {
+        let applied = textScale.isFinite ? textScale : FachuanTextScale.defaultValue
+        let clamped = min(
+            max(scaledSize * applied, scaledSize * FachuanTextScale.clampRange.lowerBound),
+            scaledSize * FachuanTextScale.clampRange.upperBound
+        )
+        content.font(.system(size: clamped.rounded(), weight: weightOverride ?? style.weight, design: design))
+    }
+}
+
+public extension View {
+    func fachuanFont(_ style: FachuanTypeStyle, weight: Font.Weight? = nil, design: Font.Design = .default) -> some View {
+        modifier(FachuanScaledFontModifier(style: style, weight: weight, design: design))
     }
 }
 
@@ -161,51 +228,140 @@ private func fachuanDynamic(_ light: UInt32, _ dark: UInt32) -> Color {
 }
 #endif
 
+// MARK: - Contrast seam（WCAG 对比度门禁的唯一真源）
+
+/// 一枚语义色的「浅色 / 深色」hex 对。
+/// 单测断言这份值、`FachuanColor` 也引用这份值，保证「测的值 == 渲染的值」。
+struct FachuanHexPair: Sendable, Equatable {
+    let light: UInt32
+    let dark: UInt32
+}
+
+/// WCAG 2.1 相对亮度 / 对比度（零依赖）。
+/// 公式：https://www.w3.org/TR/WCAG21/#dfn-relative-luminance
+enum WCAGContrast {
+    /// SC 1.4.3 AA 正文阈值；仓内字号 10–14pt 全属小字，不能吃 large-text 的 3:1。
+    static let textThreshold = 4.5
+    /// SC 1.4.11 非文本（控件描边/图形）阈值。
+    static let nonTextThreshold = 3.0
+
+    static func linearize(_ channel: UInt32) -> Double {
+        let v = Double(channel) / 255.0
+        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+
+    static func luminance(_ hex: UInt32) -> Double {
+        0.2126 * linearize((hex >> 16) & 0xFF)
+            + 0.7152 * linearize((hex >> 8) & 0xFF)
+            + 0.0722 * linearize(hex & 0xFF)
+    }
+
+    static func ratio(_ a: UInt32, _ b: UInt32) -> Double {
+        let (la, lb) = (luminance(a), luminance(b))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+}
+
+/// 语义色 hex 表（唯一真源）。改色只改这里，`FachuanColor` 与单测自动同步。
+enum FachuanPalette {
+    // 表面
+    static let background = FachuanHexPair(light: 0xFAFAFA, dark: 0x17171B)
+    static let card = FachuanHexPair(light: 0xFFFFFF, dark: 0x212126)
+    static let muted = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
+    static let secondary = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
+    static let border = FachuanHexPair(light: 0xE4E4E7, dark: 0x3A3A42)
+    static let borderLight = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
+    static let sidebar = FachuanHexPair(light: 0xF6F6F7, dark: 0x141417)
+    static let sidebarHover = FachuanHexPair(light: 0xECECEE, dark: 0x1F1F24)
+    static let sidebarActive = FachuanHexPair(light: 0xE6E6E9, dark: 0x2C2C32)
+    // 前景
+    static let foreground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
+    static let cardForeground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
+    static let primary = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
+    static let primaryForeground = FachuanHexPair(light: 0xFFFFFF, dark: 0x111114)
+    static let white = FachuanHexPair(light: 0xFFFFFF, dark: 0xFFFFFF)
+    // 对比度修正：mutedForeground 原 #71717A/#8C8C96 在 6 个底色上挂 10/14 个状态 → zinc-600/zinc-400
+    static let mutedForeground = FachuanHexPair(light: 0x52525B, dark: 0xA1A1AA)
+    // 对比度修正：destructive 改为「文字/描边」角色，复用既有 statusRedFg 的 red-700/red-400
+    static let destructive = FachuanHexPair(light: 0xB91C1C, dark: 0xF87171)
+    // 新增：白字实底角色（白字对比 6.47 / 5.47），替代 destructive 兼任实底
+    static let destructiveSolid = FachuanHexPair(light: 0xB91C1C, dark: 0xC53030)
+    // 新增：控件描边角色（SC 1.4.11 非文本 3:1），装饰分隔线继续用 border
+    static let borderStrong = FachuanHexPair(light: 0x7A7A86, dark: 0x7A7A86)
+    // 原生登录
+    static let loginAction = FachuanHexPair(light: 0x321E4B, dark: 0x68499C)
+    static let loginFocus = FachuanHexPair(light: 0x744BA1, dark: 0xBF9BEC)
+    // 状态五色：主色 / 浅背景 / 文字档
+    static let statusGreen = FachuanHexPair(light: 0x22C55E, dark: 0x22C55E)
+    static let statusGreenBg = FachuanHexPair(light: 0xF0FDF4, dark: 0x1C3527)
+    static let statusGreenFg = FachuanHexPair(light: 0x15803D, dark: 0x4ADE80)
+    static let statusYellow = FachuanHexPair(light: 0xEAB308, dark: 0xEAB308)
+    static let statusYellowBg = FachuanHexPair(light: 0xFEFCE8, dark: 0x35301B)
+    static let statusYellowFg = FachuanHexPair(light: 0xA16207, dark: 0xFACC15)
+    static let statusRed = FachuanHexPair(light: 0xEF4444, dark: 0xEF4444)
+    static let statusRedBg = FachuanHexPair(light: 0xFEF2F2, dark: 0x38201F)
+    static let statusRedFg = FachuanHexPair(light: 0xB91C1C, dark: 0xF87171)
+    static let statusBlue = FachuanHexPair(light: 0x2563EB, dark: 0x2563EB)
+    static let statusBlueBg = FachuanHexPair(light: 0xEFF6FF, dark: 0x1E2940)
+    static let statusBlueFg = FachuanHexPair(light: 0x1D4ED8, dark: 0x60A5FA)
+    static let statusPurple = FachuanHexPair(light: 0x7C3AED, dark: 0x7C3AED)
+    static let statusPurpleBg = FachuanHexPair(light: 0xF3E8FF, dark: 0x2C2242)
+    static let statusPurpleFg = FachuanHexPair(light: 0x6D28D9, dark: 0xC084FC)
+}
+
 // MARK: - Semantic colors (亮/暗两套)
 
 public enum FachuanColor {
-    // 基础语义令牌
-    public static let background = fachuanDynamic(0xFAFAFA, 0x17171B)
-    public static let foreground = fachuanDynamic(0x18181B, 0xECECF0)
-    public static let card = fachuanDynamic(0xFFFFFF, 0x212126)
-    public static let cardForeground = fachuanDynamic(0x18181B, 0xECECF0)
-    public static let muted = fachuanDynamic(0xF4F4F5, 0x26262B)
-    public static let mutedForeground = fachuanDynamic(0x71717A, 0x8C8C96)
-    public static let border = fachuanDynamic(0xE4E4E7, 0x3A3A42)
-    public static let borderLight = fachuanDynamic(0xF4F4F5, 0x26262B)
+    // 基础语义令牌（hex 唯一真源在 FachuanPalette）
+    public static let background = fachuanDynamic(FachuanPalette.background)
+    public static let foreground = fachuanDynamic(FachuanPalette.foreground)
+    public static let card = fachuanDynamic(FachuanPalette.card)
+    public static let cardForeground = fachuanDynamic(FachuanPalette.cardForeground)
+    public static let muted = fachuanDynamic(FachuanPalette.muted)
+    public static let mutedForeground = fachuanDynamic(FachuanPalette.mutedForeground)
+    public static let border = fachuanDynamic(FachuanPalette.border)
+    public static let borderLight = fachuanDynamic(FachuanPalette.borderLight)
+    public static let borderStrong = fachuanDynamic(FachuanPalette.borderStrong)
     // 侧栏略深于主画布（亮）/ 更暗（暗），对齐 Claude / Codex；选中与悬停再深一档。
-    public static let sidebar = fachuanDynamic(0xF6F6F7, 0x141417)
-    public static let sidebarHover = fachuanDynamic(0xECECEE, 0x1F1F24)
-    public static let sidebarActive = fachuanDynamic(0xE6E6E9, 0x2C2C32)
-    public static let primary = fachuanDynamic(0x18181B, 0xECECF0)
-    public static let primaryForeground = fachuanDynamic(0xFFFFFF, 0x111114)
-    public static let secondary = fachuanDynamic(0xF4F4F5, 0x26262B)
-    public static let destructive = fachuanDynamic(0xEF4444, 0xE05A5A)
+    public static let sidebar = fachuanDynamic(FachuanPalette.sidebar)
+    public static let sidebarHover = fachuanDynamic(FachuanPalette.sidebarHover)
+    public static let sidebarActive = fachuanDynamic(FachuanPalette.sidebarActive)
+    public static let primary = fachuanDynamic(FachuanPalette.primary)
+    public static let primaryForeground = fachuanDynamic(FachuanPalette.primaryForeground)
+    public static let secondary = fachuanDynamic(FachuanPalette.secondary)
+    // 文字/描边角色：原 #EF4444/#E05A5A 两态均挂 4.5
+    public static let destructive = fachuanDynamic(FachuanPalette.destructive)
+    // 白字实底角色：与 destructive 拆开，避免一值两用数学上不可能同时达标
+    public static let destructiveSolid = fachuanDynamic(FachuanPalette.destructiveSolid)
 
     // 原生登录：呼应图标的深紫底，输入焦点和主操作共用一组色相。
-    static let loginAction = fachuanDynamic(0x321E4B, 0x68499C)
-    static let loginFocus = fachuanDynamic(0x744BA1, 0xBF9BEC)
+    static let loginAction = fachuanDynamic(FachuanPalette.loginAction)
+    static let loginFocus = fachuanDynamic(FachuanPalette.loginFocus)
 
     // 状态五色：主色 / 浅背景 / 文字档
-    public static let statusGreen = fachuanDynamic(0x22C55E, 0x22C55E)
-    public static let statusGreenBg = fachuanDynamic(0xF0FDF4, 0x1C3527)
-    public static let statusGreenFg = fachuanDynamic(0x15803D, 0x4ADE80)
+    public static let statusGreen = fachuanDynamic(FachuanPalette.statusGreen)
+    public static let statusGreenBg = fachuanDynamic(FachuanPalette.statusGreenBg)
+    public static let statusGreenFg = fachuanDynamic(FachuanPalette.statusGreenFg)
 
-    public static let statusYellow = fachuanDynamic(0xEAB308, 0xEAB308)
-    public static let statusYellowBg = fachuanDynamic(0xFEFCE8, 0x35301B)
-    public static let statusYellowFg = fachuanDynamic(0xA16207, 0xFACC15)
+    public static let statusYellow = fachuanDynamic(FachuanPalette.statusYellow)
+    public static let statusYellowBg = fachuanDynamic(FachuanPalette.statusYellowBg)
+    public static let statusYellowFg = fachuanDynamic(FachuanPalette.statusYellowFg)
 
-    public static let statusRed = fachuanDynamic(0xEF4444, 0xEF4444)
-    public static let statusRedBg = fachuanDynamic(0xFEF2F2, 0x38201F)
-    public static let statusRedFg = fachuanDynamic(0xB91C1C, 0xF87171)
+    public static let statusRed = fachuanDynamic(FachuanPalette.statusRed)
+    public static let statusRedBg = fachuanDynamic(FachuanPalette.statusRedBg)
+    public static let statusRedFg = fachuanDynamic(FachuanPalette.statusRedFg)
 
-    public static let statusBlue = fachuanDynamic(0x2563EB, 0x2563EB)
-    public static let statusBlueBg = fachuanDynamic(0xEFF6FF, 0x1E2940)
-    public static let statusBlueFg = fachuanDynamic(0x1D4ED8, 0x60A5FA)
+    public static let statusBlue = fachuanDynamic(FachuanPalette.statusBlue)
+    public static let statusBlueBg = fachuanDynamic(FachuanPalette.statusBlueBg)
+    public static let statusBlueFg = fachuanDynamic(FachuanPalette.statusBlueFg)
 
-    public static let statusPurple = fachuanDynamic(0x7C3AED, 0x7C3AED)
-    public static let statusPurpleBg = fachuanDynamic(0xF3E8FF, 0x2C2242)
-    public static let statusPurpleFg = fachuanDynamic(0x6D28D9, 0xC084FC)
+    public static let statusPurple = fachuanDynamic(FachuanPalette.statusPurple)
+    public static let statusPurpleBg = fachuanDynamic(FachuanPalette.statusPurpleBg)
+    public static let statusPurpleFg = fachuanDynamic(FachuanPalette.statusPurpleFg)
+}
+
+private func fachuanDynamic(_ pair: FachuanHexPair) -> Color {
+    fachuanDynamic(pair.light, pair.dark)
 }
 
 #Preview("Theme tokens") {

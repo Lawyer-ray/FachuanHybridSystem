@@ -96,6 +96,7 @@ public enum MentionMenuStatus: Equatable, Sendable {
     case empty(query: String)
     case forbidden(query: String)
     case offline(query: String)
+    case unreachable(query: String)
 
     public var notice: String? {
         switch self {
@@ -109,6 +110,8 @@ public enum MentionMenuStatus: Equatable, Sendable {
             return "没有权限查看这些材料，请确认登录状态与业务范围"
         case .offline:
             return "当前离线，无法搜索案件/合同；已选材料仍可发送"
+        case .unreachable:
+            return "服务器暂时无法连接，无法搜索案件/合同；已选材料仍可发送"
         }
     }
 }
@@ -142,6 +145,7 @@ public enum Mention {
     public static func menuStatus(
         candidates: [MentionCandidate],
         isOffline: Bool,
+        transportFailure: TransportFailureKind? = nil,
         errorText: String?,
         query: String
     ) -> MentionMenuStatus {
@@ -149,8 +153,9 @@ public enum Mention {
         let error = (errorText ?? "").lowercased()
         let forbiddenHints = ["401", "403", "unauthorized", "forbidden", "登录已过期", "无权", "权限"]
         if forbiddenHints.contains(where: { error.contains($0) }) { return .forbidden(query: query) }
-        let offlineHints = ["离线", "网络错误", "network", "offline", "timed out", "超时"]
-        if isOffline || offlineHints.contains(where: { error.contains($0) }) { return .offline(query: query) }
+        // 只用结构化分类判离线；timeout / 连接失败不算离线（设备在线，服务未响应）。
+        if isOffline || transportFailure == .offline { return .offline(query: query) }
+        if transportFailure != nil { return .unreachable(query: query) }
         return .empty(query: query)
     }
 

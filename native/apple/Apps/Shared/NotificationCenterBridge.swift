@@ -90,7 +90,7 @@ enum NotificationCenterBridge {
 extension Notification.Name {
     /// 新建会话（⌘N）。
     static let fachuanNewSession = Notification.Name("fachuanNewSession")
-    /// 聚焦会话搜索框（⌘K）。
+    /// 聚焦会话搜索框（⌥⌘F）。
     static let fachuanFocusSearch = Notification.Name("fachuanFocusSearch")
     /// 打开设置窗口。
     static let fachuanOpenSettings = Notification.Name("fachuanOpenSettings")

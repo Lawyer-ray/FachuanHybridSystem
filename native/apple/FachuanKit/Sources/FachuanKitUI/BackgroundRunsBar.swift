@@ -98,7 +98,7 @@ public struct BackgroundRunsBar: View {
                         if let started = FachuanTime.parse(item.startedAt) {
                             Text(FachuanTime.elapsed(context.date.timeIntervalSince(started)))
                                 .font(FachuanType.meta)
-                                .foregroundStyle(FachuanColor.mutedForeground.opacity(0.7))
+                                .foregroundStyle(FachuanColor.mutedForeground)
                                 .monospacedDigit()
                         }
                     }

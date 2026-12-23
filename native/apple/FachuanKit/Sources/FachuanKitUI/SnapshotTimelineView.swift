@@ -111,6 +111,7 @@ public struct SnapshotTimelineView: View {
         HStack(spacing: FachuanSpacing.sm) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(FachuanType.meta)
+                .accessibilityHidden(true)
                 .foregroundStyle(FachuanColor.mutedForeground)
             Text("版本时间线")
                 .font(FachuanType.meta.weight(.semibold))

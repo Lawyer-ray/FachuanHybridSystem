@@ -110,6 +110,12 @@ public struct TaskCenterEntry: Identifiable, Equatable, Sendable {
     }
 
     public var showsResyncAction: Bool { isFailed || requiresResync }
+
+    /// 运行中的独立任务不支持强停（取消只对排队中开放）。
+    /// 用结构化字段（kind / category / statusTone）判定，不比较展示文案，避免文案微调让锁提示静默消失。
+    public var showsRunningLockHint: Bool {
+        kind == .standaloneTask && category == .running && statusTone == .running
+    }
 }
 
 public struct TaskCenterSection: Identifiable, Equatable, Sendable {

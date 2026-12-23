@@ -1,6 +1,8 @@
+import Observation
 import SwiftUI
 import WebKit
 import FachuanKit
+import FachuanKitUI
 
 #if os(iOS)
 import UIKit
@@ -143,6 +145,10 @@ final class WebViewCoordinator: NSObject,
     private var lastHandledNavID: UUID?
     private var initialNavigationRequest: (id: UUID, path: String)?
     private var initialTokenSyncCompleted = false
+    /// 内容进程连续终止计数：首次自动重载，仍终止才交给原生恢复占位（限次避免崩溃循环）。
+    private var processTerminationCount = 0
+    private var lastHandledRetryGeneration = 0
+    private let recovery: WebRenderRecovery
     private let onAccessRequired: () -> Void
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
@@ -154,6 +160,7 @@ final class WebViewCoordinator: NSObject,
         onAccessRequired: @escaping () -> Void,
         tokens: (access: String, refresh: String)?,
         initialNavigationRequest: (id: UUID, path: String)? = nil,
+        recovery: WebRenderRecovery,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void,
         refreshHandler: @escaping () async -> (access: String, refresh: String)?
@@ -161,6 +168,7 @@ final class WebViewCoordinator: NSObject,
         self.webURL = webURL
         self.apiBaseURL = apiBaseURL
         self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
+        self.recovery = recovery
         self.onAccessRequired = onAccessRequired
         self.currentTokens = tokens
         self.initialNavigationRequest = initialNavigationRequest
@@ -229,8 +237,10 @@ final class WebViewCoordinator: NSObject,
 
     func resolvedNavigationURL(path: String) -> URL? {
         guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"),
+              path.rangeOfCharacter(from: .controlCharacters) == nil,
               let target = URL(string: path, relativeTo: webURL)?.absoluteURL,
-              isAllowed(url: target) else { return nil }
+              isAllowed(url: target),
+              !target.pathComponents.contains(".."), !target.pathComponents.contains(".") else { return nil }
         return target
     }
 
@@ -243,10 +253,12 @@ final class WebViewCoordinator: NSObject,
         apiBaseURL: URL,
         tokens: (access: String, refresh: String)?,
         navigationRequest: (id: UUID, path: String)? = nil,
+        retryGeneration: Int = 0,
         webView: WKWebView
     ) {
         self.webView = webView
         self.apiBaseURL = apiBaseURL
+        retryAfterRecovery(generation: retryGeneration, webView: webView)
         if self.webURL != webURL {
             self.webURL = webURL
             self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
@@ -260,7 +272,15 @@ final class WebViewCoordinator: NSObject,
         if changed {
             let wasSignedIn = !(currentTokens?.access ?? "").isEmpty
             currentTokens = tokens
-            if (tokens?.access ?? "").isEmpty { didReloadForInjectedTokens = false }
+            if (tokens?.access ?? "").isEmpty {
+                didReloadForInjectedTokens = false
+                if wasSignedIn {
+                    // 登出/切号：丢弃旧账号已渲染页面与加载位置，随后由 loadIfNeeded 回到 Web 根入口（SPA 落到登录页）。
+                    lastLoadedURL = nil
+                    initialNavigationRequest = nil
+                    processTerminationCount = 0
+                }
+            }
             applyTokens(to: webView, tokens: tokens)
             // 登录态从无到有：页面若已加载（可能停在 /login），注入后重载一次
             if !wasSignedIn, let token = tokens, !token.access.isEmpty,
@@ -303,6 +323,16 @@ final class WebViewCoordinator: NSObject,
         if !force, lastLoadedURL != nil { return }
         lastLoadedURL = webURL
         webView.load(URLRequest(url: webURL))
+    }
+
+    /// 原生恢复占位点「重新加载」：重置终止计数并按上次地址重载。
+    func retryAfterRecovery(generation: Int, webView: WKWebView) {
+        guard generation > lastHandledRetryGeneration else { return }
+        lastHandledRetryGeneration = generation
+        processTerminationCount = 0
+        let target = lastLoadedURL ?? webURL
+        lastLoadedURL = target
+        webView.load(URLRequest(url: target))
     }
 
     func detach(from webView: WKWebView) {
@@ -404,7 +434,12 @@ final class WebViewCoordinator: NSObject,
         case "logout":
             currentTokens = nil
             didReloadForInjectedTokens = true   // 登出后不自动 reload，停在登录页
-            if let webView { applyTokens(to: webView, tokens: nil) }
+            lastLoadedURL = nil
+            if let webView {
+                applyTokens(to: webView, tokens: nil)
+                // 立刻清掉已渲染的旧账号页面；随后 store 轮换会重建 WebView 回到登录入口。
+                webView.load(URLRequest(url: URL(string: "about:blank")!))
+            }
             onLogout()
         case "refresh":
             guard let id = body["id"] as? Int else { return }
@@ -512,6 +547,7 @@ final class WebViewCoordinator: NSObject,
     private var didReloadForInjectedTokens = false
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        processTerminationCount = 0
         // 页面加载完成后按当前 token 再写一次 localStorage（覆盖旧值）。
         applyTokens(to: webView, tokens: currentTokens)
         // SPA 在 boot 时就读 localStorage 判登录态：首帧落在 /login 说明注入晚了一步，
@@ -524,6 +560,18 @@ final class WebViewCoordinator: NSObject,
         }
     }
 
+    /// 内容进程被系统回收（内存压力等）：首次按上次地址自动重载，连续终止则交给原生恢复占位。
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        processTerminationCount += 1
+        guard processTerminationCount > 1 else {
+            if let url = lastLoadedURL ?? webView.url {
+                webView.load(URLRequest(url: url))
+            }
+            return
+        }
+        recovery.showRecovery()
+    }
+
     // MARK: WKUIDelegate（target=_blank / window.open / 文件上传）
 
     func webView(
@@ -532,9 +580,13 @@ final class WebViewCoordinator: NSObject,
         for navigationAction: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if let url = navigationAction.request.url, !isAllowed(url: url) {
-            WebBridge.openExternally(url)
+        guard let url = navigationAction.request.url else { return nil }
+        if isAllowed(url: url) {
+            // 单窗口壳没有多标签：站内 target=_blank / window.open 在当前 WebView 打开，不再静默丢弃。
+            webView.load(URLRequest(url: url))
+            return nil
         }
+        WebBridge.openExternally(url)
         return nil
     }
 
@@ -582,8 +634,24 @@ final class WebViewCoordinator: NSObject,
 
 // MARK: - SwiftUI 封装
 
+/// Web 内容进程恢复状态：只在连续终止（首次自动重载仍失败）时显示原生恢复占位。
 @MainActor
-struct WebTabView {
+@Observable
+final class WebRenderRecovery {
+    private(set) var isShowingRecovery = false
+    private(set) var retryGeneration = 0
+
+    func showRecovery() { isShowingRecovery = true }
+
+    func requestRetry() {
+        isShowingRecovery = false
+        retryGeneration &+= 1
+    }
+}
+
+/// Web 标签外壳：在 WKWebView 之上叠一层内容进程恢复占位（固定通用文案，不渲染业务内容）。
+@MainActor
+struct WebTabView: View {
     let url: URL
     let apiBaseURL: URL
     let dataStore: WKWebsiteDataStore
@@ -594,6 +662,76 @@ struct WebTabView {
     let refreshHandler: () async -> (access: String, refresh: String)?
     var navigationRequest: (id: UUID, path: String)? = nil
 
+    @State private var recovery = WebRenderRecovery()
+
+    var body: some View {
+        WebContentView(
+            url: url,
+            apiBaseURL: apiBaseURL,
+            dataStore: dataStore,
+            onAccessRequired: onAccessRequired,
+            tokens: tokens,
+            onTokenReceived: onTokenReceived,
+            onLogout: onLogout,
+            refreshHandler: refreshHandler,
+            navigationRequest: navigationRequest,
+            recovery: recovery,
+            retryGeneration: recovery.retryGeneration
+        )
+        .overlay {
+            if recovery.isShowingRecovery {
+                WebContentRecoveryView { recovery.requestRetry() }
+            }
+        }
+    }
+}
+
+/// 内容进程连续终止后的原生恢复占位：只给原因与重试，不显示任何旧页面残留。
+private struct WebContentRecoveryView: View {
+    let onRetry: () -> Void
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(FachuanColor.background)
+                .ignoresSafeArea()
+            VStack(spacing: FachuanSpacing.md) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityHidden(true)
+                Text("网页内容已中断")
+                    .font(FachuanType.title)
+                    .foregroundStyle(FachuanColor.foreground)
+                Text("系统回收了网页内容进程，页面已停止显示。")
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+                Button("重新加载", action: onRetry)
+                    .buttonStyle(.borderedProminent)
+            }
+            .padding(FachuanSpacing.xl)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("web.recovery")
+    }
+}
+
+@MainActor
+private struct WebContentView {
+    let url: URL
+    let apiBaseURL: URL
+    let dataStore: WKWebsiteDataStore
+    let onAccessRequired: () -> Void
+    let tokens: (access: String, refresh: String)?
+    let onTokenReceived: (String, String) -> Void
+    let onLogout: () -> Void
+    let refreshHandler: () async -> (access: String, refresh: String)?
+    let navigationRequest: (id: UUID, path: String)?
+    let recovery: WebRenderRecovery
+    let retryGeneration: Int
+
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
             webURL: url,
@@ -601,6 +739,7 @@ struct WebTabView {
             onAccessRequired: onAccessRequired,
             tokens: tokens,
             initialNavigationRequest: navigationRequest,
+            recovery: recovery,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout,
             refreshHandler: refreshHandler
@@ -609,7 +748,7 @@ struct WebTabView {
 }
 
 #if os(iOS)
-extension WebTabView: UIViewRepresentable {
+extension WebContentView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
@@ -620,7 +759,7 @@ extension WebTabView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
     }
 
     static func dismantleUIView(_ uiView: WKWebView, coordinator: WebViewCoordinator) {
@@ -628,7 +767,7 @@ extension WebTabView: UIViewRepresentable {
     }
 }
 #elseif os(macOS)
-extension WebTabView: NSViewRepresentable {
+extension WebContentView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
@@ -639,7 +778,7 @@ extension WebTabView: NSViewRepresentable {
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, webView: webView)
+        context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
     }
 
     static func dismantleNSView(_ nsView: WKWebView, coordinator: WebViewCoordinator) {

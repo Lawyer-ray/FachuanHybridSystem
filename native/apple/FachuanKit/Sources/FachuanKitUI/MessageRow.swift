@@ -216,13 +216,8 @@ public struct MessageRow: View {
                         onCitationTap: { citeNo in openCitation(citeNo) },
                         onQuoteSelection: onInsertExcerpt
                     )
-                    // 流式期间不逐字抢读：标记频繁更新，完成时由 onChange 统一播报一次。
+                    // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
                     .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
-                    .onChange(of: message.streaming) { wasStreaming, isNowStreaming in
-                        if wasStreaming && !isNowStreaming && !message.content.isEmpty {
-                            AccessibilityNotification.Announcement("法穿已完成回复").post()
-                        }
-                    }
                 } else if message.streaming && message.thinking.isEmpty {
                     StreamingDots()
                         .padding(.vertical, FachuanSpacing.sm)

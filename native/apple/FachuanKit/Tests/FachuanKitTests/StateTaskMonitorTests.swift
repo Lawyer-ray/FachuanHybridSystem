@@ -90,10 +90,26 @@ actor MockTaskMonitorAPI: TaskMonitorAPI {
     func setPendingError(_ error: FachuanAPIError?) { pendingError = error }
     func setBackgroundError(_ error: FachuanAPIError?) { backgroundError = error }
 
+    /// 测试用闩：开启后 `listSessions` 悬停在途中，直到 `releaseListGate()`，用于观察 busy 态。
+    private var listGateEnabled = false
+    private var listGateWaiters: [CheckedContinuation<Void, Never>] = []
+    func setListGate(_ enabled: Bool) { listGateEnabled = enabled }
+    func releaseListGate() {
+        listGateEnabled = false
+        let waiters = listGateWaiters
+        listGateWaiters = []
+        waiters.forEach { $0.resume() }
+    }
+
     func listSessions(limit: Int, origin: String?, caseId: Int?, contractId: Int?) async throws -> [AgentSession] {
         listCalls.append((limit, origin))
         activeLists += 1
         maxConcurrentLists = max(maxConcurrentLists, activeLists)
+        if listGateEnabled {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                listGateWaiters.append(continuation)
+            }
+        }
         defer { activeLists -= 1 }
         if let listError { throw listError }
         return sessions
@@ -472,5 +488,74 @@ final class StateTaskMonitorTests: XCTestCase {
         XCTAssertEqual(a.title, "后台任务已完成")
         XCTAssertEqual(c.title, "后台任务失败")
         XCTAssertFalse(a.body.contains("示例"))
+    }
+
+    // MARK: - W18-06 M1
+
+    func testConnectivityFailureKindReadsWrappedURLErrorCode() async throws {
+        let mock = MockTaskMonitorAPI(sessions: [])
+        let clock = ManualTaskMonitorClock()
+        let monitor = TaskMonitor(api: mock, account: account, clock: clock)
+        monitor.start()
+        try await waitUntil { await mock.listCalls.count == 1 }
+
+        // APIClient 把 URLError 包成 FachuanAPIError.network(_, urlErrorCode:) 后，
+        // TaskMonitor 仍要按保留的 URLError.Code 分类，不能再恒为 nil。
+        await mock.setListError(.network("请求超时", urlErrorCode: .timedOut))
+        monitor.requestRefresh()
+        try await waitUntil { monitor.sessionsState == .stale }
+        XCTAssertEqual(monitor.lastSyncFailureKind, .serverNotResponding)
+
+        await mock.setListError(nil)
+        monitor.requestRefresh()
+        try await waitUntil { monitor.sessionsState == .fresh && monitor.lastSyncFailureKind == nil }
+
+        await mock.setListError(.network("设备离线", urlErrorCode: .notConnectedToInternet))
+        monitor.requestRefresh()
+        try await waitUntil { monitor.sessionsState == .stale }
+        XCTAssertEqual(monitor.lastSyncFailureKind, .offline)
+        monitor.stop()
+    }
+
+    // MARK: - 任务中心「重新同步」busy 态
+
+    func testIsRefreshingTracksInFlightPassUntilIdleAndStop() async throws {
+        let mock = MockTaskMonitorAPI(sessions: [task("T", state: "queued")])
+        let clock = ManualTaskMonitorClock()
+        let monitor = TaskMonitor(api: mock, account: account, clock: clock)
+        XCTAssertFalse(monitor.isRefreshing, "未启动、无在途刷新时不应亮同步中")
+
+        // 让第一轮悬停在 listSessions 途中，观察 busy 态。
+        await mock.setListGate(true)
+        monitor.start()
+        let enteredBusy = await waitUntil { monitor.isRefreshing }
+        XCTAssertTrue(enteredBusy, "请求在途时应为同步中")
+        _ = await waitUntil { await mock.listCalls.count == 1 }
+        XCTAssertTrue(monitor.isRefreshing, "listSessions 悬停在途时仍为同步中")
+
+        // 在途期间重复点「重新同步」：只排队一次，不并发起第二轮，busy 连续为真。
+        monitor.requestRefresh()
+        monitor.requestRefresh()
+        XCTAssertTrue(monitor.isRefreshing)
+        let callsAfterRepeated = await mock.listCalls.count
+        XCTAssertEqual(callsAfterRepeated, 1, "在途时重复触发不得并发请求")
+
+        await mock.releaseListGate()
+        await monitor.waitUntilIdle()
+        XCTAssertFalse(monitor.isRefreshing, "一轮结束（含尾随刷新）后应退出同步中")
+        XCTAssertEqual(monitor.tasks.map(\.sessionId), ["T"])
+        let maxConcurrent = await mock.maxConcurrentLists
+        XCTAssertEqual(maxConcurrent, 1, "刷新合并，请求不重叠")
+
+        // stop 后即使还有旧请求在途，也不得残留 busy。
+        await mock.setListGate(true)
+        monitor.requestRefresh()
+        let reenteredBusy = await waitUntil { monitor.isRefreshing }
+        XCTAssertTrue(reenteredBusy)
+        monitor.stop()
+        XCTAssertFalse(monitor.isRefreshing, "stop 应立即退出同步中")
+        await mock.releaseListGate()
+        try? await Task.sleep(for: .milliseconds(20))
+        XCTAssertFalse(monitor.isRefreshing)
     }
 }

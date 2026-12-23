@@ -75,12 +75,15 @@ struct BestPracticesUpgradeTests {
         let store = DiagnosticLogStore(capacity: 20)
         let sampleJwt = ["eyJhbGciOiJIUzI1NiJ9", "dummyPayload"].joined(separator: ".")
         let samplePass = ["sample", "pass", "fixture"].joined(separator: "-")
-        FachuanLog.record(.auth, level: .info, event: "login_attempt", metadata: [
+        FachuanLog.record(.api_http_error, level: .info, metadata: [
             "token": sampleJwt,
             "password": samplePass, // pragma: allowlist secret
             "message": "敏感案情正文",
             "auth_header": "Bearer abc123",
-            "status": "200"
+            "status": "200",
+            "client_name": "虚构委托人",
+            "case_no": "（2099）京0000民初00000号", // privacy-allow 虚构案号
+            "phone": "13800000000" // privacy-allow 虚构手机号
         ], store: store)
 
         let entries = store.snapshot()
@@ -90,14 +93,21 @@ struct BestPracticesUpgradeTests {
         #expect(meta["password"] == "[REDACTED]")
         #expect(meta["message"] == "[REDACTED]")
         #expect(meta["auth_header"] == "[REDACTED]")
+        #expect(meta["phone"] == "[REDACTED]")
         #expect(meta["status"] == "200")
+        #expect(meta["client_name"] == nil)
+        #expect(meta["case_no"] == nil)
 
         let json = try store.exportJSON(appVersion: "1.2.0", platform: "macOS")
         let text = String(decoding: json, as: UTF8.self)
         #expect(!text.contains(samplePass))
         #expect(!text.contains("敏感案情正文"))
         #expect(!text.contains("eyJhbGciOiJIUzI1NiJ9"))
-        #expect(text.contains("login_attempt"))
+        #expect(!text.contains("13800000000")) // privacy-allow 虚构手机号
+        #expect(!text.contains("（2099）京0000民初00000号")) // privacy-allow 虚构案号
+        #expect(!text.contains("client_name"))
+        #expect(!text.contains("case_no"))
+        #expect(text.contains("api_http_error"))
     }
 
     // MARK: - 3. Markdown 语法高亮、嵌套/任务列表、公式与跨段富文本构建
