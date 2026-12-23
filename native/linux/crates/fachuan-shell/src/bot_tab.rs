@@ -766,6 +766,8 @@ impl BotTab {
     ///
     /// 先把输入框现状写回 store：这样已有新稿时由 core 拒绝恢复并报错，不会覆盖刚输入的文字。
     fn restore_recoverable_send(&self) {
+        // 恢复前先取消挂起的自动保存定时器：避免旧定时器在恢复后把恢复前的输入写回 store（review/UX-232 低-1）。
+        self.cancel_draft_autosave();
         self.save_current_text_to_store();
         let owner = self.ctx.store.draft_owner();
         let Some(snapshot) = self.ctx.store.recoverable_sends().last().cloned() else {
@@ -1218,6 +1220,9 @@ impl BotTab {
         let intent = self.ctx.store.intent(Some(mode));
         let ok = self.ctx.store.submit_send(intent);
         if ok {
+            // 发送成功：清空输入框并取消挂起的自动保存定时器。否则 1.5s 后它会把 "" 写回 store，
+            // 抹掉「发送失败、core 用 finish(false) 把原文恢复回 store」的草稿（review/UX-232 中-1）。
+            self.cancel_draft_autosave();
             self.composer.clear_text();
             self.refresh_ui();
         } else if let Some(error) = self.ctx.store.error_message() {
