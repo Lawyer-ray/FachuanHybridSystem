@@ -92,6 +92,19 @@ public class TranscriptTests
     }
 
     [Fact]
+    public void AppendAttachmentBlockDropsBidiAndControlCharactersFromName()
+    {
+        var message = Transcript.AppendAttachmentBlock("请看", "合同\u202Egnp.exe\u0007", "att-b");
+        Assert.True(message.IndexOf('\u202E') < 0);
+        Assert.True(message.IndexOf('\u0007') < 0);
+        Assert.Contains("合同gnp.exe", message);
+        // Round-trip: the parsed attachment name carries the sanitized text, not the raw bidi char.
+        var bubble = Transcript.UserBubble("u1", message);
+        Assert.Contains("合同gnp.exe", bubble.AttachmentNames);
+        Assert.All(bubble.AttachmentNames, n => Assert.True(n.IndexOf('\u202E') < 0));
+    }
+
+    [Fact]
     public void AppendAttachmentBlockAloneReturnsJustTheBlock()
     {
         var message = Transcript.AppendAttachmentBlock("   ", "虚构.txt", "att-2");

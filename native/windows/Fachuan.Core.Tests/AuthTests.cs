@@ -475,6 +475,12 @@ public class AuthTests
     {
         Assert.Equal("a__X: y___b.pdf", ApiClient.SanitizeFilename("a\r\nX: y\"/\\b.pdf"));
         Assert.Equal("file", ApiClient.SanitizeFilename("  "));
+        // Control + Unicode format (bidi override / zero-width) chars are dropped so a name cannot
+        // visually disguise its extension ("合同\u202Egnp.exe" must not keep U+202E).
+        var disguised = ApiClient.SanitizeFilename("合同\u202Egnp.exe");
+        Assert.Equal("合同gnp.exe", disguised);
+        Assert.True(disguised.IndexOf('\u202E') < 0);
+        Assert.Equal("ab.pdf", ApiClient.SanitizeFilename("a\u0007b\u200B.pdf"));
 
         var store = new MemoryCredentialStore();
         store.Save(new TokenPair { Access = Jwt(DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()), Refresh = "r1" });

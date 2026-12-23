@@ -193,6 +193,9 @@ public sealed class ApiClient : IDisposable
         foreach (var ch in filename)
         {
             if (ch == '\r' || ch == '\n' || ch == '"' || ch == '\\' || ch == '/') sb.Append('_');
+            // Control and Unicode format characters (bidi overrides like U+202E, zero-width) are
+            // not visible but can disguise the extension ("合同\u202Egnp.exe"); drop them.
+            else if (char.IsControl(ch) || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format) continue;
             else sb.Append(ch);
         }
         var result = sb.ToString().Trim();

@@ -466,6 +466,12 @@ public static class Transcript
                     inBreakRun = true;
                 }
             }
+            // Drop control/format (bidi override, zero-width) chars so an attachment name cannot
+            // visually disguise its extension in the chat bubble or the side chip.
+            else if (char.IsControl(ch) || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+            {
+                continue;
+            }
             else
             {
                 stepOne.Append(ch);
