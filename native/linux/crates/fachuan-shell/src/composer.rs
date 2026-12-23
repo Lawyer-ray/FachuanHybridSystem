@@ -58,6 +58,8 @@ pub struct ComposerInner {
     callbacks: ComposerCallbacks,
     input_view: gtk4::TextView,
     input_scroll: gtk4::ScrolledWindow,
+    /// 空输入框上的占位提示（对齐 Apple `placeholder`，按流式/后台/归属变化，UX-248）。
+    placeholder_label: gtk4::Label,
     send_button: gtk4::Button,
     steer_button: gtk4::Button,
     follow_up_button: gtk4::Button,
@@ -197,7 +199,24 @@ impl Composer {
         input_scroll.set_propagate_natural_height(true);
         input_scroll.set_hexpand(true);
         input_scroll.set_child(Some(&input_view));
-        composer_box.append(&input_scroll);
+        // 空输入框占位提示（对齐 Apple `placeholder`）：不接鼠标、不进无障碍树（输入框已有
+        // Label「消息输入框」），只作视觉提示（UX-248）。
+        let placeholder_label = gtk4::Label::new(None);
+        placeholder_label.add_css_class("dim-label");
+        placeholder_label.set_halign(Align::Start);
+        placeholder_label.set_valign(Align::Start);
+        placeholder_label.set_margin_top(6);
+        placeholder_label.set_margin_start(10);
+        placeholder_label.set_margin_end(8);
+        placeholder_label.set_xalign(0.0);
+        placeholder_label.set_hexpand(true);
+        placeholder_label.set_wrap(true);
+        placeholder_label.set_can_target(false);
+        placeholder_label.update_state(&[gtk4::accessible::State::Hidden(true)]);
+        let input_overlay = gtk4::Overlay::new();
+        input_overlay.set_child(Some(&input_scroll));
+        input_overlay.add_overlay(&placeholder_label);
+        composer_box.append(&input_overlay);
 
         // Bottom control row.
         let controls = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -300,6 +319,7 @@ impl Composer {
                 callbacks,
                 input_view,
                 input_scroll,
+                placeholder_label,
                 send_button,
                 steer_button,
                 follow_up_button,
@@ -717,6 +737,11 @@ impl Composer {
                     return;
                 }
                 inner.state.borrow_mut().draft.background = check.is_active();
+                // 占位提示随后台模式切换（UX-248）。
+                let composer = Composer { inner };
+                let text = composer.text();
+                let streaming = composer.ctx.store.is_streaming();
+                composer.refresh_placeholder(&text, streaming);
             });
         }
         {
@@ -1461,6 +1486,37 @@ impl Composer {
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
         self.follow_up_button.set_sensitive(has_text);
+        self.refresh_placeholder(text, streaming);
+    }
+
+    /// 空输入框占位提示：文案按 Apple `placeholder` 的优先级——流式（可插话/生成中）→
+    /// 后台模式 → 归属（本案/本委托）→ 默认；仅正文为空时显示（UX-248）。
+    fn refresh_placeholder(&self, text: &str, streaming: bool) {
+        let placeholder = if streaming {
+            if self.ctx.store.can_steer() {
+                "插话：本轮下一段生效…"
+            } else {
+                "生成中…"
+            }
+        } else {
+            let (background, kind) = {
+                let state = self.state.borrow();
+                (state.draft.background, state.selected_scope.kind)
+            };
+            if background {
+                "后台运行：提交后可离开页面，跑完会在会话里通知你…"
+            } else {
+                match kind {
+                    fachuan_core::ScopeKind::Case => "在本案中提问…",
+                    fachuan_core::ScopeKind::Contract => "在本委托中提问…",
+                    fachuan_core::ScopeKind::Chat => "发消息给法穿 Bot…",
+                }
+            }
+        };
+        if self.placeholder_label.text().as_str() != placeholder {
+            self.placeholder_label.set_text(placeholder);
+        }
+        self.placeholder_label.set_visible(text.is_empty());
     }
 
     fn refresh_context(&self) {
