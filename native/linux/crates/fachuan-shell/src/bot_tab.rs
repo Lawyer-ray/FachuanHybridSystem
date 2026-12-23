@@ -1257,9 +1257,14 @@ impl BotTab {
             return;
         };
         let Some(snapshot) = self.ctx.store.preview_send(intent) else {
-            if let Some(error) = self.ctx.store.error_message() {
-                self.show_notice(error);
-            }
+            // 校验失败的 owner 失配分支不设 error（store.rs:1795-1797）：别静默也别弹旧错
+            // （review/UX-249 低-4）。
+            let message = self
+                .ctx
+                .store
+                .error_message()
+                .unwrap_or_else(|| "当前无法预览，请稍后重试".to_string());
+            self.show_notice(message);
             return;
         };
         let store = self.ctx.store.clone();

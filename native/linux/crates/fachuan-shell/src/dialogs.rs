@@ -700,6 +700,7 @@ pub fn send_preview_dialog(
     body_row.set_title("内容");
     body_row.set_subtitle(if body.is_empty() { "（无正文）" } else { body.as_str() });
     body_row.set_subtitle_selectable(true);
+    // 0 = 不限行数（libadwaita 默认值；写明以免被读成「0 行」）。
     body_row.set_subtitle_lines(0);
     body_group.add(&body_row);
     page.add(&body_group);
@@ -716,13 +717,16 @@ pub fn send_preview_dialog(
         });
         row.set_subtitle(&quote.text);
         row.set_subtitle_selectable(true);
+        // 0 = 不限行数（同上）。
         row.set_subtitle_lines(0);
         quote_group.add(&row);
         page.add(&quote_group);
     }
 
     // 材料（@ 提及 + 附件）：附件需重新选择时明确标出。
-    if snapshot.draft.has_materials() {
+    // 不收 quote——选段已单独成组，用 has_materials() 会在只有选段时留下空的「材料」分组
+    // （review/UX-249 低-1）。
+    if !snapshot.draft.mentions.is_empty() || !snapshot.draft.attachments.is_empty() {
         let materials_group = libadwaita::PreferencesGroup::new();
         materials_group.set_title("材料");
         for mention in &snapshot.draft.mentions {
@@ -764,16 +768,24 @@ pub fn send_preview_dialog(
     dialog.set_child(Some(&toolbar));
 
     let on_confirm = Rc::new(on_confirm);
+    // 按钮闭包只持 dialog 的弱引用：强持会与对话框子树成环，每次开预览泄漏整棵控件树
+    // （review/UX-249 中-1，同 rename_dialog 既有写法的教训）。
     {
-        let dialog = dialog.clone();
+        let dialog_weak = dialog.downgrade();
         close_button.connect_clicked(move |_| {
-            dialog.close();
+            if let Some(dialog) = dialog_weak.upgrade() {
+                dialog.close();
+            }
         });
     }
     {
-        let dialog = dialog.clone();
-        confirm_button.connect_clicked(move |_| {
-            dialog.close();
+        let dialog_weak = dialog.downgrade();
+        confirm_button.connect_clicked(move |button| {
+            // 先置灰再关：关闭动画期间再点一次会二次 confirm_send（review/UX-249 低-3）。
+            button.set_sensitive(false);
+            if let Some(dialog) = dialog_weak.upgrade() {
+                dialog.close();
+            }
             on_confirm();
         });
     }
