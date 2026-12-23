@@ -107,17 +107,21 @@ public sealed class DraftStorage
         }
         catch (JsonException)
         {
-            // Persistently corrupt JSON: back up the file once (best-effort) and start with an empty
-            // dict so later Set() calls don't keep re-reading/throwing or silently destroy it.
+            // Persistently corrupt JSON: back up the file once and start with an empty dict so later
+            // Set() calls don't keep re-reading/throwing or silently destroy it. If the backup
+            // itself fails, keep _loaded=false: SaveLocked then retries the backup and refuses to
+            // overwrite drafts it never read (same rule as the transient-read-failure path).
+            var backedUp = false;
             try
             {
                 var backup = _filePath + ".corrupt-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                 File.Copy(_filePath, backup, overwrite: true);
+                backedUp = true;
             }
             catch (Exception)
             {
             }
-            _loaded = true;
+            _loaded = backedUp;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

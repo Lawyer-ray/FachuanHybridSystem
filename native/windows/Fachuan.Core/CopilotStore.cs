@@ -397,9 +397,13 @@ public sealed class CopilotStore : IDisposable
         catch (FachuanException e)
         {
             // A stale load (superseded by a newer load, rename or delete) must not pop an error bar
-            // for a list the user already replaced.
-            if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
-            SetError(e.Message);
+            // for a list the user already replaced. Re-check under the commit lock so a bump that
+            // lands between the await and here is observed.
+            lock (_lock)
+            {
+                if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
+                SetError(e.Message);
+            }
             Raise(StoreEvent.Error);
         }
     }
@@ -510,7 +514,7 @@ public sealed class CopilotStore : IDisposable
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return; // superseded by a newer selection
             lock (_lock)
             {
-                if (request != Interlocked.Read(ref _historyRequest)) return;
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 IsLoadingHistory = false;
             }
             SetError(e.Message);
@@ -521,7 +525,7 @@ public sealed class CopilotStore : IDisposable
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
             lock (_lock)
             {
-                if (request != Interlocked.Read(ref _historyRequest)) return;
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 IsLoadingHistory = false;
             }
             Raise(StoreEvent.Status); // let the status row leave "加载中…"
@@ -531,7 +535,7 @@ public sealed class CopilotStore : IDisposable
             if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
             lock (_lock)
             {
-                if (request != Interlocked.Read(ref _historyRequest)) return;
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 IsLoadingHistory = false;
             }
             SetError("内部错误，请重试");
@@ -702,6 +706,13 @@ public sealed class CopilotStore : IDisposable
                     IsStreaming = false;
                     Interlocked.And(ref _tickFlags, ~RowsFlag);
                     nextId = Sessions.FirstOrDefault()?.SessionId;
+                    // Same lock as ActiveSessionId/Messages: invalidate any in-flight history or
+                    // older-page request for the deleted session and clear the loading flags it
+                    // would otherwise leave stuck (e.g. deleting the last session left the spinner
+                    // true forever).
+                    Interlocked.Increment(ref _historyRequest);
+                    IsLoadingHistory = false;
+                    HasMoreHistory = true;
                     ActiveSessionId = nextId;
                     Messages = new List<CopilotMessage>();
                     Approvals = new List<PendingApproval>();
