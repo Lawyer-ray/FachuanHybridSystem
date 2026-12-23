@@ -116,6 +116,7 @@ actor MockCopilotAPI: CopilotAPI {
     var cancelTaskReceipt = TaskCancelReceipt(success: true, taskState: "cancelled")
     var skillsReturn: [SkillOut] = []
     var usageReturn = UsageSummary()
+    var wechatIntakeReturn = WeChatIntakeRecordsPage()
     var folderEntriesReturn = FolderEntries(browsable: false)
     var folderEntriesBySubpath: [String: FolderEntries] = [:]
     var searchReturn = GlobalSearchResult()
@@ -190,6 +191,10 @@ actor MockCopilotAPI: CopilotAPI {
 
     func setUsage(_ value: UsageSummary) {
         usageReturn = value
+    }
+
+    func setWeChatIntake(_ value: WeChatIntakeRecordsPage) {
+        wechatIntakeReturn = value
     }
 
     func setFolderEntries(_ value: FolderEntries, bySubpath: [String: FolderEntries]) {
@@ -470,6 +475,10 @@ actor MockCopilotAPI: CopilotAPI {
 
     func fetchUsage(days: Int) async throws -> UsageSummary {
         usageReturn
+    }
+
+    func fetchWeChatIntakeRecords(limit: Int, status: String?) async throws -> WeChatIntakeRecordsPage {
+        wechatIntakeReturn
     }
 
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries {
@@ -1708,6 +1717,30 @@ final class StateCopilotStoreTests: XCTestCase {
         await store.loadUsage(days: 7)
         XCTAssertEqual(store.usage?.runs, 3)
         XCTAssertEqual(store.usage?.totalTokens, 100)
+    }
+
+    @MainActor
+    func testLoadWeChatIntakeKeepsServerTotalAndInvalidateClearsIt() async {
+        let mock = MockCopilotAPI(
+            sessions: [],
+            history: [:],
+            pendingApprovals: [],
+            pendingQuestions: []
+        )
+        await mock.setWeChatIntake(
+            WeChatIntakeRecordsPage(
+                total: 300,
+                items: [WeChatIntakeRecord(id: 1, fileTitle: "示例来件.docx", contractId: 18, contractName: "示例委托")]
+            )
+        )
+        let store = CopilotStore(api: mock)
+        await store.loadWeChatIntake(limit: 20)
+        XCTAssertEqual(store.wechatIntakeRecords.count, 1)
+        XCTAssertEqual(store.wechatIntakeTotal, 300)
+
+        store.invalidate()
+        XCTAssertTrue(store.wechatIntakeRecords.isEmpty)
+        XCTAssertNil(store.wechatIntakeTotal)
     }
 
     @MainActor

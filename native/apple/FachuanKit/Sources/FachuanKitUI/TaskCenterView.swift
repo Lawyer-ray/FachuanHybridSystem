@@ -19,6 +19,8 @@ public struct TaskCenterView: View {
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
     /// 可选：微信来件自动入卷记录（`GET /api/v1/wechat-intake/records`）。
     public let wechatIntakeRecords: [WeChatIntakeRecord]
+    /// 微信来件服务端总数（nil = 未知）。
+    public let wechatIntakeTotal: Int?
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
     public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
 
@@ -42,6 +44,7 @@ public struct TaskCenterView: View {
         isResyncing: Bool = false,
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        wechatIntakeTotal: Int? = nil,
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
     ) {
@@ -55,6 +58,7 @@ public struct TaskCenterView: View {
         self.isResyncing = isResyncing
         self.onCancelTask = onCancelTask
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.wechatIntakeTotal = wechatIntakeTotal
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
     }
@@ -167,7 +171,7 @@ public struct TaskCenterView: View {
     private var wechatIntakeSection: some View {
         let visible = intakeExpanded ? wechatIntakeRecords : Array(wechatIntakeRecords.prefix(intakeVisibleLimit))
         let hidden = wechatIntakeRecords.count - visible.count
-        return DisclosureGroup("微信来件自动入卷（最近 \(wechatIntakeRecords.count) 条）", isExpanded: $showIntake) {
+        return DisclosureGroup("微信来件自动入卷（\(TaskCenterModel.wechatIntakeSummaryText(loaded: wechatIntakeRecords.count, total: wechatIntakeTotal))）", isExpanded: $showIntake) {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 ForEach(visible) { record in
                     intakeRow(record)

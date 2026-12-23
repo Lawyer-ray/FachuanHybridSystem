@@ -247,6 +247,19 @@ struct BestPracticesUpgradeTests {
         #expect(AppGroupHandoff.consumeBatch(batchID: batchID, containerURL: dir) == nil)
     }
 
+    @Test("App Group 容器可访问性校验：目录可写为真，普通文件与不存在路径为假")
+    func appGroupContainerAccessibility() throws {
+        let dir = URL.temporaryDirectory.appending(path: "fachuan-group-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #expect(AppGroupHandoff.isUsableContainer(dir))
+
+        let regularFile = dir.appending(path: "not-a-directory.txt")
+        try Data("placeholder".utf8).write(to: regularFile)
+        #expect(!AppGroupHandoff.isUsableContainer(regularFile))
+        #expect(!AppGroupHandoff.isUsableContainer(dir.appending(path: "missing")))
+    }
+
     // MARK: - 5. 版本更新检查器与 BotChatConfiguration 切片
 
     @Test("语义化版本比较与 AppUpdateChecker 判定")

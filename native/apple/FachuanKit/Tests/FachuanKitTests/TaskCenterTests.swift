@@ -779,4 +779,15 @@ final class TaskCenterTests: XCTestCase {
         XCTAssertEqual(TaskCenterEmptyAction.resync.title, "重新同步")
         XCTAssertEqual(TaskCenterEmptyAction.clearCaseFilter.title, "查看全部案件")
     }
+
+    func testWeChatIntakeSummaryTextNeverClaimsLoadedAsTotal() {
+        // 服务端 total 已知：报「共 N 条」，并说明只加载了最近 M 条。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: 300), "共 300 条 · 已加载最近 20 条")
+        // 刚好全量：不啰嗦「已加载」。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 3, total: 3), "共 3 条")
+        // total 未知（旧调用方 / 未加载）：只说「已加载最近 N 条」，不冒充总数。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: nil), "已加载最近 20 条")
+        // 漂移保护：total < loaded（两次查询不同源）时退回「已加载」。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: 5), "已加载最近 20 条")
+    }
 }

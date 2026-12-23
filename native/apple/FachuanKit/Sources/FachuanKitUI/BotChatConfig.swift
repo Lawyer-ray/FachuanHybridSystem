@@ -388,6 +388,7 @@ public struct BotTaskCenterSlice {
     public var synthesisJobs: [SynthesisTaskCenterRegistration]
     public var sessionScopes: [String: SessionScope]
     public var wechatIntakeRecords: [WeChatIntakeRecord]
+    public var wechatIntakeTotal: Int?
     /// 任务监控器是否有刷新轮在途（任务中心「同步中…」busy 态）。
     public var isResyncing: Bool
 
@@ -407,6 +408,7 @@ public struct BotTaskCenterSlice {
         synthesisJobs: [SynthesisTaskCenterRegistration] = [],
         sessionScopes: [String: SessionScope] = [:],
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        wechatIntakeTotal: Int? = nil,
         isResyncing: Bool = false,
         onOpenTaskCenter: (() -> Void)? = nil,
         onResync: (() -> Void)? = nil,
@@ -423,12 +425,40 @@ public struct BotTaskCenterSlice {
         self.synthesisJobs = synthesisJobs
         self.sessionScopes = sessionScopes
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.wechatIntakeTotal = wechatIntakeTotal
         self.isResyncing = isResyncing
         self.onOpenTaskCenter = onOpenTaskCenter
         self.onResync = onResync
         self.onCancel = onCancel
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
+    }
+}
+
+/// 本案期限预警条切片（只读）：数据与重试回调由壳层加载注入；默认空切片不渲染。
+/// `caseId` 必须等于当前 `SessionScope` 的案件 id 才显示，避免切案瞬间展示上一案期限。
+public struct CaseDeadlineSlice {
+    public var caseId: Int?
+    public var deadlines: [CaseDeadline]
+    public var isLoading: Bool
+    public var hasLoaded: Bool
+    public var errorMessage: String?
+    public var onRetry: (() -> Void)?
+
+    public init(
+        caseId: Int? = nil,
+        deadlines: [CaseDeadline] = [],
+        isLoading: Bool = false,
+        hasLoaded: Bool = false,
+        errorMessage: String? = nil,
+        onRetry: (() -> Void)? = nil
+    ) {
+        self.caseId = caseId
+        self.deadlines = deadlines
+        self.isLoading = isLoading
+        self.hasLoaded = hasLoaded
+        self.errorMessage = errorMessage
+        self.onRetry = onRetry
     }
 }
 
@@ -440,8 +470,12 @@ public struct BotChatConfiguration {
     public var taskCenter: BotTaskCenterSlice
     public var input: BotComposerInput
     public var layoutWidth: CGFloat?
+    /// W23-03：窗口角色（主窗 / 独立办案窗口），三栏偏好持久化键按 账号 × 角色 分开。
+    public var windowRole: ChatWindowRole
     /// 壳层显式焦点令牌：新建会话 / 切回 Bot 标签时递增，触发器由 Composer 异步消费。
     public var focusComposerTrigger: UUID?
+    /// W26-12：本案期限预警条（只读）；默认空切片不占位。
+    public var deadline: CaseDeadlineSlice
 
     public init(
         session: BotSessionSlice,
@@ -450,7 +484,9 @@ public struct BotChatConfiguration {
         taskCenter: BotTaskCenterSlice = BotTaskCenterSlice(),
         input: BotComposerInput,
         layoutWidth: CGFloat? = nil,
-        focusComposerTrigger: UUID? = nil
+        windowRole: ChatWindowRole = .main,
+        focusComposerTrigger: UUID? = nil,
+        deadline: CaseDeadlineSlice = CaseDeadlineSlice()
     ) {
         self.session = session
         self.conversation = conversation
@@ -458,6 +494,8 @@ public struct BotChatConfiguration {
         self.taskCenter = taskCenter
         self.input = input
         self.layoutWidth = layoutWidth
+        self.windowRole = windowRole
         self.focusComposerTrigger = focusComposerTrigger
+        self.deadline = deadline
     }
 }

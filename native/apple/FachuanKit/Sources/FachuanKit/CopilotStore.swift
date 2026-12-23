@@ -90,6 +90,8 @@ public final class CopilotStore {
     public var bots: [AgentBotSummary] = []
     /// 微信来件最近记录（loadWeChatIntake 回填）。
     public var wechatIntakeRecords: [WeChatIntakeRecord] = []
+    /// 微信来件服务端总数（`page.total`；成功加载前为 nil，避免把「未加载」说成 0）。
+    public var wechatIntakeTotal: Int?
     /// 用量汇总（loadUsage 回填）。
     public var usage: UsageSummary?
     /// 当前会话归属（selectSession / newSession 回填）。
@@ -244,6 +246,7 @@ public final class CopilotStore {
     public func loadWeChatIntake(limit: Int = 20) async {
         guard drafts.isActive, let page = try? await api.fetchWeChatIntakeRecords(limit: limit, status: nil), drafts.isActive else { return }
         wechatIntakeRecords = page.items
+        wechatIntakeTotal = page.total
     }
 
     public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
@@ -986,6 +989,8 @@ public final class CopilotStore {
         scopeOptions = []
         skills = []
         usage = nil
+        wechatIntakeRecords = []
+        wechatIntakeTotal = nil
         backends = []
         selectedAgents = []
         pendingQuoteReplacement = nil
