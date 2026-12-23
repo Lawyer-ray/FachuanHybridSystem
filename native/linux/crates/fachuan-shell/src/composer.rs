@@ -210,7 +210,8 @@ impl Composer {
         placeholder_label.set_margin_end(8);
         placeholder_label.set_xalign(0.0);
         placeholder_label.set_hexpand(true);
-        placeholder_label.set_wrap(true);
+        // 空态输入区只有 36px 高：换行会被裁掉第二行，改用单行末尾省略号（review/UX-248 低-1）。
+        placeholder_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         placeholder_label.set_can_target(false);
         placeholder_label.update_state(&[gtk4::accessible::State::Hidden(true)]);
         let input_overlay = gtk4::Overlay::new();
@@ -1491,28 +1492,18 @@ impl Composer {
 
     /// 空输入框占位提示：文案按 Apple `placeholder` 的优先级——流式（可插话/生成中）→
     /// 后台模式 → 归属（本案/本委托）→ 默认；仅正文为空时显示（UX-248）。
+    /// 文案与优先级在纯函数 `placeholder_text` 里，便于表驱动单测（review/UX-248 低-2）。
     fn refresh_placeholder(&self, text: &str, streaming: bool) {
-        let placeholder = if streaming {
-            if self.ctx.store.can_steer() {
-                "插话：本轮下一段生效…"
-            } else {
-                "生成中…"
-            }
-        } else {
-            let (background, kind) = {
-                let state = self.state.borrow();
-                (state.draft.background, state.selected_scope.kind)
-            };
-            if background {
-                "后台运行：提交后可离开页面，跑完会在会话里通知你…"
-            } else {
-                match kind {
-                    fachuan_core::ScopeKind::Case => "在本案中提问…",
-                    fachuan_core::ScopeKind::Contract => "在本委托中提问…",
-                    fachuan_core::ScopeKind::Chat => "发消息给法穿 Bot…",
-                }
-            }
+        let (background, kind) = {
+            let state = self.state.borrow();
+            (state.draft.background, state.selected_scope.kind)
         };
+        let placeholder = placeholder_text(
+            streaming,
+            streaming && self.ctx.store.can_steer(),
+            background,
+            kind,
+        );
         if self.placeholder_label.text().as_str() != placeholder {
             self.placeholder_label.set_text(placeholder);
         }
@@ -2063,4 +2054,70 @@ fn uuid_like(seed: &str) -> String {
     seed.hash(&mut hasher);
     COUNTER.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
     format!("att-{:016x}", hasher.finish())
+}
+
+/// 空输入框占位文案（对齐 Apple `ComposerView.placeholder` 的优先级）：
+/// 流式（可插话 / 生成中）→ 后台模式 → 归属（本案 / 本委托）→ 默认（UX-248）。
+fn placeholder_text(
+    streaming: bool,
+    can_steer: bool,
+    background: bool,
+    kind: fachuan_core::ScopeKind,
+) -> &'static str {
+    if streaming {
+        return if can_steer {
+            "插话：本轮下一段生效…"
+        } else {
+            "生成中…"
+        };
+    }
+    if background {
+        return "后台运行：提交后可离开页面，跑完会在会话里通知你…";
+    }
+    match kind {
+        fachuan_core::ScopeKind::Case => "在本案中提问…",
+        fachuan_core::ScopeKind::Contract => "在本委托中提问…",
+        fachuan_core::ScopeKind::Chat => "发消息给法穿 Bot…",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::placeholder_text;
+    use fachuan_core::ScopeKind;
+
+    #[test]
+    fn placeholder_text_follows_apple_priority() {
+        // 流式最高优先：can_steer 才有「插话」，否则「生成中」。
+        assert_eq!(
+            placeholder_text(true, true, true, ScopeKind::Case),
+            "插话：本轮下一段生效…"
+        );
+        assert_eq!(
+            placeholder_text(true, false, true, ScopeKind::Contract),
+            "生成中…"
+        );
+        // 后台模式压过归属。
+        assert_eq!(
+            placeholder_text(false, false, true, ScopeKind::Case),
+            "后台运行：提交后可离开页面，跑完会在会话里通知你…"
+        );
+        assert_eq!(
+            placeholder_text(false, true, true, ScopeKind::Chat),
+            "后台运行：提交后可离开页面，跑完会在会话里通知你…"
+        );
+        // 归属三分支。
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Case),
+            "在本案中提问…"
+        );
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Contract),
+            "在本委托中提问…"
+        );
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Chat),
+            "发消息给法穿 Bot…"
+        );
+    }
 }
