@@ -432,9 +432,12 @@ public sealed partial class MainWindow : Window
         return host;
     }
 
-    private void CreateBackendClients(string baseUrl)
+    private void CreateBackendClients(string baseUrl, bool clearDrafts = false)
     {
         DisposeBackendClients();
+        // A logout disposes the old store first (its Dispose flushes the pending draft once more);
+        // only then wipe drafts so nothing from the previous account survives into the new store.
+        if (clearDrafts) new DraftStorage().ClearAll();
         _restoringBootPrefs = true;
         _lastSidebarActiveId = null;
         _apiBaseUrl = TrimSlash(baseUrl);
@@ -702,6 +705,7 @@ public sealed partial class MainWindow : Window
         {
             BotView.StopTimers();
             _approvalToastSessionId = null;
+            _pendingNotifications.Clear();
             _notifications.RemoveApprovalToast();
             _notifications.RemoveChatToasts();
             // Clear the Web session and the local credentials in separate try blocks: a WebView2
@@ -745,7 +749,7 @@ public sealed partial class MainWindow : Window
                 var rebuildFailed = false;
                 try
                 {
-                    CreateBackendClients(_apiBaseUrl);
+                    CreateBackendClients(_apiBaseUrl, clearDrafts: true);
                 }
                 catch (Exception ex)
                 {

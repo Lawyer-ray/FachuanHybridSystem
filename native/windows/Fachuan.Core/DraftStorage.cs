@@ -70,6 +70,20 @@ public sealed class DraftStorage
 
     public void Clear(string? sessionId) => Set(sessionId, "");
 
+    /// <summary>Drops every persisted draft (logout on a shared workstation): file is rewritten
+    /// as an empty object so no prior account's unsent text stays on disk or resurfaces later.</summary>
+    public void ClearAll()
+    {
+        lock (_lock)
+        {
+            // Overwrite without loading: a fresh instance (logout path) has an empty dictionary
+            // but the previous account's file is still on disk; SaveLocked must replace it.
+            _loaded = true;
+            _drafts.Clear();
+            SaveLocked();
+        }
+    }
+
     private static string KeyFor(string? sessionId) =>
         string.IsNullOrEmpty(sessionId) ? NewSessionKey : sessionId;
 

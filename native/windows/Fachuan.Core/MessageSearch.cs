@@ -127,7 +127,40 @@ public static class MessageSearch
         string? query,
         IDictionary<string, MessageSearchTextCacheEntry>? cache,
         bool caseSensitive = false)
-        => SearchCore(messages, query, caseSensitive, cache);
+    {
+        PruneCache(cache, messages);
+        return SearchCore(messages, query, caseSensitive, cache);
+    }
+
+    /// <summary>
+    /// Drops cache entries for messages that are no longer in the snapshot (replay truncation,
+    /// session reload): stale entries would otherwise pin the old Content strings in memory until
+    /// the search bar closes. Safe to call on every search; the cache is only an accelerator.
+    /// </summary>
+    public static void PruneCache(
+        IDictionary<string, MessageSearchTextCacheEntry>? cache,
+        IReadOnlyList<CopilotMessage>? messages)
+    {
+        if (cache == null || cache.Count == 0) return;
+        if (messages == null || messages.Count == 0)
+        {
+            cache.Clear();
+            return;
+        }
+        var live = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var id = messages[i]?.Id;
+            if (!string.IsNullOrEmpty(id)) live.Add(id!);
+        }
+        List<string>? stale = null;
+        foreach (var id in cache.Keys)
+        {
+            if (!live.Contains(id)) (stale ??= new List<string>()).Add(id);
+        }
+        if (stale == null) return;
+        foreach (var id in stale) cache.Remove(id);
+    }
 
     private static MessageSearchResult SearchCore(
         IReadOnlyList<CopilotMessage>? messages,

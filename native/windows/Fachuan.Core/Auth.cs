@@ -57,6 +57,15 @@ public sealed class FileCredentialStore : ICredentialStore
         }
     }
 
+    // Test seam: production only sets _filePath on Windows; cross-platform tests need a real file.
+    internal static FileCredentialStore ForPath(string account, string filePath) => new(account, filePath, true);
+
+    private FileCredentialStore(string account, string filePath, bool _)
+    {
+        _account = account;
+        _filePath = filePath;
+    }
+
     public string Account => _account;
 
     /// <summary>Default credentials root for a given data directory (AppPaths.DataDirectory).</summary>
@@ -82,7 +91,15 @@ public sealed class FileCredentialStore : ICredentialStore
             if (_memory != null) return Clone(_memory);
             // A failed Clear() must not be undone by reading the leftover file back this session.
             if (_diskClearFailed) return null;
-            if (_filePath == null || !File.Exists(_filePath)) return null;
+            if (_filePath == null) return null;
+            // ...or by a later process: a persisted clear-failed sentinel suppresses the leftover
+            // file across restarts until a new Save() replaces it.
+            if (CredentialClearGuard.ShouldDiscard(_filePath))
+            {
+                _diskClearFailed = true;
+                return null;
+            }
+            if (!File.Exists(_filePath)) return null;
             try
             {
                 var raw = File.ReadAllBytes(_filePath);
@@ -117,6 +134,7 @@ public sealed class FileCredentialStore : ICredentialStore
                 var tmp = _filePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllBytes(tmp, data);
                 File.Move(tmp, _filePath, overwrite: true);
+                CredentialClearGuard.ClearOnSave(_filePath);
             }
             catch (Exception e) when (e is IOException or CryptographicException or UnauthorizedAccessException)
             {
@@ -140,14 +158,121 @@ public sealed class FileCredentialStore : ICredentialStore
             {
                 // Security-critical: a leftover credential file would silently restore the session
                 // on the next launch. Surface the failure so LogoutAsync reports Storage and the
-                // Shell can warn the user; also block Load() from reading it back this session.
+                // Shell can warn the user; block Load() from reading it back this session, and
+                // persist a sentinel so a later process also ignores it until the next Save().
                 _diskClearFailed = true;
+                CredentialClearGuard.WriteSentinel(_filePath);
                 throw new IOException("credential file delete failed", e);
             }
         }
     }
 
     private static TokenPair Clone(TokenPair pair) => new() { Access = pair.Access, Refresh = pair.Refresh };
+}
+
+/// <summary>
+/// Cross-process guard for a failed credential-file delete. Clear() records the leftover file's
+/// SHA-256 (or "*" when unreadable) in a sibling ".clear-failed" sentinel; Load() in any later
+/// process discards the leftover (deletes file + sentinel, returns null) instead of silently
+/// restoring the logged-out session. A successful Save() writes a different file and removes the
+/// sentinel, so a new login is never suppressed by a stale marker.
+/// </summary>
+internal static class CredentialClearGuard
+{
+    public const string Suffix = ".clear-failed";
+    public const string UnknownFingerprint = "*";
+    public const string MissingFingerprint = "missing";
+
+    public static string SentinelPath(string filePath) => filePath + Suffix;
+
+    public static void WriteSentinel(string filePath)
+    {
+        try
+        {
+            string fingerprint;
+            try
+            {
+                fingerprint = File.Exists(filePath)
+                    ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)))
+                    : MissingFingerprint;
+            }
+            catch (Exception)
+            {
+                fingerprint = UnknownFingerprint;
+            }
+            File.WriteAllText(SentinelPath(filePath), fingerprint);
+        }
+        catch (Exception)
+        {
+            // Best effort: the Shell warning remains the fallback when even the sentinel cannot
+            // be written (e.g. the whole directory is read-only).
+        }
+    }
+
+    /// <summary>
+    /// True when the credential file must be ignored (leftover from a failed Clear()). Deletes a
+    /// stale sentinel when the file changed (a newer Save() happened); fails closed on any error.
+    /// </summary>
+    public static bool ShouldDiscard(string filePath)
+    {
+        var sentinel = SentinelPath(filePath);
+        try
+        {
+            if (!File.Exists(sentinel)) return false;
+            var recorded = File.ReadAllText(sentinel).Trim();
+            var fileExists = File.Exists(filePath);
+            bool discard;
+            if (recorded == MissingFingerprint || recorded.Length == 0)
+            {
+                // Interrupted sentinel write (or file reappeared after a failed clear): fail closed
+                // whenever a credential file is present.
+                discard = fileExists;
+            }
+            else if (recorded == UnknownFingerprint)
+            {
+                // Fingerprint unreadable at clear time: a file written after the sentinel is a
+                // newer Save(); one at/before the sentinel is the leftover.
+                discard = fileExists && File.GetLastWriteTimeUtc(filePath) <= File.GetLastWriteTimeUtc(sentinel);
+            }
+            else if (!fileExists)
+            {
+                discard = false;
+            }
+            else
+            {
+                try
+                {
+                    var current = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)));
+                    discard = string.Equals(recorded, current, StringComparison.OrdinalIgnoreCase);
+                }
+                catch (Exception)
+                {
+                    discard = true; // leftover unreadable: fail closed, never auto-restore
+                }
+            }
+            TryDelete(sentinel);
+            if (discard) TryDelete(filePath);
+            return discard;
+        }
+        catch (Exception)
+        {
+            return true; // unreadable sentinel: fail closed
+        }
+    }
+
+    public static void ClearOnSave(string filePath) => TryDelete(SentinelPath(filePath));
+
+    private static void TryDelete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch (Exception)
+        {
+            // Best effort; a stale sentinel with a different hash is ignored on the next Load().
+        }
+    }
 }
 
 /// <summary>

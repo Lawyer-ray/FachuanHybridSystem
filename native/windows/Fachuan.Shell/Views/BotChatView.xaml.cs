@@ -211,6 +211,12 @@ public sealed partial class BotChatView : UserControl
         _questionDismissed.Clear();
         _lastAnnouncedError = "";
         _messageSearchTextCache.Clear();
+        // New store = new login/account: never leave the previous account's composer text on
+        // screen when the new store starts with no active session (SyncSessionTitleAndDraft skips
+        // its draft sync while activeId is null).
+        _suppressDraftSync = true;
+        try { ComposerBox.Text = store.DraftText; }
+        finally { _suppressDraftSync = false; }
         RefreshAll();
     }
 
