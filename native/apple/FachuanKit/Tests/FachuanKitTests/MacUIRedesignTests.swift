@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import FachuanKit
 @testable import FachuanKitUI
@@ -71,5 +72,17 @@ final class MacUIRedesignTests: XCTestCase {
         XCTAssertEqual(groups[1].sessions.map(\.sessionId), ["s-yest"])
         XCTAssertEqual(groups[2].sessions.map(\.sessionId), ["s-week"])
         XCTAssertEqual(groups[3].sessions.map(\.sessionId), ["s-old"])
+    }
+
+    func testSpeechDictationAudioFormatValidationRejectsZeroSampleRateOrChannels() {
+        let valid = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        XCTAssertTrue(SpeechDictationController.isValidAudioFormat(valid))
+
+        var zeroDesc = AudioStreamBasicDescription()
+        zeroDesc.mSampleRate = 0
+        zeroDesc.mChannelsPerFrame = 0
+        if let invalid = AVAudioFormat(streamDescription: &zeroDesc) {
+            XCTAssertFalse(SpeechDictationController.isValidAudioFormat(invalid))
+        }
     }
 }

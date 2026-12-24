@@ -59,6 +59,10 @@ public struct ComposerView: View {
     private let activeScopeTitle: String?
     /// 首页居中空态下可将免责提示锚定到窗口底边，避免夹在输入框与快捷胶囊之间。
     private let showsDisclaimerFooter: Bool
+    /// 聊天界面直接加载/切换项目或案件（替代侧栏狭小下拉）。
+    private let scopeOptions: [ScopeOption]
+    private let selectedScope: SessionScope
+    private let onSelectScope: ((SessionScope) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -128,7 +132,10 @@ public struct ComposerView: View {
         networkPathStatus: NetworkPathStatus = .unknown,
         transportFailureKind: TransportFailureKind? = nil,
         activeScopeTitle: String? = nil,
-        showsDisclaimerFooter: Bool = true
+        showsDisclaimerFooter: Bool = true,
+        scopeOptions: [ScopeOption] = [],
+        selectedScope: SessionScope = .chat,
+        onSelectScope: ((SessionScope) -> Void)? = nil
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -172,6 +179,9 @@ public struct ComposerView: View {
         self.transportFailureKind = transportFailureKind
         self.activeScopeTitle = activeScopeTitle
         self.showsDisclaimerFooter = showsDisclaimerFooter
+        self.scopeOptions = scopeOptions
+        self.selectedScope = selectedScope
+        self.onSelectScope = onSelectScope
     }
 
     private var trimmedText: String {
@@ -321,6 +331,9 @@ public struct ComposerView: View {
                         }
                     }
                 )
+            }
+            if let dictationError = dictation.errorMessage, !dictationError.isEmpty {
+                dictationErrorBar(dictationError)
             }
             inputField
             if isStreaming {
@@ -710,6 +723,38 @@ public struct ComposerView: View {
         return levels.isEmpty ? ["off", "low", "high", "xhigh", "max"] : levels
     }
 
+    private func dictationErrorBar(_ message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "mic.slash")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(FachuanColor.statusYellowFg)
+                .accessibilityHidden(true)
+            Text(message)
+                .fachuanFont(.micro)
+                .foregroundStyle(FachuanColor.statusYellowFg)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            Button {
+                dictation.clearError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FachuanColor.statusYellowFg)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭语音提示")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(FachuanColor.statusYellowBg)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(FachuanColor.borderLight).frame(height: 0.5)
+        }
+    }
+
     private var toolbar: some View {
         #if os(iOS)
         ComposerToolbar(
@@ -725,6 +770,10 @@ public struct ComposerView: View {
             onPickFolder: onPickFolder,
             onManageSkills: onManageSkills,
             enabledSkillsCount: enabledSkillsCount,
+            scopeOptions: scopeOptions,
+            selectedScope: selectedScope,
+            hasSession: hasSession,
+            onSelectScope: onSelectScope,
             isRecording: dictation.isRecording,
             onToggleDictation: {
                 dictation.toggle(currentText: text) { transcript in
@@ -772,6 +821,10 @@ public struct ComposerView: View {
             onPickFolder: onPickFolder,
             onManageSkills: onManageSkills,
             enabledSkillsCount: enabledSkillsCount,
+            scopeOptions: scopeOptions,
+            selectedScope: selectedScope,
+            hasSession: hasSession,
+            onSelectScope: onSelectScope,
             isRecording: dictation.isRecording,
             onToggleDictation: {
                 dictation.toggle(currentText: text) { transcript in
@@ -827,15 +880,8 @@ public struct ComposerView: View {
         guard let onPasteAttachment else { return }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadObject(ofClass: NSURL.self) { item, _ in
-                    guard let url = item as? URL, url.isFileURL else { return }
-                    let ext = url.pathExtension.lowercased()
-                    guard DraftAttachment.allowedExtensions.contains(ext) else { return }
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    guard let data = try? Data(contentsOf: url), !data.isEmpty,
-                          data.count <= DraftAttachment.maxBytes else { return }
-                    let payload = OutgoingAttachment(filename: url.lastPathComponent, mime: Self.mime(for: ext), data: data)
+                Self.loadPastedFileAttachment(from: provider) { payload in
+                    guard let payload else { return }
                     Task { @MainActor in onPasteAttachment(payload) }
                 }
                 continue
@@ -851,13 +897,61 @@ public struct ComposerView: View {
                 continue
             }
             let filename = "paste-\(Int(Date().timeIntervalSince1970)).\(kind.ext)"
-            provider.loadDataRepresentation(forTypeIdentifier: kind.identifier) { data, _ in
-                guard let data, !data.isEmpty, data.count <= DraftAttachment.maxBytes else { return }
-                let payload = OutgoingAttachment(filename: filename, mime: kind.mime, data: data)
-                Task { @MainActor in
-                    onPasteAttachment(payload)
-                }
+            Self.loadPastedImageAttachment(
+                from: provider,
+                typeIdentifier: kind.identifier,
+                filename: filename,
+                mime: kind.mime
+            ) { payload in
+                guard let payload else { return }
+                Task { @MainActor in onPasteAttachment(payload) }
             }
+        }
+    }
+
+    /// Swift 6：`NSItemProvider` 回调在后台 XPC 队列执行，同步 `nonisolated static` 包装避免继承 `@MainActor` 崩溃且不跨越 async sending 边界。
+    nonisolated private static func loadPastedFileAttachment(
+        from provider: NSItemProvider,
+        completion: @escaping @Sendable (OutgoingAttachment?) -> Void
+    ) {
+        provider.loadObject(ofClass: NSURL.self) { item, _ in
+            guard let url = item as? URL, url.isFileURL else {
+                completion(nil)
+                return
+            }
+            let ext = url.pathExtension.lowercased()
+            guard DraftAttachment.allowedExtensions.contains(ext) else {
+                completion(nil)
+                return
+            }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url), !data.isEmpty,
+                  data.count <= DraftAttachment.maxBytes else {
+                completion(nil)
+                return
+            }
+            completion(OutgoingAttachment(
+                filename: url.lastPathComponent,
+                mime: Self.mime(for: ext),
+                data: data
+            ))
+        }
+    }
+
+    nonisolated private static func loadPastedImageAttachment(
+        from provider: NSItemProvider,
+        typeIdentifier: String,
+        filename: String,
+        mime: String,
+        completion: @escaping @Sendable (OutgoingAttachment?) -> Void
+    ) {
+        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+            guard let data, !data.isEmpty, data.count <= DraftAttachment.maxBytes else {
+                completion(nil)
+                return
+            }
+            completion(OutgoingAttachment(filename: filename, mime: mime, data: data))
         }
     }
 

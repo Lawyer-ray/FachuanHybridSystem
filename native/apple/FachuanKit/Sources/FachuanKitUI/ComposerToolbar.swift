@@ -1,6 +1,9 @@
 // 底部输入卡片工具栏：28pt 统一底栏、幽灵菜单簇、圆形上下文进度环、高质感发送/停止球与克制免责声明尾注。
 import SwiftUI
 import FachuanKit
+#if os(macOS)
+import AppKit
+#endif
 #if os(iOS)
 import PhotosUI
 #endif
@@ -188,6 +191,11 @@ struct ComposerToolbar: View {
     let onManageSkills: (() -> Void)?
     let enabledSkillsCount: Int
 
+    let scopeOptions: [ScopeOption]
+    let selectedScope: SessionScope
+    let hasSession: Bool
+    let onSelectScope: ((SessionScope) -> Void)?
+
     let isRecording: Bool
     let onToggleDictation: () -> Void
 
@@ -221,8 +229,37 @@ struct ComposerToolbar: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showScopePicker = false
+    @State private var scopePickerAvailableHeight: CGFloat?
 
     private var controlsDisabled: Bool { !isEnabled || isStreaming || isSteering }
+
+    private var projectOptions: [ScopeOption] {
+        scopeOptions.filter { $0.kind == "contract" }
+    }
+
+    private var caseOptions: [ScopeOption] {
+        scopeOptions.filter { $0.kind == "case" }
+    }
+
+    private var isScopeBound: Bool {
+        selectedScope.kind != .chat && (selectedScope.refId ?? 0) > 0
+    }
+
+    private var scopeButtonLabel: String {
+        guard isScopeBound else { return "关联项目" }
+        let title = selectedScope.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        return selectedScope.kind == .caseGroup ? "本案" : "本委托"
+    }
+
+    private var scopeButtonIcon: String {
+        switch selectedScope.kind {
+        case .contract: return "folder.fill"
+        case .caseGroup: return "briefcase.fill"
+        case .chat: return "briefcase"
+        }
+    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -252,6 +289,58 @@ struct ComposerToolbar: View {
 
     private var leftCluster: some View {
         HStack(spacing: 4) {
+            // 0. 聊天区直接加载/切换项目或案件
+            if let onSelectScope {
+                Button {
+                    #if os(macOS)
+                    let window = NSApp.keyWindow ?? NSApp.mainWindow
+                    let windowHeight = window?.contentLayoutRect.height
+                    let screenHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height
+                    scopePickerAvailableHeight = [windowHeight, screenHeight].compactMap { $0 }.min()
+                    #endif
+                    showScopePicker = true
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: scopeButtonIcon)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text(scopeButtonLabel)
+                            .fachuanFont(.meta, weight: isScopeBound ? .medium : .regular)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(isScopeBound ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .frame(maxWidth: 164)
+                }
+                .buttonStyle(ComposerIconButtonStyle(
+                    activeFill: isScopeBound ? FachuanColor.accentPillBg : nil,
+                    activeBorder: isScopeBound ? FachuanColor.statusPurple.opacity(0.25) : nil,
+                    cornerRadius: FachuanRadius.pill
+                ))
+                .disabled(controlsDisabled)
+                .accessibilityIdentifier("bot.composer.scope")
+                .accessibilityLabel(isScopeBound ? "当前项目：\(scopeButtonLabel)" : "关联项目或案件")
+                .help(
+                    hasSession
+                        ? "当前归属：\(scopeButtonLabel)。点击可切换其他项目并开启新对话"
+                        : (isScopeBound ? "已关联「\(scopeButtonLabel)」，点击切换或取消关联" : "选择项目（合同）或案件，关联对应案卷材料与文书目录")
+                )
+                #if os(macOS)
+                .popover(isPresented: $showScopePicker, arrowEdge: .bottom) {
+                    scopePickerContent(onSelectScope: onSelectScope)
+                }
+                #else
+                .sheet(isPresented: $showScopePicker) {
+                    scopePickerContent(onSelectScope: onSelectScope)
+                }
+                #endif
+            }
+
             // 1. 添加附件
             Button(action: onPickAttachment) {
                 Image(systemName: "paperclip")
@@ -375,6 +464,24 @@ struct ComposerToolbar: View {
             .accessibilityIdentifier("bot.composer.background")
             .help(bgMode ? "后台运行已开启：提交的任务在后台执行" : "切换为后台运行：适合要跑几分钟的长任务")
         }
+    }
+
+    private func scopePickerContent(onSelectScope: @escaping (SessionScope) -> Void) -> some View {
+        ScopePickerSheet(
+            projectOptions: projectOptions,
+            caseOptions: caseOptions,
+            selected: selectedScope,
+            onPick: { scope in
+                showScopePicker = false
+                onSelectScope(scope)
+            },
+            onCancel: { showScopePicker = false },
+            availableHeight: scopePickerAvailableHeight,
+            headerTitle: hasSession ? "切换项目（开启新对话）" : "加载项目 / 案件",
+            headerSubtitle: hasSession
+                ? "当前会话归属保持不变，选择其他项目将开启新草稿"
+                : "关联后可使用该项目的案卷材料与文书目录"
+        )
     }
 
     // MARK: Right Action Cluster

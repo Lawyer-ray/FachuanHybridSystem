@@ -67,6 +67,10 @@ public struct ScopePickerSheet: View {
     public var onCancel: (() -> Void)?
     /// 宿主窗口/屏幕可用高度（macOS 在点击 chip 时采样）；nil 表示不按屏幕夹紧。
     public var availableHeight: CGFloat?
+    /// 弹窗主标题（聊天区空稿为「加载项目 / 案件」，已有会话为「切换项目（开启新对话）」）。
+    public var headerTitle: String
+    /// 可选辅助说明。
+    public var headerSubtitle: String?
 
     @State private var search = ""
     @State private var hoveredRowID: String?
@@ -78,7 +82,9 @@ public struct ScopePickerSheet: View {
         selected: SessionScope,
         onPick: @escaping (SessionScope) -> Void,
         onCancel: (() -> Void)? = nil,
-        availableHeight: CGFloat? = nil
+        availableHeight: CGFloat? = nil,
+        headerTitle: String = "加载项目 / 案件",
+        headerSubtitle: String? = nil
     ) {
         self.projectOptions = projectOptions
         self.caseOptions = caseOptions
@@ -86,6 +92,8 @@ public struct ScopePickerSheet: View {
         self.onPick = onPick
         self.onCancel = onCancel
         self.availableHeight = availableHeight
+        self.headerTitle = headerTitle
+        self.headerSubtitle = headerSubtitle
     }
 
     private var trimmedSearch: String {
@@ -136,10 +144,18 @@ public struct ScopePickerSheet: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("新会话归属")
-                    .fachuanFont(.lead, weight: .semibold)
-                    .foregroundStyle(FachuanColor.foreground)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headerTitle)
+                        .fachuanFont(.lead, weight: .semibold)
+                        .foregroundStyle(FachuanColor.foreground)
+                    if let headerSubtitle, !headerSubtitle.isEmpty {
+                        Text(headerSubtitle)
+                            .fachuanFont(.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Spacer()
                 Button("取消") {
                     if let onCancel { onCancel() } else { dismiss() }

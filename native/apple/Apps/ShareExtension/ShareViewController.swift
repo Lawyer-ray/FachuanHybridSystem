@@ -122,15 +122,15 @@ final class ShareViewController: UIViewController {
 
     private func loadFileURL(from provider: NSItemProvider) async -> URL? {
         await withCheckedContinuation { continuation in
-            provider.loadObject(ofClass: NSURL.self) { item, _ in
-                continuation.resume(returning: item as? URL)
+            Self.loadObjectURL(from: provider) { url in
+                continuation.resume(returning: url)
             }
         }
     }
 
     private func loadData(from provider: NSItemProvider, typeIdentifier: String) async -> Data? {
         await withCheckedContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+            Self.loadRawData(from: provider, typeIdentifier: typeIdentifier) { data in
                 continuation.resume(returning: data)
             }
         }
@@ -139,19 +139,47 @@ final class ShareViewController: UIViewController {
     private func loadPlainText(from provider: NSItemProvider) async -> String? {
         if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
             return await withCheckedContinuation { continuation in
-                provider.loadObject(ofClass: NSString.self) { item, _ in
-                    continuation.resume(returning: item as? String)
+                Self.loadObjectString(from: provider) { text in
+                    continuation.resume(returning: text)
                 }
             }
         }
         if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
             return await withCheckedContinuation { continuation in
-                provider.loadObject(ofClass: NSURL.self) { item, _ in
-                    continuation.resume(returning: (item as? URL)?.absoluteString)
+                Self.loadObjectURL(from: provider) { url in
+                    continuation.resume(returning: url?.absoluteString)
                 }
             }
         }
         return nil
+    }
+
+    nonisolated private static func loadObjectURL(
+        from provider: NSItemProvider,
+        completion: @escaping @Sendable (URL?) -> Void
+    ) {
+        provider.loadObject(ofClass: NSURL.self) { item, _ in
+            completion(item as? URL)
+        }
+    }
+
+    nonisolated private static func loadObjectString(
+        from provider: NSItemProvider,
+        completion: @escaping @Sendable (String?) -> Void
+    ) {
+        provider.loadObject(ofClass: NSString.self) { item, _ in
+            completion(item as? String)
+        }
+    }
+
+    nonisolated private static func loadRawData(
+        from provider: NSItemProvider,
+        typeIdentifier: String,
+        completion: @escaping @Sendable (Data?) -> Void
+    ) {
+        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+            completion(data)
+        }
     }
 
     @MainActor

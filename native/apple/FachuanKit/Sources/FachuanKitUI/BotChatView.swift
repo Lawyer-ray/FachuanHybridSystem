@@ -1555,7 +1555,10 @@ public struct BotChatView: View {
             networkPathStatus: networkPathStatus,
             transportFailureKind: transportFailureKind,
             activeScopeTitle: activeScopeTitle,
-            showsDisclaimerFooter: !usesCenteredEmptyHero
+            showsDisclaimerFooter: !usesCenteredEmptyHero,
+            scopeOptions: scopeOptions,
+            selectedScope: currentScope ?? selectedScope,
+            onSelectScope: onSelectScope
         )
     }
 
@@ -2526,8 +2529,8 @@ public struct BotChatView: View {
             var urls: [URL] = []
             for provider in files {
                 let url: URL? = await withCheckedContinuation { continuation in
-                    provider.loadObject(ofClass: NSURL.self) { item, _ in
-                        continuation.resume(returning: item as? URL)
+                    Self.loadDroppedFileURL(from: provider) { resolved in
+                        continuation.resume(returning: resolved)
                     }
                 }
                 guard input.isCurrent(), !Task.isCancelled else { return }
@@ -2536,6 +2539,16 @@ public struct BotChatView: View {
             addAttachments(from: urls, unreadable: files.count - urls.count)
         }
         return true
+    }
+
+    /// Swift 6：`NSItemProvider.loadObject` 在 XPC 后台队列回调，同步 `nonisolated static` 包装避免继承 `@MainActor` 崩溃。
+    nonisolated private static func loadDroppedFileURL(
+        from provider: NSItemProvider,
+        completion: @escaping @Sendable (URL?) -> Void
+    ) {
+        provider.loadObject(ofClass: NSURL.self) { item, _ in
+            completion(item as? URL)
+        }
     }
     #endif
 

@@ -25,15 +25,12 @@ struct SessionSidebarNav: View {
 
     private enum NavItem: Hashable {
         case newChat
-        case scopeChip
         case searchPalette
         case taskCenter
         case skills
     }
 
     @State private var hoveredNav: NavItem?
-    @State private var showScopePicker = false
-    @State private var scopePickerAvailableHeight: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -80,102 +77,44 @@ struct SessionSidebarNav: View {
     }
 
     private var newChatNavRow: some View {
-        HStack(spacing: 4) {
-            Button {
-                onNewSession(selectedScope)
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "square.and.pencil")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(FachuanColor.foreground)
-                        .frame(width: 18)
-                        .accessibilityHidden(true)
-                    Text("新建对话")
-                        .fachuanFont(.small, weight: .medium)
-                        .foregroundStyle(FachuanColor.foreground)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 30)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(FachuanRowButtonStyle(
-                isHovered: hoveredNav == .newChat,
-                cornerRadius: FachuanRadius.card
-            ))
-            .onHover { hovering in
-                if hovering { hoveredNav = .newChat }
-                else if hoveredNav == .newChat { hoveredNav = nil }
-            }
-            .help("在「\(scopeChipTitle)」新建会话")
-            .accessibilityLabel("新对话")
-
-            scopeChip
-        }
-    }
-
-    private var scopeChip: some View {
         Button {
-            // 在弹窗打开前记录宿主窗口/屏幕可用高度，避免 popover 自身成为 keyWindow 后量到自己。
-            #if os(macOS)
-            let window = NSApp.keyWindow ?? NSApp.mainWindow
-            let windowHeight = window?.contentLayoutRect.height
-            let screenHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height
-            scopePickerAvailableHeight = [windowHeight, screenHeight].compactMap { $0 }.min()
-            #endif
-            showScopePicker = true
+            onNewSession(.chat)
         } label: {
-            HStack(spacing: 3) {
-                Image(systemName: scopeIcon(selectedScope.kind))
-                    .font(.system(size: 10, weight: .medium))
+            HStack(spacing: 8) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .frame(width: 18)
                     .accessibilityHidden(true)
-                Text(scopeChipTitle)
-                    .fachuanFont(.micro, weight: .medium)
+                Text("新建对话")
+                    .fachuanFont(.small, weight: .medium)
+                    .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .accessibilityHidden(true)
+                Spacer(minLength: 0)
+                #if os(macOS)
+                Text("⌘N")
+                    .fachuanFont(.micro, weight: .medium)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(FachuanColor.sidebarHover, in: RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous))
+                #endif
             }
-            .foregroundStyle(
-                hoveredNav == .scopeChip ? FachuanColor.foreground : FachuanColor.mutedForeground
-            )
             .padding(.horizontal, 8)
-            .frame(height: 24)
-            .frame(maxWidth: 112)
-            .background(
-                hoveredNav == .scopeChip ? FachuanColor.sidebarActive : FachuanColor.sidebarHover.opacity(0.85),
-                in: Capsule()
-            )
-            .contentShape(Capsule())
+            .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FachuanRowButtonStyle(
+            isHovered: hoveredNav == .newChat,
+            cornerRadius: FachuanRadius.card
+        ))
         .onHover { hovering in
-            if hovering { hoveredNav = .scopeChip }
-            else if hoveredNav == .scopeChip { hoveredNav = nil }
+            if hovering { hoveredNav = .newChat }
+            else if hoveredNav == .newChat { hoveredNav = nil }
         }
-        .accessibilityLabel("新会话归属：\(scopeChipTitle)")
-        .help("新会话归属：\(scopeChipTitle)。点击切换 通用 / 项目 / 子项目")
-        #if os(macOS)
-        .popover(isPresented: $showScopePicker, arrowEdge: .top) { scopePickerSheet }
-        #else
-        .sheet(isPresented: $showScopePicker) { scopePickerSheet }
-        #endif
-    }
-
-    private var scopePickerSheet: some View {
-        ScopePickerSheet(
-            projectOptions: projectOptions,
-            caseOptions: caseOptions,
-            selected: selectedScope,
-            onPick: { scope in
-                showScopePicker = false
-                onSelectScope(scope)
-            },
-            onCancel: { showScopePicker = false },
-            availableHeight: scopePickerAvailableHeight
-        )
+        .help("新建对话（⌘N）；可在聊天输入框随时关联项目或案件")
+        .accessibilityLabel("新对话")
     }
 
     private var searchPaletteNavRow: some View {
@@ -359,13 +298,5 @@ struct SessionSidebarNav: View {
         .padding(.horizontal, 8)
         .padding(.top, 6)
         .padding(.bottom, 8)
-    }
-
-    private func scopeIcon(_ kind: SessionScope.Kind) -> String {
-        switch kind {
-        case .chat: return "bubble.left"
-        case .contract: return "folder"
-        case .caseGroup: return "folder.fill.badge.person.crop"
-        }
     }
 }

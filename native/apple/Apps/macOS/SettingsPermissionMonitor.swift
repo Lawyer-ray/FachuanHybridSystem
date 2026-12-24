@@ -137,18 +137,26 @@ final class SettingsPermissionMonitor {
     }
 
     func requestMicrophone() async {
-        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        _ = await Self.requestAudioAccess()
         await refresh()
     }
 
     func requestSpeech() async {
-        _ = await withCheckedContinuation {
+        _ = await Self.requestSpeechAccess()
+        await refresh()
+    }
+
+    nonisolated private static func requestAudioAccess() async -> Bool {
+        await AVCaptureDevice.requestAccess(for: .audio)
+    }
+
+    nonisolated private static func requestSpeechAccess() async -> SFSpeechRecognizerAuthorizationStatus {
+        await withCheckedContinuation {
             (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status)
             }
         }
-        await refresh()
     }
 }
 #endif
