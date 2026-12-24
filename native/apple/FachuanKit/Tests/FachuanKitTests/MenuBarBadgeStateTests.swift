@@ -43,4 +43,20 @@ final class MenuBarBadgeStateTests: XCTestCase {
         XCTAssertEqual(MenuBarBadgeState(pending: -3, running: -1), MenuBarBadgeState(pending: 0, running: 0))
         XCTAssertEqual(MenuBarBadgeState(pending: -3, running: -1).kind, .idle)
     }
+
+    func testWorkbenchCountsAggregateThreeTabsAndCapText() {
+        let idle = MenuBarWorkbenchCounts(courtSmsManual: 0, inboxUnread: 0, financePending: 0)
+        XCTAssertEqual(idle.total, 0)
+        XCTAssertNil(idle.countText)
+        XCTAssertEqual(idle.summary, "法穿工作台：0 待配案，0 未读，0 待认领")
+
+        let mixed = MenuBarWorkbenchCounts(courtSmsManual: 2, inboxUnread: 3, financePending: 4)
+        XCTAssertEqual(mixed.total, 9)
+        XCTAssertEqual(mixed.countText, "9")
+        XCTAssertEqual(mixed.summary, "法穿工作台：2 待配案，3 未读，4 待认领")
+
+        XCTAssertEqual(MenuBarWorkbenchCounts(courtSmsManual: 60, inboxUnread: 39, financePending: 0).countText, "99")
+        XCTAssertEqual(MenuBarWorkbenchCounts(courtSmsManual: 60, inboxUnread: 40, financePending: 0).countText, "99+")
+        XCTAssertEqual(MenuBarWorkbenchCounts(courtSmsManual: -3, inboxUnread: -1, financePending: -2).total, 0)
+    }
 }

@@ -64,3 +64,23 @@ public struct MenuBarBadgeState: Equatable, Sendable {
         }
     }
 }
+
+// MARK: - 菜单栏工作台待办汇总（与 AppModel.menuBarBadgeState 分工）
+
+/// 菜单栏工作台的三页签待办汇总口径：法院短信待配案 + 收件箱未读 + 收款/发票待认领。
+/// 与既有 `pending` / `running`（审批与流式任务）分开暴露，不改旧字段语义。
+public extension MenuBarWorkbenchCounts {
+    /// 菜单栏图标最多显示两位数：0 不显示数字，超过 99 折叠为 `99+`。
+    var countText: String? {
+        switch total {
+        case 0: nil
+        case 1...99: "\(total)"
+        default: "99+"
+        }
+    }
+
+    /// 悬停提示与 VoiceOver 共用的完整句子。
+    var summary: String {
+        "法穿工作台：\(courtSmsManual) 待配案，\(inboxUnread) 未读，\(financePending) 待认领"
+    }
+}
