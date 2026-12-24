@@ -513,6 +513,55 @@ class TestCookieExportHelpers:
         }
         assert all(c["expires"] == -1 for c in exported)
 
+    def test_export_restores_domain_for_unscoped_flat_cookies(self) -> None:
+        """扁平 dict 注入的 httpx cookie 没有 domain：落盘前按名还原，否则 Playwright 拒收。"""
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            cookies={"session": "flat", "ASP.NET_SessionId": "flat2"},
+        )
+        try:
+            client.cookies.set("corplink_at", "gw", domain=".ims.jtn.com", path="/")
+            exported = export_client_cookies(client)  # type: ignore[arg-type]
+        finally:
+            client.close()
+
+        by_name = {c["name"]: c for c in exported}
+        assert by_name["session"]["domain"] == "access.jtn.com"
+        assert by_name["ASP.NET_SessionId"]["domain"] == "ims.jtn.com"
+        assert by_name["corplink_at"]["domain"] == ".ims.jtn.com"
+        assert all(c["domain"] for c in exported)
+
+    def test_export_prefers_scoped_cookie_over_inferred(self) -> None:
+        """同名域 scoped cookie 优先：推断值不得覆盖响应 Set-Cookie 下发的真实域值。"""
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            cookies={"session": "stale-flat"},
+        )
+        try:
+            client.cookies.set("session", "fresh", domain="access.jtn.com", path="/")
+            exported = export_client_cookies(client)  # type: ignore[arg-type]
+        finally:
+            client.close()
+
+        assert [(c["name"], c["domain"], c["value"]) for c in exported] == [
+            ("session", "access.jtn.com", "fresh")
+        ]
+
+    def test_export_dedupes_dotted_and_inferred_domain(self) -> None:
+        """httpx 存 `.access.jtn.com`、推断值是 `access.jtn.com`：同名同路径应去重。"""
+        client = httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200)),
+            cookies={"session": "stale-flat"},
+        )
+        try:
+            client.cookies.set("session", "fresh", domain=".access.jtn.com", path="/")
+            exported = export_client_cookies(client)  # type: ignore[arg-type]
+        finally:
+            client.close()
+
+        assert [(c["name"], c["value"]) for c in exported] == [("session", "fresh")]
+        assert exported[0]["domain"] == ".access.jtn.com"
+
     def test_flatten_ims_cookies_filters_other_domains(self) -> None:
         flat = flatten_ims_cookies(
             [

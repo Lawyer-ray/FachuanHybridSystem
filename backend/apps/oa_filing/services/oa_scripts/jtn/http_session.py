@@ -37,6 +37,27 @@ _GATEWAY_CALLBACK_MARKER = "corplink/agw"
 # cookies 注入 Playwright context 时缺失 domain 的兜底（ims.jtn.com 同源会话）
 _DEFAULT_COOKIE_DOMAIN = "ims.jtn.com"
 
+# 旧版扁平落盘（httpx 无域 cookie，domain=""）按名还原真实域名：
+# access.jtn.com 这 4 个由 SSO 门户下发（对照扫码登录写出的干净缓存）；
+# corplink_at/it 是飞连网关 token（.ims.jtn.com）；其余 OA 应用层会话落 ims.jtn.com。
+_SSO_PORTAL_COOKIE_NAMES = frozenset({"csrf-token", "refer_next", "auth-node-index-web", "session"})
+_SSO_PORTAL_COOKIE_DOMAIN = "access.jtn.com"
+_GATEWAY_COOKIE_NAMES = frozenset({"corplink_at", "corplink_it"})
+_GATEWAY_COOKIE_DOMAIN = ".ims.jtn.com"
+
+
+def resolve_cookie_domain(cookie: dict[str, Any]) -> str:
+    """取 cookie 写入/注入用 domain：空 domain 按名还原（扁平脏缓存兼容）。"""
+    domain = str(cookie.get("domain") or "").strip()
+    if domain:
+        return domain
+    name = str(cookie.get("name") or "").strip()
+    if name in _SSO_PORTAL_COOKIE_NAMES:
+        return _SSO_PORTAL_COOKIE_DOMAIN
+    if name in _GATEWAY_COOKIE_NAMES:
+        return _GATEWAY_COOKIE_DOMAIN
+    return _DEFAULT_COOKIE_DOMAIN
+
 
 # ── 失效判定（小件组合，调用方按语义拼装） ─────────────────────
 
@@ -168,35 +189,55 @@ def export_client_cookies(client: httpx.AsyncClient) -> list[dict[str, Any]]:
     同名 cookie 可能按不同 domain/path 共存（例如缓存扁平值与域 scoped 值），
     导出时去重键为 (name, domain, path)。expires 为 None 的会话 cookie 落盘为 -1，
     供 JtnAuthService.load_cookies 按「永不过期」保留。
+
+    空 domain cookie（HTTP 链路用扁平 dict 建 client 产生）落盘前按名还原真实
+    域名（resolve_cookie_domain），否则 Playwright `add_cookies` 会抛
+    "Cookie should have a url or a domain/path pair"；同名域 scoped cookie 存在
+    时以 scoped 为准（先收集 scoped 再补推断值）。
     """
-    exported: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str]] = set()
     cookies = getattr(client, "cookies", None)
     jar = getattr(cookies, "jar", None)
     if jar is None:
-        return exported
+        return []
+
+    scoped: list[dict[str, Any]] = []
+    unscoped: list[dict[str, Any]] = []
     for cookie in jar:
         name = str(getattr(cookie, "name", "") or "").strip()
         if not name:
             continue
-        domain = str(getattr(cookie, "domain", "") or "")
-        path = str(getattr(cookie, "path", "/") or "/")
-        key = (name, domain, path)
+        raw_expires = getattr(cookie, "expires", None)
+        record: dict[str, Any] = {
+            "name": name,
+            "value": str(getattr(cookie, "value", "") or ""),
+            "domain": str(getattr(cookie, "domain", "") or "").strip(),
+            "path": str(getattr(cookie, "path", "/") or "/"),
+            "expires": -1 if raw_expires is None else raw_expires,
+        }
+        (scoped if record["domain"] else unscoped).append(record)
+
+    exported: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for record in scoped:
+        key = _cookie_identity(record["name"], record["domain"], record["path"])
         if key in seen:
             continue
         seen.add(key)
-        raw_expires = getattr(cookie, "expires", None)
-        expires = -1 if raw_expires is None else raw_expires
-        exported.append(
-            {
-                "name": name,
-                "value": str(getattr(cookie, "value", "") or ""),
-                "domain": domain,
-                "path": path,
-                "expires": expires,
-            }
-        )
+        exported.append(record)
+
+    for record in unscoped:
+        domain = resolve_cookie_domain(record)
+        key = _cookie_identity(record["name"], domain, record["path"])
+        if key in seen:
+            continue
+        seen.add(key)
+        exported.append({**record, "domain": domain})
     return exported
+
+
+def _cookie_identity(name: str, domain: str, path: str) -> tuple[str, str, str]:
+    """cookie 去重键：domain 去前导点+小写（httpx 存 `.access.jtn.com`、推断值是 `access.jtn.com`）。"""
+    return (name, domain.lstrip(".").lower(), path)
 
 
 def flatten_ims_cookies(cookies: list[dict[str, Any]]) -> dict[str, str]:
