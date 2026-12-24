@@ -8,10 +8,16 @@
             <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="AccelNewChat_Invoked" />
             <KeyboardAccelerator Key="K" Modifiers="Control" Invoked="AccelFocusSearch_Invoked" />
             <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="AccelDismissError_Invoked" />
+            <KeyboardAccelerator Key="F" Modifiers="Control,Shift" Invoked="AccelMessageSearch_Invoked" />
             <KeyboardAccelerator Key="R" Modifiers="Control" Invoked="AccelReload_Invoked" />
             <KeyboardAccelerator Key="Number1" Modifiers="Control" Invoked="AccelTabBot_Invoked" />
             <KeyboardAccelerator Key="Number2" Modifiers="Control" Invoked="AccelTabWeb_Invoked" />
             <KeyboardAccelerator Key="S" Modifiers="Control,Shift" Invoked="AccelSettings_Invoked" />
+            <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="AccelBack_Invoked" />
+            <KeyboardAccelerator Key="Tab" Modifiers="Control" Invoked="AccelNextTab_Invoked" />
+            <KeyboardAccelerator Key="Tab" Modifiers="Control,Shift" Invoked="AccelNextTab_Invoked" />
+            <KeyboardAccelerator Key="F1" Invoked="AccelHelp_Invoked" />
+            <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="AccelCloseWindow_Invoked" />
         </Grid.KeyboardAccelerators>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -26,12 +32,56 @@
                 <ImageIconSource ImageSource="ms-appx:///Assets/Fachuan.ico" />
             </TitleBar.IconSource>
             <TitleBar.Content>
-                <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
-                    <ToggleButton x:Name="BotTabButton" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Bot 标签页" />
-                    <ToggleButton x:Name="WebTabButton" Content="Web" Click="WebTabButton_Click"
-                                  CornerRadius="8" MinWidth="64" AutomationProperties.Name="Web 标签页" />
-                </StackPanel>
+                <Border x:Name="TabSwitchTrack" VerticalAlignment="Center" CornerRadius="10" Padding="2"
+                        Background="{ThemeResource FachuanMuted}" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
+                    <Grid x:Name="TabSwitchHost" ColumnSpacing="2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="TabIndicator" Grid.ColumnSpan="2" Width="64" Margin="0,1"
+                                HorizontalAlignment="Left" VerticalAlignment="Stretch"
+                                CornerRadius="8" Background="{ThemeResource FachuanPrimary}" IsHitTestVisible="False">
+                            <Border.TranslationTransition>
+                                <Vector3Transition Duration="0:0:0.167" />
+                            </Border.TranslationTransition>
+                        </Border>
+                        <ToggleButton x:Name="BotTabButton" Grid.Column="0" Content="Bot" IsChecked="True" Click="BotTabButton_Click"
+                                      CornerRadius="8" MinWidth="64" HorizontalAlignment="Stretch"
+                                      Background="Transparent" BorderBrush="Transparent"
+                                      AutomationProperties.Name="Bot 标签页"
+                                      AutomationProperties.AcceleratorKey="Ctrl+1"
+                                      ToolTipService.ToolTip="Bot 标签页（Ctrl+1）">
+                            <ToggleButton.Resources>
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="Transparent" />
+                            </ToggleButton.Resources>
+                        </ToggleButton>
+                        <ToggleButton x:Name="WebTabButton" Grid.Column="1" Content="Web" Click="WebTabButton_Click"
+                                      CornerRadius="8" MinWidth="64" HorizontalAlignment="Stretch"
+                                      Background="Transparent" BorderBrush="Transparent"
+                                      AutomationProperties.Name="Web 标签页"
+                                      AutomationProperties.AcceleratorKey="Ctrl+2"
+                                      ToolTipService.ToolTip="Web 标签页（Ctrl+2）">
+                            <ToggleButton.Resources>
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushPressed" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushChecked" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPointerOver" Color="Transparent" />
+                                <SolidColorBrush x:Key="ToggleButtonBorderBrushCheckedPressed" Color="Transparent" />
+                            </ToggleButton.Resources>
+                        </ToggleButton>
+                    </Grid>
+                </Border>
             </TitleBar.Content>
             <TitleBar.RightHeader>
                 <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
@@ -49,7 +99,10 @@
         <!-- Main shell -->
         <Grid x:Name="MainRoot" Grid.Row="1" Visibility="Collapsed">
             <!-- Bot panel: virtualized sidebar + native chat -->
-            <Grid x:Name="BotPanel" Visibility="Collapsed">
+            <Grid x:Name="BotPanel" Visibility="Collapsed" Opacity="0">
+                <Grid.OpacityTransition>
+                    <ScalarTransition Duration="0:0:0.12" />
+                </Grid.OpacityTransition>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="SidebarColumn" Width="272" />
                     <ColumnDefinition Width="*" />
@@ -58,8 +111,18 @@
                 <views:BotChatView x:Name="BotView" Grid.Column="1" />
             </Grid>
 
-            <!-- Web panel: edge-to-edge WebView2 -->
-            <views:WebTabView x:Name="WebViewHost" Visibility="Collapsed" />
+            <!-- Web panel (edge-to-edge WebView2) is created lazily in code-behind so its XAML
+                 is not parsed before the first frame. -->
         </Grid>
+
+        <!-- Single app-level Polite live region for screen-reader status announcements.
+             Must stay in the visual tree (not Collapsed) and outside MainRoot/MessagePanel. -->
+        <TextBlock x:Name="LiveRegion" Grid.Row="1"
+                   Width="1" Height="1" Opacity="0"
+                   HorizontalAlignment="Left" VerticalAlignment="Top"
+                   IsTabStop="False" IsHitTestVisible="False"
+                   AutomationProperties.LiveSetting="Polite"
+                   AutomationProperties.Name="状态播报"
+                   AutomationProperties.AutomationId="FachuanLiveRegion" />
     </Grid>
 </Window>

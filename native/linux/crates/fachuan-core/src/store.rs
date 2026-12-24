@@ -28,13 +28,15 @@
 //! * Apple keeps a phase-accurate `retrySend` / `acknowledgeCreation` flow and
 //!   polls history up to three times while waiting for a missing answer body.
 //!   Here `reconcile` performs **one** replay + history + pending + stats pass.
-//! * Apple debounces `DraftBook` writes with a 250 ms task; core flushes at
-//!   select/stage/finish and whenever the shell calls [`CopilotStore::flush_drafts`].
+//! * Apple debounces `DraftBook` writes with a 250 ms task; core's `DraftBook`
+//!   mutations only mark the archive dirty, and the store delivers a dirty
+//!   snapshot after releasing its write lock (`flush_drafts_after_mutation()`,
+//!   UX-109c) — plus whenever the shell calls [`CopilotStore::flush_drafts`].
 //! * `send(text, agents)` keeps its legacy contract (it still requires a
 //!   selected session) but now goes through the same draft/outgoing pipeline.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_channel::Sender;
@@ -260,11 +262,53 @@ impl StoreState {
     }
 }
 
+/// 一次草稿落盘任务：锁内快照，`run()` 在锁外写盘（可放到 `spawn_blocking`，UX-109）。
+pub struct DraftFlushJob {
+    state: Arc<RwLock<StoreState>>,
+    gate: Arc<Mutex<()>>,
+    epoch: u64,
+    storage: Arc<dyn crate::draft_storage::DraftStorage>,
+    account: AccountNamespace,
+    bytes: Vec<u8>,
+}
+
+impl DraftFlushJob {
+    /// 执行写盘（阻塞当前线程：交互路径请用 `spawn_blocking`，关窗/重启必须同步）。
+    /// 返回 true = 成功或跳过（epoch 过期、草稿本已封存、或同代已落盘不脏），
+    /// false = 写盘失败（UX-109）。
+    pub fn run(self) -> bool {
+        // 锁序不变量：持 `state` 写锁的线程不得再取 `flush_gate`，也不得做磁盘/keyring I/O
+        // （job 是 gate → state；`DraftBook::flush` 只允许在锁外调用：换账号 configure_account /
+        // 登出封存前 invalidate / 单测；关窗与显式 flush_drafts 走本 job。UX-109c 起锁内无同步写盘）。
+        let _gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
+        let state = self.state.read().unwrap_or_else(|error| error.into_inner());
+        // 快照已过期（期间又有新编辑 / 草稿本已被换账号替换）：跳过写入，避免旧内容覆盖新内容。
+        // 同 epoch 但已不脏（另一份同代快照先写成功，如 core 补投递 + shell 单飞各投一份）：
+        // 同样跳过，省一次 AES-GCM + fsync（UX-109c review 低-3）。
+        if state.drafts.flush_epoch() != self.epoch
+            || !state.drafts.is_active()
+            || !state.drafts.is_dirty()
+        {
+            return true;
+        }
+        // 读锁罩住整个写盘：与所有持 `state` 写锁的同步写者互斥，epoch 校验与写盘原子。
+        let ok = self.storage.write(&self.bytes, &self.account).is_ok();
+        drop(state);
+        {
+            let mut state = self.state.write().unwrap_or_else(|error| error.into_inner());
+            state.drafts.finish_flush(self.epoch, ok);
+        }
+        ok
+    }
+}
+
 #[derive(Clone)]
 pub struct CopilotStore {
     api: Arc<dyn CopilotAPI>,
     events: Sender<StoreEvent>,
     state: Arc<RwLock<StoreState>>,
+    /// 串行化草稿写盘：锁内只取快照，写盘在这道门内干（UX-109）。
+    flush_gate: Arc<Mutex<()>>,
     /// Tokio runtime handle used for background turn tasks. The GTK main thread
     /// is not inside a runtime context, so `tokio::spawn` panics there unless we
     /// enter this handle. Tests inside `#[tokio::test]` fall back to
@@ -285,6 +329,7 @@ impl CopilotStore {
                 AccountNamespace::temporary(),
                 None,
             ))),
+            flush_gate: Arc::new(Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
         })
     }
@@ -300,6 +345,7 @@ impl CopilotStore {
             api: Arc::new(api),
             events,
             state: Arc::new(RwLock::new(StoreState::new(account, storage))),
+            flush_gate: Arc::new(Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
         })
     }
@@ -318,14 +364,28 @@ impl CopilotStore {
         account: AccountNamespace,
         storage: Option<Arc<dyn crate::draft_storage::DraftStorage>>,
     ) {
-        let mut state = self.write_state();
-        state.drafts.flush();
-        if let Some(handle) = state.stream_abort.take() {
-            handle.abort();
+        // 先把旧书换出（用临时占位书），刷盘完成后再构造新书：新书的 storage.read
+        // 必须发生在旧书最后一次落盘之后，重复认证（同账号）才不会读到落后存档（UX-109b 修复）。
+        let mut previous = {
+            let mut state = self.write_state();
+            if let Some(handle) = state.stream_abort.take() {
+                handle.abort();
+            }
+            state.current_scope = None;
+            state.runs = RunRegistry::new();
+            std::mem::replace(
+                &mut state.drafts,
+                DraftBook::new(AccountNamespace::temporary(), None),
+            )
+        };
+        // 旧账号最后一次落盘放锁外：写盘 + keyring 不再持 Store 写锁（UX-109）。
+        // 用 flush_gate 串行化，避免与在途异步写盘乱序。
+        {
+            let _gate = self.flush_gate.lock().unwrap_or_else(|error| error.into_inner());
+            previous.flush();
         }
-        state.drafts = DraftBook::new(account, storage);
-        state.current_scope = None;
-        state.runs = RunRegistry::new();
+        let fresh = DraftBook::new(account, storage);
+        self.write_state().drafts = fresh;
     }
 
     /// Spawn a task on the bound runtime (or the current test runtime).
@@ -629,9 +689,18 @@ impl CopilotStore {
 
     /// Pick one mention. Refuses (with an error message) when the candidate
     /// does not belong to the confirmed scope.
+    ///
+    /// 拒绝一律留下可读的 error_message：空返回会让 shell 的 add_mention 无提示，
+    /// 甚至弹出上一次遗留的旧错误（UX-243，review/UX-242 低-1/低-2）。
     pub fn pick_mention(&self, candidate: MentionCandidate, owner: &DraftOwner) -> bool {
         let mut state = self.write_state();
-        if !state.drafts.matches_owner(owner) || !state.is_scope_confirmed() {
+        if !state.drafts.matches_owner(owner) {
+            state.set_error("草稿已变化，请重新选择要引用的材料。");
+            return false;
+        }
+        if !state.is_scope_confirmed() {
+            // 归属解析不出来时「稍后再试」是错的引导：与同文件会话归属失配口径一致（review/UX-243 低-1）。
+            state.set_error("尚未确认当前归属，暂时不能引用材料，请重新选择会话或刷新列表后重试。");
             return false;
         }
         let scope = state.send_scope();
@@ -670,43 +739,87 @@ impl CopilotStore {
         state.drafts.edit(owner, |draft| draft.quote = quote);
     }
 
-    /// Write the draft archive now (the shell calls this from its debounce).
+    /// 锁内取草稿落盘快照，返回可在锁外执行的任务（UX-109）。
+    /// 只读状态：不触发写锁，避免与在途写盘任务抢锁。
+    pub fn begin_flush_drafts(&self) -> Option<DraftFlushJob> {
+        let state = self.read_state();
+        let plan = state.drafts.begin_flush()?;
+        Some(DraftFlushJob {
+            state: self.state.clone(),
+            gate: self.flush_gate.clone(),
+            epoch: plan.epoch,
+            storage: plan.storage,
+            account: plan.account,
+            bytes: plan.bytes,
+        })
+    }
+
+    /// Write the draft archive now without holding the Store lock across disk/keyring I/O (UX-109).
     pub fn flush_drafts(&self) {
-        self.write_state().drafts.flush();
+        if let Some(job) = self.begin_flush_drafts() {
+            let _ = job.run();
+        }
+    }
+
+    /// 锁外补投递脏快照落盘（UX-109c）：DraftBook 变更方法只 mark_dirty，
+    /// 调用方释放写锁后调本方法。已绑定 runtime（生产）走 spawn_blocking，不阻塞调用线程；
+    /// 无 runtime（单测）同步执行保证确定性（刻意不回退 `Handle::try_current()`，
+    /// 生产正确性依赖启动时 `set_runtime_handle`，见 main.rs；review/UX-109c 低-4）。
+    /// `flush_gate` + epoch latest-wins + `is_dirty` 保证与 shell 单飞路径并存时只落一份。
+    fn flush_drafts_after_mutation(&self) {
+        let Some(job) = self.begin_flush_drafts() else {
+            return;
+        };
+        if let Some(handle) = self.runtime.get() {
+            let handle = handle.clone();
+            handle.spawn_blocking(move || {
+                let _ = job.run();
+            });
+        } else {
+            let _ = job.run();
+        }
     }
 
     // MARK: - Selection
 
     /// Start a brand-new local draft in `scope`; no empty session is created.
     pub fn start_draft(&self, scope: SessionScope) {
-        let mut state = self.write_state();
-        if !state.drafts.is_active() {
-            return;
+        {
+            let mut state = self.write_state();
+            if !state.drafts.is_active() {
+                return;
+            }
+            let destination = DraftDestination::Local(uuid::Uuid::new_v4().to_string());
+            state.cancel_before_submission();
+            state.drafts.select(destination, Some(&scope));
+            state.current_scope = (scope.kind != ScopeKind::Chat).then_some(scope);
+            state.reset_projection();
         }
-        let destination = DraftDestination::Local(uuid::Uuid::new_v4().to_string());
-        state.cancel_before_submission();
-        state.drafts.select(destination, Some(&scope));
-        state.current_scope = (scope.kind != ScopeKind::Chat).then_some(scope);
-        state.reset_projection();
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
     }
 
     /// Switch to another local draft of this account.
     pub fn select_local_draft(&self, key: &DraftKey) {
-        let mut state = self.write_state();
-        if !state.drafts.is_active()
-            || !state.drafts.local_drafts().iter().any(|draft| &draft.key == key)
         {
-            return;
+            let mut state = self.write_state();
+            if !state.drafts.is_active()
+                || !state.drafts.local_drafts().iter().any(|draft| &draft.key == key)
+            {
+                return;
+            }
+            let Some(scope) = local_scope_for(key, &state.scope_options) else {
+                return;
+            };
+            state.cancel_before_submission();
+            state
+                .drafts
+                .select(key.destination.clone(), Some(&scope));
+            state.current_scope = (scope.kind != ScopeKind::Chat).then_some(scope);
+            state.reset_projection();
         }
-        let Some(scope) = local_scope_for(key, &state.scope_options) else {
-            return;
-        };
-        state.cancel_before_submission();
-        state
-            .drafts
-            .select(key.destination.clone(), Some(&scope));
-        state.current_scope = (scope.kind != ScopeKind::Chat).then_some(scope);
-        state.reset_projection();
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
     }
 
     // MARK: - Helpers
@@ -839,12 +952,15 @@ impl CopilotStore {
             },
         });
         let selection = state.selection_key();
+        // 归属失配时会换选草稿：记一笔，锁外补投递落盘（UX-109c）。
+        let mut activated = false;
         if let Some(id) = selection.session_id().map(str::to_string) {
             if selection.kind.is_some() {
                 let scope = state.selected_session().and_then(|session| session.business_scope());
                 let matches = scope.as_ref().map(|scope| selection.matches(scope)) == Some(true);
                 if !matches {
                     state.activate(DraftDestination::Session(id), None);
+                    activated = true;
                     state.set_error("会话归属已变化或暂时无法确认，原稿已保留，请重新选择会话。");
                 } else if let Some(scope) = scope {
                     state.current_scope = (scope.kind != ScopeKind::Chat).then_some(scope);
@@ -853,6 +969,9 @@ impl CopilotStore {
         }
         drop(state);
         self.emit(StoreEvent::Sessions);
+        if activated {
+            self.flush_drafts_after_mutation();
+        }
     }
 
     /// Synchronous half of [`CopilotStore::select_session`]: switch the
@@ -862,16 +981,19 @@ impl CopilotStore {
         if session_id.is_empty() {
             return false;
         }
-        let mut state = self.write_state();
-        if !state.drafts.is_active() {
-            return false;
+        {
+            let mut state = self.write_state();
+            if !state.drafts.is_active() {
+                return false;
+            }
+            if state.selection_key().session_id() == Some(session_id) && state.is_streaming() {
+                return false;
+            }
+            state.activate(DraftDestination::Session(session_id.to_string()), None);
+            state.is_loading_history = true;
         }
-        if state.selection_key().session_id() == Some(session_id) && state.is_streaming() {
-            return false;
-        }
-        state.activate(DraftDestination::Session(session_id.to_string()), None);
-        state.is_loading_history = true;
-        drop(state);
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         self.emit(StoreEvent::Messages);
         true
     }
@@ -889,19 +1011,40 @@ impl CopilotStore {
         if !self.sessions().iter().any(|session| session.session_id == session_id) {
             self.refresh_sessions(true).await;
         }
-        let expected = {
+        let (expected, still_selected, entry_key) = {
             let state = self.read_state();
-            state
-                .selected_session()
-                .and_then(|session| session.business_scope())
+            let key = state.selection_key();
+            let still = key.session_id() == Some(session_id);
+            (
+                state
+                    .selected_session()
+                    .and_then(|session| session.business_scope()),
+                still,
+                key,
+            )
         };
+        // 陈旧请求（期间用户又切了别的会话）：整条丢弃——不改选中、不清 is_loading_history
+        // （review/UX-253 中-1，UX-253b）。
+        if !still_selected {
+            return;
+        }
         let Some(expected) = expected else {
+            // 无论有没有旧错都要发一次事件：清掉 is_loading_history 后 UI 必须重跑
+            // refresh，否则「正在加载历史…」占位会一直停着（review/UX-252 低-1，UX-252b）。
             let mut state = self.write_state();
+            // 读锁到写锁之间可能又被切走：比整 key（同 session 的归属也可能刚被确认 →
+            // 换 key），只清自己的（review/UX-253b 低-1 / UX-253c 低-1）。
+            if state.selection_key() != entry_key {
+                return;
+            }
             state.is_loading_history = false;
             if state.error_message().is_none() {
                 let message = state.set_error("未能确认会话归属，请刷新列表后重新选择。");
                 drop(state);
                 self.emit(StoreEvent::Error(message));
+            } else {
+                drop(state);
+                self.emit(StoreEvent::Messages);
             }
             return;
         };
@@ -915,10 +1058,25 @@ impl CopilotStore {
             state.runs.project(&key).history_request = request;
             (request, key)
         };
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         let rows = match self.api.fetch_history(session_id, 200, None).await {
             Ok(rows) => rows,
             Err(error) => {
                 let mut state = self.write_state();
+                // 陈旧响应（期间又切了会话）：丢弃，别清当前选择的 loading（UX-253b）。
+                if state.selection_key() != key {
+                    return;
+                }
+                // 同一会话被重选（两颗请求在途）：旧响应失败也别清 loading / 别报错，
+                // 等最新那次收尾（UX-253d，review/UX-253c 中-1）。
+                if state
+                    .runs
+                    .get(&key)
+                    .is_some_and(|runtime| runtime.history_request != request)
+                {
+                    return;
+                }
                 state.is_loading_history = false;
                 let message = state.set_error(error.to_string());
                 drop(state);
@@ -928,6 +1086,20 @@ impl CopilotStore {
         };
         let applied = {
             let mut state = self.write_state();
+            // 陈旧响应：期间又切了会话（selection_key 已变）→ 整条丢弃，别清当前选择的
+            // is_loading_history，也别把消息写进别的会话（UX-253b，review/UX-253 中-1）。
+            if state.selection_key() != key {
+                return;
+            }
+            // 同一会话被重选/双击（两颗请求在途，history_request 已前进）：等最新那次收尾再清
+            // loading，别被先到的旧响应清掉——否则占位还在、按钮却已恢复可发（UX-253c）。
+            if state
+                .runs
+                .get(&key)
+                .is_some_and(|runtime| runtime.history_request != request)
+            {
+                return;
+            }
             state.is_loading_history = false;
             // The scope may have changed while the history was in flight; a
             // same-named contract is not the original case.
@@ -1086,6 +1258,8 @@ impl CopilotStore {
                     state.drafts.discard_session(session_id);
                     active
                 };
+                // 锁外补投递落盘（UX-109c）
+                self.flush_drafts_after_mutation();
                 self.emit(StoreEvent::Sessions);
                 if was_active {
                     self.emit(StoreEvent::Messages);
@@ -1364,9 +1538,16 @@ impl CopilotStore {
             }
         };
         self.write_state().is_compacting = true;
+        // 通知 UI 进入「正在压缩上下文…」（对齐 Apple isCompacting，UX-254）：锁外发一次
+        // Messages 让 composer 重跑 refresh_context。
+        self.emit(StoreEvent::Messages);
         let result = self.api.compact(&session_id).await;
         let mut state = self.write_state();
-        state.is_compacting = false;
+        // 只清自己的标志：用户可能已切到别的会话并开始了新的压缩，无条件清零会把
+        // 那个会话的「正在压缩上下文…」提前抹掉（review/UX-254 低-3）。
+        if state.selection_key().session_id() == Some(session_id.as_str()) {
+            state.is_compacting = false;
+        }
         match result {
             Ok(receipt) => {
                 if receipt.compacted {
@@ -1378,6 +1559,12 @@ impl CopilotStore {
                         if receipt.context_total_tokens.is_some() {
                             runtime.context_usage.1 = receipt.context_total_tokens;
                         }
+                        drop(state);
+                        self.emit(StoreEvent::Messages);
+                    } else {
+                        // 压缩完成但用户已切走：本分支不动 is_compacting（它属于另一个会话，
+                        // 切走时 reset_projection 已清；当前会话若有压缩在途更不能被清），
+                        // 只补一次幂等 Messages 刷新（UX-254/UX-254c）。
                         drop(state);
                         self.emit(StoreEvent::Messages);
                     }
@@ -1666,10 +1853,12 @@ impl CopilotStore {
     /// Full validation of one send intent. Reports the reason on the runtime.
     fn validate_intent(&self, intent: &SendIntent) -> bool {
         let mut state = self.write_state();
-        if !state.drafts.matches_owner(&intent.owner) {
-            return false;
-        }
         let result = (|| -> Result<(), String> {
+            // owner 失配也写可读原因：保证「校验失败必有本次的 error_message」，
+            // shell 不必靠文本比对猜哪条错是本次写的（UX-249e，review/UX-249d 中-1）。
+            if !state.drafts.matches_owner(&intent.owner) {
+                return Err("草稿已变化，请重新预览。".to_string());
+            }
             let draft = state.drafts.current();
             if intent.revision != draft.revision {
                 return Err("草稿已更改，请重新确认。".to_string());
@@ -1806,17 +1995,21 @@ impl CopilotStore {
 
     /// Put an unconfirmed send back into an empty editor.
     pub fn restore_send(&self, id: &str, owner: &DraftOwner) {
-        let mut state = self.write_state();
-        if !state.drafts.matches_owner(owner) {
-            return;
+        {
+            let mut state = self.write_state();
+            if !state.drafts.matches_owner(owner) {
+                return;
+            }
+            if !state.drafts.current().is_empty() {
+                let message = state.set_error("输入框已有新稿，请先处理新稿，再恢复上一稿。");
+                drop(state);
+                self.emit(StoreEvent::Error(message));
+                return;
+            }
+            state.drafts.recover(id);
         }
-        if !state.drafts.current().is_empty() {
-            let message = state.set_error("输入框已有新稿，请先处理新稿，再恢复上一稿。");
-            drop(state);
-            self.emit(StoreEvent::Error(message));
-            return;
-        }
-        state.drafts.recover(id);
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
     }
 
     /// Legacy entry point: send `text` on the selected session.
@@ -1919,6 +2112,8 @@ impl CopilotStore {
             }
             (generation, key, run_id, true)
         };
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         if !spawned {
             return;
         }
@@ -2100,6 +2295,8 @@ impl CopilotStore {
             let turn = state.active_run_token();
             (session_id, turn)
         };
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         let Some(session_id) = session_id else {
             self.write_state().is_steering = false;
             return false;
@@ -2252,6 +2449,8 @@ impl CopilotStore {
             state.drafts.stage(&snapshot);
             snapshot
         };
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         let result = self
             .api
             .submit_task(&snapshot.text(), "", &snapshot.scope)
@@ -2267,10 +2466,14 @@ impl CopilotStore {
                     let message = state.set_error("未确认后台任务是否提交，草稿已保留。请先核对任务列表。");
                     drop(state);
                     self.emit(StoreEvent::Error(message));
+                    // 锁外补投递落盘（UX-109c）
+                    self.flush_drafts_after_mutation();
                     return None;
                 }
                 state.drafts.finish(&snapshot, true);
                 drop(state);
+                // 锁外补投递落盘（UX-109c）
+                self.flush_drafts_after_mutation();
                 self.refresh_sessions(false).await;
                 Some(receipt)
             }
@@ -2279,6 +2482,8 @@ impl CopilotStore {
                 let message = state.set_error("未确认后台任务是否提交，草稿已保留。请先核对任务列表。");
                 drop(state);
                 self.emit(StoreEvent::Error(message));
+                // 锁外补投递落盘（UX-109c）
+                self.flush_drafts_after_mutation();
                 None
             }
         }
@@ -2420,33 +2625,46 @@ impl CopilotStore {
     /// Logout / account switch: seal drafts, drop subscriptions and state.
     /// Nothing is aborted on the server on the user's behalf.
     pub fn invalidate(&self) {
-        let mut state = self.write_state();
-        if !state.drafts.is_active() {
-            return;
+        // 锁内只清理，先把旧草稿本换成占位书：封存前的最后一次落盘放锁外（UX-109c）。
+        let mut previous = {
+            let mut state = self.write_state();
+            if !state.drafts.is_active() {
+                return;
+            }
+            state.stream_generation = state.stream_generation.wrapping_add(1);
+            if let Some(handle) = state.stream_abort.take() {
+                handle.abort();
+            }
+            state.runs.remove_where(|_| true);
+            state.current_scope = None;
+            state.sessions.clear();
+            state.scope_options.clear();
+            state.skills.clear();
+            state.usage = None;
+            state.backends.clear();
+            state.selected_agents.clear();
+            state.selected_backend = None;
+            state.selected_model = None;
+            state.selected_thinking_level.clear();
+            state.background = None;
+            state.is_loading_history = false;
+            state.is_loading_older = false;
+            state.is_compacting = false;
+            state.is_steering = false;
+            state.folder_cache.clear();
+            state.folder_requests.clear();
+            std::mem::replace(
+                &mut state.drafts,
+                DraftBook::new(AccountNamespace::temporary(), None),
+            )
+        };
+        // 旧书最后落盘在 flush_gate 内、锁外执行，随后封存并放回（UX-109c）。
+        {
+            let _gate = self.flush_gate.lock().unwrap_or_else(|error| error.into_inner());
+            previous.flush();
         }
-        state.stream_generation = state.stream_generation.wrapping_add(1);
-        if let Some(handle) = state.stream_abort.take() {
-            handle.abort();
-        }
-        state.runs.remove_where(|_| true);
-        state.drafts.invalidate();
-        state.current_scope = None;
-        state.sessions.clear();
-        state.scope_options.clear();
-        state.skills.clear();
-        state.usage = None;
-        state.backends.clear();
-        state.selected_agents.clear();
-        state.selected_backend = None;
-        state.selected_model = None;
-        state.selected_thinking_level.clear();
-        state.background = None;
-        state.is_loading_history = false;
-        state.is_loading_older = false;
-        state.is_compacting = false;
-        state.is_steering = false;
-        state.folder_cache.clear();
-        state.folder_requests.clear();
+        previous.invalidate();
+        self.write_state().drafts = previous;
     }
 }
 
@@ -2613,6 +2831,8 @@ impl CopilotStore {
                     runs.release(&key, &run_id);
                     submitted
                 };
+                // 锁外补投递落盘（UX-109c）
+                self.flush_drafts_after_mutation();
                 let _ = submitted;
                 self.emit(StoreEvent::Error(message));
                 self.emit(StoreEvent::Messages);
@@ -2737,6 +2957,8 @@ impl CopilotStore {
                 }
                 bound
             };
+            // 锁外补投递落盘（UX-109c）
+            self.flush_drafts_after_mutation();
             match bound {
                 Some(bound_key) => {
                     self.emit(StoreEvent::Sessions);
@@ -3284,6 +3506,8 @@ impl CopilotStore {
                     run.receipts.clear();
                 }
             }
+            // 锁外补投递落盘（UX-109c）
+            self.flush_drafts_after_mutation();
             if no_missing {
                 self.complete_answer(key, run_id);
             }
@@ -3622,6 +3846,8 @@ impl CopilotStore {
             }
             state.runs.release(key, run_id);
         }
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
         if let Some(runtime) = {
             let state = self.read_state();
             state.runs.get(key).cloned()
@@ -3713,6 +3939,8 @@ impl CopilotStore {
         drop(state);
         self.emit(StoreEvent::Messages);
         self.emit(StoreEvent::StreamFinished);
+        // 锁外补投递落盘（UX-109c）
+        self.flush_drafts_after_mutation();
     }
 }
 
@@ -3810,6 +4038,10 @@ mod tests {
     struct MockInner {
         sessions: Mutex<Vec<AgentSession>>,
         history: Mutex<HashMap<String, Vec<AgentHistoryMessage>>>,
+        /// 每次 fetch_history 依次弹出一个 gate 并等待它被 notify（模拟慢响应/并发在途，UX-253c）。
+        history_gates: Mutex<std::collections::VecDeque<Arc<tokio::sync::Notify>>>,
+        /// 每次 compact 依次弹出一个 gate 并等待 notify（模拟压缩在途，UX-254b）。
+        compact_gates: Mutex<std::collections::VecDeque<Arc<tokio::sync::Notify>>>,
         approvals: Mutex<Vec<PendingApproval>>,
         questions: Mutex<Vec<PendingQuestion>>,
         sent: Mutex<Vec<SentCall>>,
@@ -3832,6 +4064,8 @@ mod tests {
             Self {
                 sessions: Mutex::new(Vec::new()),
                 history: Mutex::new(HashMap::new()),
+                history_gates: Mutex::new(std::collections::VecDeque::new()),
+                compact_gates: Mutex::new(std::collections::VecDeque::new()),
                 approvals: Mutex::new(Vec::new()),
                 questions: Mutex::new(Vec::new()),
                 sent: Mutex::new(Vec::new()),
@@ -3958,6 +4192,10 @@ mod tests {
             _before_id: Option<i64>,
         ) -> BoxFuture<'a, Result<Vec<AgentHistoryMessage>, FachuanError>> {
             Box::pin(async move {
+                let gate = self.inner.history_gates.lock().unwrap().pop_front();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
                 Ok(self
                     .inner
                     .history
@@ -3984,7 +4222,11 @@ mod tests {
             &'a self,
             _session_id: &'a str,
         ) -> BoxFuture<'a, Result<CompactReceipt, FachuanError>> {
-            Box::pin(async {
+            Box::pin(async move {
+                let gate = self.inner.compact_gates.lock().unwrap().pop_front();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
                 Ok(CompactReceipt {
                     compacted: true,
                     ..Default::default()
@@ -4823,6 +5065,533 @@ mod tests {
         store.start_draft(SessionScope::chat());
         assert_eq!(store.local_drafts().len(), 1);
     }
+
+    /// pick_mention 的拒绝分支必须留下可读 error_message（UX-243，review/UX-242 低-1/低-2）。
+    #[tokio::test]
+    async fn pick_mention_rejections_always_leave_an_error_message() {
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        let case_scope = SessionScope {
+            kind: crate::ScopeKind::Case,
+            ref_id: Some(21),
+            title: "虚构案件".into(),
+        };
+        store.start_draft(case_scope.clone());
+        let candidate = MentionCandidate {
+            kind: "case".into(),
+            ref_id: Some(21),
+            label: "虚构案件".into(),
+            sublabel: None,
+            subpath: Some(".".into()),
+            owner_kind: "case".into(),
+            owner_id: 21,
+        };
+
+        // 1. 成功路径：合法候选真的加进去，且不留错误。
+        let owner = store.draft_owner();
+        assert!(store.pick_mention(candidate.clone(), &owner));
+        assert_eq!(store.pending_mentions().len(), 1);
+        assert!(store.error_message().is_none());
+
+        // 2. 陈旧 owner：拒绝且给出提示（不再静默）。
+        store.start_draft(case_scope.clone());
+        assert!(!store.pick_mention(candidate.clone(), &owner));
+        assert_eq!(store.pending_mentions().len(), 0);
+        let message = store.error_message().expect("陈旧 owner 必须有提示");
+        assert!(message.contains("草稿已变化"), "{}", message);
+
+        // 3. 归属未确认（begin_selection 切到 kind=None 的会话选位，owner 取切换后的当前值，
+        //    才能绕过 matches_owner 直达 is_scope_confirmed 分支）：同样要有提示。
+        assert!(store.begin_selection("s-unknown"));
+        let owner = store.draft_owner();
+        assert!(!store.pick_mention(candidate.clone(), &owner));
+        let message = store.error_message().expect("归属未确认必须有提示");
+        assert!(message.contains("尚未确认当前归属"), "{}", message);
+    }
+
+    /// 陈旧 finish_selection（期间又切了会话）必须整条丢弃：不抢回选中、不清当前 loading（UX-253b，review/UX-253 中-1）。
+    #[tokio::test]
+    async fn stale_finish_selection_does_not_steal_selection_or_clear_loading() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().extend([
+            AgentSession {
+                session_id: "s-1".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+            AgentSession {
+                session_id: "s-2".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+        ]);
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        assert!(store.begin_selection("s-2"));
+        assert_eq!(store.active_session_id().as_deref(), Some("s-2"));
+        assert!(store.is_loading_history(), "前提：s-2 正在加载历史");
+        let _ = drain(&rx);
+        // 旧请求迟到：应被整条丢弃。
+        store.finish_selection("s-1").await;
+        assert_eq!(
+            store.active_session_id().as_deref(),
+            Some("s-2"),
+            "陈旧请求不得把选中抢回 s-1"
+        );
+        assert!(
+            store.is_loading_history(),
+            "陈旧请求不得清掉 s-2 的加载标志"
+        );
+        let events = drain(&rx);
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "陈旧请求不应发出任何 Messages 事件: {events:?}"
+        );
+    }
+
+    /// 同一会话被重选（两颗请求在途）：先到的旧响应不得清掉 is_loading_history（UX-253c，review/UX-253b 中-1）。
+    #[tokio::test]
+    async fn earlier_finish_selection_for_reselected_session_keeps_loading() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        // 两个 gate：让两颗 finish_selection 都挂在 fetch_history 上，模拟「两次请求在途」。
+        let gate1 = Arc::new(tokio::sync::Notify::new());
+        let gate2 = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut gates = mock.inner.history_gates.lock().unwrap();
+            gates.push_back(gate1.clone());
+            gates.push_back(gate2.clone());
+        }
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        // 连点同一会话两次。
+        assert!(store.begin_selection("s-1"));
+        assert!(store.begin_selection("s-1"));
+        assert!(store.is_loading_history());
+        let _ = drain(&rx);
+
+        let store1 = store.clone();
+        let first = tokio::spawn(async move { store1.finish_selection("s-1").await });
+        let store2 = store.clone();
+        let second = tokio::spawn(async move { store2.finish_selection("s-1").await });
+        // 等两个任务都推进到 fetch_history 的 gate 上（gate 队列被弹空）。
+        for _ in 0..20 {
+            if mock.inner.history_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            mock.inner.history_gates.lock().unwrap().is_empty(),
+            "两颗请求都必须已进入 fetch_history"
+        );
+
+        // 先放行「旧响应」（request 较旧，history_request 已被后来的请求推到更新）。
+        gate1.notify_one();
+        first.await.unwrap();
+        assert!(
+            store.is_loading_history(),
+            "旧响应不得清掉同一会话重选后的 loading 标志"
+        );
+        assert!(
+            drain(&rx).is_empty(),
+            "陈旧响应不应发任何事件（review/UX-253c 低-2）"
+        );
+
+        // 再放行最新请求：这时才清 loading 并落消息。
+        gate2.notify_one();
+        second.await.unwrap();
+        assert!(!store.is_loading_history(), "最新请求收尾后应清 loading");
+    }
+
+    /// 无归属时 finish_selection 的清标志分支：无论有无旧错都要发一次事件，否则加载占位停住（UX-252c，review/UX-252b 低-1）。
+    #[tokio::test]
+    async fn finish_selection_without_scope_always_emits_after_clearing_loading() {
+        // 1) 已有旧错：清 is_loading_history 后发 Messages（不再补新错）。
+        // 会话必须在列表里但 business_scope() 为 None（origin=chat 却带 case_id），才会跳过
+        // 开头的 refresh_sessions（否则 refresh_sessions 会把不在列表里的 runtime 连旧错一起删掉）。
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-bad".into(),
+            origin: Some("chat".into()),
+            case_id: Some(5),
+            ..Default::default()
+        });
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.load_sessions().await;
+        // 构造前提：会话在列表里但无业务归属（否则会走 fetch_history 路径或 refresh_sessions 删 runtime）。
+        assert!(
+            store.sessions()[0].business_scope().is_none(),
+            "构造前提：在列表里但无归属"
+        );
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-bad"));
+        assert!(store.is_loading_history());
+        // 旧错写在「切换后」的 runtime 上（begin_selection 会 reset_projection 换新 key）。
+        store.set_error_message(Some("旧错"));
+        let _ = drain(&rx);
+        store.finish_selection("s-bad").await;
+        assert!(!store.is_loading_history(), "必须清掉加载标志");
+        let events = drain(&rx);
+        assert!(
+            events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "已有旧错时也要发事件让 UI 重跑 refresh: {events:?}"
+        );
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Error(_))),
+            "已有旧错时不该再补新错: {events:?}"
+        );
+        assert_eq!(store.error_message().as_deref(), Some("旧错"));
+
+        // 2) 没有旧错：写一条可读错误并发 Error。
+        let mock = MockApi::new();
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-unknown"));
+        assert!(store.is_loading_history());
+        let _ = drain(&rx);
+        store.finish_selection("s-unknown").await;
+        assert!(!store.is_loading_history());
+        let events = drain(&rx);
+        assert!(
+            events.iter().any(|event| matches!(event, StoreEvent::Error(_))),
+            "没有旧错时应补 Error 事件: {events:?}"
+        );
+        // 两分支互斥：无旧错时只发 Error，不该同时发 Messages（review/UX-252c 低-2）。
+        assert!(
+            !events.iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "无旧错时只该发 Error: {events:?}"
+        );
+        assert!(store
+            .error_message()
+            .is_some_and(|message| message.contains("未能确认会话归属")));
+    }
+
+    /// 压缩进入/退出各发一次 Messages，is_compacting 随之翻转（UX-254b，review/UX-254 低-2）。
+    #[tokio::test]
+    async fn compact_emits_messages_on_enter_and_exit() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().push(AgentSession {
+            session_id: "s-1".into(),
+            origin: Some("chat".into()),
+            ..Default::default()
+        });
+        let gate = Arc::new(tokio::sync::Notify::new());
+        mock.inner.compact_gates.lock().unwrap().push_back(gate.clone());
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        let _ = drain(&rx);
+        let store_for_task = store.clone();
+        let task = tokio::spawn(async move { store_for_task.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().is_empty(),
+            "任务必须已进入 compact()（gate 已被弹出）"
+        );
+        assert!(store.is_compacting(), "压缩在途时应为 true");
+        assert!(
+            drain(&rx).iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "进入压缩要发 Messages 让 UI 显示「正在压缩上下文…」"
+        );
+        gate.notify_one();
+        task.await.unwrap();
+        assert!(!store.is_compacting(), "压缩结束应清标志");
+        assert!(
+            drain(&rx).iter().any(|event| matches!(event, StoreEvent::Messages)),
+            "退出压缩也要发 Messages 让 UI 恢复"
+        );
+    }
+
+    /// 压缩别的会话完成时不得清掉当前会话的 is_compacting（UX-254b，review/UX-254 低-3）。
+    #[tokio::test]
+    async fn compact_completion_of_other_session_keeps_current_compacting() {
+        let mock = MockApi::new();
+        mock.inner.sessions.lock().unwrap().extend([
+            AgentSession {
+                session_id: "s-1".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+            AgentSession {
+                session_id: "s-2".into(),
+                origin: Some("chat".into()),
+                ..Default::default()
+            },
+        ]);
+        let gate_a = Arc::new(tokio::sync::Notify::new());
+        let gate_b = Arc::new(tokio::sync::Notify::new());
+        {
+            let mut gates = mock.inner.compact_gates.lock().unwrap();
+            gates.push_back(gate_a.clone());
+            gates.push_back(gate_b.clone());
+        }
+        let (tx, rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock.clone(), tx);
+        store.load_sessions().await;
+        store.start_draft(SessionScope::chat());
+        assert!(store.begin_selection("s-1"));
+        let _ = drain(&rx);
+        let store_a = store.clone();
+        let task_a = tokio::spawn(async move { store_a.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().len() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().len() == 1,
+            "s-1 的 compact 必须已弹出第一个 gate"
+        );
+        assert!(store.is_compacting());
+
+        // 切到 s-2 并开始压缩 s-2（begin_selection 的 reset_projection 会清掉 s-1 的压缩标志）。
+        assert!(store.begin_selection("s-2"));
+        let _ = drain(&rx);
+        let store_b = store.clone();
+        let task_b = tokio::spawn(async move { store_b.compact().await });
+        for _ in 0..20 {
+            if mock.inner.compact_gates.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            mock.inner.compact_gates.lock().unwrap().is_empty(),
+            "s-2 的 compact 必须已弹出第二个 gate"
+        );
+        assert!(store.is_compacting(), "s-2 压缩在途");
+
+        // 旧的 s-1 压缩此刻返回：不能清掉 s-2 的「压缩中」。
+        gate_a.notify_one();
+        task_a.await.unwrap();
+        assert!(
+            store.is_compacting(),
+            "别的会话的压缩完成不得清当前会话的 is_compacting"
+        );
+        gate_b.notify_one();
+        task_b.await.unwrap();
+        assert!(!store.is_compacting(), "s-2 自己完成才清");
+    }
+
+    /// 内存草稿存储：不碰真实文件与密钥环，只记最后一次写入内容（UX-109 单测用）。
+    #[derive(Default)]
+    struct MemoryDraftStorage {
+        files: Mutex<Vec<(String, Vec<u8>)>>,
+        writes: Mutex<usize>,
+    }
+
+    impl MemoryDraftStorage {
+        fn bytes(&self, account: &AccountNamespace) -> Option<Vec<u8>> {
+            self.files
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(id, _)| id == account.identifier())
+                .map(|(_, bytes)| bytes.clone())
+        }
+
+        fn writes(&self) -> usize {
+            *self.writes.lock().unwrap()
+        }
+    }
+
+    impl crate::draft_storage::DraftStorage for MemoryDraftStorage {
+        fn read(
+            &self,
+            account: &AccountNamespace,
+        ) -> Result<Option<Vec<u8>>, crate::draft_storage::DraftStorageError> {
+            Ok(self.bytes(account))
+        }
+
+        fn write(
+            &self,
+            data: &[u8],
+            account: &AccountNamespace,
+        ) -> Result<(), crate::draft_storage::DraftStorageError> {
+            let mut files = self.files.lock().unwrap();
+            files.retain(|(id, _)| id != account.identifier());
+            files.push((account.identifier().to_string(), data.to_vec()));
+            *self.writes.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn flush_drafts_runs_outside_lock_and_keeps_latest_text() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::with_account(mock, tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("第一稿", &owner);
+        let job = store.begin_flush_drafts().expect("有脏数据就应出落盘任务");
+        // 任务尚未执行时就改了新文本：epoch 前进，旧快照必须整条丢弃。
+        store.set_draft_text("第二稿", &owner);
+        let before = storage.bytes(&account);
+        assert!(job.run(), "过期快照按 latest-wins 跳过，仍算成功");
+        assert_eq!(
+            storage.bytes(&account),
+            before,
+            "过期快照不得写盘"
+        );
+        store.flush_drafts();
+        let raw = String::from_utf8(storage.bytes(&account).expect("新稿已落盘")).expect("utf8");
+        assert!(raw.contains("第二稿"));
+        assert!(!raw.contains("第一稿"));
+    }
+
+    /// 换账号前必须把旧书的脏草稿刷到旧账号存档（UX-109b/109d 不变量）。
+    #[tokio::test]
+    async fn configure_account_flushes_previous_account_before_switching() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account_a = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let account_b = AccountNamespace::new("https://demo.example.test/api/v1", Some(10), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account_a.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("旧账号草稿", &owner);
+        store.configure_account(account_b, Some(storage.clone()));
+        let raw =
+            String::from_utf8(storage.bytes(&account_a).expect("旧账号草稿已落盘")).expect("utf8");
+        assert!(raw.contains("旧账号草稿"), "换账号前旧书必须先落盘");
+    }
+
+    /// 变更方法只 mark_dirty，Store 在释放写锁后补投递落盘：不显式调 `flush_drafts`
+    /// 也能落盘，且不会在写锁内取读锁死锁（UX-109c 不变量）。
+    #[tokio::test]
+    async fn mutation_flushes_outside_lock_without_deadlock() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("锁外补投递的草稿", &owner);
+        // 单测未绑定 runtime：补投递同步执行，断言才有确定性。
+        assert!(store.begin_selection("s-1"));
+        let raw = String::from_utf8(storage.bytes(&account).expect("不显式 flush_drafts 也应已落盘"))
+            .expect("utf8");
+        assert!(raw.contains("锁外补投递的草稿"), "变更后必须由 Store 在锁外补投递落盘");
+    }
+
+    /// 登出封存前，旧草稿本必须在锁外先落最后一次盘（UX-109c 不变量）。
+    #[tokio::test]
+    async fn invalidate_flushes_previous_book_before_sealing() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("登出前的草稿", &owner);
+        store.invalidate();
+        let raw = String::from_utf8(storage.bytes(&account).expect("封存前旧书必须已落盘"))
+            .expect("utf8");
+        assert!(raw.contains("登出前的草稿"), "封存前的最后落盘不得丢失");
+        assert!(store.draft().text.is_empty(), "封存后的草稿本已清空");
+    }
+
+    /// 同 epoch 的第二份快照在首份写成功后应跳过，不再重复写盘（UX-109c review 低-3）。
+    #[tokio::test]
+    async fn second_flush_job_for_same_epoch_skips_when_not_dirty() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("只该写一次", &owner);
+        // 两次快照取自同一脏状态（同 epoch）：模拟 core 补投递 + shell 单飞各投一份。
+        let first = store.begin_flush_drafts().expect("第一份");
+        let second = store.begin_flush_drafts().expect("第二份");
+        let before = storage.writes();
+        assert!(first.run());
+        assert_eq!(storage.writes(), before + 1, "第一份快照应写入");
+        assert!(second.run(), "已不脏的同 epoch 快照跳过仍算成功");
+        assert_eq!(storage.writes(), before + 1, "第二份快照不得重复写盘");
+    }
+
+    /// 同账号重复认证：新书必须读到旧书最后一次落盘的最新存档（UX-109b/109d 不变量）。
+    #[tokio::test]
+    async fn configure_account_repeat_same_account_reads_latest_archive() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("第一版", &owner);
+        store.flush_drafts();
+        // 第二版故意不落盘：只有「先刷旧书、再 new 新书」的顺序才能让新书读到第二版
+        //（先换书再刷旧书时，DraftBook::new 读盘看到的仍是第一版，UX-109e）。
+        store.set_draft_text("第二版", &owner);
+        store.configure_account(account.clone(), Some(storage.clone()));
+        // 新书自带一条全新的当前空草稿，存档里的旧草稿以「其他本地草稿」形式恢复。
+        let restored = store.local_drafts();
+        assert_eq!(restored.len(), 1, "存档草稿应恢复为可选草稿");
+        assert_eq!(restored[0].text, "第二版", "必须是最新存档而非首版");
+    }
+
+    /// 换账号后在途旧 book 的落盘 job 不得改写旧账号文件（UX-109e）。
+    #[tokio::test]
+    async fn stale_flush_job_after_account_switch_does_not_write() {
+        let storage = Arc::new(MemoryDraftStorage::default());
+        let account_a = AccountNamespace::new("https://demo.example.test/api/v1", Some(9), None);
+        let account_b = AccountNamespace::new("https://demo.example.test/api/v1", Some(10), None);
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store =
+            CopilotStore::with_account(MockApi::new(), tx, account_a.clone(), Some(storage.clone()));
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("A 账号旧稿", &owner);
+        // 旧 job 快照 = "A 账号旧稿"；随后把 A 稿改成新内容再让 configure_account 落盘，
+        // 这样「旧 job 若落盘」会把文件从新内容回退成旧稿，字节对比断言才有区分力（UX-110f）。
+        let job = store.begin_flush_drafts().expect("有脏数据");
+        store.set_draft_text("A 账号终稿", &owner);
+        store.configure_account(account_b.clone(), Some(storage.clone()));
+        let after_switch = storage
+            .bytes(&account_a)
+            .expect("configure_account 已把 A 的脏数据落盘");
+        let after_raw = String::from_utf8(after_switch.clone()).expect("utf8");
+        assert!(after_raw.contains("A 账号终稿"), "configure 应落盘最新稿");
+        assert!(!after_raw.contains("A 账号旧稿"), "旧 job 快照不应覆盖终稿");
+        assert!(job.run(), "过期 job 跳过仍算成功");
+        assert_eq!(
+            storage.bytes(&account_a),
+            Some(after_switch),
+            "换账号后的旧 job 不得再写旧账号文件"
+        );
+    }
+
     #[tokio::test]
     async fn local_draft_send_creates_session_binds_key_and_clears_editor() {
         let mock = MockApi::new();
@@ -4865,6 +5634,30 @@ mod tests {
         store.set_draft_text("   ", &owner);
         let intent = store.intent(Some(SendMode::Message));
         assert!(!store.submit_send(intent));
+    }
+
+    /// 同一无效 intent 重复提交：每次都保留本次真实拒绝原因，不退化成兜底文案（UX-249e）。
+    #[tokio::test]
+    async fn repeated_invalid_submit_keeps_the_real_reason() {
+        let mock = MockApi::new();
+        let (tx, _rx) = async_channel::unbounded::<StoreEvent>();
+        let store = CopilotStore::new(mock, tx);
+        store.start_draft(SessionScope::chat());
+        let owner = store.draft_owner();
+        store.set_draft_text("正文含 [当前业务：本委托“虚构” contract_id=1]", &owner);
+        for attempt in 0..2 {
+            let intent = store.intent(Some(SendMode::Message));
+            assert!(!store.submit_send(intent), "attempt {attempt}");
+            let error = store.error_message().expect("必须留错误");
+            assert!(error.contains("引用或归属标记"), "attempt {attempt}: {error}");
+        }
+        // 陈旧 owner 拒绝也要写原因（以前这一支不设 error，shell 只能弹旧错或兜底）。
+        let stale_intent = store.intent(Some(SendMode::Message));
+        store.start_draft(SessionScope::chat());
+        store.set_draft_text("新稿", &store.draft_owner());
+        assert!(!store.submit_send(stale_intent));
+        let error = store.error_message().expect("陈旧 owner 也必须有原因");
+        assert!(error.contains("草稿已变化"), "{error}");
     }
 
     #[tokio::test]

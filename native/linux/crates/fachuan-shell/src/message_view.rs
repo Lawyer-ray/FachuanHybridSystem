@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fachuan_core::markdown::{
-    inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv, MarkdownBlock,
+    first_changed_block, inline_to_pango_markup, is_safe_link_href, parse_blocks, table_to_tsv,
+    MarkdownBlock,
 };
 use fachuan_core::{
     smooth_stream, Citation, CopilotMessage, MessageRole, PendingApproval, PendingQuestion,
@@ -34,6 +35,8 @@ pub struct MessageCallbacks {
     pub on_notice: Rc<dyn Fn(String)>,
     pub on_open_approval_window: Rc<dyn Fn(PendingApproval)>,
     pub on_open_question_window: Rc<dyn Fn(PendingQuestion)>,
+    /// 空态快捷卡点击（参数为要插入/发送的提示词，对齐 Apple `quickPrompt`，UX-251）。
+    pub on_quick_prompt: Rc<dyn Fn(String)>,
 }
 
 struct Countdown {
@@ -61,6 +64,8 @@ struct AssistantLiveHandles {
     marks_label: gtk4::Label,
     actions_box: gtk4::Box,
     rendered_text: RefCell<String>,
+    /// 上一次渲染出的块序列，供块级增量渲染计算可复用前缀（UX-113）。
+    rendered_blocks: RefCell<Vec<MarkdownBlock>>,
     target_text: RefCell<String>,
     rendered_thinking: RefCell<String>,
     citations: RefCell<Vec<Citation>>,
@@ -90,6 +95,8 @@ pub struct MessageList {
     ctx: Arc<AppContext>,
     callbacks: MessageCallbacks,
     context_key: RefCell<String>,
+    /// 空态占位当前是「加载历史」还是「空态」（切两者时要重建 empty_holder，UX-252）。
+    empty_mode: RefCell<String>,
     load_more_digest: RefCell<String>,
     rows: RefCell<Vec<RenderedRow>>,
     pending_rows: RefCell<Vec<RenderedPending>>,
@@ -213,6 +220,7 @@ impl MessageList {
             ctx,
             callbacks,
             context_key: RefCell::new(String::new()),
+            empty_mode: RefCell::new(String::new()),
             load_more_digest: RefCell::new(String::new()),
             rows: RefCell::new(Vec::new()),
             pending_rows: RefCell::new(Vec::new()),
@@ -260,6 +268,7 @@ impl MessageList {
                 .collect()
         };
 
+        // 快捷卡按 scope 分组：把 scope 也放进空态重建键，切归属时卡片跟着换（UX-251）。
         let ctx_key = format!(
             "{}|{}|{}",
             if draft_mode { "draft" } else { "chat" },
@@ -280,16 +289,29 @@ impl MessageList {
             self.clear_all_rows();
             clear_box(&self.load_more_holder);
             self.load_more_digest.replace(String::new());
-            if self.empty_holder.first_child().is_none() || session_switched {
+            // 首次选会话加载历史时显示「正在加载历史…」而不是空态（对标 Apple
+            // `isLoadingHistory && messages.isEmpty`，UX-252）。此处已在 show_empty 分支内，
+            // 非草稿时 messages/approvals/questions 必为空，无需再传（review/UX-252 低-4）。
+            let show_loading = shows_loading_history(draft_mode, store.is_loading_history());
+            let mode_key = if show_loading { "loading" } else { "empty" };
+            let mode_changed = *self.empty_mode.borrow() != mode_key;
+            if self.empty_holder.first_child().is_none() || session_switched || mode_changed {
                 clear_box(&self.empty_holder);
-                self.empty_holder
-                    .append(&self.empty_state(draft_mode, scope_label));
+                self.empty_mode.replace(mode_key.to_string());
+                if show_loading {
+                    self.empty_holder.append(&self.loading_history_state());
+                } else {
+                    self.empty_holder
+                        .append(&self.empty_state(draft_mode, scope_label));
+                }
             }
             self.empty_holder.set_visible(true);
             return;
         }
 
-        if self.empty_holder.is_visible() {
+        // 用 get_visible()（自身标志）：is_visible() 要求祖先全可见，Bot 页不在前台时会被误判，
+        // 导致空态占位没被清掉而与新消息并存（UX-227）。
+        if self.empty_holder.get_visible() {
             clear_box(&self.empty_holder);
             self.empty_holder.set_visible(false);
         }
@@ -542,11 +564,14 @@ impl MessageList {
             if next != current {
                 live.rendered_text.replace(next.clone());
                 let citations = live.citations.borrow().clone();
-                render_markdown_into(
+                let streaming_now = live.streaming.get();
+                let mut prev = live.rendered_blocks.borrow_mut();
+                render_markdown_blocks_incremental(
                     &live.content_box,
+                    &mut prev,
                     &next,
                     &citations,
-                    live.streaming.get(),
+                    streaming_now,
                     &on_notice,
                 );
             }
@@ -628,6 +653,24 @@ impl MessageList {
         }
     }
 
+    /// 首次加载会话历史时的占位（对标 Apple `ProgressView + "正在加载历史…"`，UX-252）。
+    fn loading_history_state(&self) -> gtk4::Widget {
+        let box_ = gtk4::Box::new(Orientation::Vertical, 8);
+        box_.set_halign(Align::Center);
+        box_.set_valign(Align::Center);
+        box_.set_vexpand(true);
+        box_.set_margin_top(80);
+        let spinner = gtk4::Spinner::new();
+        spinner.set_spinning(true);
+        // 不另设 a11y Label：相邻可见 Label「正在加载历史…」已承载语义，重复会让读屏连念两遍
+        // （review/UX-252 低-2；其余 3 处 Spinner 同样不设）。
+        let label = gtk4::Label::new(Some("正在加载历史…"));
+        label.add_css_class("dim-label");
+        box_.append(&spinner);
+        box_.append(&label);
+        box_.upcast()
+    }
+
     fn empty_state(&self, draft_mode: bool, scope_label: &str) -> gtk4::Widget {
         let box_ = gtk4::Box::new(Orientation::Vertical, 10);
         box_.set_halign(Align::Center);
@@ -651,6 +694,28 @@ impl MessageList {
         hint.set_justify(gtk4::Justification::Center);
         box_.append(&title_label);
         box_.append(&hint);
+        // 空态快捷卡（对齐 Apple QuickPromptCard，UX-251）：有业务归属时给 3 张本案/本委托卡，
+        // 否则给 2 张通用卡。点一下把提示词交给 bot_tab（空稿直接发，非空/后台模式只插入）。
+        let scope = self.ctx.store.selected_scope();
+        let cards: &[QuickPromptCard] = if scope.kind == fachuan_core::ScopeKind::Chat {
+            GENERAL_QUICK_PROMPTS
+        } else {
+            SCOPE_QUICK_PROMPTS
+        };
+        let grid = gtk4::Box::new(Orientation::Vertical, 6);
+        grid.set_halign(Align::Center);
+        grid.set_margin_top(8);
+        for card in cards {
+            let button = gtk4::Button::with_label(card.label);
+            button.add_css_class("flat");
+            button.set_tooltip_text(Some(card.prompt));
+            button.update_property(&[gtk4::accessible::Property::Label(card.label)]);
+            let on_prompt = self.callbacks.on_quick_prompt.clone();
+            let prompt = card.prompt.to_string();
+            button.connect_clicked(move |_| on_prompt(prompt.clone()));
+            grid.append(&button);
+        }
+        box_.append(&grid);
         box_.upcast()
     }
 
@@ -775,6 +840,7 @@ impl MessageList {
         } else {
             message.content.clone()
         };
+        let initial_blocks = parse_blocks(&initial_visible, message.streaming);
         render_markdown_into(
             &content_box,
             &initial_visible,
@@ -812,6 +878,7 @@ impl MessageList {
             marks_label,
             actions_box,
             rendered_text: RefCell::new(initial_visible),
+            rendered_blocks: RefCell::new(initial_blocks),
             target_text: RefCell::new(message.content.clone()),
             rendered_thinking: RefCell::new(message.thinking.clone()),
             citations: RefCell::new(message.citations.clone()),
@@ -833,14 +900,35 @@ impl MessageList {
             }
         }
 
-        let citations_changed = live.citations.borrow().len() != message.citations.len();
+        // 整段比较（Citation 已实现 PartialEq）：同长度换引用也算变化，chip 与块基线才会刷新（UX-221）。
+        let citations_changed = *live.citations.borrow() != message.citations;
         if citations_changed {
             live.citations.replace(message.citations.clone());
             self.fill_citations(&live.citations_box, &message.citations);
+            // 引用集变化会让已渲染块里的 `[Kn]` 是否算引用发生变化：清空块基线后，
+            // 下一次 tick/渲染 first_changed_block 得到 keep=0，全体块按新引用集重建、
+            // `[Kn]` 随之重解析（UX-113b）。
+            live.rendered_blocks.borrow_mut().clear();
         }
 
         let was_streaming = live.streaming.replace(message.streaming);
         live.target_text.replace(message.content.clone());
+
+        // 流式期间不逐字播报，只在「流式中 → 结束」这一刻播报完成/中断。
+        if let Some(text) =
+            fachuan_core::message_actions::MessageActions::streaming_completion_announcement(
+                was_streaming,
+                message.streaming,
+                message.failed,
+                message.truncated,
+            )
+        {
+            crate::a11y::announce_status(
+                &live.content_box,
+                text,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+        }
 
         if !message.streaming {
             // Stream settled: flush full final Markdown immediately.
@@ -856,6 +944,9 @@ impl MessageList {
                     false,
                     &self.callbacks.on_notice,
                 );
+                // 最终全量重建后同步块基准，避免后续增量 diff 错位（UX-113）。
+                live.rendered_blocks
+                    .replace(parse_blocks(&message.content, false));
             }
             clear_box(&live.actions_box);
             live.actions_box.append(&self.assistant_actions(message));
@@ -864,8 +955,10 @@ impl MessageList {
             // First delta arrives: render immediately so TTFT feels instant.
             let first = smooth_stream::next_visible(&message.content, "").to_string();
             live.rendered_text.replace(first.clone());
-            render_markdown_into(
+            let mut prev = live.rendered_blocks.borrow_mut();
+            render_markdown_blocks_incremental(
                 &live.content_box,
+                &mut prev,
                 &first,
                 &message.citations,
                 true,
@@ -953,6 +1046,8 @@ impl MessageList {
         menu_button.set_icon_name("view-more-symbolic");
         menu_button.add_css_class("flat");
         menu_button.set_tooltip_text(Some("回答操作"));
+        // 图标菜单按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+        menu_button.update_property(&[gtk4::accessible::Property::Label("回答操作")]);
         let popover = gtk4::Popover::new();
         let menu = gtk4::Box::new(Orientation::Vertical, 2);
         menu.set_margin_top(6);
@@ -1318,6 +1413,8 @@ impl MessageList {
 
         let reason_entry = gtk4::Entry::new();
         reason_entry.set_placeholder_text(Some("拒绝理由（可选）"));
+        // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+        reason_entry.update_property(&[gtk4::accessible::Property::Label("拒绝理由（可选）")]);
         reason_entry.set_hexpand(true);
         card.append(&reason_entry);
 
@@ -1474,6 +1571,8 @@ impl MessageList {
             let freeform = if spec.allow_freeform {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("自由输入"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("自由输入")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
@@ -1483,6 +1582,8 @@ impl MessageList {
             let comment = if spec.allow_comment {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("备注（可选）"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("备注（可选）")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
@@ -1561,6 +1662,76 @@ impl MessageList {
 
 // MARK: - Block Markdown renderer
 
+/// 单个 Markdown 块 → GTK widget（块级增量与全量构建共用，UX-113）。
+///
+/// 不变量：一个 `MarkdownBlock` 恰好产出一个 widget，增量渲染依赖这个一一对应。
+fn block_widget(
+    block: &MarkdownBlock,
+    known_opt: Option<&HashSet<i32>>,
+    citations: &[Citation],
+    on_notice: &Rc<dyn Fn(String)>,
+) -> gtk4::Widget {
+    match block {
+        MarkdownBlock::Heading { level, text } => {
+            let label = rich_label(text, known_opt, citations);
+            label.add_css_class(match *level {
+                1 => "md-h1",
+                2 => "md-h2",
+                3 => "md-h3",
+                _ => "md-h4",
+            });
+            label.upcast()
+        }
+        MarkdownBlock::Paragraph(para) => rich_label(para, known_opt, citations).upcast(),
+        MarkdownBlock::Quote(quote) => {
+            let box_ = gtk4::Box::new(Orientation::Vertical, 4);
+            box_.add_css_class("md-quote");
+            let label = rich_label(quote, known_opt, citations);
+            box_.append(&label);
+            box_.upcast()
+        }
+        MarkdownBlock::Bullet(items) => {
+            let list = gtk4::Box::new(Orientation::Vertical, 3);
+            for item in items {
+                let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                let bullet = gtk4::Label::new(Some("•"));
+                bullet.set_yalign(0.0);
+                let content = rich_label(item, known_opt, citations);
+                content.set_hexpand(true);
+                row.append(&bullet);
+                row.append(&content);
+                list.append(&row);
+            }
+            list.upcast()
+        }
+        MarkdownBlock::Numbered(items) => {
+            let list = gtk4::Box::new(Orientation::Vertical, 3);
+            for (i, item) in items.iter().enumerate() {
+                let row = gtk4::Box::new(Orientation::Horizontal, 6);
+                let num = gtk4::Label::new(Some(&format!("{}.", i + 1)));
+                num.add_css_class("dim-label");
+                num.set_yalign(0.0);
+                let content = rich_label(item, known_opt, citations);
+                content.set_hexpand(true);
+                row.append(&num);
+                row.append(&content);
+                list.append(&row);
+            }
+            list.upcast()
+        }
+        MarkdownBlock::Code { language, text } => code_block_widget(language, text, on_notice),
+        MarkdownBlock::Table { header, rows } => {
+            table_block_widget(header, rows, known_opt, citations, on_notice)
+        }
+        MarkdownBlock::Divider => {
+            let sep = gtk4::Separator::new(Orientation::Horizontal);
+            sep.set_margin_top(4);
+            sep.set_margin_bottom(4);
+            sep.upcast()
+        }
+    }
+}
+
 fn render_markdown_into(
     container: &gtk4::Box,
     text: &str,
@@ -1582,78 +1753,58 @@ fn render_markdown_into(
     let known_opt = (!known.is_empty()).then_some(&known);
     let blocks = parse_blocks(text, streaming);
 
-    for block in blocks {
-        match block {
-            MarkdownBlock::Heading { level, text } => {
-                let label = rich_label(&text, known_opt, citations);
-                label.add_css_class(match level {
-                    1 => "md-h1",
-                    2 => "md-h2",
-                    3 => "md-h3",
-                    _ => "md-h4",
-                });
-                container.append(&label);
-            }
-            MarkdownBlock::Paragraph(para) => {
-                let label = rich_label(&para, known_opt, citations);
-                container.append(&label);
-            }
-            MarkdownBlock::Quote(quote) => {
-                let box_ = gtk4::Box::new(Orientation::Vertical, 4);
-                box_.add_css_class("md-quote");
-                let label = rich_label(&quote, known_opt, citations);
-                box_.append(&label);
-                container.append(&box_);
-            }
-            MarkdownBlock::Bullet(items) => {
-                let list = gtk4::Box::new(Orientation::Vertical, 3);
-                for item in items {
-                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    let bullet = gtk4::Label::new(Some("•"));
-                    bullet.set_yalign(0.0);
-                    let content = rich_label(&item, known_opt, citations);
-                    content.set_hexpand(true);
-                    row.append(&bullet);
-                    row.append(&content);
-                    list.append(&row);
-                }
-                container.append(&list);
-            }
-            MarkdownBlock::Numbered(items) => {
-                let list = gtk4::Box::new(Orientation::Vertical, 3);
-                for (i, item) in items.iter().enumerate() {
-                    let row = gtk4::Box::new(Orientation::Horizontal, 6);
-                    let num = gtk4::Label::new(Some(&format!("{}.", i + 1)));
-                    num.add_css_class("dim-label");
-                    num.set_yalign(0.0);
-                    let content = rich_label(item, known_opt, citations);
-                    content.set_hexpand(true);
-                    row.append(&num);
-                    row.append(&content);
-                    list.append(&row);
-                }
-                container.append(&list);
-            }
-            MarkdownBlock::Code { language, text } => {
-                container.append(&code_block_widget(&language, &text, on_notice));
-            }
-            MarkdownBlock::Table { header, rows } => {
-                container.append(&table_block_widget(
-                    &header,
-                    &rows,
-                    known_opt,
-                    citations,
-                    on_notice,
-                ));
-            }
-            MarkdownBlock::Divider => {
-                let sep = gtk4::Separator::new(Orientation::Horizontal);
-                sep.set_margin_top(4);
-                sep.set_margin_bottom(4);
-                container.append(&sep);
-            }
+    for block in &blocks {
+        container.append(&block_widget(block, known_opt, citations, on_notice));
+    }
+}
+
+/// 流式增量渲染：保留与上次相同的前缀块 widget，只重建 `first_changed_block` 之后的块（UX-113）。
+///
+/// 不变量：每个 MarkdownBlock 恰好对应 container 里的一个直接子 widget（见 `block_widget`），
+/// 所以「复用前 keep 个块」等价于「container 只保留前 keep 个子 widget」。
+/// 空文本占位 label 不进 `prev_blocks`；需要全量重建的场景（如引用集变化）由调用方清空 `prev_blocks`
+/// 使 keep=0 达成，不另设强制全量开关（UX-113b）。
+fn render_markdown_blocks_incremental(
+    container: &gtk4::Box,
+    prev_blocks: &mut Vec<MarkdownBlock>,
+    text: &str,
+    citations: &[Citation],
+    streaming: bool,
+    on_notice: &Rc<dyn Fn(String)>,
+) {
+    if text.is_empty() {
+        clear_box(container);
+        prev_blocks.clear();
+        let placeholder = if streaming { "…" } else { "（无回复内容）" };
+        let label = gtk4::Label::new(Some(placeholder));
+        label.add_css_class("dim-label");
+        label.set_xalign(0.0);
+        container.append(&label);
+        return;
+    }
+
+    let known: HashSet<i32> = citations.iter().map(|c| c.cite_no).collect();
+    let known_opt = (!known.is_empty()).then_some(&known);
+    let blocks = parse_blocks(text, streaming);
+    let keep = first_changed_block(prev_blocks, &blocks).min(prev_blocks.len());
+
+    // 从尾部删掉 keep 之后的旧 widget（每个 block 恰一个 widget）。
+    let mut children = 0usize;
+    let mut child = container.first_child();
+    while let Some(node) = child {
+        children += 1;
+        child = node.next_sibling();
+    }
+    for _ in keep..children {
+        if let Some(last) = container.last_child() {
+            container.remove(&last);
         }
     }
+
+    for block in &blocks[keep..] {
+        container.append(&block_widget(block, known_opt, citations, on_notice));
+    }
+    *prev_blocks = blocks;
 }
 
 fn rich_label(
@@ -1837,12 +1988,31 @@ fn update_marks_label(label: &gtk4::Label, message: &CopilotMessage) {
     }
 }
 
+/// 内容指纹（FNV-1a 64-bit）：同长度替换也能区分，避免 `message_digest` 漏判（UX-220）。
+fn content_fingerprint(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in text.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 fn message_digest(message: &CopilotMessage) -> String {
+    // 引用按整结构 Debug 拼串取指纹（含 text/keywords 等全部字段），与 PartialEq 口径一致
+    // （UX-220 / UX-221 / UX-224）。
+    let citations_fingerprint = content_fingerprint(
+        &message
+            .citations
+            .iter()
+            .map(|citation| format!("{citation:?};"))
+            .collect::<String>(),
+    );
     format!(
         "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         message.id,
-        message.content.len(),
-        message.thinking.len(),
+        content_fingerprint(&message.content),
+        content_fingerprint(&message.thinking),
         message.streaming,
         message.failed,
         message.truncated,
@@ -1853,7 +2023,7 @@ fn message_digest(message: &CopilotMessage) -> String {
             .map(|state| format!("{state:?}"))
             .unwrap_or_default(),
         message.tool_ended_at.is_some(),
-        message.citations.len(),
+        citations_fingerprint,
         message.server_id.unwrap_or(0),
     )
 }
@@ -1963,6 +2133,47 @@ fn citation_headline(citation: &Citation) -> String {
     format!("[{kind}] {} · {location}", citation.name)
 }
 
+/// 空态快捷卡（对齐 Apple `QuickPromptCard`，UX-251）：`label` 是卡面文字，`prompt` 是给模型的完整问法。
+struct QuickPromptCard {
+    label: &'static str,
+    prompt: &'static str,
+}
+
+/// 通用归属下的两张卡（对齐 Apple `generalQuickPrompts`）。
+const GENERAL_QUICK_PROMPTS: &[QuickPromptCard] = &[
+    QuickPromptCard {
+        label: "今日待跟进",
+        prompt: "我今天有哪些需要跟进的事项？",
+    },
+    QuickPromptCard {
+        label: "到期期限",
+        prompt: "近两周有哪些到期的期限？按紧急程度排一下。",
+    },
+];
+
+/// 本案/本委托下的三张卡（对齐 Apple `scopeQuickPrompts`）。
+const SCOPE_QUICK_PROMPTS: &[QuickPromptCard] = &[
+    QuickPromptCard {
+        label: "核对证据缺口",
+        prompt: "结合本案已绑定材料核对证据链缺口，列出还需要补充的证据与材料。",
+    },
+    QuickPromptCard {
+        label: "整理时间线",
+        prompt: "根据本案材料整理关键事件时间线，并标注对应证据。",
+    },
+    QuickPromptCard {
+        label: "起草条款",
+        prompt: "结合本案材料，起草一段可直接使用的条款或文书段落，并标明依据。",
+    },
+];
+
+/// 空占位该显示「正在加载历史…」还是正常空态（对标 Apple
+/// `isLoadingHistory && messages.isEmpty`，UX-252）。调用点位于 show_empty 分支内：
+/// 非草稿时 messages/approvals/questions 必为空，草稿页则不算加载。
+fn shows_loading_history(draft_mode: bool, loading_history: bool) -> bool {
+    !draft_mode && loading_history
+}
+
 fn truncate_chars(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         text.to_string()
@@ -1970,5 +2181,99 @@ fn truncate_chars(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{content_fingerprint, message_digest, shows_loading_history};
+    use fachuan_core::{Citation, CopilotMessage};
+
+    /// 正在加载历史时显示加载占位；草稿页不算加载（UX-252/252b）。
+    #[test]
+    fn shows_loading_history_matches_apple_condition() {
+        assert!(shows_loading_history(false, true));
+        assert!(!shows_loading_history(true, true), "草稿页不是加载历史");
+        assert!(!shows_loading_history(false, false), "未在加载");
+        assert!(!shows_loading_history(true, false), "草稿页且未加载");
+    }
+
+    /// 指纹确定性 + 空串等于 FNV-1a 初始常量 + 同长度异内容可区分（UX-220）。
+    #[test]
+    fn content_fingerprint_distinguishes_same_length_text() {
+        assert_eq!(content_fingerprint(""), 0xcbf29ce484222325);
+        assert_eq!(content_fingerprint("abc"), content_fingerprint("abc"));
+        assert_ne!(content_fingerprint("否"), content_fingerprint("是"));
+    }
+
+    /// 同长度替换内容 / 同长度换一条引用，digest 必须变化，否则 `refresh` 会跳过重绘（UX-220）。
+    #[test]
+    fn message_digest_changes_when_same_length_content_changes() {
+        let base = CopilotMessage {
+            id: "m1".to_string(),
+            content: "合同有效".to_string(),
+            ..CopilotMessage::default()
+        };
+        let content_replaced = CopilotMessage {
+            content: "合同无效".to_string(),
+            ..base.clone()
+        };
+        assert_eq!(base.content.len(), content_replaced.content.len());
+        assert_ne!(message_digest(&base), message_digest(&content_replaced));
+
+        let citation = |cite_no: i32| Citation {
+            cite_no,
+            name: "民法典".to_string(),
+            ..Citation::default()
+        };
+        let with_citation = CopilotMessage {
+            citations: vec![citation(1)],
+            ..base.clone()
+        };
+        let citation_replaced = CopilotMessage {
+            citations: vec![citation(2)],
+            ..base.clone()
+        };
+        assert_ne!(
+            message_digest(&with_citation),
+            message_digest(&citation_replaced)
+        );
+
+        // 同 cite_no / name，只换定位信息（page）也必须让 digest 变化（UX-221）。
+        let citation_page = |page: Option<i32>| Citation {
+            cite_no: 1,
+            name: "民法典".to_string(),
+            page,
+            ..Citation::default()
+        };
+        let page_one = CopilotMessage {
+            citations: vec![citation_page(Some(1))],
+            ..base.clone()
+        };
+        let page_two = CopilotMessage {
+            citations: vec![citation_page(Some(2))],
+            ..base.clone()
+        };
+        assert_ne!(message_digest(&page_one), message_digest(&page_two));
+
+        // 指纹改为整结构 Debug 后，只改 `text` 这类非定位字段也必须让 digest 变化（UX-224）。
+        let citation_text = |text: &str| Citation {
+            cite_no: 1,
+            name: "民法典".to_string(),
+            text: Some(text.to_string()),
+            ..Citation::default()
+        };
+        let text_one = CopilotMessage {
+            citations: vec![citation_text("合同有效")],
+            ..base.clone()
+        };
+        let text_two = CopilotMessage {
+            citations: vec![citation_text("合同无效")],
+            ..base.clone()
+        };
+        assert_ne!(message_digest(&text_one), message_digest(&text_two));
+
+        // 无变化时 digest 保持稳定，避免无谓重绘。
+        assert_eq!(message_digest(&base), message_digest(&base.clone()));
     }
 }

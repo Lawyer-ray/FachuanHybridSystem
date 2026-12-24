@@ -31,6 +31,7 @@ Section: office
 Priority: optional
 Architecture: ${ARCH}
 Depends: libgtk-4-1 (>= 4.14), libadwaita-1-0 (>= 1.5), libwebkitgtk-6.0-4 (>= 2.44)
+Recommends: gnome-keyring
 Maintainer: Fachuan Team <dev@example.com>
 Description: 法穿 SI Copilot Linux 原生客户端
  基于 Rust、GTK4、Libadwaita 与 WebKitGTK 6.0 构建的法律 AI Copilot 桌面客户端。

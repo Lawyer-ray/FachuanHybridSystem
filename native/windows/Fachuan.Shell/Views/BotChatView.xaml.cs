@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices.WindowsRuntime;
 using Fachuan.Core;
 using Fachuan.Shell.Rendering;
@@ -6,12 +7,16 @@ using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI.Core;
 
@@ -19,7 +24,8 @@ namespace Fachuan.Shell.Views;
 
 public sealed partial class BotChatView : UserControl
 {
-    private const long MaxUploadBytes = 25 * 1024 * 1024; // 25 MiB guard
+    // Matches the backend attachment limit (20 MiB) so oversized files fail fast locally.
+    private const long MaxUploadBytes = UploadLimits.MaxAttachmentBytes;
 
     private CopilotStore? _store;
     private Window? _hostWindow;
@@ -30,21 +36,130 @@ public sealed partial class BotChatView : UserControl
     private Func<string>? _getUserInitial;
 
     private readonly Dictionary<string, StreamingBubbleHandles> _streamingHandles = new();
+    private readonly List<RowEntry> _rowEntries = new();
     private string? _lastStreamingId;
+    private StreamingBubbleHandles? _lastStreamingHandles;
+    private string? _renderedSessionId;
+    private int _rowsBuilt;
+    private bool _forceFullRender = true;
     private string? _lastSyncedSessionId;
+    private const double FollowThreshold = 8;
+    private const double TopLoadThreshold = 8;
     private bool _suppressDraftSync;
+    private bool _hiddenForTray;
+    private readonly ImeGuard _composerIme = new();
+    private readonly ImeGuard _messageSearchIme = new();
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _messageSearchDebounce;
+    private MessageSearchResult _messageSearchResult = MessageSearchResult.Empty;
+    // Per-message normalized search text; entries self-invalidate when Content's reference or
+    // Role changes, and are dropped on session switch/close/store switch.
+    private readonly Dictionary<string, MessageSearchTextCacheEntry> _messageSearchTextCache = new(StringComparer.Ordinal);
+    private int _messageSearchIndex = -1;
+    private bool _messageSearchActive;
+    private int _anchorRestoreCount;
+    private bool _messageSearchDirty;
+    private bool _messageSearchStickBefore = true;
+    private bool _messageSearchUserScrolled;
+    private RowEntry? _highlightedSearchEntry;
     private bool _stickToBottom = true;
+    private bool _isProgrammaticScroll;
+    private bool _userScrollInFlight;
+    private double _lastSettledOffset;
+    private int _programmaticScrollGeneration;
+    private bool _suppressTopLoad;
     private bool _loadingOlder;
     private bool _approvalDialogOpen;
     private bool _questionDialogOpen;
+    // Deferred ("稍后处理") dialog ids: a single id made two pending items reopen each other in a
+    // loop; a set lets the user defer any number independently.
+    private readonly HashSet<string> _approvalDismissed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _questionDismissed = new(StringComparer.Ordinal);
     private string _transientStatus = "";
+    private string _lastAnnouncedError = "";
+    private int _lastScrolledLength = -1;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _smoothTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _draftTimer;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _transientTimer;
+    private string _transientTimerMessage = "";
 
     public event Action<string>? SessionTitleChanged;
+    public event Action? SettingsRequested;
 
     public BotChatView()
     {
         InitializeComponent();
+        // In-conversation search is pure in-memory over the loaded window; debounce keystrokes so
+        // long legal transcripts do not rescan on every IME/TextChanged tick.
+        _messageSearchDebounce = DispatcherQueue.CreateTimer();
+        _messageSearchDebounce.Interval = TimeSpan.FromMilliseconds(120);
+        _messageSearchDebounce.IsRepeating = false;
+        _messageSearchDebounce.OnTick(_ =>
+        {
+            if (_messageSearchActive) FlushMessageSearchPending();
+        });
+        ComposerActionsGrid.SizeChanged += (_, _) => UpdateComposerDensity();
+        AttachFadeIn(ScrollToBottomButton);
+        AttachFadeIn(DropOverlay);
+        // Track user scrolling so only real user intent may clear _stickToBottom or trigger history loading.
+        MessageScroller.AddHandler(UIElement.PointerWheelChangedEvent,
+            new PointerEventHandler((_, e) =>
+            {
+                // Only count wheel input that can actually move the viewport; a no-op wheel at an
+                // end must not leave a stale user-intent flag for the next programmatic scroll.
+                var delta = e.GetCurrentPoint(MessageScroller).Properties.MouseWheelDelta;
+                if (delta > 0 && MessageScroller.VerticalOffset > TopLoadThreshold) _userScrollInFlight = true;
+                else if (delta < 0 && MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold) _userScrollInFlight = true;
+            }), handledEventsToo: true);
+        MessageScroller.DirectManipulationStarted += (_, _) => _userScrollInFlight = true;
+        MessageScroller.KeyDown += (_, e) =>
+        {
+            if (e.Key is VirtualKey.Up or VirtualKey.PageUp or VirtualKey.Home) _userScrollInFlight = true;
+        };
+    }
+
+    /// <summary>
+    /// Adds a short implicit show animation (opacity + 4px rise) to transient overlays. Static
+    /// Opacity/Translation stay 1/0; WinUI skips it when system animations are disabled.
+    /// </summary>
+    private static void AttachFadeIn(UIElement element, double ms = 120, float offsetY = 4)
+    {
+        try
+        {
+            // Composition implicit animations are not gated by the framework's reduced-motion
+            // handling (unlike OpacityTransition); respect Settings > Accessibility > Animations.
+            try
+            {
+                if (!Services.SystemUi.UiSettings.AnimationsEnabled) return;
+            }
+            catch (Exception)
+            {
+                // Assume animations enabled when UISettings is unavailable.
+            }
+            var compositor = CompositionTarget.GetCompositorForCurrentThread();
+            var opacity = compositor.CreateScalarKeyFrameAnimation();
+            opacity.InsertKeyFrame(0f, 0f);
+            opacity.InsertKeyFrame(1f, 1f);
+            opacity.Duration = TimeSpan.FromMilliseconds(ms);
+
+            var slide = compositor.CreateVector3KeyFrameAnimation();
+            slide.InsertKeyFrame(0f, new System.Numerics.Vector3(0, offsetY, 0));
+            slide.InsertKeyFrame(1f, System.Numerics.Vector3.Zero);
+            slide.Duration = TimeSpan.FromMilliseconds(ms);
+
+            // CompositionAnimationGroup children must set Target before being added to the group;
+            // the Translation property also needs to be enabled on the element for the 4px rise.
+            opacity.Target = "Opacity";
+            slide.Target = "Translation";
+            ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+            var group = compositor.CreateAnimationGroup();
+            group.Add(opacity);
+            group.Add(slide);
+            ElementCompositionPreview.SetImplicitShowAnimation(element, group);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("ui", $"Implicit show animation skipped: {ex.GetType().Name}");
+        }
     }
 
     public void Initialize(
@@ -63,6 +178,7 @@ public sealed partial class BotChatView : UserControl
             GetUserInitial = getUserInitial,
             OnQuickPrompt = prompt =>
             {
+                _composerIme.Reset();
                 ComposerBox.Text = prompt;
                 ComposerBox.Focus(FocusState.Programmatic);
             },
@@ -86,18 +202,108 @@ public sealed partial class BotChatView : UserControl
     {
         _store = store;
         _lastSyncedSessionId = null;
+        _renderedSessionId = null;
+        _rowEntries.Clear();
+        _forceFullRender = true;
+        // New store = new login/server: don't let a previous account's deferred-dialog id suppress
+        // its approvals, and don't let the dedup of the last error message hide a new identical error.
+        _approvalDismissed.Clear();
+        _questionDismissed.Clear();
+        _lastAnnouncedError = "";
+        // A new store is a new login/account: never leave the previous account's search query
+        // (may contain a client name) visible in the in-chat search bar, nor its hits cached.
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        _messageSearchActive = false;
+        _messageSearchIndex = -1;
+        _messageSearchUserScrolled = false;
+        _messageSearchStickBefore = true;
+        _messageSearchResult = MessageSearchResult.Empty;
+        _messageSearchTextCache.Clear();
+        ApplyMessageSearchHighlight(null);
+        if (MessageSearchBar.Visibility == Visibility.Visible) MessageSearchBar.Visibility = Visibility.Collapsed;
+        if (MessageSearchBox.Text.Length > 0) MessageSearchBox.Text = "";
+        // New store = new login/account: never leave the previous account's composer text on
+        // screen when the new store starts with no active session (SyncSessionTitleAndDraft skips
+        // its draft sync while activeId is null).
+        _suppressDraftSync = true;
+        try { ComposerBox.Text = store.DraftText; }
+        finally { _suppressDraftSync = false; }
         RefreshAll();
     }
 
     public void StopTimers()
     {
         _smoothTimer?.Stop();
+        _draftTimer?.Stop();
+        _transientTimer?.Stop();
+        FlushDraft();
+    }
+
+    /// <summary>
+    /// Stops per-frame streaming rendering while the window is hidden in the tray. The store keeps
+    /// receiving frames and tokens; Resuming rebuilds the visible rows from the store snapshot.
+    /// </summary>
+    public void SuspendForTray()
+    {
+        _hiddenForTray = true;
+        _transientStatus = "";
+        _smoothTimer?.Stop();
+        _transientTimer?.Stop();
+        FlushDraft();
+    }
+
+    /// <summary>Resumes rendering after the window is shown again (reconciles rows from the store).</summary>
+    public void ResumeFromTray()
+    {
+        if (!_hiddenForTray) return;
+        _hiddenForTray = false;
+        RefreshAll();
+        EnsureTailVisible();
+        // Approvals/Questions events raised while hidden were skipped: reconcile them now so a
+        // pending approval dialog still opens when the window comes back from the tray.
+        RenderApprovals();
+        RenderQuestions();
+    }
+
+    /// <summary>
+    /// Re-applies the pinned-to-bottom scroll after the panel becomes visible again (a Collapsed
+    /// ScrollViewer has ScrollableHeight 0, so a previous ProgrammaticScrollTo was a no-op).
+    /// </summary>
+    public void EnsureTailVisible()
+    {
+        if (!IsLoaded || !IsEffectivelyVisible()) return;
+        MessageScroller.UpdateLayout();
+        // RenderMessages skips the search recompute while the panel is collapsed (Web tab), so
+        // refresh the hits once the panel is back on screen. A pending debounce would otherwise
+        // fire later with resetIndex:true and jump back to the first hit, so consume it here.
+        if (_messageSearchActive)
+        {
+            _messageSearchDebounce?.Stop();
+            _messageSearchDirty = false;
+            RunMessageSearch(resetIndex: false, navigate: false);
+        }
+        if (!_stickToBottom)
+        {
+            UpdateScrollChrome();
+            return;
+        }
+        ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+    }
+
+    /// <summary>Persists the pending composer draft (debounced typing, window deactivate/close).</summary>
+    public void FlushDraft()
+    {
+        _draftTimer?.Stop();
+        _store?.FlushDraft();
     }
 
     public void RefreshAll()
     {
         if (_store == null) return;
         SyncSessionTitleAndDraft();
+        // Theme/high-contrast/text-scale refreshes rebuild every row so code-built brushes re-resolve.
+        _forceFullRender = true;
         RenderMessages();
         RenderBackends();
         RenderAttachments();
@@ -107,6 +313,12 @@ public sealed partial class BotChatView : UserControl
     public void OnStoreEvent(StoreEvent evt)
     {
         if (_store == null) return;
+        if (_hiddenForTray)
+        {
+            // Hidden in tray: skip all per-frame rendering work; ResumeFromTray reconciles rows
+            // from the store snapshot when the window is shown again.
+            return;
+        }
         switch (evt)
         {
             case StoreEvent.Sessions:
@@ -120,15 +332,24 @@ public sealed partial class BotChatView : UserControl
                 break;
             case StoreEvent.StreamFinished:
                 _smoothTimer?.Stop();
-                RenderMessages();
+                // done already rebuilt the row via Messages and cleared _streamingHandles;
+                // only cancel/error paths (no done frame) still need a fallback rebuild.
+                if (_streamingHandles.Count > 0) RenderMessages();
                 break;
             case StoreEvent.Messages:
-            case StoreEvent.StreamStarted:
                 SyncSessionTitleAndDraft();
                 RenderMessages();
                 break;
+            case StoreEvent.StreamStarted:
+                // SendAsync/Regenerate raise Messages before StreamStarted (FIFO); only fill in
+                // the title here, and rebuild only when no streaming row was registered.
+                SyncSessionTitleAndDraft();
+                if (_lastStreamingId == null) RenderMessages();
+                break;
             case StoreEvent.StreamTick:
-                PatchStreamingBubble();
+                // Single 33ms driver: while the smooth timer runs it advances pacing itself;
+                // otherwise wake it from this store tick.
+                if (_smoothTimer is not { IsRunning: true }) PatchStreamingBubble();
                 break;
             case StoreEvent.Approvals:
                 RenderApprovals();
@@ -140,7 +361,8 @@ public sealed partial class BotChatView : UserControl
             case StoreEvent.Error:
                 break;
         }
-        RenderStatus();
+        // StreamTick fires ~30x/s; skip the status/button refresh for those ticks.
+        if (evt is not StoreEvent.StreamTick) RenderStatus();
     }
 
     public void DismissError()
@@ -148,6 +370,8 @@ public sealed partial class BotChatView : UserControl
         _store?.DismissError();
         RenderStatus();
     }
+
+    public void FocusComposer() => ComposerBox.Focus(FocusState.Programmatic);
 
     private void SyncSessionTitleAndDraft()
     {
@@ -164,11 +388,30 @@ public sealed partial class BotChatView : UserControl
         if (_lastSyncedSessionId != activeId)
         {
             _lastSyncedSessionId = activeId;
+            // A different session always opens at its tail, regardless of where the previous one was.
+            _stickToBottom = true;
+            _lastScrolledLength = -1;
+            _userScrollInFlight = false;
+            _lastSettledOffset = 0;
+            _suppressTopLoad = false;
+            // Switching sessions re-arms deferred approvals/questions for the new session.
+            _approvalDismissed.Clear();
+            _questionDismissed.Clear();
+            if (_messageSearchActive)
+            {
+                // The search bar searches the loaded window: a new session's hits are unrelated, so
+                // reset the index and forget the old session's follow-tail intent.
+                _messageSearchIndex = -1;
+                _messageSearchUserScrolled = false;
+                _messageSearchStickBefore = true;
+                _messageSearchTextCache.Clear();
+            }
+            UpdateScrollChrome();
             _suppressDraftSync = true;
             try
             {
                 var draft = _store.DraftText;
-                if (ComposerBox.Text != draft) ComposerBox.Text = draft;
+                if (ComposerBox.Text != draft && !_composerIme.IsComposing) ComposerBox.Text = draft;
             }
             finally
             {
@@ -182,17 +425,266 @@ public sealed partial class BotChatView : UserControl
     public void RenderMessages()
     {
         if (_store == null || _rows == null) return;
-        MessagePanel.Children.Clear();
-        _streamingHandles.Clear();
-        _lastStreamingId = null;
-
+        var renderStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        _rowsBuilt = 0;
         var messages = _store.GetMessagesSnapshot();
+        // Same-session reload (Ctrl+R / sidebar re-click / error-bar reload): Messages briefly go
+        // non-empty -> empty; treat it like an explicit reload so we land back at the tail.
+        if (_renderedSessionId == _store.ActiveSessionId && _rowEntries.Count > 0 && messages.Count == 0)
+        {
+            _stickToBottom = true;
+            _lastScrolledLength = -1;
+            _lastSettledOffset = 0;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+        }
+        // Reading anchor: only when the user is not following the tail. Capture before either
+        // FullRebuild or TryReconcile mutates rows, measure after a synchronous layout so
+        // TransformToVisual sees current geometry, and restore by row key after the post-rebuild
+        // layout. The streaming tick path (PatchStreamingBubble) never rebuilds and is untouched.
+        var oldOffset = MessageScroller.VerticalOffset;
+        ScrollAnchor? anchor = null;
+        if (ShouldPreserveReadingAnchor())
+        {
+            MessageScroller.UpdateLayout();
+            anchor = ScrollAnchorMath.Capture(MeasureRows(), oldOffset);
+        }
+        var specs = BuildRowSpecs(messages);
+        var full = _forceFullRender
+            || _renderedSessionId != _store.ActiveSessionId
+            || _rowEntries.Count == 0
+            || !TryReconcile(specs);
+        if (full)
+        {
+            FullRebuild(specs);
+        }
+        _renderedSessionId = _store.ActiveSessionId;
+        _forceFullRender = false;
+
+        var layoutStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        MessageScroller.UpdateLayout();
+        // Search results are derived from the loaded window: recompute after any row rebuild/trim
+        // and re-apply the frame highlight without touching rows or scroll intent.
+        if (_messageSearchActive && IsEffectivelyVisible()) RunMessageSearch(resetIndex: false, navigate: false, messages);
+        var layoutMs = AppDiagnostics.Enabled ? Stopwatch.GetElapsedTime(layoutStart).TotalMilliseconds : 0;
         if (messages.Count == 0)
         {
-            MessagePanel.Children.Add(_rows.BuildEmptyState());
+            UpdateScrollChrome();
+            if (AppDiagnostics.Enabled)
+            {
+                AppDiagnostics.Perf("chat.render", renderStart, 16,
+                    $"mode={(full ? "full" : "inplace")} messages=0 rows_built=0 rows_total=0 layout_ms={layoutMs:0.0}");
+            }
             return;
         }
+        if (_stickToBottom)
+        {
+            ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        }
+        else
+        {
+            RestoreReadingAnchor(anchor, oldOffset);
+            UpdateScrollChrome();
+        }
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.Perf("chat.render", renderStart, full ? 50 : 16,
+                $"mode={(full ? "full" : "inplace")} messages={messages.Count} rows_built={_rowsBuilt} rows_total={_rowEntries.Count} layout_ms={layoutMs:0.0}");
+        }
+    }
 
+    private bool ShouldPreserveReadingAnchor()
+    {
+        if (_stickToBottom || _hiddenForTray || _store == null) return false;
+        if (_renderedSessionId != _store.ActiveSessionId || _rowEntries.Count == 0) return false;
+        if (!MessageScroller.IsLoaded || MessageScroller.ActualHeight <= 0) return false;
+        return IsEffectivelyVisible();
+    }
+
+    // Visibility is a local property in WinUI, so BotChatView.Visibility stays Visible even when
+    // the ancestor BotPanel is Collapsed (Web tab active): walk the visual tree to the root.
+    private bool IsEffectivelyVisible()
+    {
+        for (DependencyObject? cur = this; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (cur is UIElement { Visibility: not Visibility.Visible }) return false;
+        }
+        return true;
+    }
+
+    // Measure rows relative to MessagePanel (content coordinates) and delegate the pure geometry
+    // (capture first visible row + delta, resolve after rebuild) to Core. The iterator stops as
+    // soon as Capture finds the first visible row, so long sessions do not measure every row.
+    private IEnumerable<AnchorRow> MeasureRows()
+    {
+        foreach (var entry in _rowEntries)
+        {
+            if (!TryGetRowTop(entry.Frame, out var top)) yield break;
+            yield return new AnchorRow(entry.Key, top, entry.Frame.ActualHeight);
+        }
+    }
+
+    private bool TryGetRowTop(FrameworkElement frame, out double top)
+    {
+        try
+        {
+            top = frame.TransformToVisual(MessagePanel).TransformPoint(default).Y;
+            return true;
+        }
+        catch (Exception)
+        {
+            top = 0;
+            return false;
+        }
+    }
+
+    private void RestoreReadingAnchor(ScrollAnchor? anchor, double oldOffset)
+    {
+        if (anchor is not { } a) return;
+        var target = ScrollAnchorMath.Resolve(a, MeasureRows(), MessageScroller.ScrollableHeight)
+            ?? Math.Min(oldOffset, MessageScroller.ScrollableHeight);
+        // No-op guards (tool-event appends below the viewport resolve to the same offset): avoid
+        // churning ChangeView / _isProgrammaticScroll and clearing a just-arrived user scroll.
+        if (Math.Abs(target - MessageScroller.VerticalOffset) > 0.5)
+        {
+            ProgrammaticScrollTo(target);
+            _anchorRestoreCount++;
+        }
+    }
+
+    /// <summary>One row of the message panel: empty state, a single message, or a consecutive tool run.</summary>
+    private sealed class RowSpec
+    {
+        public required string Key;
+        public bool IsEmpty;
+        public CopilotMessage? Message;
+        public List<CopilotMessage>? Run;
+        public bool CanRegenerate;
+        public bool CanContinue;
+    }
+
+    private sealed class ToolSnap
+    {
+        public string Id = "";
+        public ToolState State;
+        public string? ToolName;
+        public string ArgsRaw = "";
+        public object? ContentRef;
+        public DateTime? StartedAt;
+        public DateTime? EndedAt;
+
+        public static ToolSnap From(CopilotMessage m) => new()
+        {
+            Id = m.Id,
+            State = ToolView.StateOf(m),
+            ToolName = m.ToolName,
+            ArgsRaw = ToolArgsRaw(m),
+            ContentRef = m.Content,
+            StartedAt = m.ToolStartedAt,
+            EndedAt = m.ToolEndedAt,
+        };
+
+        public bool Matches(CopilotMessage m) =>
+            Id == m.Id
+            && State == ToolView.StateOf(m)
+            && ToolName == m.ToolName
+            && ArgsRaw == ToolArgsRaw(m)
+            && ReferenceEquals(ContentRef, m.Content)
+            && StartedAt == m.ToolStartedAt
+            && EndedAt == m.ToolEndedAt;
+    }
+
+    private sealed class RowEntry
+    {
+        public required string Key;
+        public required FrameworkElement Row;
+        /// <summary>Constant 2px wrapper in MessagePanel: highlighting only swaps its BorderBrush.</summary>
+        public Border Frame = null!;
+        public StreamingBubbleHandles? Handles;
+        public string? StreamingId;
+        public bool IsEmpty;
+        public bool IsGroup;
+        public CopilotMessage? Message;
+        public bool Streaming, Failed, Truncated, ThinkingDone;
+        public string? FinishReason, Rating, Model;
+        public long? ServerId;
+        public DateTime? CreatedAt;
+        public object? ContentRef, ThinkingRef, CitationsRef;
+        public int CitationCount;
+        public bool CanRegenerate, CanContinue;
+        public List<ToolSnap>? RunSnaps;
+
+        public bool Matches(RowSpec spec)
+        {
+            if (spec.IsEmpty) return IsEmpty;
+            if (IsEmpty) return false;
+            if (spec.Run != null)
+            {
+                if (RunSnaps == null || RunSnaps.Count != spec.Run.Count) return false;
+                if (IsGroup != (spec.Run.Count >= 2)) return false;
+                for (var i = 0; i < spec.Run.Count; i++)
+                {
+                    if (!RunSnaps[i].Matches(spec.Run[i])) return false;
+                }
+                return true;
+            }
+            if (IsGroup || spec.Message is not { } m) return false;
+            if (m.Role == MessageRole.User)
+            {
+                return Message == m && ReferenceEquals(ContentRef, m.Content);
+            }
+            if (m.Role != MessageRole.Assistant || Message == null || Message.Role != MessageRole.Assistant) return false;
+            if (CanRegenerate != spec.CanRegenerate || CanContinue != spec.CanContinue) return false;
+            if (Streaming != m.Streaming || Failed != m.Failed || Truncated != m.Truncated
+                || FinishReason != m.FinishReason
+                || Rating != m.Rating || Model != m.Model || ServerId != m.ServerId
+                || CreatedAt != m.CreatedAt)
+            {
+                return false;
+            }
+            // Streaming rows are patched in place by PatchStreamingBubble (33ms smooth pacing): their
+            // content/thinking/citations AND ThinkingDone (delta flips it true, thinking false) must
+            // not trigger a rebuild, or tool events would jump the visible text to the full answer.
+            if (m.Streaming) return true;
+            if (ThinkingDone != m.ThinkingDone) return false;
+            return ReferenceEquals(ContentRef, m.Content)
+                && ReferenceEquals(ThinkingRef, m.Thinking)
+                && ReferenceEquals(CitationsRef, m.Citations)
+                && CitationCount == m.Citations.Count;
+        }
+    }
+
+    private static string ToolArgsRaw(CopilotMessage m)
+    {
+        try
+        {
+            if (m.ToolArgs is { } args
+                && args.ValueKind != System.Text.Json.JsonValueKind.Undefined
+                && args.ValueKind != System.Text.Json.JsonValueKind.Null)
+            {
+                return args.GetRawText();
+            }
+        }
+        catch (Exception)
+        {
+        }
+        return "";
+    }
+
+    private static List<RowSpec> BuildRowSpecs(IReadOnlyList<CopilotMessage> messages)
+    {
+        var specs = new List<RowSpec>();
+        if (messages.Count == 0)
+        {
+            specs.Add(new RowSpec { Key = "empty", IsEmpty = true });
+            return specs;
+        }
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        string Unique(string key)
+        {
+            while (!keys.Add(key)) key += "'";
+            return key;
+        }
         var i = 0;
         while (i < messages.Count)
         {
@@ -205,43 +697,217 @@ public sealed partial class BotChatView : UserControl
                     run.Add(messages[i]);
                     i++;
                 }
-                if (run.Count >= 2)
-                {
-                    MessagePanel.Children.Add(_rows.BuildToolGroup(run));
-                }
-                else
-                {
-                    foreach (var t in run) MessagePanel.Children.Add(_rows.BuildToolRow(t));
-                }
+                // One key per consecutive run: a single tool row growing into a group replaces in place.
+                specs.Add(new RowSpec { Key = Unique("t:" + run[0].Id), Run = run });
                 continue;
             }
-            if (m.Role == MessageRole.User)
+            var index = i;
+            specs.Add(new RowSpec
             {
-                MessagePanel.Children.Add(_rows.BuildUserRow(m));
-            }
-            else
-            {
-                var (row, handles) = _rows.BuildAssistantRow(m);
-                MessagePanel.Children.Add(row);
-                if (handles != null)
-                {
-                    _streamingHandles[m.Id] = handles;
-                    _lastStreamingId = m.Id;
-                }
-            }
+                Key = Unique("m:" + m.Id),
+                Message = m,
+                // Only the final single-lane assistant may replay: backend mark_superseded is per
+                // (turn_no, lane) while the client truncates locally, so older turns would revive.
+                CanRegenerate = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Regenerate),
+                CanContinue = m.Role == MessageRole.Assistant && MessageReplay.CanStart(messages, index, ReplayMode.Continue),
+            });
             i++;
         }
+        return specs;
+    }
 
-        MessageScroller.UpdateLayout();
-        if (_stickToBottom)
+    private RowEntry BuildEntry(RowSpec spec)
+    {
+        var entry = BuildEntryCore(spec);
+        // A constant 2px transparent frame reserves space so search highlighting never reflows the
+        // list; only BorderBrush changes (no row rebuild, no inline/highlighter churn).
+        entry.Frame = new Border
         {
-            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+            Child = entry.Row,
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(10),
+            BorderBrush = new SolidColorBrush(Colors.Transparent),
+        };
+        return entry;
+    }
+
+    private RowEntry BuildEntryCore(RowSpec spec)
+    {
+        _rowsBuilt++;
+        var entry = new RowEntry { Key = spec.Key, Row = null! };
+        if (spec.IsEmpty)
+        {
+            entry.IsEmpty = true;
+            entry.Row = _rows!.BuildEmptyState();
+            return entry;
         }
+        if (spec.Run != null)
+        {
+            var run = spec.Run;
+            entry.IsGroup = run.Count >= 2;
+            entry.Row = entry.IsGroup ? _rows!.BuildToolGroup(run) : _rows!.BuildToolRow(run[0]);
+            entry.RunSnaps = run.Select(ToolSnap.From).ToList();
+            return entry;
+        }
+        var m = spec.Message!;
+        if (m.Role == MessageRole.User)
+        {
+            entry.Row = _rows!.BuildUserRow(m);
+            entry.Message = m;
+            entry.ContentRef = m.Content;
+            return entry;
+        }
+        var (row, handles) = _rows!.BuildAssistantRow(m, spec.CanRegenerate, spec.CanContinue);
+        entry.Row = row;
+        entry.Handles = handles;
+        entry.Message = m;
+        entry.CanRegenerate = spec.CanRegenerate;
+        entry.CanContinue = spec.CanContinue;
+        entry.Streaming = m.Streaming;
+        entry.Failed = m.Failed;
+        entry.Truncated = m.Truncated;
+        entry.ThinkingDone = m.ThinkingDone;
+        entry.FinishReason = m.FinishReason;
+        entry.Rating = m.Rating;
+        entry.Model = m.Model;
+        entry.ServerId = m.ServerId;
+        entry.CreatedAt = m.CreatedAt;
+        entry.ContentRef = m.Content;
+        entry.ThinkingRef = m.Thinking;
+        entry.CitationsRef = m.Citations;
+        entry.CitationCount = m.Citations.Count;
+        if (handles != null) entry.StreamingId = m.Id;
+        return entry;
+    }
+
+    private void FullRebuild(List<RowSpec> specs)
+    {
+        var rebuildStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        MessagePanel.Children.Clear();
+        _rowEntries.Clear();
+        _highlightedSearchEntry = null;
+        _streamingHandles.Clear();
+        _lastStreamingId = null;
+        _lastScrolledLength = -1;
+        foreach (var spec in specs)
+        {
+            var entry = BuildEntry(spec);
+            _rowEntries.Add(entry);
+            MessagePanel.Children.Add(entry.Frame);
+        }
+        RegisterStreamingHandles(resetThrottle: true);
+        if (AppDiagnostics.Enabled)
+        {
+            // Distinct from Perf("chat.render"): this line measures rebuild-only (row construction),
+            // while chat.render covers rebuild + layout + scroll; both appear in perf logs by design.
+            AppDiagnostics.SlowOp("chat.full_rebuild", rebuildStart, 50, $"rows={specs.Count}");
+            AppDiagnostics.Memory("chat", "full_rebuild", specs.Count);
+        }
+    }
+
+    private bool TryReconcile(List<RowSpec> specs)
+    {
+        var oldCount = _rowEntries.Count;
+        var newCount = specs.Count;
+        // Same keys, or old keys are a prefix of new keys (append / in-place replace).
+        if (newCount >= oldCount && PrefixMatches(specs, 0, oldCount))
+        {
+            for (var i = 0; i < oldCount; i++) ReconcileAt(i, specs[i]);
+            for (var i = oldCount; i < newCount; i++) InsertRowAt(i, specs[i]);
+            RegisterStreamingHandles(resetThrottle: false);
+            return true;
+        }
+        // Old keys are a suffix of new keys (history prepend).
+        if (newCount > oldCount && oldCount > 0)
+        {
+            var add = newCount - oldCount;
+            var suffix = true;
+            for (var i = 0; i < oldCount; i++)
+            {
+                if (_rowEntries[i].Key != specs[add + i].Key)
+                {
+                    suffix = false;
+                    break;
+                }
+            }
+            if (suffix)
+            {
+                for (var i = 0; i < add; i++) InsertRowAt(i, specs[i]);
+                for (var i = 0; i < oldCount; i++) ReconcileAt(add + i, specs[add + i]);
+                RegisterStreamingHandles(resetThrottle: false);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private bool PrefixMatches(List<RowSpec> specs, int offset, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            if (_rowEntries[i].Key != specs[offset + i].Key) return false;
+        }
+        return true;
+    }
+
+    private void ReconcileAt(int index, RowSpec spec)
+    {
+        if (_rowEntries[index].Matches(spec)) return;
+        var oldRow = _rowEntries[index].Row;
+        var focused = XamlRoot is { } xr ? FocusManager.GetFocusedElement(xr) : null;
+        var hadFocus = focused != null && IsFocusWithin(focused, oldRow);
+        var replacement = BuildEntry(spec);
+        _rowEntries[index] = replacement;
+        MessagePanel.Children[index] = replacement.Frame;
+        if (hadFocus)
+        {
+            MessageScroller.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private static bool IsFocusWithin(object? focused, DependencyObject ancestor)
+    {
+        for (var cur = focused as DependencyObject; cur != null; cur = VisualTreeHelper.GetParent(cur))
+        {
+            if (ReferenceEquals(cur, ancestor)) return true;
+        }
+        return false;
+    }
+
+    private void InsertRowAt(int index, RowSpec spec)
+    {
+        var entry = BuildEntry(spec);
+        _rowEntries.Insert(index, entry);
+        MessagePanel.Children.Insert(index, entry.Frame);
+    }
+
+    private void RegisterStreamingHandles(bool resetThrottle)
+    {
+        var prevLast = _lastStreamingId;
+        _streamingHandles.Clear();
+        _lastStreamingId = null;
+        foreach (var entry in _rowEntries)
+        {
+            if (entry.Handles != null && entry.StreamingId != null)
+            {
+                _streamingHandles[entry.StreamingId] = entry.Handles;
+                _lastStreamingId = entry.StreamingId;
+            }
+        }
+        var newHandles = _lastStreamingId != null && _streamingHandles.TryGetValue(_lastStreamingId, out var h)
+            ? h
+            : null;
+        if (resetThrottle || _lastStreamingId != prevLast || !ReferenceEquals(_lastStreamingHandles, newHandles))
+        {
+            _lastScrolledLength = -1;
+        }
+        _lastStreamingHandles = newHandles;
     }
 
     private void PatchStreamingBubble()
     {
         if (_store == null || _markdown == null) return;
+        var patchStart = AppDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         var messages = _store.GetMessagesSnapshot();
         CopilotMessage? streaming = null;
         for (var i = messages.Count - 1; i >= 0; i--)
@@ -268,6 +934,11 @@ public sealed partial class BotChatView : UserControl
         {
             handles.ThinkingText.Text = streaming.Thinking;
         }
+        if (handles.ThinkingHeader != null)
+        {
+            var header = streaming.ThinkingDone ? "思考过程" : "正在思考…";
+            if (handles.ThinkingHeader.Text != header) handles.ThinkingHeader.Text = header;
+        }
 
         var full = streaming.Content;
         var shown = handles.VisibleContent;
@@ -289,9 +960,14 @@ public sealed partial class BotChatView : UserControl
                 }
 
                 var citationsSnapshot = streaming.Citations.ToList();
+                var bubbleId = streaming.Id;
                 void OnCite(int citeNo)
                 {
-                    var found = citationsSnapshot.FirstOrDefault(c => c.CiteNo == citeNo);
+                    // Kept prefix blocks still bind this closure; look up the live message on click
+                    // so newly arrived or updated citation metadata is shown (not the old snapshot).
+                    var live = _store?.GetMessagesSnapshot().FirstOrDefault(x => x.Id == bubbleId) ?? streaming;
+                    var found = live.Citations.FirstOrDefault(c => c.CiteNo == citeNo)
+                        ?? citationsSnapshot.FirstOrDefault(c => c.CiteNo == citeNo);
                     if (found != null) AppLogger.RunSafe(() => ShowCitationDialogAsync(found), "bot");
                 }
 
@@ -311,11 +987,23 @@ public sealed partial class BotChatView : UserControl
 
         if (_stickToBottom)
         {
-            MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: true);
+            // Throttle streaming scroll calls: at most one per ~24 visible chars (or when caught up,
+            // or when rendered content grew taller than the throttle would notice, e.g. line wraps).
+            var delta = visible.Length - _lastScrolledLength;
+            var behind = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset > FollowThreshold;
+            if (visible.Length >= full.Length || delta < 0 || delta >= 24 || behind)
+            {
+                _lastScrolledLength = visible.Length;
+                ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+            }
         }
         else
         {
-            ScrollToBottomButton.Visibility = Visibility.Visible;
+            UpdateScrollChrome();
+        }
+        if (AppDiagnostics.Enabled)
+        {
+            AppDiagnostics.Perf("stream.patch", patchStart, 16, $"chars={visible.Length}");
         }
     }
 
@@ -328,11 +1016,11 @@ public sealed partial class BotChatView : UserControl
                 _smoothTimer = DispatcherQueue.CreateTimer();
                 _smoothTimer.Interval = TimeSpan.FromMilliseconds(33);
                 _smoothTimer.IsRepeating = true;
-                _smoothTimer.Tick += (_, _) =>
+                _smoothTimer.OnTick(timer =>
                 {
                     if (_store?.IsStreaming == true) PatchStreamingBubble();
-                    else _smoothTimer?.Stop();
-                };
+                    else timer.Stop();
+                });
             }
             if (!_smoothTimer.IsRunning) _smoothTimer.Start();
         }
@@ -346,13 +1034,36 @@ public sealed partial class BotChatView : UserControl
 
     private void MessageScroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
-        var atBottom = MessageScroller.ScrollableHeight - MessageScroller.VerticalOffset <= 48;
-        _stickToBottom = atBottom;
-        ScrollToBottomButton.Visibility = atBottom || MessageScroller.ScrollableHeight <= 48
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        // Sample only settled scroll positions (ignore animation/measure intermediates).
+        if (e.IsIntermediate) return;
+        if (_isProgrammaticScroll)
+        {
+            _lastSettledOffset = MessageScroller.VerticalOffset;
+            UpdateScrollChrome();
+            return;
+        }
 
-        if (MessageScroller.VerticalOffset <= 8
+        var offset = MessageScroller.VerticalOffset;
+        var atBottom = MessageScroller.ScrollableHeight - offset <= FollowThreshold;
+        var movedUp = offset < _lastSettledOffset - 0.5;
+        var userDriven = _userScrollInFlight || movedUp;
+        _lastSettledOffset = offset;
+        _userScrollInFlight = false;
+
+        if (userDriven)
+        {
+            _stickToBottom = atBottom; // only user scrolling may stop following the tail
+            if (_messageSearchActive) _messageSearchUserScrolled = true;
+        }
+        else if (atBottom)
+        {
+            _stickToBottom = true; // content growth alone must not clear follow; reaching the end restores it
+        }
+        if (offset > TopLoadThreshold) _suppressTopLoad = false;
+        UpdateScrollChrome();
+
+        if (!userDriven || _suppressTopLoad) return; // programmatic/rebuild scrolls must not load history
+        if (offset <= TopLoadThreshold
             && _store != null
             && _store.ActiveSessionId != null
             && _store.HasMoreHistory
@@ -364,8 +1075,53 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
+    /// <summary>Single entry point for code-driven scrolling; never treated as user intent.</summary>
+    private void ProgrammaticScrollTo(double offset)
+    {
+        if (!MessageScroller.IsLoaded)
+        {
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+            return;
+        }
+        var target = Math.Clamp(offset, 0, Math.Max(0, MessageScroller.ScrollableHeight));
+        var gen = ++_programmaticScrollGeneration;
+        _isProgrammaticScroll = true;
+        if (!MessageScroller.ChangeView(null, target, null, disableAnimation: true))
+        {
+            // An animation was in flight or the view is not ready: drop the flag and skip this tick.
+            _isProgrammaticScroll = false;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+            return;
+        }
+        _lastSettledOffset = target;
+        // Non-animated ChangeView usually raises ViewChanged synchronously; reset on the next loop
+        // iteration too in case the view was already at the target and no event fired. Also clear the
+        // one-shot user-intent/cooldown flags so a stale wheel or failed compensation cannot swallow
+        // the next real user scroll.
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (gen != _programmaticScrollGeneration) return;
+            _isProgrammaticScroll = false;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+        });
+    }
+
+    private void UpdateScrollChrome()
+    {
+        var want = !_stickToBottom && MessageScroller.ScrollableHeight > FollowThreshold
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (ScrollToBottomButton.Visibility != want) ScrollToBottomButton.Visibility = want;
+    }
+
     private async Task LoadOlderAsync()
     {
+        var beforeHeight = MessageScroller.ScrollableHeight;
+        var beforeOffset = MessageScroller.VerticalOffset;
+        var anchorRestoresBefore = _anchorRestoreCount;
         try
         {
             if (_store != null) await _store.LoadOlderHistoryAsync();
@@ -374,29 +1130,406 @@ public sealed partial class BotChatView : UserControl
         {
             _loadingOlder = false;
         }
+        // RenderMessages rebuilds the panel when the older page arrives; compensate so the row the
+        // user was reading stays put instead of jumping down by the prepended height.
+        if (!_stickToBottom)
+        {
+            MessageScroller.UpdateLayout();
+            var delta = MessageScroller.ScrollableHeight - beforeHeight;
+            _suppressTopLoad = true; // also cool down empty/duplicate pages that did not grow
+            // If RenderMessages already restored the keyed anchor for this page, its target is
+            // fresher (and avoids overriding a scroll made during the await with stale beforeOffset).
+            if (delta > 0.5 && _anchorRestoreCount == anchorRestoresBefore)
+            {
+                ProgrammaticScrollTo(beforeOffset + delta); // clears the cooldown on completion
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _suppressTopLoad = false);
+            }
+        }
     }
 
     private void ScrollToBottomButton_Click(object sender, RoutedEventArgs e)
     {
+        var hadFocus = ReferenceEquals(
+            XamlRoot is { } xr ? FocusManager.GetFocusedElement(xr) : null, ScrollToBottomButton);
         _stickToBottom = true;
-        ScrollToBottomButton.Visibility = Visibility.Collapsed;
-        MessageScroller.ChangeView(null, MessageScroller.ScrollableHeight, null, disableAnimation: false);
+        _userScrollInFlight = false;
+        UpdateScrollChrome();
+        ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        if (hadFocus && ScrollToBottomButton.Visibility != Visibility.Visible)
+        {
+            MessageScroller.Focus(FocusState.Programmatic); // IsTabStop=True: keep PgUp/PgDn working
+        }
+    }
+
+    // MARK: - In-conversation message search (loaded window only)
+
+    /// <summary>Opens the find bar and moves focus into it (Ctrl+Shift+F / toolbar button).</summary>
+    public void FocusMessageSearch()
+    {
+        // Defer to Low so it lands after any tab-switch/layout pass, same as the sidebar search.
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                if (!IsLoaded || Visibility != Visibility.Visible) return;
+                OpenMessageSearchAndFocus();
+            }))
+        {
+            if (IsLoaded) OpenMessageSearchAndFocus();
+        }
+    }
+
+    private void OpenMessageSearchAndFocus()
+    {
+        if (MessageSearchBar.Visibility != Visibility.Visible)
+        {
+            _messageSearchStickBefore = _stickToBottom;
+            _messageSearchUserScrolled = false;
+            _messageSearchActive = true;
+            MessageSearchBar.Visibility = Visibility.Visible;
+            // The bar shrinks the viewport: keep the tail pinned when we were following it.
+            MessageScroller.UpdateLayout();
+            if (_stickToBottom) ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+        }
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        var hasQuery = !string.IsNullOrWhiteSpace(MessageSearchBox.Text);
+        RunMessageSearch(resetIndex: _messageSearchIndex < 0, navigate: hasQuery);
+        MessageSearchBox.Focus(FocusState.Programmatic);
+        MessageSearchBox.SelectAll();
+    }
+
+    private void MessageSearchOpenButton_Click(object sender, RoutedEventArgs e) => FocusMessageSearch();
+
+    private void CloseMessageSearch()
+    {
+        _messageSearchDebounce?.Stop();
+        _messageSearchDirty = false;
+        ApplyMessageSearchHighlight(null);
+        var wasVisible = MessageSearchBar.Visibility == Visibility.Visible;
+        MessageSearchBar.Visibility = Visibility.Collapsed;
+        _messageSearchActive = false;
+        _messageSearchIndex = -1;
+        _messageSearchResult = MessageSearchResult.Empty;
+        _messageSearchTextCache.Clear();
+        if (MessageSearchBox.Text.Length > 0) MessageSearchBox.Text = ""; // TextChanged ignores inactive bar
+        if (wasVisible)
+        {
+            // Restore the follow-tail intent captured on open unless the user scrolled meanwhile.
+            if (!_messageSearchUserScrolled) _stickToBottom = _messageSearchStickBefore;
+            _userScrollInFlight = false;
+            MessageScroller.UpdateLayout();
+            if (_stickToBottom) ProgrammaticScrollTo(MessageScroller.ScrollableHeight);
+            else UpdateScrollChrome();
+        }
+        if (Visibility == Visibility.Visible && IsLoaded) ComposerBox.Focus(FocusState.Programmatic);
+    }
+
+    private void MessageSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        // IME composition fires TextChanged with intermediate pinyin; wait for the committed text.
+        if (!_messageSearchActive || _messageSearchIme.IsComposing) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
+        => _messageSearchIme.OnStarted();
+
+    private void MessageSearchBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
+    {
+        _messageSearchIme.OnEnded(NowMs);
+        if (!_messageSearchActive) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Safety net: an IME composition interrupted by focus loss may never raise Ended.
+        var wasComposing = _messageSearchIme.IsComposing;
+        _messageSearchIme.OnLostFocus(NowMs);
+        if (!wasComposing || !_messageSearchActive) return;
+        _messageSearchDirty = true;
+        _messageSearchDebounce?.Stop();
+        _messageSearchDebounce?.Start();
+    }
+
+    private void MessageSearchBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // IME guard: VK_PROCESSKEY(229), active composition, or a confirming Enter/Escape within the
+        // 80ms trailing window must stay with the IME, never navigate or close the bar.
+        var shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        var imeSensitive = e.Key is VirtualKey.Escape or VirtualKey.Enter or VirtualKey.Tab
+            or VirtualKey.Up or VirtualKey.Down;
+        if (_messageSearchIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
+        if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            CloseMessageSearch();
+            return;
+        }
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            StepMessageSearch(shiftDown ? -1 : 1);
+        }
+    }
+
+    private void MessageSearchBar_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        // Esc while focus sits on the prev/next/close buttons (the TextBox handles its own Esc).
+        if (e.Key != VirtualKey.Escape) return;
+        // Same IME guard as the TextBox: a confirming/cancelling Esc during composition (or its
+        // 80ms trailing window) must stay with the IME and never close the bar.
+        if (_messageSearchIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitiveKey: true)) return;
+        e.Handled = true;
+        CloseMessageSearch();
+    }
+
+    private void MessageSearchPrevButton_Click(object sender, RoutedEventArgs e) => StepMessageSearch(-1);
+
+    private void MessageSearchNextButton_Click(object sender, RoutedEventArgs e) => StepMessageSearch(1);
+
+    private void MessageSearchCloseButton_Click(object sender, RoutedEventArgs e) => CloseMessageSearch();
+
+    private void StepMessageSearch(int delta)
+    {
+        if (!_messageSearchActive) return;
+        // Pending debounce: apply the latest text first (RunMessageSearch jumps to the first hit).
+        if (FlushMessageSearchPending())
+        {
+            // User pressed Enter while a debounce was pending: announce the landed hit so the first
+            // navigation isn't silent for screen-reader users.
+            if (_messageSearchResult.Hits.Count > 0) AnnounceMessageSearchHit(_messageSearchIndex);
+            return;
+        }
+        var hits = _messageSearchResult.Hits;
+        if (hits.Count == 0) return;
+        if (_messageSearchIndex < 0 || _messageSearchIndex >= hits.Count)
+        {
+            NavigateToMessageSearchHit(0, announce: true);
+            return;
+        }
+        // Row-level highlight/scroll only changes per message; step across message boundaries so
+        // repeated Enter presses don't stall on multiple occurrences inside one long message.
+        var currentId = hits[_messageSearchIndex].MessageId;
+        var next = _messageSearchIndex;
+        var moved = false;
+        for (var guard = 0; guard < hits.Count; guard++)
+        {
+            next += delta;
+            if (next < 0) next = hits.Count - 1;
+            if (next >= hits.Count) next = 0;
+            if (hits[next].MessageId != currentId)
+            {
+                moved = true;
+                break;
+            }
+        }
+        // Every hit lives in the same message: nothing would move on screen, so do not re-announce.
+        if (!moved) return;
+        NavigateToMessageSearchHit(next, announce: true);
+    }
+
+    private bool FlushMessageSearchPending()
+    {
+        _messageSearchDebounce?.Stop();
+        if (!_messageSearchDirty) return false;
+        _messageSearchDirty = false;
+        RunMessageSearch(resetIndex: true, navigate: true);
+        return true;
+    }
+
+    private void RunMessageSearch(bool resetIndex, bool navigate, IReadOnlyList<CopilotMessage>? snapshot = null)
+    {
+        var messages = snapshot ?? _store?.GetMessagesSnapshot() ?? Array.Empty<CopilotMessage>();
+        var query = MessageSearchBox.Text ?? "";
+        var previousId = _messageSearchIndex >= 0 && _messageSearchIndex < _messageSearchResult.Hits.Count
+            ? _messageSearchResult.Hits[_messageSearchIndex].MessageId
+            : null;
+        var result = MessageSearch.SearchCached(messages, query, _messageSearchTextCache);
+        _messageSearchResult = result;
+
+        if (result.Hits.Count == 0)
+        {
+            _messageSearchIndex = -1;
+            ApplyMessageSearchHighlight(null);
+        }
+        else if (resetIndex)
+        {
+            _messageSearchIndex = 0;
+        }
+        else if (previousId != null)
+        {
+            // Keep the same message after a re-render/streaming update when it still has hits.
+            var same = -1;
+            for (var i = 0; i < result.Hits.Count; i++)
+            {
+                if (result.Hits[i].MessageId == previousId) { same = i; break; }
+            }
+            _messageSearchIndex = same >= 0 ? same : Math.Min(Math.Max(_messageSearchIndex, 0), result.Hits.Count - 1);
+        }
+        else
+        {
+            _messageSearchIndex = Math.Min(Math.Max(_messageSearchIndex, 0), result.Hits.Count - 1);
+        }
+
+        if (result.Hits.Count > 0)
+        {
+            if (navigate) NavigateToMessageSearchHit(_messageSearchIndex, announce: false);
+            else ApplyMessageSearchHighlight(FindRowForMessage(result.Hits[_messageSearchIndex].MessageId));
+        }
+        UpdateMessageSearchUi();
+    }
+
+    private void NavigateToMessageSearchHit(int index, bool announce)
+    {
+        var hits = _messageSearchResult.Hits;
+        if (hits.Count == 0) return;
+        index = ((index % hits.Count) + hits.Count) % hits.Count;
+        _messageSearchIndex = index;
+        var hit = hits[index];
+        var entry = FindRowForMessage(hit.MessageId);
+        ApplyMessageSearchHighlight(entry);
+        UpdateMessageSearchUi();
+        if (entry != null && MessageScroller.IsLoaded)
+        {
+            MessageScroller.UpdateLayout();
+            double rowTop;
+            try
+            {
+                rowTop = entry.Frame.TransformToVisual(MessagePanel)
+                    .TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            }
+            catch (Exception)
+            {
+                rowTop = EstimateRowTop(entry);
+            }
+            var centered = rowTop - Math.Max(0, (MessageScroller.ViewportHeight - entry.Frame.ActualHeight) / 2);
+            var target = Math.Clamp(centered, 0, Math.Max(0, MessageScroller.ScrollableHeight));
+            // An explicit jump is user intent: stop following the tail so streaming does not yank the
+            // viewport back. Closing the bar restores the intent captured when it was opened.
+            _stickToBottom = MessageScroller.ScrollableHeight - target <= FollowThreshold;
+            _userScrollInFlight = false;
+            ProgrammaticScrollTo(target);
+            UpdateScrollChrome();
+        }
+        if (announce)
+        {
+            AnnounceMessageSearchHit(index);
+        }
+    }
+
+    private void AnnounceMessageSearchHit(int index)
+    {
+        var hits = _messageSearchResult.Hits;
+        if (index < 0 || index >= hits.Count) return;
+        var role = hits[index].Role == MessageRole.User ? "你" : "助手";
+        ScreenReaderService.Announce($"第 {index + 1}/{hits.Count} 处匹配（{role}）");
+    }
+
+    private double EstimateRowTop(RowEntry target)
+    {
+        var top = MessagePanel.Padding.Top;
+        foreach (var entry in _rowEntries)
+        {
+            if (ReferenceEquals(entry, target)) break;
+            top += entry.Frame.ActualHeight + MessagePanel.Spacing;
+        }
+        return top;
+    }
+
+    private RowEntry? FindRowForMessage(string messageId)
+    {
+        foreach (var entry in _rowEntries)
+        {
+            if (entry.Message is { } m && m.Id == messageId && !entry.IsGroup) return entry;
+        }
+        return null;
+    }
+
+    private static readonly SolidColorBrush TransparentBrush = new(Colors.Transparent);
+
+    private void ApplyMessageSearchHighlight(RowEntry? target)
+    {
+        if (_highlightedSearchEntry != null && !ReferenceEquals(_highlightedSearchEntry, target))
+        {
+            _highlightedSearchEntry.Frame.BorderBrush = TransparentBrush;
+        }
+        _highlightedSearchEntry = target;
+        if (target == null) return;
+        var accent = _theme?.Brush("FachuanBlueFg");
+        if (accent != null) target.Frame.BorderBrush = accent;
+    }
+
+    private void UpdateMessageSearchUi()
+    {
+        var result = _messageSearchResult;
+        if (!result.HasQuery)
+        {
+            MessageSearchCount.Text = MessageSearch.EmptyHint(result.LoadedCount);
+        }
+        else if (result.Hits.Count == 0)
+        {
+            var hint = $"无匹配 · {MessageSearch.EmptyHint(result.LoadedCount)}";
+            MessageSearchCount.Text = result.Truncated ? hint + "（已截断）" : hint;
+        }
+        else
+        {
+            var i = Math.Clamp(_messageSearchIndex, 0, result.Hits.Count - 1);
+            MessageSearchCount.Text = result.Truncated
+                ? $"第 {i + 1}/{result.Hits.Count} 处（已截断）"
+                : $"第 {i + 1}/{result.Hits.Count} 处";
+        }
+        var hasHits = result.Hits.Count > 0;
+        MessageSearchPrevButton.IsEnabled = hasHits;
+        MessageSearchNextButton.IsEnabled = hasHits;
     }
 
     // MARK: - Backends / model / thinking pills
 
-    private static string ThinkingLabel(string level) => level switch
+    private static string RiskLevelText(string? level) => (level ?? "").Trim().ToLowerInvariant() switch
     {
-        "" => "默认",
-        "off" => "不思考",
-        "minimal" => "极简",
         "low" => "低",
-        "medium" => "中",
+        "medium" or "moderate" => "中",
         "high" => "高",
-        "xhigh" => "极高",
-        "max" => "最大",
-        _ => level,
+        "critical" => "严重",
+        "" => "未知",
+        _ => "其他",
     };
+
+    private static string ThinkingLabel(string level) => ThinkingText.Label(level);
+
+    // Responsive density for the composer toolbar: below 672 DIP (16 DIP hysteresis) the compact
+    // button collapses to its icon so nothing is clipped at 900 DIP window + 225% text scale.
+    private const double ComposerFullToCompact = 672;
+    private const double ComposerCompactToFull = 688;
+    private bool _composerDensityInit;
+    private bool _compactIconOnly;
+
+    private void UpdateComposerDensity()
+    {
+        var width = ComposerActionsGrid.ActualWidth;
+        if (width <= 0) return;
+        var iconOnly = _composerDensityInit
+            ? (_compactIconOnly ? width < ComposerCompactToFull : width < ComposerFullToCompact)
+            : width < ComposerFullToCompact;
+        if (!_composerDensityInit)
+        {
+            _composerDensityInit = true;
+            if (!iconOnly) return; // XAML default already shows the text version
+        }
+        if (iconOnly == _compactIconOnly) return;
+        _compactIconOnly = iconOnly;
+        CompactButtonText.Visibility = iconOnly ? Visibility.Collapsed : Visibility.Visible;
+        CompactButtonIcon.Visibility = iconOnly ? Visibility.Visible : Visibility.Collapsed;
+        CompactButton.Padding = iconOnly ? new Thickness(6, 4, 6, 4) : new Thickness(6, 2, 6, 2);
+    }
 
     private void RenderBackends()
     {
@@ -421,6 +1554,8 @@ public sealed partial class BotChatView : UserControl
         }
         AgentDropDown.Flyout = agentMenu;
         AgentDropDownText.Text = label;
+        ToolTipService.SetToolTip(AgentDropDown, $"选择 Agent（当前：{label}）");
+        AutomationProperties.SetName(AgentDropDown, $"选择 Agent（当前：{label}）");
 
         var models = current?.Models ?? new List<string>();
         if (models.Count == 0)
@@ -452,9 +1587,12 @@ public sealed partial class BotChatView : UserControl
                 modelMenu.Items.Add(item);
             }
             ModelDropDown.Flyout = modelMenu;
-            ModelDropDownText.Text = string.IsNullOrEmpty(_store.SelectedModel)
+            var modelLabel = string.IsNullOrEmpty(_store.SelectedModel)
                 ? (string.IsNullOrEmpty(current?.DefaultModel) ? "默认模型" : current!.DefaultModel!)
                 : _store.SelectedModel;
+            ModelDropDownText.Text = modelLabel;
+            ToolTipService.SetToolTip(ModelDropDown, $"选择模型（当前：{modelLabel}）");
+            AutomationProperties.SetName(ModelDropDown, $"选择模型（当前：{modelLabel}）");
         }
 
         var levels = current?.ThinkingLevels is { Count: > 0 } tl
@@ -483,7 +1621,10 @@ public sealed partial class BotChatView : UserControl
             thinkMenu.Items.Add(item);
         }
         ThinkingDropDown.Flyout = thinkMenu;
-        ThinkingDropDownText.Text = ThinkingLabel(_store.SelectedThinkingLevel);
+        var thinkingLabel = ThinkingLabel(_store.SelectedThinkingLevel);
+        ThinkingDropDownText.Text = thinkingLabel;
+        ToolTipService.SetToolTip(ThinkingDropDown, $"思考强度（当前：{thinkingLabel}）");
+        AutomationProperties.SetName(ThinkingDropDown, $"思考强度（当前：{thinkingLabel}）");
     }
 
     // MARK: - Attachments (picker + drag-drop + clipboard image paste)
@@ -507,7 +1648,20 @@ public sealed partial class BotChatView : UserControl
                 MinHeight = 0,
             };
             ToolTipService.SetToolTip(removeBtn, "移除附件");
-            removeBtn.Click += (_, _) => _store.RemoveAttachment(id);
+            AutomationProperties.SetName(removeBtn, $"移除附件 {att.Filename}");
+            removeBtn.Click += (_, _) =>
+            {
+                _store.RemoveAttachment(id);
+                // The chip bar is rebuilt without the clicked button: if focus fell to nowhere,
+                // return it to the composer on the next dispatcher turn.
+                DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+                {
+                    if (XamlRoot is { } xr && FocusManager.GetFocusedElement(xr) is null)
+                    {
+                        ComposerBox.Focus(FocusState.Programmatic);
+                    }
+                });
+            };
 
             var chip = new Border
             {
@@ -551,31 +1705,51 @@ public sealed partial class BotChatView : UserControl
             ViewMode = PickerViewMode.List,
             SuggestedStartLocation = PickerLocationId.DocumentsLibrary,
         };
-        picker.FileTypeFilter.Add("*");
+        foreach (var ext in UploadLimits.AllowedAttachmentExtensions) picker.FileTypeFilter.Add(ext);
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_hostWindow);
         WinRT.Interop.InitializeWithWindow.Initialize(picker, hwnd);
 
-        var files = await picker.PickMultipleFilesAsync();
+        IReadOnlyList<StorageFile> files;
+        try
+        {
+            files = await picker.PickMultipleFilesAsync();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("upload", $"File picker failed: {ex.GetType().Name}");
+            ShowTransientStatus("无法打开文件选择器，请重试");
+            return;
+        }
         if (files == null || files.Count == 0) return;
         foreach (var file in files)
         {
+            if (!UploadLimits.IsAllowedAttachment(file.Name))
+            {
+                ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
+                continue;
+            }
             await UploadStorageFileAsync(file);
         }
     }
 
     private void DropTarget_DragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(StandardDataFormats.StorageItems))
+        var hasFiles = e.DataView.Contains(StandardDataFormats.StorageItems);
+        var busy = _store?.IsStreaming == true || _store?.IsUploadingAttachment == true;
+        if (hasFiles && !busy && e.AllowedOperations.HasFlag(DataPackageOperation.Copy))
         {
             e.AcceptedOperation = DataPackageOperation.Copy;
-            e.DragUIOverride.Caption = "上传为附件";
+            e.DragUIOverride.Caption = _store == null ? "添加为附件" : "上传为附件";
             e.DragUIOverride.IsCaptionVisible = true;
             DropOverlay.Visibility = Visibility.Visible;
         }
         else
         {
             e.AcceptedOperation = DataPackageOperation.None;
+            DropOverlay.Visibility = Visibility.Collapsed;
         }
+        // Always consume the drag-over so the composer TextBox never sees a stray drop target.
+        e.Handled = true;
     }
 
     private void DropTarget_DragLeave(object sender, DragEventArgs e)
@@ -587,32 +1761,64 @@ public sealed partial class BotChatView : UserControl
     {
         DropOverlay.Visibility = Visibility.Collapsed;
         if (!e.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (_store?.IsStreaming == true || _store?.IsUploadingAttachment == true)
+        {
+            ShowTransientStatus("正在生成或上传附件，完成后再添加");
+            e.Handled = true;
+            return;
+        }
+        e.Handled = true;
         var deferral = e.GetDeferral();
+        var dataView = e.DataView;
         AppLogger.RunSafe(async () =>
         {
+            IReadOnlyList<IStorageItem> items;
             try
             {
-                var items = await e.DataView.GetStorageItemsAsync();
-                foreach (var item in items)
-                {
-                    if (item is StorageFile file) await UploadStorageFileAsync(file);
-                }
+                items = await dataView.GetStorageItemsAsync();
             }
             finally
             {
                 deferral.Complete();
             }
+            await AttachStorageItemsAsync(items);
         }, "upload");
+    }
+
+    private async Task AttachStorageItemsAsync(IReadOnlyList<IStorageItem> items)
+    {
+        foreach (var item in items)
+        {
+            if (item is not StorageFile file) continue;
+            try
+            {
+                await UploadStorageFileAsync(file);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("upload", $"Attachment upload failed: {ex.GetType().Name}", ex);
+                ShowTransientStatus($"「{file.Name}」添加失败，请重试");
+            }
+        }
     }
 
     private async Task UploadStorageFileAsync(StorageFile file)
     {
         if (_store == null) return;
+        if (!UploadLimits.IsAllowedAttachment(file.Name))
+        {
+            ShowTransientStatus($"「{file.Name}」类型不支持，已跳过");
+            return;
+        }
         var props = await file.GetBasicPropertiesAsync();
-        if (props.Size == 0) return;
+        if (props.Size == 0)
+        {
+            ShowTransientStatus($"文件「{file.Name}」为空，已跳过");
+            return;
+        }
         if (props.Size > (ulong)MaxUploadBytes)
         {
-            ShowTransientStatus($"文件「{file.Name}」超过 25 MB 限制，已跳过");
+            ShowTransientStatus($"文件「{file.Name}」超过 20 MB 限制，已跳过");
             return;
         }
         using var stream = await file.OpenStreamForReadAsync();
@@ -625,22 +1831,62 @@ public sealed partial class BotChatView : UserControl
     private async Task TryPasteClipboardImageAsync()
     {
         if (_store == null) return;
-        var content = Clipboard.GetContent();
-        if (!content.Contains(StandardDataFormats.Bitmap)) return;
-        var streamRef = await content.GetBitmapAsync();
-        using var randomStream = await streamRef.OpenReadAsync();
-        if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes) return;
-        var bytes = new byte[randomStream.Size];
-        await randomStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, Windows.Storage.Streams.InputStreamOptions.None);
+        if (_store.IsStreaming)
+        {
+            ShowTransientStatus("正在生成，完成后再添加");
+            return;
+        }
+        byte[] bytes;
+        try
+        {
+            var content = Clipboard.GetContent();
+            if (!content.Contains(StandardDataFormats.Bitmap)) return;
+            var streamRef = await content.GetBitmapAsync();
+            using var randomStream = await streamRef.OpenReadAsync();
+            if (randomStream.Size == 0 || randomStream.Size > (ulong)MaxUploadBytes)
+            {
+                ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
+                return;
+            }
+            // GetBitmapAsync does not guarantee PNG (some apps place BMP/JPEG): always re-encode to
+            // PNG so the backend's content-vs-extension check passes and MIME matches the bytes.
+            bytes = await EncodeClipboardBitmapAsPngAsync(randomStream);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("upload", $"Clipboard image read failed: {ex.GetType().Name}");
+            ShowTransientStatus("无法读取剪贴板图片，未添加");
+            return;
+        }
+        if (bytes.Length == 0 || bytes.Length > MaxUploadBytes)
+        {
+            ShowTransientStatus("剪贴板图片为空或超过 20 MB，未添加");
+            return;
+        }
         var name = $"clipboard-{DateTime.Now:yyyyMMdd-HHmmss}.png";
-        await _store.UploadAttachmentAsync(name, "image/png", bytes);
-        ShowTransientStatus("已粘贴剪贴板图片为附件");
+        var item = await _store.UploadAttachmentAsync(name, "image/png", bytes);
+        if (item != null) ShowTransientStatus("已粘贴剪贴板图片为附件");
+    }
+
+    private static async Task<byte[]> EncodeClipboardBitmapAsPngAsync(IRandomAccessStream source)
+    {
+        var decoder = await BitmapDecoder.CreateAsync(source);
+        using var bitmap = await decoder.GetSoftwareBitmapAsync();
+        using var outStream = new InMemoryRandomAccessStream();
+        var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, outStream);
+        encoder.SetSoftwareBitmap(bitmap);
+        await encoder.FlushAsync();
+        outStream.Seek(0);
+        var bytes = new byte[outStream.Size];
+        await outStream.ReadAsync(bytes.AsBuffer(), (uint)bytes.Length, InputStreamOptions.None);
+        return bytes;
     }
 
     // MARK: - Composer & Steer
 
     private void ComposerBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_composerIme.IsComposing) return; // don't hijack Ctrl+V mid-composition
         if (e.Key == VirtualKey.V)
         {
             var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
@@ -650,10 +1896,43 @@ public sealed partial class BotChatView : UserControl
                 try
                 {
                     var clip = Clipboard.GetContent();
-                    if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
+                    if (clip.Contains(StandardDataFormats.StorageItems))
                     {
-                        e.Handled = true;
-                        AppLogger.RunSafe(TryPasteClipboardImageAsync, "upload");
+                        // Files copied in Explorer: paste as attachments (same validation as drag-drop).
+                        if (_store?.IsStreaming == true || _store?.IsUploadingAttachment == true)
+                        {
+                            ShowTransientStatus("正在生成或上传附件，完成后再添加");
+                            if (!clip.Contains(StandardDataFormats.Text)) e.Handled = true;
+                        }
+                        else if (DispatcherQueue.SafeEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal, () =>
+                        {
+                            AppLogger.RunSafe(async () =>
+                            {
+                                var items = await clip.GetStorageItemsAsync();
+                                await AttachStorageItemsAsync(items);
+                            }, "upload");
+                        }))
+                        {
+                            e.Handled = true;
+                        }
+                    }
+                    else if (!clip.Contains(StandardDataFormats.Text) && clip.Contains(StandardDataFormats.Bitmap))
+                    {
+                        // Clipboard reads can block/throw inside a XAML key event; defer to the queue.
+                        // Only swallow the key when the work was actually queued.
+                        var queued = DispatcherQueue.TryEnqueue(() =>
+                        {
+                            AppLogger.RunSafe(async () =>
+                            {
+                                try { await TryPasteClipboardImageAsync(); }
+                                catch (Exception ex)
+                                {
+                                    AppLogger.Warn("upload", $"Clipboard paste failed: {ex.GetType().Name}");
+                                    ShowTransientStatus("粘贴图片失败，请重试");
+                                }
+                            }, "upload");
+                        });
+                        if (queued) e.Handled = true;
                     }
                 }
                 catch (Exception)
@@ -663,13 +1942,42 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
+    private static long NowMs => Environment.TickCount64;
+
+    private void ComposerBox_TextCompositionStarted(object sender, TextCompositionStartedEventArgs e)
+        => _composerIme.OnStarted();
+
+    private void ComposerBox_TextCompositionEnded(object sender, TextCompositionEndedEventArgs e)
+        => _composerIme.OnEnded(NowMs);
+
+    private void ComposerBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // Losing focus mid-composition may never raise TextCompositionEnded; mark interrupted so an
+        // immediate click on Send can't submit half-typed pinyin, and Ctrl+Enter works on return.
+        _composerIme.OnLostFocus(NowMs);
+    }
+
+    /// <summary>Resets IME state before the window deactivates/hides (Ended may never arrive).</summary>
+    public void ResetImeState()
+    {
+        _composerIme.Reset();
+        _messageSearchIme.Reset();
+    }
+
     private void ComposerBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        // IME guard: VK_PROCESSKEY(229), active composition, or an IME-sensitive key within the
+        // 80ms trailing window after composition end (some IMEs deliver the confirming Enter late).
+        var ctrlDown = e.Key == VirtualKey.Enter && InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
+            .HasFlag(CoreVirtualKeyStates.Down);
+        // Ctrl+Enter is the explicit send chord, never an IME confirm key, so the trailing window
+        // must not swallow it (bare Enter stays protected as the IME candidate-confirm key).
+        var imeSensitive = e.Key is VirtualKey.Escape or VirtualKey.Up or VirtualKey.Down or VirtualKey.Tab
+            || (e.Key == VirtualKey.Enter && !ctrlDown);
+        if (_composerIme.ShouldIgnoreKey(NowMs, (int)e.Key, (int)e.OriginalKey, imeSensitive)) return;
         if (e.Key == VirtualKey.Enter)
         {
-            var ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control)
-                .HasFlag(CoreVirtualKeyStates.Down);
-            if (ctrl)
+            if (ctrlDown)
             {
                 e.Handled = true;
                 AppLogger.RunSafe(SendFromComposerAsync, "bot");
@@ -680,18 +1988,39 @@ public sealed partial class BotChatView : UserControl
 
     private void ComposerBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!_suppressDraftSync && _store != null)
+        if (_suppressDraftSync || _store == null) return;
+        _store.SetDraftText(ComposerBox.Text);
+        // Refresh the context label's draft estimate (cheap char scan; no layout changes).
+        if (_store.ContextTotalTokens != null) RenderStatus();
+        // Persist on a short debounce instead of writing drafts.json on every keystroke.
+        if (_draftTimer == null)
         {
-            _store.SetDraftText(ComposerBox.Text);
+            _draftTimer = DispatcherQueue.CreateTimer();
+            _draftTimer.Interval = TimeSpan.FromMilliseconds(400);
+            _draftTimer.IsRepeating = false;
+            _draftTimer.OnTick(_ => _store?.FlushDraft());
         }
+        _draftTimer.Stop();
+        _draftTimer.Start();
     }
+
+    private long _streamStartedAtMs;
 
     private void SendButton_Click(object sender, RoutedEventArgs e)
     {
         if (_store == null) return;
         if (_store.IsStreaming)
         {
+            // A fast double-click on Send hits the second click right after the first started the
+            // stream: don't let it turn into an immediate Stop.
+            if (Environment.TickCount64 - _streamStartedAtMs < 350) return;
             AppLogger.RunSafe(() => _store.StopAsync(), "bot");
+            return;
+        }
+        if (_composerIme.IsComposing || _composerIme.WasInterruptedRecently(NowMs))
+        {
+            ComposerBox.Focus(FocusState.Programmatic);
+            ShowTransientStatus("请先完成输入法选词");
             return;
         }
         AppLogger.RunSafe(SendFromComposerAsync, "bot");
@@ -699,33 +2028,79 @@ public sealed partial class BotChatView : UserControl
 
     private async Task SendFromComposerAsync()
     {
-        if (_store == null) return;
+        var store = _store;
+        if (store == null) return;
+        AppLogger.Breadcrumb("chat", "send");
+        if (_composerIme.IsComposing) return; // compositions can't be sent half-typed (Ctrl+Enter path too)
         var text = ComposerBox.Text;
 
         // Steer while streaming: queue follow-up instruction for the next segment.
-        if (_store.IsStreaming)
+        if (store.IsStreaming)
         {
             if (string.IsNullOrWhiteSpace(text)) return;
-            var (ok, disposition) = await _store.SteerAsync(text);
-            if (ok && disposition is "queued" or "follow_up")
+            var steerSession = store.ActiveSessionId;
+            var (ok, disposition) = await store.SteerAsync(text);
+            if (!ReferenceEquals(_store, store)) return;
+            if (store.ActiveSessionId != steerSession)
             {
+                // Session switched while the steer POST was in flight: don't clear the new session's
+                // composer/draft or claim the steer landed here.
+                return;
+            }
+            if (ok)
+            {
+                // success covers queued/follow_up (queued for next segment) and handled (the model
+                // picked it up immediately) as well as unknown dispositions from newer backends.
                 _suppressDraftSync = true;
                 ComposerBox.Text = "";
                 _suppressDraftSync = false;
-                _store.SetDraftText("");
-                ShowTransientStatus("已加入本轮插话队列");
+                store.SetDraftText("");
+                ShowTransientStatus(disposition is "queued" or "follow_up" ? "已加入本轮插话队列" : "插话已送达");
+            }
+            else
+            {
+                ShowTransientStatus("插话未送达，文字已保留，请重试");
             }
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(text) && _store.GetAttachmentsSnapshot().Count == 0) return;
+        if (string.IsNullOrWhiteSpace(text) && store.GetAttachmentsSnapshot().Count == 0) return;
+        if (store.IsUploadingAttachment)
+        {
+            ShowTransientStatus("正在上传附件，完成后再发送");
+            return;
+        }
+        if (store.IsCompacting)
+        {
+            ShowTransientStatus("正在压缩上下文，完成后再发送");
+            return;
+        }
 
         _suppressDraftSync = true;
         ComposerBox.Text = "";
         _suppressDraftSync = false;
         _stickToBottom = true;
-        var agents = _store.BuildAgentSpecs();
-        await _store.SendAsync(text, agents);
+        _userScrollInFlight = false;
+        _suppressTopLoad = false;
+        var agents = store.BuildAgentSpecs();
+        var sendSession = store.ActiveSessionId;
+        var sent = await store.SendAsync(text, agents);
+        if (sent) _streamStartedAtMs = Environment.TickCount64;
+        if (!sent && !ReferenceEquals(_store, store)) return;
+        if (!sent && !store.IsStreaming)
+        {
+            // The store rejected the send (switched session / still submitting): restore the text
+            // if the composer is still empty AND we are still on the same session, so a message
+            // composed for session A never lands in session B's composer or draft.
+            if (store.ActiveSessionId == sendSession && string.IsNullOrEmpty(ComposerBox.Text))
+            {
+                _suppressDraftSync = true;
+                ComposerBox.Text = text;
+                _suppressDraftSync = false;
+                store.SetDraftText(text);
+            }
+            ShowTransientStatus("消息未发送，请重试");
+        }
     }
 
     private void CompactButton_Click(object sender, RoutedEventArgs e)
@@ -737,11 +2112,67 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
         {
+            // Same-session reload does not change ActiveSessionId, so reset scroll state explicitly:
+            // it opens at the tail like a fresh selection instead of keeping a stale top position.
+            _stickToBottom = true;
+            _userScrollInFlight = false;
+            _suppressTopLoad = false;
+            _lastScrolledLength = -1;
+            UpdateScrollChrome();
             AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
         }
     }
 
     private void DismissError_Click(InfoBar sender, object args) => DismissError();
+
+    private void ErrorActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        var tag = ErrorActionButton.Tag as string;
+        if (tag == "compact")
+        {
+            if (_store == null || _store.IsCompacting) return;
+            var store = _store;
+            var compactSession = store.ActiveSessionId;
+            AppLogger.RunSafe(async () =>
+            {
+                var ok = await store.CompactAsync();
+                if (!ReferenceEquals(_store, store) || store.ActiveSessionId != compactSession) return;
+                if (ok)
+                {
+                    store.DismissError();
+                    ShowTransientStatus("已压缩上下文，可重新发送");
+                }
+            }, "bot");
+            return;
+        }
+        if (tag == "settings")
+        {
+            SettingsRequested?.Invoke();
+            return;
+        }
+        if (tag == "reload")
+        {
+            DismissError();
+            if (_store != null && !string.IsNullOrEmpty(_store.ActiveSessionId))
+            {
+                AppLogger.RunSafe(() => _store.SelectSessionAsync(_store.ActiveSessionId!), "bot");
+            }
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(AppLogger.LogDirectory);
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = AppLogger.LogDirectory,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn("bot", $"Failed to open log directory: {ex.GetType().Name}");
+        }
+    }
 
     private void RenderStatus()
     {
@@ -754,16 +2185,115 @@ public sealed partial class BotChatView : UserControl
                     ? "正在压缩上下文…"
                     : _transientStatus;
 
+        // Persistent re-entry for deferred approvals/questions: the 3s transient notice vanishes, so a
+        // visible status-row button keeps them reachable without relying on toast or session switch.
+        // Only take the (locked, copying) store snapshots when something is actually deferred;
+        // the common no-deferred case stays allocation-free.
+        var pendingApprovals = _approvalDismissed.Count > 0
+            ? _store.GetApprovalsSnapshot().Count(a => _approvalDismissed.Contains(a.ApprovalId))
+            : 0;
+        var pendingQuestions = _questionDismissed.Count > 0
+            ? _store.GetQuestionsSnapshot().Count(q => _questionDismissed.Contains(q.QuestionId))
+            : 0;
+        var deferredCount = pendingApprovals + pendingQuestions;
+        if (deferredCount > 0)
+        {
+            PendingEntryButton.Content = pendingApprovals > 0 && pendingQuestions > 0
+                ? $"待处理（{deferredCount}）"
+                : pendingApprovals > 0 ? $"待审批（{pendingApprovals}）" : $"待回答（{pendingQuestions}）";
+            AutomationProperties.SetName(PendingEntryButton, $"有 {deferredCount} 项已稍后处理，重新打开");
+            AutomationProperties.SetHelpText(PendingEntryButton, "按 Enter 或空格重新打开已稍后处理的审批或问题");
+            PendingEntryButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PendingEntryButton.Visibility = Visibility.Collapsed;
+        }
+
         var used = _store.ContextUsedTokens;
         var total = _store.ContextTotalTokens;
-        ContextLabel.Text = used != null && total != null ? $"上下文 {used} / {total}" : "";
+        var draftTokens = TokenEstimate.ApproximateTokens(ComposerBox.Text);
+        var serverPercent = _store.Stats?.ContextPercent;
+        // When the server reports a percentage, use it for both the text and the level so the color
+        // can never disagree with the number shown.
+        var level = serverPercent is { } sp && used != null && total != null
+            ? ContextBudget.ClassifyPercent(sp)
+            : ContextBudget.Classify(used, total, draftTokens);
+        ContextLabel.Text = ContextBudget.Format(used, total, draftTokens, serverPercent);
+        if (level != ContextLevel.None && _theme != null)
+        {
+            ContextLabel.Foreground = _theme.Brush(level switch
+            {
+                ContextLevel.Danger => "FachuanRedFg",
+                ContextLevel.Warning => "FachuanYellowFg",
+                _ => "FachuanMutedForeground",
+            });
+        }
 
-        var err = _store.LastError;
-        ErrorBanner.Message = err ?? "";
-        ErrorBanner.IsOpen = !string.IsNullOrEmpty(err);
+        var err = _store.LastError ?? "";
+        var wasOpen = ErrorBanner.IsOpen;
+        ErrorBanner.Message = err;
+        ErrorBanner.IsOpen = err.Length > 0;
+        if (err != _lastAnnouncedError)
+        {
+            _lastAnnouncedError = err;
+            // WASDK 1.7 InfoBar itself raises InfoBarOpened notification when IsOpen flips
+            // false→true and its peer exists; announcing again would double-speak the error.
+            var infoBarWillAnnounce = !wasOpen
+                && Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(ErrorBanner) != null;
+            if (err.Length > 0 && !infoBarWillAnnounce)
+            {
+                ScreenReaderService.AnnounceError($"出错了：{err}");
+            }
+        }
 
         var streaming = _store.IsStreaming;
+        // Turn a dead-end banner into a one-click recovery path. Context-overflow errors map to
+        // the existing compact action (never auto-compact/auto-retry); auth errors point at settings;
+        // otherwise reload the transcript when a session is open and idle, else open the log folder.
+        var errInfo = err.Length > 0 ? ErrorClassifier.Classify(err) : null;
+        if (err.Length > 0 && errInfo!.Category == ErrorCategory.ContextOverflow
+            && !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        {
+            ErrorActionButton.Content = "压缩上下文";
+            ErrorActionButton.Tag = "compact";
+            AutomationProperties.SetName(ErrorActionButton, "压缩当前会话上下文");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0 && errInfo!.Category == ErrorCategory.Auth && !streaming)
+        {
+            ErrorActionButton.Content = "打开设置";
+            ErrorActionButton.Tag = "settings";
+            AutomationProperties.SetName(ErrorActionButton, "打开设置");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0 && !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId))
+        {
+            ErrorActionButton.Content = "重新加载";
+            ErrorActionButton.Tag = "reload";
+            AutomationProperties.SetName(ErrorActionButton, "重新加载当前会话");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else if (err.Length > 0 && !_store.IsCompacting)
+        {
+            ErrorActionButton.Content = "打开日志";
+            ErrorActionButton.Tag = "logs";
+            AutomationProperties.SetName(ErrorActionButton, "打开日志目录");
+            ErrorActionButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ErrorActionButton.Visibility = Visibility.Collapsed;
+        }
         SendButton.Content = streaming ? "停止" : "发送";
+        // Streaming must keep the button enabled (it becomes "停止"); otherwise disable while an
+        // upload/compaction is in flight so Send is not a misleading dead click.
+        SendButton.IsEnabled = streaming || (!_store.IsUploadingAttachment && !_store.IsCompacting);
+        AutomationProperties.SetName(SendButton, streaming ? "停止生成" : "发送消息");
+        // While streaming Ctrl+Enter queues a steer message instead of stopping: don't advertise
+        // the chord on the stop button.
+        AutomationProperties.SetAcceleratorKey(SendButton, streaming ? "" : "Ctrl+Enter");
+        ToolTipService.SetToolTip(SendButton, streaming ? "停止生成" : "发送（Ctrl+Enter）");
         AgentDropDown.IsEnabled = !streaming;
         ModelDropDown.IsEnabled = !streaming;
         ThinkingDropDown.IsEnabled = !streaming;
@@ -771,22 +2301,31 @@ public sealed partial class BotChatView : UserControl
         CompactButton.IsEnabled = !streaming && !_store.IsCompacting && !string.IsNullOrEmpty(_store.ActiveSessionId);
     }
 
+    private void PendingEntryButton_Click(object sender, RoutedEventArgs e) => ReopenPendingDialogs();
+
     private void ShowTransientStatus(string message)
     {
         _transientStatus = message;
         RenderStatus();
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(3);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
+        ScreenReaderService.Announce(message);
+        // Wire the tick once (OnTick appends a handler; rewiring per call would accumulate).
+        _transientTimerMessage = message;
+        if (_transientTimer == null)
         {
-            if (_transientStatus == message)
+            _transientTimer = DispatcherQueue.CreateTimer();
+            _transientTimer.IsRepeating = false;
+            _transientTimer.OnTick(_ =>
             {
-                _transientStatus = "";
-                RenderStatus();
-            }
-        };
-        timer.Start();
+                if (_transientStatus == _transientTimerMessage)
+                {
+                    _transientStatus = "";
+                    RenderStatus();
+                }
+            });
+        }
+        _transientTimer.Interval = TimeSpan.FromSeconds(3);
+        _transientTimer.Stop();
+        _transientTimer.Start();
     }
 
     // MARK: - Serialized Dialogs (Citation / Approval / Question)
@@ -820,7 +2359,8 @@ public sealed partial class BotChatView : UserControl
                     FontSize = 12,
                     TextWrapping = TextWrapping.Wrap,
                     IsTextSelectionEnabled = true,
-                    MaxHeight = 240,
+                    // No MaxHeight here: at 225% text scaling a fixed height clips the quote; the
+                    // dialog's outer ScrollViewer (MaxHeight=360) already bounds the dialog.
                 },
             });
         }
@@ -830,20 +2370,49 @@ public sealed partial class BotChatView : UserControl
             Content = new ScrollViewer { Content = panel, MaxHeight = 360 },
             CloseButtonText = "关闭",
         };
-        await _dialogs.ShowAsync(dialog);
+        await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
+    }
+
+    private void FocusComposerIfVisible()
+    {
+        if (Visibility == Visibility.Visible && IsLoaded)
+        {
+            ComposerBox.Focus(FocusState.Programmatic);
+        }
+    }
+
+    /// <summary>Re-opens a deferred approval/question dialog (e.g. after clicking its toast).</summary>
+    public void ReopenPendingDialogs()
+    {
+        _approvalDismissed.Clear();
+        _questionDismissed.Clear();
+        RenderApprovals();
+        RenderQuestions();
+        RenderStatus();
     }
 
     private void RenderApprovals()
     {
         if (_store == null || _approvalDialogOpen) return;
         var pending = _store.GetApprovalsSnapshot();
-        if (pending.Count == 0) return;
-        AppLogger.RunSafe(() => ShowApprovalDialogAsync(pending[0]), "approval");
+        if (pending.Count == 0)
+        {
+            _approvalDismissed.Clear();
+            return;
+        }
+        // Drop ids that no longer exist; every still-pending deferred id stays suppressed so two
+        // deferred approvals do not reopen each other.
+        _approvalDismissed.RemoveWhere(id => pending.All(a => a.ApprovalId != id));
+        var next = pending.FirstOrDefault(a => !_approvalDismissed.Contains(a.ApprovalId));
+        if (next == null) return;
+        ScreenReaderService.Announce($"工具 {next.ToolName} 正在等待确认");
+        AppLogger.RunSafe(() => ShowApprovalDialogAsync(next), "approval");
     }
 
     private async Task ShowApprovalDialogAsync(PendingApproval approval)
     {
-        if (_store == null || _dialogs == null || _theme == null) return;
+        var store = _store;
+        if (store == null || _dialogs == null || _theme == null) return;
         _approvalDialogOpen = true;
         try
         {
@@ -858,7 +2427,7 @@ public sealed partial class BotChatView : UserControl
                     CornerRadius = new CornerRadius(999),
                     Padding = new Thickness(8, 2, 8, 2),
                     HorizontalAlignment = HorizontalAlignment.Left,
-                    Child = new TextBlock { Text = $"风险级别：{approval.RiskLevel}", FontSize = 11, Foreground = _theme.Brush("FachuanYellowFg") },
+                    Child = new TextBlock { Text = $"风险等级：{RiskLevelText(approval.RiskLevel)}", FontSize = 11, Foreground = _theme.Brush("FachuanYellowFg") },
                 });
             }
             if (!string.IsNullOrEmpty(approval.Message))
@@ -881,19 +2450,40 @@ public sealed partial class BotChatView : UserControl
                 },
             });
             var reasonBox = new TextBox { PlaceholderText = "拒绝理由（可选）" };
+            AutomationProperties.SetName(reasonBox, "拒绝理由（可选）");
+            ImeDialogGuard.Attach(reasonBox);
             panel.Children.Add(reasonBox);
 
             var dialog = new ContentDialog
             {
                 Title = "需要你的审批",
                 Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
-                PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（需二次确认）" : "同意",
-                CloseButtonText = "拒绝",
-                DefaultButton = ContentDialogButton.Primary,
+                PrimaryButtonText = approval.NeedsSecondConfirmation ? "同意（二次确认）" : "同意",
+                SecondaryButtonText = "拒绝",
+                CloseButtonText = "稍后处理",
+                // Has a text box: never let Enter trigger the destructive/primary action by accident.
+                // Close = the safe "稍后处理" path, so Enter never approves or rejects.
+                DefaultButton = ContentDialogButton.Close,
             };
-            var result = await _dialogs.ShowAsync(dialog);
+            var result = await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
+            if (result == ContentDialogResult.None)
+            {
+                // Esc/close = defer, not reject: keep pending and suppress auto re-open of this id.
+                _approvalDismissed.Add(approval.ApprovalId);
+                ShowTransientStatus("审批已稍后处理，将在有新审批或切换会话时再次提示");
+                return;
+            }
             var approved = result == ContentDialogResult.Primary;
-            await _store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
+            // Store may have been swapped (logout/close) while the dialog was open.
+            if (!ReferenceEquals(_store, store)) return;
+            await store.ApproveAsync(approval.ApprovalId, approved, approved ? null : reasonBox.Text);
+            // Only announce success when the store actually removed the pending approval; on API
+            // failure the error banner announces the failure instead of a false success.
+            if (!ReferenceEquals(_store, store)) return;
+            if (store.GetApprovalsSnapshot().All(a => a.ApprovalId != approval.ApprovalId))
+            {
+                ScreenReaderService.Announce(approved ? "已同意工具调用" : "已拒绝工具调用");
+            }
         }
         finally
         {
@@ -907,13 +2497,22 @@ public sealed partial class BotChatView : UserControl
     {
         if (_store == null || _questionDialogOpen) return;
         var pending = _store.GetQuestionsSnapshot();
-        if (pending.Count == 0) return;
-        AppLogger.RunSafe(() => ShowQuestionDialogAsync(pending[0]), "question");
+        if (pending.Count == 0)
+        {
+            _questionDismissed.Clear();
+            return;
+        }
+        _questionDismissed.RemoveWhere(id => pending.All(q => q.QuestionId != id));
+        var next = pending.FirstOrDefault(q => !_questionDismissed.Contains(q.QuestionId));
+        if (next == null) return;
+        ScreenReaderService.Announce($"有 {pending.Count} 个问题需要你回答");
+        AppLogger.RunSafe(() => ShowQuestionDialogAsync(next), "question");
     }
 
     private async Task ShowQuestionDialogAsync(PendingQuestion pending)
     {
-        if (_store == null || _dialogs == null || _theme == null) return;
+        var store = _store;
+        if (store == null || _dialogs == null || _theme == null) return;
         _questionDialogOpen = true;
         try
         {
@@ -958,6 +2557,7 @@ public sealed partial class BotChatView : UserControl
                     else
                     {
                         radio = new RadioButtons { MaxColumns = 1 };
+                        AutomationProperties.SetName(radio, spec.Question);
                         foreach (var option in spec.Options)
                         {
                             radio.Items.Add(OptionDisplay(option));
@@ -970,6 +2570,8 @@ public sealed partial class BotChatView : UserControl
                 if (spec.AllowFreeform)
                 {
                     free = new TextBox { PlaceholderText = "自由文本回答" };
+                    AutomationProperties.SetName(free, "自由文本回答");
+                    ImeDialogGuard.Attach(free);
                     panel.Children.Add(free);
                 }
 
@@ -977,6 +2579,8 @@ public sealed partial class BotChatView : UserControl
                 if (spec.AllowComment)
                 {
                     comment = new TextBox { PlaceholderText = "补充说明（可选）" };
+                    AutomationProperties.SetName(comment, "补充说明（可选）");
+                    ImeDialogGuard.Attach(comment);
                     panel.Children.Add(comment);
                 }
 
@@ -989,11 +2593,17 @@ public sealed partial class BotChatView : UserControl
                 Content = new ScrollViewer { Content = panel, MaxHeight = 420 },
                 PrimaryButtonText = "提交",
                 SecondaryButtonText = "跳过",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Primary,
+                CloseButtonText = "稍后处理",
+                // Form dialog: Enter must not submit the whole questionnaire by accident.
+                DefaultButton = ContentDialogButton.None,
             };
-            var result = await _dialogs.ShowAsync(dialog);
-            if (result == ContentDialogResult.None) return;
+            var result = await _dialogs.ShowAsync(dialog, focusFallback: FocusComposerIfVisible);
+            if (result == ContentDialogResult.None)
+            {
+                _questionDismissed.Add(pending.QuestionId);
+                ShowTransientStatus("问题已稍后处理，将在有新问题或切换会话时再次提示");
+                return;
+            }
 
             var skipped = result == ContentDialogResult.Secondary;
             var answers = new List<QuestionAnswerItem>();
@@ -1019,7 +2629,13 @@ public sealed partial class BotChatView : UserControl
                     answers.Add(item);
                 }
             }
-            await _store.AnswerAsync(pending.QuestionId, answers, skipped);
+            if (!ReferenceEquals(_store, store)) return;
+            await store.AnswerAsync(pending.QuestionId, answers, skipped);
+            if (!ReferenceEquals(_store, store)) return;
+            if (store.GetQuestionsSnapshot().All(q => q.QuestionId != pending.QuestionId))
+            {
+                ScreenReaderService.Announce(skipped ? "已跳过问题" : "已提交回答");
+            }
         }
         finally
         {
@@ -1028,11 +2644,7 @@ public sealed partial class BotChatView : UserControl
         }
     }
 
-    private static string OptionDisplay(QuestionOption option) =>
-        string.IsNullOrEmpty(option.Description) ? option.Label : $"{option.Label} — {option.Description}";
+    private static string OptionDisplay(QuestionOption option) => QuestionText.OptionDisplay(option);
 
-    private static string FormatSize(long bytes) =>
-        bytes < 1024 ? $"{bytes} B"
-        : bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.0} KB"
-        : $"{bytes / (1024.0 * 1024.0):0.0} MB";
+    private static string FormatSize(long bytes) => FileSize.Format(bytes);
 }

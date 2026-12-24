@@ -16,6 +16,8 @@ public interface ITokenStore
 
 /// <summary>
 /// Persistent credential storage. Production: DPAPI-encrypted file; tests: memory.
+/// Save implementations must update any in-memory copy before writing to disk: the app treats
+/// Save as best-effort so a failed write never blocks login/refresh.
 /// </summary>
 public interface ICredentialStore
 {
@@ -30,7 +32,6 @@ public interface ICredentialStore
 /// </summary>
 public sealed class FileCredentialStore : ICredentialStore
 {
-    private const string DefaultService = "top.xlaw.fachuan";
     public const string ProductionBaseUrl = "https://app.xlaw.top/api/v1";
 
     private readonly string _account;
@@ -43,9 +44,7 @@ public sealed class FileCredentialStore : ICredentialStore
         _account = AccountFor(baseUrl);
         try
         {
-            var root = rootDir ?? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                DefaultService, "credentials");
+            var root = rootDir ?? CredentialDirectory(AppPaths.DataDirectory);
             if (OperatingSystem.IsWindows() && !string.IsNullOrEmpty(root))
             {
                 Directory.CreateDirectory(root);
@@ -58,7 +57,19 @@ public sealed class FileCredentialStore : ICredentialStore
         }
     }
 
+    // Test seam: production only sets _filePath on Windows; cross-platform tests need a real file.
+    internal static FileCredentialStore ForPath(string account, string filePath) => new(account, filePath, true);
+
+    private FileCredentialStore(string account, string filePath, bool _)
+    {
+        _account = account;
+        _filePath = filePath;
+    }
+
     public string Account => _account;
+
+    /// <summary>Default credentials root for a given data directory (AppPaths.DataDirectory).</summary>
+    public static string CredentialDirectory(string dataDirectory) => Path.Combine(dataDirectory, "credentials");
 
     public static string AccountFor(string baseUrl) =>
         baseUrl == ProductionBaseUrl ? "tokens" : $"tokens:{baseUrl}";
@@ -71,12 +82,24 @@ public sealed class FileCredentialStore : ICredentialStore
         return "tokens-" + Convert.ToHexString(hash).ToLowerInvariant() + ".bin";
     }
 
+    private bool _diskClearFailed;
+
     public TokenPair? Load()
     {
         lock (_lock)
         {
             if (_memory != null) return Clone(_memory);
-            if (_filePath == null || !File.Exists(_filePath)) return null;
+            // A failed Clear() must not be undone by reading the leftover file back this session.
+            if (_diskClearFailed) return null;
+            if (_filePath == null) return null;
+            // ...or by a later process: a persisted clear-failed sentinel suppresses the leftover
+            // file across restarts until a new Save() replaces it.
+            if (CredentialClearGuard.ShouldDiscard(_filePath))
+            {
+                _diskClearFailed = true;
+                return null;
+            }
+            if (!File.Exists(_filePath)) return null;
             try
             {
                 var raw = File.ReadAllBytes(_filePath);
@@ -100,6 +123,7 @@ public sealed class FileCredentialStore : ICredentialStore
         lock (_lock)
         {
             _memory = Clone(tokens);
+            _diskClearFailed = false;
             if (_filePath == null) return;
             try
             {
@@ -107,9 +131,10 @@ public sealed class FileCredentialStore : ICredentialStore
                 var data = OperatingSystem.IsWindows()
                     ? ProtectedData.Protect(json, null, DataProtectionScope.CurrentUser)
                     : json;
-                var tmp = _filePath + ".tmp";
+                var tmp = _filePath + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 File.WriteAllBytes(tmp, data);
                 File.Move(tmp, _filePath, overwrite: true);
+                CredentialClearGuard.ClearOnSave(_filePath);
             }
             catch (Exception e) when (e is IOException or CryptographicException or UnauthorizedAccessException)
             {
@@ -126,16 +151,175 @@ public sealed class FileCredentialStore : ICredentialStore
             if (_filePath == null) return;
             try
             {
-                if (File.Exists(_filePath)) File.Delete(_filePath);
+                // No File.Exists gate: it swallows UnauthorizedAccessException and returns false on
+                // an ACL-denied path, which would make Clear() look successful and skip the
+                // sentinel while the credential file is still on disk. Delete unconditionally and
+                // treat a still-present file as a failure.
+                File.Delete(_filePath);
+                if (File.Exists(_filePath))
+                {
+                    throw new IOException("credential file still present after delete");
+                }
+                _diskClearFailed = false;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (DirectoryNotFoundException)
             {
-                // ignore
+                // The credentials directory was already removed (or replaced by a file): the
+                // credential file cannot exist, so the clear succeeded — do not report Storage
+                // or leave a sentinel behind.
+                _diskClearFailed = false;
+            }
+            catch (Exception e)
+            {
+                // Security-critical: a leftover credential file would silently restore the session
+                // on the next launch. Surface the failure so LogoutAsync reports Storage and the
+                // Shell can warn the user; block Load() from reading it back this session, and
+                // persist a sentinel so a later process also ignores it until the next Save().
+                _diskClearFailed = true;
+                CredentialClearGuard.WriteSentinel(_filePath);
+                throw new IOException("credential file delete failed", e);
             }
         }
     }
 
     private static TokenPair Clone(TokenPair pair) => new() { Access = pair.Access, Refresh = pair.Refresh };
+}
+
+/// <summary>
+/// Cross-process guard for a failed credential-file delete. Clear() records the leftover file's
+/// SHA-256 (or "*" when unreadable) in a sibling ".clear-failed" sentinel; Load() in any later
+/// process discards the leftover (deletes file + sentinel, returns null) instead of silently
+/// restoring the logged-out session. A successful Save() writes a different file and removes the
+/// sentinel, so a new login is never suppressed by a stale marker.
+/// </summary>
+internal static class CredentialClearGuard
+{
+    public const string Suffix = ".clear-failed";
+    public const string UnknownFingerprint = "*";
+    public const string MissingFingerprint = "missing";
+
+    public static string SentinelPath(string filePath) => filePath + Suffix;
+
+    public static void WriteSentinel(string filePath)
+    {
+        try
+        {
+            string fingerprint;
+            try
+            {
+                fingerprint = File.Exists(filePath)
+                    ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)))
+                    : MissingFingerprint;
+            }
+            catch (Exception)
+            {
+                fingerprint = UnknownFingerprint;
+            }
+            File.WriteAllText(SentinelPath(filePath), fingerprint);
+        }
+        catch (Exception)
+        {
+            // Best effort: the Shell warning remains the fallback when even the sentinel cannot
+            // be written (e.g. the whole directory is read-only).
+        }
+    }
+
+    /// <summary>
+    /// True when the credential file must be ignored (leftover from a failed Clear()). Deletes a
+    /// stale sentinel when the file changed (a newer Save() happened); fails closed on any error.
+    /// </summary>
+    public static bool ShouldDiscard(string filePath)
+    {
+        var sentinel = SentinelPath(filePath);
+        try
+        {
+            if (!File.Exists(sentinel)) return false;
+            var recorded = File.ReadAllText(sentinel).Trim();
+            var fileExists = File.Exists(filePath);
+            bool discard;
+            if (recorded == MissingFingerprint || recorded.Length == 0)
+            {
+                // Interrupted sentinel write (or file reappeared after a failed clear): fail closed
+                // whenever a credential file is present.
+                discard = fileExists;
+            }
+            else if (recorded == UnknownFingerprint)
+            {
+                // Fingerprint unreadable at clear time: a file written after the sentinel is a
+                // newer Save(); one at/before the sentinel is the leftover.
+                discard = fileExists && File.GetLastWriteTimeUtc(filePath) <= File.GetLastWriteTimeUtc(sentinel);
+            }
+            else if (!fileExists)
+            {
+                discard = false;
+            }
+            else
+            {
+                try
+                {
+                    var current = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)));
+                    if (string.Equals(recorded, current, StringComparison.OrdinalIgnoreCase))
+                    {
+                        discard = true;
+                    }
+                    else if (IsHexFingerprint(recorded))
+                    {
+                        // A well-formed hash that no longer matches: a Save() wrote a new credential
+                        // and could not remove the sentinel. Let the new credential through.
+                        discard = false;
+                    }
+                    else
+                    {
+                        // Truncated / garbage sentinel (partial write, full disk): fail closed, the
+                        // same as an unreadable sentinel, so a leftover can never auto-restore.
+                        discard = true;
+                    }
+                }
+                catch (Exception)
+                {
+                    discard = true; // leftover unreadable: fail closed, never auto-restore
+                }
+            }
+            // Delete the credential FIRST: if it is still locked (the usual reason Clear failed),
+            // the sentinel must stay so the next process tries again. Deleting the sentinel first
+            // would leave "no sentinel + leftover file" and the next Load would silently restore it.
+            if (discard && !TryDelete(filePath)) return true; // keep the sentinel for the next Load
+            TryDelete(sentinel);
+            return discard;
+        }
+        catch (Exception)
+        {
+            return true; // unreadable sentinel: fail closed
+        }
+    }
+
+    private static bool IsHexFingerprint(string value)
+    {
+        if (value.Length != 64) return false;
+        foreach (var ch in value)
+        {
+            if (!Uri.IsHexDigit(ch)) return false;
+        }
+        return true;
+    }
+
+    public static void ClearOnSave(string filePath) => TryDelete(SentinelPath(filePath));
+
+    /// <summary>Best-effort delete; returns false when the file still exists afterwards (e.g. a
+    /// Windows sharing violation), which tells ShouldDiscard to keep the sentinel in place.</summary>
+    private static bool TryDelete(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return true;
+            File.Delete(path);
+            return !File.Exists(path);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 }
 
 /// <summary>
@@ -167,7 +351,8 @@ public sealed class AuthManager : ITokenStore, IDisposable
     public void Dispose()
     {
         if (_ownsHttp) _http.Dispose();
-        _refreshGate.Dispose();
+        // SemaphoreSlim holds no unmanaged resource unless AvailableWaitHandle was used, and
+        // disposing it turns an in-flight refresh's Release() into ObjectDisposedException.
     }
 
     public string BaseUrl => _baseUrl;
@@ -251,9 +436,24 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     public Task LogoutAsync()
     {
-        BumpEpoch();
-        _store.Clear();
-        Notify(null);
+        // Commit epoch bump + store clear + notification atomically with respect to a concurrent
+        // refresh/login commit, so a late refresh Save can never resurrect tokens after logout
+        // (and subscribers never see pair-after-null out of order). Handlers must not call back
+        // into AuthManager synchronously (they enqueue to the UI thread).
+        FachuanException? clearError;
+        lock (_stateLock)
+        {
+            _epoch = unchecked(_epoch + 1);
+            _lastRefreshError = null; // stale errors from the previous session must not leak into waiters
+            clearError = TryStore(_store.Clear);
+            Notify(null);
+        }
+        if (clearError != null)
+        {
+            // Return a faulted task (not a synchronous throw) so callers that capture the Task
+            // before awaiting still observe it through await/Task.WhenAll.
+            return Task.FromException(clearError);
+        }
         return Task.CompletedTask;
     }
 
@@ -303,7 +503,18 @@ public sealed class AuthManager : ITokenStore, IDisposable
         await _refreshGate.WaitAsync(ct);
         try
         {
-            if (Epoch() != joinEpoch) throw FachuanException.Cancelled();
+            // Snapshot epoch ONCE and use it for both the pre-check and the commit: reading it
+            // again after Load() let a logout that happened in between slip past the commit check.
+            var startEpoch = Epoch();
+            if (startEpoch != joinEpoch)
+            {
+                // A logout or login happened while we waited. If the waiting refresh itself failed
+                // with a stored error (e.g. 401), surface that instead of a misleading "cancelled".
+                var prior = LastRefreshError();
+                if (prior != null) throw prior;
+                if (_store.Load() is { } after && !string.IsNullOrEmpty(after.Access)) return after;
+                throw FachuanException.Cancelled();
+            }
             var current = _store.Load() ?? throw FachuanException.Unauthorized();
             if (string.IsNullOrEmpty(current.Refresh)) throw FachuanException.Unauthorized();
             if (current.Refresh != observed.Refresh)
@@ -314,11 +525,14 @@ public sealed class AuthManager : ITokenStore, IDisposable
             }
             if (RefreshAttempt() != joinAttempt)
             {
+                // Another caller finished a refresh while we waited. If it failed, surface the same
+                // error to every waiter; if it succeeded (even without rotating the refresh token)
+                // reuse the new pair instead of issuing a second refresh request.
                 var last = LastRefreshError();
                 if (last != null) throw last;
+                if (!string.IsNullOrEmpty(current.Access)) return current;
             }
 
-            var startEpoch = Epoch();
             TokenPair? refreshed;
             try
             {
@@ -326,23 +540,24 @@ public sealed class AuthManager : ITokenStore, IDisposable
             }
             catch (FachuanException e)
             {
-                RecordRefreshResult(e);
-                if (Epoch() == startEpoch && e.Kind == ErrorKind.Unauthorized)
+                lock (_stateLock)
                 {
-                    var stillSame = _store.Load() is { } now && now.Refresh == observed.Refresh;
-                    if (stillSame)
+                    // Only record the error for waiters of THIS epoch: a login/logout that happened
+                    // while the request was in flight supersedes it.
+                    if (_epoch == startEpoch)
                     {
-                        _store.Clear();
-                        Notify(null);
+                        RecordRefreshResult(e);
+                        if (e.Kind == ErrorKind.Unauthorized && _store.Load() is { } now && now.Refresh == observed.Refresh)
+                        {
+                            _epoch = unchecked(_epoch + 1);
+                            _ = TryStore(_store.Clear); // token already rejected server-side: keep Unauthorized
+                            Notify(null);
+                        }
                     }
                 }
                 throw;
             }
 
-            if (Epoch() != startEpoch)
-            {
-                throw FachuanException.Cancelled();
-            }
             var pair = refreshed ?? throw FachuanException.InvalidResponse("token/refresh 响应为空");
             if (string.IsNullOrEmpty(pair.Access))
             {
@@ -350,9 +565,18 @@ public sealed class AuthManager : ITokenStore, IDisposable
                 throw FachuanException.InvalidResponse("token/refresh 缺少 access");
             }
             if (string.IsNullOrEmpty(pair.Refresh)) pair.Refresh = current.Refresh;
-            _store.Save(pair);
-            RecordRefreshResult(null);
-            Notify(pair);
+            lock (_stateLock)
+            {
+                // Commit under the same lock LogoutAsync uses: either logout wins (epoch changed →
+                // discard the refreshed pair without saving) or this commit wins and a later
+                // logout clears it afterwards.
+                if (_epoch != startEpoch) throw FachuanException.Cancelled();
+                // Best-effort persistence: FileCredentialStore updates its in-memory copy first, so
+                // the refreshed pair stays usable for this session even if the disk write failed.
+                _ = TryStore(() => _store.Save(pair));
+                RecordRefreshResult(null);
+                Notify(pair);
+            }
             return pair;
         }
         finally
@@ -411,6 +635,11 @@ public sealed class AuthManager : ITokenStore, IDisposable
         {
             throw;
         }
+        catch (ObjectDisposedException)
+        {
+            // Client disposed while a request was in flight (logout/close): callers catch FachuanException.
+            throw FachuanException.Cancelled();
+        }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
             throw FachuanException.Network(e.Message);
@@ -425,7 +654,15 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     private static async Task<T?> ReadJsonAsync<T>(HttpResponseMessage resp, CancellationToken ct) where T : class
     {
-        var text = await resp.Content.ReadAsStringAsync(ct);
+        string text;
+        try
+        {
+            text = await resp.Content.ReadAsStringAsync(ct);
+        }
+        catch (ObjectDisposedException)
+        {
+            throw FachuanException.Cancelled();
+        }
         try
         {
             return JsonSerializer.Deserialize<T>(text, FachuanJson.Options);
@@ -438,9 +675,26 @@ public sealed class AuthManager : ITokenStore, IDisposable
 
     private void SaveAndNotify(TokenPair pair)
     {
-        BumpEpoch();
-        _store.Save(pair);
-        Notify(pair);
+        lock (_stateLock)
+        {
+            _epoch = unchecked(_epoch + 1);
+            _lastRefreshError = null;
+            _ = TryStore(() => _store.Save(pair)); // persist best-effort; Never leave subscribers stale
+            Notify(pair);
+        }
+    }
+
+    private static FachuanException? TryStore(Action action)
+    {
+        try
+        {
+            action();
+            return null;
+        }
+        catch (Exception)
+        {
+            return FachuanException.Storage();
+        }
     }
 
     private void Notify(TokenPair? pair)
@@ -463,15 +717,6 @@ public sealed class AuthManager : ITokenStore, IDisposable
     private long Epoch()
     {
         lock (_stateLock) return _epoch;
-    }
-
-    private long BumpEpoch()
-    {
-        lock (_stateLock)
-        {
-            _epoch = unchecked(_epoch + 1);
-            return _epoch;
-        }
     }
 
     private long RefreshAttempt()

@@ -18,6 +18,7 @@ public sealed class StreamingBubbleHandles
     public required StackPanel BodyPanel { get; init; }
     public required MarkdownRenderer.IncrementalState MarkdownState { get; init; }
     public TextBlock? ThinkingText { get; set; }
+    public TextBlock? ThinkingHeader { get; set; }
     public ProgressRing? LeadRing { get; set; }
     public string VisibleContent { get; set; } = "";
     public string RenderedContent { get; set; } = "";
@@ -43,6 +44,7 @@ public sealed class MessageRowFactory
     private readonly ThemeService _theme;
     private readonly MarkdownRenderer _markdown;
     private readonly MessageRowCallbacks _callbacks;
+    private static readonly BitmapImage MarkImage = new(new Uri("ms-appx:///Assets/FachuanMark.png"));
 
     public MessageRowFactory(ThemeService theme, MarkdownRenderer markdown, MessageRowCallbacks callbacks)
     {
@@ -59,13 +61,16 @@ public sealed class MessageRowFactory
             HorizontalAlignment = HorizontalAlignment.Center,
             Padding = new Thickness(24, 60, 24, 24),
         };
-        panel.Children.Add(new Image
+        var emptyMark = new Image
         {
-            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Source = MarkImage,
             Width = 48,
             Height = 48,
             HorizontalAlignment = HorizontalAlignment.Center,
-        });
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+            emptyMark, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        panel.Children.Add(emptyMark);
         panel.Children.Add(new TextBlock
         {
             Text = "你好，我是法穿 Bot",
@@ -116,6 +121,7 @@ public sealed class MessageRowFactory
                     },
                 },
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, card.Label);
             btn.Click += (_, _) => _callbacks.OnQuickPrompt(card.Prompt);
             Grid.SetColumn(btn, idx * 2);
             grid.Children.Add(btn);
@@ -231,17 +237,25 @@ public sealed class MessageRowFactory
             {
                 Text = _callbacks.GetUserInitial(),
                 FontSize = 10,
+                IsTextScaleFactorEnabled = false, // fixed 24px avatar circle: never grow past it
                 Foreground = _theme.Brush("FachuanMutedForeground"),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             },
         };
+        // Decorative initial: set Raw on the TextBlock itself (Border creates no automation peer).
+        if (avatar.Child is TextBlock avatarText)
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+                avatarText, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        }
         Grid.SetColumn(avatar, 1);
         outer.Children.Add(avatar);
         return outer;
     }
 
-    public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(CopilotMessage m)
+    public (FrameworkElement Row, StreamingBubbleHandles? Handles) BuildAssistantRow(
+        CopilotMessage m, bool canRegenerate = false, bool canContinue = false)
     {
         var outer = new Grid { HorizontalAlignment = HorizontalAlignment.Left, MaxWidth = 780 };
         outer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -249,12 +263,15 @@ public sealed class MessageRowFactory
 
         var orb = new Image
         {
-            Source = new BitmapImage(new Uri("ms-appx:///Assets/FachuanMark.png")),
+            Source = MarkImage,
             Width = 24,
             Height = 24,
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(0, 1, 8, 0),
         };
+        // Decorative: the row text already conveys the speaker; keep the logo out of the UIA tree.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetAccessibilityView(
+            orb, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
         Grid.SetColumn(orb, 0);
         outer.Children.Add(orb);
 
@@ -267,6 +284,7 @@ public sealed class MessageRowFactory
         }
 
         TextBlock? thinkText = null;
+        TextBlock? thinkHeader = null;
         if (!string.IsNullOrEmpty(m.Thinking) || (m.Streaming && !m.ThinkingDone && m.Thinking.Length == 0))
         {
             thinkText = new TextBlock
@@ -283,7 +301,7 @@ public sealed class MessageRowFactory
                 IsExpanded = !m.ThinkingDone,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 Padding = new Thickness(0),
-                Header = new TextBlock
+                Header = thinkHeader = new TextBlock
                 {
                     Text = m.ThinkingDone ? "思考过程" : "正在思考…",
                     FontSize = 11,
@@ -330,6 +348,7 @@ public sealed class MessageRowFactory
                 BodyPanel = bodyPanel,
                 MarkdownState = mdState,
                 ThinkingText = thinkText,
+                ThinkingHeader = thinkHeader,
                 LeadRing = leadRing,
                 VisibleContent = m.Content,
                 RenderedContent = m.Content,
@@ -339,13 +358,18 @@ public sealed class MessageRowFactory
 
         if (m.Failed) col.Children.Add(StatusBadge("本轮未完成", "FachuanRedBg", "FachuanRedFg"));
         if (m.Truncated) col.Children.Add(StatusBadge("回答已中断", "FachuanYellowBg", "FachuanYellowFg"));
-        if (!string.IsNullOrEmpty(m.FinishReason) && m.FinishReason is not "ok")
+        if (!m.Streaming)
         {
-            col.Children.Add(StatusBadge(m.FinishReason == "cancelled" ? "已取消" : m.FinishReason!, "FachuanYellowBg", "FachuanYellowFg"));
+            // Normalize first (Trim + lower): " ok " must not add an empty/“完成” badge.
+            var finish = FinishReasonText(m.FinishReason);
+            if (finish.Length > 0 && finish != "完成")
+            {
+                col.Children.Add(StatusBadge(finish, "FachuanYellowBg", "FachuanYellowFg"));
+            }
         }
 
         if (m.Citations.Count > 0) col.Children.Add(BuildCitationsRow(m));
-        if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m));
+        if (!m.Streaming && (!string.IsNullOrEmpty(m.Content) || m.ServerId != null)) col.Children.Add(BuildActionRow(m, canRegenerate, canContinue));
 
         outer.Children.Add(col);
         return (outer, handles);
@@ -357,7 +381,7 @@ public sealed class MessageRowFactory
         var (stateText, tone) = ToolView.Label(state);
         var name = ToolView.ShortName(m.ToolName);
         var duration = ToolView.DurationText(m);
-        var expanded = state is ToolState.Running or ToolState.Paused;
+        var expanded = state is ToolState.Running or ToolState.Paused or ToolState.Preparing;
 
         var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         var chevron = new FontIcon
@@ -440,17 +464,41 @@ public sealed class MessageRowFactory
             HorizontalAlignment = HorizontalAlignment.Left,
             MaxWidth = 700,
         };
-        var stack = new StackPanel();
-        stack.Children.Add(header);
-        stack.Children.Add(body);
-        container.Child = stack;
-
-        container.PointerPressed += (_, _) =>
+        // Header is a real Button so tool rows are reachable by Tab/Enter/Space and Narrator
+        // (previously only PointerPressed, mouse-only).
+        var headerButton = new Button
+        {
+            Content = header,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 2, 2, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        var headerLabel = string.IsNullOrEmpty(duration) ? $"{name}，{stateText}" : $"{name}，{stateText}，{duration}";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(headerButton, headerLabel);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(headerButton, "展开或折叠工具调用详情");
+        // Expose current expand state in the accessible name so screen readers announce what a
+        // press will do (this is a plain Button, not a ToggleButton, so no ToggleState exists).
+        void SyncHeaderState()
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+                headerButton, $"{headerLabel}，{(expanded ? "已展开" : "已折叠")}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(
+                headerButton, expanded ? "按 Enter 折叠工具调用详情" : "按 Enter 展开工具调用详情");
+        }
+        SyncHeaderState();
+        headerButton.Click += (_, _) =>
         {
             expanded = !expanded;
             body.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             chevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+            SyncHeaderState();
         };
+
+        var stack = new StackPanel();
+        stack.Children.Add(headerButton);
+        stack.Children.Add(body);
+        container.Child = stack;
         return container;
     }
 
@@ -490,15 +538,52 @@ public sealed class MessageRowFactory
             BorderThickness = new Thickness(0),
             Padding = new Thickness(2, 2, 2, 2),
         };
+        void SyncGroupState()
+        {
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
+                header, $"{summary}，{(expanded ? "已展开" : "已折叠")}");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(
+                header, expanded ? "按 Enter 折叠工具调用列表" : "按 Enter 展开工具调用列表");
+        }
+        SyncGroupState();
         header.Click += (_, _) =>
         {
             expanded = !expanded;
             list.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
             groupChevron.Glyph = expanded ? "\uE70D" : "\uE76C";
+            SyncGroupState();
         };
         panel.Children.Add(header);
         panel.Children.Add(list);
         return panel;
+    }
+
+    private sealed class IconFlashState
+    {
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer? Timer;
+    }
+
+    // Weak keys: rows are replaced during streaming; a strong dictionary would keep old buttons alive.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<FontIcon, IconFlashState> IconFlashes = new();
+
+    /// <summary>Restores a copy button's glyph after 1.4s using a CWT-held timer (guarded tick).</summary>
+    private static Task FlashIconBackAsync(FontIcon icon, string glyph)
+    {
+        var state = IconFlashes.GetOrCreateValue(icon);
+        if (state.Timer == null)
+        {
+            state.Timer = icon.DispatcherQueue?.CreateTimer();
+            if (state.Timer == null) return Task.CompletedTask;
+            state.Timer.IsRepeating = false;
+            state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
+            state.Timer.OnTick(_ =>
+            {
+                try { icon.Glyph = glyph; } catch (Exception) { }
+            });
+        }
+        state.Timer.Stop();
+        state.Timer.Start();
+        return Task.CompletedTask;
     }
 
     private FrameworkElement BuildCitationsRow(CopilotMessage m)
@@ -532,13 +617,14 @@ public sealed class MessageRowFactory
                     },
                 },
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn, $"来源 K{citation.CiteNo} {CitationView.DisplayName(citation)}");
             btn.Click += (_, _) => _callbacks.OnOpenCitation(citation);
             row.Children.Add(btn);
         }
         return row;
     }
 
-    private FrameworkElement BuildActionRow(CopilotMessage m)
+    private FrameworkElement BuildActionRow(CopilotMessage m, bool canRegenerate, bool canContinue)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
         Button IconButton(string glyph, string tip, Action onClick, bool active = false)
@@ -567,15 +653,38 @@ public sealed class MessageRowFactory
 
         if (m.ServerId is { } sid)
         {
-            var canRegenerate = m.FinishReason is null or "ok" or "degraded";
+            // Gate is computed by MessageReplay in BotChatView (final turn + single lane); history
+            // rows keep MessageActions semantics, but only the last safe row gets the buttons.
             if (canRegenerate) row.Children.Add(IconButton("\uE72C", "重生成", () => _callbacks.OnRegenerate(sid, "regenerate")));
-            var canContinue = m.Truncated || m.FinishReason is "cancelled" or "error";
             if (canContinue) row.Children.Add(IconButton("\uE72A", "继续写", () => _callbacks.OnRegenerate(sid, "continue")));
         }
         if (!string.IsNullOrEmpty(m.Content))
         {
-            row.Children.Add(IconButton("\uE8C8", "复制 Markdown", () => MarkdownRenderer.CopyText(m.Content)));
-            row.Children.Add(IconButton("\uE77F", "复制纯文本", () => MarkdownRenderer.CopyText(MarkdownInline.ToPlainText(m.Content))));
+            Button CopyBtn(string glyph, string tip, Func<string> payload)
+            {
+                var b = IconButton(glyph, tip, () => { });
+                b.Click += (_, _) =>
+                {
+                    if (MarkdownRenderer.CopyText(payload()))
+                    {
+                        ScreenReaderService.Announce("已复制");
+                        // Brief glyph check so sighted users see the copy succeeded (same pattern as
+                        // the code-block copy button).
+                        if (b.Content is FontIcon fi)
+                        {
+                            fi.Glyph = "\uE73E";
+                            _ = FlashIconBackAsync(fi, glyph);
+                        }
+                    }
+                    else
+                    {
+                        ScreenReaderService.AnnounceError("复制失败，请重试");
+                    }
+                };
+                return b;
+            }
+            row.Children.Add(CopyBtn("\uE8C8", "复制 Markdown", () => m.Content));
+            row.Children.Add(CopyBtn("\uE77F", "复制纯文本", () => MarkdownInline.ToPlainText(m.Content)));
         }
         if (m.ServerId is { } rateId)
         {
@@ -597,6 +706,16 @@ public sealed class MessageRowFactory
         }
         return row;
     }
+
+    private static string FinishReasonText(string? reason) => (reason ?? "").Trim().ToLowerInvariant() switch
+    {
+        "cancelled" or "canceled" => "已取消",
+        "error" or "failed" => "生成失败",
+        "degraded" => "降级完成",
+        "ok" => "完成",
+        "" => "",
+        _ => "其他",
+    };
 
     private FrameworkElement StatusBadge(string text, string bgKey, string fgKey) =>
         new Border
@@ -677,11 +796,5 @@ public sealed class MessageRowFactory
         _ => _theme.Brush("FachuanMutedForeground"),
     };
 
-    private static string FormatMessageTime(DateTime? dt)
-    {
-        if (dt is not { } value) return "";
-        return value.Date == DateTime.Now.Date
-            ? value.ToString("HH:mm")
-            : value.ToString("M/d HH:mm");
-    }
+    private static string FormatMessageTime(DateTime? dt) => TimeText.MessageClock(dt);
 }

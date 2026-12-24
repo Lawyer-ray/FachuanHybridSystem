@@ -3,6 +3,8 @@ using Fachuan.Shell.Services;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
@@ -32,7 +34,8 @@ public sealed class MarkdownRenderer
     {
         public MarkdownBlockCache Cache { get; } = new();
         public IReadOnlyList<MarkdownBlock> LastBlocks { get; set; } = Array.Empty<MarkdownBlock>();
-        public int LastCitationCount { get; set; }
+        public HashSet<int> LastKnownCitations { get; set; } = new();
+        public MarkdownInlineCache InlineCache { get; } = new();
     }
 
     public StackPanel RenderFull(string text, IReadOnlyList<Citation> citations, bool streaming, Action<int>? onCite)
@@ -57,8 +60,10 @@ public sealed class MarkdownRenderer
     {
         var known = citations.Where(c => c.CiteNo > 0).Select(c => c.CiteNo).ToHashSet();
         var blocks = state.Cache.Parse(text, streaming);
-        var citationsChanged = state.LastCitationCount != citations.Count;
-        var keep = citationsChanged ? 0 : MarkdownBlockCache.StablePrefixCount(state.LastBlocks, blocks);
+        // A citation set change only affects blocks containing a changed [K<n>] token; keep the
+        // stable prefix up to the first such block instead of rebuilding the whole message.
+        var keep = MarkdownIncremental.CitationAwareKeepCount(
+            state.LastBlocks, blocks, state.LastKnownCitations, known);
 
         // Trim divergent tail nodes.
         while (panel.Children.Count > keep)
@@ -66,27 +71,39 @@ public sealed class MarkdownRenderer
             panel.Children.RemoveAt(panel.Children.Count - 1);
         }
 
+        // A newly appended block finalizes the previous tail: entries cached while it was the
+        // tail are never looked up again, so drop them before building the new tail.
+        if (streaming && blocks.Count > state.LastBlocks.Count) state.InlineCache.Clear();
+
         // Append newly created / updated trailing blocks.
         for (var i = keep; i < blocks.Count; i++)
         {
-            panel.Children.Add(BuildBlock(blocks[i], known, onCite));
+            // Only the streaming tail block is rebuilt every tick. A trailing paragraph/heading/
+            // quote is a single inline source that grows each tick, so caching it can never hit
+            // and would evict still-useful table/list entries; multi-source blocks (table/list)
+            // keep caching because unchanged cells/items keep hitting.
+            var cacheInline = !(streaming && i == blocks.Count - 1
+                && (blocks[i] is MarkdownBlock.Paragraph or MarkdownBlock.Heading or MarkdownBlock.Quote));
+            panel.Children.Add(BuildBlock(blocks[i], known, onCite, state.InlineCache, cacheInline));
         }
 
         state.LastBlocks = blocks;
-        state.LastCitationCount = citations.Count;
+        state.LastKnownCitations = known;
+        // Finalized rows are no longer patched: drop cached spans so long sessions don't hold them.
+        if (!streaming) state.InlineCache.Clear();
     }
 
-    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildBlock(MarkdownBlock block, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         return block switch
         {
-            MarkdownBlock.Heading h => BuildHeading(h, known, onCite),
-            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite),
+            MarkdownBlock.Heading h => BuildHeading(h, known, onCite, cache, cacheInline),
+            MarkdownBlock.Paragraph p => BuildParagraph(p, known, onCite, cache, cacheInline),
             MarkdownBlock.Code c => BuildCodeBlock(c),
-            MarkdownBlock.Table t => BuildTable(t, known, onCite),
-            MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite),
-            MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite),
-            MarkdownBlock.Quote q => BuildQuote(q, known, onCite),
+            MarkdownBlock.Table t => BuildTable(t, known, onCite, cache),
+            MarkdownBlock.Bullet b => BuildBulletList(b, known, onCite, cache),
+            MarkdownBlock.Numbered n => BuildNumberedList(n, known, onCite, cache),
+            MarkdownBlock.Quote q => BuildQuote(q, known, onCite, cache, cacheInline),
             MarkdownBlock.Divider => new Rectangle
             {
                 Height = 1,
@@ -97,36 +114,92 @@ public sealed class MarkdownRenderer
         };
     }
 
-    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildHeading(MarkdownBlock.Heading h, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         var size = h.Level <= 1 ? 21 : h.Level == 2 ? 18 : h.Level == 3 ? 16 : 14;
-        var tb = new RichTextBlock
+        var host = BuildTextHost(
+            h.Text, known, onCite, cache, size,
+            h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
+            _theme.Brush("FachuanForeground"), cacheInline: cacheInline);
+        // Expose heading level to UIA so Narrator/heading navigation can jump between sections.
+        try
         {
-            FontSize = size,
-            FontWeight = h.Level <= 2 ? FontWeights.SemiBold : FontWeights.Medium,
-            Foreground = _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-        };
-        AddInlineSpans(tb, h.Text, known, onCite);
-        return tb;
+            AutomationProperties.SetHeadingLevel(host, h.Level switch
+            {
+                1 => AutomationHeadingLevel.Level1,
+                2 => AutomationHeadingLevel.Level2,
+                3 => AutomationHeadingLevel.Level3,
+                4 => AutomationHeadingLevel.Level4,
+                5 => AutomationHeadingLevel.Level5,
+                _ => AutomationHeadingLevel.Level6,
+            });
+        }
+        catch (Exception)
+        {
+        }
+        return host;
     }
 
-    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildParagraph(MarkdownBlock.Paragraph p, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
-        var tb = new RichTextBlock
-        {
-            FontSize = 13,
-            Foreground = _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 21,
-        };
-        AddInlineSpans(tb, p.Text, known, onCite);
-        return tb;
+        return BuildTextHost(
+            p.Text, known, onCite, cache, 13, FontWeights.Normal,
+            _theme.Brush("FachuanForeground"), lineHeight: 21, cacheInline: cacheInline);
     }
 
-    private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite)
+    /// <summary>
+    /// Builds the cheapest text host for a source string: plain single-style text (the common
+    /// case in answers) uses TextBlock.Text (DWrite fast path, far fewer UIA nodes), while any
+    /// bold/italic/code/link/citation content falls back to RichTextBlock with Runs.
+    /// </summary>
+    private FrameworkElement BuildTextHost(
+        string source,
+        HashSet<int> known,
+        Action<int>? onCite,
+        MarkdownInlineCache cache,
+        double fontSize,
+        FontWeight weight,
+        Brush foreground,
+        double lineHeight = 0,
+        double maxWidth = double.PositiveInfinity,
+        bool selectable = true,
+        TextAlignment alignment = TextAlignment.Left,
+        bool cacheInline = true)
+    {
+        var spans = cache.GetOrParse(source, known, cacheInline);
+        if (MarkdownInline.IsPlain(spans))
+        {
+            var tb = new TextBlock
+            {
+                Text = spans.Count == 1 ? spans[0].Text : "",
+                FontSize = fontSize,
+                FontWeight = weight,
+                Foreground = foreground,
+                IsTextSelectionEnabled = selectable,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = alignment,
+            };
+            if (lineHeight > 0) tb.LineHeight = lineHeight;
+            if (!double.IsPositiveInfinity(maxWidth)) tb.MaxWidth = maxWidth;
+            return tb;
+        }
+
+        var rtb = new RichTextBlock
+        {
+            FontSize = fontSize,
+            FontWeight = weight,
+            Foreground = foreground,
+            IsTextSelectionEnabled = selectable,
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = alignment,
+        };
+        if (lineHeight > 0) rtb.LineHeight = lineHeight;
+        if (!double.IsPositiveInfinity(maxWidth)) rtb.MaxWidth = maxWidth;
+        AddSpans(rtb, spans, onCite);
+        return rtb;
+    }
+
+    private FrameworkElement BuildBulletList(MarkdownBlock.Bullet b, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var list = new StackPanel { Spacing = 4 };
         if (b.RichItems is { Count: > 0 } rich)
@@ -139,28 +212,28 @@ public sealed class MarkdownRenderer
                     false => "☐",
                     _ => item.Indent > 0 ? "◦" : "•",
                 };
-                list.Children.Add(BuildListItem(marker, item.Text, item.Indent, item.Checked == true, known, onCite));
+                list.Children.Add(BuildListItem(marker, item.Text, item.Indent, item.Checked == true, known, onCite, cache));
             }
         }
         else
         {
             foreach (var item in b.Items)
             {
-                list.Children.Add(BuildListItem("•", item, 0, false, known, onCite));
+                list.Children.Add(BuildListItem("•", item, 0, false, known, onCite, cache));
             }
         }
         return list;
     }
 
-    private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildNumberedList(MarkdownBlock.Numbered n, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var list = new StackPanel { Spacing = 4 };
-        var idx = 1;
+        var idx = n.Start < 1 ? 1 : n.Start;
         if (n.RichItems is { Count: > 0 } rich)
         {
             foreach (var item in rich)
             {
-                list.Children.Add(BuildListItem($"{idx}.", item.Text, item.Indent, false, known, onCite));
+                list.Children.Add(BuildListItem($"{idx}.", item.Text, item.Indent, false, known, onCite, cache));
                 idx++;
             }
         }
@@ -168,7 +241,7 @@ public sealed class MarkdownRenderer
         {
             foreach (var item in n.Items)
             {
-                list.Children.Add(BuildListItem($"{idx}.", item, 0, false, known, onCite));
+                list.Children.Add(BuildListItem($"{idx}.", item, 0, false, known, onCite, cache));
                 idx++;
             }
         }
@@ -176,7 +249,7 @@ public sealed class MarkdownRenderer
     }
 
     private FrameworkElement BuildListItem(
-        string marker, string item, int indent, bool strikeDone, HashSet<int> known, Action<int>? onCite)
+        string marker, string item, int indent, bool strikeDone, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var grid = new Grid { Margin = new Thickness(indent * 16, 0, 0, 0) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -193,21 +266,16 @@ public sealed class MarkdownRenderer
         Grid.SetColumn(markerTb, 0);
         grid.Children.Add(markerTb);
 
-        var tb = new RichTextBlock
-        {
-            FontSize = 13,
-            Foreground = strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 21,
-        };
-        AddInlineSpans(tb, item, known, onCite);
+        var tb = BuildTextHost(
+            item, known, onCite, cache, 13, FontWeights.Normal,
+            strikeDone ? _theme.Brush("FachuanMutedForeground") : _theme.Brush("FachuanForeground"),
+            lineHeight: 21);
         Grid.SetColumn(tb, 1);
         grid.Children.Add(tb);
         return grid;
     }
 
-    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildQuote(MarkdownBlock.Quote q, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache, bool cacheInline = true)
     {
         var border = new Border
         {
@@ -215,22 +283,14 @@ public sealed class MarkdownRenderer
             BorderThickness = new Thickness(3, 0, 0, 0),
             Padding = new Thickness(10, 2, 0, 2),
         };
-        var tb = new RichTextBlock
-        {
-            FontSize = 13,
-            Foreground = _theme.Brush("FachuanMutedForeground"),
-            IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-        };
-        AddInlineSpans(tb, q.Text, known, onCite);
-        border.Child = tb;
+        border.Child = BuildTextHost(
+            q.Text, known, onCite, cache, 13, FontWeights.Normal,
+            _theme.Brush("FachuanMutedForeground"), lineHeight: 20, cacheInline: cacheInline);
         return border;
     }
 
-    private void AddInlineSpans(RichTextBlock target, string source, HashSet<int> known, Action<int>? onCite)
+    private void AddSpans(RichTextBlock target, IReadOnlyList<InlineSpan> spans, Action<int>? onCite)
     {
-        var spans = MarkdownInline.Parse(source, known);
         var para = new Paragraph();
         foreach (var span in spans)
         {
@@ -265,7 +325,7 @@ public sealed class MarkdownRenderer
                 case InlineStyle.Link:
                 {
                     if (Uri.TryCreate(span.Href, UriKind.Absolute, out var u)
-                        && (u.Scheme == "http" || u.Scheme == "https"))
+                        && (u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "mailto"))
                     {
                         var link = new Hyperlink { NavigateUri = u };
                         link.Inlines.Add(new Run { Text = span.Text });
@@ -337,46 +397,81 @@ public sealed class MarkdownRenderer
         };
         copyBtn.Click += (_, _) =>
         {
-            CopyText(code.Text);
-            ShowBriefCopyFeedback(copyBtn, "复制");
+            if (CopyText(code.Text))
+            {
+                ShowBriefCopyFeedback(copyBtn, "复制");
+                ScreenReaderService.Announce("已复制");
+            }
+            else
+            {
+                ScreenReaderService.AnnounceError("复制失败，请重试");
+                ShowBriefCopyFeedback(copyBtn, "复制", "复制失败");
+            }
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyBtn, "复制代码");
         Grid.SetColumn(copyBtn, 1);
         headerRow.Children.Add(copyBtn);
         dock.Children.Add(headerRow);
 
+        // Bounded streaming cost: beyond 8k chars skip per-token coloring (single run); a single
+        // line over 4k chars switches to Wrap to avoid the NoWrap long-line layout crash.
+        const int HighlightMaxChars = 8_000;
+        const int NoWrapMaxLineChars = 4_000;
+        var longestLine = 0;
+        var lineLen = 0;
+        foreach (var ch in code.Text)
+        {
+            if (ch == '\n')
+            {
+                if (lineLen > longestLine) longestLine = lineLen;
+                lineLen = 0;
+            }
+            else
+            {
+                lineLen++;
+            }
+        }
+        if (lineLen > longestLine) longestLine = lineLen;
         var rtb = new RichTextBlock
         {
             FontFamily = _theme.MonoFont,
             FontSize = 12,
             Foreground = _theme.Brush("FachuanForeground"),
             IsTextSelectionEnabled = true,
-            TextWrapping = TextWrapping.NoWrap,
+            TextWrapping = longestLine > NoWrapMaxLineChars ? TextWrapping.Wrap : TextWrapping.NoWrap,
         };
         var para = new Paragraph();
-        foreach (var token in CodeHighlighter.Tokenize(code.Text, code.Language))
+        if (code.Text.Length <= HighlightMaxChars)
         {
-            var run = new Run { Text = token.Text };
-            switch (token.Kind)
+            foreach (var token in CodeHighlighter.Tokenize(code.Text, code.Language))
             {
-                case CodeTokenKind.Keyword:
-                    run.Foreground = _theme.Brush("FachuanCodeKeyword");
-                    run.FontWeight = FontWeights.SemiBold;
-                    break;
-                case CodeTokenKind.String:
-                    run.Foreground = _theme.Brush("FachuanCodeString");
-                    break;
-                case CodeTokenKind.Comment:
-                    run.Foreground = _theme.Brush("FachuanCodeComment");
-                    run.FontStyle = FontStyle.Italic;
-                    break;
-                case CodeTokenKind.Number:
-                    run.Foreground = _theme.Brush("FachuanCodeNumber");
-                    break;
-                case CodeTokenKind.TypeName:
-                    run.Foreground = _theme.Brush("FachuanCodeType");
-                    break;
+                var run = new Run { Text = token.Text };
+                switch (token.Kind)
+                {
+                    case CodeTokenKind.Keyword:
+                        run.Foreground = _theme.Brush("FachuanCodeKeyword");
+                        run.FontWeight = FontWeights.SemiBold;
+                        break;
+                    case CodeTokenKind.String:
+                        run.Foreground = _theme.Brush("FachuanCodeString");
+                        break;
+                    case CodeTokenKind.Comment:
+                        run.Foreground = _theme.Brush("FachuanCodeComment");
+                        run.FontStyle = FontStyle.Italic;
+                        break;
+                    case CodeTokenKind.Number:
+                        run.Foreground = _theme.Brush("FachuanCodeNumber");
+                        break;
+                    case CodeTokenKind.TypeName:
+                        run.Foreground = _theme.Brush("FachuanCodeType");
+                        break;
+                }
+                para.Inlines.Add(run);
             }
-            para.Inlines.Add(run);
+        }
+        else
+        {
+            para.Inlines.Add(new Run { Text = code.Text });
         }
         rtb.Blocks.Add(para);
 
@@ -397,7 +492,7 @@ public sealed class MarkdownRenderer
         return dock;
     }
 
-    private FrameworkElement BuildTable(MarkdownBlock.Table table, HashSet<int> known, Action<int>? onCite)
+    private FrameworkElement BuildTable(MarkdownBlock.Table table, HashSet<int> known, Action<int>? onCite, MarkdownInlineCache cache)
     {
         var outer = new StackPanel { Spacing = 4 };
         var topRow = new Grid();
@@ -415,16 +510,24 @@ public sealed class MarkdownRenderer
         };
         copyTsv.Click += (_, _) =>
         {
-            CopyText(MarkdownInline.TableToTsv(table));
-            ShowBriefCopyFeedback(copyTsv, "复制表格");
+            if (CopyText(MarkdownInline.TableToTsv(table)))
+            {
+                ShowBriefCopyFeedback(copyTsv, "复制表格");
+                ScreenReaderService.Announce("已复制");
+            }
+            else
+            {
+                ScreenReaderService.AnnounceError("复制失败，请重试");
+                ShowBriefCopyFeedback(copyTsv, "复制表格", "复制失败");
+            }
         };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copyTsv, "复制表格");
         Grid.SetColumn(copyTsv, 1);
         topRow.Children.Add(copyTsv);
         outer.Children.Add(topRow);
 
         var grid = new Grid();
-        var columns = Math.Max(table.Header.Count, table.Rows.Count == 0 ? 0 : table.Rows.Max(r => r.Count));
-        if (columns == 0) columns = 1;
+        var columns = MarkdownLayout.TableColumnCount(table);
         for (var c = 0; c < columns; c++)
         {
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -438,16 +541,18 @@ public sealed class MarkdownRenderer
             for (var c = 0; c < columns; c++)
             {
                 var cellText = c < cells.Count ? cells[c] : "";
-                var rtb = new RichTextBlock
-                {
-                    FontSize = 12,
-                    FontWeight = header ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = _theme.Brush("FachuanForeground"),
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxWidth = 300,
-                    IsTextSelectionEnabled = true,
-                };
-                AddInlineSpans(rtb, cellText, known, onCite);
+                var cellHost = BuildTextHost(
+                    cellText, known, onCite, cache, 12,
+                    header ? FontWeights.SemiBold : FontWeights.Normal,
+                    _theme.Brush("FachuanForeground"), maxWidth: 300,
+                    alignment: table.Align is { } aligns && c < aligns.Count
+                        ? aligns[c] switch
+                        {
+                            TableAlign.Center => TextAlignment.Center,
+                            TableAlign.Right => TextAlignment.Right,
+                            _ => TextAlignment.Left,
+                        }
+                        : TextAlignment.Left);
 
                 var cellBorder = new Border
                 {
@@ -455,7 +560,7 @@ public sealed class MarkdownRenderer
                     Background = header ? _theme.Brush("FachuanMuted") : new SolidColorBrush(Colors.Transparent),
                     BorderBrush = _theme.Brush("FachuanBorder"),
                     BorderThickness = new Thickness(0, 0, c < columns - 1 ? 1 : 0, rowIndex < totalRows - 1 ? 1 : 0),
-                    Child = rtb,
+                    Child = cellHost,
                 };
                 Grid.SetRow(cellBorder, rowIndex);
                 Grid.SetColumn(cellBorder, c);
@@ -484,27 +589,53 @@ public sealed class MarkdownRenderer
         return outer;
     }
 
-    public static void CopyText(string text)
+    /// <summary>Copies text to the clipboard; returns false when the clipboard call failed.</summary>
+    public static bool CopyText(string text)
     {
         try
         {
             var dp = new DataPackage();
             dp.SetText(text);
             Clipboard.SetContent(dp);
+            return true;
         }
         catch (Exception)
         {
+            return false;
         }
     }
 
-    private static void ShowBriefCopyFeedback(Button button, string originalLabel)
+    private sealed class CopyFlashState
     {
-        button.Content = "已复制 ✓";
-        var timer = button.DispatcherQueue?.CreateTimer();
-        if (timer == null) return;
-        timer.Interval = TimeSpan.FromMilliseconds(1400);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) => button.Content = originalLabel;
-        timer.Start();
+        public string Original = "";
+        public int Generation;
+        public int PendingGeneration;
+        public Microsoft.UI.Dispatching.DispatcherQueueTimer? Timer;
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Button, CopyFlashState> CopyFlashes = new();
+
+    private static void ShowBriefCopyFeedback(Button button, string originalLabel, string flashText = "已复制 ✓")
+    {
+        // Rapid clicks must not stack timers or restore a stale label: only the last click's
+        // timer restores the first-seen original caption. Compare against PendingGeneration (not
+        // the lambda-captured gen) or the second click would never restore the label.
+        var state = CopyFlashes.GetOrCreateValue(button);
+        if (state.Generation == 0) state.Original = originalLabel;
+        state.PendingGeneration = ++state.Generation;
+        if (state.Timer == null)
+        {
+            state.Timer = button.DispatcherQueue?.CreateTimer();
+            if (state.Timer == null) return;
+            state.Timer.IsRepeating = false;
+            // One timer per button: every click restarts it, so the last click restores the
+            // original caption 1.4s later (no captured gen that would go stale).
+            var flashButton = button;
+            state.Timer.OnTick(_ => flashButton.Content = state.Original);
+        }
+        button.Content = flashText;
+        state.Timer.Stop();
+        state.Timer.Interval = TimeSpan.FromMilliseconds(1400);
+        state.Timer.Start();
     }
 }

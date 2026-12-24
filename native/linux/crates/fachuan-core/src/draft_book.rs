@@ -19,10 +19,16 @@
 //!   a final flush.
 //!
 //! Deviation from Apple: Apple debounces disk writes with a 250 ms task. Core
-//! has no background timer, so `edit` only marks the archive dirty; the shell
-//! calls `flush()` (store: `flush_drafts()`) on its own debounce, and
-//! `select` / `stage` / `finish` / `invalidate` flush synchronously.
+//! has no background timer, so **every** mutation only marks the archive dirty
+//! (`edit` plus `select` / `bind_local` / `stage` / `finish` / `recover` /
+//! `discard_session` / `invalidate`); the shell flushes on its own debounce /
+//! single-flight path, and `CopilotStore` delivers a dirty snapshot right after
+//! releasing its lock (`flush_drafts_after_mutation()`, UX-109c). `flush()` is
+//! kept for switching accounts (`configure_account`), the final flush before
+//! `invalidate()` seals the book, and tests (closing the window and explicit
+//! `flush_drafts()` go through `begin_flush_drafts()` + `DraftFlushJob::run()`).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -68,6 +74,23 @@ impl Archive {
     }
 }
 
+/// 草稿落盘的进程级代次：跨 DraftBook 实例（换账号后旧 job 仍在途）也严格单调，
+/// 避免两本新书都从 0 起步的 epoch 相撞（UX-109b 修复）。
+static NEXT_FLUSH_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// 取下一个代次：每次变更 / 换书都拿一个全局唯一值。
+fn next_flush_epoch() -> u64 {
+    NEXT_FLUSH_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 一次落盘的只读快照：锁内准备，写盘在锁外执行（UX-109）。
+pub struct DraftFlushPlan {
+    pub epoch: u64,
+    pub storage: Arc<dyn DraftStorage>,
+    pub account: AccountNamespace,
+    pub bytes: Vec<u8>,
+}
+
 pub struct DraftBook {
     account: AccountNamespace,
     archive: Archive,
@@ -78,6 +101,8 @@ pub struct DraftBook {
     memory_only: bool,
     storage: Option<Arc<dyn DraftStorage>>,
     dirty: bool,
+    /// 存档变更代次：在途写盘快照凭它判过期（latest-wins，UX-109）。
+    flush_epoch: u64,
 }
 
 impl DraftBook {
@@ -100,6 +125,8 @@ impl DraftBook {
             memory_only: true,
             storage: None,
             dirty: false,
+            // 不再依赖「0 是哨兵」的隐式不变量：新书直接取一个全局唯一代次（UX-109d）。
+            flush_epoch: next_flush_epoch(),
         };
         if account.is_persistent() {
             if let Some(storage) = storage {
@@ -261,9 +288,8 @@ impl DraftBook {
         }
         if scope.is_some() {
             self.archive.last_key = Some(key);
-            self.dirty = true;
+            self.mark_dirty();
         }
-        self.flush();
     }
 
     /// A creation receipt migrates the local draft (and this send snapshot) to
@@ -317,8 +343,7 @@ impl DraftBook {
         if self.archive.last_key.as_ref() == Some(local) {
             self.archive.last_key = Some(real.clone());
         }
-        self.dirty = true;
-        self.flush();
+        self.mark_dirty();
         Some(real)
     }
 
@@ -341,7 +366,7 @@ impl DraftBook {
         let key = draft.key.clone();
         self.archive.put_draft(draft);
         self.archive.last_key = Some(key);
-        self.dirty = true;
+        self.mark_dirty();
         true
     }
 
@@ -360,8 +385,7 @@ impl DraftBook {
             original.revision.wrapping_add(1),
         ));
         self.archive.last_key = Some(original.key.clone());
-        self.dirty = true;
-        self.flush();
+        self.mark_dirty();
     }
 
     pub fn pending(&self, id: &str, for_key: &DraftKey) -> Option<SendSnapshot> {
@@ -421,8 +445,7 @@ impl DraftBook {
                 restored = self.archive.draft(&key).cloned();
             }
         }
-        self.dirty = true;
-        self.flush();
+        self.mark_dirty();
         restored
     }
 
@@ -443,8 +466,7 @@ impl DraftBook {
             return false;
         };
         self.restore(&saved, &current);
-        self.dirty = true;
-        self.flush();
+        self.mark_dirty();
         true
     }
 
@@ -484,23 +506,35 @@ impl DraftBook {
         if self.archive.last_key.as_ref().and_then(|key| key.session_id()) == Some(session_id) {
             self.archive.last_key = None;
         }
-        self.dirty = true;
-        self.flush();
+        self.mark_dirty();
     }
 
     // MARK: - Persistence
 
-    /// Write the archive if it changed. Guarded: only confirmed scopes are
-    /// persisted, and a failed write degrades to memory-only.
-    pub fn flush(&mut self) {
+    /// 标记存档已变更并推进 flush epoch：任何在途写盘快照由此过期（latest-wins，UX-109）。
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.flush_epoch = next_flush_epoch();
+    }
+
+    pub fn flush_epoch(&self) -> u64 {
+        self.flush_epoch
+    }
+
+    /// 存档是否还有未落盘的改动（`DraftFlushJob::run` 用它跳过同 epoch 的重复写盘，UX-109c）。
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// 锁内取快照：只有 dirty、有 storage 且处于激活态才返回计划（UX-109）。
+    /// 只读：在 Store 读锁下即可调用。
+    pub fn begin_flush(&self) -> Option<DraftFlushPlan> {
         if !self.dirty {
-            return;
+            return None;
         }
-        let Some(storage) = self.storage.clone() else {
-            return;
-        };
+        let storage = self.storage.clone()?;
         if !self.is_active {
-            return;
+            return None;
         }
         let mut saved = self.archive.clone();
         saved.drafts.retain(|draft| {
@@ -509,20 +543,43 @@ impl DraftBook {
                     || draft.send_mode == SendMode::Background
                     || saved.outbox.iter().any(|snapshot| snapshot.draft.key == draft.key))
         });
-        match serde_json::to_vec(&saved) {
-            Ok(bytes) if storage.write(&bytes, &self.account).is_ok() => {
-                self.dirty = false;
-                self.memory_only = false;
-            }
-            _ => {
-                self.memory_only = true;
-            }
+        let bytes = serde_json::to_vec(&saved).ok()?;
+        Some(DraftFlushPlan {
+            epoch: self.flush_epoch,
+            storage,
+            account: self.account.clone(),
+            bytes,
+        })
+    }
+
+    /// 回写落盘结果：epoch 已过期（期间又有新编辑或草稿本被替换）则整条忽略（UX-109）。
+    pub fn finish_flush(&mut self, epoch: u64, ok: bool) {
+        if self.flush_epoch != epoch {
+            return;
+        }
+        if ok {
+            self.dirty = false;
+            self.memory_only = false;
+        } else {
+            self.memory_only = true;
         }
     }
 
-    /// Seal everything: flush, then drop subscriptions and the archive.
+    /// Write the archive if it changed. Guarded: only confirmed scopes are
+    /// persisted, and a failed write degrades to memory-only.
+    pub fn flush(&mut self) {
+        let Some(plan) = self.begin_flush() else {
+            return;
+        };
+        let ok = plan.storage.write(&plan.bytes, &plan.account).is_ok();
+        self.finish_flush(plan.epoch, ok);
+    }
+
+    /// Seal everything: drop subscriptions and the archive. The caller flushes
+    /// first (outside the Store lock), since this method no longer writes disk.
     pub fn invalidate(&mut self) {
-        self.flush();
+        // 推进进程级代次：任何仍在途的旧快照由此失效（UX-109b 修复）。
+        self.flush_epoch = next_flush_epoch();
         self.is_active = false;
         self.storage = None;
         self.in_flight.clear();
@@ -557,6 +614,8 @@ mod tests {
         files: Mutex<Vec<(String, Vec<u8>)>>,
         writes: Mutex<usize>,
         fail_reads: Mutex<bool>,
+        /// 注入写盘失败（模拟 keyring 锁定等异常）。
+        fail_writes: Mutex<bool>,
     }
 
     impl MemoryStorage {
@@ -574,13 +633,27 @@ mod tests {
     }
 
     impl DraftStorage for MemoryStorage {
-        fn read(&self, account: &AccountNamespace) -> Result<Option<Vec<u8>>, String> {
+        fn read(
+            &self,
+            account: &AccountNamespace,
+        ) -> Result<Option<Vec<u8>>, crate::draft_storage::DraftStorageError> {
             if *self.fail_reads.lock().unwrap() {
-                return Err("locked".into());
+                return Err(crate::draft_storage::DraftStorageError::KeyringLocked(
+                    "系统密钥环已锁定或未授权：测试注入".into(),
+                ));
             }
             Ok(self.bytes(account.identifier()))
         }
-        fn write(&self, data: &[u8], account: &AccountNamespace) -> Result<(), String> {
+        fn write(
+            &self,
+            data: &[u8],
+            account: &AccountNamespace,
+        ) -> Result<(), crate::draft_storage::DraftStorageError> {
+            if *self.fail_writes.lock().unwrap() {
+                return Err(crate::draft_storage::DraftStorageError::KeyringLocked(
+                    "系统密钥环已锁定或未授权：测试注入".into(),
+                ));
+            }
             *self.writes.lock().unwrap() += 1;
             let mut files = self.files.lock().unwrap();
             files.retain(|(id, _)| id != account.identifier());
@@ -873,6 +946,8 @@ mod tests {
         book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
         let owner = book.owner();
         let after_select = storage.writes();
+        // select 也不再自带 flush（UX-109c）：变更方法一律只 mark_dirty。
+        assert_eq!(after_select, 0, "select 只标记脏，落盘由调用方在锁外投递");
         book.edit(&owner, |draft| draft.text = "要落盘的草稿".into());
         assert_eq!(
             storage.writes(),
@@ -906,13 +981,15 @@ mod tests {
         book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
         let owner = book.owner();
         book.edit(&owner, |draft| draft.text = "登出前的草稿".into());
+        // 封存前最后一次落盘由调用方在锁外完成（UX-109c）：invalidate 本身只封存。
+        book.flush();
         book.invalidate();
         assert!(!book.is_active());
         assert!(book.current().text.is_empty());
         assert_eq!(book.current().key.kind, None);
         assert!(!book.edit(&owner, |draft| draft.text = "不应写入".into()));
         assert!(book.local_drafts().is_empty());
-        // The pre-invalidate flush already wrote the archive.
+        // 调用方在封存前已经落盘：封存不抹掉已写入的存档。
         assert!(storage.writes() >= 1);
     }
 
@@ -936,5 +1013,90 @@ mod tests {
         let other = AccountNamespace::new("https://demo.example.test/api/v1", Some(10), None);
         let foreign = DraftBook::new(other, Some(storage.clone()));
         assert!(foreign.local_drafts().is_empty());
+    }
+
+    #[test]
+    fn finish_flush_ignores_stale_epoch_and_keeps_dirty() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut book = book(storage.clone());
+        book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = book.owner();
+        assert!(book.edit(&owner, |draft| draft.text = "第一稿".into()));
+        let plan = book.begin_flush().expect("有脏数据就应出快照");
+        // 快照在手时又改一次：epoch 前进，旧快照的回写必须被忽略。
+        assert!(book.edit(&owner, |draft| draft.text = "第二稿".into()));
+        book.finish_flush(plan.epoch, true);
+        assert!(
+            book.begin_flush().is_some(),
+            "过期 epoch 不得清 dirty：新内容还得落盘"
+        );
+        let plan2 = book.begin_flush().expect("新快照");
+        let raw = String::from_utf8(plan2.bytes.clone()).expect("utf8");
+        assert!(raw.contains("第二稿"));
+        assert!(!raw.contains("第一稿"));
+        book.finish_flush(plan2.epoch, true);
+        assert!(book.begin_flush().is_none(), "最新一次落盘成功后不再 dirty");
+    }
+
+    #[test]
+    fn stale_plan_write_does_not_overwrite_newer_archive() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut book = book(storage.clone());
+        book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = book.owner();
+        assert!(book.edit(&owner, |draft| draft.text = "第一稿".into()));
+        let plan1 = book.begin_flush().expect("旧快照");
+        assert!(book.edit(&owner, |draft| draft.text = "第二稿".into()));
+        // 旧快照先在锁外落盘（模拟在途写盘抢先完成）。
+        plan1
+            .storage
+            .write(&plan1.bytes, &plan1.account)
+            .expect("模拟旧快照写盘");
+        book.finish_flush(plan1.epoch, true);
+        assert!(book.begin_flush().is_some(), "旧快照不得清 dirty");
+        book.flush();
+        let raw = String::from_utf8(
+            storage
+                .bytes(persistent_account().identifier())
+                .expect("存档已写"),
+        )
+        .expect("utf8");
+        assert!(raw.contains("第二稿"), "最新文本必须已落盘");
+        assert!(!raw.contains("第一稿"), "旧快照不得覆盖新快照");
+    }
+
+    #[test]
+    fn flush_epoch_is_unique_across_books_and_advances_on_invalidate() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut first = book(storage.clone());
+        first.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = first.owner();
+        first.edit(&owner, |draft| draft.text = "旧书".into());
+        let old_epoch = first.flush_epoch();
+        let mut second = book(storage.clone());
+        second.select(DraftDestination::Local("local-2".into()), Some(&scope_case()));
+        let owner2 = second.owner();
+        second.edit(&owner2, |draft| draft.text = "新书".into());
+        assert_ne!(old_epoch, second.flush_epoch(), "不同 DraftBook 的 epoch 不得相撞");
+        let before_invalidate = second.flush_epoch();
+        second.invalidate();
+        assert_ne!(before_invalidate, second.flush_epoch(), "invalidate 必须推进 epoch");
+    }
+
+    #[test]
+    fn failing_write_keeps_dirty_and_memory_only() {
+        let storage = Arc::new(MemoryStorage::default());
+        let mut book = book(storage.clone());
+        book.select(DraftDestination::Local("local-1".into()), Some(&scope_case()));
+        let owner = book.owner();
+        book.edit(&owner, |draft| draft.text = "写失败也要保住".into());
+        *storage.fail_writes.lock().unwrap() = true;
+        book.flush();
+        assert!(book.memory_only(), "写失败必须回退 memory_only");
+        assert!(book.begin_flush().is_some(), "写失败必须保留 dirty 以便重试");
+        *storage.fail_writes.lock().unwrap() = false;
+        book.flush();
+        assert!(!book.memory_only());
+        assert!(book.begin_flush().is_none(), "重试成功后 dirty 清零");
     }
 }

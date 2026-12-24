@@ -1,9 +1,12 @@
+mod a11y;
+mod actions;
 mod app;
 mod bot_tab;
 mod composer;
 mod dialogs;
 mod export_dialog;
 mod folder_sheet;
+mod log_view;
 mod logging;
 mod login_view;
 mod message_view;

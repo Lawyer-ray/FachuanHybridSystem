@@ -5,11 +5,9 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>Fachuan.Shell</RootNamespace>
     <AssemblyName>Fachuan.Shell</AssemblyName>
-    <Product>法穿 SI Copilot</Product>
+    <Product>法穿SI Copilot</Product>
     <Company>Fachuan</Company>
     <Version>1.1.0</Version>
-    <FileVersion>1.1.0.0</FileVersion>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Fachuan.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>
@@ -21,6 +19,9 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
+    <!-- ReadyToRun AOT-precompiles IL during `dotnet publish` (Release only) to cut cold-start JIT.
+         Not PublishSingleFile: extracting a self-contained single file is slower on first launch. -->
+    <PublishReadyToRun Condition="'$(Configuration)' != 'Debug'">true</PublishReadyToRun>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>

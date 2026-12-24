@@ -106,7 +106,7 @@ public static class Transcript
             var kept = new List<string>();
             foreach (var line in message.Content.Split('\n'))
             {
-                var name = ParseAttachmentLine(line);
+                var name = ParseAttachmentLine(line.Trim());
                 if (name != null) message.AttachmentNames.Add(name);
                 else kept.Add(line);
             }
@@ -299,6 +299,9 @@ public static class Transcript
         var rest2 = afterKey[digitsEnd..];
         if (!rest2.StartsWith(", subpath=\"", StringComparison.Ordinal)) return null;
         if (!rest2.EndsWith("\"", StringComparison.Ordinal)) return null;
+        // A bare `, subpath="` tail (no value, no closing quote) would make [len..^1] an inverted
+        // range; treat it as a malformed line exactly like Rust strip_prefix?.strip_suffix?.
+        if (rest2.Length <= ", subpath=\"".Length) return null;
         var subpath = rest2[", subpath=\"".Length..^1];
         if (string.IsNullOrEmpty(subpath)) return null;
 
@@ -363,6 +366,7 @@ public static class Transcript
         var rest = afterKey[digitsEnd..];
         if (!rest.StartsWith(", subpath=\"", StringComparison.Ordinal)) return null;
         if (!rest.EndsWith("\"", StringComparison.Ordinal)) return null;
+        if (rest.Length <= ", subpath=\"".Length) return null; // bare `, subpath="`: inverted range
         var subpath = rest[", subpath=\"".Length..^1];
         if (string.IsNullOrEmpty(subpath)) return null;
 
@@ -443,7 +447,9 @@ public static class Transcript
             if (offset < 0) break;
             var name = rest[..offset];
             var attachmentId = rest[(offset + " (attachment_id=".Length)..];
-            if (!string.IsNullOrEmpty(name) && IsAttachmentId(attachmentId)) return name;
+            // Sanitize on the inbound path too: names written by older builds or echoed back by
+            // the server must not smuggle bidi/control characters into the chip or message block.
+            if (!string.IsNullOrEmpty(name) && IsAttachmentId(attachmentId)) return SanitizeAttachmentName(name);
             search = offset + 1;
         }
         return null;
@@ -465,6 +471,12 @@ public static class Transcript
                     stepOne.Append(' ');
                     inBreakRun = true;
                 }
+            }
+            // Drop control/format (bidi override, zero-width) chars so an attachment name cannot
+            // visually disguise its extension in the chat bubble or the side chip.
+            else if (char.IsControl(ch) || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+            {
+                continue;
             }
             else
             {
@@ -504,16 +516,16 @@ public static class Transcript
     private static string TrimNewlines(string value)
     {
         var start = 0;
-        while (start < value.Length && value[start] == '\n') start++;
+        while (start < value.Length && value[start] is '\n' or '\r') start++;
         var end = value.Length;
-        while (end > start && value[end - 1] == '\n') end--;
+        while (end > start && value[end - 1] is '\n' or '\r') end--;
         return value[start..end];
     }
 
     private static string TrimLeadingNewlines(string value)
     {
         var start = 0;
-        while (start < value.Length && value[start] == '\n') start++;
+        while (start < value.Length && value[start] is '\n' or '\r') start++;
         return value[start..];
     }
 
@@ -580,7 +592,27 @@ public static class Transcript
         return NarrowCitations(parsed);
     }
 
-    private static int CountChars(string value) => value.Length;
+    private static int CountChars(string value)
+    {
+        var count = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])) i++;
+            count++;
+        }
+        return count;
+    }
 
-    private static string TakeChars(string value, int max) => value.Length <= max ? value : value[..max];
+    private static string TakeChars(string value, int max)
+    {
+        if (value.Length <= max) return value;
+        var count = 0;
+        var i = 0;
+        while (i < value.Length && count < max)
+        {
+            i += char.IsHighSurrogate(value[i]) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]) ? 2 : 1;
+            count++;
+        }
+        return value[..i];
+    }
 }

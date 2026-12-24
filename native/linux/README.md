@@ -83,8 +83,9 @@ cd native/linux && cargo clippy --workspace --all-targets -- -D warnings
 
 ## 快捷键
 
-- `Ctrl+N` 新建对话 · `Ctrl+K` 搜索会话 · `Ctrl+B` 折叠/展开侧栏
-- `Ctrl+1` / `Ctrl+2` 切换 Bot / Web · `Ctrl+,` 打开设置 · `Ctrl+?` / `F1` 快捷键帮助 · `Ctrl+Q` 退出
+- `Ctrl+N` 新建对话 · `Ctrl+K` / `Ctrl+F` 搜索会话 · `Ctrl+B` / `F9` 折叠/展开侧栏
+- `Ctrl+1` / `Ctrl+2` 切换 Bot / Web · `Ctrl+R` 重载 Web 页 · `Alt+←` / `Alt+→` Web 后退/前进
+- `Ctrl+,` 打开设置 · `Ctrl+?` / `F1` 快捷键帮助 · `Ctrl+Q` 退出
 - 输入框：`Ctrl+Enter` 发送（生成中为插话） · `Enter` 换行 · `Ctrl+V` 粘贴图片附件 · `@` 引用材料 · `/` 命令与技能
 
 ## 数据与日志路径

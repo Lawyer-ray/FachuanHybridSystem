@@ -16,6 +16,7 @@ keyring.workspace = true
 thiserror.workspace = true
 ring.workspace = true
 sha2.workspace = true
+zeroize.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

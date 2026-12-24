@@ -15,10 +15,10 @@ use webkit6::glib;
 use webkit6::prelude::*;
 use webkit6::{
     NetworkSession, PolicyDecisionType, UserContentInjectedFrames, UserScript,
-    UserScriptInjectionTime, WebProcessTerminationReason, WebView,
+    UserScriptInjectionTime, WebProcessTerminationReason, WebView, WebsiteDataTypes,
 };
 
-use crate::app::{AppContext, UiEvent};
+use crate::app::{AppContext, RestoreOrigin, UiEvent};
 use crate::web_bridge;
 
 struct RefreshResult {
@@ -37,6 +37,11 @@ pub struct WebTab {
     current_tokens: Rc<RefCell<Option<TokenPair>>>,
     did_reload_for_injected: Rc<Cell<bool>>,
     has_loaded: Rc<Cell<bool>>,
+    /// 崩溃后是否已自动重载过一次（`LoadEvent::Finished` 时清零）：
+    /// 第一次崩溃 reload，第二次才出本地错误页，避免无限重载（UX-209）。
+    reloaded_after_crash: Rc<Cell<bool>>,
+    /// 桥 nonce 状态：`(当前文档 nonce, 上一枚 nonce)`；`Finished` 时清掉上一枚（UX-208c）。
+    bridge_nonce: Rc<RefCell<(String, Option<String>)>>,
 }
 
 impl WebTab {
@@ -57,8 +62,15 @@ impl WebTab {
             Rc::new(RefCell::new(initial_tokens.clone()));
         let did_reload_for_injected = Rc::new(Cell::new(false));
         let has_loaded = Rc::new(Cell::new(false));
+        let reloaded_after_crash = Rc::new(Cell::new(false));
         let allowed_origins: Rc<HashSet<String>> =
             Rc::new(web_bridge::allowed_origins(&web_url));
+        // 桥消息的 per-document nonce：原生生成、每次主框架导航在 Started 时轮换，
+        // 注入 document-start 主框架脚本闭包，消息校验不符即丢弃（UX-208）。
+        // (当前文档 nonce, 上一枚 nonce)：`Started` 在新导航起点就触发，此时旧文档的 JS 仍在跑，
+        // 其消息带上一枚 nonce；保留上一枚避免导航在途期间丢桥消息（UX-208b）。
+        let bridge_nonce: Rc<RefCell<(String, Option<String>)>> =
+            Rc::new(RefCell::new((glib::uuid_string_random().to_string(), None)));
 
         let (refresh_tx, refresh_rx) = async_channel::unbounded::<RefreshResult>();
         let view_holder: Rc<RefCell<Option<glib::WeakRef<WebView>>>> =
@@ -69,6 +81,7 @@ impl WebTab {
             let refresh_tx: Sender<RefreshResult> = refresh_tx.clone();
             let allowed_origins = allowed_origins.clone();
             let view_holder = view_holder.clone();
+            let bridge_nonce = bridge_nonce.clone();
             let auth = auth.clone();
             let runtime = runtime.clone();
             let ui_tx = ui_tx.clone();
@@ -90,6 +103,15 @@ impl WebTab {
                         .map(|url| web_bridge::is_allowed(&url, &allowed_origins))
                         .unwrap_or(false);
                     if !origin_ok {
+                        return;
+                    }
+                    // 桥消息必须带当前或上一枚主文档的 nonce（子帧的独立包装对象带不上）（UX-208）。
+                    let accepted = {
+                        let state = bridge_nonce.borrow();
+                        bridge_nonce_accepted(&state.0, state.1.as_deref(), &body)
+                    };
+                    if !accepted {
+                        warn_rejected_bridge_message_once();
                         return;
                     }
                     let Some(kind) = body.get("type").and_then(|value| value.as_str()) else {
@@ -120,8 +142,14 @@ impl WebTab {
                                 // reload sessions/scopes/backends with the shared tokens.
                                 let user = auth.restore_session().await;
                                 let tokens = auth.current_tokens().await;
+                                // 这里的恢复是显式 Web 登录的延续，标记来源为 WebBridge，
+                                // 不会被「取消恢复」标志吞掉（UX-216c）。
                                 let _ = ui_tx
-                                    .send(UiEvent::RestoreDone { user, tokens })
+                                    .send(UiEvent::RestoreDone {
+                                        user,
+                                        tokens,
+                                        origin: RestoreOrigin::WebBridge,
+                                    })
                                     .await;
                             });
                         }
@@ -149,8 +177,9 @@ impl WebTab {
         }
         let _ = user_content_manager
             .register_script_message_handler(web_bridge::MESSAGE_HANDLER_NAME, None);
+        // 初始脚本只在「首次 Started 之前」兜底；每次 Started 会轮换 nonce 并替换为同一模板的新脚本。
         let script = UserScript::new(
-            &web_bridge::bootstrap_script(&api_base),
+            &web_bridge::bootstrap_script(&api_base, &bridge_nonce.borrow().0),
             UserContentInjectedFrames::TopFrame,
             UserScriptInjectionTime::Start,
             &[],
@@ -166,6 +195,31 @@ impl WebTab {
         webview.set_vexpand(true);
         configure_webkit_settings(&webview);
         view_holder.replace(Some(webview.downgrade()));
+
+        // 每次主框架开始新加载：轮换 nonce 并替换 UserScript（探针验证 Started 时替换对新文档生效，UX-208）。
+        {
+            let manager = user_content_manager.clone();
+            let api_base = api_base.clone();
+            let bridge_nonce = bridge_nonce.clone();
+            webview.connect_load_changed(move |_view, event| {
+                if event != webkit6::LoadEvent::Started {
+                    return;
+                }
+                let next = glib::uuid_string_random().to_string();
+                let previous = bridge_nonce.borrow().0.clone();
+                bridge_nonce.replace((next.clone(), Some(previous)));
+                // 目前 UCM 上只有 bootstrap 这一个脚本，全清是 safe 的；将来新增脚本需改为按引用管理。
+                manager.remove_all_scripts();
+                let script = UserScript::new(
+                    &web_bridge::bootstrap_script(&api_base, &next),
+                    UserContentInjectedFrames::TopFrame,
+                    UserScriptInjectionTime::Start,
+                    &[],
+                    &[],
+                );
+                manager.add_script(&script);
+            });
+        }
 
         // Access verification view: same cookie session, no nativeAuth bridge.
         let verify_view = WebView::builder().network_session(&session).build();
@@ -206,12 +260,14 @@ impl WebTab {
             current_tokens: current_tokens.clone(),
             did_reload_for_injected: did_reload_for_injected.clone(),
             has_loaded: has_loaded.clone(),
+            reloaded_after_crash: reloaded_after_crash.clone(),
+            bridge_nonce: bridge_nonce.clone(),
         };
         tab.wire_access_verification(&verify_done);
         tab.wire_policy();
         tab.wire_load_events();
         tab.wire_file_chooser(parent.clone());
-        tab.wire_downloads(parent);
+        tab.wire_downloads(parent, ui_tx);
         tab.wire_permissions_and_crash();
         tab.start_load(initial_tokens);
 
@@ -424,11 +480,20 @@ impl WebTab {
         let session = self.session.clone();
         let web_url = self.web_url.clone();
         let api_base = self.api_base.clone();
-        let reloaded_after_crash = Rc::new(Cell::new(true));
+        // 与崩溃重载共用同一个「已重载」标记：页面加载完成后清零，
+        // 下一次再崩溃时就轮到错误页，而不是无限 reload（UX-209）。
+        let reloaded_after_crash = self.reloaded_after_crash.clone();
+        let bridge_nonce = self.bridge_nonce.clone();
+        // 同一次加载失败只展示一次错误页（`load_changed` 与 `load_failed` 可能成对触发）。
+        let load_failure_shown = Rc::new(Cell::new(false));
+        let load_failure_shown_for_changed = load_failure_shown.clone();
         self.webview.connect_load_changed(move |view, event| {
             if event == webkit6::LoadEvent::Finished {
                 loaded.set(true);
                 reloaded_after_crash.set(false);
+                load_failure_shown_for_changed.set(false);
+                // 新文档已完成加载：上一份文档（在途期）的 nonce 不再接受（UX-208c）。
+                bridge_nonce.borrow_mut().1 = None;
                 let current = tokens.borrow().clone();
                 apply_tokens_to_view(view, &session, &web_url, &api_base, current.clone());
                 if let Some(pair) = current.as_ref() {
@@ -445,6 +510,37 @@ impl WebTab {
                 }
             }
         });
+        // 主框架加载失败（断网、服务器地址写错、TLS 失败）→ 本地中文错误页，
+        // 给出「下一步怎么办」的出口而不是白屏（UX-209）。
+        self.webview
+            .connect_load_failed(move |view, event, _uri, error| {
+                // `load_failed` 回传的是触发失败的那次 load event：只处理主框架开始加载。
+                if event != webkit6::LoadEvent::Started {
+                    return false;
+                }
+                // 非故障中断：策略下载（decision.download()）/ 外链 ignore（decision.ignore()）
+                // 以及被新导航或 reload() 取消的在途加载 —— 回到 WebKit 默认处理，不能顶掉页面。
+                let interrupted = error
+                    .matches(webkit6::PolicyError::FrameLoadInterruptedByPolicyChange);
+                let cancelled_or_interrupted =
+                    error.matches(webkit6::NetworkError::Cancelled) || interrupted;
+                if !should_show_error_page(event, cancelled_or_interrupted) {
+                    return false;
+                }
+                // 同一失败已出过错误页：返回 true 表示「已处理」，不再重复弹。
+                if load_failure_shown.replace(true) {
+                    return true;
+                }
+                // 隐私：只记错误对象，不写 URI/query（可能带一次性 token）。
+                tracing::warn!(?error, "webview load failed");
+                show_local_error_page(
+                    view,
+                    "无法加载工作台",
+                    "请检查网络连接或服务器地址（FACHUAN_WEB_URL / 设置页）。",
+                    error.message(),
+                );
+                true
+            });
     }
 
     fn wire_file_chooser(&self, parent: gtk4::Window) {
@@ -494,12 +590,18 @@ impl WebTab {
         });
     }
 
-    fn wire_downloads(&self, _parent: gtk4::Window) {
-        // Save downloads under ~/Downloads (deduplicated filename). A native
-        // save dialog would need an async round-trip inside the synchronous
-        // decide_destination hook; this keeps the download from being lost.
+    fn wire_downloads(&self, _parent: gtk4::Window, ui_tx: Sender<UiEvent>) {
+        // Save downloads under the XDG download directory (deduplicated
+        // filename). A native save dialog would need an async round-trip inside
+        // the synchronous decide_destination hook; this keeps the download from
+        // being lost.
         self.session.connect_download_started(move |_session, download| {
             let download = download.clone();
+            // 失败只提示一次：decide_destination 阶段报过的错不再重复弹 toast。
+            let reported = Rc::new(Cell::new(false));
+            let reported_by_failed = reported.clone();
+            let ui_tx_by_decide = ui_tx.clone();
+            let ui_tx_by_failed = ui_tx.clone();
             download.connect_decide_destination(move |download, suggested| {
                 let raw = if suggested.trim().is_empty() {
                     download
@@ -512,23 +614,53 @@ impl WebTab {
                     suggested.to_string()
                 };
                 let safe = raw.replace(['/', '\\'], "_");
-                let base_dir = std::env::var("XDG_DOWNLOAD_DIR")
-                    .ok()
-                    .filter(|dir| !dir.trim().is_empty())
-                    .map(std::path::PathBuf::from)
-                    .or_else(|| {
-                        std::env::var("HOME")
-                            .ok()
-                            .map(|home| std::path::PathBuf::from(home).join("Downloads"))
-                    })
-                    .unwrap_or_else(|| std::env::temp_dir());
-                let _ = std::fs::create_dir_all(&base_dir);
+                let Some(base_dir) = download_dir() else {
+                    tracing::warn!("无法解析下载目录");
+                    reported.set(true);
+                    notify_download_failed(&ui_tx_by_decide, &safe);
+                    return false;
+                };
+                if let Err(error) = std::fs::create_dir_all(&base_dir) {
+                    // 隐私白名单：日志只记错误类型，不写完整用户目录路径。
+                    tracing::warn!("下载目录不可写（{:?}）", error.kind());
+                    reported.set(true);
+                    notify_download_failed(&ui_tx_by_decide, &safe);
+                    return false;
+                }
                 let destination = unique_destination(&base_dir, &safe);
                 download.set_allow_overwrite(false);
                 download.set_destination(&destination.to_string_lossy());
                 true
             });
-            download.connect_failed(|_, _| {});
+            // 用户或页面取消下载（CancelledByUser）不算失败，不提示。
+            download.connect_failed(move |download, error| {
+                if error.matches(webkit6::DownloadError::CancelledByUser) {
+                    return;
+                }
+                if reported_by_failed.get() {
+                    return;
+                }
+                reported_by_failed.set(true);
+                let filename = download
+                    .destination()
+                    .and_then(|destination| {
+                        std::path::Path::new(destination.as_str())
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .map(str::to_string)
+                    })
+                    .or_else(|| {
+                        download
+                            .response()
+                            .and_then(|response| response.suggested_filename())
+                            .map(|name| name.to_string())
+                    })
+                    // 空串/空白名不能落地为「下载失败：无法写入 」，统一回退「下载文件」（UX-106c）。
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or_else(|| "下载文件".to_string());
+                tracing::warn!("下载失败：无法写入目标文件");
+                notify_download_failed(&ui_tx_by_failed, &filename);
+            });
         });
     }
 
@@ -538,17 +670,29 @@ impl WebTab {
             request.deny();
             true
         });
-        let reloaded = Rc::new(Cell::new(false));
+        // 与 `wire_load_events` 共用同一个标记：第一次崩溃自动 reload，
+        // 第二次（还没加载成功就又崩）不再静默重载，改出本地错误页（UX-209）。
+        let reloaded = self.reloaded_after_crash.clone();
         self.webview
             .connect_web_process_terminated(move |view, reason| {
-                if matches!(
+                if !matches!(
                     reason,
                     WebProcessTerminationReason::Crashed
                         | WebProcessTerminationReason::ExceededMemoryLimit
-                ) && !reloaded.replace(true)
-                {
-                    view.reload();
+                ) {
+                    return;
                 }
+                if !reloaded.replace(true) {
+                    view.reload();
+                    return;
+                }
+                tracing::warn!(?reason, "web process terminated twice");
+                show_local_error_page(
+                    view,
+                    "Web 页已停止响应",
+                    "可点击上方标签或按 Ctrl+R 重新加载；若反复崩溃请尝试重启应用。",
+                    &format!("web process terminated: {reason:?}"),
+                );
             });
     }
 
@@ -631,7 +775,7 @@ impl WebTab {
         }
     }
 
-    /// Clear cookies, localStorage tokens and the loaded page on logout.
+    /// Clear cookies, localStorage tokens, WebView site data and the loaded page on logout.
     pub fn clear_browser_state(&self) {
         write_cookies(&self.session, &self.web_url, None);
         let script = build_localstorage_script(None, &self.api_base);
@@ -646,9 +790,70 @@ impl WebTab {
         self.webview.set_visible(true);
         self.verify_view.load_uri("about:blank");
         self.webview.load_uri("about:blank");
+        self.clear_website_data();
         self.current_tokens.replace(None);
         self.did_reload_for_injected.set(false);
         self.has_loaded.set(false);
+        // 登出后下一个会话不应继承上一个 Web 页的崩溃重载标记（UX-209b）。
+        self.reloaded_after_crash.set(false);
+    }
+
+    /// 登出时清掉本页的 WebKit 站点数据：localStorage 落盘件、IndexedDB、DOM、缓存与服务注册（UX-207）。
+    ///
+    /// 只动 `self.session`：它是 `new_ephemeral()` 建的临时会话，仅本 WebTab 的两个
+    /// WebView 使用，所以「清全会话」等价于「只清本站」，不会波及其他应用数据。
+    /// `timespan` 传 0 即清全部（WebKitGTK：`If timespan is 0, all website data will be removed`）。
+    ///
+    /// 定向清而非 `all()`：数据掩码见 [`LOGOUT_CLEAR_DATA_TYPES`]（UX-207c/207d）。
+    /// **保留 `COOKIES`**，以保留同会话 `verify_view` 上的
+    /// Cloudflare Access `CF_Authorization`（同进程重登不必重走 Access 验证）；
+    /// 本站 token cookie 已由 `write_cookies(..., None)` 逐域清掉。
+    /// `DEVICE_ID_HASH_SALT` / `HSTS_CACHE` / `ITP` 有意保留（与登出清理目标无关）。
+    /// `SERVICE_WORKER_CACHES` / `WEBSQL_DATABASES` 在 webkit6 0.6.1 的
+    /// `WebsiteDataTypes` 里不存在（WebKitGTK 2.40+ 已移除），故省略。
+    fn clear_website_data(&self) {
+        let Some(manager) = self.session.website_data_manager() else {
+            return;
+        };
+        manager.clear(
+            LOGOUT_CLEAR_DATA_TYPES,
+            glib::TimeSpan::from_seconds(0),
+            webkit6::gio::Cancellable::NONE,
+            |result| {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "登出清理：删除站点数据失败");
+                }
+            },
+        );
+    }
+
+    /// 重新加载当前 Web 页（窗口级 Ctrl + R）。
+    ///
+    /// 停在本地错误页时 `reload()` 只会再刷一遍 `fachuan://error` 的内联 HTML，
+    /// 永远回不到真实入口；此时改为重走 `web_url`（UX-209b）。
+    pub fn reload(&self) {
+        let on_error_page = self
+            .webview
+            .uri()
+            .map(|uri| is_error_page_uri(uri.as_str()))
+            .unwrap_or(false);
+        if on_error_page {
+            // 重走入口用 `start_load`：与首次加载同一条路径（先写当前令牌 cookie 再导航，UX-209c）。
+            let tokens = self.current_tokens.borrow().clone();
+            self.start_load(tokens);
+            return;
+        }
+        self.webview.reload();
+    }
+
+    /// 后退到上一条浏览历史（窗口级 Alt + ←）；无历史时 WebKit 自身不动作。
+    pub fn go_back(&self) {
+        self.webview.go_back();
+    }
+
+    /// 前进到下一条浏览历史（窗口级 Alt + →）。
+    pub fn go_forward(&self) {
+        self.webview.go_forward();
     }
 
     /// Navigate the embedded WebView to a same-origin path (used by deep links).
@@ -786,6 +991,93 @@ fn apply_tokens_to_view(
     );
 }
 
+/// 本地错误页的伪造 base URI：`load_alternate_html` 用它顶替失败页面，
+/// 也用来判断当前是否停在错误页上（UX-209 / UX-209b）。
+const ERROR_PAGE_URI: &str = "fachuan://error";
+
+/// 是否应把这次 load-failed 显示为本地错误页（排除策略中断与取消）。
+///
+/// 只认主框架开始加载（`Started`）的失败；`Cancelled`（被新导航或 `reload()` 取消）
+/// 与 `FrameLoadInterruptedByPolicyChange`（策略下载 / 外链 ignore）都是非故障中断，
+/// 应回到 WebKit 默认处理，不能拿错误页顶掉当前内容（UX-209b）。
+fn should_show_error_page(event: webkit6::LoadEvent, cancelled_or_interrupted: bool) -> bool {
+    event == webkit6::LoadEvent::Started && !cancelled_or_interrupted
+}
+
+/// 桥消息必须携带当前主文档的 per-document nonce（UX-208）。
+fn bridge_nonce_matches(expected: &str, body: &serde_json::Value) -> bool {
+    !expected.is_empty()
+        && body.get("__nonce").and_then(|value| value.as_str()) == Some(expected)
+}
+
+/// 桥 nonce 是否匹配当前或上一枚（上一枚仅用于导航在途的旧文档消息，UX-208b）。
+fn bridge_nonce_accepted(current: &str, previous: Option<&str>, body: &serde_json::Value) -> bool {
+    bridge_nonce_matches(current, body)
+        || previous.is_some_and(|prev| bridge_nonce_matches(prev, body))
+}
+
+/// 桥 nonce 不匹配时只告警一次：可能是跨源子帧伪造，也可能是 bootstrap wrapper 装不上
+/// 导致整条桥静默失效——都需要可观测（不记消息正文，UX-208b）。
+fn warn_rejected_bridge_message_once() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "nativeAuth bridge message rejected: nonce mismatch (forged subframe or bootstrap wrapper missing?)"
+        );
+    }
+}
+
+/// 当前 URI 是否是本地错误页（`fachuan://error` 或 `fachuan://error/…`，UX-209c/205d）。
+fn is_error_page_uri(uri: &str) -> bool {
+    uri == ERROR_PAGE_URI
+        || uri
+            .strip_prefix(ERROR_PAGE_URI)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// Web 加载失败 / 反复崩溃时的本地中文错误页：无外部资源，直接用内联样式，
+/// 通过 `load_alternate_html` 顶替已失败的主框架内容（UX-209）。
+fn show_local_error_page(view: &WebView, title: &str, hint: &str, detail: &str) {
+    let html = format!(
+        concat!(
+            "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">",
+            "<title>{title}</title>",
+            "<style>",
+            "body{{margin:0;padding:2.5rem 2rem;font-family:system-ui,sans-serif;",
+            "color:#1d1d1d;background:#ffffff;line-height:1.6;}}",
+            "h2{{margin:0 0 1rem;font-size:1.25rem;}}",
+            "p{{margin:0 0 1.5rem;color:#5e5e5e;}}",
+            "details{{color:#5e5e5e;font-size:0.9rem;}}",
+            "pre{{white-space:pre-wrap;word-break:break-all;}}",
+            "</style></head><body>",
+            "<h2>{title}</h2><p>{hint}</p>",
+            "<details><summary>技术细节</summary><pre>{detail}</pre></details>",
+            "</body></html>"
+        ),
+        title = escape_html(title),
+        hint = escape_html(hint),
+        detail = escape_html(detail)
+    );
+    view.load_alternate_html(&html, ERROR_PAGE_URI, None);
+}
+
+/// 最小 HTML 转义：错误详情可能含 `<`/`&` 等字符，不能直接拼进 HTML。
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 fn open_externally(uri: &str) {
     let Ok(url) = Url::parse(uri) else {
         return;
@@ -795,6 +1087,57 @@ fn open_externally(uri: &str) {
     }
     let launcher = gtk4::UriLauncher::new(uri);
     launcher.launch(None::<&gtk4::Window>, None::<&gtk4::gio::Cancellable>, |_| {});
+}
+
+/// 登出清理的站点数据类型掩码：定向清存储/缓存/服务工作线程，**不含 COOKIES**
+/// （保留同会话 `verify_view` 上的 Cloudflare Access cookie，UX-207c/207d）。
+const LOGOUT_CLEAR_DATA_TYPES: WebsiteDataTypes = WebsiteDataTypes::LOCAL_STORAGE
+    .union(WebsiteDataTypes::INDEXEDDB_DATABASES)
+    .union(WebsiteDataTypes::SESSION_STORAGE)
+    .union(WebsiteDataTypes::DOM_CACHE)
+    .union(WebsiteDataTypes::SERVICE_WORKER_REGISTRATIONS)
+    .union(WebsiteDataTypes::MEMORY_CACHE)
+    .union(WebsiteDataTypes::DISK_CACHE);
+
+/// 纯函数挑选下载目录：XDG 下载目录非空则优先，否则 `$HOME/Downloads`，
+/// 两路都拿不到返回 `None`（供 `download_dir` 与环境读取解耦后可测）。
+fn pick_download_dir(
+    xdg: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    xdg.filter(|dir| !dir.to_string_lossy().trim().is_empty())
+        .or_else(|| {
+            // `$HOME` 带首尾空白时先 trim 再拼 `Downloads`，否则会得到无法打开的路径（UX-106c）。
+            home.and_then(|home| {
+                let raw = home.to_string_lossy();
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                if trimmed.len() == raw.len() {
+                    // 无空白可去：保留原始 OsStr 字节，避免非 UTF-8 路径被有损重建（UX-110d）。
+                    Some(home.join("Downloads"))
+                } else {
+                    Some(std::path::PathBuf::from(trimmed).join("Downloads"))
+                }
+            })
+        })
+}
+
+/// 解析下载目录：优先 XDG 下载目录（`xdg-user-dirs`，中文 locale 下为
+/// `~/下载`），取不到时回退 `$HOME/Downloads`。
+fn download_dir() -> Option<std::path::PathBuf> {
+    pick_download_dir(
+        glib::user_special_dir(glib::UserDirectory::Downloads),
+        std::env::var_os("HOME").map(std::path::PathBuf::from),
+    )
+}
+
+/// 下载失败可见：统一走 toast 通知（文案只含文件名）。
+fn notify_download_failed(ui_tx: &Sender<UiEvent>, filename: &str) {
+    let _ = ui_tx.try_send(UiEvent::Notice(format!(
+        "下载失败：无法写入 {filename}"
+    )));
 }
 
 fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathBuf {
@@ -819,4 +1162,152 @@ fn unique_destination(dir: &std::path::Path, filename: &str) -> std::path::PathB
         }
     }
     dir.join(filename)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        bridge_nonce_accepted, bridge_nonce_matches, escape_html, is_error_page_uri,
+        pick_download_dir, should_show_error_page, WebsiteDataTypes, LOGOUT_CLEAR_DATA_TYPES,
+    };
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    /// 桥消息 nonce 校验：缺失、不匹配、或期望值为空都拒（UX-208）。
+    #[test]
+    fn bridge_nonce_rejects_missing_or_wrong() {
+        assert!(bridge_nonce_matches(
+            "n1",
+            &json!({"type": "logout", "__nonce": "n1"})
+        ));
+        assert!(!bridge_nonce_matches("n1", &json!({"type": "logout"})));
+        assert!(!bridge_nonce_matches("n1", &json!({"__nonce": "n2"})));
+        assert!(!bridge_nonce_matches("", &json!({"__nonce": ""})));
+        assert!(!bridge_nonce_matches("n1", &json!({"__nonce": 1})));
+        assert!(!bridge_nonce_matches("n1", &json!(["__nonce"])));
+    }
+
+    /// 导航在途期间旧文档发来的消息带上一枚 nonce，仍应放行（UX-208b）。
+    #[test]
+    fn bridge_nonce_accepts_previous_for_inflight_document() {
+        let body = json!({"type": "refresh", "id": 1, "__nonce": "old"});
+        assert!(bridge_nonce_accepted("new", Some("old"), &body));
+        assert!(bridge_nonce_accepted("old", None, &body));
+        assert!(!bridge_nonce_accepted("new", Some("older"), &body));
+        assert!(!bridge_nonce_accepted("new", None, &json!({"type": "refresh"})));
+        // 空串 nonce 与空上一枚一律拒绝；非字符串 `__nonce` 不匹配（UX-208c）。
+        assert!(!bridge_nonce_accepted("new", Some(""), &json!({"__nonce": ""})));
+        assert!(!bridge_nonce_accepted("new", None, &json!({"__nonce": 1})));
+    }
+
+    /// 本地错误页判定：只认根与带 `/` 路径，`fachuan://errorfoo` 不算（UX-209c/205d）。
+    #[test]
+    fn is_error_page_uri_accepts_root_and_slash_paths_only() {
+        assert!(is_error_page_uri("fachuan://error"));
+        assert!(is_error_page_uri("fachuan://error/reset"));
+        assert!(!is_error_page_uri("fachuan://errorfoo"));
+        assert!(!is_error_page_uri("https://example.test/"));
+    }
+
+    /// 主框架开始加载且不是非故障中断 → 出错误页；其余一律不出（UX-209b）。
+    #[test]
+    fn should_show_error_page_only_for_started_non_interrupted() {
+        assert!(should_show_error_page(webkit6::LoadEvent::Started, false));
+        assert!(!should_show_error_page(webkit6::LoadEvent::Finished, false));
+        assert!(!should_show_error_page(webkit6::LoadEvent::Started, true));
+    }
+
+    #[test]
+    fn pick_download_dir_prefers_xdg() {
+        assert_eq!(
+            pick_download_dir(
+                Some(PathBuf::from("/home/u/下载")),
+                Some(PathBuf::from("/home/u")),
+            ),
+            Some(PathBuf::from("/home/u/下载"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_falls_back_to_home() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_none_when_both_missing() {
+        assert_eq!(pick_download_dir(None, None), None);
+    }
+
+    #[test]
+    fn pick_download_dir_treats_empty_xdg_as_none() {
+        assert_eq!(
+            pick_download_dir(Some(PathBuf::new()), Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_trims_home_whitespace() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from(" /home/u "))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    #[test]
+    fn pick_download_dir_treats_blank_home_as_none() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from("   "))),
+            None
+        );
+    }
+
+    /// XDG 与 `$HOME` 两路的首尾空白都要去掉（UX-110d）。
+    #[test]
+    fn pick_download_dir_trims_home_and_xdg_whitespace() {
+        assert_eq!(
+            pick_download_dir(None, Some(PathBuf::from(" /home/u "))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+        assert_eq!(
+            pick_download_dir(Some(PathBuf::from("   ")), Some(PathBuf::from("/home/u"))),
+            Some(PathBuf::from("/home/u/Downloads"))
+        );
+    }
+
+    /// 非 UTF-8 的 `$HOME`（含非法字节 `\xff`）不得走有损重建，必须原样拼接 `Downloads`（UX-223）。
+    #[cfg(unix)]
+    #[test]
+    fn pick_download_dir_preserves_non_utf8_home() {
+        use std::os::unix::ffi::OsStrExt;
+        let home = PathBuf::from(std::ffi::OsStr::from_bytes(b"/home/\xff"));
+        assert_eq!(
+            pick_download_dir(None, Some(home.clone())),
+            Some(home.join("Downloads"))
+        );
+    }
+
+    /// 登出清理掩码必须保留 COOKIES 且覆盖会话存储（UX-207d）。
+    #[test]
+    fn logout_clear_mask_keeps_cookies_and_covers_session_storage() {
+        assert!(!LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::COOKIES));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::SESSION_STORAGE));
+        assert!(LOGOUT_CLEAR_DATA_TYPES.contains(WebsiteDataTypes::LOCAL_STORAGE));
+        assert!(LOGOUT_CLEAR_DATA_TYPES != WebsiteDataTypes::ALL);
+    }
+
+    /// 错误页详情必须转义：`<`/`&` 等字符不能原样拼进 HTML（UX-209）。
+    #[test]
+    fn escape_html_neutralizes_markup_in_error_detail() {
+        assert_eq!(escape_html("a&b"), "a&amp;b");
+        assert_eq!(
+            escape_html("<script>alert('x')\"</script>"),
+            "&lt;script&gt;alert(&#39;x&#39;)&quot;&lt;/script&gt;"
+        );
+        // 中文与普通文案原样保留。
+        assert_eq!(escape_html("无法加载工作台"), "无法加载工作台");
+    }
 }

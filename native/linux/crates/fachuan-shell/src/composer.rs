@@ -9,7 +9,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fachuan_core::mention::{Mention, MentionCandidate, MentionToken};
+use fachuan_core::mention::{Mention, MentionCandidate, MentionMenuStatus, MentionToken};
 use fachuan_core::slash_command::{SlashCommand, SlashItem};
 use fachuan_core::SessionScope;
 use gtk4::prelude::*;
@@ -33,10 +33,24 @@ pub struct ComposerCallbacks {
     pub on_open_skills: Rc<dyn Fn()>,
     pub on_pick_mention: Rc<dyn Fn(MentionCandidate)>,
     pub on_changed: Rc<dyn Fn()>,
+    /// 草稿发生用户可见变更（打字/粘贴/删除，或附件、@ 提及、引用等材料变化）
+    /// ——供草稿去抖自动保存（UX-232；材料变更 UX-237）。
+    /// 注意：程序化 `set_text`/`clear_text` 因 `updating` 守卫**不触发** `on_text_changed`，
+    /// 需调用方显式补排（accept_attachment / add_mention（pick_mention 成功路径经它排）/
+    /// pick_slash / chips 回调）；bot_tab 侧程序化换稿走 `spawn_flush_if_dirty()` 直刷，
+    /// 登出与发送成功则故意不排（review/UX-242 低-3）。
+    pub on_text_edited: Rc<dyn Fn()>,
     pub on_notice: Rc<dyn Fn(String)>,
+    /// 从「本地草稿」菜单选中一条本地草稿（UX-226b）。
+    pub on_select_local_draft: Rc<dyn Fn(fachuan_core::draft::DraftKey)>,
+    /// 打开发送预览弹层（对齐 Apple `onPreview`，UX-249）。
+    pub on_preview: Rc<dyn Fn()>,
 }
 
 pub use fachuan_core::draft::DraftAttachment;
+
+/// `@` 候选异步结果：票据、候选列表、以及「空结果/无权限/离线」提示文案。
+type MentionCandidatesMessage = (u64, Vec<MentionCandidate>, Option<String>);
 
 pub struct ComposerInner {
     pub root: gtk4::Box,
@@ -46,6 +60,8 @@ pub struct ComposerInner {
     callbacks: ComposerCallbacks,
     input_view: gtk4::TextView,
     input_scroll: gtk4::ScrolledWindow,
+    /// 空输入框上的占位提示（对齐 Apple `placeholder`，按流式/后台/归属变化，UX-248）。
+    placeholder_label: gtk4::Label,
     send_button: gtk4::Button,
     steer_button: gtk4::Button,
     follow_up_button: gtk4::Button,
@@ -55,6 +71,9 @@ pub struct ComposerInner {
     status_spinner: gtk4::Spinner,
     status_label: gtk4::Label,
     revoke_button: gtk4::Button,
+    local_drafts_button: gtk4::MenuButton,
+    local_drafts_popover: gtk4::Popover,
+    local_drafts_list: gtk4::Box,
     agent_dropdown: gtk4::DropDown,
     agent_ids: RefCell<Vec<String>>,
     model_dropdown: gtk4::DropDown,
@@ -62,6 +81,8 @@ pub struct ComposerInner {
     thinking_dropdown: gtk4::DropDown,
     thinking_ids: RefCell<Vec<String>>,
     context_button: gtk4::Button,
+    /// 「预览」按钮：非流式且正文非空时显示（Apple `onPreview`，UX-249）。
+    preview_button: gtk4::Button,
     background_check: gtk4::CheckButton,
     attach_button: gtk4::Button,
     folder_button: gtk4::Button,
@@ -70,13 +91,28 @@ pub struct ComposerInner {
     slash_popover: gtk4::Popover,
     slash_list: gtk4::Box,
     attachment_tx: async_channel::Sender<DraftAttachment>,
-    candidate_tx: async_channel::Sender<(u64, Vec<MentionCandidate>)>,
+    candidate_tx: async_channel::Sender<MentionCandidatesMessage>,
     mention_ticket: Cell<u64>,
+    /// 待触发的 `@` 查询去抖计时器；重复调度/离开 token、含外部 set_text 换稿时取消。
+    mention_debounce: Cell<Option<glib::SourceId>>,
+    /// 待触发的状态条 spinner 延迟显示定时器（短回答不闪，UX-217）。
+    status_spinner_timer: Cell<Option<glib::SourceId>>,
+    /// `@` 候选序数播报的尾缘补播定时器（长按方向键松手后补播最终项，UX-241）。
+    mention_announce_timer: Cell<Option<glib::SourceId>>,
+    /// 上一次真的播出去过的序数 (0-based 高亮, 候选数)：尾缘补播据此避免重复念同一句
+    /// （250ms 内若有 Medium/High 刷新去重槽，单靠 300ms 去重拦不住，UX-241c）。
+    mention_announce_last: Cell<Option<(usize, usize)>>,
+    /// `@` 浮层里当前键盘高亮的候选下标。
+    mention_highlight: Cell<usize>,
     updating: Cell<bool>,
     controls_fingerprint: RefCell<String>,
     send_label: RefCell<String>,
     context_text: RefCell<String>,
+    /// 上下文按钮当前 tooltip（压缩中/平常两态，变化才写，UX-254b）。
+    context_tooltip: RefCell<String>,
     chips_fingerprint: RefCell<String>,
+    /// 本地草稿菜单的上次渲染指纹，相同就不拆建菜单项（UX-229）。
+    local_drafts_fingerprint: RefCell<String>,
     mention_token: RefCell<Option<MentionToken>>,
     status_text: RefCell<String>,
 }
@@ -114,9 +150,30 @@ impl Composer {
         let revoke_button = gtk4::Button::with_label("撤回排队");
         revoke_button.add_css_class("flat");
         revoke_button.set_visible(false);
+        // 本地草稿入口：状态行末端的「本地草稿 (N)」菜单（UX-226b，对标 Apple BotChatView 的 draftStatus）。
+        let local_drafts_button = gtk4::MenuButton::new();
+        local_drafts_button.add_css_class("flat");
+        local_drafts_button.set_visible(false);
+        local_drafts_button
+            .set_tooltip_text(Some("切换到本账号下未选中的本地草稿"));
+        let local_drafts_popover = gtk4::Popover::new();
+        let local_drafts_list = gtk4::Box::new(Orientation::Vertical, 2);
+        local_drafts_list.set_margin_top(6);
+        local_drafts_list.set_margin_bottom(6);
+        local_drafts_list.set_margin_start(6);
+        local_drafts_list.set_margin_end(6);
+        // 草稿多时限高 320px 并纵向滚动，避免菜单撑出屏幕（UX-229）。
+        let local_drafts_scroll = gtk4::ScrolledWindow::new();
+        local_drafts_scroll.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        local_drafts_scroll.set_propagate_natural_height(true);
+        local_drafts_scroll.set_max_content_height(320);
+        local_drafts_scroll.set_child(Some(&local_drafts_list));
+        local_drafts_popover.set_child(Some(&local_drafts_scroll));
+        local_drafts_button.set_popover(Some(&local_drafts_popover));
         status_row.append(&status_spinner);
         status_row.append(&status_label);
         status_row.append(&revoke_button);
+        status_row.append(&local_drafts_button);
         root.append(&status_row);
 
         // Draft chips row inside a horizontal scroller so many chips never widen the window.
@@ -133,6 +190,8 @@ impl Composer {
         composer_box.add_css_class("composer-box");
 
         let input_view = gtk4::TextView::new();
+        // 输入框无可见 Label：补 a11y 名称，读屏聚焦时知道这是「消息输入框」（UX-244）。
+        input_view.update_property(&[gtk4::accessible::Property::Label("消息输入框")]);
         input_view.set_wrap_mode(gtk4::WrapMode::WordChar);
         input_view.set_top_margin(6);
         input_view.set_bottom_margin(6);
@@ -146,7 +205,25 @@ impl Composer {
         input_scroll.set_propagate_natural_height(true);
         input_scroll.set_hexpand(true);
         input_scroll.set_child(Some(&input_view));
-        composer_box.append(&input_scroll);
+        // 空输入框占位提示（对齐 Apple `placeholder`）：不接鼠标、不进无障碍树（输入框已有
+        // Label「消息输入框」），只作视觉提示（UX-248）。
+        let placeholder_label = gtk4::Label::new(None);
+        placeholder_label.add_css_class("dim-label");
+        placeholder_label.set_halign(Align::Start);
+        placeholder_label.set_valign(Align::Start);
+        placeholder_label.set_margin_top(6);
+        placeholder_label.set_margin_start(10);
+        placeholder_label.set_margin_end(8);
+        placeholder_label.set_xalign(0.0);
+        placeholder_label.set_hexpand(true);
+        // 空态输入区只有 36px 高：换行会被裁掉第二行，改用单行末尾省略号（review/UX-248 低-1）。
+        placeholder_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        placeholder_label.set_can_target(false);
+        placeholder_label.update_state(&[gtk4::accessible::State::Hidden(true)]);
+        let input_overlay = gtk4::Overlay::new();
+        input_overlay.set_child(Some(&input_scroll));
+        input_overlay.add_overlay(&placeholder_label);
+        composer_box.append(&input_overlay);
 
         // Bottom control row.
         let controls = gtk4::Box::new(Orientation::Horizontal, 6);
@@ -158,17 +235,29 @@ impl Composer {
         attach_button.set_icon_name("mail-attachment-symbolic");
         attach_button.add_css_class("flat");
         attach_button.set_tooltip_text(Some("添加附件（PDF/Word/图片，单件 ≤20MB，或直接拖入）"));
+        // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+        attach_button.update_property(&[gtk4::accessible::Property::Label(
+            "添加附件（PDF/Word/图片，单件 ≤20MB，或直接拖入）",
+        )]);
         let folder_button = gtk4::Button::new();
         folder_button.set_icon_name("folder-symbolic");
         folder_button.add_css_class("flat");
         folder_button.set_tooltip_text(Some("浏览本案/本项目材料"));
+        folder_button.update_property(&[gtk4::accessible::Property::Label(
+            "浏览本案/本项目材料",
+        )]);
 
         let agent_dropdown = gtk4::DropDown::from_strings(&[]);
         agent_dropdown.set_tooltip_text(Some("Agent 后端"));
+        // GtkDropDown 的 accessible name 只认作者显式设置（NAME_FROM_AUTHOR），当前值不参与命名，
+        // tooltip 只是名称兜底；显式补 Label，免得 tooltip 调整时读屏名称漂移（UX-245，review/UX-245 低-1）。
+        agent_dropdown.update_property(&[gtk4::accessible::Property::Label("Agent 后端")]);
         let model_dropdown = gtk4::DropDown::from_strings(&["默认模型"]);
         model_dropdown.set_tooltip_text(Some("模型"));
+        model_dropdown.update_property(&[gtk4::accessible::Property::Label("模型")]);
         let thinking_dropdown = gtk4::DropDown::from_strings(&["默认思考档位"]);
         thinking_dropdown.set_tooltip_text(Some("思考档位"));
+        thinking_dropdown.update_property(&[gtk4::accessible::Property::Label("思考档位")]);
 
         let background_check = gtk4::CheckButton::with_label("后台");
         background_check.set_tooltip_text(Some("后台模式发送：任务在服务端持续运行"));
@@ -177,6 +266,11 @@ impl Composer {
         context_button.add_css_class("flat");
         context_button.set_visible(false);
         context_button.set_tooltip_text(Some("点击压缩上下文"));
+
+        let preview_button = gtk4::Button::with_label("预览");
+        preview_button.add_css_class("flat");
+        preview_button.set_visible(false);
+        preview_button.set_tooltip_text(Some("发送前预览本次要发出的内容"));
 
         let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -202,6 +296,7 @@ impl Composer {
         controls.append(&spacer);
         controls.append(&follow_up_button);
         controls.append(&steer_button);
+        controls.append(&preview_button);
         controls.append(&send_button);
         composer_box.append(&controls);
         root.append(&composer_box);
@@ -226,8 +321,7 @@ impl Composer {
         slash_popover.set_parent(&input_scroll);
 
         let (attachment_tx, attachment_rx) = async_channel::unbounded::<DraftAttachment>();
-        let (candidate_tx, candidate_rx) =
-            async_channel::unbounded::<(u64, Vec<MentionCandidate>)>();
+        let (candidate_tx, candidate_rx) = async_channel::unbounded::<MentionCandidatesMessage>();
 
         let composer = Self {
             inner: Rc::new(ComposerInner {
@@ -238,6 +332,7 @@ impl Composer {
                 callbacks,
                 input_view,
                 input_scroll,
+                placeholder_label,
                 send_button,
                 steer_button,
                 follow_up_button,
@@ -247,6 +342,9 @@ impl Composer {
                 status_spinner,
                 status_label,
                 revoke_button,
+                local_drafts_button,
+                local_drafts_popover,
+                local_drafts_list,
                 agent_dropdown,
                 agent_ids: RefCell::new(Vec::new()),
                 model_dropdown,
@@ -254,6 +352,7 @@ impl Composer {
                 thinking_dropdown,
                 thinking_ids: RefCell::new(vec![String::new()]),
                 context_button,
+                preview_button,
                 background_check,
                 attach_button,
                 folder_button,
@@ -264,11 +363,18 @@ impl Composer {
                 attachment_tx,
                 candidate_tx,
                 mention_ticket: Cell::new(0),
+                mention_debounce: Cell::new(None),
+                status_spinner_timer: Cell::new(None),
+                mention_announce_timer: Cell::new(None),
+                mention_announce_last: Cell::new(None),
+                mention_highlight: Cell::new(0),
                 updating: Cell::new(false),
                 controls_fingerprint: RefCell::new(String::new()),
                 send_label: RefCell::new(String::new()),
                 context_text: RefCell::new(String::new()),
+                context_tooltip: RefCell::new("点击压缩上下文".to_string()),
                 chips_fingerprint: RefCell::new(String::new()),
+                local_drafts_fingerprint: RefCell::new(String::new()),
                 mention_token: RefCell::new(None),
                 status_text: RefCell::new(String::new()),
             }),
@@ -283,7 +389,7 @@ impl Composer {
     fn spawn_async_receivers(
         &self,
         attachment_rx: async_channel::Receiver<DraftAttachment>,
-        candidate_rx: async_channel::Receiver<(u64, Vec<MentionCandidate>)>,
+        candidate_rx: async_channel::Receiver<MentionCandidatesMessage>,
     ) {
         {
             let weak = Rc::downgrade(&self.inner);
@@ -300,7 +406,7 @@ impl Composer {
         {
             let weak = Rc::downgrade(&self.inner);
             glib::spawn_future_local(async move {
-                while let Ok((ticket, candidates)) = candidate_rx.recv().await {
+                while let Ok((ticket, candidates, notice)) = candidate_rx.recv().await {
                     let Some(inner) = weak.upgrade() else {
                         break;
                     };
@@ -308,7 +414,7 @@ impl Composer {
                         continue;
                     }
                     let composer = Composer { inner };
-                    composer.rebuild_mention_list(&candidates, None);
+                    composer.rebuild_mention_list(&candidates, notice.as_deref());
                 }
             });
         }
@@ -333,13 +439,18 @@ impl Composer {
             .attachments
             .iter()
             .any(|existing| existing.filename == attachment.filename);
-        if !duplicate {
+        let added = !duplicate;
+        if added {
             self.ctx.store.add_attachment(attachment, &owner);
         } else {
             (self.callbacks.on_notice)("已添加同名附件".to_string());
         }
         self.refresh_chips();
         (self.callbacks.on_changed)();
+        // 附件只存在 store 草稿里（mark_dirty），不排去抖定时器则崩溃即丢（UX-237）。
+        if added {
+            (self.callbacks.on_text_edited)();
+        }
     }
 
     // MARK: - Public text API
@@ -351,6 +462,14 @@ impl Composer {
     }
 
     pub fn set_text(&self, text: &str) {
+        // 外部换稿（切换会话/新建草稿/恢复）也要撤掉挂起的 @ 去抖，并让在途响应票据作废（UX-110c）。
+        self.cancel_mention_debounce();
+        self.mention_ticket.set(self.mention_ticket.get().wrapping_add(1));
+        // 换稿后旧 token 与旧浮层都失效：Loading 占位的响应已被票据作废，不主动 popdown 会残留（UX-110d）。
+        self.mention_popover.popdown();
+        // `/` 命令浮层同理：换稿后旧命令列表不应残留（UX-110d 中-2）。
+        self.slash_popover.popdown();
+        self.mention_token.replace(None);
         self.updating.set(true);
         self.input_view.buffer().set_text(text);
         self.updating.set(false);
@@ -361,6 +480,7 @@ impl Composer {
 
     pub fn clear_text(&self) {
         self.set_text("");
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.slash_popover.popdown();
         self.mention_token.replace(None);
@@ -395,6 +515,30 @@ impl Composer {
                 if key == gdk::Key::Escape {
                     composer.escape();
                     return glib::Propagation::Stop;
+                }
+                // `@` 浮层可见时拦下上下键与 Tab/Enter 做候选导航（Ctrl+Enter 发送继续往下走）。
+                if composer.mention_popover.is_visible()
+                    && !state.contains(gdk::ModifierType::CONTROL_MASK)
+                    && !state.contains(gdk::ModifierType::ALT_MASK)
+                {
+                    let delta = match key {
+                        gdk::Key::Up | gdk::Key::KP_Up => Some(-1isize),
+                        gdk::Key::Down | gdk::Key::KP_Down => Some(1isize),
+                        _ => None,
+                    };
+                    if let Some(delta) = delta {
+                        if composer.move_mention_highlight(delta) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    // 候选选中只在无 Shift 时生效：Shift+Enter 要继续能换行，Shift+Tab 保持反走。
+                    let accept = (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                        && !state.contains(gdk::ModifierType::SHIFT_MASK))
+                        || (key == gdk::Key::Tab
+                            && !state.contains(gdk::ModifierType::SHIFT_MASK));
+                    if accept && composer.pick_highlighted_mention() {
+                        return glib::Propagation::Stop;
+                    }
                 }
                 if state.contains(gdk::ModifierType::CONTROL_MASK)
                     && (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
@@ -608,6 +752,11 @@ impl Composer {
                     return;
                 }
                 inner.state.borrow_mut().draft.background = check.is_active();
+                // 占位提示随后台模式切换（UX-248）。
+                let composer = Composer { inner };
+                let text = composer.text();
+                let streaming = composer.ctx.store.is_streaming();
+                composer.refresh_placeholder(&text, streaming);
             });
         }
         {
@@ -646,6 +795,14 @@ impl Composer {
                 }
             });
         }
+        {
+            let weak = Rc::downgrade(&self.inner);
+            self.preview_button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    (inner.callbacks.on_preview)();
+                }
+            });
+        }
     }
 
     // MARK: - Menu rebuilds
@@ -659,16 +816,40 @@ impl Composer {
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
-            return;
+            // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+            crate::a11y::announce_status(
+                &self.input_view,
+                notice,
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+            // 无候选时提示就是全部内容；有候选时提示只做首行，仍渲染候选。
+            if candidates.is_empty() {
+                self.mention_highlight.set(0);
+                return;
+            }
         }
         if candidates.is_empty() {
-            let label = gtk4::Label::new(Some("没有匹配的引用对象 · 试试案件名或文件名"));
+            let empty = MentionMenuStatus::Empty {
+                query: String::new(),
+            };
+            let label = gtk4::Label::new(empty.notice());
             label.add_css_class("dim-label");
             label.set_xalign(0.0);
             self.mention_list.append(&label);
+            // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+            if let Some(notice) = empty.notice() {
+                crate::a11y::announce_status(
+                    &self.input_view,
+                    notice,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+            }
+            self.mention_highlight.set(0);
             return;
         }
-        for candidate in candidates {
+        let highlight = self.mention_highlight.get().min(candidates.len() - 1);
+        self.mention_highlight.set(highlight);
+        for (index, candidate) in candidates.iter().enumerate() {
             let label = match candidate.sublabel.as_deref() {
                 Some(sublabel) if !sublabel.is_empty() => {
                     format!("{} · {}", candidate.label, sublabel)
@@ -678,6 +859,11 @@ impl Composer {
             let button = gtk4::Button::with_label(&label);
             button.add_css_class("flat");
             button.set_halign(Align::Fill);
+            if index == highlight {
+                button.add_css_class("suggested-action");
+                // 高亮只体现为配色变化，同步给读屏选中态（其余按钮不写 Selected）。
+                button.update_state(&[gtk4::accessible::State::Selected(Some(true))]);
+            }
             if let Some(inner) = button.child().and_downcast::<gtk4::Label>() {
                 inner.set_xalign(0.0);
             }
@@ -690,6 +876,66 @@ impl Composer {
             });
             self.mention_list.append(&button);
         }
+    }
+
+    /// 当前浮层里可点击的候选按钮（跳过提示 label）。
+    fn mention_buttons(&self) -> Vec<gtk4::Button> {
+        let mut buttons = Vec::new();
+        let mut child = self.mention_list.first_child();
+        while let Some(node) = child {
+            if let Some(button) = node.downcast_ref::<gtk4::Button>() {
+                buttons.push(button.clone());
+            }
+            child = node.next_sibling();
+        }
+        buttons
+    }
+
+    /// 上下键移动高亮；无候选时返回 false，把按键交回默认处理。
+    fn move_mention_highlight(&self, delta: isize) -> bool {
+        let buttons = self.mention_buttons();
+        if buttons.is_empty() {
+            return false;
+        }
+        let previous = self.mention_highlight.get();
+        let next = Mention::next_highlight(previous, buttons.len(), delta);
+        self.mention_highlight.set(next);
+        for (index, button) in buttons.iter().enumerate() {
+            if index == next {
+                button.add_css_class("suggested-action");
+                // 高亮只体现为配色变化：切换时同步读屏选中态（UX-110c）。
+                button.update_state(&[gtk4::accessible::State::Selected(Some(true))]);
+            } else {
+                button.remove_css_class("suggested-action");
+                button.update_state(&[gtk4::accessible::State::Selected(None)]);
+            }
+        }
+        // 按钮不取焦点，Selected 状态读屏不一定播报；补一条 Low 序数提示（UX-110d）。
+        // 文案用口语化的「第 N 项，共 M 项」：中文读屏不会把「/」念成「斜杠」（UX-222）。
+        // 仅高亮真的变化且多候选时播：按住方向键的连发与单候选不灌读屏（UX-110e）。
+        if next != previous && buttons.len() > 1 {
+            let spoken = crate::a11y::announce_status(
+                &self.input_view,
+                &format!("第 {} 项，共 {} 项", next + 1, buttons.len()),
+                gtk4::AccessibleAnnouncementPriority::Low,
+            );
+            if spoken {
+                self.mention_announce_last.set(Some((next, buttons.len())));
+            }
+            // 前缘被 250ms 节流拦下时读屏会停在旧序号：排尾缘补播，松手后念最终项。
+            self.schedule_mention_announce(next, buttons.len());
+        }
+        true
+    }
+
+    /// Enter/Tab 选中当前高亮的候选；无候选时返回 false。
+    fn pick_highlighted_mention(&self) -> bool {
+        let buttons = self.mention_buttons();
+        let Some(button) = buttons.get(self.mention_highlight.get()) else {
+            return false;
+        };
+        button.emit_clicked();
+        true
     }
 
     fn rebuild_slash_list(&self, items: &[SlashItem]) {
@@ -741,10 +987,14 @@ impl Composer {
             return;
         }
         self.adjust_input_height();
+        // 先通知外部「用户改过正文」（草稿去抖自动保存，UX-232）：必须在下面 `/` 与 `@`
+        // 分支提前 return 之前调用，否则带触发符的输入会漏掉通知。
+        (self.callbacks.on_text_edited)();
         let text = self.text();
         self.refresh_send_state(&text);
 
         if let Some(query) = SlashCommand::query(&text) {
+            self.cancel_mention_debounce();
             self.mention_popover.popdown();
             self.mention_token.replace(None);
             let skills = self.ctx.store.skills();
@@ -781,9 +1031,14 @@ impl Composer {
                     .unwrap_or(true);
                 self.mention_token.replace(Some(token.clone()));
                 if query_changed {
-                    self.request_mention_candidates(&token.query);
-                    self.mention_list_fill_placeholder();
+                    self.mention_highlight.set(0);
+                    self.schedule_mention_candidates(&token.query);
+                    // 仅在浮层从隐藏→显示时播报「正在搜索…」，逐键连续输入不再重复播（UX-110d）。
+                    let announce = !self.mention_popover.is_visible();
+                    self.mention_list_fill_placeholder(announce);
                 } else if changed {
+                    // 同一 query 下光标挪位会重走这里：先撤掉挂起的去抖定时器，避免请求发两次。
+                    self.cancel_mention_debounce();
                     self.request_mention_candidates(&token.query);
                 }
                 if !self.mention_popover.is_visible() {
@@ -792,6 +1047,7 @@ impl Composer {
             }
             None => {
                 if self.mention_token.borrow().is_some() {
+                    self.cancel_mention_debounce();
                     self.mention_token.replace(None);
                     self.mention_popover.popdown();
                 }
@@ -799,14 +1055,106 @@ impl Composer {
         }
     }
 
-    fn mention_list_fill_placeholder(&self) {
+    /// 取消还在等待的 `@` 去抖计时器（重复输入、离开 token、关闭浮层时）。
+    /// 顺手撤掉挂起的序数尾缘补播并清掉「已播序号」记录：收合/换稿后不该再念过期序号（UX-241）。
+    fn cancel_mention_debounce(&self) {
+        if let Some(source) = self.mention_debounce.take() {
+            source.remove();
+        }
+        self.cancel_mention_announce();
+        self.mention_announce_last.set(None);
+    }
+
+    /// 取消待触发的 `@` 序数尾缘补播定时器。
+    fn cancel_mention_announce(&self) {
+        if let Some(source) = self.mention_announce_timer.take() {
+            source.remove();
+        }
+    }
+
+    /// 序数播报尾缘补播：长按方向键时 `a11y::announce_status` 的 Low 同宿主节流只放行
+    /// 前缘（每 250ms 一条），松手后可能停在过期序号；这里在最后一次移动 250ms 后
+    /// 若高亮未再变化则补播最终项（review/UX-241 中-1）。
+    ///
+    /// 去重不靠隐式前提：前缘真的播出去过（`announce_status` 返回 true）就记在
+    /// `mention_announce_last`，补播前发现同一 `(highlight, total)` 已念过直接跳过——
+    /// 即便这 250ms 内有 Medium/High 刷新了 a11y 的去重槽也不会重复念（UX-241c）。
+    fn schedule_mention_announce(&self, highlight: usize, total: usize) {
+        self.cancel_mention_announce();
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(
+            crate::a11y::LOW_HOST_THROTTLE,
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                inner.mention_announce_timer.take();
+                let composer = Composer { inner };
+                if !composer.mention_popover.is_visible() {
+                    return;
+                }
+                let buttons = composer.mention_buttons().len();
+                if buttons <= 1
+                    || buttons != total
+                    || composer.mention_highlight.get() != highlight
+                    || composer.mention_announce_last.get() == Some((highlight, buttons))
+                {
+                    return;
+                }
+                let spoken = crate::a11y::announce_status(
+                    &composer.input_view,
+                    &format!("第 {} 项，共 {} 项", highlight + 1, buttons),
+                    gtk4::AccessibleAnnouncementPriority::Low,
+                );
+                if spoken {
+                    composer.mention_announce_last.set(Some((highlight, buttons)));
+                }
+            },
+        );
+        self.mention_announce_timer.set(Some(source));
+    }
+
+    /// 去抖后发起 `@` 查询：输入连续变化时只保留最后一次请求。
+    fn schedule_mention_candidates(&self, query: &str) {
+        self.cancel_mention_debounce();
+        let weak = Rc::downgrade(&self.inner);
+        let query = query.to_string();
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(fachuan_core::mention::QUERY_DEBOUNCE_MILLIS),
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                // 计时器已在触发，只需清空 Cell，不能再 remove。
+                inner.mention_debounce.take();
+                Composer { inner }.request_mention_candidates(&query);
+            },
+        );
+        self.mention_debounce.set(Some(source));
+    }
+
+    /// 填 Loading 占位；`announce` 为真时才播报「正在搜索…」（仅浮层首次弹出时，UX-110d）。
+    fn mention_list_fill_placeholder(&self, announce: bool) {
         while let Some(child) = self.mention_list.first_child() {
             self.mention_list.remove(&child);
         }
-        let label = gtk4::Label::new(Some("正在搜索案件、合同与本案材料…"));
+        let loading = MentionMenuStatus::Loading {
+            query: String::new(),
+        };
+        let label = gtk4::Label::new(loading.notice());
         label.add_css_class("dim-label");
         label.set_xalign(0.0);
         self.mention_list.append(&label);
+        // 浮层提示只有视觉变化、读屏不会主动播报：统一入口补一次 Medium 播报（UX-110c）。
+        if announce {
+            if let Some(notice) = loading.notice() {
+                crate::a11y::announce_status(
+                    &self.input_view,
+                    notice,
+                    gtk4::AccessibleAnnouncementPriority::Medium,
+                );
+            }
+        }
     }
 
     fn caret_text_offset(&self) -> usize {
@@ -834,37 +1182,54 @@ impl Composer {
         let query = query.trim().to_string();
         self.ctx.runtime.spawn(async move {
             let mut out: Vec<MentionCandidate> = Vec::new();
+            // 只记第一个错误：后续请求成功时不再覆盖，空结果类文案交给 core 归类。
+            let mut error_text: Option<String> = None;
             if let Some(path) = folder_entries_path(&scope) {
                 let params: Vec<(&str, String)> = Vec::new();
-                if let Ok(value) = client.get::<Value>(&path, &params).await {
-                    let mut entries = folder_entry_candidates(&scope, &value);
-                    if !query.is_empty() {
-                        let needle = query.to_lowercase();
-                        entries.retain(|entry| {
-                            entry.label.to_lowercase().contains(&needle)
-                                || entry
-                                    .sublabel
-                                    .as_deref()
-                                    .unwrap_or("")
-                                    .to_lowercase()
-                                    .contains(&needle)
-                        });
+                match client.get::<Value>(&path, &params).await {
+                    Ok(value) => {
+                        let mut entries = folder_entry_candidates(&scope, &value);
+                        if !query.is_empty() {
+                            let needle = query.to_lowercase();
+                            entries.retain(|entry| {
+                                entry.label.to_lowercase().contains(&needle)
+                                    || entry
+                                        .sublabel
+                                        .as_deref()
+                                        .unwrap_or("")
+                                        .to_lowercase()
+                                        .contains(&needle)
+                            });
+                        }
+                        out.extend(entries);
                     }
-                    out.extend(entries);
+                    Err(err) => error_text = Some(err.to_string()),
                 }
             }
             if !query.is_empty() {
-                if let Ok(value) = client
+                match client
                     .get::<Value>(
                         "search",
                         &[("q", query.clone()), ("limit", "8".to_string())],
                     )
                     .await
                 {
-                    out.extend(global_search_candidates(&value));
+                    Ok(value) => out.extend(global_search_candidates(&value)),
+                    Err(err) => {
+                        if error_text.is_none() {
+                            error_text = Some(err.to_string());
+                        }
+                    }
                 }
             }
-            let _ = tx.send((ticket, out)).await;
+            // 当前案件/合同的材料排最前（对齐 Apple ComposerView 的 Mention.prioritize 调用，
+            // UX-246）：此前 core 的 prioritize 只有单测、生产路径从未调用，全局搜索出来的
+            // 「其他案件/合同」可能压在当前归属材料前面。
+            let out = Mention::prioritize(out, Some(&scope));
+            // 离线 / 无权限 / 空结果的提示统一由 core 判定，避免两侧文案漂移。
+            let status = Mention::menu_status(&out, false, error_text.as_deref(), &query);
+            let notice = status.notice().map(str::to_string);
+            let _ = tx.send((ticket, out, notice)).await;
         });
     }
 
@@ -873,7 +1238,7 @@ impl Composer {
         let token = self.mention_token.borrow().clone();
         let insert = mention_insert_token(candidate);
         let (next, cursor_utf16) = match token {
-            Some(token) => Mention::insert(&text, &token, &insert),
+            Some(ref token) => Mention::insert(&text, token, &insert),
             None => {
                 let next = format!("{text}{insert} ");
                 (
@@ -882,6 +1247,16 @@ impl Composer {
                 )
             }
         };
+        // 先校验并入 store，成功后才改正文（UX-242，review/UX-240 低-2）：原来的顺序
+        // 在 add_mention 校验失败 / store 拒绝早退时，输入框已换成 `@label ` 却没有对应的
+        // 提及 chip（发送时引用块丢失、重启后正文与提及不一致）。
+        let stored = self.add_mention(candidate);
+        if !stored {
+            self.cancel_mention_debounce();
+            self.mention_popover.popdown();
+            self.mention_token.replace(None);
+            return;
+        }
         self.set_text(&next);
         let buffer = self.input_view.buffer();
         let mut iter = buffer.start_iter();
@@ -891,9 +1266,9 @@ impl Composer {
             consumed += iter.char().len_utf16();
         }
         buffer.place_cursor(&iter);
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.mention_token.replace(None);
-        self.add_mention(candidate);
         (self.callbacks.on_pick_mention)(candidate.clone());
         self.input_view.grab_focus();
         self.adjust_input_height();
@@ -905,23 +1280,37 @@ impl Composer {
         match item.kind.as_str() {
             "skill" => {
                 self.set_text(&format!("/skill:{} ", item.id));
+                // 程序化 set_text 不触发 on_text_changed，这里补排自动保存，免得选完技能候选
+                // 后的 `/skill:x ` 只留在输入框、崩溃时与 store 脱节（UX-238，review/UX-237 低-1）。
+                (self.callbacks.on_text_edited)();
                 self.input_view.grab_focus();
             }
-            _ => match item.id.as_str() {
-                "compact" => (self.callbacks.on_compact)(),
-                "manage-skills" => (self.callbacks.on_open_skills)(),
-                _ => {}
-            },
+            _ => {
+                match item.id.as_str() {
+                    "compact" => (self.callbacks.on_compact)(),
+                    "manage-skills" => (self.callbacks.on_open_skills)(),
+                    _ => {}
+                }
+                // clear_text 也是程序化 set_text：不补排就会让 store 里留着已清空的 `/com`
+                // 旧稿，崩溃重启后错恢复进输入框（UX-239，review/UX-238 低-1）。
+                (self.callbacks.on_text_edited)();
+            }
         }
     }
 
     fn escape(&self) {
+        self.cancel_mention_debounce();
         self.mention_popover.popdown();
         self.slash_popover.popdown();
         self.mention_token.replace(None);
     }
 
     fn submit(&self) {
+        // 加载历史期间整 composer 不可发（对齐 Apple canSend 的 isEnabled，UX-253b，review/UX-253 低-2）：
+        // 按钮已置灰，但 Ctrl+Enter 仍走这里，不拦会被 core 拒并弹一次多余错误。
+        if self.ctx.store.is_loading_history() {
+            return;
+        }
         let text = self.text();
         if text.trim().is_empty() {
             return;
@@ -1001,26 +1390,34 @@ impl Composer {
             scope,
             Rc::new(move |candidate| {
                 if let Some(inner) = weak.upgrade() {
-                    Composer { inner }.add_mention(&candidate);
+                    let _ = Composer { inner }.add_mention(&candidate);
                 }
             }),
         );
     }
 
-    fn add_mention(&self, candidate: &MentionCandidate) {
+    /// 校验并入 store；返回是否真的加入（校验失败 / store 拒绝时返回 false 并提示）。
+    fn add_mention(&self, candidate: &MentionCandidate) -> bool {
         let scope = self.state.borrow().selected_scope.clone();
         if let Some(issue) = Mention::validation_issue(candidate, Some(&scope)) {
             (self.callbacks.on_notice)(issue);
-            return;
+            return false;
         }
         let owner = self.ctx.store.draft_owner();
         if !self.ctx.store.pick_mention(candidate.clone(), &owner) {
-            if let Some(error) = self.ctx.store.error_message() {
-                (self.callbacks.on_notice)(error);
-            }
-            return;
+            // core 现在对所有拒绝分支都写了 error_message（UX-243）；万一为空也别静默。
+            let message = self
+                .ctx
+                .store
+                .error_message()
+                .unwrap_or_else(|| "未能加入引用，请重新选择。".to_string());
+            (self.callbacks.on_notice)(message);
+            return false;
         }
         (self.callbacks.on_changed)();
+        // pick_mention 走程序化 set_text（不触发 on_text_changed），正文与提及都得靠这里排自动保存（UX-237）。
+        (self.callbacks.on_text_edited)();
+        true
     }
 
     // MARK: - State refresh
@@ -1031,7 +1428,68 @@ impl Composer {
         let text = self.text();
         self.refresh_send_state(&text);
         self.refresh_context();
+        // 先刷新本地草稿菜单：refresh_status 用它的可见性决定状态行是否展开（UX-226b）。
+        self.refresh_local_drafts();
         self.refresh_status();
+    }
+
+    /// 刷新「本地草稿 (N)」菜单：列出当前账号下未选中的本地草稿，点击切换（UX-226b）。
+    fn refresh_local_drafts(&self) {
+        let drafts = self.ctx.store.local_drafts();
+        // 指纹：条数 + 每条 (kind, 正文前 24 字, 有无附件)；相同就不拆建菜单项（UX-229）。
+        let mut fingerprint = drafts.len().to_string();
+        for draft in &drafts {
+            fingerprint.push('|');
+            fingerprint.push_str(draft.key.kind.map(|k| k.origin()).unwrap_or(""));
+            fingerprint.push(':');
+            fingerprint.push_str(&draft.text.chars().take(24).collect::<String>());
+            fingerprint.push(':');
+            fingerprint.push_str(if draft.attachments.is_empty() { "0" } else { "1" });
+        }
+        if *self.local_drafts_fingerprint.borrow() == fingerprint {
+            return;
+        }
+        self.local_drafts_fingerprint.replace(fingerprint);
+        if drafts.is_empty() {
+            self.local_drafts_button.set_visible(false);
+            return;
+        }
+        let label = format!("本地草稿 ({})", drafts.len());
+        if self.local_drafts_button.label().as_deref() != Some(label.as_str()) {
+            self.local_drafts_button.set_label(&label);
+        }
+        self.local_drafts_button.set_visible(true);
+        while let Some(child) = self.local_drafts_list.first_child() {
+            self.local_drafts_list.remove(&child);
+        }
+        for draft in drafts {
+            // 菜单项文案：归属名 · 草稿正文前 24 字（对标 Apple draftLabel）。
+            let scope_label = match draft.key.kind {
+                Some(fachuan_core::ScopeKind::Chat) => "通用对话",
+                Some(fachuan_core::ScopeKind::Case) => "案件",
+                Some(fachuan_core::ScopeKind::Contract) => "合同",
+                None => "草稿",
+            };
+            let text = if draft.text.trim().is_empty() {
+                "材料或待发消息".to_string()
+            } else {
+                draft.text.trim().chars().take(24).collect::<String>()
+            };
+            let button = gtk4::Button::with_label(&format!("{scope_label} · {text}"));
+            button.add_css_class("flat");
+            button.set_halign(Align::Fill);
+            // 闭包只持 weak，避免 popover → list → 按钮 → 闭包 → popover 的强引用环（UX-229）。
+            let weak = Rc::downgrade(&self.inner);
+            let key = draft.key.clone();
+            button.connect_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    let composer = Composer { inner };
+                    composer.local_drafts_popover.popdown();
+                    (composer.callbacks.on_select_local_draft)(key.clone());
+                }
+            });
+            self.local_drafts_list.append(&button);
+        }
     }
 
     fn refresh_send_state(&self, text: &str) {
@@ -1049,31 +1507,83 @@ impl Composer {
                 self.send_button.add_css_class("suggested-action");
             }
         }
+        // 加载历史期间整体不可发：对齐 Apple `isEnabled = !isLoadingHistory && scopeConfirmed`
+        // 的 !isLoadingHistory 一项；scopeConfirmed 未接入（core 有只读 `is_scope_confirmed`，
+        // 发送路径由 core `check_destination` 兜底拒发；UX-253，review/UX-253b 低-4）。
+        let loading_history = self.ctx.store.is_loading_history();
+        // 发送按钮：非流式且无正文时置灰（对齐 Apple canSend 的 .disabled(!canSend)），
+        // 免得空输入框上亮着「发送」、点了却静默无反应（UX-247）；流式时按钮是「停止」，始终可点。
+        self.send_button
+            .set_sensitive(send_button_sensitive(loading_history, streaming, has_text));
         self.steer_button.set_visible(streaming && has_text);
         self.steer_button.set_sensitive(has_text);
         self.follow_up_button.set_visible(streaming);
         self.follow_up_button.set_sensitive(has_text);
+        // 预览按钮：可见性对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`，
+        // 加载历史时保持可见但置灰（Apple 是 .disabled(!canSend) 而非隐藏，UX-249/UX-253b）。
+        self.preview_button
+            .set_visible(preview_button_visible(streaming, has_text));
+        self.preview_button
+            .set_sensitive(preview_button_available(loading_history, streaming, has_text));
+        // 流式/插话在途/加载历史时禁用会改动本次发送配置的控件（附件/材料/后台/下拉框），对齐 Apple
+        // `controlsDisabled = !isEnabled || isStreaming || isSteering`（UX-250/UX-250c；
+        // Linux 只映射 isStreaming || isSteering || isLoadingHistory，submitting/creating/
+        // blocksSend 未映射）。复用上面已读的 streaming，免得同一次刷新里读两遍出现一帧错位
+        // （review/UX-250c 低-2）。
+        let busy = loading_history || streaming || self.ctx.store.is_steering();
+        self.attach_button.set_sensitive(!busy);
+        self.folder_button.set_sensitive(!busy);
+        self.background_check.set_sensitive(!busy);
+        self.refresh_placeholder(text, streaming);
+    }
+
+    /// 空输入框占位提示：文案按 Apple `placeholder` 的优先级——流式（可插话/生成中）→
+    /// 后台模式 → 归属（本案/本委托）→ 默认；仅正文为空时显示（UX-248）。
+    /// 文案与优先级在纯函数 `placeholder_text` 里，便于表驱动单测（review/UX-248 低-2）。
+    fn refresh_placeholder(&self, text: &str, streaming: bool) {
+        let (background, kind) = {
+            let state = self.state.borrow();
+            (state.draft.background, state.selected_scope.kind)
+        };
+        let placeholder = placeholder_text(
+            streaming,
+            streaming && self.ctx.store.can_steer(),
+            background,
+            kind,
+        );
+        if self.placeholder_label.text().as_str() != placeholder {
+            self.placeholder_label.set_text(placeholder);
+        }
+        self.placeholder_label.set_visible(text.is_empty());
     }
 
     fn refresh_context(&self) {
         let (used, total) = self.ctx.store.context();
-        let text = match (used, total) {
-            (Some(used), Some(total)) if total > 0 => {
-                let percent = (used as f64 / total as f64 * 100.0).round() as i64;
-                format!("上下文 {used} / {total} · {percent}%")
-            }
-            (Some(used), Some(total)) => format!("上下文 {used} / {total}"),
-            (Some(used), None) => format!("上下文 {used}"),
-            _ => String::new(),
-        };
+        let compacting = self.ctx.store.is_compacting();
         let has_session = self.ctx.store.active_session_id().is_some();
+        let text = context_label(used, total, compacting);
         if *self.context_text.borrow() != text {
             self.context_text.replace(text.clone());
             self.context_button.set_label(&text);
         }
         self.context_button
             .set_visible(!text.is_empty() && has_session);
-        self.context_button.set_sensitive(has_session);
+        // 压缩中按钮已被禁用，tooltip 也要跟着换，免得悬停仍提示「点击压缩上下文」
+        // （review/UX-254 低-4）。
+        let tooltip = if compacting {
+            "正在压缩上下文…"
+        } else {
+            "点击压缩上下文"
+        };
+        if self.context_tooltip.borrow().as_str() != tooltip {
+            self.context_tooltip.replace(tooltip.to_string());
+            self.context_button.set_tooltip_text(Some(tooltip));
+        }
+        // 流式/插话在途/压缩中时压缩无意义且 Apple 同样 .disabled(… || isCompacting || isStreaming)
+        // （UX-250/250c/UX-254）。注：has_session 与 composer_busy()（1–2 次读锁）是多次独立读读锁，
+        // 仅相邻读取收缩窗口，非原子（review/UX-250c 低-1）。
+        self.context_button
+            .set_sensitive(has_session && !compacting && !self.composer_busy());
     }
 
     fn refresh_status(&self) {
@@ -1099,18 +1609,77 @@ impl Composer {
             self.status_text.replace(text.clone());
             self.status_label.set_text(&text);
         }
-        self.status_row.set_visible(!text.is_empty());
+        // 草稿菜单常驻在状态行里：无状态文案但有本地草稿时，状态行仍需展开（UX-226b）。
+        // 注意用 `get_visible()`（自身可见标志）而非 `is_visible()`：后者要求祖先全可见，
+        // status_row 自身隐藏时恒为 false，导致状态行永远展不开（UX-226c）。
+        self.status_row
+            .set_visible(!text.is_empty() || self.local_drafts_button.get_visible());
         self.revoke_button
             .set_visible(!self.ctx.store.queued_steers().is_empty());
         if streaming {
-            if !self.status_spinner.is_spinning() {
-                self.status_spinner.start();
+            // 已显示就什么都不做；已排队则保留（放回）定时器。
+            // 流式期间每次状态刷新都会走到这里，重排会把 200ms 期限一再推后，spinner 永远不出现（UX-217）。
+            // 同 status_row：判自身标志，不要求祖先可见。
+            if self.status_spinner.get_visible() {
+                return;
             }
-            self.status_spinner.set_visible(true);
+            if let Some(pending) = self.status_spinner_timer.take() {
+                self.status_spinner_timer.set(Some(pending));
+                return;
+            }
+            // 200ms 后才显示 spinner：本地缓存与短回答等快路径不闪（UX-217）。
+            let weak = Rc::downgrade(&self.inner);
+            let source =
+                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                    let Some(inner) = weak.upgrade() else {
+                        return;
+                    };
+                    // 计时器已在触发，只需清空 Cell，不能再 remove。
+                    inner.status_spinner_timer.take();
+                    if inner.ctx.store.is_streaming() {
+                        inner.status_spinner.start();
+                        inner.status_spinner.set_visible(true);
+                    }
+                });
+            self.status_spinner_timer.set(Some(source));
         } else {
+            self.cancel_status_spinner_timer();
             self.status_spinner.stop();
             self.status_spinner.set_visible(false);
         }
+    }
+
+    /// 取消还在等待的状态条 spinner 延迟定时器（流式结束时）。
+    fn cancel_status_spinner_timer(&self) {
+        if let Some(source) = self.status_spinner_timer.take() {
+            source.remove();
+        }
+    }
+
+    /// 三个选单的敏感度：流式、插话/追问提交中或加载历史时一律置灰（对齐 Apple
+    /// `controlsDisabled` 的 `isStreaming || isSteering` 与 `isEnabled` 的
+    /// `!isLoadingHistory`，UX-250/UX-250c/UX-253）；提前 return 与重建尾两条分支共用，
+    /// 避免一处漏设导致永久置灰（review/UX-250 中-1）。
+    /// 注：`context_button` 也经 `composer_busy()` 在加载期置灰，比 Apple `onCompact == nil
+    /// || isCompacting || isStreaming` 更严（方向更保守，review/UX-253b 低-5）。
+    fn apply_control_sensitivity(
+        &self,
+        has_backend: bool,
+        backend_selected: bool,
+        busy: bool,
+    ) {
+        self.agent_dropdown.set_sensitive(has_backend && !busy);
+        self.model_dropdown.set_sensitive(backend_selected && !busy);
+        self.thinking_dropdown.set_sensitive(backend_selected && !busy);
+    }
+
+    /// 发送配置类控件是否该置灰：流式、插话/追问在途或正在加载历史
+    /// （对齐 Apple controlsDisabled 的 isStreaming || isSteering 与 isEnabled 的
+    /// !isLoadingHistory，UX-250c/UX-253）。
+    fn composer_busy(&self) -> bool {
+        self.ctx.store.is_streaming()
+            || self.ctx.store.is_steering()
+            || self.ctx.store.is_loading_history()
     }
 
     /// Rebuild agent/model/thinking `DropDown` models when backends or selection changed.
@@ -1160,8 +1729,13 @@ impl Composer {
         }
         fingerprint.push_str(&format!("{selected:?}"));
 
+        let busy = self.composer_busy();
         if *self.controls_fingerprint.borrow() == fingerprint {
-            self.agent_dropdown.set_sensitive(!backends.is_empty());
+            self.apply_control_sensitivity(
+                !backends.is_empty(),
+                !selected.0.is_empty(),
+                busy,
+            );
             return;
         }
         self.controls_fingerprint.replace(fingerprint);
@@ -1242,9 +1816,11 @@ impl Composer {
         self.background_check.set_active(selected.3);
         self.updating.set(false);
 
-        self.agent_dropdown.set_sensitive(!backends.is_empty());
-        self.model_dropdown.set_sensitive(!selected.0.is_empty());
-        self.thinking_dropdown.set_sensitive(!selected.0.is_empty());
+        self.apply_control_sensitivity(
+            !backends.is_empty(),
+            !selected.0.is_empty(),
+            busy,
+        );
     }
 
     pub fn refresh_mentions_display(&self) {
@@ -1281,6 +1857,7 @@ impl Composer {
             let label = format!("选段：{}", quote.name);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             self.chips_row.append(&removable_chip(
                 &label,
                 "chip-meta",
@@ -1289,6 +1866,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.set_pending_quote(None, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
@@ -1296,6 +1874,7 @@ impl Composer {
             let label = format!("@{}", mention.label);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             self.chips_row.append(&removable_chip(
                 &label,
                 "chip-cite",
@@ -1304,6 +1883,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.remove_mention(index, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
@@ -1311,6 +1891,7 @@ impl Composer {
             let label = format!("📎 {}", attachment.filename);
             let store = self.ctx.store.clone();
             let on_changed = self.callbacks.on_changed.clone();
+            let on_edited = self.callbacks.on_text_edited.clone();
             let id = attachment.id.clone();
             self.chips_row.append(&removable_chip(
                 &label,
@@ -1320,6 +1901,7 @@ impl Composer {
                     let owner = store.draft_owner();
                     store.remove_attachment(&id, &owner);
                     on_changed();
+                    on_edited();
                 }),
             ));
         }
@@ -1560,4 +2142,145 @@ fn uuid_like(seed: &str) -> String {
     seed.hash(&mut hasher);
     COUNTER.fetch_add(1, Ordering::Relaxed).hash(&mut hasher);
     format!("att-{:016x}", hasher.finish())
+}
+
+/// 上下文控件文案（对齐 Apple `isCompacting` 分支，UX-254）：
+/// - 压缩中 → 「正在压缩上下文…」（无视用量）；
+/// - 否则 `total > 0` → `上下文 u / t · p%`；`total <= 0` → `上下文 u / t`；
+///   无 total → `上下文 u`；其余 → 空串。
+fn context_label(used: Option<i64>, total: Option<i64>, compacting: bool) -> String {
+    if compacting {
+        return "正在压缩上下文…".to_string();
+    }
+    match (used, total) {
+        (Some(used), Some(total)) if total > 0 => {
+            let percent = (used as f64 / total as f64 * 100.0).round() as i64;
+            format!("上下文 {used} / {total} · {percent}%")
+        }
+        (Some(used), Some(total)) => format!("上下文 {used} / {total}"),
+        (Some(used), None) => format!("上下文 {used}"),
+        _ => String::new(),
+    }
+}
+
+/// 发送按钮是否可点（对齐 Apple `canSend = isEnabled && !isStreaming && !trimmedText.isEmpty
+/// && !isSteering` 的 isEnabled/isStreaming/文本三项，UX-253）。流式时按钮是「停止」。
+fn send_button_sensitive(loading_history: bool, streaming: bool, has_text: bool) -> bool {
+    !loading_history && (streaming || has_text)
+}
+
+/// 预览按钮是否可见（对齐 Apple `if onPreview, !isStreaming, !trimmedText.isEmpty`，UX-249/UX-253b）。
+fn preview_button_visible(streaming: bool, has_text: bool) -> bool {
+    !streaming && has_text
+}
+
+/// 预览按钮是否可点（在可见基础上再叠 isEnabled = !isLoadingHistory，UX-253/UX-253b）。
+fn preview_button_available(loading_history: bool, streaming: bool, has_text: bool) -> bool {
+    !loading_history && preview_button_visible(streaming, has_text)
+}
+
+/// 空输入框占位文案（对齐 Apple `ComposerView.placeholder` 的优先级）：
+/// 流式（可插话 / 生成中）→ 后台模式 → 归属（本案 / 本委托）→ 默认（UX-248）。
+fn placeholder_text(
+    streaming: bool,
+    can_steer: bool,
+    background: bool,
+    kind: fachuan_core::ScopeKind,
+) -> &'static str {
+    if streaming {
+        return if can_steer {
+            "插话：本轮下一段生效…"
+        } else {
+            "生成中…"
+        };
+    }
+    if background {
+        return "后台运行：提交后可离开页面，跑完会在会话里通知你…";
+    }
+    match kind {
+        fachuan_core::ScopeKind::Case => "在本案中提问…",
+        fachuan_core::ScopeKind::Contract => "在本委托中提问…",
+        fachuan_core::ScopeKind::Chat => "发消息给法穿 Bot…",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::placeholder_text;
+    use fachuan_core::ScopeKind;
+
+    #[test]
+    fn placeholder_text_follows_apple_priority() {
+        // 流式最高优先：can_steer 才有「插话」，否则「生成中」。
+        assert_eq!(
+            placeholder_text(true, true, true, ScopeKind::Case),
+            "插话：本轮下一段生效…"
+        );
+        assert_eq!(
+            placeholder_text(true, false, true, ScopeKind::Contract),
+            "生成中…"
+        );
+        // 后台模式压过归属。
+        assert_eq!(
+            placeholder_text(false, false, true, ScopeKind::Case),
+            "后台运行：提交后可离开页面，跑完会在会话里通知你…"
+        );
+        assert_eq!(
+            placeholder_text(false, true, true, ScopeKind::Chat),
+            "后台运行：提交后可离开页面，跑完会在会话里通知你…"
+        );
+        // 归属三分支。
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Case),
+            "在本案中提问…"
+        );
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Contract),
+            "在本委托中提问…"
+        );
+        assert_eq!(
+            placeholder_text(false, false, false, ScopeKind::Chat),
+            "发消息给法穿 Bot…"
+        );
+    }
+
+    /// 加载历史期间发送/预览都不可用；其余按 canSend/onPreview 原条件（UX-253）。
+    #[test]
+    fn send_and_preview_disabled_while_loading_history() {
+        use super::{preview_button_available, preview_button_visible, send_button_sensitive};
+        // 加载历史中：一律不可发、不可预览（即使有正文）——但预览按钮仍「可见仅置灰」
+        // （UX-253b 低-2：visible 与 loading_history 正交）。
+        assert!(!send_button_sensitive(true, false, true));
+        assert!(!preview_button_available(true, false, true));
+        assert!(preview_button_visible(false, true));
+        assert!(!preview_button_visible(true, true));
+        // 正常：非流式 + 有正文 → 可发可预览；无正文 → 不可发不可预览。
+        assert!(send_button_sensitive(false, false, true));
+        assert!(preview_button_available(false, false, true));
+        assert!(!send_button_sensitive(false, false, false));
+        assert!(!preview_button_available(false, false, false));
+        // 流式：发送按钮是「停止」仍可点；预览不可用。
+        assert!(send_button_sensitive(false, true, false));
+        assert!(!preview_button_available(false, true, true));
+    }
+
+    /// 压缩中上下文控件显示「正在压缩上下文…」，其余按用量；空用量 + 非压缩为空串（UX-254）。
+    #[test]
+    fn context_label_shows_compacting_then_usage() {
+        use super::context_label;
+        assert_eq!(
+            context_label(Some(100), Some(200), true),
+            "正在压缩上下文…"
+        );
+        assert_eq!(context_label(None, None, true), "正在压缩上下文…");
+        assert_eq!(
+            context_label(Some(100), Some(200), false),
+            "上下文 100 / 200 · 50%"
+        );
+        assert_eq!(context_label(Some(100), None, false), "上下文 100");
+        assert_eq!(context_label(None, None, false), "");
+        // total <= 0 是除法保护分支（不出现百分比）；只有 total 无 used 时也没有文案。
+        assert_eq!(context_label(Some(100), Some(0), false), "上下文 100 / 0");
+        assert_eq!(context_label(None, Some(200), false), "");
+    }
 }

@@ -5,12 +5,17 @@
 //! - Block elements: headings (`#`–`######`), fenced code blocks (` ``` ` / `~~~`),
 //!   GFM tables (including the PIT-009 streaming partial table tail), bullet
 //!   lists, numbered lists, blockquotes, horizontal dividers, and paragraphs.
-//! - Inline elements: `**bold**`, `*italic*`, `***bold+italic***`, `` `code` ``,
+//! - Inline elements: `**bold**`, `*italic*`, `` `code` ``,
 //!   `~~strike~~`, `[text](url)`, and `[Kn]` citations (only when `n` is in the
 //!   known citation set).
 //! - Handles CJK punctuation adjacent to `*` delimiters (PIT-008) cleanly.
 //! - Generates XML-escaped Pango markup for GTK4 `Label`s, filtering link URLs
 //!   to safe schemes (`http`, `https`, `mailto`).
+//!
+//! Linux/Apple-only extensions (not in `native/windows` yet):
+//! - `***bold+italic***` / `___bold+italic___` (3-delimiter pairing): Linux and
+//!   Apple only; `native/windows` (`Markdown.cs`) has no 3-delimiter branch yet
+//!   (UX-201w).
 
 use std::collections::HashSet;
 
@@ -224,6 +229,17 @@ pub fn parse_blocks(text: &str, streaming: bool) -> Vec<MarkdownBlock> {
     blocks
 }
 
+/// 比较上一次与本次的块序列，返回第一个不同的块下标（UX-113）。
+///
+/// 前缀 `0..idx` 在流式过程中稳定，可复用已建好的 widget；`idx..` 需重建。
+/// 两序列完全相同时返回两者长度的较小值（无需重建）。
+pub fn first_changed_block(prev: &[MarkdownBlock], next: &[MarkdownBlock]) -> usize {
+    prev.iter()
+        .zip(next.iter())
+        .position(|(left, right)| left != right)
+        .unwrap_or_else(|| prev.len().min(next.len()))
+}
+
 /// Parse inline Markdown into styled spans.
 ///
 /// Treats `**` / `*` runs as delimiters regardless of adjacent CJK punctuation
@@ -272,9 +288,51 @@ pub fn parse_inline(source: &str, known_citations: Option<&HashSet<i32>>) -> Vec
             while i + run < n && chars[i + run] == c {
                 run += 1;
             }
+            // `***粗斜***` / `___粗斜___`：先按 3 个分隔符整体配对，再递归映射成粗斜体。
+            // 否则会落到下面的 2 分隔符路径，把多出的一个 `*` 当正文
+            //（`***重要***` 曾产出 `<b>*重要</b>*`，UX-201）。
+            if run >= 3 {
+                // 闭合分隔符从整个 run 之后找，避免命中本 run 自身（`******x******`，
+                // UX-201 低-1）；与下面的 2 连分支保持同一条不变量。
+                if let Some(close) = find_char_run(&chars, i + run, c, 3) {
+                    // `_` 的 3 连分隔符也要守词边界，否则 `foo___bar___baz` 会被当粗斜体（UX-201d）。
+                    let underscore_blocked = c == '_'
+                        && (i > 0 && chars[i - 1].is_ascii_alphanumeric()
+                            || close + 3 < n && chars[close + 3].is_ascii_alphanumeric());
+                    if close > i + 3 && !underscore_blocked {
+                        flush(&mut buf, &mut spans);
+                        let inner_src: String = chars[i + 3..close].iter().collect();
+                        for mut span in parse_inline(&inner_src, known_citations) {
+                            span.style = match span.style {
+                                // 外层已同时给出粗体+斜体：内层的斜体/普通文本/粗体都算粗斜体。
+                                InlineStyle::Italic | InlineStyle::Bold | InlineStyle::Normal => {
+                                    InlineStyle::BoldItalic
+                                }
+                                other => other,
+                            };
+                            spans.push(span);
+                        }
+                        i = close + 3;
+                        continue;
+                    }
+                    if underscore_blocked {
+                        // 词内 3 连（`___b___c`）整段按字面量输出，不落到 2 连分支切出伪粗体（UX-201e）。
+                        for _ in 0..run {
+                            buf.push(c);
+                        }
+                        i += run;
+                        continue;
+                    }
+                }
+            }
             if run >= 2 {
-                if let Some(close) = find_char_run(&chars, i + 2, c, 2) {
-                    if close > i + 2 {
+                // 闭合分隔符从当前 run 之后开始找，避免把本 run 的剩余字符当闭合（`***a** b*` 仍走这条兜底）。
+                if let Some(close) = find_char_run(&chars, i + run, c, 2) {
+                    // 同上：`_` 的 2 连分隔符不得切进词内（UX-201d）。
+                    let underscore_blocked = c == '_'
+                        && (i > 0 && chars[i - 1].is_ascii_alphanumeric()
+                            || close + 2 < n && chars[close + 2].is_ascii_alphanumeric());
+                    if close > i + run && !underscore_blocked {
                         flush(&mut buf, &mut spans);
                         let inner_src: String = chars[i + 2..close].iter().collect();
                         for mut span in parse_inline(&inner_src, known_citations) {
@@ -709,11 +767,132 @@ fn main() {}
     }
 
     #[test]
+    fn inline_triple_delimiters_parse_as_bold_italic() {
+        // UX-201：`***重要***` 曾退化成 `<b>*重要</b>*`（漏掉开头一个 `*`）。
+        let spans = parse_inline("***重要***", None);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "重要");
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+        assert_eq!(inline_to_pango_markup("***重要***", None), "<b><i>重要</i></b>");
+
+        // `___粗斜___` 走同一条 3 分隔符分支。
+        let spans = parse_inline("___粗斜___", None);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].text, "粗斜");
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+    }
+
+    #[test]
+    fn inline_two_delimiter_paths_stay_unchanged() {
+        // 3 分隔符分支不得改变既有的粗+斜组合与 PIT-008 中文引号粗体。
+        let spans = parse_inline("**粗**与*斜*", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("粗", InlineStyle::Bold),
+                InlineSpan::plain("与", InlineStyle::Normal),
+                InlineSpan::plain("斜", InlineStyle::Italic),
+            ]
+        );
+        assert!(inline_to_pango_markup("**“民法典”**", None).contains("<b>“民法典”</b>"));
+    }
+
+    #[test]
+    fn inline_unbalanced_triple_delimiter_keeps_legacy_output() {
+        // 边界固化：未配对的 `***a** b*` 保持现状（不误判成整段粗斜体）。
+        let spans = parse_inline("***a** b*", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("*a", InlineStyle::Bold),
+                InlineSpan::plain(" b*", InlineStyle::Normal),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_quadruple_delimiters_terminate_without_panicking() {
+        // 边界固化：4 连分隔符语义未定义（改前是整段字面量），只要求不 panic/不死循环：
+        // 三连分支命中后首段为粗斜体，最后一个 `*` 落为正文。
+        let spans = parse_inline("****x****", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("*x", InlineStyle::BoldItalic),
+                InlineSpan::plain("*", InlineStyle::Normal),
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_six_delimiter_run_does_not_close_on_itself() {
+        // UX-201 低-1：3 连分支的闭合起点曾是 `i + 3`，`******x******` 会命中开分隔符自身
+        //（close = 3）又被 `close > i + 3` 否掉，退化成 2 连分支的 `Bold("****x")+Normal("****")`。
+        // 改成 `i + run` 后前后各消耗 3 个 `*`：6 连分隔符本属未定义语义，只要求不 panic/不死循环，
+        // 且不再由开分隔符自己充当闭合（剩余 3 个 `*` 仍落正文）。
+        let spans = parse_inline("******x******", None);
+        assert_eq!(
+            spans,
+            vec![
+                InlineSpan::plain("***x", InlineStyle::BoldItalic),
+                InlineSpan::plain("***", InlineStyle::Normal),
+            ]
+        );
+    }
+
+    #[test]
+    fn underscore_runs_respect_word_boundaries() {
+        // UX-201d：`_` 的 2/3 连分支补词边界守卫，对齐 `run == 1` 的 snake_case 口径。
+        let spans = parse_inline("foo___bar___baz", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "intraword ___ 不得解析为粗斜体: {spans:?}"
+        );
+        let spans = parse_inline("foo__bar__baz", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "intraword __ 不得解析为粗体: {spans:?}"
+        );
+        // CJK 不是 ASCII 字母数字，紧邻 `___` / `__` 的粗体仍旧生效。
+        let spans = parse_inline("___粗斜___", None);
+        assert_eq!(spans[0].style, InlineStyle::BoldItalic);
+        let spans = parse_inline("__粗__", None);
+        assert_eq!(spans[0].style, InlineStyle::Bold);
+        // UX-201e：词内 3 连被词边界挡住后不得向上漏到 2 连分支（曾切出 `Bold("_b") + Normal("_c")`）。
+        let spans = parse_inline("___b___c", None);
+        assert!(
+            spans.iter().all(|s| s.style == InlineStyle::Normal),
+            "词内 ___ 整段字面量: {spans:?}"
+        );
+    }
+
+    #[test]
     fn table_exports_to_tsv() {
         let tsv = table_to_tsv(
             &["列A".into(), "列B".into()],
             &[vec!["值1".into(), "值\t2".into()]],
         );
         assert_eq!(tsv, "列A\t列B\n值1\t值 2");
+    }
+
+    #[test]
+    fn first_changed_block_finds_first_divergence() {
+        // UX-113：块级增量渲染的 diff 纯函数，覆盖空序列/追加/末块生长/前缀变化/变短。
+        let p = |s: &str| MarkdownBlock::Paragraph(s.to_string());
+        assert_eq!(first_changed_block(&[], &[]), 0);
+        assert_eq!(first_changed_block(&[], &[p("a")]), 0);
+        assert_eq!(first_changed_block(&[p("a")], &[]), 0);
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a"), p("b")]), 2);
+        // 末尾追加一段 → 复用前 2 块
+        assert_eq!(
+            first_changed_block(&[p("a"), p("b")], &[p("a"), p("b"), p("c")]),
+            2
+        );
+        // 末块生长 → 从末块开始重建
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a"), p("bc")]), 1);
+        // 前块变化 → 0
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("x"), p("b")]), 0);
+        // 变短 → 复用较短前缀
+        assert_eq!(first_changed_block(&[p("a"), p("b")], &[p("a")]), 1);
     }
 }

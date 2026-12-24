@@ -86,7 +86,7 @@ public static class StreamAccumulator
                 if (string.IsNullOrEmpty(chunk)) return;
                 var index = assistantIndex(messages);
                 if (index < 0) return;
-                messages[index].Content += chunk;
+                messages[index].AppendContent(chunk);
                 messages[index].ThinkingDone = true;
                 return;
             }
@@ -94,7 +94,7 @@ public static class StreamAccumulator
             {
                 var index = assistantIndex(messages);
                 if (index < 0) return;
-                if (!string.IsNullOrEmpty(evt.Content)) messages[index].Thinking += evt.Content;
+                messages[index].AppendThinking(evt.Content);
                 messages[index].ThinkingDone = false;
                 return;
             }
@@ -109,6 +109,7 @@ public static class StreamAccumulator
                 var index = ToolIndex(evt, messages);
                 if (index < 0) return;
                 messages[index].Streaming = false;
+                messages[index].SealStreamingText();
                 if (messages[index].ToolState is null or ToolState.Running or ToolState.Paused)
                 {
                     messages[index].ToolState = ToolState.Stopped;
@@ -172,7 +173,13 @@ public static class StreamAccumulator
                 var index = assistantIndex(messages);
                 if (index < 0) return;
                 messages[index].Streaming = false;
+                // Terminal: never leave the thinking header at "正在思考…" after the turn ended.
+                messages[index].ThinkingDone = true;
+                messages[index].SealStreamingText();
                 if (evt.MessageId is { } messageId) messages[index].ServerId = messageId;
+                // The persisted assistant row carries agent_kind; mirror it on the live bubble so
+                // MessageReplay lane checks match what a history reload would show.
+                if (!string.IsNullOrEmpty(evt.Agent)) messages[index].AgentKind ??= evt.Agent;
                 messages[index].FinishReason = evt.FinishReason ?? "ok";
                 if (evt.ContextUsedTokens is { } used) messages[index].ContextUsedTokens = used;
                 if (evt.ContextTotalTokens is { } total) messages[index].ContextTotalTokens = total;
