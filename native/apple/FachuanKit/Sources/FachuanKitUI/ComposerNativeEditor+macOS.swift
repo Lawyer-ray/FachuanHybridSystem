@@ -44,7 +44,9 @@ private extension ComposerKey {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let isReturn = event.keyCode == 36 || event.keyCode == 76
         if isReturn {
-            return flags.contains(.command) ? .commandReturn : .returnKey
+            if flags.contains(.command) { return .commandReturn }
+            if flags.contains(.shift) || flags.contains(.option) { return .shiftReturn }
+            return .returnKey
         }
         if flags.contains(.command) { return .other }
         switch Int(event.keyCode) {
@@ -61,12 +63,28 @@ final class ComposerNSTextView: NSTextView {
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)?
     var onPasteFileURLs: (([URL]) -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    var onMarkedTextChange: ((Bool) -> Void)?
 
     /// 文本色是动态 NSColor；系统外观 / 高对比度切换后重设并重绘。
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         textColor = NSColor(FachuanColor.foreground)
         needsDisplay = true
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        onMarkedTextChange?(hasMarkedText())
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        onMarkedTextChange?(hasMarkedText())
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        super.insertText(string, replacementRange: replacementRange)
+        onMarkedTextChange?(hasMarkedText())
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -174,6 +192,7 @@ struct ComposerNativeEditor: NSViewRepresentable {
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
     var onFocusChange: ((Bool) -> Void)? = nil
+    var onMarkedTextChange: ((Bool) -> Void)? = nil
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
     var onPasteFileURLs: (([URL]) -> Void)? = nil
     var focusRequest: UUID? = nil
@@ -221,6 +240,9 @@ struct ComposerNativeEditor: NSViewRepresentable {
         }
         tv.onFocusChange = { [weak coordinator = context.coordinator] focused in
             coordinator?.reportFocusSoon(focused)
+        }
+        tv.onMarkedTextChange = { [weak coordinator = context.coordinator] marked in
+            coordinator?.reportMarkedText(marked)
         }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
@@ -342,6 +364,11 @@ struct ComposerNativeEditor: NSViewRepresentable {
             Task { @MainActor [weak self] in
                 self?.parent.onFocusChange?(focused)
             }
+        }
+
+        func reportMarkedText(_ marked: Bool) {
+            parent.onMarkedTextChange?(marked)
+            reportSelectionSoon()
         }
 
         func reportSelection() {

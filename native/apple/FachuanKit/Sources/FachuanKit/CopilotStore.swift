@@ -506,6 +506,15 @@ public final class CopilotStore {
         }
     }
 
+    /// 默认优先开启当前后端支持的最高思考档位（max → xhigh → high），无白名单时回退平台默认。
+    static func defaultThinkingLevel(for backend: BackendOption?) -> String {
+        guard let levels = backend?.thinkingLevels, !levels.isEmpty else { return "" }
+        for preferred in ["max", "xhigh", "high"] where levels.contains(preferred) {
+            return preferred
+        }
+        return ""
+    }
+
     public func loadBackends() async {
         guard drafts.isActive else { return }
         let epoch = selection
@@ -517,6 +526,9 @@ public final class CopilotStore {
                 if let first = options.first(where: { $0.available }) ?? options.first {
                     selectedBackend = first.kind
                     selectedModel = first.defaultModel
+                    if selectedThinkingLevel.isEmpty {
+                        selectedThinkingLevel = Self.defaultThinkingLevel(for: first)
+                    }
                 }
             }
         } catch {
@@ -567,7 +579,9 @@ public final class CopilotStore {
             case .background:
                 let standard = backends.first(where: { $0.available })
                 let customModel = !(selectedModel ?? "").isEmpty && selectedModel != standard?.defaultModel
-                guard !isStreaming, selectedAgents.isEmpty, selectedThinkingLevel.isEmpty, !customModel,
+                let defaultThinking = Self.defaultThinkingLevel(for: standard)
+                let customThinking = !selectedThinkingLevel.isEmpty && selectedThinkingLevel != defaultThinking
+                guard !isStreaming, selectedAgents.isEmpty, !customThinking, !customModel,
                       selectedBackend == nil || selectedBackend == standard?.kind else {
                     throw SendIssue("后台任务不支持当前运行或指定模型配置，请改为普通发送。")
                 }

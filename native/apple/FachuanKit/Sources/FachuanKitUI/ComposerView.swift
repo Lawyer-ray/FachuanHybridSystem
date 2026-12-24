@@ -81,6 +81,7 @@ public struct ComposerView: View {
     @State private var editorSelection = ComposerSelection.zero
     @State private var editorHeight: CGFloat = ComposerNativeEditor.minHeight
     @State private var isEditorFocused = false
+    @State private var hasMarkedInput = false
     @State private var editorBridge = ComposerEditorBridge()
     @State private var dictation = SpeechDictationController()
     @State private var sendHapticTick = 0
@@ -200,7 +201,7 @@ public struct ComposerView: View {
     /// 组词态：`editorSelection.isMarked` 驱动按钮视觉刷新，`editorBridge.isComposing` 实时读原生（非 @Observable，
     /// 只做保守兜底，不驱动刷新）。两者任一为真都不得发送/插话/追问。
     private var isComposing: Bool {
-        editorSelection.isMarked || editorBridge.isComposing
+        hasMarkedInput || editorSelection.isMarked || editorBridge.isComposing
     }
 
     private var canSend: Bool {
@@ -319,9 +320,6 @@ public struct ComposerView: View {
                 dictationErrorBar(dictationError)
             }
             inputField
-            if isStreaming {
-                hintRow
-            }
             toolbar
         }
         .fachuanFloatingCard(
@@ -590,7 +588,7 @@ public struct ComposerView: View {
 
     private var placeholder: String {
         if isStreaming {
-            return canSteer ? "插话：本轮下一段生效…" : "生成中…"
+            return "继续输入…"
         }
         if bgMode {
             return "后台运行：提交后可离开页面，跑完会在会话里通知你…"
@@ -606,7 +604,7 @@ public struct ComposerView: View {
 
     private var inputField: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
+            if text.isEmpty && !hasMarkedInput && !editorSelection.isMarked {
                 Text(placeholder)
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
@@ -623,6 +621,7 @@ public struct ComposerView: View {
                 onSelectionChange: { selection in
                     let mirrored = ComposerCursor.mirroredSelection(selection, in: text)
                     if editorSelection != mirrored { editorSelection = mirrored }
+                    if hasMarkedInput != mirrored.isMarked { hasMarkedInput = mirrored.isMarked }
                 },
                 onKey: { key, isMarked in handleNativeKey(key, isMarkedText: isMarked) },
                 onHeightChange: { height in
@@ -631,6 +630,9 @@ public struct ComposerView: View {
                 },
                 onFocusChange: { focused in
                     if isEditorFocused != focused { isEditorFocused = focused }
+                },
+                onMarkedTextChange: { marked in
+                    if hasMarkedInput != marked { hasMarkedInput = marked }
                 },
                 onPasteAttachments: { attachments in
                     guard let onPasteAttachment else { return }
@@ -649,21 +651,7 @@ public struct ComposerView: View {
         .disabled(!isEnabled)
     }
 
-    private var hintRow: some View {
-        HStack(spacing: FachuanSpacing.xs) {
-            Text(canSteer
-                ? "生成中 · 插话在本轮下一段生效；追问等本轮结束后再发"
-                : "生成中 · 当前后端不支持插话，可等本轮结束后再发")
-                .fachuanFont(.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)
-    }
-
-    /// 原生按键先过 `ComposerCursor.routeKey`：合成态全部交还输入法，⌘↩ 一次提交，
+    /// 原生按键先过 `ComposerCursor.routeKey`：合成态全部交还输入法，Enter / ⌘↩ 提交，Shift+Enter 换行，
     /// 菜单键只作用于菜单，Esc 不触发停止。
     private func handleNativeKey(_ key: ComposerKey, isMarkedText: Bool) -> Bool {
         let token = activeMenuToken

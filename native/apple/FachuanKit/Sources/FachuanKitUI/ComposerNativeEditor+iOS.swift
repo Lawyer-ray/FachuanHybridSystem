@@ -36,6 +36,7 @@ struct ComposerNativeEditor: UIViewRepresentable {
     let onKey: (ComposerKey, Bool) -> Bool
     let onHeightChange: (CGFloat) -> Void
     var onFocusChange: ((Bool) -> Void)? = nil
+    var onMarkedTextChange: ((Bool) -> Void)? = nil
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
     var onPasteFileURLs: (([URL]) -> Void)? = nil
     var focusRequest: UUID? = nil

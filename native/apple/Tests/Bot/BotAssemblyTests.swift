@@ -868,21 +868,24 @@ final class BotAssemblyTests: XCTestCase {
             return nil
         }
 
-        // 1) 首页居中态找到真实 NSTextView，输入文字并用 ⌘↩ 发送
+        // 1) 首页居中态找到真实 NSTextView，验证默认开启后端最高思考强度，输入文字并用裸回车发送
         try await waitFor {
             content.layoutSubtreeIfNeeded()
             return findTextView(in: content) != nil
         }
+        try await waitFor { !store.backends.isEmpty }
+        XCTAssertEqual(store.selectedThinkingLevel, "high", "加载后端后应默认启用当前支持的最高思考档位")
+
         let homeEditor = try XCTUnwrap(findTextView(in: content))
         homeEditor.insertText("你好，请核对第一轮", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(store.draft.text, "你好，请核对第一轮")
         // 给 SwiftUI 一个 runloop tick 刷新 Binding；同时在真实点击/按键前验证按钮已解锁
         try await Task.sleep(for: .milliseconds(50))
 
-        let cmdReturn = try XCTUnwrap(NSEvent.keyEvent(
+        let plainReturn = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
-            modifierFlags: .command,
+            modifierFlags: [],
             timestamp: 0,
             windowNumber: window.windowNumber,
             context: nil,
@@ -891,7 +894,7 @@ final class BotAssemblyTests: XCTestCase {
             isARepeat: false,
             keyCode: 36
         ))
-        homeEditor.keyDown(with: cmdReturn)
+        homeEditor.keyDown(with: plainReturn)
 
         do {
             try await waitFor {
@@ -913,7 +916,7 @@ final class BotAssemblyTests: XCTestCase {
         chatEditor.insertText("继续核对第二轮", replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(store.draft.text, "继续核对第二轮")
         try await Task.sleep(for: .milliseconds(50))
-        chatEditor.keyDown(with: cmdReturn)
+        chatEditor.keyDown(with: plainReturn)
 
         do {
             try await waitFor {

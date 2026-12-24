@@ -779,7 +779,7 @@ struct ComposerToolbar: View {
             .disabled(!canSend)
             .accessibilityLabel("提交后台任务")
             .accessibilityIdentifier("bot.composer.send")
-            .help("提交后台任务（⌘↩）")
+            .help("提交后台任务（↵ 发送，⇧↵ 换行）")
         } else {
             Button(action: onSubmitNormal) {
                 ZStack {
@@ -830,7 +830,7 @@ struct ComposerToolbar: View {
             .disabled(!canSend)
             .accessibilityLabel("发送")
             .accessibilityIdentifier("bot.composer.send")
-            .help("发送（⌘↩）")
+            .help("发送（↵ 发送，⇧↵ 换行）")
         }
     }
 }
