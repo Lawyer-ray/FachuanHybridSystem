@@ -79,7 +79,7 @@ xcodebuild -project native/apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 | Web | `Apps/Shared/WebTabView.swift` | `WKWebView` 加载现有 React 前端。iOS 用 `UIViewRepresentable`，macOS 用 `NSViewRepresentable`，同一份文件内 `#if os(iOS)` / `#if os(macOS)` 分支。 |
 
 - iOS：`WindowGroup` 内 `TabView`（底部 Tab）。
-- macOS：窗口工具栏右侧的 `Bot / Web` 分段控件不随会话侧栏移动。只有 Bot 会话页显示侧栏按钮；Web 首次打开时加载，切换时保留页面。新窗口默认取屏幕可用宽高的 90%，初始尺寸上限 1800×1120 pt，内容区最小 900×600 pt。恢复窗口时沿用上次的大小和位置。
+- macOS：窗口工具栏右侧的 `Bot / Web` 分段控件不随会话侧栏移动。只有 Bot 会话页显示侧栏按钮；Web 首次打开时加载，切换时保留页面。Bot/Web/设置互切用 0.16s 纯透明度交叉淡入淡出（`FachuanMotion.tabSwitch`，Reduce Motion 直接切）；Web 首次加载就绪前盖与 Bot 同色的原生底，SPA 挂出 `#root` 后淡出；切回 Bot 时 WebView 延迟到淡出播完再 `isHidden`。新窗口默认取屏幕可用宽高的 90%，初始尺寸上限 1800×1120 pt，内容区最小 900×600 pt。恢复窗口时沿用上次的大小和位置。
 - 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（`AuthManager.setTokenChangeHandler` 回调更新 `model.tokens` → `WebTabView.update` → `applyTokens` 写 cookie + localStorage）。
 
 ## 配置与环境变量

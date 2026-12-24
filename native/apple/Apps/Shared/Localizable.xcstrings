@@ -276,6 +276,22 @@
         }
       }
     },
+    "正在载入网页" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Loading web page"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在载入网页"
+          }
+        }
+      }
+    },
     "法穿" : {
       "shouldTranslate" : false
     },

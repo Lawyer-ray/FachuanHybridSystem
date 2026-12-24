@@ -149,10 +149,15 @@ final class WebViewCoordinator: NSObject,
     private var processTerminationCount = 0
     private var lastHandledRetryGeneration = 0
     private let recovery: WebRenderRecovery
+    private let firstLoad: WebFirstLoadState
     private let onAccessRequired: () -> Void
     private let onTokenReceived: (String, String) -> Void
     private let onLogout: () -> Void
     private let refreshHandler: () async -> (access: String, refresh: String)?
+    /// 切回 Bot 后延迟把 WebView 设为 `isHidden` 的在途任务（等 SwiftUI 的透明度过渡播完）。
+    private var hideTask: Task<Void, Never>?
+    /// 首次加载就绪探测的在途令牌（`#root` 有内容后才撤掉加载遮罩）。
+    private var firstLoadProbeToken: UUID?
 
     init(
         webURL: URL,
@@ -161,6 +166,7 @@ final class WebViewCoordinator: NSObject,
         tokens: (access: String, refresh: String)?,
         initialNavigationRequest: (id: UUID, path: String)? = nil,
         recovery: WebRenderRecovery,
+        firstLoad: WebFirstLoadState,
         onTokenReceived: @escaping (String, String) -> Void,
         onLogout: @escaping () -> Void,
         refreshHandler: @escaping () async -> (access: String, refresh: String)?
@@ -169,6 +175,7 @@ final class WebViewCoordinator: NSObject,
         self.apiBaseURL = apiBaseURL
         self.allowedOrigins = OriginPolicy.allowedOrigins(for: webURL)
         self.recovery = recovery
+        self.firstLoad = firstLoad
         self.onAccessRequired = onAccessRequired
         self.currentTokens = tokens
         self.initialNavigationRequest = initialNavigationRequest
@@ -341,7 +348,41 @@ final class WebViewCoordinator: NSObject,
         )
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
+        hideTask?.cancel()
+        hideTask = nil
+        firstLoadProbeToken = nil
         self.webView = nil
+    }
+
+    /// WebView 的 `isHidden` 与 SwiftUI 顶层标签的淡入淡出对齐：
+    /// - 切到 Web：立即取消隐藏，才能参与淡入；
+    /// - 切回 Bot：等 `FachuanMotion.tabSwitchDuration` 淡出播完再隐藏，否则第一帧就硬切
+    ///   （`isHidden` 不参与 SwiftUI 的 opacity 动画）；
+    /// - Reduce Motion：无动画，立即隐藏。
+    /// 仍必须最终设为 `isHidden`：否则 WKWebView 的 NSTrackingArea 会在 ZStack 底层
+    /// 继续劫持鼠标光标（变成 IBeam 选字态，见 f7963a95e）。
+    func updateVisibility(isActive: Bool, reduceMotion: Bool, webView: WKWebView) {
+        if isActive {
+            hideTask?.cancel()
+            hideTask = nil
+            if webView.isHidden { webView.isHidden = false }
+            return
+        }
+        if reduceMotion {
+            hideTask?.cancel()
+            hideTask = nil
+            if !webView.isHidden { webView.isHidden = true }
+            return
+        }
+        guard !webView.isHidden, hideTask == nil else { return }
+        hideTask = Task { @MainActor [weak self, weak webView] in
+            // 多等 40ms 余量，避免动画最后一帧还没提交就隐藏。
+            let waitMs = Int((FachuanMotion.tabSwitchDuration * 1000).rounded()) + 40
+            try? await Task.sleep(for: .milliseconds(waitMs))
+            guard let self, !Task.isCancelled, let webView else { return }
+            self.hideTask = nil
+            if !webView.isHidden { webView.isHidden = true }
+        }
     }
 
     /// 写同源 cookie（documentStart 脚本从 cookie 读，保证下次导航拿到最新 token）+
@@ -366,14 +407,19 @@ final class WebViewCoordinator: NSObject,
         let cookieStore = webView.configuration.websiteDataStore.httpCookieStore
         let makeCookie: (String, String, Date) -> HTTPCookie? = { name, value, expires in
             let encoded = value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
-            let properties: [HTTPCookiePropertyKey: Any] = [
+            var properties: [HTTPCookiePropertyKey: Any] = [
                 .name: name,
                 .value: encoded,
                 .domain: host,
                 .path: "/",
-                .secure: isSecure ? "TRUE" : "FALSE",
                 .expires: expires,
             ]
+            // `HTTPCookie(properties:)` 只认 `.secure` 键是否出现，不解析其值（实测 .secure: "FALSE"
+            // 仍得 isSecure=true）；http 页面（本地 dev `http://127.0.0.1:5090`）的 Secure cookie
+            // 不会出现在 document.cookie，documentStart 脚本就读不到 token，SPA 先落 /login 再被
+            // didFinish 重写 localStorage 后 reload 一次（首切 Web 闪登录页 + 多等一整轮加载）。
+            // 所以非 https 时不能带 `.secure` 键。
+            if isSecure { properties[.secure] = "TRUE" }
             return HTTPCookie(properties: properties)
         }
         let group = DispatchGroup()
@@ -385,6 +431,14 @@ final class WebViewCoordinator: NSObject,
                 group.enter()
                 cookieStore.setCookie(cookie) { group.leave() }
             }
+        }
+        // 首帧导航之前 `webView.url == nil`：当前文档是空的，evaluateJavaScript 既写不进
+        // localStorage（SecurityError）又要白等一次脚本往返（实测 ≈100ms，约占首次打开 Web
+        // 延迟的 1/4）。cookie 写完直接回调；真正的 documentStart 脚本会在导航开始时把 cookie
+        // 同步进 localStorage。已经加载过页面后的 token 变更仍照旧即时写回当前页。
+        guard webView.url != nil else {
+            group.notify(queue: .main) { completion?() }
+            return
         }
         let script: String
         if access.isEmpty || refresh.isEmpty {
@@ -556,7 +610,70 @@ final class WebViewCoordinator: NSObject,
            let url = webView.url, url.path.hasPrefix("/login"),
            !didReloadForInjectedTokens {
             didReloadForInjectedTokens = true
+            // 这次文档马上会被 reload 替换，不要在旧文档上起首帧探测；等 reload 的 didFinish 再起。
+            firstLoadProbeToken = nil
             webView.reload()
+            return
+        }
+        beginFirstContentPoll(webView: webView)
+    }
+
+    /// 导航失败（服务器不可达等）也要撤掉首次加载遮罩，避免无限挡屏；错误展示留给系统页面。
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        markFirstLoadReadyIfNeeded()
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        didFailProvisionalNavigation navigation: WKNavigation!,
+        withError error: Error
+    ) {
+        if (error as? URLError)?.code != .cancelled { markFirstLoadReadyIfNeeded() }
+    }
+
+    private func markFirstLoadReadyIfNeeded() {
+        firstLoadProbeToken = nil
+        if !firstLoad.isReady { firstLoad.markReady() }
+    }
+
+    /// `didFinish` 只代表文档加载完，React 还要再挂 `#root`（实测本地 dev 迟 ≈170ms、
+    /// 生产包迟 ≈30ms）。在 SPA 真正挂出内容前保持原生加载遮罩，避免首帧白闪。
+    /// 最多轮询 20 次 ≈1.2s，超时无条件落终态（遮罩不能永远盖着）。
+    private func beginFirstContentPoll(webView: WKWebView) {
+        guard !firstLoad.isReady else { return }
+        // 每次 didFinish 都重开一轮探测：旧文档的轮询因 token 不匹配自行退出。
+        let token = UUID()
+        firstLoadProbeToken = token
+        pollFirstContent(webView: webView, token: token, attempt: 0)
+    }
+
+    private func pollFirstContent(webView: WKWebView, token: UUID, attempt: Int) {
+        guard firstLoadProbeToken == token else { return }
+        guard attempt < 20 else {
+            markFirstLoadReadyIfNeeded()
+            return
+        }
+        let js = """
+        (function() {
+          var root = document.querySelector('#root');
+          if (root && root.childElementCount > 0) return true;
+          var body = document.body;
+          return !!(body && body.innerText && body.innerText.trim().length > 0);
+        })()
+        """
+        webView.evaluateJavaScript(js) { [weak self, weak webView] result, _ in
+            guard let self, self.firstLoadProbeToken == token else { return }
+            let ready = (result as? NSNumber)?.boolValue ?? false
+            if ready {
+                self.markFirstLoadReadyIfNeeded()
+            } else if let webView {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self, weak webView] in
+                    guard let self, let webView, self.firstLoadProbeToken == token else { return }
+                    self.pollFirstContent(webView: webView, token: token, attempt: attempt + 1)
+                }
+            } else {
+                self.markFirstLoadReadyIfNeeded()
+            }
         }
     }
 
@@ -649,6 +766,17 @@ final class WebRenderRecovery {
     }
 }
 
+/// Web 首次加载就绪状态：在 SPA 真正挂出内容前盖一层原生底，避免首帧白闪。
+@MainActor
+@Observable
+final class WebFirstLoadState {
+    private(set) var isReady = false
+
+    func markReady() {
+        if !isReady { isReady = true }
+    }
+}
+
 /// Web 标签外壳：在 WKWebView 之上叠一层内容进程恢复占位（固定通用文案，不渲染业务内容）。
 @MainActor
 struct WebTabView: View {
@@ -663,7 +791,9 @@ struct WebTabView: View {
     var navigationRequest: (id: UUID, path: String)? = nil
     var isActive: Bool = true
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var recovery = WebRenderRecovery()
+    @State private var firstLoad = WebFirstLoadState()
 
     var body: some View {
         WebContentView(
@@ -677,14 +807,52 @@ struct WebTabView: View {
             refreshHandler: refreshHandler,
             navigationRequest: navigationRequest,
             recovery: recovery,
+            firstLoad: firstLoad,
             retryGeneration: recovery.retryGeneration,
-            isActive: isActive
+            isActive: isActive,
+            reduceMotion: reduceMotion
         )
+        .overlay {
+            if !firstLoad.isReady {
+                // 加载中的 WKWebView 是一张白纸（实测白屏一直到 React 挂出 #root，冷开 ≈370–600ms，
+                // 暗色主题下尤刺眼）；盖一层与 Bot 同色的原生底，就绪后淡出。
+                WebFirstLoadCoverView()
+                    .transition(.opacity)
+            }
+        }
         .overlay {
             if recovery.isShowingRecovery {
                 WebContentRecoveryView { recovery.requestRetry() }
             }
         }
+        .animation(
+            FachuanMotion.animation(.easeOut(duration: FachuanMotion.tabSwitchDuration), reduceMotion: reduceMotion),
+            value: firstLoad.isReady
+        )
+        // 兜底：网络挂起等异常导致始终没有 didFinish 时，遮罩不能无限盖着。
+        .task(id: firstLoad.isReady) {
+            guard !firstLoad.isReady else { return }
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            firstLoad.markReady()
+        }
+    }
+}
+
+/// Web 首次加载遮罩：只给中性底 + 小号进度指示，不承载任何业务内容。
+private struct WebFirstLoadCoverView: View {
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(FachuanColor.background)
+                .ignoresSafeArea()
+            ProgressView()
+                .progressViewStyle(.circular)
+                .controlSize(.small)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入网页")
+        .accessibilityIdentifier("web.firstLoad.cover")
     }
 }
 
@@ -732,8 +900,11 @@ private struct WebContentView {
     let refreshHandler: () async -> (access: String, refresh: String)?
     let navigationRequest: (id: UUID, path: String)?
     let recovery: WebRenderRecovery
+    let firstLoad: WebFirstLoadState
     let retryGeneration: Int
     let isActive: Bool
+    /// SwiftUI 只向 View 传递 `@Environment`；`NSViewRepresentable` 拿不到环境值，所以由 `WebTabView` 显式传入。
+    let reduceMotion: Bool
 
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
@@ -743,6 +914,7 @@ private struct WebContentView {
             tokens: tokens,
             initialNavigationRequest: navigationRequest,
             recovery: recovery,
+            firstLoad: firstLoad,
             onTokenReceived: onTokenReceived,
             onLogout: onLogout,
             refreshHandler: refreshHandler
@@ -784,9 +956,9 @@ extension WebContentView: NSViewRepresentable {
 
     func updateNSView(_ webView: WKWebView, context: Context) {
         // 非激活标签必须设为 isHidden，否则 WKWebView 的 NSTrackingArea 会在 ZStack 底层继续劫持鼠标光标（变成 IBeam 选字态）。
-        if webView.isHidden != !isActive {
-            webView.isHidden = !isActive
-        }
+        // 切回 Bot 时延迟到透明度淡出播完再隐藏（与 FachuanApp 标签切换动画对齐），否则第一帧就硬切；
+        // 切到 Web 立即取消隐藏，才能参与淡入。
+        context.coordinator.updateVisibility(isActive: isActive, reduceMotion: reduceMotion, webView: webView)
         context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
     }
 

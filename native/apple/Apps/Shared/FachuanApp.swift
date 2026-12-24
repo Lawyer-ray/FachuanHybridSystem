@@ -92,6 +92,7 @@ private struct AppRootView: View {
     let model: AppModel
     var isSecondaryWindow: Bool = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
 
@@ -367,7 +368,9 @@ private struct AppRootView: View {
         ZStack {
             tabContent(.bot) { botTab }
             if hasOpenedWeb || selectedTab == .web {
+                // 首次打开 Web 是「插入」：不带 transition 会直接盖在 Bot 上，淡出变硬切。
                 tabContent(.web) { webTab }
+                    .transition(.opacity)
             }
             if showingSettings {
                 SettingsView(
@@ -379,6 +382,9 @@ private struct AppRootView: View {
                 .transition(.opacity)
             }
         }
+        // Bot / Web / 设置互切统一 0.16s 纯透明度过渡（高频切换不加位移；Reduce Motion 直接切）。
+        .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: selectedTab)
+        .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: showingSettings)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             if !showingSettings {
@@ -425,13 +431,17 @@ private struct AppRootView: View {
         .help("切换 Bot / Web")
     }
 
+    /// Bot 始终留在底层不透明（保证侧栏毛玻璃不吃到整窗实底、切换过程中不露窗口背板）；
+    /// Web 与设置页覆在其上做 0↔1 透明度淡入淡出：切到 Web = Web 淡入盖过 Bot，
+    /// 切回 Bot = Web 淡出露出 Bot；设置页本身不透明，淡入/淡出同理。
     private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
-        let active = selectedTab == tab && !showingSettings
+        let selected = selectedTab == tab
+        let interactive = selected && !showingSettings
         return content()
-            .opacity(active ? 1 : 0)
-            .allowsHitTesting(active)
-            .accessibilityHidden(!active)
-            .disabled(!active)
+            .opacity(tab == .bot || selected ? 1 : 0)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
+            .disabled(!interactive)
     }
     #else
     private var iOSTabs: some View {
