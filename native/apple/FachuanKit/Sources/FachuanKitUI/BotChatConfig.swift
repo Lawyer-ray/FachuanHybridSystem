@@ -106,8 +106,15 @@ public struct BotConversationSlice {
     public var reviewSynthesis: ReviewSynthesisView?
     public var crossDeviceBanner: CrossDeviceBannerModel?
     public var messageCacheNamespace: String?
-    /// 离线缓存状态提示（如「正在展示本地加密缓存，联网后自动同步」）。
+    /// 旧字段：保留兼容（视图不再读取，内嵌蓝条已由单一 `NetworkStatusBanner` 取代）。
     public var offlineCacheBanner: String?
+    /// 单一网络/可达性横幅模型（nil 不显示）。
+    public var networkStatus: NetworkStatusModel?
+    public var onNetworkRecheck: (() -> Void)?
+    public var onNetworkDismiss: (() -> Void)?
+    /// 传给 ComposerView 的设备路径状态与传输失败分类（仅影响 `@` 菜单提示）。
+    public var networkPathStatus: NetworkPathStatus
+    public var transportFailureKind: TransportFailureKind?
 
     public var onStop: () -> Void
     public var onApprove: (String, Bool, String) -> Void
@@ -127,7 +134,8 @@ public struct BotConversationSlice {
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
-    public var onCancelTask: ((String?) -> Void)?
+    /// C13：顶栏「取消排队」与任务中心同源——返回服务端回执映射后的 `TaskCancelOutcome`。
+    public var onCancelTask: ((String) async -> TaskCancelOutcome)?
     public var onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
     public var onInsertToDraft: ((String) -> Void)?
     public var onEditAndResend: ((CopilotMessage) -> Void)?
@@ -173,6 +181,11 @@ public struct BotConversationSlice {
         crossDeviceBanner: CrossDeviceBannerModel? = nil,
         messageCacheNamespace: String? = nil,
         offlineCacheBanner: String? = nil,
+        networkStatus: NetworkStatusModel? = nil,
+        onNetworkRecheck: (() -> Void)? = nil,
+        onNetworkDismiss: (() -> Void)? = nil,
+        networkPathStatus: NetworkPathStatus = .unknown,
+        transportFailureKind: TransportFailureKind? = nil,
         onStop: @escaping () -> Void,
         onApprove: @escaping (String, Bool, String) -> Void,
         onAnswer: @escaping (String, [QuestionAnswerItem], Bool) -> Void,
@@ -191,7 +204,7 @@ public struct BotConversationSlice {
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
-        onCancelTask: ((String?) -> Void)? = nil,
+        onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         onLoadFolder: ((SessionScope, String) async -> FolderEntries)? = nil,
         onInsertToDraft: ((String) -> Void)? = nil,
         onEditAndResend: ((CopilotMessage) -> Void)? = nil,
@@ -236,6 +249,11 @@ public struct BotConversationSlice {
         self.crossDeviceBanner = crossDeviceBanner
         self.messageCacheNamespace = messageCacheNamespace
         self.offlineCacheBanner = offlineCacheBanner
+        self.networkStatus = networkStatus
+        self.onNetworkRecheck = onNetworkRecheck
+        self.onNetworkDismiss = onNetworkDismiss
+        self.networkPathStatus = networkPathStatus
+        self.transportFailureKind = transportFailureKind
         self.onStop = onStop
         self.onApprove = onApprove
         self.onAnswer = onAnswer
@@ -268,6 +286,22 @@ public struct BotConversationSlice {
     }
 }
 
+/// 写回结果未确认后，壳层请求成果区重新定位到可信文件锚点的一次性触发器。
+/// 只携带已通过 `WritePreflight.hasFileAnchor` 校验的锚点；消费方仍按 `DocumentKey` 再校验。
+public struct WorkspaceReopenRequest: Equatable, Sendable {
+    public var id: UUID
+    public var ownerKind: String
+    public var ownerID: Int
+    public var subpath: String
+
+    public init(id: UUID = UUID(), ownerKind: String, ownerID: Int, subpath: String) {
+        self.id = id
+        self.ownerKind = ownerKind
+        self.ownerID = ownerID
+        self.subpath = subpath
+    }
+}
+
 /// 右侧成果区、原件预览、候选稿写回、快照时间线与案件记忆切片。
 public struct BotWorkspaceSlice {
     public var workspaceAccount: AccountNamespace
@@ -276,6 +310,8 @@ public struct BotWorkspaceSlice {
     public var memoryTargets: [MemoryNoteTarget]
 
     public var onOpenSource: ((String, Int, Citation) -> Void)?
+    /// 成果区开合状态回传壳层（驱动菜单动态标题「显示成果区 / 隐藏成果区」）。
+    public var onInspectorOpenChange: ((Bool) -> Void)?
     public var onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)?
     public var onOpenCaseContext: (() -> Void)?
     public var onOpenInWeb: ((String) -> Void)?
@@ -290,6 +326,8 @@ public struct BotWorkspaceSlice {
     public var onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)?
     public var onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)?
     public var onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)?
+    /// C5：写回受阻后的「重新打开成果区核对」一次性触发器（UUID 去重）。
+    public var reopenTrigger: WorkspaceReopenRequest?
 
     public init(
         workspaceAccount: AccountNamespace = .temporary,
@@ -297,6 +335,7 @@ public struct BotWorkspaceSlice {
         writeBackEnabled: Bool = false,
         memoryTargets: [MemoryNoteTarget] = [],
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
+        onInspectorOpenChange: ((Bool) -> Void)? = nil,
         onLoadFolderFile: ((String, Int, String) async throws -> DownloadedFolderFile)? = nil,
         onOpenCaseContext: (() -> Void)? = nil,
         onOpenInWeb: ((String) -> Void)? = nil,
@@ -310,13 +349,15 @@ public struct BotWorkspaceSlice {
         onPublishMemory: ((MemoryNoteDraft) -> MemoryNotePublishOutcome)? = nil,
         onConfirmMemoryFact: ((MemoryNoteDraft) -> MemoryNoteConfirmOutcome)? = nil,
         onPublishMemoryAsync: ((MemoryNoteDraft) async -> MemoryNotePublishOutcome)? = nil,
-        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil
+        onConfirmMemoryFactAsync: ((MemoryNoteDraft) async -> MemoryNoteConfirmOutcome)? = nil,
+        reopenTrigger: WorkspaceReopenRequest? = nil
     ) {
         self.workspaceAccount = workspaceAccount
         self.snapshotTimeline = snapshotTimeline
         self.writeBackEnabled = writeBackEnabled
         self.memoryTargets = memoryTargets
         self.onOpenSource = onOpenSource
+        self.onInspectorOpenChange = onInspectorOpenChange
         self.onLoadFolderFile = onLoadFolderFile
         self.onOpenCaseContext = onOpenCaseContext
         self.onOpenInWeb = onOpenInWeb
@@ -331,12 +372,15 @@ public struct BotWorkspaceSlice {
         self.onConfirmMemoryFact = onConfirmMemoryFact
         self.onPublishMemoryAsync = onPublishMemoryAsync
         self.onConfirmMemoryFactAsync = onConfirmMemoryFactAsync
+        self.reopenTrigger = reopenTrigger
     }
 }
 
 /// 应用级任务中心、窗口命令与微信来件切片。
 public struct BotTaskCenterSlice {
     public var windowToken: UUID?
+    /// 所在标签是否激活（Web 标签下 Bot 视图仍在视图树内，命令通知须按此拦截）。
+    public var isActive: Bool
     public var accountKey: String?
     public var openTaskCenterTrigger: UUID?
     public var tasks: [TaskItem]
@@ -344,6 +388,9 @@ public struct BotTaskCenterSlice {
     public var synthesisJobs: [SynthesisTaskCenterRegistration]
     public var sessionScopes: [String: SessionScope]
     public var wechatIntakeRecords: [WeChatIntakeRecord]
+    public var wechatIntakeTotal: Int?
+    /// 任务监控器是否有刷新轮在途（任务中心「同步中…」busy 态）。
+    public var isResyncing: Bool
 
     public var onOpenTaskCenter: (() -> Void)?
     public var onResync: (() -> Void)?
@@ -353,6 +400,7 @@ public struct BotTaskCenterSlice {
 
     public init(
         windowToken: UUID? = nil,
+        isActive: Bool = true,
         accountKey: String? = nil,
         openTaskCenterTrigger: UUID? = nil,
         tasks: [TaskItem] = [],
@@ -360,6 +408,8 @@ public struct BotTaskCenterSlice {
         synthesisJobs: [SynthesisTaskCenterRegistration] = [],
         sessionScopes: [String: SessionScope] = [:],
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        wechatIntakeTotal: Int? = nil,
+        isResyncing: Bool = false,
         onOpenTaskCenter: (() -> Void)? = nil,
         onResync: (() -> Void)? = nil,
         onCancel: ((String) async -> TaskCancelOutcome)? = nil,
@@ -367,6 +417,7 @@ public struct BotTaskCenterSlice {
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
     ) {
         self.windowToken = windowToken
+        self.isActive = isActive
         self.accountKey = accountKey
         self.openTaskCenterTrigger = openTaskCenterTrigger
         self.tasks = tasks
@@ -374,11 +425,40 @@ public struct BotTaskCenterSlice {
         self.synthesisJobs = synthesisJobs
         self.sessionScopes = sessionScopes
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.wechatIntakeTotal = wechatIntakeTotal
+        self.isResyncing = isResyncing
         self.onOpenTaskCenter = onOpenTaskCenter
         self.onResync = onResync
         self.onCancel = onCancel
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
+    }
+}
+
+/// 本案期限预警条切片（只读）：数据与重试回调由壳层加载注入；默认空切片不渲染。
+/// `caseId` 必须等于当前 `SessionScope` 的案件 id 才显示，避免切案瞬间展示上一案期限。
+public struct CaseDeadlineSlice {
+    public var caseId: Int?
+    public var deadlines: [CaseDeadline]
+    public var isLoading: Bool
+    public var hasLoaded: Bool
+    public var errorMessage: String?
+    public var onRetry: (() -> Void)?
+
+    public init(
+        caseId: Int? = nil,
+        deadlines: [CaseDeadline] = [],
+        isLoading: Bool = false,
+        hasLoaded: Bool = false,
+        errorMessage: String? = nil,
+        onRetry: (() -> Void)? = nil
+    ) {
+        self.caseId = caseId
+        self.deadlines = deadlines
+        self.isLoading = isLoading
+        self.hasLoaded = hasLoaded
+        self.errorMessage = errorMessage
+        self.onRetry = onRetry
     }
 }
 
@@ -390,6 +470,12 @@ public struct BotChatConfiguration {
     public var taskCenter: BotTaskCenterSlice
     public var input: BotComposerInput
     public var layoutWidth: CGFloat?
+    /// W23-03：窗口角色（主窗 / 独立办案窗口），三栏偏好持久化键按 账号 × 角色 分开。
+    public var windowRole: ChatWindowRole
+    /// 壳层显式焦点令牌：新建会话 / 切回 Bot 标签时递增，触发器由 Composer 异步消费。
+    public var focusComposerTrigger: UUID?
+    /// W26-12：本案期限预警条（只读）；默认空切片不占位。
+    public var deadline: CaseDeadlineSlice
 
     public init(
         session: BotSessionSlice,
@@ -397,7 +483,10 @@ public struct BotChatConfiguration {
         workspace: BotWorkspaceSlice = BotWorkspaceSlice(),
         taskCenter: BotTaskCenterSlice = BotTaskCenterSlice(),
         input: BotComposerInput,
-        layoutWidth: CGFloat? = nil
+        layoutWidth: CGFloat? = nil,
+        windowRole: ChatWindowRole = .main,
+        focusComposerTrigger: UUID? = nil,
+        deadline: CaseDeadlineSlice = CaseDeadlineSlice()
     ) {
         self.session = session
         self.conversation = conversation
@@ -405,5 +494,8 @@ public struct BotChatConfiguration {
         self.taskCenter = taskCenter
         self.input = input
         self.layoutWidth = layoutWidth
+        self.windowRole = windowRole
+        self.focusComposerTrigger = focusComposerTrigger
+        self.deadline = deadline
     }
 }

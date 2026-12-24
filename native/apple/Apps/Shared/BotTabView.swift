@@ -27,7 +27,8 @@ struct BotTabView: View {
                         resetSecondaryStore()
                     }
             } else if let activeStore = resolvedStore {
-                CopilotScreen(model: model, store: activeStore, isActive: isActive)
+                CopilotScreen(model: model, store: activeStore, isActive: isActive,
+                              isSecondaryWindow: isSecondaryWindow)
                     .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
             } else {
                 ProgressView("正在准备会话…")
@@ -141,13 +142,19 @@ private struct CopilotScreen: View {
     let model: AppModel
     let store: CopilotStore
     let isActive: Bool
+    /// 主窗 / 「独立办案窗口」：三栏偏好持久化按窗口角色分键（W23-03）。
+    let isSecondaryWindow: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
     @State private var presenceToken = UUID()
     @State private var commandWindowToken = UUID()
+    /// 显式聚焦令牌：只由「新建会话 / 切回 Bot 标签」递增，由 BotChatView 转交 Composer 异步消费。
+    @State private var composerFocusTrigger: UUID?
     @State private var windowVisible = true
     @State private var appActive = true
     @State private var botVisible = true
+    /// 成果区当前是否打开（由 `BotChatView` 通过 `onInspectorOpenChange` 回传，驱动菜单标题）。
+    @State private var inspectorOpen = false
     // D3 本案上下文与团队笔记
     @State private var showCaseContext = false
     @State private var caseNotes: [MemoryNoteWire] = []
@@ -158,6 +165,12 @@ private struct CopilotScreen: View {
     @State private var newNoteDraft = MemoryNoteDraft()
     @State private var newNoteRetainReason: MemoryNoteRetainReason?
     @State private var confirmingCaseNoteIDs: Set<String> = []
+    // W26-12 本案期限预警条（只读，仅案件直挂提醒）
+    @State private var caseDeadlines: [CaseDeadline] = []
+    @State private var caseDeadlinesCaseId: Int?
+    @State private var caseDeadlinesLoading = false
+    @State private var caseDeadlinesLoaded = false
+    @State private var caseDeadlinesError: String?
     // C5 受控写回确认面板（写回默认关闭）
     @State private var writeConfirmModel: WriteConfirmModel?
     @State private var pendingWritePatches: [DocApplyBatchRequest.Patch] = []
@@ -165,12 +178,20 @@ private struct CopilotScreen: View {
     // C6 文档快照时间线控制器（成果区打开可信文件锚点时自动绑定）
     @State private var snapshotController: SnapshotTimelineController?
     @State private var snapshotAnchorKey: String?
+    // C5：写回受阻后的「重新打开成果区核对」触发器与防连点状态
+    @State private var workspaceReopenRequest: WorkspaceReopenRequest?
+    @State private var isReopeningWorkspace = false
     // D2 评审与综合 live 模型
     @State private var reviewModel: ReviewModel?
     @State private var synthesisModel: SynthesisJobModel?
     @State private var adoptionModel: AdoptionModel?
     @State private var adoptionNoteDraft = ""
     @State private var reviewApiBoundID: ObjectIdentifier?
+    /// 网络横幅收起凭据（按 kind + 离线 epoch）：下次进入离线或切换横幅类型自动重新出现。
+    @State private var dismissedNetworkStatus: NetworkStatusDismissal?
+    /// 离线→在线恢复瞬间的确认态（有未决 4s / 无未决 2s 自动隐藏）。
+    @State private var recoveredContext: NetworkRecoveredContext?
+    @State private var recoveryHideTask: Task<Void, Never>?
     #if os(iOS)
     @State private var showIOSSettings = false
     #endif
@@ -215,17 +236,61 @@ private struct CopilotScreen: View {
         for session in store.sessions where SessionFilter.isRunning(session) {
             ids.insert(session.sessionId)
         }
-        return ids
+        // 状态优先级统一（待处理 > 运行中）：两集合在源头就互斥，行内点、命令面板、
+        // 快捷筛选与底部/实时活动计数自然同口径，不会同一条会话既算待处理又算运行中。
+        return ids.subtracting(pendingSessionIDs)
     }
 
     private func crossDeviceBannerModel(accountKey: String) -> CrossDeviceBannerModel? {
         guard let monitor = model.taskMonitor else { return nil }
-        let isOffline = monitor.sessionsState == .stale || monitor.pendingState == .stale
+        // 离线/可达性统一由 NetworkStatusBanner 承担；跨设备横幅只承接对端已处理通知。
         let peerHandled = monitor.peerHandledNoticeCount > 0
-        guard isOffline || peerHandled else { return nil }
+        guard peerHandled else { return nil }
         let state = CrossDeviceState(deviceID: "apple-client", accountID: accountKey)
-        let notices: [CrossDeviceNotice] = peerHandled ? [CrossDeviceNotice(kind: .peerHandled)] : []
-        return CrossDeviceBannerModel.make(state: state, notices: notices, isOffline: isOffline, push: .available)
+        let notices: [CrossDeviceNotice] = [CrossDeviceNotice(kind: .peerHandled)]
+        return CrossDeviceBannerModel.make(state: state, notices: notices, isOffline: false, push: .available)
+    }
+
+    /// 待决工作判定：只读布尔，不传业务内容。
+    private static func hasPendingWork(_ store: CopilotStore) -> Bool {
+        if store.isStreaming { return true }
+        guard let status = store.runStatus else { return false }
+        return status.canRetry || status.canSync || status.needsCreationDecision || status.retryAfter != nil
+    }
+
+    /// 恢复/「重新核对」只发读请求：
+    /// 任务监控重拉 + 会话列表刷新 + 在可核对时同步本轮状态；绝不调用发送/重试/审批/写回。
+    private func readOnlyRecheck(store: CopilotStore, owner: DraftOwner) async {
+        guard model.isOwnedStore(store), store.draftOwner == owner else { return }
+        model.taskMonitor?.requestRefresh()
+        await store.refreshSessionsSilently()
+        if let status = store.runStatus, status.canSync {
+            _ = store.synchronize(status.id, for: owner)
+        }
+    }
+
+    private func networkStatusModel(store: CopilotStore) -> NetworkStatusModel? {
+        let monitor = model.networkMonitor
+        let hasErrorBanner = (store.errorMessage?.isEmpty == false)
+            || (model.taskMonitor?.actionMessage?.isEmpty == false)
+        let statusModel = NetworkStatusModel.make(
+            path: monitor.effectivePath,
+            lastFailureKind: monitor.lastFailureKind,
+            lastFailureAt: monitor.lastFailureAt,
+            lastSuccessAt: monitor.lastSuccessAt,
+            cacheState: store.cacheState,
+            isStreaming: store.isStreaming,
+            runStatus: store.runStatus,
+            taskSyncStaleConnectivity: model.taskMonitor?.lastSyncFailureKind != nil,
+            hasErrorBanner: hasErrorBanner,
+            justRecovered: recoveredContext
+        )
+        if let statusModel,
+           statusModel.isSuppressed(by: dismissedNetworkStatus,
+                                    currentOfflineEpoch: monitor.offlineEpoch) {
+            return nil
+        }
+        return statusModel
     }
 
     var body: some View {
@@ -234,6 +299,7 @@ private struct CopilotScreen: View {
         let newDraft: (SessionScope) -> Void = { scope in
             guard isEnabled, store.selection == epoch, model.isOwnedStore(store) else { return }
             store.startDraft(scope: scope)
+            composerFocusTrigger = UUID()
         }
         let loadFolder: (SessionScope, String) async -> FolderEntries = { scope, subpath in
             guard store.draftOwner == owner,
@@ -241,11 +307,28 @@ private struct CopilotScreen: View {
                   store.draftOwner == owner else { return FolderEntries(browsable: false, message: "目录不可达") }
             return entries
         }
+        // C13：顶栏「取消排队」与任务中心共用这一条取消链路，返回同一份服务端回执结果。
+        let cancelTaskWithReceipt: (String) async -> TaskCancelOutcome = { sessionId in
+            if let monitor = model.taskMonitor {
+                let outcome = await monitor.cancelTask(sessionId: sessionId)
+                // 取消回执已由顶栏 / 任务中心同源展示；清掉 actionMessage，避免 errorBanner 再重复一条。
+                monitor.clearActionMessage()
+                await store.loadSessions()
+                return outcome
+            }
+            if let receipt = await store.cancelTask(sessionId: sessionId) {
+                if receipt.success { return .cancelled }
+                let message = receipt.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                return .notCancelled(message: message.isEmpty ? "任务未能取消。" : message)
+            }
+            return .failed(message: "未收到服务端回执")
+        }
         // 本机偏好按 `AccountNamespace` 隔离：用户名可能改名或在不同部署/租户重名，
         // 不能作为跨部署/跨账号的 UserDefaults 键。
         let accountKey = store.draft.key.account.identifier
         let commandContext = SessionCommandContext(
             windowToken: commandWindowToken,
+            isActive: isActive,
             accountKey: accountKey,
             pendingSessionIds: pendingSessionIDs,
             runningSessionIds: runningSessionIDs,
@@ -253,6 +336,8 @@ private struct CopilotScreen: View {
         )
         let windowCommands = FachuanWindowCommandHandler(
             windowToken: commandWindowToken,
+            isStreaming: store.isStreaming,
+            inspectorOpen: inspectorOpen,
             newSession: { newDraft(store.selectedScope) },
             openCommandPalette: {
                 SessionWindowNotification.post(.fachuanOpenCommandPalette, windowToken: commandWindowToken)
@@ -345,6 +430,18 @@ private struct CopilotScreen: View {
             crossDeviceBanner: crossDeviceBannerModel(accountKey: accountKey),
             messageCacheNamespace: store.selection.key.sessionID ?? "local",
             offlineCacheBanner: store.offlineCacheBanner,
+            networkStatus: networkStatusModel(store: store),
+            onNetworkRecheck: { Task { await readOnlyRecheck(store: store, owner: owner) } },
+            onNetworkDismiss: {
+                if let current = networkStatusModel(store: store) {
+                    dismissedNetworkStatus = NetworkStatusDismissal(
+                        kind: current.kind,
+                        offlineEpoch: model.networkMonitor.offlineEpoch
+                    )
+                }
+            },
+            networkPathStatus: model.networkMonitor.effectivePath,
+            transportFailureKind: model.networkMonitor.lastFailureKind,
             onStop: { if store.selection == epoch { store.stop() } },
             onApprove: { id, approved, reason in
                 guard let approval = store.approvals.first(where: { $0.approvalId == id })
@@ -394,15 +491,10 @@ private struct CopilotScreen: View {
             },
             onLoadOlder: { Task { if store.selection == epoch { await store.loadOlderHistory() } } },
             onCancelTask: { sessionId in
-                guard let target = sessionId, store.selection == epoch else { return }
-                Task {
-                    if let monitor = model.taskMonitor {
-                        _ = await monitor.cancelTask(sessionId: target)
-                        await store.loadSessions()
-                    } else {
-                        _ = await store.cancelTask(sessionId: target)
-                    }
+                guard store.selection == epoch else {
+                    return .failed(message: "当前会话已切换，未发送取消请求。")
                 }
+                return await cancelTaskWithReceipt(sessionId)
             },
             onLoadFolder: loadFolder,
             onInsertToDraft: { text in
@@ -477,6 +569,7 @@ private struct CopilotScreen: View {
                 }
                 return targets
             }(),
+            onInspectorOpenChange: { inspectorOpen = $0 },
             onLoadFolderFile: { ownerKind, ownerId, subpath in
                 try await store.fetchFolderFile(ownerKind: ownerKind, ownerId: ownerId, subpath: subpath)
             },
@@ -514,11 +607,13 @@ private struct CopilotScreen: View {
             onTimelineCompare: { seq in Task { @MainActor in await snapshotController?.compare(seq: seq) } },
             onTimelineRestore: { seq in Task { @MainActor in await snapshotController?.restore(seq: seq, confirmed: true) } },
             onPublishMemoryAsync: { draft in await publishMemoryNoteOutcome(draft, store: store) },
-            onConfirmMemoryFactAsync: { draft in await confirmMemoryNoteOutcome(draft, store: store) }
+            onConfirmMemoryFactAsync: { draft in await confirmMemoryNoteOutcome(draft, store: store) },
+            reopenTrigger: workspaceReopenRequest
         )
 
         let taskCenterSlice = BotTaskCenterSlice(
             windowToken: commandWindowToken,
+            isActive: isActive,
             accountKey: accountKey,
             openTaskCenterTrigger: model.store === store ? model.requestedOpenTaskCenter : nil,
             tasks: model.taskMonitor?.tasks ?? [],
@@ -526,21 +621,17 @@ private struct CopilotScreen: View {
             synthesisJobs: synthesisModel?.taskCenterRegistration.map { [$0] } ?? [],
             sessionScopes: taskCenterSessionScopes(store: store),
             wechatIntakeRecords: store.wechatIntakeRecords,
+            wechatIntakeTotal: store.wechatIntakeTotal,
+            isResyncing: model.taskMonitor?.isRefreshing ?? false,
             onOpenTaskCenter: { SessionWindowNotification.post(.fachuanOpenTaskCenter, windowToken: commandWindowToken) },
             onResync: { model.taskMonitor?.requestRefresh() },
-            onCancel: { sessionId in
-                if let monitor = model.taskMonitor {
-                    let outcome = await monitor.cancelTask(sessionId: sessionId)
-                    await store.loadSessions()
-                    return outcome
-                }
-                return .failed(message: "任务监控器不可用")
-            },
+            onCancel: cancelTaskWithReceipt,
             onAskAboutIntake: { record in
                 if let contractId = record.contractId {
                     let scope = SessionScope(kind: .contract, refId: contractId, title: record.contractName)
                     store.startDraft(scope: scope)
                     store.setDraftText("请结合微信新来件「\(record.fileTitle)」核查关键条款风险与需要回复客户的要点。", for: store.draftOwner)
+                    composerFocusTrigger = UUID()
                 }
             },
             onOpenIntakeInWeb: { record in
@@ -550,30 +641,34 @@ private struct CopilotScreen: View {
             }
         )
 
+        let deadlineCaseId: Int? = {
+            guard let scope = store.currentScope, scope.kind == .caseGroup, let id = scope.refId, id > 0 else { return nil }
+            return id
+        }()
+        let retryDeadlines: (() -> Void)? = deadlineCaseId.map { caseId in
+            { Task { @MainActor in await loadCaseDeadlines(store: store, caseId: caseId) } }
+        }
+        let deadlineSlice = CaseDeadlineSlice(
+            caseId: caseDeadlinesCaseId,
+            deadlines: caseDeadlines,
+            isLoading: caseDeadlinesLoading,
+            hasLoaded: caseDeadlinesLoaded,
+            errorMessage: caseDeadlinesError,
+            onRetry: retryDeadlines
+        )
+
         let chatView = BotChatView(config: BotChatConfiguration(
             session: sessionSlice,
             conversation: conversationSlice,
             workspace: workspaceSlice,
             taskCenter: taskCenterSlice,
-            input: BotComposerInput(store: store)
+            input: BotComposerInput(store: store),
+            windowRole: isSecondaryWindow ? .secondaryBot : .main,
+            focusComposerTrigger: composerFocusTrigger,
+            deadline: deadlineSlice
         ))
         .environment(\.sessionCommandContext, commandContext)
-        .overlay {
-            let shieldState = model.biometricLock.shieldState(
-                accountID: accountKey,
-                sceneShielded: shouldShowPrivacyShield,
-                deviceLocked: model.isMacScreenLocked
-            )
-            if shieldState.isShielded {
-                PrivacyShieldView(state: shieldState) {
-                    if shieldState.unlockPrompt == .manualSignIn {
-                        Task { await model.logout() }
-                    } else {
-                        Task { await model.biometricLock.unlock() }
-                    }
-                }
-            }
-        }
+        // 隐私遮罩已上移到 AppRootView 根层（同时覆盖 Web / 认证页 / secondary-bot 窗口），此处不再叠局部 overlay。
 
         let withSheets = attachSheets(to: chatView, accountKey: accountKey)
         return attachLifecycle(
@@ -668,7 +763,10 @@ private struct CopilotScreen: View {
                     onConfirm: {
                         Task { @MainActor in await submitWriteBack(store: store) }
                     },
-                    onCancel: { writeConfirmModel = nil }
+                    onCancel: { writeConfirmModel = nil },
+                    onReopenWorkspace: {
+                        Task { @MainActor in await reopenWorkspaceForVerification(store: store) }
+                    }
                 )
                 .frame(minWidth: 440, minHeight: 380)
             }
@@ -682,6 +780,15 @@ private struct CopilotScreen: View {
         windowCommands: FachuanWindowCommandHandler,
         newDraft: @escaping (SessionScope) -> Void
     ) -> some View {
+        #if os(macOS)
+        // 隐私遮罩（锁屏 / lockOnInactive 切后台 / 生物识别锁）任一成立即屏蔽 Spotlight 域，
+        // 遮罩真正撤下才重建；iOS 切后台是 Spotlight 正常使用场景，不在此清索引。
+        let spotlightShielded = model.biometricLock.shieldState(
+            accountID: accountKey,
+            sceneShielded: shouldShowPrivacyShield,
+            deviceLocked: model.isMacScreenLocked
+        ).isShielded
+        #endif
         let base = content
             .background(WindowTokenAttachment(token: commandWindowToken))
             .focusedSceneValue(\.fachuanWindowCommands, isActive ? windowCommands : nil)
@@ -695,6 +802,9 @@ private struct CopilotScreen: View {
                 _ = await (o, s, u, b, w)
                 syncReviewScope(store: store)
             }
+            .task(id: deadlineLoadKey(store: store, accountKey: accountKey)) {
+                await reloadCaseDeadlines(store: store)
+            }
             .onDisappear {
                 store.flushDrafts()
                 model.removePresence(token: presenceToken)
@@ -703,6 +813,8 @@ private struct CopilotScreen: View {
                 if phase != .active {
                     store.flushDrafts()
                     model.biometricLock.noteBackgrounded(enabled: model.settings.biometricLockEnabled)
+                    // 先 flush 再驱逐：锁屏/切后台后内存不再驻留对称密钥，解锁时按需从 Keychain 重取。
+                    model.evictSensitiveMemoryKeys()
                     #if os(iOS)
                     PushNotificationManager.shared.scheduleBackgroundRefresh()
                     #endif
@@ -716,12 +828,39 @@ private struct CopilotScreen: View {
                 model.updatePresence(token: presenceToken, windowVisible: windowVisible,
                                      appActive: appActive, botVisible: isActive)
             }
+            #if os(macOS)
+            .onChange(of: spotlightShielded) { _, shielded in
+                model.setSpotlightPrivacyShielded(shielded, accountID: accountKey)
+            }
+            #endif
+            .onChange(of: model.networkMonitor.effectivePath) { oldPath, newPath in
+                if oldPath == .unsatisfied, newPath == .satisfied {
+                    let pending = Self.hasPendingWork(store)
+                    recoveredContext = NetworkRecoveredContext(hadPendingWork: pending)
+                    recoveryHideTask?.cancel()
+                    let hideDelay: Duration = pending ? .seconds(4) : .seconds(2)
+                    recoveryHideTask = Task { @MainActor in
+                        try? await Task.sleep(for: hideDelay)
+                        guard !Task.isCancelled else { return }
+                        recoveredContext = nil
+                    }
+                    // 恢复只做只读核对；不自动重发 POST。
+                    Task { await readOnlyRecheck(store: store, owner: store.draftOwner) }
+                } else if newPath == .unsatisfied {
+                    recoveredContext = nil
+                    recoveryHideTask?.cancel()
+                }
+            }
             .onChange(of: isActive) { _, active in
                 botVisible = active
                 model.updatePresence(token: presenceToken, windowVisible: windowVisible,
                                      appActive: appActive, botVisible: active)
                 if active {
                     model.updateBotSelection(sessionId: store.currentSessionId, streaming: store.isStreaming || store.hasActiveRuns)
+                    // 从 Web 标签切回 Bot：显式令牌让 Composer 异步拿回第一响应者。
+                    composerFocusTrigger = UUID()
+                    // 期限只读快照：切回 Bot 时重拉一次，反映 Web 上的改动。
+                    Task { @MainActor in await reloadCaseDeadlines(store: store) }
                 }
             }
             .onAppear {
@@ -733,6 +872,10 @@ private struct CopilotScreen: View {
                 if model.store === store, model.requestedOpenTaskCenter != nil {
                     model.taskMonitor?.requestRefresh()
                 }
+                #if os(macOS)
+                // 遮罩在视图出现前已生效（如冷启动时锁屏）则补一次屏蔽；已撤下则恢复重建。
+                model.setSpotlightPrivacyShielded(spotlightShielded, accountID: accountKey)
+                #endif
             }
 
         let liveActivityKey = "\(runningSessionIDs.count):\(pendingSessionIDs.count)"
@@ -776,17 +919,17 @@ private struct CopilotScreen: View {
                 syncReviewScope(store: store)
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanNewSession)) { note in
-                guard isActive,
-                      SessionWindowNotification.matches(notificationObject: note.object,
-                                                        userInfo: note.userInfo,
-                                                        windowToken: commandWindowToken) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: commandWindowToken,
+                                                             isActive: isActive) else { return }
                 newDraft(store.selectedScope)
             }
             .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenTaskCenter)) { note in
-                guard isActive,
-                      SessionWindowNotification.matches(notificationObject: note.object,
-                                                        userInfo: note.userInfo,
-                                                        windowToken: commandWindowToken) else { return }
+                guard SessionWindowNotification.shouldHandle(notificationObject: note.object,
+                                                             userInfo: note.userInfo,
+                                                             windowToken: commandWindowToken,
+                                                             isActive: isActive) else { return }
                 model.taskMonitor?.requestRefresh()
             }
     }
@@ -816,6 +959,65 @@ private struct CopilotScreen: View {
         } catch {
             caseNotesError = error.localizedDescription
             isLoadingCaseNotes = false
+        }
+    }
+
+    private func deadlineLoadKey(store: CopilotStore, accountKey: String) -> String {
+        guard let scope = store.currentScope, scope.kind == .caseGroup, let id = scope.refId, id > 0 else {
+            return "\(accountKey):none"
+        }
+        return "\(accountKey):case:\(id)"
+    }
+
+    /// 仅在案件会话（`scope.kind == .caseGroup`）加载；其它范围清空，不显示预警条。
+    @MainActor
+    private func reloadCaseDeadlines(store: CopilotStore) async {
+        guard let scope = store.currentScope, scope.kind == .caseGroup, let caseId = scope.refId, caseId > 0 else {
+            caseDeadlines = []
+            caseDeadlinesCaseId = nil
+            caseDeadlinesLoading = false
+            caseDeadlinesLoaded = false
+            caseDeadlinesError = nil
+            return
+        }
+        await loadCaseDeadlines(store: store, caseId: caseId)
+    }
+
+    @MainActor
+    private func loadCaseDeadlines(store: CopilotStore, caseId: Int) async {
+        guard let api = model.reminderAPI else {
+            // API 未接线（未登录 / 登出）：不展示空壳预警条。
+            caseDeadlines = []
+            caseDeadlinesCaseId = nil
+            caseDeadlinesLoading = false
+            caseDeadlinesLoaded = false
+            caseDeadlinesError = nil
+            return
+        }
+        // 切到新案件时先清空旧案数据，避免上一案期限在新案加载期间闪现。
+        let sameCase = caseDeadlinesCaseId == caseId
+        caseDeadlinesCaseId = caseId
+        if !sameCase {
+            caseDeadlines = []
+            caseDeadlinesLoaded = false
+        }
+        caseDeadlinesLoading = true
+        caseDeadlinesError = nil
+        do {
+            let wires = try await api.listCaseReminders(caseId: caseId)
+            guard !Task.isCancelled else { return }
+            // 切走案件后丢弃迟到响应，避免上一案期限串到本案。
+            guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }
+            caseDeadlines = CaseDeadlineBuilder.makeDeadlines(from: wires, now: Date())
+            caseDeadlinesLoaded = true
+            caseDeadlinesLoading = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            guard store.currentScope?.kind == .caseGroup, store.currentScope?.refId == caseId else { return }
+            caseDeadlines = []
+            caseDeadlinesLoaded = true
+            caseDeadlinesLoading = false
+            caseDeadlinesError = error.localizedDescription
         }
     }
 
@@ -980,8 +1182,9 @@ private struct CopilotScreen: View {
         writeConfirmModel = updating
         do {
             let response: DocApplyResponse
+            let httpStatus: Int?
             if pendingWritePatches.count == 1, let patch = pendingWritePatches.first {
-                response = try await api.applySpan(DocApplySpanRequest(
+                let result = try await api.applySpanWithStatus(DocApplySpanRequest(
                     kind: wm.preflight.ownerKind,
                     ownerId: wm.preflight.ownerID,
                     subpath: wm.preflight.subpath,
@@ -989,22 +1192,21 @@ private struct CopilotScreen: View {
                     suggested: patch.suggested,
                     baseMtime: wm.preflight.baseMtime
                 ))
+                response = result.response
+                httpStatus = result.httpStatus
             } else {
-                response = try await api.applyBatch(DocApplyBatchRequest(
+                let result = try await api.applyBatchWithStatus(DocApplyBatchRequest(
                     kind: wm.preflight.ownerKind,
                     ownerId: wm.preflight.ownerID,
                     subpath: wm.preflight.subpath,
                     patches: pendingWritePatches,
                     baseMtime: wm.preflight.baseMtime
                 ))
+                response = result.response
+                httpStatus = result.httpStatus
             }
-            let receipt = WriteReceipt(
-                applied: response.applied,
-                mode: response.mode ?? "disk",
-                wroteDisk: response.wroteDisk ?? response.applied,
-                mirrorToCanvas: response.mirrorToCanvas ?? false,
-                reason: response.reason ?? ""
-            )
+            // httpStatus 从成功响应的 HTTPURLResponse 补传；仅作辅助，不参与成功判定。
+            let receipt = WriteReceipt(response: response, httpStatus: httpStatus)
             let outcome = WriteReceiptInterpreter.interpret(receipt)
             if outcome == .written {
                 writeConfirmModel = nil
@@ -1014,28 +1216,75 @@ private struct CopilotScreen: View {
                 // 落盘成功但要求重放画布（awaitingEditor）也不得再次提交同一批修订；
                 // 其余（仅画布 / 待核对 / 失败）同样保留面板并展示真实回执，
                 // 同时锁住确认键，避免盲重发。
-                writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message)
+                writeConfirmModel = lockedWriteConfirm(after: wm, notice: outcome.message, receipt: receipt)
                 if outcome.isDiskWriteConfirmed {
                     pendingWritePatches = []
                     await snapshotController?.reload()
                 }
-                store.errorMessage = outcome.message
             }
         } catch {
             // 结果未知（超时 / 断网 / 409 冲突）：不允许直接再点确认造成第二次写入，
             // 必须关闭面板重新从成果区发起并经服务端版本校验。
             let notice = "写回请求失败：\(error.localizedDescription)。为避免重复写入，请重新打开成果区核对后再提交。"
-            writeConfirmModel = lockedWriteConfirm(after: wm, notice: notice)
-            store.errorMessage = notice
+            let httpStatus: Int?
+            if let apiError = error as? FachuanAPIError,
+               case .http(let status, _) = apiError {
+                httpStatus = status
+            } else {
+                httpStatus = nil
+            }
+            let clientReceipt = WriteReceipt(
+                applied: false,
+                mode: "",
+                wroteDisk: false,
+                mirrorToCanvas: false,
+                reason: error.localizedDescription,
+                httpStatus: httpStatus
+            )
+            writeConfirmModel = lockedWriteConfirm(
+                after: wm,
+                notice: notice,
+                receipt: clientReceipt,
+                receiptIsClientOnly: true
+            )
+            // lane1（W31-02）: 不给 store.errorMessage 重复写（面板内 outcomeNotice 已展示同一句）
         }
     }
 
-    private func lockedWriteConfirm(after wm: WriteConfirmModel, notice: String) -> WriteConfirmModel {
+    private func lockedWriteConfirm(
+        after wm: WriteConfirmModel,
+        notice: String,
+        receipt: WriteReceipt? = nil,
+        receiptIsClientOnly: Bool = false
+    ) -> WriteConfirmModel {
         var locked = wm
         locked.isSubmitting = false
         locked.outcomeNotice = notice
         locked.requiresReopen = true
+        locked.receipt = receipt
+        locked.receiptIsClientOnly = receiptIsClientOnly
         return locked
+    }
+
+    /// C5：写回受阻后的唯一出路：关面板 → 清错误横幅 → 刷新时间线 → 重新打开成果区定位到该文件锚点。
+    @MainActor
+    private func reopenWorkspaceForVerification(store: CopilotStore) async {
+        guard !isReopeningWorkspace else { return }
+        isReopeningWorkspace = true
+        defer { isReopeningWorkspace = false }
+        let preflight = writeConfirmModel?.preflight
+        writeConfirmModel = nil
+        pendingWritePatches = []
+        store.dismissError()
+        await snapshotController?.reload()
+        guard let preflight, preflight.hasFileAnchor else { return }
+        let normalizedKind = preflight.ownerKind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let ownerKind = WorkspaceOwnerKind(rawValue: normalizedKind) else { return }
+        workspaceReopenRequest = WorkspaceReopenRequest(
+            ownerKind: ownerKind.rawValue,
+            ownerID: preflight.ownerID,
+            subpath: preflight.subpath
+        )
     }
 
     @MainActor

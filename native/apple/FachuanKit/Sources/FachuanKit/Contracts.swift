@@ -8,7 +8,9 @@ public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
     case http(status: Int, body: String)
     case invalidResponse
     case decoding(String)
-    case network(String)
+    /// 传输失败保留原始 `URLError.Code` 供上层做结构化分类（如 `TaskMonitor`）；
+    /// 既有调用方仍可写 `.network("消息")`，`urlErrorCode` 默认为 nil。
+    case network(String, urlErrorCode: URLError.Code? = nil)
     case cancelled
 
     public var errorDescription: String? {
@@ -24,7 +26,7 @@ public enum FachuanAPIError: Error, Equatable, Sendable, LocalizedError {
             return "服务器返回了无法识别的响应"
         case .decoding(let message):
             return "解析响应失败：\(message)"
-        case .network(let message):
+        case .network(let message, _):
             return "网络错误：\(message)"
         case .cancelled:
             return "已取消"

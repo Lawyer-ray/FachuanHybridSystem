@@ -90,6 +90,8 @@ public final class CopilotStore {
     public var bots: [AgentBotSummary] = []
     /// 微信来件最近记录（loadWeChatIntake 回填）。
     public var wechatIntakeRecords: [WeChatIntakeRecord] = []
+    /// 微信来件服务端总数（`page.total`；成功加载前为 nil，避免把「未加载」说成 0）。
+    public var wechatIntakeTotal: Int?
     /// 用量汇总（loadUsage 回填）。
     public var usage: UsageSummary?
     /// 当前会话归属（selectSession / newSession 回填）。
@@ -129,6 +131,13 @@ public final class CopilotStore {
         return nil
     }
 
+    /// 结构化缓存展示状态，供单一网络横幅使用（不拼错误原文）。
+    public var cacheState: NetworkCacheState {
+        if isShowingCachedHistory { return .cachedHistory }
+        if isShowingCachedSessions { return .cachedSessions }
+        return .none
+    }
+
     let api: any CopilotAPI
     let cache: (any CopilotCacheStore)?
     let account: AccountNamespace
@@ -164,6 +173,9 @@ public final class CopilotStore {
 
     public func loadSessions() async { await refreshSessions(reportError: true) }
 
+    /// 网络恢复/「重新核对」专用：只刷新会话列表，不把离线失败写到 `errorMessage`。
+    public func refreshSessionsSilently() async { await refreshSessions(reportError: false) }
+
     func refreshSessions(reportError: Bool = false) async {
         guard drafts.isActive else { return }
         let request = UUID(), epoch = selection
@@ -172,7 +184,7 @@ public final class CopilotStore {
            !cached.isEmpty, drafts.isActive, sessionsRequest == request {
             sessions = cached
             isShowingCachedSessions = true
-            FachuanLog.record(.cache, level: .info, event: "sessions_hydrated_from_cache", metadata: [
+            FachuanLog.record(.sessions_hydrated_from_cache, level: .info, metadata: [
                 "count": "\(cached.count)"
             ])
         }
@@ -234,6 +246,7 @@ public final class CopilotStore {
     public func loadWeChatIntake(limit: Int = 20) async {
         guard drafts.isActive, let page = try? await api.fetchWeChatIntakeRecords(limit: limit, status: nil), drafts.isActive else { return }
         wechatIntakeRecords = page.items
+        wechatIntakeTotal = page.total
     }
 
     public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
@@ -347,7 +360,7 @@ public final class CopilotStore {
             runtime = target
             isShowingCachedHistory = true
             hydratedFromCache = true
-            FachuanLog.record(.cache, level: .info, event: "history_hydrated_from_cache", metadata: [
+            FachuanLog.record(.history_hydrated_from_cache, level: .info, metadata: [
                 "rows": "\(cachedRows.count)"
             ])
         }
@@ -976,6 +989,8 @@ public final class CopilotStore {
         scopeOptions = []
         skills = []
         usage = nil
+        wechatIntakeRecords = []
+        wechatIntakeTotal = nil
         backends = []
         selectedAgents = []
         pendingQuoteReplacement = nil

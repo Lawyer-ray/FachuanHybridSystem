@@ -1,0 +1,154 @@
+#if os(macOS)
+import AppKit
+import AVFoundation
+import Foundation
+import Observation
+import Speech
+import UserNotifications
+
+/// 设置页权限回显状态：三态（已允许 / 已拒绝 / 未询问）+ 系统限制、未启用、注册失败。
+enum SettingsPermissionState: Equatable, Sendable {
+    case allowed
+    case enabled
+    case notDetermined
+    case denied
+    case restricted
+    case disabled
+    case failed
+
+    var label: String {
+        switch self {
+        case .allowed: return "已允许"
+        case .enabled: return "已启用"
+        case .notDetermined: return "未询问"
+        case .denied: return "已拒绝"
+        case .restricted: return "受系统限制"
+        case .disabled: return "未启用"
+        case .failed: return "注册失败"
+        }
+    }
+
+    var isGranted: Bool {
+        self == .allowed || self == .enabled
+    }
+}
+
+extension SettingsPermissionState {
+    static func notification(
+        status: UNAuthorizationStatus,
+        alertSetting: UNNotificationSetting
+    ) -> SettingsPermissionState {
+        switch status {
+        case .notDetermined:
+            return .notDetermined
+        case .denied:
+            return .denied
+        case .authorized, .provisional:
+            return alertSetting == .enabled ? .allowed : .disabled
+        @unknown default:
+            return .denied
+        }
+    }
+
+    static func microphone(_ status: AVAuthorizationStatus) -> SettingsPermissionState {
+        switch status {
+        case .authorized: return .allowed
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .notDetermined: return .notDetermined
+        @unknown default: return .denied
+        }
+    }
+
+    static func speech(_ status: SFSpeechRecognizerAuthorizationStatus) -> SettingsPermissionState {
+        switch status {
+        case .authorized: return .allowed
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .notDetermined: return .notDetermined
+        @unknown default: return .denied
+        }
+    }
+}
+
+/// 权限状态探测 seam：默认走系统 API，测试可注入假值且不触发系统授权框。
+struct SettingsPermissionProbes: Sendable {
+    var notification: @MainActor @Sendable () async -> SettingsPermissionState
+    var microphone: @MainActor @Sendable () -> SettingsPermissionState
+    var speech: @MainActor @Sendable () -> SettingsPermissionState
+
+    static let system = SettingsPermissionProbes(
+        notification: {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            return SettingsPermissionState.notification(
+                status: settings.authorizationStatus,
+                alertSetting: settings.alertSetting
+            )
+        },
+        microphone: {
+            SettingsPermissionState.microphone(AVCaptureDevice.authorizationStatus(for: .audio))
+        },
+        speech: {
+            SettingsPermissionState.speech(SFSpeechRecognizer.authorizationStatus())
+        }
+    )
+}
+
+/// 系统设置深链（macOS 13+ 系统设置扩展 URL）。
+enum SettingsSystemSettingsLink {
+    static var notifications: URL? {
+        let id = Bundle.main.bundleIdentifier ?? "top.xlaw.fachuan.mac"
+        return URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)")
+    }
+    static let microphone = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+    )
+    static let speech = URL(
+        string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"
+    )
+    static let keyboard = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
+
+    @MainActor
+    static func open(_ url: URL?) {
+        guard let url else { return }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// 设置页权限回显模型：打开设置页、回到前台、授权请求结束后刷新；
+/// 通知状态为异步查询，麦克风 / 听写为同步查询。
+@MainActor
+@Observable
+final class SettingsPermissionMonitor {
+    private(set) var notification: SettingsPermissionState = .notDetermined
+    private(set) var microphone: SettingsPermissionState = .notDetermined
+    private(set) var speech: SettingsPermissionState = .notDetermined
+
+    @ObservationIgnored private let probes: SettingsPermissionProbes
+
+    init(probes: SettingsPermissionProbes = .system) {
+        self.probes = probes
+    }
+
+    func refresh() async {
+        notification = await probes.notification()
+        microphone = probes.microphone()
+        speech = probes.speech()
+    }
+
+    func requestMicrophone() async {
+        _ = await AVCaptureDevice.requestAccess(for: .audio)
+        await refresh()
+    }
+
+    func requestSpeech() async {
+        _ = await withCheckedContinuation {
+            (continuation: CheckedContinuation<SFSpeechRecognizerAuthorizationStatus, Never>) in
+            SFSpeechRecognizer.requestAuthorization { status in
+                continuation.resume(returning: status)
+            }
+        }
+        await refresh()
+    }
+}
+#endif

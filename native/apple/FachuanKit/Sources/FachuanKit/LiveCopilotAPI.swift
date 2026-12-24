@@ -4,10 +4,23 @@ import Foundation
 public struct LiveCopilotAPI: CopilotAPI {
     private let client: APIClient
     private let sse: SSEClient
+    private let idleTimeout: TimeInterval
 
-    public init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared) {
-        self.client = APIClient(baseURL: baseURL, tokenStore: tokenStore, session: session)
-        self.sse = SSEClient(session: session)
+    /// SSE 空闲超时（等下一块数据，收到任何字节即重置；不是总时长）。
+    /// 后端 chat_api 每 20s 发 `: keepalive` 上线并验证后再把默认值降到 75（3.75×20s）；
+    /// 此前保持 3600，避免审批等待（300s / 900s）期间被客户端误断。
+    public static let defaultSSEIdleTimeout: TimeInterval = 3600
+
+    public init(
+        baseURL: URL,
+        tokenStore: any RequestCredentials,
+        session: URLSession = .shared,
+        idleTimeout: TimeInterval = LiveCopilotAPI.defaultSSEIdleTimeout,
+        monitor: NetworkMonitor? = nil
+    ) {
+        self.client = APIClient(baseURL: baseURL, tokenStore: tokenStore, session: session, monitor: monitor)
+        self.sse = SSEClient(session: session, monitor: monitor)
+        self.idleTimeout = idleTimeout
     }
 
     // MARK: - 会话
@@ -151,7 +164,7 @@ public struct LiveCopilotAPI: CopilotAPI {
             contentType: "application/json",
             accept: "text/event-stream"
         )
-        baseRequest.timeoutInterval = 3600
+        baseRequest.timeoutInterval = idleTimeout
         let request = try await client.authorizedRequest(baseRequest)
         let tokenStore = client.tokenStore
         let retryTemplate = baseRequest
@@ -192,7 +205,9 @@ public struct LiveCopilotAPI: CopilotAPI {
         )
         // SSE 流在审批等待（默认 300s / 紧急 900s）或长工具调用期间没有任何字节：
         // URLRequest 默认 60s 空闲超时会把连接掐断，后续 delta/done 全丢。
-        baseRequest.timeoutInterval = 3600
+        // `idleTimeout` 是空闲超时（收到任何字节即重置），默认 3600；等后端 chat_api
+        // 每 20s 发 `: keepalive` 上线后，才把 defaultSSEIdleTimeout 降到 75。
+        baseRequest.timeoutInterval = idleTimeout
         let request = try await client.authorizedRequest(baseRequest)
         let tokenStore = client.tokenStore
         let retryTemplate = baseRequest

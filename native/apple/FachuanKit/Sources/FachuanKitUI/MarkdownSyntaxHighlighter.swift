@@ -163,10 +163,14 @@ public enum MarkdownSyntaxHighlighter {
         return spans
     }
 
+    /// 超过该字符数的代码块跳过高亮，避免流式/长文件在 body 里反复 tokenize。
+    public static let maxHighlightCharacters = 20_000
+
     public static func highlight(_ code: String, language: String) -> AttributedString {
         var result = AttributedString(code)
         result.font = .system(size: 12, design: .monospaced)
         result.foregroundColor = FachuanColor.foreground
+        guard code.count <= maxHighlightCharacters else { return result }
 
         for span in tokenize(code, language: language) where span.kind != .plain {
             guard let lower = AttributedString.Index(span.range.lowerBound, within: result),

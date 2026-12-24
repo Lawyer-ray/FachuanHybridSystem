@@ -98,6 +98,48 @@ public enum ComposerCursor {
         return NSRange(location: start, length: max(0, end - start))
     }
 
+    /// 组词态只镜像原生选区，不拿旧 binding 归一化（marked 文本可能超出 binding 长度，如 `{5,0}` vs "你好"）；
+    /// 非组词态才对齐到组合字符边界。
+    public static func mirroredSelection(_ selection: ComposerSelection, in text: String) -> ComposerSelection {
+        let range = selection.isMarked
+            ? selection.range
+            : normalizedSelection(selection.range, in: text)
+        return ComposerSelection(range: range, isMarked: selection.isMarked)
+    }
+
+    /// 发送意图的纯函数闸门（PIT-006）：IME 组词态（`isMarked`）一律不可发送/插话/追问，
+    /// 也不可预览提交；UI 据此禁用按钮，`submit()` 另用桥接实时 `isComposing` 兜底。
+    public static func canSend(
+        isEnabled: Bool,
+        isStreaming: Bool,
+        text: String,
+        isSteering: Bool,
+        isMarked: Bool
+    ) -> Bool {
+        isEnabled
+            && !isStreaming
+            && !isSteering
+            && !isMarked
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 流式期间的「插话 / 追问」闸门：与 `canSend` 同口径，组词态一律不可提交。
+    public static func canSteerNow(
+        isEnabled: Bool,
+        isStreaming: Bool,
+        canSteer: Bool,
+        text: String,
+        isSteering: Bool,
+        isMarked: Bool
+    ) -> Bool {
+        isEnabled
+            && isStreaming
+            && canSteer
+            && !isSteering
+            && !isMarked
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// 用 `insertion` 替换选区；只替换选区本身，绝不吞掉其后的正文。
     public static func replace(text: String, selection: NSRange, with insertion: String) -> ComposerEdit {
         let ns = text as NSString
@@ -170,5 +212,36 @@ public enum ComposerCursor {
         case .commandReturn: return .submit
         case .upArrow, .downArrow, .other: return .pass
         }
+    }
+}
+
+/// 程序化聚焦闸门（纯状态，可在单测里钉住）：同一个 focus token 只消费一次；
+/// 禁用态、IME 组词态不抢焦点，令牌留给之后的重试。
+public struct ComposerFocusGate: Equatable, Sendable {
+    /// 聚焦重试预算：25 次尝试 / 24×60ms ≈ 1.44s。旧版 8 次尝试（7×60ms = 420ms）在冷启动窗口变 key、
+    /// 后台激活、关闭 sheet 的退场动画下不够，首屏光标会静默丢失。
+    public static let retryAttemptLimit = 25
+    public static let retryIntervalMilliseconds = 60
+
+    public private(set) var lastHandledToken: UUID?
+
+    public init() {}
+
+    public func wantsFocus(token: UUID?, isEnabled: Bool, hasMarkedText: Bool) -> Bool {
+        guard isEnabled, !hasMarkedText, let token else { return false }
+        return token != lastHandledToken
+    }
+
+    public mutating func markHandled(_ token: UUID?) {
+        guard let token else { return }
+        lastHandledToken = token
+    }
+
+    /// 重试预算耗尽后的令牌去留：只有「窗口已就绪但 makeFirstResponder/becomeFirstResponder 始终失败」
+    /// 才消费令牌（避免迟到抢焦点）；窗口一直没 key/可见（冷启动、后台、sheet 未关）或 IME 组词中
+    /// 保留令牌，等窗口变 key / 下次视图更新再重试。
+    public mutating func finishRetryBudget(token: UUID?, windowWasReady: Bool, hasMarkedText: Bool) {
+        guard windowWasReady, !hasMarkedText else { return }
+        markHandled(token)
     }
 }

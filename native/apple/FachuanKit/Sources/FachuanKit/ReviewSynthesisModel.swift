@@ -2007,9 +2007,12 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
     public var wroteDisk: Bool?
     /// 后端为 `list[dict[str, str]]`（orig/sug），不是字符串数组。
     public var patches: [JSONValue]?
+    /// 写回前旧内容的快照号（`previous_seq`，0 = 本次未产生快照）。
+    /// `.convertFromSnakeCase` 解码后键为 `previousSeq`，CodingKeys 必须写 camelCase。
+    public var previousSeq: Int?
     private enum CodingKeys: String, CodingKey {
         case applied, mode, reason, candidates, how, author, revIds, commentIds, fileUrl,
-             mirrorToCanvas, failedIndex, count, failures, wroteDisk, patches
+             mirrorToCanvas, failedIndex, count, failures, wroteDisk, patches, previousSeq
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -2028,6 +2031,7 @@ public struct DocApplyResponse: Codable, Equatable, Sendable {
         failures = try c.decodeIfPresent([JSONValue].self, forKey: .failures)
         wroteDisk = try c.decodeIfPresent(Bool.self, forKey: .wroteDisk)
         patches = try c.decodeIfPresent([JSONValue].self, forKey: .patches)
+        previousSeq = try c.decodeIfPresent(Int.self, forKey: .previousSeq)
     }
 }
 
@@ -2255,18 +2259,8 @@ public final class SnapshotTimelineController {
         do {
             let list = try await api.fetchSnapshots(DocSnapshotQuery(kind: target.kind, ownerId: target.ownerId, subpath: target.subpath))
             guard gen == generation else { return }
-            var timeline = SnapshotTimelineModel(snapshots: list.items)
-            if let current = state.timeline.currentSeq, list.items.contains(where: { $0.seq == current }) {
-                timeline = SnapshotTimelineModel(
-                    snapshots: list.items,
-                    currentSeq: current,
-                    recoverySeq: state.timeline.recoverySeq,
-                    selectedSeq: state.timeline.selectedSeq,
-                    compare: state.timeline.compare,
-                    lastRestore: state.timeline.lastRestore
-                )
-            }
-            state.timeline = timeline
+            // 写回/刷新后由纯函数推进 currentSeq 并自动选中新版本（见 SnapshotTimelineModel.applyingReload）。
+            state.timeline = state.timeline.applyingReload(list.items)
             state.isLoading = false
         } catch {
             guard gen == generation else { return }
@@ -2390,9 +2384,24 @@ public final class SnapshotTimelineController {
     }
 }
 
+/// 写回响应 + 成功响应的 HTTP 状态。`httpStatus` 只作辅助信息（如回执详情），
+/// 绝不作为成功依据；非 2xx 在 `APIClient` 内已抛 `FachuanAPIError.http`。
+public struct DocApplyHTTPResponse: Equatable, Sendable {
+    public var response: DocApplyResponse
+    public var httpStatus: Int?
+
+    public init(response: DocApplyResponse, httpStatus: Int? = nil) {
+        self.response = response
+        self.httpStatus = httpStatus
+    }
+}
+
 public protocol DocWorkspaceAPI: Sendable {
     func applySpan(_ request: DocApplySpanRequest) async throws -> DocApplyResponse
     func applyBatch(_ request: DocApplyBatchRequest) async throws -> DocApplyResponse
+    /// 成功响应同时带回 HTTP 状态；默认实现回退为 nil（不破坏旧替身/调用方）。
+    func applySpanWithStatus(_ request: DocApplySpanRequest) async throws -> DocApplyHTTPResponse
+    func applyBatchWithStatus(_ request: DocApplyBatchRequest) async throws -> DocApplyHTTPResponse
     func fetchSnapshots(_ query: DocSnapshotQuery) async throws -> DocSnapshotListResponse
     func compare(kind: String, ownerId: Int, subpath: String, seq: Int) async throws -> DocCompareResponse
     func restoreSnapshot(_ request: DocRestoreRequest) async throws -> DocRestoreResponse
@@ -2402,6 +2411,16 @@ public protocol DocWorkspaceAPI: Sendable {
     func fetchPresence(kind: String, ownerId: Int, subpath: String) async throws -> DocPresenceList
     /// 仅真实持有画布且重放成功后由持有方调用；原生只读预览绝不能代发。
     func ackCanvas(fileURL: String) async throws -> CanvasAckResponse
+}
+
+public extension DocWorkspaceAPI {
+    func applySpanWithStatus(_ request: DocApplySpanRequest) async throws -> DocApplyHTTPResponse {
+        DocApplyHTTPResponse(response: try await applySpan(request), httpStatus: nil)
+    }
+
+    func applyBatchWithStatus(_ request: DocApplyBatchRequest) async throws -> DocApplyHTTPResponse {
+        DocApplyHTTPResponse(response: try await applyBatch(request), httpStatus: nil)
+    }
 }
 
 public struct MemorySnapshotResponse: Decodable, Equatable, Sendable {
@@ -2427,10 +2446,22 @@ public struct LiveDocWorkspaceAPI: DocWorkspaceAPI {
         self.client = APIClient(baseURL: baseURL, tokenStore: tokenStore, session: session)
     }
     public func applySpan(_ request: DocApplySpanRequest) async throws -> DocApplyResponse {
-        try await client.post("doc-workspace/apply", body: request)
+        try await applySpanWithStatus(request).response
+    }
+    public func applySpanWithStatus(_ request: DocApplySpanRequest) async throws -> DocApplyHTTPResponse {
+        let result: (value: DocApplyResponse, httpStatus: Int) = try await client.postWithStatus(
+            "doc-workspace/apply", body: request
+        )
+        return DocApplyHTTPResponse(response: result.value, httpStatus: result.httpStatus)
     }
     public func applyBatch(_ request: DocApplyBatchRequest) async throws -> DocApplyResponse {
-        try await client.post("doc-workspace/apply-batch", body: request)
+        try await applyBatchWithStatus(request).response
+    }
+    public func applyBatchWithStatus(_ request: DocApplyBatchRequest) async throws -> DocApplyHTTPResponse {
+        let result: (value: DocApplyResponse, httpStatus: Int) = try await client.postWithStatus(
+            "doc-workspace/apply-batch", body: request
+        )
+        return DocApplyHTTPResponse(response: result.value, httpStatus: result.httpStatus)
     }
     public func fetchSnapshots(_ query: DocSnapshotQuery) async throws -> DocSnapshotListResponse {
         try await client.get("doc-workspace/snapshots", query: query.query)

@@ -286,6 +286,49 @@ final class MessageActionTests: XCTestCase {
         XCTAssertTrue(extended.contains("敏感导出"))
     }
 
+    // MARK: - 复制整段答复（复用导出可见性规则）
+
+    func testClipboardPayloadReusesExporterVisibilityAndPreflight() {
+        let fakeToken = "sk-" + "fake1234567890"
+        let messages = [
+            CopilotMessage(role: .user, content: "请审阅合同"),
+            CopilotMessage(
+                role: .assistant,
+                content: """
+                结论：请核对材料。
+                [已引用文件：示例合同.docx (attachment_id=att-1, subpath="1-一审/示例合同.docx")]
+                """,
+                thinking: "内部思考 token=\(fakeToken)",
+                thinkingDone: true,
+                model: "kimi-2.6"
+            ),
+        ]
+
+        let normal = SessionExporter.clipboardPayload(messages)
+        XCTAssertEqual(normal.preflight.loadedCount, 2)
+        XCTAssertEqual(normal.preflight.completeness, .partial)
+        XCTAssertFalse(normal.requiresSensitiveConfirmation)
+        XCTAssertNil(normal.preflight.sensitivityNotice)
+        XCTAssertEqual(normal.text, SessionExporter.toMarkdown(messages))
+        XCTAssertTrue(normal.text.contains("当前已加载的 2 条消息"))
+        XCTAssertTrue(normal.text.contains("partial"))
+        XCTAssertFalse(normal.text.contains("内部思考"))
+        XCTAssertFalse(normal.text.contains("attachment_id"))
+        XCTAssertFalse(normal.text.contains("1-一审/示例合同.docx"))
+
+        let plain = SessionExporter.clipboardPayload(messages, markdown: false)
+        XCTAssertEqual(plain.text, SessionExporter.toPlainText(messages))
+
+        let sensitiveOptions = SessionExportOptions(includeThinking: true, includeTools: true)
+        let sensitive = SessionExporter.clipboardPayload(messages, options: sensitiveOptions)
+        XCTAssertTrue(sensitive.requiresSensitiveConfirmation)
+        XCTAssertTrue(sensitive.preflight.sensitivityNotice?.contains("请勿外传") == true)
+        XCTAssertEqual(sensitive.text, SessionExporter.toMarkdown(messages, options: sensitiveOptions))
+        XCTAssertTrue(sensitive.text.contains("敏感导出"))
+        XCTAssertTrue(sensitive.text.contains("内部思考"))
+        XCTAssertFalse(sensitive.text.contains(fakeToken))
+    }
+
     // MARK: - 隐私字段不导出
 
     func testExportExcludesPrivacyFieldsAndRedactsToolLines() {
@@ -462,5 +505,88 @@ final class MessageActionTests: XCTestCase {
             hasCopyToNewSession: true
         )
         XCTAssertTrue(userItems.allSatisfy { !$0.isVisible })
+    }
+
+    // MARK: - 导出 v2（JSON DTO / citations / 后缀）
+
+    func testExportFilenameFollowsFormat() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertTrue(SessionExporter.filename([], now: now).hasSuffix(".md"))
+        XCTAssertTrue(SessionExporter.filename([], format: .markdown, now: now).hasSuffix(".md"))
+        XCTAssertTrue(SessionExporter.filename([], format: .plainText, now: now).hasSuffix(".txt"))
+        XCTAssertTrue(SessionExporter.filename([], format: .json, now: now).hasSuffix(".json"))
+    }
+
+    func testExportAndCopyIncludeCitations() {
+        let citation = Citation(citeNo: 1, kind: "contract", name: "示例合同.docx", page: 3, clause: "3", text: "示例节选不应进入正文")
+        let assistant = CopilotMessage(role: .assistant, content: "结论是有效的[K1]。", citations: [citation])
+        let md = SessionExporter.toMarkdown([assistant])
+        XCTAssertTrue(md.contains("**来源：**"))
+        XCTAssertTrue(md.contains("[K1] 合同 · 示例合同.docx · 第 3 条"))
+        XCTAssertFalse(md.contains("示例节选不应进入正文"), "来源列表不默认带节选原文")
+        let plain = SessionExporter.toPlainText([assistant])
+        XCTAssertTrue(plain.contains("来源："))
+        XCTAssertTrue(plain.contains("[K1] 合同 · 示例合同.docx · 第 3 条"))
+        XCTAssertFalse(plain.contains("**来源：**"))
+        let excluded = SessionExporter.toMarkdown([assistant], options: SessionExportOptions(includeCitations: false))
+        XCTAssertFalse(excluded.contains("**来源：**"))
+        let copied = SessionExporter.messageCopyText(assistant, markdown: true)
+        XCTAssertTrue(copied.contains("结论是有效的[K1]。"))
+        XCTAssertTrue(copied.contains("[K1] 合同 · 示例合同.docx · 第 3 条"))
+        let noCitations = CopilotMessage(role: .assistant, content: "无来源正文")
+        XCTAssertEqual(SessionExporter.messageCopyText(noCitations, markdown: true), "无来源正文")
+        let conflicted = CopilotMessage(role: .assistant, content: "有冲突[K1]。", citations: [
+            Citation(citeNo: 1, kind: "file", name: "甲材料.docx"),
+            Citation(citeNo: 1, kind: "file", name: "乙材料.docx"),
+        ])
+        XCTAssertTrue(SessionExporter.toPlainText([conflicted]).contains("[K1] 来源冲突"))
+    }
+
+    func testExportJSONDTOModeWhitelistAndVersion() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let secret = "secret-value" // pragma: allowlist secret
+        let user = CopilotMessage(role: .user, content: "帮我看看合同 token=\(secret)")
+        let assistant = CopilotMessage(
+            role: .assistant,
+            content: "结论是有效的[K1]。",
+            createdAt: now,
+            truncated: true,
+            thinking: "内部思考",
+            agentKind: "pi",
+            model: "kimi-2.6",
+            citations: [Citation(citeNo: 1, kind: "contract", refId: 99, name: "示例合同.docx", page: 3, clause: "3", chunkId: 88, text: "示例节选内容", keywords: ["示例"])],
+            finishReason: "ok"
+        )
+        let fullText = SessionExporter.toJSON(
+            [user, assistant],
+            mode: .full,
+            options: SessionExportOptions(includeThinking: true),
+            now: now
+        )
+        XCTAssertFalse(fullText.contains(secret))
+        XCTAssertFalse(fullText.contains("refId"))
+        XCTAssertFalse(fullText.contains("chunkId"))
+        XCTAssertFalse(fullText.contains("keywords"))
+        let full = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(fullText.utf8)) as? [String: Any])
+        XCTAssertEqual(full["version"] as? String, "2.0")
+        XCTAssertEqual(full["source"] as? String, "apple-macos")
+        XCTAssertNotNil(full["exportedAt"] as? String)
+        XCTAssertEqual(full["completeness"] as? String, "partial")
+        let messages = try XCTUnwrap(full["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.count, 2)
+        let reply = messages[1]
+        XCTAssertEqual(reply["model"] as? String, "kimi-2.6")
+        XCTAssertEqual(reply["truncated"] as? Bool, true)
+        XCTAssertEqual(reply["thinking"] as? String, "内部思考")
+        let cites = try XCTUnwrap(reply["citations"] as? [[String: Any]])
+        XCTAssertEqual(cites.first?["citeNo"] as? Int, 1)
+        XCTAssertEqual(cites.first?["name"] as? String, "示例合同.docx")
+        XCTAssertNil(cites.first?["refId"])
+
+        let simpleText = SessionExporter.toJSON([assistant], mode: .simple, now: now)
+        let simple = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(simpleText.utf8)) as? [String: Any])
+        let simpleMessages = try XCTUnwrap(simple["messages"] as? [[String: Any]])
+        XCTAssertEqual(Set(simpleMessages[0].keys), Set(["role", "content"]))
+        XCTAssertEqual(simple["version"] as? String, "2.0")
     }
 }

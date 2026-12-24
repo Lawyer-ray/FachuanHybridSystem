@@ -1,6 +1,7 @@
 import CoreSpotlight
 import SwiftUI
 import FachuanKit
+import FachuanKitUI
 #if os(macOS)
 import AppKit
 #endif
@@ -18,27 +19,30 @@ struct FachuanApp: App {
 
     init() {
         let settings = SettingsStore()
+        let model = AppModel(settings: settings)
         _settings = State(initialValue: settings)
-        _model = State(initialValue: AppModel(settings: settings))
+        _model = State(initialValue: model)
         NotificationCenterBridge.installSystemDelegate()
+        OpenEventBridge.shared.register(model: model)
     }
 
     @SceneBuilder
     var body: some Scene {
         #if os(macOS)
         mainWindow
-            .commands { FachuanCommands() }
+            .commands { FachuanCommands(settings: settings) }
 
         WindowGroup("独立办案窗口", id: "secondary-bot") {
             AppRootView(settings: settings, model: model, isSecondaryWindow: true)
                 .frame(minWidth: 900, minHeight: 600)
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
+        .commands { FachuanCommands(settings: settings) }
 
-        Settings { SettingsView(settings: settings, model: model) }
+        Settings { SettingsView(settings: settings, model: model).fachuanTextScale(settings.textScale) }
 
         MenuBarExtra {
-            FachuanMenuBarView(model: model)
+            FachuanMenuBarView(model: model).fachuanTextScale(settings.textScale)
         } label: {
             MenuBarIconLabel(model: model)
         }
@@ -52,7 +56,7 @@ struct FachuanApp: App {
 
     #if os(macOS)
     private var mainWindow: some Scene {
-        let windows = WindowGroup {
+        let windows = WindowGroup("法穿", id: "main") {
             AppRootView(settings: settings, model: model)
                 .frame(minWidth: 900, minHeight: 600)
         }
@@ -88,6 +92,7 @@ private struct AppRootView: View {
     @Bindable var settings: SettingsStore
     let model: AppModel
     var isSecondaryWindow: Bool = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
 
@@ -98,28 +103,32 @@ private struct AppRootView: View {
 
     var body: some View {
         Group {
-            #if os(macOS)
-            macOSTabs
-                .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
-                .focusedSceneValue(\.fachuanSwitchTab) { isBot in
-                    selectedTab = isBot ? .bot : .web
-                    if !isBot { hasOpenedWeb = true }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
-                    guard !isSecondaryWindow,
-                          let raw = note.userInfo?["tab"] as? String else { return }
-                    let isBot = raw == "bot"
-                    selectedTab = isBot ? .bot : .web
-                    if !isBot { hasOpenedWeb = true }
-                }
-            #else
-            iOSTabs
-                .preferredColorScheme(Self.preferredScheme(settings.appearance))
-            #endif
+            if let issue = model.startupConfigurationIssue {
+                // fail-closed：启动配置非法时不进入 Bot/Web 标签（不创建网络/WebView）。
+                StartupConfigurationErrorView(model: model, issue: issue)
+            } else {
+                #if os(macOS)
+                macOSTabs
+                    .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
+                    .focusedSceneValue(\.fachuanSwitchTab) { isBot in
+                        selectedTab = isBot ? .bot : .web
+                        if !isBot { hasOpenedWeb = true }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
+                        guard !isSecondaryWindow,
+                              let raw = note.userInfo?["tab"] as? String else { return }
+                        let isBot = raw == "bot"
+                        selectedTab = isBot ? .bot : .web
+                        if !isBot { hasOpenedWeb = true }
+                    }
+                #else
+                iOSTabs
+                    .preferredColorScheme(Self.preferredScheme(settings.appearance))
+                #endif
+            }
         }
-        .onOpenURL { url in
-            model.handleOpenURL(url)
-        }
+        .overlay { privacyShieldOverlay }
+        .fachuanTextScale(settings.textScale)
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
             model.handleSpotlightActivity(activity)
         }
@@ -160,6 +169,14 @@ private struct AppRootView: View {
             guard id != nil, !isSecondaryWindow else { return }
             selectedTab = .bot
         }
+        .alert("部分附件未添加", isPresented: Binding(
+            get: { model.attachmentRejectionNotice != nil },
+            set: { if !$0 { model.attachmentRejectionNotice = nil } }
+        )) {
+            Button("好", role: .cancel) { model.attachmentRejectionNotice = nil }
+        } message: {
+            Text(model.attachmentRejectionNotice ?? "")
+        }
         .task {
             model.applyAppearance()
             #if os(macOS)
@@ -172,10 +189,13 @@ private struct AppRootView: View {
             NotificationCenterBridge.installTapHandler { [model] userInfo in
                 model.handleNotificationTap(userInfo: userInfo)
             }
-            await model.restore()
+            if model.startupConfigurationIssue == nil {
+                await model.restore()
+            }
             #if DEBUG
             // 仅调试：本地验收免手输（FACHUAN_DEV_LOGIN=user:pass）
-            if model.user == nil,
+            if model.startupConfigurationIssue == nil,
+               model.user == nil,
                let raw = ProcessInfo.processInfo.environment["FACHUAN_DEV_LOGIN"],
                let colon = raw.firstIndex(of: ":") {
                 let user = String(raw[..<colon])
@@ -201,28 +221,64 @@ private struct AppRootView: View {
         }, isActive: selectedTab == .bot, isSecondaryWindow: isSecondaryWindow)
     }
 
-    @ViewBuilder
     private var webTab: some View {
-        if model.needsAccessVerification {
-            AccessVerificationView(
-                site: model.apiURL,
-                dataStore: model.webDataStore,
-                session: model.session
-            ) {
-                model.needsAccessVerification = false
-                model.loginError = nil
-                if returnToLogin { selectedTab = .bot }
-                returnToLogin = false
+        Group {
+            if let apiURL = model.apiURL {
+                if model.needsAccessVerification {
+                    AccessVerificationView(
+                        site: apiURL,
+                        dataStore: model.webDataStore,
+                        session: model.session
+                    ) {
+                        model.needsAccessVerification = false
+                        model.loginError = nil
+                        if returnToLogin { selectedTab = .bot }
+                        returnToLogin = false
+                    }
+                } else {
+                    webContent(apiURL: apiURL)
+                }
+            } else {
+                StartupConfigurationErrorView(model: model, issue: model.startupConfigurationIssue ?? .malformed)
             }
-        } else {
-            webContent
+        }
+        // 账号交接时 AppModel 轮换 webDataStore；NSViewRepresentable 的 updateNSView 不会因 store 变化重建 WKWebView，
+        // 用代次做 .id 强制销毁旧 WebView（旧账号页面一并消失）并新建带新 store 的实例。
+        .id(model.webDataStoreGeneration)
+    }
+
+    /// 隐私遮罩挂在根层：同时覆盖 Bot / Web / 认证页与 secondary-bot 窗口；
+    /// 状态源仍是 BiometricLockController + 系统锁（含睡眠/快速用户切换）。
+    @ViewBuilder
+    private var privacyShieldOverlay: some View {
+        let state = model.biometricLock.shieldState(
+            accountID: model.monitorAccountID ?? "",
+            sceneShielded: shouldShowPrivacyShield,
+            deviceLocked: model.isMacScreenLocked
+        )
+        if state.isShielded {
+            PrivacyShieldView(state: state) {
+                if state.unlockPrompt == .manualSignIn {
+                    Task { await model.logout() }
+                } else {
+                    Task { await model.biometricLock.unlock() }
+                }
+            }
         }
     }
 
-    private var webContent: some View {
+    private var shouldShowPrivacyShield: Bool {
+        #if os(macOS)
+        return model.isMacScreenLocked || (model.settings.lockOnInactive && scenePhase != .active)
+        #else
+        return scenePhase != .active
+        #endif
+    }
+
+    private func webContent(apiURL: URL) -> some View {
         WebTabView(
             url: model.webURL,
-            apiBaseURL: model.apiURL,
+            apiBaseURL: apiURL,
             dataStore: model.webDataStore,
             onAccessRequired: { model.needsAccessVerification = true },
             tokens: model.tokens,
@@ -255,21 +311,43 @@ private struct AppRootView: View {
             // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
             ToolbarItem(placement: .primaryAction) { Spacer() }
             ToolbarItem(placement: .primaryAction) {
-                Picker("视图切换", selection: $selectedTab) {
-                    Text("Bot").tag(AppTab.bot)
-                    Text("Web").tag(AppTab.web)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 104)
-                .help("切换 Bot / Web")
+                tabSwitcher
             }
         }
         .onChange(of: selectedTab) { _, tab in
-            if tab == .web { hasOpenedWeb = true }
-            // 隐藏的一方可能还握着第一响应者（如 WebView 里的输入框），切页时主动让出焦点。
-            NSApp.keyWindow?.makeFirstResponder(nil)
+            if tab == .web {
+                hasOpenedWeb = true
+                // 只在离开 Bot 时让出焦点：隐藏的 WebView 不应继续握着第一响应者。
+                // 切回 Bot 由 BotTabView.isActive → focusComposerTrigger 显式令牌异步拉回 Composer。
+                NSApp.keyWindow?.makeFirstResponder(nil)
+            }
         }
+    }
+
+    /// Bot / Web 是「标签导航」而非值选择：macOS 27 上用 `.tabs`（VoiceOver 读作 tabs），
+    /// 旧 SDK 或 macOS 14–26 退回 `.segmented`。`.tabs` 符号只在 macOS 27 SDK 存在，
+    /// 故需 `#if compiler(>=6.4)`（Xcode 27 工具链）+ `if #available(macOS 27.0, *)` 双闸。
+    @ViewBuilder
+    private var tabSwitcher: some View {
+        #if compiler(>=6.4)
+        if #available(macOS 27.0, *) {
+            tabSwitcherPicker.pickerStyle(.tabs)
+        } else {
+            tabSwitcherPicker.pickerStyle(.segmented)
+        }
+        #else
+        tabSwitcherPicker.pickerStyle(.segmented)
+        #endif
+    }
+
+    private var tabSwitcherPicker: some View {
+        Picker("视图切换", selection: $selectedTab) {
+            Text("Bot").tag(AppTab.bot)
+            Text("Web").tag(AppTab.web)
+        }
+        .labelsHidden()
+        .frame(width: 104)
+        .help("切换 Bot / Web")
     }
 
     private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
@@ -299,28 +377,71 @@ private struct AppRootView: View {
     #endif
 }
 
-#if os(macOS)
-private struct MenuBarIconLabel: View {
-    @Bindable var model: AppModel
+/// 启动配置非法（fail-closed）：不创建网络/钥匙串依赖，只显示原因与设置入口。
+private struct StartupConfigurationErrorView: View {
+    let model: AppModel
+    let issue: DeploymentURLIssue
+    #if os(iOS)
+    @State private var showSettings = false
+    #endif
 
-    private var badgeCount: Int {
-        let pending = model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0
-        var runningIDs = model.store?.activeStreamingSessionIDs ?? []
-        if let monitor = model.taskMonitor {
+    var body: some View {
+        ContentUnavailableView {
+            Label("服务器地址配置无效", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text("应用已停止联网：\(issue.message)\n请在设置 → 连接中修正 API 地址，然后重新启动应用。")
+        } actions: {
+            #if os(macOS)
+            SettingsLink {
+                Text("打开设置…")
+            }
+            #else
+            Button("打开设置…") { showSettings = true }
+                .sheet(isPresented: $showSettings) {
+                    iOSSettingsView(settings: model.settings, model: model)
+                }
+            #endif
+        }
+    }
+}
+
+#if os(macOS)
+extension AppModel {
+    /// 菜单栏图标与速问面板共用的角标状态：待批（已验证归属且未过期的审批/提问）
+    /// + 运行中（活跃流式会话与已核实的运行中任务，按会话去重）。
+    var menuBarBadgeState: MenuBarBadgeState {
+        let pending = taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0
+        var runningIDs = store?.activeStreamingSessionIDs ?? []
+        if let monitor = taskMonitor {
             for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
                 if !task.sessionId.isEmpty { runningIDs.insert(task.sessionId) }
             }
         }
-        return pending + runningIDs.count
+        return MenuBarBadgeState(pending: pending, running: runningIDs.count)
     }
+}
+
+/// 菜单栏图标只交 SF Symbols 模板图（深浅色 / 选中态 / 非活跃显示器变暗由系统着色，别放 `Brand.xcassets` 彩色图）。
+/// 待批与运行中在图标上分开，数字是两者总数，明细在悬停与 VoiceOver 共用的 `summary` 里。
+private struct MenuBarIconLabel: View {
+    @Bindable var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        let state = model.menuBarBadgeState
         HStack(spacing: 3) {
-            Image(systemName: badgeCount > 0 ? "bubble.left.and.exclamationmark.bubble.right.fill" : "bubble.left.and.bubble.right")
-            if badgeCount > 0 {
-                Text("\(badgeCount)")
+            Image(systemName: state.symbolName)
+                .symbolRenderingMode(.monochrome)
+            if let countText = state.countText {
+                Text(countText)
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
             }
+        }
+        .help(state.summary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(state.summary))
+        .task {
+            OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
         }
     }
 }
@@ -331,19 +452,8 @@ private struct FachuanMenuBarView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var quickText = ""
 
-    private var pendingCount: Int {
-        model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0
-    }
-
-    private var runningCount: Int {
-        var ids = model.store?.activeStreamingSessionIDs ?? []
-        if let monitor = model.taskMonitor {
-            for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
-                if !task.sessionId.isEmpty { ids.insert(task.sessionId) }
-            }
-        }
-        return ids.count
-    }
+    /// 与菜单栏图标同一份计数（见 `AppModel.menuBarBadgeState`），不在面板里重算。
+    private var badge: MenuBarBadgeState { model.menuBarBadgeState }
 
     private var canDirectSend: Bool {
         guard let store = model.store else { return false }
@@ -356,19 +466,34 @@ private struct FachuanMenuBarView: View {
             && store.runStatus?.blocksSend != true
     }
 
+    /// 主窗只允许 1 个：先在 NSApp.windows 里找已有主窗（含已关闭但仍在列表里的隐藏窗），
+    /// 一个都没有才让 SwiftUI 新建；避免 WindowGroup 的 openWindow 直接开成第 2 个主窗。
+    private func showMainWindow() {
+        if let window = NSApp.windows.first(where: {
+            $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
+        }) {
+            // makeKeyAndOrderFront 不会把最小化到 Dock 的窗口还原，先 deminiaturize 再置前。
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+        NSApp.activate()
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("法穿SI Copilot")
                     .font(.headline)
                 Spacer()
-                if pendingCount > 0 {
-                    Text("\(pendingCount) 待批")
+                if badge.pending > 0 {
+                    Text("\(badge.pending) 待批")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
-                if runningCount > 0 {
-                    Text("\(runningCount) 运行中")
+                if badge.running > 0 {
+                    Text("\(badge.running) 运行中")
                         .font(.caption)
                         .foregroundStyle(.blue)
                 }
@@ -401,7 +526,7 @@ private struct FachuanMenuBarView: View {
                         store.setDraftText(trimmed, for: store.draftOwner)
                         quickText = ""
                         model.requestedTab = (UUID(), true)
-                        NSApp.activate(ignoringOtherApps: true)
+                        showMainWindow()
                     }
                     .controlSize(.small)
                     .disabled(quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -414,7 +539,7 @@ private struct FachuanMenuBarView: View {
                         store.submit(store.intent())
                         quickText = ""
                         model.requestedTab = (UUID(), true)
-                        NSApp.activate(ignoringOtherApps: true)
+                        showMainWindow()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -426,13 +551,13 @@ private struct FachuanMenuBarView: View {
                 Button("打开任务中心") {
                     model.requestedTab = (UUID(), true)
                     model.requestedOpenTaskCenter = UUID()
-                    NSApp.activate(ignoringOtherApps: true)
+                    showMainWindow()
                 }
                 .buttonStyle(.plain)
 
                 Button("新建独立办案窗口") {
                     openWindow(id: "secondary-bot")
-                    NSApp.activate(ignoringOtherApps: true)
+                    NSApp.activate()
                 }
                 .buttonStyle(.plain)
             }
@@ -441,7 +566,7 @@ private struct FachuanMenuBarView: View {
 
             HStack {
                 Button("显示主窗口") {
-                    NSApp.activate(ignoringOtherApps: true)
+                    showMainWindow()
                 }
                 .controlSize(.small)
                 Spacer()

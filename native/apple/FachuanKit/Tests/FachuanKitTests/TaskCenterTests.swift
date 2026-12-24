@@ -617,7 +617,177 @@ final class TaskCenterTests: XCTestCase {
 
         let failed = TaskCenterModel.cancelFeedback(for: .failed(message: "请求超时"))
         XCTAssertTrue(failed.text.contains("取消请求失败：请求超时"))
-        XCTAssertTrue(failed.text.contains("重新同步"))
+        XCTAssertTrue(failed.text.contains("「重新同步」"))
         XCTAssertFalse(failed.isSettled)
+        XCTAssertTrue(failed.needsResync)
+        XCTAssertFalse(cancelled.needsResync)
+        XCTAssertFalse(notCancelled.needsResync)
+        XCTAssertFalse(runningUnsupported.needsResync)
+
+        // 回执 message 自带句号时不得拼出双句号。
+        let punctuated = TaskCenterModel.cancelFeedback(for: .failed(message: "取消请求正在处理中。"))
+        XCTAssertFalse(punctuated.text.contains("。。"))
+        XCTAssertTrue(punctuated.text.contains("取消请求失败：取消请求正在处理中。请点「重新同步」确认任务状态。"))
+    }
+
+    // MARK: 9. 运行中锁提示按结构化状态判断（不比较展示文案）
+
+    func testRunningLockHintUsesStructuredStateNotStatusText() {
+        let runningTask = TaskItem(
+            sessionId: "task-run",
+            taskId: "job-run",
+            title: "整理证据目录",
+            state: .running,
+            updatedAt: "2026-12-20T10:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let queuedTask = TaskItem(
+            sessionId: "task-queued",
+            taskId: "job-queued",
+            title: "排队任务",
+            state: .queued,
+            updatedAt: "2026-12-20T11:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let unverifiedTask = TaskItem(
+            sessionId: "task-unverified",
+            taskId: "job-unverified",
+            title: "状态不可用任务",
+            state: .running,
+            updatedAt: "2026-12-20T12:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件"),
+            verification: .unavailable
+        )
+        let model = TaskCenterModel(
+            tasks: [runningTask, queuedTask, unverifiedTask],
+            pendingEntries: [],
+            backgroundById: [
+                "chat-1": BackgroundOut(
+                    sessionId: "chat-1",
+                    items: [
+                        BackgroundItem(kind: "task", id: "bg-task", label: "独立后台任务", status: "running", agent: "pi", startedAt: "2026-12-20T09:30:00Z"),
+                        BackgroundItem(kind: "turn", id: "turn-1", label: "在线聊天轮次", status: "running", agent: "pi", startedAt: "2026-12-20T09:20:00Z"),
+                    ],
+                    running: 2
+                ),
+            ]
+        )
+        let byId = Dictionary(uniqueKeysWithValues: model.entries(in: .running, caseId: nil).map { ($0.id, $0) })
+
+        // 运行中的独立任务：statusTone == .running → 提示运行中不支持强停。
+        XCTAssertEqual(byId["task|task-run"]?.statusText, "运行中")
+        XCTAssertEqual(byId["task|task-run"]?.showsRunningLockHint, true)
+        // 排队中的独立任务（同属 running 分类，tone 为 pending）→ 不提示。
+        XCTAssertEqual(byId["task|task-queued"]?.showsRunningLockHint, false)
+        // 状态不可用（tone 已降级为 muted）→ 不提示，也不冒充运行中。
+        XCTAssertEqual(byId["task|task-unverified"]?.showsRunningLockHint, false)
+        // /background 的 kind=task 运行中项同样是独立任务 → 提示；kind=turn 不是。
+        XCTAssertEqual(byId["background|chat-1|task|bg-task"]?.showsRunningLockHint, true)
+        XCTAssertEqual(byId["background|chat-1|turn|turn-1"]?.showsRunningLockHint, false)
+
+        // 回归：展示文案被改写为「评审中…」但 tone 仍为 running 时，锁提示仍在
+        // （旧实现比较 statusText == "运行中" 会静默消失）。
+        let renamed = TaskCenterEntry(
+            id: "task|renamed",
+            kind: .standaloneTask,
+            category: .running,
+            scopeText: "",
+            caseId: nil,
+            title: "改名任务",
+            typeText: "独立任务",
+            updatedAt: nil,
+            statusText: "评审中…",
+            statusTone: .running,
+            nextStepText: "",
+            failureReason: nil,
+            sessionId: "renamed",
+            isFailed: false,
+            supportsCancel: false,
+            requiresResync: false,
+            sortPriority: 0,
+            sortTimestamp: "",
+            sortSequence: 0
+        )
+        XCTAssertTrue(renamed.showsRunningLockHint)
+    }
+
+    // MARK: 10. W31-03 取消回执合并谓词 / 空态动作（栈上追加，保留 MARK 9）
+
+    func testTaskCenterResyncPredicateCombinesEntryAndFeedback() {
+        let queuedTask = TaskItem(
+            sessionId: "task-b",
+            taskId: "job-b",
+            title: "排队任务",
+            state: .queued,
+            updatedAt: "2026-12-20T11:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let failedTask = TaskItem(
+            sessionId: "task-c",
+            taskId: "job-c",
+            title: "批量生成回款提醒",
+            state: .failed,
+            taskError: "源材料不可读",
+            taskFinishedAt: "2026-12-20T09:00:00Z",
+            updatedAt: "2026-12-20T09:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件")
+        )
+        let model = TaskCenterModel(tasks: [queuedTask, failedTask])
+        guard let queued = model.entries(in: .running).first(where: { $0.supportsCancel }),
+              let failed = model.entries(in: .ended).first else {
+            return XCTFail("应能定位排队任务与失败任务")
+        }
+
+        XCTAssertFalse(queued.showsResyncAction)
+        XCTAssertFalse(queued.showsResyncAction(feedback: nil))
+        let failedFeedback = TaskCenterModel.cancelFeedback(for: .failed(message: "请求超时"))
+        XCTAssertTrue(failedFeedback.needsResync)
+        XCTAssertTrue(queued.showsResyncAction(feedback: failedFeedback))
+
+        let settledOutcomes: [TaskCancelOutcome] = [
+            .cancelled,
+            .notCancelled(message: "任务已结束，无需取消。"),
+            .runningUnsupported(message: "任务已开始，暂不支持中止。"),
+        ]
+        for outcome in settledOutcomes {
+            let feedback = TaskCenterModel.cancelFeedback(for: outcome)
+            XCTAssertTrue(feedback.isSettled)
+            XCTAssertFalse(feedback.needsResync)
+            XCTAssertFalse(queued.showsResyncAction(feedback: feedback))
+        }
+
+        XCTAssertTrue(failed.showsResyncAction)
+        XCTAssertTrue(failed.showsResyncAction(feedback: nil))
+    }
+
+    func testTaskCenterEmptyStateActionOffersResyncOrClearCaseFilter() {
+        let queuedCase12 = TaskItem(
+            sessionId: "case12-task",
+            title: "案件 12 排队任务",
+            state: .queued,
+            updatedAt: "2026-12-20T10:00:00Z",
+            scope: SessionScope(kind: .caseGroup, refId: 12, title: "示例案件A")
+        )
+        let model = TaskCenterModel(tasks: [queuedCase12])
+
+        XCTAssertEqual(model.emptyStateAction(for: .pending), .resync)
+        XCTAssertEqual(model.emptyStateAction(for: .pending, caseId: nil), .resync)
+        XCTAssertEqual(model.emptyStateAction(for: .running, caseId: 99), .clearCaseFilter)
+        XCTAssertEqual(model.emptyStateAction(for: .running, caseId: 12), .resync)
+        XCTAssertEqual(model.emptyStateAction(for: .ended, caseId: 12), .resync)
+        XCTAssertEqual(model.emptyStateAction(for: .ended, caseId: 99), .resync)
+        XCTAssertEqual(TaskCenterEmptyAction.resync.title, "重新同步")
+        XCTAssertEqual(TaskCenterEmptyAction.clearCaseFilter.title, "查看全部案件")
+    }
+
+    func testWeChatIntakeSummaryTextNeverClaimsLoadedAsTotal() {
+        // 服务端 total 已知：报「共 N 条」，并说明只加载了最近 M 条。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: 300), "共 300 条 · 已加载最近 20 条")
+        // 刚好全量：不啰嗦「已加载」。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 3, total: 3), "共 3 条")
+        // total 未知（旧调用方 / 未加载）：只说「已加载最近 N 条」，不冒充总数。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: nil), "已加载最近 20 条")
+        // 漂移保护：total < loaded（两次查询不同源）时退回「已加载」。
+        XCTAssertEqual(TaskCenterModel.wechatIntakeSummaryText(loaded: 20, total: 5), "已加载最近 20 条")
     }
 }

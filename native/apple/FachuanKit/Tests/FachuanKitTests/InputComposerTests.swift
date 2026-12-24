@@ -1,4 +1,7 @@
 import XCTest
+#if os(macOS)
+import AppKit
+#endif
 @testable import FachuanKit
 @testable import FachuanKitUI
 
@@ -148,5 +151,121 @@ final class InputComposerTests: XCTestCase {
             MentionMenuStatus.offline(query: "证据").notice,
         ]
         XCTAssertEqual(Set(notices.compactMap { $0 }).count, 3, "空结果/无权限/离线必须给不同提示")
+    }
+
+    // MARK: - PIT-006 组词防护（PR-6）
+
+    func testMirroredSelectionKeepsMarkedRangeOutOfBindingBounds() {
+        // 组词期 binding 仍是已提交文本「你好」（UTF-16 len 2），原生选区含 marked「shi」= {5,0}。
+        let text = "你好"
+        let marked = ComposerSelection(location: 5, length: 0, isMarked: true)
+        XCTAssertEqual(ComposerCursor.mirroredSelection(marked, in: text), marked, "组词态不拿旧 binding 归一组词选区")
+        XCTAssertNil(ComposerCursor.token(text: text, selection: ComposerCursor.mirroredSelection(marked, in: text)))
+
+        let committed = ComposerSelection(location: 5, length: 0, isMarked: false)
+        XCTAssertEqual(
+            ComposerCursor.mirroredSelection(committed, in: text),
+            ComposerSelection(location: 2, length: 0),
+            "非组词态仍 clamp 到 binding 长度并回到组合字符边界"
+        )
+    }
+
+    /// W20-04 补口 ③：组词态（isMarked）必须同时挡住 canSend 与 canSteerNow，
+    /// 避免「已有草稿文本 + 正在输入候选」时点发送/插话提交半成品。
+    func testSendGateBlocksWhileMarkedTextComposing() {
+        // 组词中：binding 里已有上一句「你好」，但 marked=false 才允许发送。
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: "你好", isSteering: false, isMarked: true
+        ))
+        XCTAssertTrue(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: "你好", isSteering: false, isMarked: false
+        ))
+        // 其余既有门禁不被本补丁放松。
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: " \n ", isSteering: false, isMarked: false
+        ), "纯空白不可发送")
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: false, isStreaming: false, text: "你好", isSteering: false, isMarked: false
+        ))
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: true, text: "你好", isSteering: false, isMarked: false
+        ), "流式期间走插话而不是发送")
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: "你好", isSteering: true, isMarked: false
+        ))
+
+        XCTAssertFalse(ComposerCursor.canSteerNow(
+            isEnabled: true, isStreaming: true, canSteer: true, text: "你好", isSteering: false, isMarked: true
+        ))
+        XCTAssertTrue(ComposerCursor.canSteerNow(
+            isEnabled: true, isStreaming: true, canSteer: true, text: "你好", isSteering: false, isMarked: false
+        ))
+        XCTAssertFalse(ComposerCursor.canSteerNow(
+            isEnabled: true, isStreaming: true, canSteer: false, text: "你好", isSteering: false, isMarked: false
+        ))
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testEditorBridgeIsComposingTracksMarkedText() {
+        let bridge = ComposerEditorBridge()
+        XCTAssertFalse(bridge.isComposing, "未绑定编辑器时不认为在组词")
+        let textView = NSTextView()
+        bridge.textView = textView
+        XCTAssertFalse(bridge.isComposing)
+        XCTAssertTrue(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: "你好", isSteering: false, isMarked: bridge.isComposing
+        ))
+        textView.setMarkedText("候補", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(bridge.isComposing, "marked text 存在即组词中")
+        XCTAssertTrue(textView.hasMarkedText())
+        XCTAssertFalse(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: "你好候補", isSteering: false, isMarked: bridge.isComposing
+        ), "原生 hasMarkedText 为真时发送门必须关闭")
+        textView.insertText("候补", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(bridge.isComposing, "提交候选后退出组词态")
+        XCTAssertTrue(ComposerCursor.canSend(
+            isEnabled: true, isStreaming: false, text: textView.string, isSteering: false, isMarked: bridge.isComposing
+        ), "提交候选后恢复可发送")
+    }
+    #endif
+
+    // MARK: - W24-01 Composer 显式 focus token
+
+    func testComposerFocusGateConsumesEachTokenOnceAndRespectsGuards() {
+        var gate = ComposerFocusGate()
+        let first = UUID()
+        let second = UUID()
+
+        XCTAssertFalse(gate.wantsFocus(token: nil, isEnabled: true, hasMarkedText: false), "无令牌不抢焦点")
+        XCTAssertTrue(gate.wantsFocus(token: first, isEnabled: true, hasMarkedText: false))
+        XCTAssertFalse(gate.wantsFocus(token: first, isEnabled: false, hasMarkedText: false), "禁用态不抢")
+        XCTAssertFalse(gate.wantsFocus(token: first, isEnabled: true, hasMarkedText: true), "IME 组词态不抢")
+        gate.markHandled(first)
+        XCTAssertFalse(gate.wantsFocus(token: first, isEnabled: true, hasMarkedText: false), "同一令牌只消费一次")
+        XCTAssertTrue(gate.wantsFocus(token: second, isEnabled: true, hasMarkedText: false), "新令牌重新触发")
+        gate.markHandled(nil)
+        XCTAssertEqual(gate.lastHandledToken, first, "nil 令牌不覆盖已消费令牌")
+    }
+
+    func testComposerFocusRetryBudgetCoversColdStartAndKeepsTokenWhenWindowNotReady() {
+        // 回归钉：旧 8×60ms≈420ms 不够冷启动窗口成为 key / sheet 退场；预算必须 ≥ 1.5s。
+        XCTAssertGreaterThanOrEqual(
+            ComposerFocusGate.retryAttemptLimit * ComposerFocusGate.retryIntervalMilliseconds,
+            1500,
+            "聚焦重试预算应覆盖冷启动窗口成为 key（≥1.5s）"
+        )
+
+        var gate = ComposerFocusGate()
+        let token = UUID()
+        // 窗口一直没 key（冷启动/后台/sheet 未关）：不消费令牌，留给窗口变 key 后重试。
+        gate.finishRetryBudget(token: token, windowWasReady: false, hasMarkedText: false)
+        XCTAssertTrue(gate.wantsFocus(token: token, isEnabled: true, hasMarkedText: false), "窗口未就绪不消费令牌")
+        // IME 组词中：即使窗口已 key 也不消费，组词结束后还能再试。
+        gate.finishRetryBudget(token: token, windowWasReady: true, hasMarkedText: true)
+        XCTAssertTrue(gate.wantsFocus(token: token, isEnabled: true, hasMarkedText: false), "组词态不消费令牌")
+        // 窗口已 key 但 makeFirstResponder 始终失败：消费令牌，避免迟到抢焦点。
+        gate.finishRetryBudget(token: token, windowWasReady: true, hasMarkedText: false)
+        XCTAssertFalse(gate.wantsFocus(token: token, isEnabled: true, hasMarkedText: false), "窗口就绪但失败应消费令牌")
     }
 }

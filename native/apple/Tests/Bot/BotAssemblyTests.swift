@@ -13,6 +13,9 @@ private actor FixtureAuth: AppAuthentication {
     private var paused: CheckedContinuation<Void, Never>?
     private var unavailable = false
     var isPaused: Bool { paused != nil }
+    private var restoreCalls = 0
+    private var loginCalls = 0
+    var calls: (restore: Int, login: Int) { (restoreCalls, loginCalls) }
     func pauseNextRestore() { hold = true }
     func failNextRestore() { unavailable = true }
     func release() { paused?.resume(); paused = nil }
@@ -27,10 +30,12 @@ private actor FixtureAuth: AppAuthentication {
         return pair
     }
     func login(username: String, password: String) throws -> LawyerUser {
+        loginCalls += 1
         save(tokens: TokenPair(access: username, refresh: UUID().uuidString))
         return user(username)
     }
     func restoreSession() async -> LawyerUser? {
+        restoreCalls += 1
         guard let name = pair?.access else { return nil }
         if unavailable { unavailable = false; return nil }
         if hold {
@@ -170,6 +175,44 @@ final class BotAssemblyTests: XCTestCase {
     private func ready(_ app: AppModel, session: String = "A") async throws -> CopilotStore {
         try await waitFor { app.store?.currentSessionId == session && app.store?.isScopeConfirmed == true }
         return try XCTUnwrap(app.store)
+    }
+
+    func testWindowRestorationPolicyMapsThreeStatesToQuitAlwaysKeepsWindows() {
+        let suite = "w1802-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(settings.windowRestorationPolicy, "system")
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
+
+        settings.windowRestorationPolicy = "always"
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+        XCTAssertEqual(defaults.string(forKey: "fachuan.windowRestorationPolicy"), "always")
+
+        // 重建实例：持久化值 + Darwin 键回放
+        let reloaded = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(reloaded.windowRestorationPolicy, "always")
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+
+        // 外部删除 Darwin 键后重建：init 回放自愈
+        defaults.removeObject(forKey: "NSQuitAlwaysKeepsWindows")
+        let healed = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(healed.windowRestorationPolicy, "always")
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, true)
+
+        settings.windowRestorationPolicy = "never"
+        XCTAssertEqual(defaults.object(forKey: "NSQuitAlwaysKeepsWindows") as? Bool, false)
+
+        settings.windowRestorationPolicy = "system"
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
+
+        // 非法持久化值回退 system，且清掉外部残留的 Darwin 键
+        defaults.set("bogus", forKey: "fachuan.windowRestorationPolicy")
+        defaults.set(true, forKey: "NSQuitAlwaysKeepsWindows")
+        let normalized = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(normalized.windowRestorationPolicy, "system")
+        XCTAssertNil(defaults.object(forKey: "NSQuitAlwaysKeepsWindows"))
     }
 
     func testR04R05FirstQuickPromptAndManualRetryUseOneCreatedSessionAndKeepNextDraft() async throws {
@@ -457,6 +500,95 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), sealed)
     }
 
+    func testProtectedDraftStorageEvictsMemoryKeyWipesArchiveAndHardensPermissions() throws {
+        let base = URL(string: "https://h1.test/api/v1")!
+        let account = AccountNamespace(apiURL: base, userID: 7)
+        var reads = 0
+        let storage = ProtectedDraftStorage(directory: directory) { [key] _, _ in
+            reads += 1
+            return key
+        }
+        let plaintext = Data("虚构草稿：屏锁驱逐内存密钥验证".utf8)
+        try storage.write(plaintext, for: account)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(try storage.read(for: account), plaintext)
+        XCTAssertEqual(reads, 1, "未驱逐前命中内存密钥")
+
+        // 屏锁/退后台：只擦内存密钥，磁盘密文保留，下次读取按需重取密钥
+        storage.evictMemoryKeys()
+        XCTAssertEqual(try storage.read(for: account), plaintext, "驱逐后仍可解密同一份密文")
+        XCTAssertEqual(reads, 2, "驱逐后必须重新向 Provider/Keychain 取密钥")
+
+        // 静态加密补全：目录 0700、密文文件 0600
+        let file = directory.appending(path: account.identifier)
+        let dirPerms = (try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber)?.intValue
+        let filePerms = (try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(dirPerms, 0o700)
+        XCTAssertEqual(filePerms, 0o600)
+
+        // 销毁闭环：删密文文件 + 擦内存密钥 + 删 Keychain 项（此处自定义 Provider 不碰系统钥匙串），幂等
+        try storage.wipe(for: account)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertNil(try storage.read(for: account))
+        try storage.wipe(for: account)
+    }
+
+    func testScreenLockEvictsInMemoryKeysAndKeepsEncryptedDraftReadableAfterUnlock() async throws {
+        let defaults = UserDefaults(suiteName: "w2608-\(UUID().uuidString)")!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "https://h1.test/api/v1", "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        settings.biometricLockEnabled = true
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureTransport.self]
+        var draftKeyReads = 0
+        let directory = self.directory
+        let key = self.key
+        let app = AppModel(
+            settings: settings,
+            session: URLSession(configuration: config),
+            auth: auth,
+            draftStorage: {
+                ProtectedDraftStorage(directory: directory) { _, _ in
+                    draftKeyReads += 1
+                    return key
+                }
+            },
+            cacheStore: EncryptedSQLiteCacheStore(
+                directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+                keyProvider: { _, _ in key }
+            )
+        )
+        await app.login(username: "1", password: "")
+        let store = try await ready(app, session: "A")
+        store.setDraftText("虚构草稿：锁屏即擦", for: store.draftOwner)
+        store.flushDrafts()
+        let baseline = draftKeyReads
+        XCTAssertGreaterThanOrEqual(baseline, 1)
+        store.setDraftText("虚构草稿：未锁屏时命中内存密钥", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertEqual(draftKeyReads, baseline, "未驱逐前命中内存密钥")
+
+        // 与 AppModel 注册的 DistributedNotificationCenter 回调同一处理入口：系统锁屏 → 驱逐内存密钥。
+        // 用 applyMacScreenLockState 而不是真的 post 系统通知，避免把 com.apple.screenIsLocked 广播给本机其它 App。
+        await MainActor.run { app.applyMacScreenLockState(true) }
+        XCTAssertTrue(app.isMacScreenLocked)
+        store.setDraftText("虚构草稿：解锁后透明重取", for: store.draftOwner)
+        store.flushDrafts()
+        XCTAssertEqual(draftKeyReads, baseline + 1, "锁屏必须驱逐草稿内存密钥")
+
+        await MainActor.run { app.applyMacScreenLockState(false) }
+        XCTAssertFalse(app.isMacScreenLocked)
+        XCTAssertEqual(store.draft.text, "虚构草稿：解锁后透明重取")
+
+        // 显式销毁本机加密数据：草稿密文文件与缓存库一并删除
+        try await app.destroyLocalEncryptedData()
+        let draftLeftovers = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            .filter { $0.count == 64 }
+        XCTAssertTrue(draftLeftovers.isEmpty, "销毁后不得残留草稿密文文件")
+        await app.logout()
+    }
+
     func testD4SecondaryWindowIsolatesSelectionAndNeverClobbersPrimaryEncryptedDraftArchive() async throws {
         let app = model()
         await app.login(username: "1", password: "")
@@ -533,6 +665,30 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertNil(app.requestedOpenTaskCenter)
     }
 
+    func testDeepLinkBeforeLoginQueuesUntilAttachAndLogoutClearsQueue() async throws {
+        let app = model()
+
+        // 未登录时收到深链：先入队，不提前改 UI 意图；登录 attach 后补消费
+        app.handleOpenURL(URL(string: "fachuan://case/2")!)
+        XCTAssertNil(app.requestedWebPath)
+        await app.login(username: "1", password: "")
+        _ = try await ready(app, session: "A")
+        XCTAssertEqual(app.requestedTab?.isBot, false)
+        XCTAssertEqual(app.requestedWebPath?.path, "/cases/2")
+
+        // 合同深链映射到前端真实路由 /projects/:id
+        app.handleOpenURL(URL(string: "fachuan://contract/7")!)
+        XCTAssertEqual(app.requestedWebPath?.path, "/projects/7")
+
+        // 显式登出清空待处理队列，换号后不会消费旧深链
+        app.handleOpenURL(URL(string: "fachuan://case/9")!)
+        await app.logout()
+        await app.login(username: "2", password: "")
+        _ = try await ready(app, session: "A")
+        XCTAssertNil(app.requestedWebPath)
+        await app.logout()
+    }
+
     func testSecondaryWindowInvalidatesOnAccountSwitchAndPreservesWebNavIntent() async throws {
         let app = model()
         await app.login(username: "1", password: "")
@@ -594,5 +750,35 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(app.requestedTab?.isBot, true)
 
         await app.logout()
+    }
+
+    func testInvalidStartupConfigurationIsFailClosedWithoutAuthOrNetwork() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "ftp://bad.example.test/api/v1",
+            "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureTransport.self]
+        let app = AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
+                           draftStorage: { [directory, key] in
+            ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
+        }, cacheStore: EncryptedSQLiteCacheStore(
+            directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+            keyProvider: { [key] _, _ in key }
+        ))
+        XCTAssertNil(app.apiURL, "启动配置非法时 AppModel 不得持有可用 API 地址")
+        XCTAssertEqual(app.startupConfigurationIssue, .unsupportedScheme("ftp"))
+
+        await app.restore()
+        XCTAssertFalse(app.isRestoring)
+        XCTAssertNil(app.user)
+        await app.login(username: "1", password: "")
+        XCTAssertNil(app.user)
+        XCTAssertEqual(app.loginError, "服务器地址配置无效，无法登录。请在设置中修正 API 地址后重新启动应用。")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.restore, 0, "fail-closed 启动不得读取钥匙串/恢复会话")
+        XCTAssertEqual(calls.login, 0, "fail-closed 启动不得发起登录请求")
+        XCTAssertNil(app.makeSecondaryWindowStore())
     }
 }

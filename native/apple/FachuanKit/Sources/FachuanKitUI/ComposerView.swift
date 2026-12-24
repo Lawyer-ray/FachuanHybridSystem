@@ -4,7 +4,6 @@
 import SwiftUI
 import Observation
 import UniformTypeIdentifiers
-import Network
 import FachuanKit
 #if os(macOS)
 import AppKit
@@ -50,6 +49,12 @@ public struct ComposerView: View {
     private let mentionScope: SessionScope?
     private let mentionDraftGeneration: String?
     private let mentionErrorText: String?
+    /// 显式聚焦令牌：父视图递增后由原生编辑器异步拉焦点，不在 onAppear 同步硬抢。
+    private let focusRequest: UUID?
+    /// App 级 `NetworkMonitor` 注入的设备路径状态（不再在 ComposerView 内自建路径监视器）。
+    private let networkPathStatus: NetworkPathStatus
+    /// 最近一次传输失败分类；只影响 `@` 菜单提示，不参与发送校验。
+    private let transportFailureKind: TransportFailureKind?
 
     /// 当前识别到的 `@` / `/` token（来自原生编辑器的实际选区/光标）
     @State private var menuToken: MentionToken?
@@ -64,9 +69,10 @@ public struct ComposerView: View {
     @State private var editorSelection = ComposerSelection.zero
     @State private var editorHeight: CGFloat = 22
     @State private var editorBridge = ComposerEditorBridge()
-    @State private var reachability = ComposerReachability()
     @State private var dictation = SpeechDictationController()
     @State private var sendHapticTick = 0
+    /// 合并父视图令牌与「提交后归还焦点」的内部令牌，直接喂给 ComposerNativeEditor。
+    @State private var activeFocusRequest: UUID?
     #if os(iOS)
     @State private var pickedPhotos: [PhotosPickerItem] = []
     @State private var showDocumentScanner = false
@@ -109,7 +115,10 @@ public struct ComposerView: View {
         onSelectThinkingLevel: ((String) -> Void)? = nil,
         mentionScope: SessionScope? = nil,
         mentionDraftGeneration: String? = nil,
-        mentionErrorText: String? = nil
+        mentionErrorText: String? = nil,
+        focusRequest: UUID? = nil,
+        networkPathStatus: NetworkPathStatus = .unknown,
+        transportFailureKind: TransportFailureKind? = nil
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -147,31 +156,60 @@ public struct ComposerView: View {
         self.mentionScope = mentionScope
         self.mentionDraftGeneration = mentionDraftGeneration
         self.mentionErrorText = mentionErrorText
+        self.focusRequest = focusRequest
+        _activeFocusRequest = State(initialValue: focusRequest)
+        self.networkPathStatus = networkPathStatus
+        self.transportFailureKind = transportFailureKind
     }
 
     private var trimmedText: String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 组词态：`editorSelection.isMarked` 驱动按钮视觉刷新，`editorBridge.isComposing` 实时读原生（非 @Observable，
+    /// 只做保守兜底，不驱动刷新）。两者任一为真都不得发送/插话/追问。
+    private var isComposing: Bool {
+        editorSelection.isMarked || editorBridge.isComposing
+    }
+
     private var canSend: Bool {
-        isEnabled && !isStreaming && !trimmedText.isEmpty && !isSteering
+        ComposerCursor.canSend(
+            isEnabled: isEnabled,
+            isStreaming: isStreaming,
+            text: text,
+            isSteering: isSteering,
+            isMarked: isComposing
+        )
     }
 
     private var canSteerNow: Bool {
-        isEnabled && isStreaming && canSteer && !trimmedText.isEmpty && !isSteering
+        ComposerCursor.canSteerNow(
+            isEnabled: isEnabled,
+            isStreaming: isStreaming,
+            canSteer: canSteer,
+            text: text,
+            isSteering: isSteering,
+            isMarked: isComposing
+        )
     }
 
     /// 按钮与 ⌘↩ 只表达意图。校验、快照交接和失败恢复都由同一个所有者处理。
     private func submit() {
+        // PIT-006：IME 组词中（marked text 未上屏）不提交；按钮与 ⌘↩ 共用此入口，实时读原生状态。
+        // `editorSelection.isMarked` 是视图侧兜底（`isComposing` 可能因桥接未绑定而拿不到）。
+        guard !editorBridge.isComposing, !editorSelection.isMarked else { return }
         if dictation.isRecording { dictation.stop() }
         if isStreaming {
             if canSteerNow {
                 sendHapticTick &+= 1
                 onSubmit(.steer)
+                // 发送后把焦点还给输入框（按钮/⌘↩ 两条路径都覆盖）。
+                activeFocusRequest = UUID()
             }
         } else if canSend {
             sendHapticTick &+= 1
             onSubmit(bgMode ? .background : .message)
+            activeFocusRequest = UUID()
         }
     }
 
@@ -190,8 +228,13 @@ public struct ComposerView: View {
         .padding(.vertical, FachuanSpacing.md)
         .onChange(of: text) { _, _ in refreshMenus() }
         .onChange(of: editorSelection) { _, _ in refreshMenus() }
-        .onChange(of: reachability.isOffline) { _, _ in refreshMenus() }
+        .onChange(of: networkPathStatus) { _, _ in refreshMenus() }
+        .onChange(of: transportFailureKind) { _, _ in refreshMenus() }
         .onChange(of: mentionDraftGeneration) { _, _ in queryGate.invalidate(); refreshMenus() }
+        .onChange(of: focusRequest) { _, next in
+            guard let next, next != activeFocusRequest else { return }
+            activeFocusRequest = next
+        }
         .onDisappear {
             dictation.stop()
             mentionQueryTask?.cancel()
@@ -313,6 +356,7 @@ public struct ComposerView: View {
             switch mentionStatus {
             case .loading: return "magnifyingglass"
             case .offline: return "wifi.slash"
+            case .unreachable: return "wifi.exclamationmark"
             case .forbidden: return "lock"
             default: return "at"
             }
@@ -392,7 +436,8 @@ public struct ComposerView: View {
                     mentionItems = ordered
                     mentionIndex = 0
                     mentionStatus = Mention.menuStatus(
-                        candidates: ordered, isOffline: reachability.isOffline, errorText: errorText, query: query
+                        candidates: ordered, isOffline: networkPathStatus == .unsatisfied,
+                        transportFailure: transportFailureKind, errorText: errorText, query: query
                     )
                 }
             } else {
@@ -401,7 +446,8 @@ public struct ComposerView: View {
                 mentionItems = ordered
                 mentionIndex = 0
                 mentionStatus = Mention.menuStatus(
-                    candidates: ordered, isOffline: reachability.isOffline, errorText: mentionErrorText, query: token.query
+                    candidates: ordered, isOffline: networkPathStatus == .unsatisfied,
+                    transportFailure: transportFailureKind, errorText: mentionErrorText, query: token.query
                 )
             }
         } else {
@@ -584,11 +630,8 @@ public struct ComposerView: View {
                 isEnabled: isEnabled,
                 bridge: editorBridge,
                 onSelectionChange: { selection in
-                    let normalized = ComposerSelection(
-                        range: ComposerCursor.normalizedSelection(selection.range, in: text),
-                        isMarked: selection.isMarked
-                    )
-                    if editorSelection != normalized { editorSelection = normalized }
+                    let mirrored = ComposerCursor.mirroredSelection(selection, in: text)
+                    if editorSelection != mirrored { editorSelection = mirrored }
                 },
                 onKey: { key, isMarked in handleNativeKey(key, isMarkedText: isMarked) },
                 onHeightChange: { height in
@@ -599,7 +642,8 @@ public struct ComposerView: View {
                     guard let onPasteAttachment else { return }
                     for item in attachments { onPasteAttachment(item) }
                 },
-                onPasteFileURLs: onPasteFileURLs
+                onPasteFileURLs: onPasteFileURLs,
+                focusRequest: activeFocusRequest
             )
             .frame(height: editorHeight)
             .accessibilityIdentifier("bot.composer.text")
@@ -782,6 +826,7 @@ public struct ComposerView: View {
                     } label: {
                         if option.kind == effectiveBackend {
                             Label(option.label, systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(option.label)
                         }
@@ -809,6 +854,7 @@ public struct ComposerView: View {
                 } label: {
                     if selectedModel.isEmpty {
                         Label("默认模型", systemImage: "checkmark")
+                            .labelStyle(.titleAndIcon)
                     } else {
                         Text("默认模型")
                     }
@@ -819,6 +865,7 @@ public struct ComposerView: View {
                     } label: {
                         if selectedModel == model {
                             Label(model, systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(model)
                         }
@@ -847,6 +894,7 @@ public struct ComposerView: View {
                     } label: {
                         if level == selectedThinkingLevel {
                             Label(thinkingLabel(level), systemImage: "checkmark")
+                                .labelStyle(.titleAndIcon)
                         } else {
                             Text(thinkingLabel(level))
                         }
@@ -978,14 +1026,8 @@ public struct ComposerView: View {
         guard let onPasteAttachment else { return }
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL?
-                    if let data = item as? Data {
-                        url = URL(dataRepresentation: data, relativeTo: nil)
-                    } else {
-                        url = item as? URL
-                    }
-                    guard let url, url.isFileURL else { return }
+                provider.loadObject(ofClass: NSURL.self) { item, _ in
+                    guard let url = item as? URL, url.isFileURL else { return }
                     let ext = url.pathExtension.lowercased()
                     guard DraftAttachment.allowedExtensions.contains(ext) else { return }
                     let scoped = url.startAccessingSecurityScopedResource()
@@ -1038,7 +1080,7 @@ public struct ComposerView: View {
             HStack(spacing: 6) {
                 if canSteer, !trimmedText.isEmpty {
                     Button {
-                        if canSteerNow { onSubmit(.steer) }
+                        if canSteerNow, !editorBridge.isComposing { onSubmit(.steer) }
                     } label: {
                         HStack(spacing: 3) {
                             if isSteering {
@@ -1061,7 +1103,7 @@ public struct ComposerView: View {
                     .help("插话：当前工具调用结束后、下次模型调用前生效，不改已经生成的输出")
 
                     Button {
-                        if canSteerNow { onSubmit(.followUp) }
+                        if canSteerNow, !editorBridge.isComposing { onSubmit(.followUp) }
                     } label: {
                         Text("追问")
                             .font(FachuanType.meta)
@@ -1087,7 +1129,7 @@ public struct ComposerView: View {
                     .foregroundStyle(Color.white)
                     .padding(.horizontal, 10)
                     .frame(height: 28)
-                    .background(FachuanColor.destructive, in: Capsule())
+                    .background(FachuanColor.destructiveSolid, in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("停止生成")
@@ -1118,30 +1160,6 @@ public struct ComposerView: View {
 
 // MARK: - 原生输入适配（PIT-006）
 
-/// 菜单态/离线态的轻量观察（Swift 6 Observation）；只影响 `@` 查询提示，不参与发送校验。
-@MainActor
-@Observable
-final class ComposerReachability {
-    private(set) var isOffline = false
-    @ObservationIgnored
-    private let monitor = NWPathMonitor()
-
-    init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            let offline = path.status != .satisfied
-            Task { @MainActor [weak self] in
-                guard let self, self.isOffline != offline else { return }
-                self.isOffline = offline
-            }
-        }
-        monitor.start(queue: DispatchQueue(label: "top.xlaw.composer.reachability"))
-    }
-
-    deinit {
-        monitor.cancel()
-    }
-}
-
 /// 父视图向原生编辑器下达「替换后把光标放到这里」的最小桥。
 @MainActor
 final class ComposerEditorBridge {
@@ -1151,6 +1169,15 @@ final class ComposerEditorBridge {
     weak var textView: UITextView?
     #endif
     private var pendingSelection: ComposerSelection?
+
+    /// 原生编辑器当前是否处于 IME 组词态（实时读原生，不缓存；bridge 非 @Observable，不能用于驱动视图刷新）。
+    var isComposing: Bool {
+        #if os(macOS)
+        textView?.hasMarkedText() ?? false
+        #elseif os(iOS)
+        textView?.markedTextRange != nil
+        #endif
+    }
 
     /// 只登记待应用选区；由 `updateNSView`/`updateUIView` 在同步完新正文后消费，
     /// 避免在 `tv.string` 尚未更新时直接设选区、随后又被外部同步覆盖回文末。
@@ -1186,6 +1213,13 @@ private final class ComposerNSTextView: NSTextView {
     var onKey: ((ComposerKey) -> Bool)?
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)?
     var onPasteFileURLs: (([URL]) -> Void)?
+
+    /// 文本色是动态 NSColor；系统外观 / 高对比度切换后重设并重绘。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        textColor = NSColor(FachuanColor.foreground)
+        needsDisplay = true
+    }
 
     override func keyDown(with event: NSEvent) {
         if let onKey, onKey(.from(event: event)) { return }
@@ -1278,6 +1312,7 @@ private struct ComposerNativeEditor: NSViewRepresentable {
     let onHeightChange: (CGFloat) -> Void
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
     var onPasteFileURLs: (([URL]) -> Void)? = nil
+    var focusRequest: UUID? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1322,6 +1357,7 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
+        context.coordinator.requestFocusIfNeeded()
         return scroll
     }
 
@@ -1350,6 +1386,7 @@ private struct ComposerNativeEditor: NSViewRepresentable {
             context.coordinator.reportSelectionSoon()
         }
         context.coordinator.reportHeightSoon()
+        context.coordinator.requestFocusIfNeeded()
     }
 
     @MainActor
@@ -1358,8 +1395,69 @@ private struct ComposerNativeEditor: NSViewRepresentable {
         weak var textView: ComposerNSTextView?
         var isApplyingExternal = false
         private var lastHeight: CGFloat = 0
+        private var focusGate = ComposerFocusGate()
+        private var focusTask: Task<Void, Never>?
+        private var focusTaskToken: UUID?
+        private var needsFocusRecheck = false
 
         init(_ parent: ComposerNativeEditor) { self.parent = parent }
+
+        /// 显式 focus token → 异步拉焦点：等首帧入窗/窗口变 key/SwiftUI 提交完成，不 onAppear 硬抢。
+        func requestFocusIfNeeded() {
+            guard focusTask == nil else {
+                // 旧任务仍在跑：只有令牌换了才需要在任务结束后复查，避免同令牌反复空转。
+                if parent.focusRequest != focusTaskToken { needsFocusRecheck = true }
+                return
+            }
+            guard focusGate.wantsFocus(
+                token: parent.focusRequest,
+                isEnabled: parent.isEnabled,
+                hasMarkedText: textView?.hasMarkedText() ?? false
+            ) else { return }
+            focusTaskToken = parent.focusRequest
+            focusTask = Task { @MainActor [weak self] in
+                await self?.applyFocusWhenReady()
+                guard let self else { return }
+                self.focusTask = nil
+                self.focusTaskToken = nil
+                if self.needsFocusRecheck {
+                    self.needsFocusRecheck = false
+                    self.requestFocusIfNeeded()
+                }
+            }
+        }
+
+        private func applyFocusWhenReady() async {
+            var windowWasReady = false
+            // 首帧窗口可能尚未 key、或刚关闭 sheet：25 次尝试 / 24×60ms≈1.44s（旧 420ms 在冷启动/退场动画下不够）。
+            for attempt in 0..<ComposerFocusGate.retryAttemptLimit {
+                if attempt > 0 {
+                    try? await Task.sleep(for: .milliseconds(ComposerFocusGate.retryIntervalMilliseconds))
+                    if Task.isCancelled { return }
+                }
+                guard let tv = textView,
+                      focusGate.wantsFocus(
+                        token: parent.focusRequest,
+                        isEnabled: parent.isEnabled,
+                        hasMarkedText: tv.hasMarkedText()
+                      ) else { return }
+                guard let window = tv.window else { continue }
+                // 模态 sheet / 窗口尚未 key：继续等（冷启动窗口变 key、关闭查找 sheet 退场动画都可能 >420ms）。
+                guard window.attachedSheet == nil, window.isKeyWindow else { continue }
+                windowWasReady = true
+                if window.firstResponder === tv || window.makeFirstResponder(tv) {
+                    focusGate.markHandled(parent.focusRequest)
+                    return
+                }
+            }
+            // 只有「窗口已 key 但 makeFirstResponder 失败」才消费令牌；窗口一直没 key 或组词中保留令牌，
+            // 等窗口变 key / 下次视图更新再重试，且不会在其他窗口抢焦点。
+            focusGate.finishRetryBudget(
+                token: parent.focusRequest,
+                windowWasReady: windowWasReady,
+                hasMarkedText: textView?.hasMarkedText() ?? false
+            )
+        }
 
         func textDidChange(_ notification: Notification) {
             guard !isApplyingExternal, let textView else { return }
@@ -1445,6 +1543,7 @@ private struct ComposerNativeEditor: UIViewRepresentable {
     let onHeightChange: (CGFloat) -> Void
     var onPasteAttachments: (([OutgoingAttachment]) -> Void)? = nil
     var onPasteFileURLs: (([URL]) -> Void)? = nil
+    var focusRequest: UUID? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -1469,6 +1568,7 @@ private struct ComposerNativeEditor: UIViewRepresentable {
         }
         context.coordinator.reportSelectionSoon()
         context.coordinator.reportHeightSoon()
+        context.coordinator.requestFocusIfNeeded()
         return tv
     }
 
@@ -1494,6 +1594,7 @@ private struct ComposerNativeEditor: UIViewRepresentable {
             context.coordinator.reportSelectionSoon()
         }
         context.coordinator.reportHeightSoon()
+        context.coordinator.requestFocusIfNeeded()
     }
 
     @MainActor
@@ -1502,8 +1603,64 @@ private struct ComposerNativeEditor: UIViewRepresentable {
         weak var textView: ComposerUITextView?
         var isApplyingExternal = false
         private var lastHeight: CGFloat = 0
+        private var focusGate = ComposerFocusGate()
+        private var focusTask: Task<Void, Never>?
+        private var focusTaskToken: UUID?
+        private var needsFocusRecheck = false
 
         init(_ parent: ComposerNativeEditor) { self.parent = parent }
+
+        /// iOS 同口径：显式焦点令牌 + 异步拉焦点，组词态不抢。
+        func requestFocusIfNeeded() {
+            guard focusTask == nil else {
+                if parent.focusRequest != focusTaskToken { needsFocusRecheck = true }
+                return
+            }
+            guard focusGate.wantsFocus(
+                token: parent.focusRequest,
+                isEnabled: parent.isEnabled,
+                hasMarkedText: textView?.markedTextRange != nil
+            ) else { return }
+            focusTaskToken = parent.focusRequest
+            focusTask = Task { @MainActor [weak self] in
+                await self?.applyFocusWhenReady()
+                guard let self else { return }
+                self.focusTask = nil
+                self.focusTaskToken = nil
+                if self.needsFocusRecheck {
+                    self.needsFocusRecheck = false
+                    self.requestFocusIfNeeded()
+                }
+            }
+        }
+
+        private func applyFocusWhenReady() async {
+            var windowWasReady = false
+            for attempt in 0..<ComposerFocusGate.retryAttemptLimit {
+                if attempt > 0 {
+                    try? await Task.sleep(for: .milliseconds(ComposerFocusGate.retryIntervalMilliseconds))
+                    if Task.isCancelled { return }
+                }
+                guard let tv = textView,
+                      focusGate.wantsFocus(
+                        token: parent.focusRequest,
+                        isEnabled: parent.isEnabled,
+                        hasMarkedText: tv.markedTextRange != nil
+                      ) else { return }
+                guard tv.window != nil,
+                      tv.window?.rootViewController?.presentedViewController == nil else { continue }
+                windowWasReady = true
+                if tv.isFirstResponder || tv.becomeFirstResponder() {
+                    focusGate.markHandled(parent.focusRequest)
+                    return
+                }
+            }
+            focusGate.finishRetryBudget(
+                token: parent.focusRequest,
+                windowWasReady: windowWasReady,
+                hasMarkedText: textView?.markedTextRange != nil
+            )
+        }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             if text == "\n", textView.markedTextRange == nil {

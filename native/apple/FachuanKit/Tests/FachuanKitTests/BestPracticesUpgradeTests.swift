@@ -4,6 +4,21 @@ import Testing
 @testable import FachuanKit
 @testable import FachuanKitUI
 
+private final class KeyReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
 @Suite("Apple 客户端最佳实践升级验证")
 struct BestPracticesUpgradeTests {
     // MARK: - 1. 加密 SQLite 离线缓存
@@ -68,6 +83,52 @@ struct BestPracticesUpgradeTests {
         #expect(await store.loadSessions(for: accountA) == nil)
     }
 
+    // MARK: - 1b. 密钥生命周期：可零化容器 + 屏锁驱逐 + 销毁闭环
+
+    @Test("密钥生命周期：SecureKeyBox 零化、evictKey 仅驱逐内存密钥、destroyKey 删文件与内存密钥")
+    func keyLifecycleEvictionAndDestruction() async throws {
+        // 可零化容器：wipe() 后字节全零，deinit 兜底
+        let raw = SymmetricKey(size: .bits256)
+        let box = SecureKeyBox(raw)
+        #expect(!box.isWiped)
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) } == raw.withUnsafeBytes { Array($0) })
+        box.wipe()
+        #expect(box.isWiped)
+        // 擦除后缓冲区已释放/清零：原 32 字节密钥不可恢复（空或全零）。
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) }.allSatisfy { $0 == 0 })
+        #expect(box.symmetricKey.withUnsafeBytes { Array($0) } != raw.withUnsafeBytes { Array($0) })
+
+        let dir = URL.temporaryDirectory.appending(path: "fachuan-key-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let keyA = SymmetricKey(size: .bits256)
+        let accountA = AccountNamespace(apiURL: URL(string: "https://cache.test/api/v1")!, userID: 303)
+        let counter = KeyReadCounter()
+        let store = EncryptedSQLiteCacheStore(directory: dir) { _, _ in
+            counter.bump()
+            return keyA
+        }
+
+        let title = "虚构样例-屏锁驱逐与销毁"
+        let session = AgentSession(sessionId: "sess-evict", title: title, agentKind: "pi", origin: "case", caseId: 9)
+        await store.saveSessions([session], for: accountA)
+        #expect(counter.value == 1)
+        #expect(await store.loadSessions(for: accountA)?.first?.title == title)
+        #expect(counter.value == 1, "未驱逐前命中内存密钥缓存")
+
+        // 屏锁/退后台：只驱逐内存密钥，磁盘密文仍可解密（解锁后透明重取）
+        await store.evictKey(for: accountA)
+        let reloaded = await store.loadSessions(for: accountA)
+        #expect(counter.value == 2, "驱逐后必须重新向 Keychain/Provider 取密钥")
+        #expect(reloaded?.first?.title == title, "驱逐内存密钥不得丢失磁盘密文")
+
+        // 销毁闭环：删密文文件 + 擦内存密钥，再读返回 nil
+        let db = dir.appending(path: "\(accountA.identifier).sqlite")
+        #expect(FileManager.default.fileExists(atPath: db.path))
+        await store.destroyKey(for: accountA)
+        #expect(!FileManager.default.fileExists(atPath: db.path))
+        #expect(await store.loadSessions(for: accountA) == nil)
+    }
+
     // MARK: - 2. 结构化脱敏日志与诊断导出
 
     @Test("结构化日志严格脱敏 token / 密码 / 正文并导出合法 JSON")
@@ -75,12 +136,15 @@ struct BestPracticesUpgradeTests {
         let store = DiagnosticLogStore(capacity: 20)
         let sampleJwt = ["eyJhbGciOiJIUzI1NiJ9", "dummyPayload"].joined(separator: ".")
         let samplePass = ["sample", "pass", "fixture"].joined(separator: "-")
-        FachuanLog.record(.auth, level: .info, event: "login_attempt", metadata: [
+        FachuanLog.record(.api_http_error, level: .info, metadata: [
             "token": sampleJwt,
             "password": samplePass, // pragma: allowlist secret
             "message": "敏感案情正文",
             "auth_header": "Bearer abc123",
-            "status": "200"
+            "status": "200",
+            "client_name": "虚构委托人",
+            "case_no": "（2099）京0000民初00000号", // privacy-allow 虚构案号
+            "phone": "13800000000" // privacy-allow 虚构手机号
         ], store: store)
 
         let entries = store.snapshot()
@@ -90,14 +154,21 @@ struct BestPracticesUpgradeTests {
         #expect(meta["password"] == "[REDACTED]")
         #expect(meta["message"] == "[REDACTED]")
         #expect(meta["auth_header"] == "[REDACTED]")
+        #expect(meta["phone"] == "[REDACTED]")
         #expect(meta["status"] == "200")
+        #expect(meta["client_name"] == nil)
+        #expect(meta["case_no"] == nil)
 
         let json = try store.exportJSON(appVersion: "1.2.0", platform: "macOS")
         let text = String(decoding: json, as: UTF8.self)
         #expect(!text.contains(samplePass))
         #expect(!text.contains("敏感案情正文"))
         #expect(!text.contains("eyJhbGciOiJIUzI1NiJ9"))
-        #expect(text.contains("login_attempt"))
+        #expect(!text.contains("13800000000")) // privacy-allow 虚构手机号
+        #expect(!text.contains("（2099）京0000民初00000号")) // privacy-allow 虚构案号
+        #expect(!text.contains("client_name"))
+        #expect(!text.contains("case_no"))
+        #expect(text.contains("api_http_error"))
     }
 
     // MARK: - 3. Markdown 语法高亮、嵌套/任务列表、公式与跨段富文本构建
@@ -176,6 +247,19 @@ struct BestPracticesUpgradeTests {
         #expect(AppGroupHandoff.consumeBatch(batchID: batchID, containerURL: dir) == nil)
     }
 
+    @Test("App Group 容器可访问性校验：目录可写为真，普通文件与不存在路径为假")
+    func appGroupContainerAccessibility() throws {
+        let dir = URL.temporaryDirectory.appending(path: "fachuan-group-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #expect(AppGroupHandoff.isUsableContainer(dir))
+
+        let regularFile = dir.appending(path: "not-a-directory.txt")
+        try Data("placeholder".utf8).write(to: regularFile)
+        #expect(!AppGroupHandoff.isUsableContainer(regularFile))
+        #expect(!AppGroupHandoff.isUsableContainer(dir.appending(path: "missing")))
+    }
+
     // MARK: - 5. 版本更新检查器与 BotChatConfiguration 切片
 
     @Test("语义化版本比较与 AppUpdateChecker 判定")
@@ -189,6 +273,22 @@ struct BestPracticesUpgradeTests {
         let newerRelease = AppReleaseInfo(version: "1.3.0", releaseNotes: "新增扫描仪与离线缓存")
         let newer = AppUpdateChecker.evaluate(currentVersion: "1.2.0", remote: newerRelease)
         #expect(newer == .updateAvailable(current: "1.2.0", release: newerRelease))
+    }
+
+    @Test("更新结果文案映射与 AppVersionInfo 版本展示（缺值不伪装成 1.0）")
+    func updateResultPresentationAndVersionInfo() {
+        let release = AppReleaseInfo(version: "1.3.0")
+        #expect(AppUpdateCheckResult.upToDate(current: "1.2.0").summaryText == "已是最新版本（v1.2.0）")
+        #expect(AppUpdateCheckResult.updateAvailable(current: "1.2.0", release: release).summaryText == "发现新版本 v1.3.0")
+        let failed = AppUpdateCheckResult.unavailable(reason: "无法连接更新服务")
+        #expect(failed.summaryText == "无法连接更新服务")
+        #expect(failed.failureReason == "无法连接更新服务")
+        #expect(AppUpdateCheckResult.upToDate(current: "1.2.0").failureReason == nil)
+
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "45").displayText == "v1.2.3 (45)")
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "45").diagnosticVersion == "1.2.3")
+        #expect(AppVersionInfo(shortVersion: "1.2.3", build: "").displayText == "v1.2.3")
+        #expect(AppVersionInfo(shortVersion: "", build: "45").displayText == "—")
     }
 
     @Test("BotChatConfiguration 领域切片构造与 BotChatView 绑定")
@@ -240,5 +340,46 @@ struct BestPracticesUpgradeTests {
         )
         let view = BotChatView(config: config)
         #expect(view.offlineCacheBanner == "缓存模式")
+    }
+
+    @Test("侧栏网络横幅：复用单一 NetworkStatusModel，默认 nil 且传入后透传")
+    @MainActor
+    func sidebarNetworkStatusParameter() {
+        let plain = SessionListView(
+            sessions: [],
+            currentSessionId: nil,
+            onSelect: { _ in },
+            onNewSession: { _ in },
+            onDelete: { _ in }
+        )
+        #expect(plain.networkStatus == nil)
+        let cached = NetworkStatusModel(
+            kind: .cachedOnly,
+            tone: .info,
+            title: "正在显示本地加密只读缓存",
+            detail: "联网后自动同步最新内容；不会自动重发消息",
+            showsRecheckAction: false,
+            showsDismissAction: true,
+            isVisible: true
+        )
+        let banner = SessionListView(
+            sessions: [],
+            currentSessionId: nil,
+            onSelect: { _ in },
+            onNewSession: { _ in },
+            onDelete: { _ in },
+            networkStatus: cached,
+            onNetworkRecheck: {},
+            onNetworkDismiss: {}
+        )
+        #expect(banner.networkStatus?.kind == .cachedOnly)
+    }
+
+    // MARK: - 窗口命令双门控默认值
+
+    @Test("窗口命令上下文与任务中心切片默认激活，既有构造不破")
+    func windowCommandGateDefaultsToActive() {
+        #expect(SessionCommandContext().isActive)
+        #expect(BotTaskCenterSlice().isActive)
     }
 }

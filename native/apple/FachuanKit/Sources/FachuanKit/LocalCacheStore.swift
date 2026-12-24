@@ -12,6 +12,15 @@ public protocol CopilotCacheStore: Sendable {
     func saveHistory(_ rows: [AgentHistoryMessage], sessionId: String, for account: AccountNamespace) async
     func deleteSession(_ sessionId: String, for account: AccountNamespace) async
     func clear(for account: AccountNamespace) async
+    /// 屏锁/退后台：只驱逐内存中的对称密钥，不动磁盘密文与 Keychain 项；解锁后按需重取。
+    func evictKey(for account: AccountNamespace) async
+    /// 销毁该账号本地缓存与密钥（删密文文件 → 删 Keychain 项 → 擦内存密钥，幂等）。
+    func destroyKey(for account: AccountNamespace) async
+}
+
+public extension CopilotCacheStore {
+    func evictKey(for account: AccountNamespace) async {}
+    func destroyKey(for account: AccountNamespace) async { await clear(for: account) }
 }
 
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
@@ -28,8 +37,9 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
 
     private let directory: URL
     private let keyProvider: KeyProvider
+    private let usesKeychainKeys: Bool
     private let maxSessionHistories: Int
-    private var keyCache: [AccountNamespace: SymmetricKey] = [:]
+    private var keyCache: [AccountNamespace: SecureKeyBox] = [:]
 
     public init(
         directory: URL? = nil,
@@ -40,6 +50,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             .appending(path: Bundle.main.bundleIdentifier ?? "Fachuan")
             .appending(path: "Cache-v1", directoryHint: .isDirectory)
         self.maxSessionHistories = max(10, maxSessionHistories)
+        self.usesKeychainKeys = keyProvider == nil
         self.keyProvider = keyProvider ?? Self.keychainKey
     }
 
@@ -76,14 +87,31 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
     }
 
     public func clear(for account: AccountNamespace) async {
-        keyCache.removeValue(forKey: account)
-        guard let dbURL = databaseURL(for: account) else { return }
-        let fm = FileManager.default
-        for suffix in ["", "-wal", "-shm"] {
-            let candidate = URL(fileURLWithPath: dbURL.path + suffix)
-            try? fm.removeItem(at: candidate)
+        destroyLocked(for: account)
+        FachuanLog.record(.offline_cache_cleared, level: .info)
+    }
+
+    public func evictKey(for account: AccountNamespace) async {
+        keyCache.removeValue(forKey: account)?.wipe()
+    }
+
+    public func destroyKey(for account: AccountNamespace) async {
+        destroyLocked(for: account)
+    }
+
+    /// 顺序：先删密文文件（不可恢复），再删 Keychain 密钥，最后擦内存密钥（幂等）。
+    private func destroyLocked(for account: AccountNamespace) {
+        if let dbURL = databaseURL(for: account) {
+            let fm = FileManager.default
+            for suffix in ["", "-wal", "-shm"] {
+                let candidate = URL(fileURLWithPath: dbURL.path + suffix)
+                try? fm.removeItem(at: candidate)
+            }
         }
-        FachuanLog.record(.cache, level: .info, event: "offline_cache_cleared")
+        if usesKeychainKeys {
+            LocalKeychainKeyStore.delete(service: LocalKeychainKeyStore.cacheService, account: account.identifier)
+        }
+        keyCache.removeValue(forKey: account)?.wipe()
     }
 
     // MARK: - Encrypted SQLite I/O
@@ -113,7 +141,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             let plaintext = try AES.GCM.open(box, using: key, authenticating: aad)
             return try FachuanJSON.decoder().decode(T.self, from: plaintext)
         } catch {
-            FachuanLog.record(.cache, level: .warning, event: "cache_decrypt_or_decode_failed")
+            FachuanLog.record(.cache_decrypt_or_decode_failed, level: .warning)
             return nil
         }
     }
@@ -148,7 +176,7 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             }
             protectFile(at: dbURL)
         } catch {
-            FachuanLog.record(.cache, level: .warning, event: "cache_write_failed")
+            FachuanLog.record(.cache_write_failed, level: .warning)
         }
     }
 
@@ -188,6 +216,8 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        // 已存在的目录不会因 createDirectory 的 attributes 自动收紧权限，显式再设一次。
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
         var folder = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -231,37 +261,17 @@ public actor EncryptedSQLiteCacheStore: CopilotCacheStore {
     }
 
     private func symmetricKey(for account: AccountNamespace, create: Bool) throws -> SymmetricKey {
-        if let cached = keyCache[account] { return cached }
+        if let cached = keyCache[account] { return cached.symmetricKey }
         let key = try keyProvider(account, create)
-        keyCache[account] = key
+        keyCache[account] = SecureKeyBox(key)
         return key
     }
 
     private static func keychainKey(_ account: AccountNamespace, create: Bool) throws -> SymmetricKey {
-        let base: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "top.xlaw.fachuan.cache.v1",
-            kSecAttrAccount as String: account.identifier,
-            kSecAttrSynchronizable as String: false,
-        ]
-        var query = base
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecSuccess, let bytes = item as? Data, bytes.count == 32 {
-            return SymmetricKey(data: bytes)
-        }
-        guard status == errSecItemNotFound, create else {
-            throw KeychainStoreError.unexpectedStatus(status)
-        }
-        let key = SymmetricKey(size: .bits256)
-        var add = base
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        add[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        let result = SecItemAdd(add as CFDictionary, nil)
-        if result == errSecDuplicateItem { return try keychainKey(account, create: false) }
-        guard result == errSecSuccess else { throw KeychainStoreError.unexpectedStatus(result) }
-        return key
+        try LocalKeychainKeyStore.loadOrCreate(
+            service: LocalKeychainKeyStore.cacheService,
+            account: account.identifier,
+            create: create
+        )
     }
 }

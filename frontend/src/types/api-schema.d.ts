@@ -26823,6 +26823,11 @@ export interface components {
              * @default true
              */
             wrote_disk: boolean;
+            /**
+             * Previous Seq
+             * @default 0
+             */
+            previous_seq: number;
         };
         /** DocApplyBatchIn */
         DocApplyBatchIn: {
@@ -26946,6 +26951,11 @@ export interface components {
              * @default false
              */
             mirror_to_canvas: boolean;
+            /**
+             * Previous Seq
+             * @default 0
+             */
+            previous_seq: number;
         };
         /**
          * DocApplySpanIn
@@ -55359,4 +55369,4 @@ export interface operations {
     };
 }
 
-// openapi-json-sha256: a2dcc39a3d0933b8b07cf0d4dd78354319e297e8e46ea4ad9a84c466c0f99d8b
+// openapi-json-sha256: 9245c5921b1266c58146d18c52f43a5d28844684709b04c0b7048ac3f2f9b6cf

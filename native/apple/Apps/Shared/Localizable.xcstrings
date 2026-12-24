@@ -1,53 +1,51 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
-    "法穿SI Copilot" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Fachuan SI Copilot"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "法穿SI Copilot"
-          }
-        }
-      }
+    "%lld 待批" : {
+      "shouldTranslate" : false
     },
-    "新建会话" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "New Conversation"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建会话"
-          }
-        }
-      }
+    "%lld 运行" : {
+      "shouldTranslate" : false
     },
-    "设置" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Settings"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "设置"
-          }
-        }
-      }
+    "%lld 运行中" : {
+      "shouldTranslate" : false
+    },
+    "1 分钟" : {
+      "shouldTranslate" : false
+    },
+    "15 分钟" : {
+      "shouldTranslate" : false
+    },
+    "5 分钟" : {
+      "shouldTranslate" : false
+    },
+    "API 地址" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "Bot" : {
+      "shouldTranslate" : false
+    },
+    "Web" : {
+      "shouldTranslate" : false
+    },
+    "Web 地址" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "⌥Space / Esc 关闭" : {
+      "shouldTranslate" : false
+    },
+    "上次检查" : {
+      "shouldTranslate" : false
+    },
+    "主题" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "仅索引会话标题，绝不含对话正文；关闭开关或退出登录时立即清空。" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
     },
     "任务中心" : {
       "localizations" : {
@@ -65,21 +63,17 @@
         }
       }
     },
-    "发送" : {
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Send"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "发送"
-          }
-        }
-      }
+    "任务完成时发送系统通知" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "使用每账号独立的 AES-256-GCM 密钥在本地加密存储最近会话与历史页，弱网时仍可离线查阅。" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "修改连接地址后，重新启动应用生效。不同地址的登录凭据与加密缓存相互隔离。" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
     },
     "停止生成" : {
       "localizations" : {
@@ -97,6 +91,175 @@
         }
       }
     },
+    "允许 Spotlight 索引会话标题" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "允许候选稿经确认后写回原 DOCX" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "关闭 Touch ID / 系统口令锁定？" : {
+      "shouldTranslate" : false
+    },
+    "关闭切到其他应用时遮挡？" : {
+      "shouldTranslate" : false
+    },
+    "关闭后，切到其他应用时窗口内容会保持可见，便于双屏对照 Word / PDF。系统锁屏时仍会遮挡；已开启的 Touch ID 锁定不受影响。" : {
+      "shouldTranslate" : false
+    },
+    "关闭后，离开应用返回或系统锁屏时将不再要求验证。" : {
+      "shouldTranslate" : false
+    },
+    "关闭后，离开应用返回或系统锁屏时将不再要求验证，案件内容可直接查看。可随时在此重新开启。" : {
+      "shouldTranslate" : false
+    },
+    "关闭遮挡" : {
+      "shouldTranslate" : false
+    },
+    "关闭锁定" : {
+      "shouldTranslate" : false
+    },
+    "切到其他应用时遮挡窗口内容" : {
+      "shouldTranslate" : false
+    },
+    "切换 Bot / Web" : {
+      "shouldTranslate" : false
+    },
+    "切换到 Bot" : {
+      "shouldTranslate" : false
+    },
+    "切换到 Web" : {
+      "shouldTranslate" : false
+    },
+    "发送" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Send"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送"
+          }
+        }
+      }
+    },
+    "取消" : {
+      "shouldTranslate" : false
+    },
+    "启用 Touch ID / 系统口令锁定" : {
+      "shouldTranslate" : false
+    },
+    "启用全局热键 ⌥Space 唤出悬浮速问窗" : {
+      "shouldTranslate" : false
+    },
+    "启用本地加密离线缓存" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "命令面板" : {
+      "shouldTranslate" : false
+    },
+    "在 Word、PDF 阅读器或微信之上按 Option + Space 即可快速提问或粘贴条款。" : {
+      "shouldTranslate" : false
+    },
+    "在当前会话查找" : {
+      "shouldTranslate" : false
+    },
+    "外观" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "导出脱敏诊断包…" : {
+      "shouldTranslate" : false
+    },
+    "尚未登录，请先打开主窗口登录。" : {
+      "shouldTranslate" : false
+    },
+    "尚未登录，请先打开主窗口登录后使用全局速问。" : {
+      "shouldTranslate" : false
+    },
+    "已清除" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "带入草稿" : {
+      "shouldTranslate" : false
+    },
+    "开启后，切到其他应用时自动遮住窗口内容（如在 Word / PDF 上双屏对照时）。系统锁屏时始终遮挡；默认关闭。" : {
+      "shouldTranslate" : false
+    },
+    "开启后，切到其他应用时自动遮住窗口内容；系统锁屏时始终遮挡。" : {
+      "shouldTranslate" : false
+    },
+    "当前版本" : {
+      "shouldTranslate" : false
+    },
+    "快速审合同、查类案或处理待批任务" : {
+      "shouldTranslate" : false
+    },
+    "或" : {
+      "shouldTranslate" : false
+    },
+    "打开任务中心" : {
+      "shouldTranslate" : false
+    },
+    "支持通行密钥、扫码和社交账号" : {
+      "shouldTranslate" : false
+    },
+    "文书工作区" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "新对话" : {
+      "shouldTranslate" : false
+    },
+    "新建会话" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New Conversation"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建会话"
+          }
+        }
+      }
+    },
+    "新建独立办案窗口" : {
+      "shouldTranslate" : false
+    },
+    "显示 / 隐藏成果区" : {
+      "shouldTranslate" : false
+    },
+    "显示主窗口" : {
+      "shouldTranslate" : false
+    },
+    "服务器连接" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "查看" : {
+      "shouldTranslate" : false
+    },
+    "桌面效率" : {
+      "shouldTranslate" : false
+    },
+    "检查新版本" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "欢迎回来" : {
+      "shouldTranslate" : false
+    },
     "正在显示本地加密只读缓存，联网后自动同步最新内容" : {
       "localizations" : {
         "en" : {
@@ -112,6 +275,129 @@
           }
         }
       }
+    },
+    "法穿" : {
+      "shouldTranslate" : false
+    },
+    "法穿SI Copilot" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fachuan SI Copilot"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "法穿SI Copilot"
+          }
+        }
+      }
+    },
+    "法穿SI Copilot 速问" : {
+      "shouldTranslate" : false
+    },
+    "浅色" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "深色" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "清除本地加密缓存" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "独立办案窗口" : {
+      "shouldTranslate" : false
+    },
+    "生成诊断包失败" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "登录法穿 SI Copilot" : {
+      "shouldTranslate" : false
+    },
+    "直接发送" : {
+      "shouldTranslate" : false
+    },
+    "直接发送 ⌘↩" : {
+      "shouldTranslate" : false
+    },
+    "离开应用再返回时，若离开时间超过该时间，需要解锁；系统锁屏会立即锁定，不受此时间影响。" : {
+      "shouldTranslate" : false
+    },
+    "离开应用后重新解锁的等待时间" : {
+      "shouldTranslate" : false
+    },
+    "离线与缓存" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "粘贴剪贴板" : {
+      "shouldTranslate" : false
+    },
+    "自动检查更新" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "视图切换" : {
+      "shouldTranslate" : false
+    },
+    "设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Settings"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置"
+          }
+        }
+      }
+    },
+    "诊断与版本" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "请输入密码" : {
+      "shouldTranslate" : false
+    },
+    "请输入用户名" : {
+      "shouldTranslate" : false
+    },
+    "跟随系统" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "输入法律问题或粘贴待审条款…" : {
+      "shouldTranslate" : false
+    },
+    "返回时立即验证" : {
+      "shouldTranslate" : false
+    },
+    "退出" : {
+      "shouldTranslate" : false
+    },
+    "通知与隐私安全" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
+    },
+    "速问或粘贴要审查的条款…" : {
+      "shouldTranslate" : false
+    },
+    "重试" : {
+      "shouldTranslate" : false
+    },
+    "默认关闭。开启后仍须通过文件锚、base_mtime 乐观锁与冲突检查，并逐次人工确认。" : {
+      "extractionState" : "manual",
+      "shouldTranslate" : false
     }
   },
   "version" : "1.0"

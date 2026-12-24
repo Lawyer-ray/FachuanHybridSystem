@@ -216,13 +216,8 @@ public struct MessageRow: View {
                         onCitationTap: { citeNo in openCitation(citeNo) },
                         onQuoteSelection: onInsertExcerpt
                     )
-                    // 流式期间不逐字抢读：标记频繁更新，完成时由 onChange 统一播报一次。
+                    // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
                     .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
-                    .onChange(of: message.streaming) { wasStreaming, isNowStreaming in
-                        if wasStreaming && !isNowStreaming && !message.content.isEmpty {
-                            AccessibilityNotification.Announcement("法穿已完成回复").post()
-                        }
-                    }
                 } else if message.streaming && message.thinking.isEmpty {
                     StreamingDots()
                         .padding(.vertical, FachuanSpacing.sm)
@@ -386,7 +381,7 @@ public struct MessageRow: View {
                     accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
                     identifier: "bot.message.copy"
                 ) {
-                    fachuanCopy(message.content)
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
                     copied = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                 }
@@ -396,7 +391,7 @@ public struct MessageRow: View {
                     accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyPlainText),
                     identifier: "bot.message.copy.plain"
                 ) {
-                    fachuanCopy(MarkdownPlainText.render(message.content))
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
                 }
             }
             if !newActionMenuItems.isEmpty {

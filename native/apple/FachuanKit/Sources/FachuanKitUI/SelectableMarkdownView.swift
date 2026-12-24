@@ -194,14 +194,68 @@ enum UnifiedMarkdownDocumentBuilder {
     #endif
 }
 
+/// 文本查找命中结果：UTF-16 `NSRange`，最多 `limit` 条。
+/// `isTruncated` 表示达到上限后仍有更多命中（UI 可提示“仅高亮前 N 处”）。
+struct SearchMatchResult: Equatable {
+    let ranges: [NSRange]
+    let isTruncated: Bool
+}
+
+/// 大小写不敏感、不重叠、带上限的查找扫描：达到上限后立即停止，不扫完整篇长文。
+enum SearchMatchScanner {
+    static let defaultMaxMatches = 1000
+
+    static func matches(in text: String, query: String, limit: Int = defaultMaxMatches) -> SearchMatchResult {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty, limit > 0, !text.isEmpty else {
+            return SearchMatchResult(ranges: [], isTruncated: false)
+        }
+        let ns = text as NSString
+        var ranges: [NSRange] = []
+        var cursor = 0
+        while cursor < ns.length {
+            let found = ns.range(
+                of: needle,
+                options: [.caseInsensitive],
+                range: NSRange(location: cursor, length: ns.length - cursor)
+            )
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            if ranges.count >= limit {
+                return SearchMatchResult(ranges: ranges, isTruncated: true)
+            }
+            ranges.append(found)
+            cursor = NSMaxRange(found)
+        }
+        return SearchMatchResult(ranges: ranges, isTruncated: false)
+    }
+}
+
 /// 跨平台可跨段划词的原生 Markdown 文本视图：支持「选中即引用到输入框」与 `[Kn]` 链接点击。
 struct SelectableMarkdownView: View {
     let attributedText: NSAttributedString
     let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?
     let onQuoteSelection: ((String) -> Void)?
+    let searchQuery: String?
+    let maxHighlightMatches: Int
 
     @State private var measuredHeight: CGFloat = 20
+
+    init(
+        attributedText: NSAttributedString,
+        knownCitations: Set<Int>,
+        onCitationTap: ((Int) -> Void)? = nil,
+        onQuoteSelection: ((String) -> Void)? = nil,
+        searchQuery: String? = nil,
+        maxHighlightMatches: Int = SearchMatchScanner.defaultMaxMatches
+    ) {
+        self.attributedText = attributedText
+        self.knownCitations = knownCitations
+        self.onCitationTap = onCitationTap
+        self.onQuoteSelection = onQuoteSelection
+        self.searchQuery = searchQuery
+        self.maxHighlightMatches = maxHighlightMatches
+    }
 
     var body: some View {
         SelectableMarkdownRepresentable(
@@ -209,6 +263,8 @@ struct SelectableMarkdownView: View {
             knownCitations: knownCitations,
             onCitationTap: onCitationTap,
             onQuoteSelection: onQuoteSelection,
+            searchQuery: searchQuery,
+            maxHighlightMatches: maxHighlightMatches,
             onHeightChange: { height in
                 if abs(height - measuredHeight) > 0.5 {
                     measuredHeight = height
@@ -221,8 +277,68 @@ struct SelectableMarkdownView: View {
 }
 
 #if os(macOS)
+/// 批量更新临时属性时暂停 display validation：避免每加一条命中就触发一次
+/// `invalidateDisplay(forCharacterRange:)`（与 CotEditor `ValidationIgnorable` 同思路）。
+final class SearchHighlightLayoutManager: NSLayoutManager {
+    var ignoresDisplayValidation = false
+
+    override func invalidateDisplay(forCharacterRange charRange: NSRange) {
+        guard !ignoresDisplayValidation else { return }
+        super.invalidateDisplay(forCharacterRange: charRange)
+    }
+}
+
+/// 只写 `NSLayoutManager` 临时属性（不碰 textStorage），整批移除+重加后只失效一次显示。
+enum SearchHighlightRenderer {
+    static let highlightColor = NSColor.systemYellow.withAlphaComponent(0.35)
+
+    @MainActor
+    static func apply(ranges: [NSRange], to textView: NSTextView) {
+        guard let storage = textView.textStorage, let layoutManager = textView.layoutManager else { return }
+        let length = storage.length
+        let wholeRange = NSRange(location: 0, length: length)
+        let batch = layoutManager as? SearchHighlightLayoutManager
+        batch?.ignoresDisplayValidation = true
+        defer {
+            batch?.ignoresDisplayValidation = false
+            if length > 0 {
+                layoutManager.invalidateDisplay(forCharacterRange: wholeRange)
+            }
+        }
+        guard length > 0 else { return }
+        layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: wholeRange)
+        for range in ranges where range.length > 0 && NSMaxRange(range) <= length {
+            layoutManager.addTemporaryAttribute(.backgroundColor, value: highlightColor, forCharacterRange: range)
+        }
+    }
+}
+
 private final class SelectableMarkdownNSTextView: NSTextView {
     var onQuoteSelection: ((String) -> Void)?
+
+    init() {
+        let storage = NSTextStorage()
+        let layoutManager = SearchHighlightLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layoutManager.addTextContainer(container)
+        super.init(frame: .zero, textContainer: container)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    /// 链接色是动态 NSColor；系统外观 / 高对比度切换后重设，避免继续用旧外观解析出的色值。
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        linkTextAttributes = [
+            .foregroundColor: NSColor(FachuanColor.statusBlueFg),
+            .cursor: NSCursor.pointingHand
+        ]
+        needsDisplay = true
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let base = super.menu(for: event) ?? NSMenu()
@@ -234,6 +350,10 @@ private final class SelectableMarkdownNSTextView: NSTextView {
                 keyEquivalent: ""
             )
             item.target = self
+            // [macOS 27] 回归：仅设 title 的菜单项会被截断，27 上补 attributedTitle 兜底（MarkEdit #1794）。
+            if #available(macOS 27.0, *) {
+                item.attributedTitle = NSAttributedString(string: item.title)
+            }
             base.insertItem(NSMenuItem.separator(), at: 0)
             base.insertItem(item, at: 0)
         }
@@ -260,6 +380,8 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
     let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?
     let onQuoteSelection: ((String) -> Void)?
+    let searchQuery: String?
+    let maxHighlightMatches: Int
     let onHeightChange: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -282,6 +404,7 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
         tv.onQuoteSelection = onQuoteSelection
         tv.textStorage?.setAttributedString(attributedText)
         context.coordinator.textView = tv
+        context.coordinator.applySearchHighlight(in: tv, force: true)
         context.coordinator.reportHeightSoon()
         return tv
     }
@@ -295,6 +418,9 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
             if NSMaxRange(previousSelection) <= attributedText.length {
                 tv.setSelectedRange(previousSelection)
             }
+            context.coordinator.applySearchHighlight(in: tv, force: true)
+        } else {
+            context.coordinator.applySearchHighlight(in: tv, force: false)
         }
         context.coordinator.reportHeightSoon()
     }
@@ -304,8 +430,28 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
         var parent: SelectableMarkdownRepresentable
         weak var textView: SelectableMarkdownNSTextView?
         private var lastHeight: CGFloat = 0
+        private var lastHighlightQuery: String?
+        private var lastHighlightedLength = -1
 
         init(_ parent: SelectableMarkdownRepresentable) { self.parent = parent }
+
+        func applySearchHighlight(in textView: NSTextView, force: Bool) {
+            let query = (parent.searchQuery ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let length = textView.textStorage?.length ?? 0
+            guard force || query != lastHighlightQuery || length != lastHighlightedLength else { return }
+            lastHighlightQuery = query
+            lastHighlightedLength = length
+            guard !query.isEmpty else {
+                SearchHighlightRenderer.apply(ranges: [], to: textView)
+                return
+            }
+            let result = SearchMatchScanner.matches(
+                in: textView.string,
+                query: query,
+                limit: parent.maxHighlightMatches
+            )
+            SearchHighlightRenderer.apply(ranges: result.ranges, to: textView)
+        }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             let url: URL?
@@ -367,6 +513,8 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
     let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?
     let onQuoteSelection: ((String) -> Void)?
+    let searchQuery: String?
+    let maxHighlightMatches: Int
     let onHeightChange: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

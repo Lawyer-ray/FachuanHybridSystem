@@ -7,15 +7,14 @@ public struct AccountNamespace: Codable, Hashable, Sendable {
     public let isPersistent: Bool
 
     public init(apiURL: URL, userID: Int?, tenantID: String? = nil) {
-        guard let userID, userID > 0, let origin = OriginPolicy.key(of: apiURL),
-              apiURL.user == nil, apiURL.password == nil, apiURL.query == nil, apiURL.fragment == nil,
-              apiURL.port != 0 else {
+        // 部署校验与归一化统一由 DeploymentIdentity 提供（fail-closed）。
+        // 注意：identity 逐字节保持不变，否则旧草稿/缓存/密钥全部失配。
+        guard let userID, userID > 0, let deployment = DeploymentIdentity(apiURL: apiURL) else {
             self = .temporary
             return
         }
         // 与网络层拼接出的实际部署路径一致，不能把不同前缀或有意义的重复斜杠合并。
-        let path = FachuanEndpoint.url(baseURL: apiURL, path: "").path(percentEncoded: true)
-        let identity = "\(origin)\(path)\n\(userID)\n\(tenantID ?? "")"
+        let identity = "\(deployment.origin)\(deployment.path)\n\(userID)\n\(tenantID ?? "")"
         identifier = SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
         isPersistent = true
     }

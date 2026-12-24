@@ -215,6 +215,7 @@ public struct MemoryNoteEditorView: View {
         HStack(alignment: .top, spacing: FachuanSpacing.sm) {
             Image(systemName: "eye")
                 .font(FachuanType.small)
+                .accessibilityHidden(true)
             Text(text)
                 .font(FachuanType.small)
                 .fixedSize(horizontal: false, vertical: true)
@@ -231,6 +232,7 @@ public struct MemoryNoteEditorView: View {
         HStack(alignment: .top, spacing: FachuanSpacing.sm) {
             Image(systemName: "exclamationmark.triangle")
                 .font(FachuanType.small)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("草稿已保留 · \(reason.title)")
                     .font(FachuanType.small.weight(.medium))

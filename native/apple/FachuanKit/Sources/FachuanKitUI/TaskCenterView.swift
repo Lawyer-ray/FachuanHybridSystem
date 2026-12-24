@@ -14,9 +14,13 @@ public struct TaskCenterView: View {
     public let sessionScopes: [String: SessionScope]
     public let onOpenSession: (String) -> Void
     public let onResync: () -> Void
+    /// 任务监控器是否有刷新轮在途；true 时「重新同步」进入「同步中…」busy 态（禁用 + 小 spinner）。
+    public let isResyncing: Bool
     public let onCancelTask: ((String) async -> TaskCancelOutcome)?
     /// 可选：微信来件自动入卷记录（`GET /api/v1/wechat-intake/records`）。
     public let wechatIntakeRecords: [WeChatIntakeRecord]
+    /// 微信来件服务端总数（nil = 未知）。
+    public let wechatIntakeTotal: Int?
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
     public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
 
@@ -24,7 +28,10 @@ public struct TaskCenterView: View {
     @State private var selectedCaseId: Int?
     @State private var cancelFeedback: [String: TaskCenterCancelFeedback] = [:]
     @State private var cancelling: Set<String> = []
+    @State private var intakeExpanded = false
     @State private var showIntake = true
+    /// 本 sheet 内完成过一次同步的时刻；仅用于头部「已同步 HH:mm」回执。
+    @State private var lastSyncedAt: Date?
 
     public init(
         tasks: [TaskItem],
@@ -34,8 +41,10 @@ public struct TaskCenterView: View {
         sessionScopes: [String: SessionScope] = [:],
         onOpenSession: @escaping (String) -> Void,
         onResync: @escaping () -> Void = {},
+        isResyncing: Bool = false,
         onCancelTask: ((String) async -> TaskCancelOutcome)? = nil,
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
+        wechatIntakeTotal: Int? = nil,
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
         onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
     ) {
@@ -46,8 +55,10 @@ public struct TaskCenterView: View {
         self.sessionScopes = sessionScopes
         self.onOpenSession = onOpenSession
         self.onResync = onResync
+        self.isResyncing = isResyncing
         self.onCancelTask = onCancelTask
         self.wechatIntakeRecords = wechatIntakeRecords
+        self.wechatIntakeTotal = wechatIntakeTotal
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
     }
@@ -71,7 +82,10 @@ public struct TaskCenterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                     if entries.isEmpty {
-                        emptyState(model.emptyStateText(for: category, caseId: selectedCaseId))
+                        emptyState(
+                            model.emptyStateText(for: category, caseId: selectedCaseId),
+                            action: model.emptyStateAction(for: category, caseId: selectedCaseId)
+                        )
                     } else {
                         LazyVStack(alignment: .leading, spacing: FachuanSpacing.sm) {
                             ForEach(entries) { entry in
@@ -95,6 +109,11 @@ public struct TaskCenterView: View {
                 self.selectedCaseId = nil
             }
         }
+        .onChange(of: isResyncing) { wasResyncing, nowResyncing in
+            if wasResyncing && !nowResyncing {
+                lastSyncedAt = Date()
+            }
+        }
     }
 
     private func header(_ model: TaskCenterModel) -> some View {
@@ -104,13 +123,28 @@ public struct TaskCenterView: View {
                     .font(FachuanType.title)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer(minLength: 0)
+                if let lastSyncedAt, !isResyncing {
+                    Text("已同步 \(clockText(lastSyncedAt))")
+                        .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityIdentifier("taskCenter.lastSynced")
+                }
                 Button {
-                    onResync()
+                    resync(clearing: nil)
                 } label: {
-                    Label("重新同步", systemImage: "arrow.clockwise")
+                    if isResyncing {
+                        HStack(spacing: FachuanSpacing.xs) {
+                            ProgressView().controlSize(.mini)
+                            Text("同步中…")
+                        }
+                    } else {
+                        Label("重新同步", systemImage: "arrow.clockwise")
+                    }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .disabled(isResyncing)
+                .accessibilityLabel(isResyncing ? "同步中" : "重新同步")
                 .accessibilityIdentifier("taskCenter.resync")
             }
 
@@ -131,43 +165,74 @@ public struct TaskCenterView: View {
         .padding(FachuanSpacing.lg)
     }
 
+    /// 微信来件区默认展示条数；其余收进「还有 N 条」（对齐 `SessionListView` 的分组截断做法）。
+    private let intakeVisibleLimit = 12
+
     private var wechatIntakeSection: some View {
-        DisclosureGroup("微信来件自动入卷（最近 \(wechatIntakeRecords.count) 条）", isExpanded: $showIntake) {
+        let visible = intakeExpanded ? wechatIntakeRecords : Array(wechatIntakeRecords.prefix(intakeVisibleLimit))
+        let hidden = wechatIntakeRecords.count - visible.count
+        return DisclosureGroup("微信来件自动入卷（\(TaskCenterModel.wechatIntakeSummaryText(loaded: wechatIntakeRecords.count, total: wechatIntakeTotal))）", isExpanded: $showIntake) {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
-                ForEach(wechatIntakeRecords.prefix(12)) { record in
-                    HStack(alignment: .center, spacing: FachuanSpacing.sm) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(record.fileTitle.isEmpty ? "未命名来件" : record.fileTitle)
-                                .font(FachuanType.small.weight(.medium))
-                                .foregroundStyle(FachuanColor.foreground)
-                                .lineLimit(1)
-                            Text([record.contractName.isEmpty ? nil : record.contractName,
-                                  record.status.isEmpty ? nil : record.status].compactMap { $0 }.joined(separator: " · "))
-                                .font(FachuanType.micro)
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                                .lineLimit(1)
+                ForEach(visible) { record in
+                    intakeRow(record)
+                }
+                if hidden > 0 {
+                    Button {
+                        intakeExpanded = true
+                    } label: {
+                        HStack(spacing: FachuanSpacing.xs) {
+                            Text("还有 \(hidden) 条")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
                         }
-                        Spacer(minLength: 0)
-                        if record.contractId != nil, let onAskAboutIntake {
-                            Button("追问") { onAskAboutIntake(record) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
-                        }
-                        if record.contractId != nil, let onOpenIntakeInWeb {
-                            Button("Web") { onOpenIntakeInWeb(record) }
-                                .buttonStyle(.borderless)
-                                .controlSize(.mini)
-                        }
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.leading, FachuanSpacing.sm)
+                        .frame(height: 24)
+                        .contentShape(Rectangle())
                     }
-                    .padding(FachuanSpacing.sm)
-                    .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-                    .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border.opacity(0.7), lineWidth: 1))
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("taskCenter.intake.showMore")
+                    .accessibilityLabel("还有 \(hidden) 条微信来件")
+                    .accessibilityHint("展开其余 \(hidden) 条来件记录")
+                    .help("展开其余 \(hidden) 条来件记录")
                 }
             }
             .padding(.top, FachuanSpacing.xs)
         }
         .font(FachuanType.meta.weight(.semibold))
         .foregroundStyle(FachuanColor.foreground)
+    }
+
+    private func intakeRow(_ record: WeChatIntakeRecord) -> some View {
+        HStack(alignment: .center, spacing: FachuanSpacing.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.fileTitle.isEmpty ? "未命名来件" : record.fileTitle)
+                    .font(FachuanType.small.weight(.medium))
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineLimit(1)
+                Text([record.contractName.isEmpty ? nil : record.contractName,
+                      record.status.isEmpty ? nil : record.status].compactMap { $0 }.joined(separator: " · "))
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if record.contractId != nil, let onAskAboutIntake {
+                Button("追问") { onAskAboutIntake(record) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+            }
+            if record.contractId != nil, let onOpenIntakeInWeb {
+                Button("Web") { onOpenIntakeInWeb(record) }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(FachuanSpacing.sm)
+        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .overlay(RoundedRectangle(cornerRadius: FachuanRadius.card).stroke(FachuanColor.border.opacity(0.7), lineWidth: 1))
     }
 
     private func caseMenu(_ model: TaskCenterModel) -> some View {
@@ -200,7 +265,7 @@ public struct TaskCenterView: View {
         .accessibilityLabel("按案件筛选：\(selectedTitle)")
     }
 
-    private func emptyState(_ text: String) -> some View {
+    private func emptyState(_ text: String, action: TaskCenterEmptyAction) -> some View {
         VStack(spacing: FachuanSpacing.sm) {
             Image(systemName: "tray")
                 .font(FachuanType.title)
@@ -208,6 +273,17 @@ public struct TaskCenterView: View {
             Text(text)
                 .font(FachuanType.small)
                 .foregroundStyle(FachuanColor.mutedForeground)
+            Button(action.title) {
+                switch action {
+                case .resync:
+                    resync(clearing: nil)
+                case .clearCaseFilter:
+                    selectedCaseId = nil
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityIdentifier("taskCenter.emptyState.action")
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 64)
@@ -278,13 +354,16 @@ public struct TaskCenterView: View {
     @ViewBuilder
     private func actionRow(_ entry: TaskCenterEntry) -> some View {
         let feedback = cancelFeedback[entry.id]
-        if entry.showsResyncAction || entry.supportsCancel || feedback != nil || showsRunningLockHint(entry) {
+        let showsResync = entry.showsResyncAction(feedback: feedback)
+        if showsResync || entry.supportsCancel || feedback != nil || entry.showsRunningLockHint {
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 HStack(spacing: FachuanSpacing.sm) {
-                    if entry.showsResyncAction {
-                        Button("重新同步") { onResync() }
+                    if showsResync {
+                        Button("重新同步") { resync(clearing: entry.id) }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
+                            .disabled(isResyncing)
+                            .accessibilityIdentifier("taskCenter.resync.\(entry.id)")
                     }
                     if entry.isFailed, let sessionId = entry.sessionId, !sessionId.isEmpty {
                         Button("查看") { onOpenSession(sessionId) }
@@ -300,7 +379,7 @@ public struct TaskCenterView: View {
                         .controlSize(.small)
                         .disabled(cancelling.contains(entry.id))
                         .accessibilityIdentifier("taskCenter.cancel.\(entry.id)")
-                    } else if showsRunningLockHint(entry) {
+                    } else if entry.showsRunningLockHint {
                         Label("运行中不支持强停", systemImage: "lock")
                             .font(FachuanType.micro)
                             .foregroundStyle(FachuanColor.mutedForeground)
@@ -317,10 +396,6 @@ public struct TaskCenterView: View {
         }
     }
 
-    private func showsRunningLockHint(_ entry: TaskCenterEntry) -> Bool {
-        entry.kind == .standaloneTask && entry.category == .running && entry.statusText == "运行中"
-    }
-
     private func cancel(_ entry: TaskCenterEntry, sessionId: String,
                         onCancelTask: @escaping (String) async -> TaskCancelOutcome) {
         guard !cancelling.contains(entry.id) else { return }
@@ -330,6 +405,16 @@ public struct TaskCenterView: View {
             cancelFeedback[entry.id] = TaskCenterModel.cancelFeedback(for: outcome)
             cancelling.remove(entry.id)
         }
+    }
+
+    /// 手动重新同步前清掉未落定的取消反馈，避免旧红字挂在新状态旁。
+    private func resync(clearing entryId: String?) {
+        if let entryId {
+            cancelFeedback.removeValue(forKey: entryId)
+        } else {
+            cancelFeedback.removeAll()
+        }
+        onResync()
     }
 
     private func tag(_ text: String) -> some View {
@@ -363,15 +448,20 @@ public struct TaskCenterView: View {
         }
     }
 
+    /// 「已同步 HH:mm」用的本地钟点（只在本 sheet 同步完成后渲染一行，不是每行列表项）。
+    private func clockText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
     private func timeText(_ entry: TaskCenterEntry) -> String {
         guard let raw = entry.updatedAt?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return "时间未知"
         }
         guard let date = FachuanTime.parse(raw) else { return raw }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+        return date.formatted(.dateTime.month().day().hour().minute())
     }
 }
 

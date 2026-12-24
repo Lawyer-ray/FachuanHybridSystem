@@ -18,6 +18,39 @@ final class MarkdownRenderCache: @unchecked Sendable {
         var evictionCount = 0
         var lastReusedBlockCount = 0
         var entryCount = 0
+        var inlineParseCount = 0
+        var inlineHitCount = 0
+        var documentBuildCount = 0
+        var documentHitCount = 0
+        var codeHighlightBuildCount = 0
+        var codeHighlightHitCount = 0
+    }
+
+    private struct InlineKey: Hashable {
+        let source: String
+        let known: Set<Int>
+    }
+
+    private struct InlineEntry {
+        let value: AttributedString
+        var lastUsed: UInt64
+    }
+
+    private struct DocumentEntry {
+        let version: UInt64
+        let known: Set<Int>
+        let document: NSAttributedString
+        var lastUsed: UInt64
+    }
+
+    private struct CodeHighlightKey: Hashable {
+        let code: String
+        let language: String
+    }
+
+    private struct CodeHighlightEntry {
+        let value: AttributedString
+        var lastUsed: UInt64
     }
 
     private struct Entry {
@@ -32,13 +65,22 @@ final class MarkdownRenderCache: @unchecked Sendable {
     static let shared = MarkdownRenderCache()
 
     private let capacity: Int
+    private let inlineCapacity: Int
+    private let documentCapacity: Int
+    private let codeHighlightCapacity: Int
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var inlineEntries: [InlineKey: InlineEntry] = [:]
+    private var documentEntries: [String: DocumentEntry] = [:]
+    private var codeHighlightEntries: [CodeHighlightKey: CodeHighlightEntry] = [:]
     private var tick: UInt64 = 0
     private var stats = Statistics()
 
     init(capacity: Int = 200) {
         self.capacity = max(1, capacity)
+        self.inlineCapacity = max(64, capacity * 4)
+        self.documentCapacity = max(16, capacity * 2)
+        self.codeHighlightCapacity = max(32, capacity)
     }
 
     var statistics: Statistics {
@@ -54,6 +96,8 @@ final class MarkdownRenderCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         entries.removeValue(forKey: stableID)
+        let prefix = "\(stableID)#"
+        documentEntries = documentEntries.filter { !$0.key.hasPrefix(prefix) }
     }
 
     /// 会话释放 / 退登时清空。
@@ -61,6 +105,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         entries.removeAll()
+        inlineEntries.removeAll()
+        documentEntries.removeAll()
+        codeHighlightEntries.removeAll()
     }
 
     /// 内容版本：确定性的 FNV-1a 64 位 hash（仅进程内缓存，不跨端）。
@@ -123,7 +170,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
         // 首次 / 收尾校正 / 非追加编辑：全量 parse。streaming=false 与一次性 parse 完全同义。
         let lines = MarkdownParser.normalizedLines(text)
-        let parsed = MarkdownParser.parseLines(lines, streaming: streaming, lineOffset: 0)
+        let parsed = FachuanLog.withInterval(PerfInterval.markdownParseFirst) {
+            MarkdownParser.parseLines(lines, streaming: streaming, lineOffset: 0)
+        }
         stats.fullParseCount += 1
         stats.lastReusedBlockCount = 0
         entries[stableID] = Entry(
@@ -136,6 +185,97 @@ final class MarkdownRenderCache: @unchecked Sendable {
         )
         evictIfNeeded()
         return parsed.map(\.block)
+    }
+
+    /// 行内 Markdown 解析 + `[Kn]` citation 链接缓存：`MarkdownContentView.body` 只查表，
+    /// 未命中才走 Foundation 的 `AttributedString(markdown:)`（`MarkdownInline.parse`）。
+    func inlineAttributed(_ source: String, knownCitations: Set<Int>) -> AttributedString {
+        let key = InlineKey(source: source, known: knownCitations)
+        lock.lock()
+        if var entry = inlineEntries[key] {
+            tick &+= 1
+            entry.lastUsed = tick
+            inlineEntries[key] = entry
+            stats.inlineHitCount += 1
+            lock.unlock()
+            return entry.value
+        }
+        lock.unlock()
+
+        let parsed = MarkdownInline.parse(source)
+        let linked = MarkdownCitationLinker.linkCitations(in: parsed, known: knownCitations)
+
+        lock.lock()
+        tick &+= 1
+        inlineEntries[key] = InlineEntry(value: linked, lastUsed: tick)
+        stats.inlineParseCount += 1
+        evictInlineEntriesIfNeeded()
+        lock.unlock()
+        return linked
+    }
+
+    /// 整段可拖选文档（`UnifiedMarkdownDocumentBuilder.build`）的结果缓存：
+    /// 非流式正文按 `stableID + 内容版本 + citation 集合 + 片段序号` 命中，`body` 不再逐块重跑行内解析。
+    func document(
+        for stableID: String,
+        version: UInt64,
+        knownCitations: Set<Int>,
+        sliceIndex: Int,
+        build: () -> NSAttributedString
+    ) -> NSAttributedString {
+        let key = "\(stableID)#\(sliceIndex)"
+        lock.lock()
+        if let entry = documentEntries[key],
+           entry.version == version,
+           entry.known == knownCitations {
+            tick &+= 1
+            documentEntries[key]?.lastUsed = tick
+            stats.documentHitCount += 1
+            let cached = entry.document
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = build()
+
+        lock.lock()
+        tick &+= 1
+        documentEntries[key] = DocumentEntry(
+            version: version,
+            known: knownCitations,
+            document: built,
+            lastUsed: tick
+        )
+        stats.documentBuildCount += 1
+        evictDocumentEntriesIfNeeded()
+        lock.unlock()
+        return built
+    }
+
+    /// 代码块语法高亮缓存：流式/滚动重算 `body` 时同一代码块不再重复 tokenize。
+    func highlightedCode(_ code: String, language: String) -> AttributedString {
+        let key = CodeHighlightKey(code: code, language: language)
+        lock.lock()
+        if var entry = codeHighlightEntries[key] {
+            tick &+= 1
+            entry.lastUsed = tick
+            codeHighlightEntries[key] = entry
+            stats.codeHighlightHitCount += 1
+            lock.unlock()
+            return entry.value
+        }
+        lock.unlock()
+
+        let highlighted = MarkdownSyntaxHighlighter.highlight(code, language: language)
+
+        lock.lock()
+        tick &+= 1
+        codeHighlightEntries[key] = CodeHighlightEntry(value: highlighted, lastUsed: tick)
+        stats.codeHighlightBuildCount += 1
+        evictCodeHighlightEntriesIfNeeded()
+        lock.unlock()
+        return highlighted
     }
 
     /// 可复用块数：行号 < stableLimit 的行不会再被追加改写；位于 stableLimit 的末行
@@ -192,6 +332,27 @@ final class MarkdownRenderCache: @unchecked Sendable {
             guard let victim = entries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
             entries.removeValue(forKey: victim)
             stats.evictionCount += 1
+        }
+    }
+
+    private func evictInlineEntriesIfNeeded() {
+        while inlineEntries.count > inlineCapacity {
+            guard let victim = inlineEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
+            inlineEntries.removeValue(forKey: victim)
+        }
+    }
+
+    private func evictDocumentEntriesIfNeeded() {
+        while documentEntries.count > documentCapacity {
+            guard let victim = documentEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
+            documentEntries.removeValue(forKey: victim)
+        }
+    }
+
+    private func evictCodeHighlightEntriesIfNeeded() {
+        while codeHighlightEntries.count > codeHighlightCapacity {
+            guard let victim = codeHighlightEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
+            codeHighlightEntries.removeValue(forKey: victim)
         }
     }
 }

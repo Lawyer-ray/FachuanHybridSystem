@@ -213,6 +213,33 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertEqual(valid, .written)
     }
 
+    func testWriteReceiptFromHTTPResponseCarriesStatusWithoutChangingVerdict() throws {
+        let json = #"{"applied":true,"mode":"disk","wrote_disk":true,"mirror_to_canvas":false,"reason":""}"#
+        let response = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(json.utf8))
+
+        let ok = WriteReceipt(response: response, httpStatus: 200)
+        XCTAssertEqual(ok.httpStatus, 200)
+        XCTAssertNil(ok.previousSeq, "previous_seq 尚未由后端写回接口返回")
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(ok), .written)
+
+        let wrapped = DocApplyHTTPResponse(response: response, httpStatus: 201)
+        XCTAssertEqual(wrapped.httpStatus, 201)
+        XCTAssertEqual(wrapped.response, response)
+
+        // HTTP 状态进入回执后仍按原判据：200 不证明成功、500 也不能被 applied=true 掩盖。
+        let failed = WriteReceipt(response: response, httpStatus: 500)
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(failed), .needsVerification)
+
+        // DocApplySpanOut 没有 wrote_disk：沿用旧口径 wroteDisk ?? applied。
+        let spanJSON = #"{"applied":true,"mode":"disk","reason":"","candidates":1,"how":"unique","rev_ids":[5],"file_url":"/file","mirror_to_canvas":true}"#
+        let span = try FachuanJSON.decoder().decode(DocApplyResponse.self, from: Data(spanJSON.utf8))
+        let spanReceipt = WriteReceipt(response: span, httpStatus: 201)
+        XCTAssertTrue(spanReceipt.wroteDisk)
+        XCTAssertTrue(spanReceipt.mirrorToCanvas)
+        XCTAssertEqual(spanReceipt.httpStatus, 201)
+        XCTAssertEqual(WriteReceiptInterpreter.interpret(spanReceipt), .awaitingEditor)
+    }
+
     func testReceiptDecodesSnakeCaseAndDefaults() throws {
         // 真实网络路径走 `FachuanJSON.decoder()`（.convertFromSnakeCase）；
         // 用裸 JSONDecoder 测会把 CodingKeys rawValue 写错的 bug 漏过去。
@@ -245,6 +272,7 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertTrue(minimal.wroteDisk)
         XCTAssertFalse(minimal.mirrorToCanvas)
         XCTAssertNil(minimal.previousSeq)
+        XCTAssertNil(minimal.httpStatus, "响应体不含 http_status，解码器恒置 nil；状态码由传输层补传")
         XCTAssertEqual(WriteReceiptInterpreter.interpret(minimal), .written)
     }
 
@@ -450,6 +478,105 @@ final class DocWriteGateTests: XCTestCase {
         )
     }
 
+    func testReloadAutoSelectsNewCurrentSeqWhenFollowingLatest() {
+        let timeline = SnapshotTimelineModel(snapshots: [
+            SnapshotMetadata(seq: 3, sha256: "ccc"),
+            SnapshotMetadata(seq: 2, sha256: "bbb"),
+        ])
+        let reloaded = timeline.applyingReload([
+            SnapshotMetadata(seq: 4, sha256: "ddd"),
+            SnapshotMetadata(seq: 3, sha256: "ccc"),
+            SnapshotMetadata(seq: 2, sha256: "bbb"),
+        ])
+        XCTAssertEqual(reloaded.currentSeq, 4)
+        XCTAssertEqual(reloaded.selectedSeq, 4, "写回出现新版本后应自动选中新的当前版")
+        XCTAssertNil(reloaded.compare)
+    }
+
+    func testReloadKeepsUserSelectedOldVersion() {
+        let timeline = SnapshotTimelineModel(
+            snapshots: [
+                SnapshotMetadata(seq: 3, sha256: "ccc"),
+                SnapshotMetadata(seq: 2, sha256: "bbb"),
+            ],
+            selectedSeq: 2
+        ).applying(compare: SnapshotCompare(found: true, seq: 2, totalParagraphs: 4, changedParagraphs: 1, changedIndices: [1]))
+        let reloaded = timeline.applyingReload([
+            SnapshotMetadata(seq: 4, sha256: "ddd"),
+            SnapshotMetadata(seq: 3, sha256: "ccc"),
+            SnapshotMetadata(seq: 2, sha256: "bbb"),
+        ])
+        XCTAssertEqual(reloaded.currentSeq, 4)
+        XCTAssertEqual(reloaded.selectedSeq, 2, "用户手选的旧版本不能被刷新抢走")
+        XCTAssertEqual(reloaded.compare?.seq, 2, "选中项未变时旧对照仍匹配")
+    }
+
+    func testReloadDropsStaleCompareWhenSelectionMovesToNewVersion() {
+        let timeline = SnapshotTimelineModel(
+            snapshots: [
+                SnapshotMetadata(seq: 3, sha256: "ccc"),
+                SnapshotMetadata(seq: 2, sha256: "bbb"),
+            ],
+            selectedSeq: 3
+        ).applying(compare: SnapshotCompare(found: true, seq: 3, totalParagraphs: 4, changedParagraphs: 1, changedIndices: [2]))
+        let reloaded = timeline.applyingReload([
+            SnapshotMetadata(seq: 4, sha256: "ddd"),
+            SnapshotMetadata(seq: 3, sha256: "ccc"),
+            SnapshotMetadata(seq: 2, sha256: "bbb"),
+        ])
+        XCTAssertEqual(reloaded.selectedSeq, 4)
+        XCTAssertNil(reloaded.compare, "选中项从 v3 自动切到 v4 后，旧对照摘要不能继续显示")
+    }
+
+    func testReloadNeverOverridesRestoredCurrentSeq() {
+        let restored = SnapshotTimelineModel(
+            snapshots: [
+                SnapshotMetadata(seq: 4, sha256: "ddd"),
+                SnapshotMetadata(seq: 3, sha256: "ccc"),
+                SnapshotMetadata(seq: 2, sha256: "bbb"),
+            ],
+            currentSeq: 2,
+            recoverySeq: 4
+        )
+        let reloaded = restored.applyingReload([
+            SnapshotMetadata(seq: 5, sha256: "eee"),
+            SnapshotMetadata(seq: 4, sha256: "ddd"),
+            SnapshotMetadata(seq: 3, sha256: "ccc"),
+            SnapshotMetadata(seq: 2, sha256: "bbb"),
+        ])
+        XCTAssertEqual(reloaded.currentSeq, 2, "恢复到旧版后 currentSeq 不允许被 max 覆盖")
+        XCTAssertEqual(reloaded.recoverySeq, 4)
+        XCTAssertNil(reloaded.selectedSeq)
+    }
+
+    func testFirstLoadFillsTimelineWithoutAutoSelecting() {
+        let loaded = SnapshotTimelineModel().applyingReload([SnapshotMetadata(seq: 1, sha256: "aaa")])
+        XCTAssertEqual(loaded.currentSeq, 1)
+        XCTAssertNil(loaded.selectedSeq, "空→首次加载不触发自动选中")
+        XCTAssertNil(loaded.applyingReload([]).currentSeq)
+    }
+
+    // MARK: - SnapshotRelativeTime
+
+    func testSnapshotRelativeDateHandlesJustNowRelativeAndFallbacks() {
+        let now = Date(timeIntervalSince1970: 1_797_761_100) // 2026-12-20T10:05:00Z
+        XCTAssertEqual(fachuanRelativeDate("2026-12-20T10:04:50Z", now: now), "刚刚")
+        XCTAssertEqual(fachuanRelativeDate("2026-12-20T10:00:00Z", now: now), "5分钟前")
+        XCTAssertEqual(fachuanRelativeDate("2026-12-20T05:00:00Z", now: now), "5小时前")
+        let older = fachuanRelativeDate("2025-06-15T12:00:00Z", now: now)
+        XCTAssertNotEqual(older, String("2025-06-15T12:00:00Z".prefix(16)).replacingOccurrences(of: "T", with: " "))
+        XCTAssertTrue(older.contains("2025"), "≥24 小时回退 fachuanShortDate 的跨年格式：\(older)")
+        XCTAssertFalse(older.contains("前"), "≥24 小时不再显示相对措辞：\(older)")
+        XCTAssertEqual(fachuanRelativeDate("", now: now), "")
+        XCTAssertEqual(fachuanRelativeDate("not-a-date", now: now), "not-a-date")
+        XCTAssertEqual(fachuanRelativeDate("not-a-date-but-too-long", now: now), "not-a-date-but-t")
+        let absolute = fachuanAbsoluteDate("2026-12-20T10:00:00Z")
+        XCTAssertEqual(absolute.count, 16)
+        XCTAssertTrue(absolute.contains(":"))
+        XCTAssertEqual(fachuanAbsoluteDate("not-a-date"), "not-a-date")
+        XCTAssertEqual(fachuanAbsoluteDate(""), "")
+    }
+
     // MARK: - CanvasAckPolicy
 
     func testCanvasAckRequiresRealHolderAndSuccessfulSync() {
@@ -545,6 +672,53 @@ final class DocWriteGateTests: XCTestCase {
         XCTAssertTrue(notRestorable.recoverabilityText.contains("不可恢复"))
         notRestorable.restoreNote = "恢复前请先关闭编辑器"
         XCTAssertEqual(notRestorable.recoverabilityText, "恢复前请先关闭编辑器")
+    }
+
+    func testWriteConfirmReceiptDetailsAndCopyTextStayRedacted() {
+        let receipt = WriteReceipt(
+            applied: false,
+            mode: "canvas",
+            wroteDisk: false,
+            mirrorToCanvas: false,
+            previousSeq: nil,
+            reason: "插件未握手\n请重试",
+            httpStatus: nil
+        )
+        let model = WriteConfirmModel(preflight: validPreflight(), receipt: receipt)
+        let rows = model.receiptDetailRows
+        XCTAssertEqual(rows.map { $0.label }, ["结论", "模式", "写盘", "画布镜像", "上一版本", "HTTP 状态", "原因"])
+        XCTAssertEqual(rows[1].value, "canvas")
+        XCTAssertEqual(rows[4].value, "未采集")
+        XCTAssertEqual(rows[5].value, "未采集")
+        XCTAssertEqual(rows[6].value, "插件未握手 请重试")
+        XCTAssertTrue(model.receiptCopyText?.contains("mode: canvas") == true)
+        XCTAssertTrue(model.receiptCopyText?.contains("wroteDisk: false") == true)
+        XCTAssertTrue(model.receiptCopyText?.contains("httpStatus: 未采集") == true)
+        XCTAssertFalse(model.receiptCopyText?.contains("1-一审") == true)
+        XCTAssertFalse(model.receiptCopyText?.contains("示例采购合同") == true)
+    }
+
+    func testWriteConfirmReceiptRowsHandleMissingReceiptAndClientOnly() {
+        let without = WriteConfirmModel(preflight: validPreflight())
+        XCTAssertTrue(without.receiptDetailRows.isEmpty)
+        XCTAssertNil(without.receiptCopyText)
+
+        let client = WriteConfirmModel(
+            preflight: validPreflight(),
+            receipt: WriteReceipt(
+                applied: false,
+                mode: "",
+                wroteDisk: false,
+                mirrorToCanvas: false,
+                reason: "网络错误：超时",
+                httpStatus: 504
+            ),
+            receiptIsClientOnly: true
+        )
+        XCTAssertEqual(client.receiptDetailRows.first?.value, "未确认（未收到服务端回执）")
+        XCTAssertEqual(client.receiptDetailRows[5].value, "504")
+        XCTAssertTrue(client.receiptCopyText?.contains("wroteDisk: 未确认") == true)
+        XCTAssertTrue(client.receiptCopyText?.contains("httpStatus: 504") == true)
     }
 
     @MainActor

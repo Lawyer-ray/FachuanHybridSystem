@@ -20,11 +20,19 @@ public struct APIClient: Sendable {
     public let baseURL: URL
     public let tokenStore: any RequestCredentials
     public let session: URLSession
+    /// 可选的 App 级网络监视器：只上报传输失败分类/成功时间，不改变请求与错误语义。
+    public let monitor: NetworkMonitor?
 
-    public init(baseURL: URL, tokenStore: any RequestCredentials, session: URLSession = .shared) {
+    public init(
+        baseURL: URL,
+        tokenStore: any RequestCredentials,
+        session: URLSession = .shared,
+        monitor: NetworkMonitor? = nil
+    ) {
         self.baseURL = baseURL
         self.tokenStore = tokenStore
         self.session = session
+        self.monitor = monitor
     }
 
     // MARK: - Public verbs
@@ -62,6 +70,7 @@ public struct APIClient: Sendable {
         guard data.count <= maxBytes else {
             throw FachuanAPIError.network("文件过大（超过 \(maxBytes / (1024 * 1024))MB），请使用系统浏览器或访达打开")
         }
+        await monitor?.markSuccess()
         return (data, http)
     }
 
@@ -69,6 +78,17 @@ public struct APIClient: Sendable {
         let data = try encodeBody(body)
         let request = makeRequest(method: "POST", path: path, body: data)
         return try await execute(request)
+    }
+
+    /// 与 `post` 相同，但把成功响应的 HTTP 状态一并带回（仅作回执辅助信息，
+    /// 不得用于推断业务成功；非 2xx 仍抛 `FachuanAPIError.http`）。
+    public func postWithStatus<T: Decodable, B: Encodable>(
+        _ path: String,
+        body: B
+    ) async throws -> (value: T, httpStatus: Int) {
+        let data = try encodeBody(body)
+        let request = makeRequest(method: "POST", path: path, body: data)
+        return try await executeWithStatus(request)
     }
 
     public func post<T: Decodable>(_ path: String) async throws -> T {
@@ -168,7 +188,8 @@ public struct APIClient: Sendable {
         } catch let error as URLError where error.code == .cancelled {
             throw FachuanAPIError.cancelled
         } catch let error as URLError {
-            throw FachuanAPIError.network(error.localizedDescription)
+            await monitor?.record(urlError: error)
+            throw FachuanAPIError.network(error.localizedDescription, urlErrorCode: error.code)
         } catch {
             throw FachuanAPIError.network(error.localizedDescription)
         }
@@ -179,6 +200,11 @@ public struct APIClient: Sendable {
     }
 
     func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
+        return try await executeWithStatus(request).value
+    }
+
+    /// 成功时返回解码值与真实 HTTP 状态；非 2xx 仍走 `FachuanAPIError.http(status:body:)`。
+    func executeWithStatus<T: Decodable>(_ request: URLRequest) async throws -> (value: T, httpStatus: Int) {
         let signpost = FachuanLog.beginInterval("api_request")
         let started = ContinuousClock.now
         defer { FachuanLog.endInterval("api_request", signpost) }
@@ -187,7 +213,7 @@ public struct APIClient: Sendable {
         var (data, http) = try await perform(attempt)
 
         if http.statusCode == 401 {
-            FachuanLog.record(.auth, level: .info, event: "api_401_refresh_retry", metadata: [
+            FachuanLog.record(.api_401_refresh_retry, level: .info, metadata: [
                 "method": request.httpMethod ?? "GET"
             ])
             // refresh 轮换 + 黑名单：只由 TokenStore 单飞刷新一次，然后原样重放一次。
@@ -195,7 +221,7 @@ public struct APIClient: Sendable {
             attempt = authorizedRequest(request, accessToken: refreshed.access)
             (data, http) = try await perform(attempt)
             if http.statusCode == 401 {
-                FachuanLog.record(.auth, level: .warning, event: "api_401_after_refresh")
+                FachuanLog.record(.api_401_after_refresh, level: .warning)
                 throw FachuanAPIError.unauthorized
             }
         }
@@ -203,7 +229,7 @@ public struct APIClient: Sendable {
         let elapsedMs = Int((ContinuousClock.now - started).components.seconds * 1000)
             + Int((ContinuousClock.now - started).components.attoseconds / 1_000_000_000_000_000)
         guard (200..<300).contains(http.statusCode) else {
-            FachuanLog.record(.net, level: .warning, event: "api_http_error", metadata: [
+            FachuanLog.record(.api_http_error, level: .warning, metadata: [
                 "method": request.httpMethod ?? "GET",
                 "status": "\(http.statusCode)",
                 "ms": "\(elapsedMs)"
@@ -214,9 +240,11 @@ public struct APIClient: Sendable {
             )
         }
         do {
-            return try FachuanJSON.decoder().decode(T.self, from: data)
+            let decoded = try FachuanJSON.decoder().decode(T.self, from: data)
+            await monitor?.markSuccess()
+            return (decoded, http.statusCode)
         } catch {
-            FachuanLog.record(.net, level: .error, event: "api_decode_failed", metadata: [
+            FachuanLog.record(.api_decode_failed, level: .error, metadata: [
                 "method": request.httpMethod ?? "GET",
                 "status": "\(http.statusCode)",
                 "bytes": "\(data.count)"

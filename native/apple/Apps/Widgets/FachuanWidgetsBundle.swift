@@ -71,8 +71,8 @@ struct FachuanQuickAskWidget: Widget {
             .padding(12)
             .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("法穿快捷办案")
-        .description("一键进入任务中心或发起新对话。")
+        .configurationDisplayName(Text("法穿快捷办案"))
+        .description(Text("一键进入任务中心或发起新对话。"))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

@@ -272,6 +272,35 @@ public enum EvidencePageAnchor: Equatable, Sendable {
         if case .physicalPage(let page) = self { return page }
         return nil
     }
+
+    /// 是否具备可在原件里执行的定位目标（正页码或非空节选）。
+    public var isLocatable: Bool {
+        switch self {
+        case .physicalPage(let page):
+            return page > 0
+        case .findInExcerpt(let text), .multipleMatches(let text, _):
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .unavailable:
+            return false
+        }
+    }
+
+    /// 用于在原件内查找的节选文本；物理页与不可用锚点返回 nil。
+    public var excerptText: String? {
+        switch self {
+        case .findInExcerpt(let text), .multipleMatches(let text, _):
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        case .physicalPage, .unavailable:
+            return nil
+        }
+    }
+
+    /// 把 1 基物理页转成 PDFKit 的 0 基页索引；越界返回 nil。
+    public func pageIndex(pageCount: Int) -> Int? {
+        guard case .physicalPage(let page) = self, page >= 1, page <= pageCount else { return nil }
+        return page - 1
+    }
 }
 
 // MARK: - 错误状态

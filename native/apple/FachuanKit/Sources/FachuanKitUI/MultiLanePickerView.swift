@@ -236,6 +236,7 @@ public struct MultiLanePickerView: View {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: row.isSelected ? "checkmark.square.fill" : "square")
                         .font(FachuanType.small)
+                        .accessibilityHidden(true)
                     Text(row.label)
                         .font(FachuanType.body)
                         .foregroundStyle(FachuanColor.foreground)
@@ -251,6 +252,7 @@ public struct MultiLanePickerView: View {
             }
             .buttonStyle(.plain)
             .disabled(!row.isEnabled)
+            .accessibilityAddTraits(row.isSelected ? [.isSelected] : [])
             .accessibilityIdentifier("multiLane.row.\(row.kind)")
             if row.isSelected {
                 HStack(spacing: FachuanSpacing.xs) {

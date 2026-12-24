@@ -94,7 +94,11 @@ public struct LoginView: View {
             Button(action: onSubmit) {
                 HStack(spacing: FachuanSpacing.sm) {
                     if isLoggingIn { ProgressView().controlSize(.small).tint(.white) }
-                    Text(isLoggingIn ? "正在登录…" : "登录")
+                    if isLoggingIn {
+                        Text("正在登录…")
+                    } else {
+                        Text("登录")
+                    }
                 }
             }
             .buttonStyle(LoginButtonStyle())
@@ -114,13 +118,19 @@ public struct LoginView: View {
                     showPassword = false
                     onWebLogin()
                 } label: {
-                    Label(needsVerification ? "前往 Web 完成访问验证" : "使用 Web 登录", systemImage: "globe")
-                        .font(FachuanType.lead)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .contentShape(Rectangle())
-                        .overlay {
-                            RoundedRectangle(cornerRadius: FachuanRadius.card).strokeBorder(FachuanColor.border)
+                    Group {
+                        if needsVerification {
+                            Label("前往 Web 完成访问验证", systemImage: "globe")
+                        } else {
+                            Label("使用 Web 登录", systemImage: "globe")
                         }
+                    }
+                    .font(FachuanType.lead)
+                    .frame(maxWidth: .infinity, minHeight: 48)
+                    .contentShape(Rectangle())
+                    .overlay {
+                        RoundedRectangle(cornerRadius: FachuanRadius.card).strokeBorder(FachuanColor.border)
+                    }
                 }
                 .buttonStyle(.plain)
                 .disabled(isLoggingIn)
@@ -149,14 +159,14 @@ public struct LoginView: View {
 
     private var fields: some View {
         VStack(spacing: FachuanSpacing.lg) {
-            field(.username, label: "用户名") {
+            field(.username, label: String(localized: "用户名", comment: "登录页用户名字段标签")) {
                 TextField("请输入用户名", text: $username)
                     .textContentType(.username)
                     .focused($focusedField, equals: .username)
                     .submitLabel(.next)
                     .onSubmit { focusedField = .password }
             }
-            field(.password, label: "密码") {
+            field(.password, label: String(localized: "密码", comment: "登录页密码字段标签")) {
                 Group {
                     if showPassword {
                         TextField("请输入密码", text: $password)
@@ -178,7 +188,7 @@ public struct LoginView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(FachuanColor.mutedForeground)
-                .accessibilityLabel(showPassword ? "隐藏密码" : "显示密码")
+                .accessibilityLabel(showPassword ? Text("隐藏密码") : Text("显示密码"))
             }
         }
         #if os(iOS)

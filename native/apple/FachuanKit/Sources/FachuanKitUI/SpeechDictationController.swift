@@ -81,9 +81,21 @@ public final class SpeechDictationController {
             let inputNode = engine.inputNode
             let format = inputNode.outputFormat(forBus: 0)
             inputNode.removeTap(onBus: 0)
+            #if compiler(>=6.4)
+            if #available(macOS 27.0, iOS 27.0, *) {
+                try inputNode.__installTap(onBus: 0, bufferSize: 1024, format: format, error: ()) { buffer, _ in
+                    req.append(buffer)
+                }
+            } else {
+                inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+                    req.append(buffer)
+                }
+            }
+            #else
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                 req.append(buffer)
             }
+            #endif
 
             engine.prepare()
             try engine.start()
@@ -91,7 +103,7 @@ public final class SpeechDictationController {
             self.audioEngine = engine
             self.request = req
             self.isRecording = true
-            FachuanLog.record(.ui, level: .info, event: "speech_dictation_started", metadata: [
+            FachuanLog.record(.speech_dictation_started, level: .info, metadata: [
                 "on_device": recognizer.supportsOnDeviceRecognition ? "true" : "false"
             ])
 
@@ -122,7 +134,7 @@ public final class SpeechDictationController {
         } catch {
             stop()
             errorMessage = "无法启动语音听写：\(error.localizedDescription)"
-            FachuanLog.record(.ui, level: .warning, event: "speech_dictation_failed")
+            FachuanLog.record(.speech_dictation_failed, level: .warning)
         }
     }
 
@@ -141,7 +153,7 @@ public final class SpeechDictationController {
         #endif
         if isRecording {
             isRecording = false
-            FachuanLog.record(.ui, level: .info, event: "speech_dictation_stopped")
+            FachuanLog.record(.speech_dictation_stopped, level: .info)
         }
     }
 

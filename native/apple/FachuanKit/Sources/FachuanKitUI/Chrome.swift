@@ -57,30 +57,53 @@ public struct FachuanAvatar: View {
 public struct StreamingDots: View {
     public let tint: Color
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
     public init(tint: Color = FachuanColor.mutedForeground) {
         self.tint = tint
     }
 
+    /// Reduce Motion 时冻结在统一亮度（不创建 TimelineView）；正常态按时间脉冲。
+    static func opacity(index: Int, time: TimeInterval, reduceMotion: Bool) -> Double {
+        if reduceMotion { return 0.55 }
+        let phase = (time * 1.6 - Double(index) * 0.28).truncatingRemainder(dividingBy: 1)
+        return 0.25 + 0.75 * max(0, sin(phase * .pi))
+    }
+
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 0.12)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 3) {
-                ForEach(0..<3, id: \.self) { index in
-                    let phase = (t * 1.6 - Double(index) * 0.28).truncatingRemainder(dividingBy: 1)
-                    let opacity = 0.25 + 0.75 * max(0, sin(phase * .pi))
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 4, height: 4)
-                        .opacity(opacity)
+        Group {
+            if reduceMotion {
+                dots(time: 0)
+            } else {
+                TimelineView(.animation(minimumInterval: 0.12, paused: scenePhase != .active)) { context in
+                    dots(time: context.date.timeIntervalSinceReferenceDate)
                 }
             }
         }
         .accessibilityLabel("正在生成")
     }
+
+    private func dots(time: TimeInterval) -> some View {
+        HStack(spacing: 3) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(tint)
+                    .frame(width: 4, height: 4)
+                    .opacity(Self.opacity(index: index, time: time, reduceMotion: reduceMotion))
+            }
+        }
+    }
 }
 
 /// 会话时间显示：今天显示时刻，今年显示月日，跨年显示年月日。
-public func fachuanShortDate(_ raw: String, now: Date = Date()) -> String {
+/// 展示走 `Date.FormatStyle`（随 locale / 时区本地化）；解析仍固定 `en_US_POSIX`。
+public func fachuanShortDate(
+    _ raw: String,
+    now: Date = Date(),
+    locale: Locale = .current,
+    timeZone: TimeZone = .current
+) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
     let iso = ISO8601DateFormatter()
@@ -100,26 +123,69 @@ public func fachuanShortDate(_ raw: String, now: Date = Date()) -> String {
         }
     }
     guard let date else { return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed }
-    let calendar = Calendar.current
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
+    var calendar = Calendar.current
+    calendar.timeZone = timeZone
+    let style = fachuanDateFormatStyle(locale: locale, timeZone: timeZone)
     if calendar.isDate(date, inSameDayAs: now) {
-        formatter.dateFormat = "HH:mm"
+        return date.formatted(style.hour().minute())
     } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-        formatter.dateFormat = "M月d日"
+        return date.formatted(style.month().day())
     } else {
-        formatter.dateFormat = "yyyy/M/d"
+        return date.formatted(style.year().month().day())
     }
-    return formatter.string(from: date)
 }
 
-/// 时刻（HH:mm）——消息气泡下的时间戳。
-public func fachuanClock(_ date: Date?) -> String {
-    guard let date else { return "" }
+/// 版本时间线行时间（字符串入口，可注入 `now` / `locale` / `timeZone` 便于单测）：
+/// 先按 `DocWriteTimestampParser` 解析为 `Date`，再委托 `fachuanRelativeDateTime`——
+/// `<60` 秒「刚刚」/ `<24` 小时系统相对时间 / 更早或明显未来回退 `fachuanAbsoluteDateTime`，
+/// 阈值只在 `FachuanRelativeTime.swift` 一处维护。
+/// 解析失败时保留原文截断（与旧行为一致），绝不伪造当前时间。
+public func fachuanRelativeDate(
+    _ raw: String,
+    now: Date = Date(),
+    locale: Locale = Locale(identifier: "zh_CN"),
+    timeZone: TimeZone = .current
+) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    guard let epoch = DocWriteTimestampParser.parseEpochSeconds(trimmed) else {
+        return String(trimmed.prefix(16)).replacingOccurrences(of: "T", with: " ")
+    }
+    return fachuanRelativeDateTime(
+        Date(timeIntervalSince1970: epoch),
+        now: now,
+        locale: locale,
+        timeZone: timeZone
+    )
+}
+
+/// 行上悬停提示的绝对时间：`yyyy-MM-dd HH:mm`（本机时区）；解析失败回退原文。
+public func fachuanAbsoluteDate(_ raw: String, timeZone: TimeZone = .current) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    guard let epoch = DocWriteTimestampParser.parseEpochSeconds(trimmed) else { return trimmed }
     let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "zh_CN")
-    formatter.dateFormat = "HH:mm"
-    return formatter.string(from: date)
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = timeZone
+    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+    return formatter.string(from: Date(timeIntervalSince1970: epoch))
+}
+
+/// 时刻（时:分）——消息气泡下的时间戳；12/24 小时制由 locale 决定。
+public func fachuanClock(_ date: Date?, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+    guard let date else { return "" }
+    return date.formatted(fachuanDateFormatStyle(locale: locale, timeZone: timeZone).hour().minute())
+}
+
+/// 空的 `Date.FormatStyle` 基座：只保留 locale / 日历 / 时区，由调用点按需追加年/月/日/时/分符号。
+private func fachuanDateFormatStyle(locale: Locale, timeZone: TimeZone) -> Date.FormatStyle {
+    Date.FormatStyle(
+        date: .omitted,
+        time: .omitted,
+        locale: locale,
+        calendar: .current,
+        timeZone: timeZone
+    )
 }
 
 /// 复制文本（iOS / macOS 通用）。
@@ -129,6 +195,19 @@ public func fachuanCopy(_ text: String) {
     #elseif os(macOS)
     NSPasteboard.general.clearContents()
     NSPasteboard.general.setString(text, forType: .string)
+    #endif
+}
+
+/// 复制回执：macOS 追加社区约定的隐藏/临时粘贴板类型，尽量让剪贴板历史工具跳过。
+public func fachuanCopyReceipt(_ text: String) {
+    #if os(iOS)
+    UIPasteboard.general.string = text
+    #elseif os(macOS)
+    let pasteboard = NSPasteboard.general
+    pasteboard.clearContents()
+    pasteboard.setString(text, forType: .string)
+    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    pasteboard.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
     #endif
 }
 

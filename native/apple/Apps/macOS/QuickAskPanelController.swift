@@ -9,11 +9,11 @@ import FachuanKitUI
 final class QuickAskPanelController {
     static let shared = QuickAskPanelController()
 
-    private var panel: NSPanel?
+    private var panel: QuickAskPanel?
 
     func toggle(model: AppModel) {
         if let panel, panel.isVisible {
-            panel.orderOut(nil)
+            dismiss()
             return
         }
         show(model: model)
@@ -23,14 +23,14 @@ final class QuickAskPanelController {
         let content = QuickAskPanelView(model: model) { [weak self] in
             self?.dismiss()
         }
-        let hosting = NSHostingController(rootView: content)
+        let hosting = NSHostingController(rootView: content.fachuanTextScale(model.settings.textScale))
 
-        let targetPanel: NSPanel
+        let targetPanel: QuickAskPanel
         if let existing = panel {
             existing.contentViewController = hosting
             targetPanel = existing
         } else {
-            let created = NSPanel(
+            let created = QuickAskPanel(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 170),
                 styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
                 backing: .buffered,
@@ -39,8 +39,13 @@ final class QuickAskPanelController {
             created.titleVisibility = .hidden
             created.titlebarAppearsTransparent = true
             created.isMovableByWindowBackground = true
-            created.level = .floating
+            created.level = .statusBar
             created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+            created.isFloatingPanel = true
+            created.hidesOnDeactivate = false
+            created.animationBehavior = .none
+            created.becomesKeyOnlyIfNeeded = false
+            created.isRestorable = false
             created.backgroundColor = .clear
             created.isOpaque = false
             created.hasShadow = true
@@ -55,8 +60,11 @@ final class QuickAskPanelController {
             let y = frame.maxY - targetPanel.frame.height - 120
             targetPanel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         }
-        targetPanel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        // 焦点时序：先 orderFrontRegardless（App 未激活也能把面板放到本 level 最前，不改变 key/main），
+        // 再 makeKey 让面板成 key（QuickAskPanel.canBecomeKey=true），重建的 contentViewController
+        // 触发 SwiftUI .onAppear { isFocused = true } 落焦；不主动激活整个 App，避免把 Word/PDF 踢到后台。
+        targetPanel.orderFrontRegardless()
+        targetPanel.makeKey()
     }
 
     func dismiss() {
@@ -64,12 +72,35 @@ final class QuickAskPanelController {
     }
 }
 
+/// `.nonactivatingPanel` 只保证不激活整个 App；`canBecomeKey` 让 TextField 仍能拿到键盘焦点。
+private final class QuickAskPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    override func resignKey() {
+        super.resignKey()
+        // 自家 dismiss() 的 orderOut 也会回调 resignKey（此时 isVisible 已为 false）；
+        // 只有用户点到别处（isVisible 仍为 true）且无系统模态时才自动关闭。
+        guard isVisible, NSApp.modalWindow == nil else { return }
+        QuickAskPanelController.shared.dismiss()
+    }
+}
+
 private struct QuickAskPanelView: View {
     @Bindable var model: AppModel
     let onDismiss: () -> Void
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     @State private var prompt = ""
     @FocusState private var isFocused: Bool
+
+    private var chrome: FachuanChromePlan {
+        FachuanMaterial.panelChrome(
+            reduceTransparency: reduceTransparency,
+            increaseContrast: colorSchemeContrast == .increased
+        )
+    }
 
     private var canDirectSend: Bool {
         guard let store = model.store else { return false }
@@ -87,12 +118,13 @@ private struct QuickAskPanelView: View {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 13, weight: .semibold))
+                    .accessibilityHidden(true)
                     .foregroundStyle(FachuanColor.statusPurpleFg)
                 Text("法穿SI Copilot 速问")
                     .font(FachuanType.lead)
                     .foregroundStyle(FachuanColor.foreground)
                 Spacer()
-                Text("⌥Space / Esc 关闭")
+                Text(GlobalHotKeyManager.shared.status.registration == .active ? "⌥Space / Esc 关闭" : "Esc 关闭")
                     .font(FachuanType.micro)
                     .foregroundStyle(FachuanColor.mutedForeground)
             }
@@ -109,7 +141,7 @@ private struct QuickAskPanelView: View {
                     .lineLimit(2...5)
                     .focused($isFocused)
                     .padding(10)
-                    .background(FachuanColor.card.opacity(0.85), in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+                    .background(FachuanColor.card.opacity(reduceTransparency ? 1 : 0.85), in: RoundedRectangle(cornerRadius: FachuanRadius.card))
                     .overlay(
                         RoundedRectangle(cornerRadius: FachuanRadius.card)
                             .stroke(FachuanColor.border, lineWidth: 1)
@@ -147,11 +179,21 @@ private struct QuickAskPanelView: View {
         }
         .padding(14)
         .frame(width: 580)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FachuanRadius.panel + 2))
-        .overlay(
+        .background {
+            let shape = RoundedRectangle(cornerRadius: FachuanRadius.panel + 2)
+            if chrome.usesMaterial {
+                shape.fill(.ultraThinMaterial)
+            } else {
+                shape.fill(FachuanColor.card)
+            }
+        }
+        .overlay {
             RoundedRectangle(cornerRadius: FachuanRadius.panel + 2)
-                .stroke(FachuanColor.border.opacity(0.8), lineWidth: 1)
-        )
+                .stroke(
+                    chrome.usesStrongBorder ? FachuanColor.borderStrong : FachuanColor.border.opacity(chrome.borderOpacity),
+                    lineWidth: chrome.borderWidth
+                )
+        }
         .onAppear { isFocused = true }
         .onExitCommand { onDismiss() }
     }
