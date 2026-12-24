@@ -5,6 +5,8 @@
  * 导出内容只取当前已加载窗口，与转录视图看到的完全一致。
  */
 
+import { saveBlob } from '@/lib/download'
+
 import type { ChatMessage } from '../types'
 import { agentLabel, DEFAULT_AGENT_KIND } from './dual'
 import { bizHintParts } from './transcript'
@@ -113,19 +115,10 @@ export function exportFilename(_messages: ChatMessage[], now = Date.now()): stri
   return `法穿问答-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.md`
 }
 
-/** 前端本地合成下载（Blob → ObjectURL → `<a download>`），用完必须回收 URL */
+/**
+ * 前端本地合成下载：统一收口到 `lib/download.saveBlob`（REVIEW §5）。
+ * 保留本函数签名给 Copilot 导出；Android Web Tab 下由 `saveBlob` 转 `nativeDownload` 桥。
+ */
 export function downloadText(filename: string, text: string, mime = 'text/plain;charset=utf-8'): void {
-  const url = URL.createObjectURL(new Blob([text], { type: mime }))
-  try {
-    const anchor = document.createElement('a')
-    anchor.href = url
-    anchor.download = filename
-    anchor.rel = 'noopener'
-    document.body.appendChild(anchor)
-    anchor.click()
-    anchor.remove()
-  } finally {
-    // 与 lib/download.saveBlob 同口径：Firefox 的 a.click() 异步派发，同步 revoke 会下到空文件
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
+  saveBlob(new Blob([text], { type: mime }), filename)
 }

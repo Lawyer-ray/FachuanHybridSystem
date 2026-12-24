@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { downloadUrl, saveBlob } from './download'
+import { buildNativeDownloadEnvelope, downloadUrl, saveBlob } from './download'
 
 /** 记录被点击的 <a>：href / download 属性 + 点击时它是否还在 DOM 里 */
 interface Clicked {
@@ -43,8 +43,46 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks()
   vi.useRealTimers()
+  delete window.nativeDownload
   // 清掉可能残留的宏任务回调
   document.body.innerHTML = ''
+})
+
+describe('buildNativeDownloadEnvelope', () => {
+  it('单帧二进制信封：4B 大端 headerLen + UTF-8 JSON header + 原始字节（REVIEW §5）', () => {
+    const bytes = new Uint8Array([0, 1, 2, 255, 128])
+    const filename = '起诉状 "终版" \\ 一审\n.docx'
+    const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+    const envelope = buildNativeDownloadEnvelope(filename, mime, bytes)
+    const headerLen = new DataView(envelope).getUint32(0, false)
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(envelope, 4, headerLen))) as {
+      filename: string
+      mime: string
+      size: number
+    }
+
+    // JSON.stringify 自动转义引号/反斜杠/换行；size 与实际字节一致
+    expect(header).toEqual({ filename, mime, size: bytes.byteLength })
+    expect(envelope.byteLength).toBe(4 + headerLen + bytes.byteLength)
+    expect(new Uint8Array(envelope, 4 + headerLen)).toEqual(bytes)
+  })
+
+  it('headerLen 超过 1 字节时仍按大端写入（高字节在低地址）', () => {
+    const envelope = buildNativeDownloadEnvelope('a'.repeat(300), 'text/plain', new Uint8Array())
+    const view = new DataView(envelope)
+    const headerLen = view.getUint32(0, false)
+    expect(headerLen).toBeGreaterThan(255)
+    expect([...new Uint8Array(envelope, 0, 4)]).toEqual([0, 0, (headerLen >>> 8) & 0xff, headerLen & 0xff])
+  })
+
+  it('空字节：size 为 0，信封只有 header', () => {
+    const envelope = buildNativeDownloadEnvelope('空.txt', 'text/plain', new Uint8Array())
+    const headerLen = new DataView(envelope).getUint32(0, false)
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(envelope, 4, headerLen))) as unknown
+    expect(header).toEqual({ filename: '空.txt', mime: 'text/plain', size: 0 })
+    expect(envelope.byteLength).toBe(4 + headerLen)
+  })
 })
 
 describe('saveBlob', () => {
@@ -77,6 +115,34 @@ describe('saveBlob', () => {
     saveBlob(new Blob(['b']), 'b.txt')
     vi.runAllTimers()
     expect(revokeObjectURL.mock.calls.map((c) => c[0])).toEqual(['blob:fake-0', 'blob:fake-1'])
+  })
+
+  it('window.nativeDownload 桥存在时发单帧二进制信封，不走 ObjectURL / <a download>（REVIEW §5）', async () => {
+    const postMessage = vi.fn()
+    window.nativeDownload = { postMessage }
+    const blob = new Blob(['文书正文'], { type: 'text/markdown;charset=utf-8' })
+
+    saveBlob(blob, '法穿问答.md')
+
+    expect(createObjectURL).not.toHaveBeenCalled()
+    expect(clicked).toHaveLength(0)
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(1))
+
+    const envelope = postMessage.mock.calls[0]![0] as ArrayBuffer
+    expect(envelope).toBeInstanceOf(ArrayBuffer)
+    const headerLen = new DataView(envelope).getUint32(0, false)
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(envelope, 4, headerLen))) as {
+      filename: string
+      mime: string
+      size: number
+    }
+    expect(header).toEqual({
+      filename: '法穿问答.md',
+      mime: 'text/markdown;charset=utf-8',
+      size: new TextEncoder().encode('文书正文').byteLength,
+    })
+    expect(new TextDecoder().decode(new Uint8Array(envelope, 4 + headerLen))).toBe('文书正文')
+    expect(revokeObjectURL).not.toHaveBeenCalled()
   })
 })
 

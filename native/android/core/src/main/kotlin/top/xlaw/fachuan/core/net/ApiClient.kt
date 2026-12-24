@@ -20,7 +20,9 @@ import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.ApprovalDecideResult
 import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.CaseSlimDto
 import top.xlaw.fachuan.core.model.CompactReceipt
+import top.xlaw.fachuan.core.model.ContractListPageDto
 import top.xlaw.fachuan.core.model.FachuanJson
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
@@ -120,14 +122,49 @@ class ApiClient(
         postJson("agent/sessions/${encodeSegment(sessionId)}/compact", "{}", token, CompactReceipt.serializer())
     }
 
+    /**
+     * 新建会话的归属候选：项目（合同）列表（分页信封 `{items,total}`）+ 子项目（案件）列表（裸数组）。
+     * 某一类失败不阻塞另一类（Apple/Linux 同口径）。
+     */
     fun fetchScopeOptions(): List<ScopeOption> {
-        val contracts = authorized { token ->
-            getList("contracts/contracts?page_size=200&slim=true", token, ScopeOption.serializer())
+        val options = ArrayList<ScopeOption>()
+        try {
+            val page = authorized { token ->
+                getJson(
+                    "contracts/contracts?page_size=200&slim=true&include_facets=false",
+                    token,
+                    ContractListPageDto.serializer(),
+                )
+            }
+            for (item in page.items) {
+                val id = item.id ?: continue
+                options.add(
+                    ScopeOption(id = "contract:$id", kind = "contract", name = item.name, status = item.status),
+                )
+            }
+        } catch (_: ApiError) {
+            // 合同列表失败不阻塞案件
         }
-        val cases = authorized { token ->
-            getList("cases/cases?slim=true&limit=200", token, ScopeOption.serializer())
+        try {
+            val cases = authorized { token ->
+                getList("cases/cases?slim=true&limit=200", token, CaseSlimDto.serializer())
+            }
+            for (item in cases) {
+                val id = item.id ?: continue
+                options.add(
+                    ScopeOption(
+                        id = "case:$id",
+                        kind = "case",
+                        name = item.name,
+                        contractId = item.contractId,
+                        status = item.status,
+                    ),
+                )
+            }
+        } catch (_: ApiError) {
+            // 案件列表失败不阻塞：能拿到哪一类展示哪一类
         }
-        return contracts + cases
+        return options
     }
 
     // ── Send / abort / approvals / questions ───────────────────────────

@@ -83,10 +83,10 @@ fun SplashScreen() {
  * Web Tab 接入双通道桥（`FachuanWebTab`）；Bot Tab 接 `BotChatScreen` + 草稿 `TextFieldState`。
  */
 @Composable
-fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit) {
+fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath: String? = null) {
     val shellViewModel: ShellViewModel = koinViewModel()
     val state by store.state.collectAsState()
-    var selectedTab by remember { mutableStateOf(ShellTab.Bot) }
+    var selectedTab by remember { mutableStateOf(if (initialWebPath != null) ShellTab.Web else ShellTab.Bot) }
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -172,7 +172,8 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit) {
 
                     ShellTab.Web -> WebTabContent(
                         store = store,
-                        apiBaseUrl = state.user?.let { null } ?: null,
+                        apiBaseUrl = null,
+                        path = initialWebPath ?: "/",
                         onOpenExternal = { url -> store.openExternal(url) },
                     )
                 }
@@ -271,10 +272,11 @@ private fun BotTabContent(
 }
 
 @Composable
-private fun WebTabContent(store: AppSessionStore, apiBaseUrl: String?, onOpenExternal: (String) -> Unit) {
+private fun WebTabContent(store: AppSessionStore, apiBaseUrl: String?, path: String, onOpenExternal: (String) -> Unit) {
     val state by store.state.collectAsState()
     val config = top.xlaw.fachuan.data.AppConfig.fromBuildConfig()
     val webBase = config.webBaseUrl
+    val initialUrl = if (path.startsWith("/") && !path.startsWith("//")) webBase.trimEnd('/') + path else webBase
     val apiBase = apiBaseUrl ?: config.apiBaseUrl
     val origins = remember(webBase) { setOf(webBase.toUri().let { "${it.scheme}://${it.authority}" }) }
 
@@ -285,7 +287,7 @@ private fun WebTabContent(store: AppSessionStore, apiBaseUrl: String?, onOpenExt
     }
 
     FachuanWebTab(
-        webUrl = webBase,
+        webUrl = initialUrl,
         apiBaseUrl = apiBase,
         allowedOrigins = origins,
         accessToken = store.currentAccessToken(),

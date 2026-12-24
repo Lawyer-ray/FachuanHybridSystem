@@ -67,7 +67,7 @@ describe('extractDraftStream', () => {
 })
 
 describe('saveBlob', () => {
-  it('创建临时链接触发下载，并在用完后释放 object URL', () => {
+  it('创建临时链接触发下载，并在用完后释放 object URL', async () => {
     const createObjectURL = vi.fn(() => 'blob:fake')
     const revokeObjectURL = vi.fn()
     vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
@@ -77,7 +77,8 @@ describe('saveBlob', () => {
 
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     expect(click).toHaveBeenCalledTimes(1)
-    // 不 revoke 就是内存泄漏（每次生成一份都留一个 blob）
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:fake')
+    // 委派给 lib/download.saveBlob：revoke 延到下一个宏任务（Firefox 的 a.click() 异步派发）
+    expect(revokeObjectURL).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith('blob:fake'))
   })
 })

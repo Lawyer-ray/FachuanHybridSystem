@@ -6,7 +6,22 @@
  * 这里沿用 lib/pdf.ts 的先例（imageRegionBlob 的 finally 里回收）：
  * 用完即 revoke，且对「点完立刻 revoke」再留一个宏任务缓冲——
  * Firefox 的 a.click() 是异步派发的，同步 revoke 会导致下载取不到内容。
+ *
+ * Android Web Tab（REVIEW §5「Web Tab（WebView）」）：本地 Blob 下载统一收口在
+ * `saveBlob`，检测到原生注入的 `window.nativeDownload` 桥时改发单帧二进制信封，
+ * 不再创建 ObjectURL（WebView 的 DownloadListener 无法用 HTTP 栈重下 `blob:` URL）。
  */
+
+/** Android `nativeDownload` 桥（REVIEW §5 双通道分离；与 WebBridgeCodec.kt 的 NATIVE_DOWNLOAD_BRIDGE 同名） */
+interface NativeDownloadBridge {
+  postMessage(message: ArrayBuffer): void
+}
+
+declare global {
+  interface Window {
+    nativeDownload?: NativeDownloadBridge
+  }
+}
 
 /** 挂到 body 上点一下再摘下（a 是 inline 且点完立即移除，不参与布局） */
 function clickAnchor(href: string, filename?: string): void {
@@ -42,8 +57,46 @@ export function filenameFromDisposition(disposition: string | null | undefined, 
   }
 }
 
-/** 下载内存里的 Blob（前端合成：txt / md / docx 等），文件名显式给 */
+/** 当前环境的 Android `nativeDownload` 桥；普通浏览器 / 未注入时返回 null（REVIEW §5） */
+function nativeDownloadBridge(): NativeDownloadBridge | null {
+  if (typeof window === 'undefined') return null
+  const bridge = window.nativeDownload
+  if (!bridge || typeof bridge.postMessage !== 'function') return null
+  return bridge
+}
+
+/**
+ * 把 Blob 字节打成 Android `nativeDownload` 桥的单帧二进制信封（REVIEW §5）：
+ * `[4 字节大端 headerLen][UTF-8 JSON {filename,mime,size}][文件字节]`。
+ *
+ * 与 `native/android/.../WebBridgeCodec.kt` 的 `decodeDownloadEnvelope` 互为编解码：
+ * header 走 `JSON.stringify` 自动转义引号/反斜杠/控制字符；`size` 恒等于
+ * `bytes.byteLength`，原生会核对声明 size 与剩余字节是否一致。
+ */
+export function buildNativeDownloadEnvelope(filename: string, mime: string, bytes: Uint8Array): ArrayBuffer {
+  const headerBytes = new TextEncoder().encode(JSON.stringify({ filename, mime, size: bytes.byteLength }))
+  const envelope = new ArrayBuffer(4 + headerBytes.byteLength + bytes.byteLength)
+  new DataView(envelope).setUint32(0, headerBytes.byteLength, false)
+  new Uint8Array(envelope, 4, headerBytes.byteLength).set(headerBytes)
+  new Uint8Array(envelope, 4 + headerBytes.byteLength).set(bytes)
+  return envelope
+}
+
+/**
+ * 下载内存里的 Blob（前端合成：txt / md / docx 等），文件名显式给。
+ *
+ * Android Web Tab（REVIEW §5）：`window.nativeDownload` 桥存在时，把 Blob 字节按
+ * 单帧二进制信封发给原生（SAF CreateDocument 落盘），不创建 ObjectURL；普通浏览器
+ * 保持 ObjectURL + `<a download>` 的既有路径。
+ */
 export function saveBlob(blob: Blob, filename: string): void {
+  const bridge = nativeDownloadBridge()
+  if (bridge) {
+    void blob.arrayBuffer().then((buffer) => {
+      bridge.postMessage(buildNativeDownloadEnvelope(filename, blob.type, new Uint8Array(buffer)))
+    })
+    return
+  }
   const url = URL.createObjectURL(blob)
   clickAnchor(url, filename)
   // 延到下一个宏任务再回收：Firefox 的 a.click() 是异步派发的，

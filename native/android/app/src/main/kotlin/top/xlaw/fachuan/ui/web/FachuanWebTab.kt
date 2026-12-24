@@ -375,7 +375,10 @@ private fun registerWebBridges(
     }
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
         WebViewCompat.addWebMessageListener(webView, NATIVE_AUTH_BRIDGE, allowedOrigins, authListener)
-        WebViewCompat.addWebMessageListener(webView, NATIVE_DOWNLOAD_BRIDGE, allowedOrigins, downloadListener)
+        // 下载桥需要 ArrayBuffer 支持（WebView ≥116）；不支持时前端看不到 window.nativeDownload 会回退 ObjectURL
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+            WebViewCompat.addWebMessageListener(webView, NATIVE_DOWNLOAD_BRIDGE, allowedOrigins, downloadListener)
+        }
     }
 }
 

@@ -221,14 +221,8 @@ export async function sendRenewalToWechat(recordId: number): Promise<SendRenewal
   return result
 }
 
-/** 触发浏览器下载并释放 object URL。抽成函数是为了让「用完必须 revoke」只有一处。 */
-export function saveBlob(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = filename
-  document.body.appendChild(anchor)
-  anchor.click()
-  anchor.remove()
-  URL.revokeObjectURL(url)
-}
+/**
+ * 产物 Blob 下载统一收口到 `lib/download.saveBlob`（REVIEW §5）：Android Web Tab 下由它转
+ * `nativeDownload` 桥，普通浏览器仍走 ObjectURL；保留本域出口供 `use-renewal-draft` 引用。
+ */
+export { saveBlob } from '@/lib/download'

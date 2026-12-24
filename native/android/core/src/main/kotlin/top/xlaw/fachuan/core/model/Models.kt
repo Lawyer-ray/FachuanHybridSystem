@@ -102,6 +102,23 @@ data class ScopeOption(
     val status: String? = null,
 )
 
+/** `GET /contracts/contracts` 分页响应里的列表项（只取 ScopeOption 需要的 3 个字段）。 */
+@Serializable
+data class ContractSlimDto(val id: Int? = null, val name: String = "", val status: String? = null)
+
+/** `GET /contracts/contracts` 的分页信封 `{items, total, ...}`。 */
+@Serializable
+data class ContractListPageDto(val items: List<ContractSlimDto> = emptyList(), val total: Int = 0)
+
+/** `GET /cases/cases`slim=true` 的列表项（只取 ScopeOption 需要的字段）。 */
+@Serializable
+data class CaseSlimDto(
+    val id: Int? = null,
+    val name: String = "",
+    val status: String? = null,
+    @SerialName("contract_id") val contractId: Int? = null,
+)
+
 @Serializable
 data class AgentHistoryMessage(
     @SerialName("message_id") val messageId: Int,
