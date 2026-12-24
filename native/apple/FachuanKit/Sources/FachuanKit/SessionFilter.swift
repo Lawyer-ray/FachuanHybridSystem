@@ -604,22 +604,99 @@ public enum SessionFilter {
         (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func parseTimestamp(_ raw: String) -> Date? {
+    /// 高性能零分配 ISO-8601 时间戳解析（避免每条会话反复构造 ISO8601DateFormatter / DateFormatter 造成主线程卡顿）。
+    /// 支持 `YYYY-MM-DD[T ]HH:MM:SS[.frac][Z|±HH[:]MM]`，极少数非标准格式再回退系统解析器。
+    static func parseTimestamp(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        if let fast = parseISO8601Fast(trimmed) {
+            return fast
+        }
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         if let date = iso.date(from: trimmed) { return date }
         iso.formatOptions = [.withInternetDateTime]
         if let date = iso.date(from: trimmed) { return date }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: trimmed) { return date }
-        }
         return nil
+    }
+
+    private static func parseISO8601Fast(_ s: String) -> Date? {
+        let bytes = Array(s.utf8)
+        let n = bytes.count
+        guard n >= 19 else { return nil }
+        // YYYY-MM-DD[T ]HH:MM:SS
+        guard bytes[4] == 45, bytes[7] == 45,
+              (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32),
+              bytes[13] == 58, bytes[16] == 58 else { return nil }
+
+        func digit(_ i: Int) -> Int? {
+            let b = bytes[i]
+            return (b >= 48 && b <= 57) ? Int(b - 48) : nil
+        }
+        func two(_ i: Int) -> Int? {
+            guard let a = digit(i), let b = digit(i + 1) else { return nil }
+            return a * 10 + b
+        }
+        func four(_ i: Int) -> Int? {
+            guard let a = two(i), let b = two(i + 2) else { return nil }
+            return a * 100 + b
+        }
+
+        guard let year = four(0),
+              let month = two(5), (1...12).contains(month),
+              let day = two(8), (1...31).contains(day),
+              let hour = two(11), (0...23).contains(hour),
+              let minute = two(14), (0...59).contains(minute),
+              let second = two(17), (0...60).contains(second) else { return nil }
+
+        var idx = 19
+        var fractional = 0.0
+        if idx < n, bytes[idx] == 46 { // '.'
+            idx += 1
+            var scale = 0.1
+            var sawDigit = false
+            while idx < n, let d = digit(idx) {
+                sawDigit = true
+                fractional += Double(d) * scale
+                scale *= 0.1
+                idx += 1
+            }
+            guard sawDigit else { return nil }
+        }
+
+        var tzOffset = 0
+        if idx < n {
+            let tz = bytes[idx]
+            if tz == 90 || tz == 122 { // 'Z' or 'z'
+                idx += 1
+            } else if tz == 43 || tz == 45 { // '+' or '-'
+                let sign = tz == 43 ? 1 : -1
+                idx += 1
+                guard idx + 2 <= n, let tzH = two(idx), (0...23).contains(tzH) else { return nil }
+                idx += 2
+                var tzM = 0
+                if idx < n {
+                    if bytes[idx] == 58 { idx += 1 }
+                    guard idx + 2 <= n, let m = two(idx), (0...59).contains(m) else { return nil }
+                    tzM = m
+                    idx += 2
+                }
+                tzOffset = sign * (tzH * 3600 + tzM * 60)
+            } else {
+                return nil
+            }
+        }
+        guard idx == n else { return nil }
+
+        // Howard Hinnant civil-to-days 算法：零分配精确换算 UTC epoch 秒
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (month + (month > 2 ? -3 : 9)) + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146097 + doe - 719468
+        let epochSeconds = Double(days * 86400 + hour * 3600 + minute * 60 + second - tzOffset) + fractional
+        return Date(timeIntervalSince1970: epochSeconds)
     }
 }
 

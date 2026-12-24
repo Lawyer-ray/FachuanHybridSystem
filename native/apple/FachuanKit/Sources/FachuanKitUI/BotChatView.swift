@@ -183,12 +183,14 @@ public struct BotChatView: View {
     @State private var showFolderSheet = false
     @State private var showSkillDrawer = false
     @State private var activeDetailSection: SessionSidebarSection = .chat
+    @State private var showCommandPaletteOverlay = false
     /// 附件被拒的原因（不支持的格式 / 超限）——静默 `continue` 会让律师以为自己选上了
     @State private var attachmentNotice: String?
     #if os(macOS)
     @Environment(\.isEnabled) private var isEnabled
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showSessions = false
     /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
     private struct ReadingAnchor {
@@ -927,6 +929,13 @@ public struct BotChatView: View {
                 )
             }
             #endif
+            #if os(macOS)
+            .overlay {
+                if showCommandPaletteOverlay {
+                    macOSCommandPaletteOverlay
+                }
+            }
+            #endif
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
@@ -1197,7 +1206,18 @@ public struct BotChatView: View {
                 showSessions = false
                 handleManageSkills()
             },
-            activeSection: activeDetailSection
+            activeSection: activeDetailSection,
+            onOpenCommandPaletteHost: {
+                #if os(macOS)
+                return {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                        showCommandPaletteOverlay = true
+                    }
+                }
+                #else
+                return nil
+                #endif
+            }()
         )
     }
 
@@ -1678,6 +1698,63 @@ public struct BotChatView: View {
     }
 
     #if os(macOS)
+    private var macOSCommandPaletteOverlay: some View {
+        let localKey = (accountKey ?? userName ?? "anonymous").trimmingCharacters(in: .whitespacesAndNewlines)
+        let archived = SessionLocalStore(accountKey: localKey.isEmpty ? "anonymous" : localKey).load().archivedIDs
+        return ZStack(alignment: .top) {
+            Color.black.opacity(colorScheme == .dark ? 0.36 : 0.14)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
+                        showCommandPaletteOverlay = false
+                    }
+                }
+
+            SessionCommandPaletteView(
+                sessions: sessions,
+                scopeOptions: scopeOptions,
+                selectedScope: selectedScope,
+                pendingSessionIds: pendingSessionIds,
+                runningSessionIds: runningSessionIds,
+                archivedIDs: archived,
+                includeOpenMaterials: onLoadFolder != nil && selectedScope.refId != nil,
+                onPickSession: { sessionId in
+                    activeDetailSection = .chat
+                    onSelectSession(sessionId)
+                },
+                onPickScope: { option in
+                    guard let scope = SessionFilter.scope(from: option) else { return }
+                    activeDetailSection = .chat
+                    onSelectScope?(scope)
+                },
+                onAction: { action in
+                    switch action {
+                    case .newSessionInScope:
+                        activeDetailSection = .chat
+                        onNewSession(selectedScope)
+                    case .openTaskCenter:
+                        openTaskCenterView()
+                    case .openMaterials:
+                        if onLoadFolder != nil, selectedScope.refId != nil {
+                            showFolderSheet = true
+                        }
+                    }
+                },
+                onDismiss: {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.12)) {
+                        showCommandPaletteOverlay = false
+                    }
+                }
+            )
+            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
+            .padding(.top, 84)
+            .padding(.horizontal, 24)
+        }
+        .transition(.opacity)
+        .zIndex(50)
+    }
+
     @ViewBuilder
     private var macOSDetailPane: some View {
         switch activeDetailSection {

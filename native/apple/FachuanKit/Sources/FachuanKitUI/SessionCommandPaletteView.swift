@@ -1,8 +1,8 @@
-// 当前窗口的命令面板（⌘K）：中文分词过滤、上下键移动、回车选中、Esc 返回原焦点（从 SessionListView 拆出）。
+// 当前窗口的命令面板（⌘K）：缓存查询结果消除渲染期 O(N²) 重复排序，支持点击空白处/Esc 即时关闭、↑↓ 键盘导航与回车打开。
 import SwiftUI
 import FachuanKit
 
-/// 当前窗口的命令面板（⌘K）：中文分词过滤、上下键移动、回车选中、Esc 返回原焦点。
+/// 当前窗口的命令面板（⌘K）：中文分词过滤、上下键移动、回车选中、Esc / 点击遮罩返回原焦点。
 /// 结果分组：最近会话 / 案件与合同 / 待处理 / 动作；动作只做新建/导航，不直接审批、删除或写回。
 public struct SessionCommandPaletteView: View {
     public let sessions: [AgentSession]
@@ -15,11 +15,16 @@ public struct SessionCommandPaletteView: View {
     public let onPickSession: (String) -> Void
     public let onPickScope: (ScopeOption) -> Void
     public let onAction: (SessionCommandAction) -> Void
+    /// 可选显式关闭回调（用于 macOS 窗口浮层遮罩模式；nil 时走系统 `dismiss`）。
+    public let onDismiss: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var selectedIndex = 0
+    @State private var cachedSections: [SessionCommandSection] = []
+    @State private var cachedItems: [SessionCommandItem] = []
+    @State private var indexByID: [String: Int] = [:]
     @FocusState private var searchFocused: Bool
 
     public init(
@@ -32,7 +37,8 @@ public struct SessionCommandPaletteView: View {
         includeOpenMaterials: Bool,
         onPickSession: @escaping (String) -> Void,
         onPickScope: @escaping (ScopeOption) -> Void,
-        onAction: @escaping (SessionCommandAction) -> Void
+        onAction: @escaping (SessionCommandAction) -> Void,
+        onDismiss: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -44,10 +50,28 @@ public struct SessionCommandPaletteView: View {
         self.onPickSession = onPickSession
         self.onPickScope = onPickScope
         self.onAction = onAction
+        self.onDismiss = onDismiss
     }
 
-    private var sections: [SessionCommandSection] {
-        SessionFilter.commandSections(
+    private var paletteQueryTrimmed: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var highlightedIndex: Int {
+        guard !cachedItems.isEmpty else { return -1 }
+        return min(max(selectedIndex, 0), cachedItems.count - 1)
+    }
+
+    private func closePalette() {
+        if let onDismiss {
+            onDismiss()
+        } else {
+            dismiss()
+        }
+    }
+
+    private func rebuildSections() {
+        let built = SessionFilter.commandSections(
             sessions: sessions,
             scopeOptions: scopeOptions,
             selectedScope: selectedScope,
@@ -57,29 +81,30 @@ public struct SessionCommandPaletteView: View {
             query: query,
             includeOpenMaterials: includeOpenMaterials
         )
-    }
-
-    private var items: [SessionCommandItem] { sections.flatMap(\.items) }
-
-    private var paletteQueryTrimmed: String {
-        query.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var highlightedIndex: Int {
-        guard !items.isEmpty else { return -1 }
-        return min(max(selectedIndex, 0), items.count - 1)
+        let flat = built.flatMap(\.items)
+        var map: [String: Int] = [:]
+        map.reserveCapacity(flat.count)
+        for (idx, item) in flat.enumerated() {
+            map[item.id] = idx
+        }
+        cachedSections = built
+        cachedItems = flat
+        indexByID = map
     }
 
     public var body: some View {
+        let activeIndex = highlightedIndex
         VStack(spacing: 0) {
             paletteSearchField
-            Divider().overlay(FachuanColor.border.opacity(0.6))
-            if items.isEmpty {
+            Rectangle()
+                .fill(FachuanColor.borderLight)
+                .frame(height: 0.75)
+            if cachedItems.isEmpty {
                 VStack(spacing: 6) {
                     Spacer()
                     Text("没有匹配的会话、案件或动作")
                         .fachuanFont(.meta, weight: .medium)
-                        .foregroundStyle(FachuanColor.foreground.opacity(0.85))
+                        .foregroundStyle(FachuanColor.foreground)
                         .multilineTextAlignment(.center)
                     if paletteQueryTrimmed.isEmpty {
                         Text("试试案件名、会话标题或动作；按 Esc 返回")
@@ -111,11 +136,11 @@ public struct SessionCommandPaletteView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(sections) { section in
+                            ForEach(cachedSections) { section in
                                 sectionHeader(section.group.title)
-                                ForEach(Array(section.items.enumerated()), id: \.element.id) { offset, item in
-                                    let index = indexOffset(of: section) + offset
-                                    paletteRow(item, index: index)
+                                ForEach(section.items) { item in
+                                    let index = indexByID[item.id] ?? 0
+                                    paletteRow(item, index: index, selected: index == activeIndex)
                                         .id(item.id)
                                 }
                             }
@@ -123,15 +148,18 @@ public struct SessionCommandPaletteView: View {
                         .padding(.horizontal, FachuanSpacing.sm)
                         .padding(.vertical, FachuanSpacing.xs)
                     }
-                    .onChange(of: highlightedIndex) { _, index in
-                        guard index >= 0, index < items.count else { return }
+                    .scrollIndicators(.never)
+                    .onChange(of: activeIndex) { _, index in
+                        guard index >= 0, index < cachedItems.count else { return }
                         FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.1)) {
-                            proxy.scrollTo(items[index].id, anchor: .center)
+                            proxy.scrollTo(cachedItems[index].id, anchor: .center)
                         }
                     }
                 }
             }
-            Divider().overlay(FachuanColor.border.opacity(0.6))
+            Rectangle()
+                .fill(FachuanColor.borderLight)
+                .frame(height: 0.75)
             paletteFooter
         }
         .frame(
@@ -142,9 +170,18 @@ public struct SessionCommandPaletteView: View {
             idealHeight: 420,
             maxHeight: 480
         )
-        .background(FachuanColor.background)
-        .onAppear { searchFocused = true }
-        .onChange(of: query) { _, _ in selectedIndex = 0 }
+        .background(FachuanColor.card)
+        .onAppear {
+            rebuildSections()
+            searchFocused = true
+        }
+        .onChange(of: query) { _, _ in
+            selectedIndex = 0
+            rebuildSections()
+        }
+        #if os(macOS)
+        .onExitCommand { closePalette() }
+        #endif
     }
 
     private var paletteSearchField: some View {
@@ -202,9 +239,8 @@ public struct SessionCommandPaletteView: View {
             .padding(.bottom, 3)
     }
 
-    private func paletteRow(_ item: SessionCommandItem, index: Int) -> some View {
-        let selected = index == highlightedIndex
-        return Button {
+    private func paletteRow(_ item: SessionCommandItem, index: Int, selected: Bool) -> some View {
+        Button {
             activate(item)
         } label: {
             HStack(spacing: FachuanSpacing.sm) {
@@ -238,14 +274,10 @@ public struct SessionCommandPaletteView: View {
         }
         .buttonStyle(FachuanRowButtonStyle(isSelected: selected, cornerRadius: FachuanRadius.card))
         .onHover { hovering in
-            if hovering { selectedIndex = index }
+            if hovering && selectedIndex != index { selectedIndex = index }
         }
         .accessibilityLabel("\(item.title)，\(item.subtitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func indexOffset(of section: SessionCommandSection) -> Int {
-        sections.prefix { $0.id != section.id }.reduce(0) { $0 + $1.items.count }
     }
 
     private func handleKeyPress(_ keyPress: KeyPress) -> KeyPress.Result {
@@ -257,13 +289,13 @@ public struct SessionCommandPaletteView: View {
             moveSelection(1)
             return .handled
         case .return:
-            guard keyPress.modifiers.isEmpty, highlightedIndex >= 0, highlightedIndex < items.count else {
+            guard keyPress.modifiers.isEmpty, highlightedIndex >= 0, highlightedIndex < cachedItems.count else {
                 return .ignored
             }
-            activate(items[highlightedIndex])
+            activate(cachedItems[highlightedIndex])
             return .handled
         case .escape:
-            dismiss()
+            closePalette()
             return .handled
         default:
             return .ignored
@@ -271,13 +303,13 @@ public struct SessionCommandPaletteView: View {
     }
 
     private func moveSelection(_ delta: Int) {
-        guard !items.isEmpty else { return }
+        guard !cachedItems.isEmpty else { return }
         let current = highlightedIndex
-        selectedIndex = min(max(current + delta, 0), items.count - 1)
+        selectedIndex = min(max(current + delta, 0), cachedItems.count - 1)
     }
 
     private func activate(_ item: SessionCommandItem) {
-        dismiss()
+        closePalette()
         switch item.target {
         case .session(let sessionId):
             onPickSession(sessionId)

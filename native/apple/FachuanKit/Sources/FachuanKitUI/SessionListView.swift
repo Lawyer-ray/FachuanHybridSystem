@@ -41,6 +41,8 @@ public struct SessionListView: View {
     public let onOpenSkills: (() -> Void)?
     /// 当前右侧画布激活区域（对话 / 任务中心 / 技能），用于高亮侧栏主导航入口。
     public let activeSection: SessionSidebarSection
+    /// 可选外置命令面板宿主回调（macOS 由 BotChatView 以支持点击空白关闭的全窗浮层承载；nil 回退 sheet）。
+    public let onOpenCommandPaletteHost: (() -> Void)?
 
     @Environment(\.sessionCommandContext) private var commandContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -102,7 +104,8 @@ public struct SessionListView: View {
         onNetworkDismiss: (() -> Void)? = nil,
         skillsCount: Int = 0,
         onOpenSkills: (() -> Void)? = nil,
-        activeSection: SessionSidebarSection = .chat
+        activeSection: SessionSidebarSection = .chat,
+        onOpenCommandPaletteHost: (() -> Void)? = nil
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -130,6 +133,7 @@ public struct SessionListView: View {
         self.skillsCount = skillsCount
         self.onOpenSkills = onOpenSkills
         self.activeSection = activeSection
+        self.onOpenCommandPaletteHost = onOpenCommandPaletteHost
     }
 
     // MARK: - 窗口上下文 / 本机偏好
@@ -576,6 +580,10 @@ public struct SessionListView: View {
     // MARK: - 命令面板 / 材料
 
     private func openCommandPalette() {
+        if let onOpenCommandPaletteHost {
+            onOpenCommandPaletteHost()
+            return
+        }
         paletteReturnSearchFocus = searchFocused
         openMaterialsAfterPalette = false
         showCommandPalette = true

@@ -147,4 +147,16 @@ final class MacUIRedesignTests: XCTestCase {
         XCTAssertEqual(fromFolder.description, "核对管辖法院、诉讼时效与基础证据目录。")
         XCTAssertEqual(fromFolder.sourceFilename, "SKILL.md")
     }
+
+    func testFastISO8601TimestampParserMatchesExpectedEpochs() {
+        let zulu = SessionFilter.parseTimestamp("2026-12-24T04:00:00Z")
+        let offset = SessionFilter.parseTimestamp("2026-12-24T12:00:00+08:00")
+        let frac = SessionFilter.parseTimestamp("2026-12-24T04:00:00.500000Z")
+        let naive = SessionFilter.parseTimestamp("2026-12-24 04:00:00")
+
+        XCTAssertNotNil(zulu)
+        XCTAssertEqual(zulu, offset)
+        XCTAssertEqual(zulu, naive)
+        XCTAssertEqual((frac?.timeIntervalSince1970 ?? 0) - (zulu?.timeIntervalSince1970 ?? 0), 0.5, accuracy: 0.0001)
+    }
 }
