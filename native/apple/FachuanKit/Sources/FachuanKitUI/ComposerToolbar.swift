@@ -10,6 +10,19 @@ import AppKit
 import PhotosUI
 #endif
 
+/// 收进 `+` 菜单的本地草稿 / 历史未送达恢复条目（避免在输入框上方漂浮碍眼提示）。
+public struct ComposerDraftMenuItem: Identifiable {
+    public let id: String
+    public let title: String
+    public let action: () -> Void
+
+    public init(id: String, title: String, action: @escaping () -> Void) {
+        self.id = id
+        self.title = title
+        self.action = action
+    }
+}
+
 // MARK: - 轻量化悬浮图标按钮样式
 
 struct ComposerIconButtonStyle: ButtonStyle {
@@ -186,6 +199,8 @@ struct ComposerToolbar: View {
     let selectedScope: SessionScope
     let hasSession: Bool
     let onSelectScope: ((SessionScope) -> Void)?
+    let localDraftMenus: [ComposerDraftMenuItem]
+    let recoverableSendMenus: [ComposerDraftMenuItem]
 
     let isRecording: Bool
     let onToggleDictation: () -> Void
@@ -342,6 +357,24 @@ struct ComposerToolbar: View {
                     Label("预览本次发送内容", systemImage: "eye")
                 }
                 .disabled(!canSend)
+            }
+
+            if !localDraftMenus.isEmpty || !recoverableSendMenus.isEmpty {
+                Divider()
+                if !localDraftMenus.isEmpty {
+                    Menu("其他本地草稿（\(localDraftMenus.count)）") {
+                        ForEach(localDraftMenus) { item in
+                            Button(item.title, action: item.action)
+                        }
+                    }
+                }
+                if !recoverableSendMenus.isEmpty {
+                    Menu("恢复未送达内容（\(recoverableSendMenus.count)）") {
+                        ForEach(recoverableSendMenus) { item in
+                            Button(item.title, action: item.action)
+                        }
+                    }
+                }
             }
         } label: {
             Text("+")

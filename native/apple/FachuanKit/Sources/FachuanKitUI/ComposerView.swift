@@ -63,6 +63,8 @@ public struct ComposerView: View {
     private let scopeOptions: [ScopeOption]
     private let selectedScope: SessionScope
     private let onSelectScope: ((SessionScope) -> Void)?
+    private let localDraftMenus: [ComposerDraftMenuItem]
+    private let recoverableSendMenus: [ComposerDraftMenuItem]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -134,7 +136,9 @@ public struct ComposerView: View {
         showsDisclaimerFooter: Bool = true,
         scopeOptions: [ScopeOption] = [],
         selectedScope: SessionScope = .chat,
-        onSelectScope: ((SessionScope) -> Void)? = nil
+        onSelectScope: ((SessionScope) -> Void)? = nil,
+        localDraftMenus: [ComposerDraftMenuItem] = [],
+        recoverableSendMenus: [ComposerDraftMenuItem] = []
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -181,6 +185,8 @@ public struct ComposerView: View {
         self.scopeOptions = scopeOptions
         self.selectedScope = selectedScope
         self.onSelectScope = onSelectScope
+        self.localDraftMenus = localDraftMenus
+        self.recoverableSendMenus = recoverableSendMenus
     }
 
     private var trimmedText: String {
@@ -752,6 +758,8 @@ public struct ComposerView: View {
             selectedScope: selectedScope,
             hasSession: hasSession,
             onSelectScope: onSelectScope,
+            localDraftMenus: localDraftMenus,
+            recoverableSendMenus: recoverableSendMenus,
             isRecording: dictation.isRecording,
             onToggleDictation: {
                 dictation.toggle(currentText: text) { transcript in
@@ -804,6 +812,8 @@ public struct ComposerView: View {
             selectedScope: selectedScope,
             hasSession: hasSession,
             onSelectScope: onSelectScope,
+            localDraftMenus: localDraftMenus,
+            recoverableSendMenus: recoverableSendMenus,
             isRecording: dictation.isRecording,
             onToggleDictation: {
                 dictation.toggle(currentText: text) { transcript in

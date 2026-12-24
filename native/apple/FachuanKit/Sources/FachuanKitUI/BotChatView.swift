@@ -1386,7 +1386,6 @@ public struct BotChatView: View {
             .padding(.horizontal, FachuanSpacing.lg)
             .padding(.vertical, 4)
         }
-        draftStatus
         // 首行选段或已选材料（@ 引用 / 附件）有内容时才出现材料区。
         if input.draft.hasMaterials {
             VStack(spacing: 0) {
@@ -1593,7 +1592,20 @@ public struct BotChatView: View {
             showsDisclaimerFooter: !usesCenteredEmptyHero,
             scopeOptions: scopeOptions,
             selectedScope: currentScope ?? selectedScope,
-            onSelectScope: onSelectScope
+            onSelectScope: onSelectScope,
+            localDraftMenus: Array(input.localDrafts.enumerated()).map { idx, item in
+                ComposerDraftMenuItem(id: "draft-\(idx)-\(item.key.hashValue)", title: draftLabel(item)) {
+                    input.selectLocal(item.key)
+                }
+            },
+            recoverableSendMenus: input.recoverable.map { snapshot in
+                let preview = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = preview.isEmpty ? "含材料/选段" : String(preview.prefix(32))
+                return ComposerDraftMenuItem(id: snapshot.id.uuidString, title: label) {
+                    recovering = true
+                    review = snapshot
+                }
+            }
         )
     }
 
