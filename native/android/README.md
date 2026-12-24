@@ -131,7 +131,7 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 | 阶段 | 状态（2026-12-24） | 说明 |
 |---|---|---|
 | **Phase 0 骨架 & 编译 Gate** | **已完成** | Gradle 工程（终版锁定表）+ `:core`/`:app` 骨架（Koin 4.2.2 + Room3 3.0.3 + Nav3 1.2.2 + Adaptive 1.3.0 + `CryptoProvider`）+ `android-ci.yml` + `.gitignore`；五条门禁本机实测绿；手机/平板 AVD 旋转/分屏待验收 |
-| Phase 1 Core + Auth | 未开始 | 宽容 DTO、SSE 解析与 17 类事件 fixtures、StreamAccumulator、DraftBook、AuthManager 单飞、加密草稿、登录与流式收发 |
-| Phase 2 自适应 + 系统集成 + 推送 | 未开始 | Nav3 + NavigationSuiteScaffold + ListDetail、edge-to-edge/IME、deeplink、`ACTION_SEND`、PDF、Room3 字段级加密、远程推送（connector 3.3.6 + 后端设备表/API） |
-| Phase 3 Web Tab | 未开始 | 双通道桥、主帧守卫、前端 `saveBlob` 收口、上传/下载、`onCreateWindow`、CF Access 独立 Activity、fail-closed |
+| Phase 1 Core + Auth | **已完成（骨架版）** | 宽容 DTO、SseParser、17 类事件、StreamAccumulator、DraftBook、OutgoingBuilder、Transcript、AuthManager 单飞、ApiClient、TokenStoreKeystore、EncryptedDraftStorage、Room v2 字段级加密缓存、SettingsStore、AppSessionStore、BotChatScreen/ApprovalQuestionCards/MarkdownBody、SessionDrawer/Shell、Keystore 凭证；未连真后端联调（需后端运行） |
+| Phase 2 自适应 + 系统集成 + 推送 | 部分完成 | AdaptiveBotShell 双栏、deeplink（DeepLinkHandler）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、Room3 字段级加密缓存；缺 PDF 预览、远程推送（connector 3.3.6 + 后端设备表/API）、ListDetailSceneStrategy |
+| Phase 3 Web Tab | **核心已完成** | 双通道桥（WebBridgeCodec/WebBridgeController/FachuanWebTab：主帧守卫、token 注入、fetch 单飞、原生下载单帧信封、onCreateWindow/CustomTabs、onShowFileChooser、onRenderProcessGone 重建、WebViewFeature fail-closed、安全设置）；缺 CF Access 独立 Activity、前端 saveBlob 收口（前端改动待做） |
 | Phase 4 追平 Apple | 未开始 | 多栏 ≤5 + 3 并发槽、steer/follow-up/queue、regenerate、任务中心、技能/用量/Bot 切换、搜索、生物识别锁、Baseline Profiles |

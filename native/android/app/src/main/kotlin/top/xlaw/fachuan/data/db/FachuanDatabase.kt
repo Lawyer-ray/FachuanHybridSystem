@@ -4,20 +4,25 @@ import android.content.Context
 import androidx.room3.Database
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
+import top.xlaw.fachuan.data.cache.CachedMessageEntity
+import top.xlaw.fachuan.data.cache.CachedSessionEntity
+import top.xlaw.fachuan.data.cache.SessionCacheDao
 
 /**
- * Room 3.0.3 数据库（REVIEW §2.3：`androidx.room3`，仅 KSP，仅协程 API）。
+ * Room 3.0.3 数据库（REVIEW §2.3：`androidx.room3`，仅 KSP，仅协程 API，`exportSchema = true`）。
  *
- * Phase 0 只放 `recent_sessions` 一张表验证 KSP/AGP 9.4.1/Room 3 联合编译；
- * Phase 1–2 再扩 conversations/messages（字段级加密）与迁移。
+ * version 2 新增字段级加密缓存表 `cached_sessions` / `cached_messages`（[CachedSessionEntity] /
+ * [CachedMessageEntity]），明文只留索引列；1 → 2 升级走 [MIGRATION_1_2]。
  */
 @Database(
-    entities = [RecentSessionEntity::class],
-    version = 1,
+    entities = [RecentSessionEntity::class, CachedSessionEntity::class, CachedMessageEntity::class],
+    version = 2,
     exportSchema = true,
 )
 abstract class FachuanDatabase : RoomDatabase() {
     abstract fun recentSessionDao(): RecentSessionDao
+
+    abstract fun sessionCacheDao(): SessionCacheDao
 
     companion object {
         private const val DATABASE_NAME = "fachuan.db"
@@ -27,6 +32,7 @@ abstract class FachuanDatabase : RoomDatabase() {
                 context.applicationContext,
                 FachuanDatabase::class.java,
                 DATABASE_NAME,
-            ).build()
+            ).addMigrations(MIGRATION_1_2)
+            .build()
     }
 }
