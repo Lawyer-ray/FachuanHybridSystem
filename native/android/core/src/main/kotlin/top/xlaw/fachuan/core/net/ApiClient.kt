@@ -48,6 +48,14 @@ class ApiClient(
     private val client: OkHttpClient = defaultClient(),
     private val json: Json = FachuanJson,
 ) {
+    /**
+     * SSE 专用客户端：审批等待（默认 300s / 紧急 900s）或长工具调用期间流上没有任何字节，
+     * 默认 60s 空闲超时会掐断连接（Apple `LiveCopilotAPI.defaultSSEIdleTimeout = 3600` 同口径）。
+     * 这是空闲读超时不是总时长：收到任何字节即重置。
+     */
+    private val sseClient: OkHttpClient by lazy {
+        client.newBuilder().readTimeout(SSE_IDLE_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS).build()
+    }
     private val apiBase = baseUrl.trimEnd('/')
 
     // ── Session CRUD ───────────────────────────────────────────────────
@@ -271,7 +279,7 @@ class ApiClient(
                 .build()
             var retryNeeded = false
             try {
-                client.newCall(request).execute().use { response ->
+                sseClient.newCall(request).execute().use { response ->
                     if (response.code == 401) {
                         if (!retried) {
                             retried = true
@@ -470,6 +478,7 @@ class ApiClient(
     private fun encodeSegment(value: String): String = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     companion object {
+        private const val SSE_IDLE_TIMEOUT_SECONDS = 3600L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultClient(): OkHttpClient = AuthManager.defaultClient()
