@@ -34,18 +34,17 @@ public struct MenuBarInboxPane: View {
     }
 
     public var body: some View {
-        HStack(spacing: 8) {
+        // 原型 `.pane`：padding 12、双栏 gap 12；左 270 / 右占满剩余（688-24-270-12 = 382）。
+        HStack(spacing: 12) {
             leftPanel
                 .frame(width: 270)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
-                .menuBarCard(theme: theme)
+                .menuBarCard(theme: theme, cornerRadius: 12)
             rightPanel
-                .frame(width: 394)
-                .frame(maxHeight: .infinity, alignment: .topLeading)
-                .menuBarCard(theme: theme, strong: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .menuBarCard(theme: theme, cornerRadius: 12, strong: true)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             if searchText != store.inboxSearch {
@@ -66,67 +65,53 @@ public struct MenuBarInboxPane: View {
 
     // MARK: - Left column (270pt)
 
+    /// 原型 `.left-controls`：padding 10/10/6、gap 7；搜索 29pt 高。
     private var leftPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MenuBarSearchField("搜索主题 / 发件人", text: $searchText)
-            HStack(spacing: 6) {
-                sourcePicker
-                Spacer(minLength: 0)
-                unreadToggle
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                MenuBarSearchField("搜索一张网、邮箱…", text: $searchText)
+                HStack(spacing: 2) {
+                    sourcePicker
+                    Spacer(minLength: 0)
+                    unreadToggle
+                }
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
             inboxList
         }
-        .padding(10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    /// 原型 `.filter-pills`：全部 / 一张网 / 邮箱 三枚轻胶囊（无底色，选中白底）。
     private var sourcePicker: some View {
-        let options: [(value: MenuBarInboxSourceFilter, title: String, count: Int)] =
-            MenuBarInboxSourceFilter.allCases.map { filter in
-                (value: filter, title: filter.title, count: 0)
-            }
-        return MenuBarSegmentedPicker(
-            options: options,
-            selection: store.inboxSourceFilter,
-            theme: theme
-        ) { filter in
-            Task { @MainActor in
-                await store.setInboxSourceFilter(filter)
+        HStack(spacing: 2) {
+            ForEach(MenuBarInboxSourceFilter.allCases) { filter in
+                MenuBarFilterPill(
+                    title: filter.title,
+                    selected: store.inboxSourceFilter == filter,
+                    theme: theme
+                ) {
+                    Task { @MainActor in
+                        await store.setInboxSourceFilter(filter)
+                    }
+                }
             }
         }
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("收件来源")
     }
 
+    /// 原型 `#inboxUnreadBtn`：`.f-pill`，开启态 `.accent-active`（淡蓝底 + accent 字）。
     private var unreadToggle: some View {
         let active = store.inboxUnreadOnly
-        return Button {
+        return MenuBarFilterPill(title: "未读", selected: active, accented: active, theme: theme) {
             Task { @MainActor in
                 await store.setInboxUnreadOnly(!active)
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 10, weight: .semibold))
-                    .accessibilityHidden(true)
-                Text("未读")
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(active ? Color.white : FachuanColor.foreground)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background {
-                if active {
-                    Capsule().fill(theme.accentGradient(for: colorScheme))
-                } else {
-                    Capsule().fill(theme.surfaceFill(for: colorScheme))
-                }
-            }
-            .overlay(Capsule().strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1))
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("只看未读")
-        .accessibilityAddTraits(active ? [.isSelected] : [])
     }
 
     @ViewBuilder
@@ -157,8 +142,11 @@ public struct MenuBarInboxPane: View {
                         loadMoreButton
                     }
                 }
-                .padding(.bottom, 2)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+                .padding(.bottom, 14)
             }
+            .scrollIndicators(.hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -181,26 +169,30 @@ public struct MenuBarInboxPane: View {
         .padding(.bottom, 4)
     }
 
+    /// 原型 `.list-group`：10.5/600 subtle、padding 7/8/3。
     private func groupHeader(_ group: InboxTimeGroup, count: Int) -> some View {
         HStack(spacing: 4) {
             Text(group.title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Text("\(count)")
-                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .padding(.top, 8)
-        .padding(.bottom, 2)
+        .padding(.top, 7)
+        .padding(.bottom, 3)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 
+    /// 原型 `.msg-item`：圆角 8、padding 9/10/9/12；未读左侧 2.5pt 主色竖条 + 标题 650；
+    /// 选中态 `surface-active` 白底 + hairline 内描边（不是蓝底）。
     private func messageRow(_ row: InboxMessageRow) -> some View {
         let selected = store.inboxSelectedMessageId == row.id
         let hovering = hoveredMessageId == row.id
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         return Button {
             Task { @MainActor in
                 await store.selectInboxMessage(row.id)
@@ -216,75 +208,70 @@ public struct MenuBarInboxPane: View {
                 hoveredMessageId = nil
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
+        .contentShape(shape)
         .background(
-            rowBackground(selected: selected, hovering: hovering),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+            selected
+                ? theme.surfaceActive(for: colorScheme)
+                : (hovering ? theme.surfaceHover(for: colorScheme) : Color.clear),
+            in: shape
         )
         .overlay(alignment: .leading) {
             if row.isUnread {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(theme.accent(for: colorScheme))
-                    .frame(width: 3)
-                    .padding(.vertical, 6)
+                    .frame(width: 2.5)
+                    .padding(.vertical, 12)
+                    .padding(.leading, 3.5)
                     .accessibilityHidden(true)
             }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                .strokeBorder(
-                    selected ? theme.accent(for: colorScheme).opacity(0.42) : Color.clear,
-                    lineWidth: 1
-                )
+            shape.strokeBorder(selected ? theme.hairline(for: colorScheme) : Color.clear, lineWidth: 1)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowAccessibilityLabel(row))
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
+    /// 原型 `.msg-subject` 12.5/650（未读）/500；`.msg-time` 10.5 subtle；来源标签在第二行行尾。
     private func messageRowLabel(_ row: InboxMessageRow) -> some View {
         let tag = sourceTagColors(row.sourceType)
         let subject = displaySubject(row.subject)
         let sender = senderDisplay(row.sender, fallback: row.sourceName)
         let time = rowTimeText(row.receivedAt)
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(subject)
-                    .font(.system(size: 12, weight: row.isUnread ? .semibold : .regular))
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(2)
+                    .font(.system(size: 12.5, weight: row.isUnread ? .semibold : .medium))
+                    .foregroundStyle(theme.fg(for: colorScheme))
+                    .lineLimit(1)
                     .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Spacer(minLength: 0)
+                if !time.isEmpty {
+                    Text(time)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            HStack(spacing: 6) {
+                Text(sender)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 MenuBarTag(
                     text: InboxDisplay.sourceLabel(row.sourceType),
                     foreground: tag.foreground,
                     background: tag.background
                 )
             }
-            HStack(spacing: 4) {
-                Text(sender)
-                    .font(.system(size: 11))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if !time.isEmpty {
-                    Text(time)
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
-                }
-            }
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 8)
-        .padding(.vertical, 7)
+        .padding(.leading, 12)
+        .padding(.trailing, 10)
+        .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func rowBackground(selected: Bool, hovering: Bool) -> Color {
-        if selected { return theme.accent(for: colorScheme).opacity(0.14) }
-        if hovering { return theme.surfaceFill(for: colorScheme) }
-        return .clear
     }
 
     private func rowAccessibilityLabel(_ row: InboxMessageRow) -> String {
@@ -389,16 +376,13 @@ public struct MenuBarInboxPane: View {
         }
     }
 
+    /// 原型 `.detail-scroll`：padding 18/20/14、gap 14；`.detail-head` 底部 1pt hairline。
     private func detailContent(_ detail: InboxMessageDetail) -> some View {
         let row = store.inboxMessages.first { $0.id == detail.id }
         return VStack(alignment: .leading, spacing: 0) {
-            detailHeader(detail)
-            Rectangle()
-                .fill(FachuanColor.border.opacity(0.35))
-                .frame(height: 0.5)
-                .padding(.horizontal, 12)
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
+                    detailHeader(detail)
                     bodySection(detail)
                     if !detail.attachments.isEmpty {
                         attachmentsSection(detail)
@@ -412,60 +396,58 @@ public struct MenuBarInboxPane: View {
                         returnedFilingSection(filing)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .scrollIndicators(.hidden)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             detailActionBar(detail, row: row)
         }
     }
 
+    /// 原型 `.detail-title` 14.5/650 + `.detail-meta` 11.5 muted（发件人左 / “来源 · 时间”右）。
     private func detailHeader(_ detail: InboxMessageDetail) -> some View {
-        let tag = sourceTagColors(detail.sourceType)
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(displaySubject(detail.subject))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(FachuanColor.foreground)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundStyle(theme.fg(for: colorScheme))
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-            HStack(spacing: 6) {
-                MenuBarTag(
-                    text: InboxDisplay.sourceLabel(detail.sourceType),
-                    foreground: tag.foreground,
-                    background: tag.background
-                )
+            HStack(spacing: 8) {
                 Text(senderDisplay(detail.sender, fallback: detail.sourceName))
-                    .font(.system(size: 11))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
-                Spacer(minLength: 4)
-                Text(detailTimeText(detail.receivedAt))
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                Spacer(minLength: 8)
+                Text("\(InboxDisplay.sourceLabel(detail.sourceType)) · \(detailTimeText(detail.receivedAt))")
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
+        }
     }
 
+    /// 原型 `.detail-body`：13/行高 1.72、无“正文”小标题。
     private func bodySection(_ detail: InboxMessageDetail) -> some View {
         let body = bodyText(for: detail)
-        return VStack(alignment: .leading, spacing: 6) {
-            MenuBarSectionHeader("正文")
+        return Group {
             if body.isEmpty {
                 Text("（无正文）")
                     .font(.system(size: 12))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
             } else {
                 Text(body)
-                    .font(.system(size: 12))
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineSpacing(3)
+                    .font(.system(size: 13))
+                    .foregroundStyle(theme.fg(for: colorScheme))
+                    .lineSpacing(6)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
@@ -475,7 +457,9 @@ public struct MenuBarInboxPane: View {
 
     private func attachmentsSection(_ detail: InboxMessageDetail) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            MenuBarSectionHeader("附件（\(detail.attachments.count)）")
+            Text("附件（\(detail.attachments.count)）")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
             VStack(spacing: 6) {
                 ForEach(detail.attachments) { attachment in
                     attachmentRow(attachment, messageId: detail.id)
@@ -485,52 +469,64 @@ public struct MenuBarInboxPane: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 原型 `.att-row`：pane-card-strong 底、border-subtle 描边；左 `.att-ext` 小档案标，右两枚 `.btn-text`。
     private func attachmentRow(_ attachment: InboxAttachment, messageId: Int) -> some View {
         let key = "\(messageId):\(attachment.partIndex)"
         let busy = attachmentDownloads.contains(key)
-        return HStack(spacing: 7) {
-            Image(systemName: "paperclip")
-                .font(.system(size: 11))
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(attachment.displayName)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(fachuanFileSize(attachment.size))
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(FachuanColor.mutedForeground)
+        let ext = attachment.displayName.split(separator: ".").last.map { String($0).uppercased() } ?? "FILE"
+        return HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Text(ext)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(theme.surfaceFill(for: colorScheme), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(theme.hairline(for: colorScheme), lineWidth: 1)
+                    )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(attachment.displayName)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(theme.fg(for: colorScheme))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(fachuanFileSize(attachment.size))
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                }
             }
             Spacer(minLength: 4)
-            Button("预览") {
-                downloadAttachment(attachment, messageId: messageId, purpose: .preview)
-            }
-            .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
-            .disabled(busy)
-            .accessibilityLabel("预览 \(attachment.displayName)")
-            Button("复制") {
-                downloadAttachment(attachment, messageId: messageId, purpose: .copy)
-            }
-            .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
-            .disabled(busy)
-            .accessibilityLabel("复制 \(attachment.displayName)")
-            if busy {
-                ProgressView()
-                    .controlSize(.mini)
-                    .accessibilityLabel("正在下载附件")
+            HStack(spacing: 2) {
+                Button("预览") {
+                    downloadAttachment(attachment, messageId: messageId, purpose: .preview)
+                }
+                .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
+                .disabled(busy)
+                .accessibilityLabel("预览 \(attachment.displayName)")
+                Button("复制") {
+                    downloadAttachment(attachment, messageId: messageId, purpose: .copy)
+                }
+                .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
+                .disabled(busy)
+                .accessibilityLabel("复制 \(attachment.displayName)")
+                if busy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("正在下载附件")
+                }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(
-            FachuanColor.card.opacity(0.6),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+            theme.cardFillStrong(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                .strokeBorder(FachuanColor.border.opacity(0.6), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(theme.borderSubtle(for: colorScheme), lineWidth: 1)
         )
     }
 
@@ -761,9 +757,9 @@ public struct MenuBarInboxPane: View {
         let readBusy = readToggleBusyMessageId == messageId
         return VStack(alignment: .leading, spacing: 0) {
             Rectangle()
-                .fill(FachuanColor.border.opacity(0.35))
-                .frame(height: 0.5)
-            HStack(spacing: 6) {
+                .fill(theme.hairline(for: colorScheme))
+                .frame(height: 1)
+            HStack(spacing: 8) {
                 if isCourt {
                     actionButton(
                         "归档到案件",
@@ -814,34 +810,44 @@ public struct MenuBarInboxPane: View {
                     }
                 }
                 Spacer(minLength: 0)
-                actionButton(detail.isRead ? "标为未读" : "标为已读", busy: readBusy) {
+                actionButton(detail.isRead ? "标为未读" : "标为已读", busy: readBusy, quiet: true) {
                     toggleRead(detail)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 13)
         }
     }
 
+    /// 原型 `.detail-actions`：主按钮 32/圆角 10，次按钮 32 描边，文字按钮 `.btn-text`。
     @ViewBuilder
     private func actionButton(
         _ title: String,
         busy: Bool,
         primary: Bool = false,
+        quiet: Bool = false,
         enabled: Bool = true,
         action: @escaping () -> Void
     ) -> some View {
         if primary {
             Button(action: action) {
                 Text(busy ? "处理中…" : title)
+                    .frame(minWidth: 68)
             }
-            .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme, compact: true))
+            .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme))
+            .disabled(!enabled || busy)
+        } else if quiet {
+            Button(action: action) {
+                Text(busy ? "处理中…" : title)
+            }
+            .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
             .disabled(!enabled || busy)
         } else {
             Button(action: action) {
                 Text(busy ? "处理中…" : title)
             }
-            .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
+            .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme))
             .disabled(!enabled || busy)
         }
     }

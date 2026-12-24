@@ -7,6 +7,7 @@ import AppKit
 /// macOS 菜单栏工作台根视图：688×528 双栏弹窗、52pt 顶栏、三页签、空闲休憩剧场。
 /// `FachuanKitUI` 不依赖 AppModel/SettingsStore：状态由 `MenuBarWorkbenchStore` 提供，
 /// 偏好、主窗/设置/Web 跳转与退出动作都由 App 壳以闭包注入。
+/// 视觉数值对齐 docs/analysis/apple-menubar-redesign-2026-12-24/assets/prototype-v10.html。
 public struct MenuBarRootView: View {
     @Binding public var preferences: MenuBarPreferences
     public let store: MenuBarWorkbenchStore?
@@ -42,6 +43,10 @@ public struct MenuBarRootView: View {
 
     private var theme: MenuBarTheme { MenuBarTheme(flavor: preferences.flavor) }
 
+    private let panelWidth: CGFloat = 688
+    private let panelHeight: CGFloat = 528
+    private let panelRadius: CGFloat = 16
+
     public var body: some View {
         ZStack {
             backgroundLayer
@@ -50,25 +55,30 @@ public struct MenuBarRootView: View {
             } else if !isLoggedIn || store == nil {
                 loggedOutLayer
             } else if let store {
-                workLayer(store: store)
-                    .opacity(showTheatre ? 0 : 1)
-                    .scaleEffect(showTheatre ? 0.975 : 1)
-                    .allowsHitTesting(!showTheatre)
-                    .accessibilityHidden(showTheatre)
-                if showTheatre {
-                    MenuBarHyruleTheatreView(
-                        theme: theme,
-                        preferences: $preferences,
-                        isActive: showTheatre && !isPrivacyShielded,
-                        pendingCount: store.counts.total,
-                        onExit: { showTheatre = false }
-                    )
-                    .transition(.opacity)
+                ZStack {
+                    workLayer(store: store)
+                        .opacity(showTheatre ? 0 : 1)
+                        .scaleEffect(showTheatre ? 0.975 : 1)
+                        .allowsHitTesting(!showTheatre)
+                        .accessibilityHidden(showTheatre)
+                    if !showTheatre {
+                        linkLayer(selectedTab: store.selectedTab)
+                    }
+                    if showTheatre {
+                        MenuBarHyruleTheatreView(
+                            theme: theme,
+                            preferences: $preferences,
+                            isActive: showTheatre && !isPrivacyShielded,
+                            pendingCount: store.counts.total,
+                            onExit: { showTheatre = false }
+                        )
+                        .transition(.opacity)
+                    }
                 }
             }
         }
-        .frame(width: 688, height: 528)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(width: panelWidth, height: panelHeight)
+        .clipShape(RoundedRectangle(cornerRadius: panelRadius, style: .continuous))
         .overlay(frameOverlay)
         .background(FachuanColor.background)
         .sheet(item: $previewItem) { item in
@@ -110,29 +120,65 @@ public struct MenuBarRootView: View {
                 Image(theme.skyAssetName(for: colorScheme), bundle: .module)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 688, height: 528)
+                    .frame(width: panelWidth, height: panelHeight)
                     .clipped()
-                LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [Color(hex: 0x0C131B, opacity: 0.56), Color(hex: 0x0C131B, opacity: 0.06)]
-                        : [Color(hex: 0xF4FAFF, opacity: 0.62), Color(hex: 0xF4FAFF, opacity: 0.04)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+                // 原型 `.popover-wash`：顶 62% → 48% 处 22% → 底 4%（暗色同形）。
+                if colorScheme == .dark {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(hex: 0x0C131B, opacity: 0.56), location: 0),
+                            .init(color: Color(hex: 0x0C131B, opacity: 0.24), location: 0.50),
+                            .init(color: Color(hex: 0x0A1118, opacity: 0.06), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                } else {
+                    LinearGradient(
+                        stops: [
+                            .init(color: Color(hex: 0xF4FAFF, opacity: 0.62), location: 0),
+                            .init(color: Color(hex: 0xF4FAFF, opacity: 0.22), location: 0.48),
+                            .init(color: Color(hex: 0xE8F3FC, opacity: 0.04), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
             }
         }
     }
 
     @ViewBuilder private var frameOverlay: some View {
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: panelRadius, style: .continuous)
         if colorSchemeContrast == .increased {
             shape.strokeBorder(FachuanColor.borderStrong, lineWidth: 1.5)
         } else {
             shape.strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1)
         }
         if !reduceTransparency {
-            MenuBarZonaiCorners(color: theme.goldDecorative(for: colorScheme), lineWidth: 1.1, inset: 5, size: 17)
+            MenuBarZonaiCorners(color: theme.goldBorder(for: colorScheme), lineWidth: 1.1, inset: 5, size: 18)
                 .clipShape(shape)
+        }
+    }
+
+    /// 原型 `.link-inside`：法院短信页站在左下角（132pt，bottom 46）；其它页签缩到 112pt、淡到 24%。
+    @ViewBuilder private func linkLayer(selectedTab: MenuBarTab) -> some View {
+        if !reduceTransparency {
+            let isSms = selectedTab == .courtSms
+            Image(MenuBarTheme.linkAssetName, bundle: .module)
+                .resizable()
+                .scaledToFit()
+                .frame(width: isSms ? 132 : 112)
+                .opacity(isSms ? 1 : 0.24)
+                .padding(.leading, isSms ? 6 : 4)
+                .padding(.bottom, isSms ? 46 : 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .animation(
+                    FachuanMotion.animation(.easeInOut(duration: 0.45), reduceMotion: reduceMotion),
+                    value: selectedTab
+                )
         }
     }
 
@@ -140,14 +186,14 @@ public struct MenuBarRootView: View {
         VStack(spacing: FachuanSpacing.md) {
             Image(systemName: "lock.fill")
                 .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .accessibilityHidden(true)
             Text("法穿已锁定")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(FachuanColor.foreground)
+                .foregroundStyle(theme.fg(for: colorScheme))
             Text("解锁后重新查看工作台内容。")
                 .font(.system(size: 12))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .foregroundStyle(theme.fgMuted(for: colorScheme))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(FachuanColor.background.opacity(reduceTransparency ? 1 : 0.92))
@@ -164,17 +210,17 @@ public struct MenuBarRootView: View {
                 .accessibilityHidden(true)
             Text("尚未登录")
                 .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(FachuanColor.foreground)
+                .foregroundStyle(theme.fg(for: colorScheme))
             Text("请先打开主窗口登录法穿，菜单栏工作台会随登录自动同步。")
                 .font(.system(size: 12))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
             Button("打开主窗口登录", action: actions.openMainWindow)
                 .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme))
         }
         .padding(24)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.panel, strong: true)
+        .menuBarCard(theme: theme, cornerRadius: 12, strong: true)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -182,7 +228,9 @@ public struct MenuBarRootView: View {
         VStack(spacing: 0) {
             header(store: store)
                 .frame(height: 52)
-            Divider().overlay(theme.goldBorder(for: colorScheme).opacity(0.5))
+            Rectangle()
+                .fill(theme.hairline(for: colorScheme))
+                .frame(height: 1)
             Group {
                 switch store.selectedTab {
                 case .courtSms:
@@ -214,40 +262,19 @@ public struct MenuBarRootView: View {
                 feedbackStrip(store: store)
             }
         }
-        .frame(width: 688, height: 528)
+        .frame(width: panelWidth, height: panelHeight)
         .simultaneousGesture(TapGesture().onEnded { recordActivity() })
     }
 
-    // MARK: - Header (52pt)
+    // MARK: - Header (52pt, 原型 `.pop-head`：左品牌 / 中三页签 / 右三图标)
 
     private func header(store: MenuBarWorkbenchStore) -> some View {
-        HStack(spacing: 10) {
-            Button(action: actions.openMainWindow) {
-                HStack(spacing: 7) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                            .fill(colorScheme == .dark ? Color(hex: 0x1B2633) : Color(hex: 0xFDFCF8))
-                            .frame(width: 28, height: 28)
-                        Image("FachuanMark", bundle: .module)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 20, height: 20)
-                    }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                            .strokeBorder(theme.goldDecorative(for: colorScheme), lineWidth: 1)
-                    )
-                    Text("法穿")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(FachuanColor.foreground)
-                }
+        ZStack {
+            HStack(spacing: 0) {
+                brandButton
+                Spacer(minLength: 0)
+                headActions(store: store)
             }
-            .buttonStyle(.plain)
-            .help("打开法穿主窗口")
-            .accessibilityLabel("法穿，打开主窗口")
-
-            Spacer(minLength: 4)
-
             MenuBarSegmentedPicker(
                 options: [
                     (MenuBarTab.courtSms, MenuBarTab.courtSms.title, store.courtSmsManualCount),
@@ -256,64 +283,110 @@ public struct MenuBarRootView: View {
                 ],
                 selection: store.selectedTab,
                 theme: theme,
+                style: .nav,
                 onSelect: { tab in
                     recordActivity()
                     Task { await store.selectTab(tab) }
                 }
             )
             .fixedSize()
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 4) {
-                headerIconButton(symbol: "sparkles", label: "进入海拉鲁休憩剧场", help: "隐藏功能进入休憩剧场（空闲 \(MenuBarIdlePolicy.clampedTimeout(preferences.idleTimeoutSeconds)) 秒自动进入）") {
-                    enterTheatre()
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            if reduceTransparency {
+                FachuanColor.background
+            } else {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Rectangle().fill(theme.headFill(for: colorScheme))
                 }
-                headerIconButton(symbol: isSyncing ? "arrow.triangle.2.circlepath" : "arrow.clockwise", label: "同步当前页签", help: "同步当前页签") {
-                    syncCurrentTab(store: store)
-                }
-                .rotationEffect(.degrees(isSyncing ? 360 : 0))
-                .animation(FachuanMotion.animation(.linear(duration: 0.6), reduceMotion: reduceMotion), value: isSyncing)
-
-                Menu {
-                    Button("休憩剧场") { enterTheatre() }
-                    Button("打开主窗口") { actions.openMainWindow() }
-                    Button("设置…") { actions.openSettings() }
-                    Divider()
-                    Button("退出法穿") { quitApp() }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(FachuanColor.foreground)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Circle())
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 28, height: 28)
-                .accessibilityLabel("更多")
             }
         }
-        .padding(.horizontal, 12)
     }
 
-    private func headerIconButton(
-        symbol: String,
-        label: String,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(FachuanColor.foreground)
-                .frame(width: 28, height: 28)
-                .background(theme.surfaceFill(for: colorScheme), in: Circle())
-                .overlay(Circle().strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 0.75))
+    private var brandButton: some View {
+        Button(action: actions.openMainWindow) {
+            HStack(spacing: 8) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: colorScheme == .dark
+                                    ? [Color(hex: 0x212E3A), Color(hex: 0x151E28)]
+                                    : [Color(hex: 0xFFFDF8), Color(hex: 0xF3ECE0)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .frame(width: 28, height: 28)
+                    Image("FachuanMark", bundle: .module)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 20, height: 20)
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(
+                            colorScheme == .dark
+                                ? Color(hex: 0xCDAE72).opacity(0.52)
+                                : Color(hex: 0xBA985C).opacity(0.55),
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: colorScheme == .dark ? 4 : 3, x: 0, y: 2)
+
+                Text("法穿")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(theme.fg(for: colorScheme))
+            }
+            .padding(.leading, 2)
+            .padding(.trailing, 8)
+            .padding(.vertical, 2)
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(help)
-        .accessibilityLabel(label)
+        .help("打开法穿主窗口")
+        .accessibilityLabel("法穿，打开主窗口")
+    }
+
+    private func headActions(store: MenuBarWorkbenchStore) -> some View {
+        HStack(spacing: 2) {
+            MenuBarHeaderIconButton(
+                symbol: "sparkles",
+                label: "进入海拉鲁休憩剧场",
+                help: "隐藏功能进入休憩剧场（空闲 \(MenuBarIdlePolicy.clampedTimeout(preferences.idleTimeoutSeconds)) 秒自动进入）",
+                theme: theme,
+                action: { enterTheatre() }
+            )
+            MenuBarHeaderIconButton(
+                symbol: "arrow.clockwise",
+                label: "同步当前页签",
+                help: "同步当前页签",
+                theme: theme,
+                action: { syncCurrentTab(store: store) }
+            )
+            .rotationEffect(.degrees(isSyncing ? 360 : 0))
+            .animation(FachuanMotion.animation(.linear(duration: 0.6), reduceMotion: reduceMotion), value: isSyncing)
+
+            Menu {
+                Button("休憩剧场") { enterTheatre() }
+                Button("打开主窗口") { actions.openMainWindow() }
+                Button("设置…") { actions.openSettings() }
+                Divider()
+                Button("退出法穿") { quitApp() }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
+                    .frame(width: 28, height: 28)
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 28, height: 28)
+            .accessibilityLabel("更多")
+        }
     }
 
     // MARK: - Feedback strip
@@ -327,11 +400,11 @@ public struct MenuBarRootView: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(FachuanColor.statusGreenFg)
+                    .foregroundStyle(theme.jadeFg(for: colorScheme))
                     .accessibilityHidden(true)
                 Text(info)
                     .font(.system(size: 11))
-                    .foregroundStyle(FachuanColor.statusGreenFg)
+                    .foregroundStyle(theme.jadeFg(for: colorScheme))
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 Button {
@@ -339,14 +412,14 @@ public struct MenuBarRootView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(FachuanColor.statusGreenFg)
+                        .foregroundStyle(theme.jadeFg(for: colorScheme))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("关闭提示")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(FachuanColor.statusGreenBg.opacity(0.92), in: Capsule())
+            .background(theme.jadeBg(for: colorScheme).opacity(0.92), in: Capsule())
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
             .transition(.opacity)
@@ -447,5 +520,35 @@ public struct MenuBarRootView: View {
     private func stopIdleTask() {
         idleTask?.cancel()
         idleTask = nil
+    }
+}
+
+/// 原型 `.icon-btn`：28×28、无底托、悬停才浮 surface 底色。
+private struct MenuBarHeaderIconButton: View {
+    let symbol: String
+    let label: String
+    let help: String
+    let theme: MenuBarTheme
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(hovering ? theme.fg(for: colorScheme) : theme.fgMuted(for: colorScheme))
+                .frame(width: 28, height: 28)
+                .background(
+                    hovering ? theme.surfaceFill(for: colorScheme) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
     }
 }

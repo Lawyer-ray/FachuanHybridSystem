@@ -30,60 +30,68 @@ public struct MenuBarFinancePane: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 0) {
+        // 原型 `.pane`：padding 12、双栏 gap 12；左 270 / 右占满剩余。
+        HStack(alignment: .top, spacing: 12) {
             leftColumn
                 .frame(width: 270, alignment: .topLeading)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .menuBarCard(theme: theme, cornerRadius: 12)
             rightColumn
-                .frame(width: 394, alignment: .topLeading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .menuBarCard(theme: theme, cornerRadius: 12, strong: true)
         }
+        .padding(12)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: - 左栏 · 筛选 / 计数 / 列表
 
+    /// 原型 `.left-controls`：padding 10/10/6；`.filter-strip` 左三枚 `.f-pill`，右侧 11px subtle 计数。
     private var leftColumn: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MenuBarSegmentedPicker(
-                options: MenuBarFinanceFilter.allCases.map { filter in
-                    (value: filter, title: filter.title, count: pendingCount(for: filter))
-                },
-                selection: store.financeFilter,
-                theme: theme,
-                onSelect: { filter in
-                    MainActor.assumeIsolated {
-                        selectedConfirmedInvoiceId = nil
-                        store.setFinanceFilter(filter)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 4) {
+                    HStack(spacing: 2) {
+                        ForEach(MenuBarFinanceFilter.allCases) { filter in
+                            MenuBarFilterPill(
+                                title: filter.title,
+                                selected: store.financeFilter == filter,
+                                theme: theme
+                            ) {
+                                MainActor.assumeIsolated {
+                                    selectedConfirmedInvoiceId = nil
+                                    store.setFinanceFilter(filter)
+                                }
+                            }
+                        }
                     }
+                    Spacer(minLength: 4)
+                    countHint
                 }
-            )
-            countHint
-            feedbackBanners
+                feedbackBanners
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
             listContent
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func pendingCount(for filter: MenuBarFinanceFilter) -> Int {
-        switch filter {
-        case .all: return store.financePendingCount
-        case .payment: return store.paymentPendingCount
-        case .invoice: return store.invoicePendingCount
-        }
-    }
-
+    /// 原型 `#finCountHint`：11px subtle 纯文字，不带颜色。
     private var countHint: some View {
         let pending = store.financePendingCount
-        return HStack(spacing: 6) {
-            Text(pending > 0 ? "\(pending) 项待认领" : "已全部处理")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(pending > 0 ? FachuanColor.statusYellowFg : FachuanColor.statusGreenFg)
+        return HStack(spacing: 4) {
             if store.isLoadingFinance {
                 ProgressView()
                     .controlSize(.mini)
                     .accessibilityLabel("正在加载收款发票")
             }
-            Spacer(minLength: 0)
+            Text(pending > 0 ? "\(pending) 项待认领" : "已全部处理")
+                .font(.system(size: 11))
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 
@@ -153,7 +161,7 @@ public struct MenuBarFinancePane: View {
             Spacer(minLength: 0)
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     if !payments.isEmpty {
                         sectionLabel("待认领收款", count: payments.count)
                         ForEach(payments) { item in
@@ -173,8 +181,11 @@ public struct MenuBarFinancePane: View {
                         }
                     }
                 }
-                .padding(.bottom, 8)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+                .padding(.bottom, 14)
             }
+            .scrollIndicators(.hidden)
         }
     }
 
@@ -189,102 +200,112 @@ public struct MenuBarFinancePane: View {
     private func sectionLabel(_ title: String, count: Int) -> some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Text("\(count)")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
             Spacer(minLength: 0)
         }
-        .padding(.top, 2)
+        .padding(.horizontal, 8)
+        .padding(.top, 5)
+        .padding(.bottom, 2)
     }
 
     private func paymentRow(_ item: PaymentIntakeItem) -> some View {
         let selected = store.financeSelection == .payment(item.id)
-        return Button {
-            selectedConfirmedInvoiceId = nil
-            store.selectFinanceItem(.payment(item.id))
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        let pending = item.status == "pending"
+        return MenuBarFinanceRowButton(
+            rowKey: "payment-\(item.id)",
+            selected: selected,
+            pending: pending,
+            theme: theme,
+            action: {
+                selectedConfirmedInvoiceId = nil
+                store.selectFinanceItem(.payment(item.id))
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(MenuBarFinanceFormat.amountText(item.amount))
-                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(FachuanColor.foreground)
+                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                        .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    MenuBarTag(
-                        text: "收款",
-                        foreground: FachuanColor.statusGreenFg,
-                        background: FachuanColor.statusGreenBg
-                    )
+                    Text(pending ? MenuBarFinanceFormat.shortDate(item.receivedAt) : "已处理")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 HStack(spacing: 6) {
                     Text(MenuBarFinanceFormat.payerText(item))
                         .font(.system(size: 11))
-                        .foregroundStyle(FachuanColor.foreground)
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(MenuBarFinanceFormat.shortDate(item.receivedAt))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    MenuBarTag(
+                        text: "收款",
+                        foreground: theme.jadeFg(for: colorScheme),
+                        background: theme.jadeBg(for: colorScheme)
+                    )
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.ctl, selected: selected)
-        .overlay(alignment: .leading) { selectedBar(selected: selected) }
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private func invoiceRow(_ item: InvoiceIntakeItem) -> some View {
         let selected = store.financeSelection == .invoice(item.id)
         let red = item.isRedInvoice
-        return Button {
-            selectedConfirmedInvoiceId = nil
-            store.selectFinanceItem(.invoice(item.id))
-        } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+        let pending = item.status == "pending"
+        return MenuBarFinanceRowButton(
+            rowKey: "invoice-\(item.id)",
+            selected: selected,
+            pending: pending,
+            theme: theme,
+            action: {
+                selectedConfirmedInvoiceId = nil
+                store.selectFinanceItem(.invoice(item.id))
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(MenuBarFinanceFormat.amountText(
                         item.totalAmount,
                         empty: red ? "红票金额未识别" : "金额未识别"
                     ))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(red ? FachuanColor.statusRedFg : FachuanColor.foreground)
+                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .foregroundStyle(red ? theme.redFg(for: colorScheme) : theme.fg(for: colorScheme))
                     .lineLimit(1)
                     Spacer(minLength: 0)
-                    MenuBarTag(
-                        text: red ? "红字发票" : "发票",
-                        foreground: red ? FachuanColor.statusRedFg : FachuanColor.statusBlueFg,
-                        background: red ? FachuanColor.statusRedBg : FachuanColor.statusBlueBg
-                    )
+                    Text(pending ? MenuBarFinanceFormat.shortDate(item.invoiceDate) : "已处理")
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 HStack(spacing: 6) {
                     Text(MenuBarFinanceFormat.buyerText(item))
                         .font(.system(size: 11))
-                        .foregroundStyle(FachuanColor.foreground)
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(MenuBarFinanceFormat.shortDate(item.invoiceDate))
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    MenuBarTag(
+                        text: red ? "红票" : "发票",
+                        foreground: red ? theme.redFg(for: colorScheme) : theme.amberFg(for: colorScheme),
+                        background: red ? theme.redBg(for: colorScheme) : theme.amberBg(for: colorScheme)
+                    )
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.leading, 12)
+            .padding(.trailing, 10)
+            .padding(.vertical, 9)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.ctl, selected: selected)
-        .overlay(alignment: .leading) { selectedBar(selected: selected) }
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 
     private func confirmedRow(_ row: ConfirmedInvoice) -> some View {
@@ -370,10 +391,11 @@ public struct MenuBarFinancePane: View {
                     actions: actions,
                     onSelect: nil
                 )
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, 10)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
             }
+            .scrollIndicators(.hidden)
         } else if let payment = store.selectedPaymentIntake {
             MenuBarPaymentDetailView(payment: payment, store: store, theme: theme, actions: actions)
                 .id(payment.id)
@@ -430,10 +452,54 @@ public struct MenuBarFinancePane: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 20)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
         }
+        .scrollIndicators(.hidden)
+    }
+}
+
+// MARK: - 左栏行（原型 `.msg-item`：未处理左主色竖条，选中 surface-active 白底 + hairline）
+
+@MainActor
+private struct MenuBarFinanceRowButton<Label: View>: View {
+    let rowKey: String
+    let selected: Bool
+    let pending: Bool
+    let theme: MenuBarTheme
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        Button(action: action) { label() }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .contentShape(shape)
+            .background(
+                selected
+                    ? theme.surfaceActive(for: colorScheme)
+                    : (hovering ? theme.surfaceHover(for: colorScheme) : Color.clear),
+                in: shape
+            )
+            .overlay(alignment: .leading) {
+                if pending {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(theme.accent(for: colorScheme))
+                        .frame(width: 2.5)
+                        .padding(.vertical, 12)
+                        .padding(.leading, 3.5)
+                        .accessibilityHidden(true)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(selected ? theme.hairline(for: colorScheme) : Color.clear, lineWidth: 1)
+            }
+            .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 
@@ -450,43 +516,52 @@ private struct MenuBarFinancePickRow: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    /// 原型 `.cand-opt`：圆角 9、padding 8/10、pane-card-strong 底；选中态主色描边 + 淡光晕。
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         Button {
             action()
         } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isSelected ? theme.accent(for: colorScheme) : FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
+            HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(FachuanColor.foreground)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
                             .font(.system(size: 11))
-                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .foregroundStyle(theme.fgMuted(for: colorScheme))
                             .lineLimit(3)
                             .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
                     }
                 }
                 Spacer(minLength: 0)
                 if let trailing, !trailing.isEmpty {
                     Text(trailing)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(2)
                         .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .background(theme.cardFillStrong(for: colorScheme), in: shape)
+            .overlay(
+                shape.strokeBorder(
+                    isSelected ? theme.accent(for: colorScheme) : theme.borderColor(for: colorScheme),
+                    lineWidth: 1
+                )
+            )
+            .shadow(color: isSelected ? theme.accentSoft(for: colorScheme) : .clear, radius: 1.5)
+            .contentShape(shape)
         }
         .buttonStyle(.plain)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.ctl, selected: isSelected)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
@@ -587,74 +662,93 @@ private struct MenuBarPaymentDetailView: View {
         _note = State(initialValue: payment.decisionNote)
     }
 
+    /// 原型：`.detail-scroll`（padding 18/20/14、gap 14）+ 底部常驻 `.detail-actions` 动作条。
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                header
-                remarkCard
-                candidateSection
-                if showContractPicker {
-                    contractPicker
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    remarkCard
+                    candidateSection
+                    if showContractPicker {
+                        contractPicker
+                    }
+                    selectionSummary
+                    noteField
                 }
-                selectionSummary
-                noteField
-                actionRow
-                footerRow
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            actionBar
         }
     }
 
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// 原型 `.detail-head`：hero 金额 22 mono/700 + 到账收款 tag；下方 meta 11.5 muted + 底 1pt hairline。
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(MenuBarFinanceFormat.amountText(payment.amount))
-                    .font(FachuanType.display)
-                    .monospacedDigit()
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                    .foregroundStyle(theme.fg(for: colorScheme))
                     .lineLimit(1)
-                Spacer(minLength: 0)
                 MenuBarTag(
-                    text: "收款",
-                    foreground: FachuanColor.statusGreenFg,
-                    background: FachuanColor.statusGreenBg
+                    text: "到账收款",
+                    foreground: theme.jadeFg(for: colorScheme),
+                    background: theme.jadeBg(for: colorScheme)
                 )
+                Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
                 Text(MenuBarFinanceFormat.payerText(payment))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
+                Spacer(minLength: 8)
                 Text(MenuBarFinanceFormat.shortDate(payment.receivedAt))
-                    .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11.5).monospacedDigit())
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(1)
-                Spacer(minLength: 0)
             }
+        }
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
         }
     }
 
+    /// 原型 `.kv-list`：72pt 键列 + 12 值列。
     private var remarkCard: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            MenuBarSectionHeader("银行附言")
+        HStack(alignment: .top, spacing: 8) {
+            Text("银行摘要")
+                .font(.system(size: 11.5))
+                .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                .frame(width: 72, alignment: .leading)
             Text(payment.bankRemark.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? "（无附言）"
                 : payment.bankRemark)
                 .font(.system(size: 12))
-                .foregroundStyle(FachuanColor.foreground)
+                .foregroundStyle(theme.fg(for: colorScheme))
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .menuBarCard(theme: theme, cornerRadius: FachuanRadius.ctl)
+            Spacer(minLength: 0)
         }
     }
 
+    /// 原型 `.cand-section`：sec-label 11/600 subtle + “归属项目”候选卡片。
     private var candidateSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MenuBarSectionHeader("匹配项目") {
+            HStack(spacing: 6) {
+                Text("归属项目")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.fgSubtle(for: colorScheme))
+                Spacer(minLength: 0)
                 Button(showContractPicker ? "收起" : "换个项目") {
                     showContractPicker.toggle()
                 }
@@ -663,7 +757,7 @@ private struct MenuBarPaymentDetailView: View {
             if payment.candidates.isEmpty {
                 Text("没有自动匹配到项目，请点「换个项目」选择。")
                     .font(.system(size: 11))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ForEach(payment.candidates) { candidate in
@@ -764,33 +858,42 @@ private struct MenuBarPaymentDetailView: View {
             } label: {
                 Text(busyIgnore ? "忽略中…" : "忽略")
             }
-            .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme))
+            .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
             .disabled(busyConfirm || busyIgnore)
 
             Spacer(minLength: 0)
         }
     }
 
-    private var footerRow: some View {
-        HStack(spacing: 8) {
-            Button("原邮件") {
-                guard payment.inboxMessageId > 0 else { return }
-                Task { @MainActor in
-                    await store.selectTab(.inbox)
-                    await store.selectInboxMessage(payment.inboxMessageId)
+    /// 原型 `.detail-actions`：顶部 1pt hairline，左主按钮 + 忽略（文字按钮），右原邮件（文字按钮）。
+    private var actionBar: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
+            HStack(spacing: 8) {
+                actionRow
+                Spacer(minLength: 8)
+                HStack(spacing: 2) {
+                    Button("原邮件") {
+                        guard payment.inboxMessageId > 0 else { return }
+                        Task { @MainActor in
+                            await store.selectTab(.inbox)
+                            await store.selectInboxMessage(payment.inboxMessageId)
+                        }
+                    }
+                    .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
+                    .disabled(payment.inboxMessageId <= 0)
+
+                    Button("查看项目") {
+                        guard let id = projectId else { return }
+                        actions.openWebPath("/projects/\(id)")
+                    }
+                    .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
+                    .disabled(projectId == nil)
                 }
             }
-            .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
-            .disabled(payment.inboxMessageId <= 0)
-
-            Button("查看项目") {
-                guard let id = projectId else { return }
-                actions.openWebPath("/projects/\(id)")
-            }
-            .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
-            .disabled(projectId == nil)
-
-            Spacer(minLength: 0)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 13)
         }
     }
 
@@ -837,40 +940,62 @@ private struct MenuBarInvoiceDetailView: View {
         _note = State(initialValue: invoice.decisionNote)
     }
 
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// 原型：`.detail-scroll`（18/20/14、gap 14）+ 底部常驻 `.detail-actions`。
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                header
-                if isRed {
-                    redNoticeCard
-                }
-                metadataCard
-                if isRed {
-                    redHandlingSection
-                } else if isReissueGroupMember {
-                    reissueMemberNotice
-                } else {
-                    blueCandidateSection
-                    if showContractPicker {
-                        contractPicker
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    header
+                    if isRed {
+                        redNoticeCard
                     }
-                    paymentPickSection
-                    selectionSummary
+                    metadataCard
+                    if isRed {
+                        redHandlingSection
+                    } else if isReissueGroupMember {
+                        reissueMemberNotice
+                    } else {
+                        blueCandidateSection
+                        if showContractPicker {
+                            contractPicker
+                        }
+                        paymentPickSection
+                        selectionSummary
+                    }
+                    if !isBlockedOriginalMissing && !isComplexRedGroup && !isReissueGroupMember {
+                        noteField
+                    }
                 }
-                if !isBlockedOriginalMissing && !isComplexRedGroup && !isReissueGroupMember {
-                    noteField
-                }
-                actionSection
-                footerRow
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
-            .padding(.bottom, 10)
+            .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            detailActionBar
         }
         .onChange(of: reissueCandidates.map(\.id)) { _, ids in
             if let selected = selectedNewIntakeId, !ids.contains(selected), redGroup?.reissue?.intakeId == nil {
                 selectedNewIntakeId = nil
             }
+        }
+    }
+
+    /// 原型 `.detail-actions` 容器：顶部 1pt hairline；左主按钮组，右文字按钮。
+    private var detailActionBar: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
+            HStack(spacing: 8) {
+                actionSection
+                Spacer(minLength: 8)
+                footerRow
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 13)
         }
     }
 
@@ -915,37 +1040,41 @@ private struct MenuBarInvoiceDetailView: View {
             ?? invoice.offsetInvoice?.contractId
     }
 
+    /// 原型 `.detail-head`：hero 22 mono/700 + 数电发票/红字冲红 tag；meta 11.5 muted + 底 1pt hairline。
     private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(MenuBarFinanceFormat.amountText(
                     invoice.totalAmount,
                     empty: isRed ? "红票金额未识别" : "金额未识别"
                 ))
-                .font(FachuanType.display)
-                .monospacedDigit()
-                .foregroundStyle(isRed ? FachuanColor.statusRedFg : FachuanColor.foreground)
+                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                .foregroundStyle(isRed ? theme.redFg(for: colorScheme) : theme.fg(for: colorScheme))
                 .lineLimit(1)
-                Spacer(minLength: 0)
                 MenuBarTag(
-                    text: isRed ? "红字发票" : "发票",
-                    foreground: isRed ? FachuanColor.statusRedFg : FachuanColor.statusBlueFg,
-                    background: isRed ? FachuanColor.statusRedBg : FachuanColor.statusBlueBg
+                    text: isRed ? "红字冲红" : "数电发票",
+                    foreground: isRed ? theme.redFg(for: colorScheme) : theme.amberFg(for: colorScheme),
+                    background: isRed ? theme.redBg(for: colorScheme) : theme.amberBg(for: colorScheme)
                 )
+                Spacer(minLength: 0)
             }
             HStack(spacing: 8) {
                 Text(MenuBarFinanceFormat.buyerText(invoice))
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .lineLimit(2)
+                Spacer(minLength: 8)
                 if let date = invoice.invoiceDate, !date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Text(MenuBarFinanceFormat.shortDate(date))
-                        .font(.system(size: 11).monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
                         .lineLimit(1)
                 }
-                Spacer(minLength: 0)
             }
+        }
+        .padding(.bottom, 12)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
         }
     }
 
@@ -1341,7 +1470,6 @@ private struct MenuBarInvoiceDetailView: View {
             .disabled(!redAmountValid || busyReenact || busyRedOnly || busyReject)
 
             rejectButton(busy: busyReject || busyReenact || busyRedOnly)
-            Spacer(minLength: 0)
         }
     }
 
@@ -1351,23 +1479,20 @@ private struct MenuBarInvoiceDetailView: View {
                 _ = await store.rejectInvoiceIntake(intakeId: invoice.id)
             }
         }
-        .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
+        .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
         .disabled(busy)
     }
 
     private var footerRow: some View {
-        HStack(spacing: 8) {
-            Button("原邮件") {
-                openOriginalEmail()
-            }
-            .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
-            .disabled(invoice.inboxMessageId <= 0)
-
+        HStack(spacing: 2) {
             if isBlockedOriginalMissing || isComplexRedGroup || isReissueGroupMember {
                 rejectButton(busy: store.isFinanceBusy("invoiceReject:\(invoice.id)"))
             }
-
-            Spacer(minLength: 0)
+            Button("原邮件") {
+                openOriginalEmail()
+            }
+            .buttonStyle(MenuBarQuietButtonStyle(theme: theme))
+            .disabled(invoice.inboxMessageId <= 0)
         }
     }
 

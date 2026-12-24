@@ -32,6 +32,8 @@ public struct MenuBarCourtSmsPane: View {
     @State private var downloadingKey: String?
     @State private var previewingKey: String?
     @State private var copyNotice: String?
+    @State private var smsFocused = false
+    @State private var materialNoteFocused = false
 
     public init(
         store: MenuBarWorkbenchStore,
@@ -49,10 +51,13 @@ public struct MenuBarCourtSmsPane: View {
     }
 
     public var body: some View {
-        HStack(alignment: .top, spacing: 0) {
+        // 原型 `.pane`：padding 12、双栏 gap 12；左 296 / 右占满剩余（688-24-296-12 = 356）。
+        HStack(alignment: .top, spacing: 12) {
             leftColumn
+                .frame(width: 296)
             rightColumn
         }
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
         .onAppear { handleAppear() }
@@ -185,16 +190,22 @@ public struct MenuBarCourtSmsPane: View {
 
     // MARK: - Left column (296pt)
 
+    /// 原型 `.sub-seg-btn` 两段标题：本机有插件（api 模式）不再要求后四位，标题不再写“+ 后四位”。
+    private var smsModeTitle: String {
+        requiresDigits ? "短信 + 后四位" : "法院短信"
+    }
+
     private var leftColumn: some View {
         ZStack(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 MenuBarSegmentedPicker(
                     options: [
-                        (value: CourtSmsEntrySource.sms, title: "短信 + 后四位", count: 0),
+                        (value: CourtSmsEntrySource.sms, title: smsModeTitle, count: 0),
                         (value: CourtSmsEntrySource.material, title: "客户材料", count: 0),
                     ],
                     selection: mode,
-                    theme: theme
+                    theme: theme,
+                    style: .sub
                 ) { selection in
                     mode = selection
                 }
@@ -213,49 +224,38 @@ public struct MenuBarCourtSmsPane: View {
                         message: stageStripMessage,
                         theme: theme
                     )
+                    .zIndex(8)
                 }
 
                 feedbackSection
+                    .zIndex(8)
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            Image(MenuBarTheme.linkAssetName, bundle: .module)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 132)
-                .accessibilityHidden(true)
-                .allowsHitTesting(false)
-                .padding(.leading, 6)
-                .padding(.bottom, 8)
         }
         .frame(width: 296, alignment: .topLeading)
         .frame(maxHeight: .infinity, alignment: .top)
-        .clipped()
+        // 林克站位由 `MenuBarRootView.linkLayer` 统一渲染（法院短信页 bottom 46 / width 132）。
     }
 
     private var smsEntryForm: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if let clipboardSms {
                 clipboardPill(text: clipboardSms)
             }
             smsEditor
             digitsAndSubmitRow
+                .zIndex(8)
             capabilitySection
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func clipboardPill(text: String) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: "doc.on.clipboard")
-                .font(FachuanType.meta)
-                .foregroundStyle(theme.accent(for: colorScheme))
-                .accessibilityHidden(true)
             Text("检测到剪贴板法院短信")
-                .font(FachuanType.meta.weight(.medium))
-                .foregroundStyle(theme.accent(for: colorScheme))
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(theme.accentText(for: colorScheme))
                 .lineLimit(1)
             Spacer(minLength: 0)
             Button("填入") {
@@ -263,90 +263,86 @@ public struct MenuBarCourtSmsPane: View {
                 clipboardSms = nil
             }
             .buttonStyle(.plain)
-            .font(FachuanType.meta.weight(.semibold))
-            .foregroundStyle(theme.accent(for: colorScheme))
+            .font(.system(size: 11.5, weight: .semibold))
+            .foregroundStyle(theme.accentText(for: colorScheme))
             .accessibilityLabel("填入剪贴板法院短信")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .frame(height: 34)
         .background(
             theme.cardFillStrong(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                .strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(theme.hairline(for: colorScheme), lineWidth: 1)
         )
     }
 
+    /// 原型 `.sms-input`：圆角 11、input-bg 0.70、内边距 11/12，**底部留 92pt** 给林克。
     private var smsEditor: some View {
-        TextEditor(text: $smsText)
-            .font(FachuanType.small)
-            .foregroundStyle(FachuanColor.foreground)
-            .scrollContentBackground(.hidden)
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: 72, maxHeight: .infinity, alignment: .topLeading)
-            .background(
-                theme.cardFill(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return MenuBarPlainTextEditor(
+            text: $smsText,
+            placeholder: "粘贴法院送达短信全文，自动下载文书、匹配案件并归档…",
+            fontSize: 12.5,
+            lineSpacing: 5.4,
+            verticalInset: 11,
+            onFocusChange: { smsFocused = $0 }
+        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 92)
+        .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity, alignment: .topLeading)
+        .background(theme.inputFill(for: colorScheme), in: shape)
+        .overlay(
+            shape.strokeBorder(
+                smsFocused
+                    ? theme.borderStrongColor(for: colorScheme)
+                    : (colorScheme == .dark ? theme.borderColor(for: colorScheme) : Color.white.opacity(0.52)),
+                lineWidth: 1
             )
-            .overlay(alignment: .topLeading) {
-                if smsText.isEmpty {
-                    Text("粘贴法院送达短信全文，自动下载文书、匹配案件并归档…")
-                        .font(FachuanType.small)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 14)
-                        .allowsHitTesting(false)
-                }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
-                    .strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1)
-            )
-            .padding(.bottom, 88)
+        )
     }
 
     private var digitsAndSubmitRow: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Text("后四位")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .lineLimit(1)
-                TextField("____", text: $digits)
-                    .textFieldStyle(.plain)
-                    .font(FachuanType.body.weight(.bold).monospacedDigit())
-                    .foregroundStyle(FachuanColor.foreground)
-                    .multilineTextAlignment(.center)
-                    .frame(width: 44)
-                    .accessibilityLabel("手机号后四位")
-                    .onSubmit { submitSms() }
-                    .onChange(of: digits) { _, newValue in
-                        let normalized = CourtSmsClipboardDetector.normalizeTailDigits(newValue)
-                        if normalized != newValue {
-                            digits = normalized
+            // 本机有插件（capability.mode == api）：直连法院接口不需要后四位，输入框整个不渲染。
+            if requiresDigits {
+                HStack(spacing: 5) {
+                    Text("后四位")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
+                        .lineLimit(1)
+                    TextField("____", text: $digits)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .bold).monospacedDigit())
+                        .foregroundStyle(theme.fg(for: colorScheme))
+                        .multilineTextAlignment(.center)
+                        .frame(width: 44)
+                        .accessibilityLabel("手机号后四位")
+                        .onSubmit { submitSms() }
+                        .onChange(of: digits) { _, newValue in
+                            let normalized = CourtSmsClipboardDetector.normalizeTailDigits(newValue)
+                            if normalized != newValue {
+                                digits = normalized
+                            }
+                            if preferences.lastTailDigits != normalized {
+                                preferences.lastTailDigits = normalized
+                            }
                         }
-                        if preferences.lastTailDigits != normalized {
-                            preferences.lastTailDigits = normalized
-                        }
-                    }
-            }
-            .padding(.horizontal, 11)
-            .frame(height: 36)
-            .background(
-                theme.cardFillStrong(for: colorScheme),
-                in: RoundedRectangle(cornerRadius: FachuanRadius.pill, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: FachuanRadius.pill, style: .continuous)
-                    .strokeBorder(
-                        requiresDigits && digits.count != 4
-                            ? FachuanColor.statusYellow
-                            : theme.goldBorder(for: colorScheme),
+                }
+                .padding(.horizontal, 11)
+                .frame(height: 36)
+                .background(theme.cardFillStrong(for: colorScheme), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        digits.count != 4 ? theme.amberFg(for: colorScheme) : theme.goldBorder(for: colorScheme),
                         lineWidth: 1
                     )
-            )
+                )
+                .shadow(color: Color.black.opacity(0.12), radius: 6, x: 0, y: 4)
+            }
 
             Button {
                 submitSms()
@@ -358,35 +354,32 @@ public struct MenuBarCourtSmsPane: View {
                             .accessibilityHidden(true)
                     } else {
                         Image(systemName: "sparkle")
-                            .font(FachuanType.meta)
+                            .font(.system(size: 12))
                             .accessibilityHidden(true)
                     }
-                    Text(isBusy ? "处理中…" : "收短信")
+                    Text(isBusy ? "处理中…" : (requiresDigits ? "收短信" : "收短信"))
                 }
                 .frame(maxWidth: .infinity)
+                .frame(height: 36)
             }
             .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme))
             .disabled(isBusy || smsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 
-    private var capabilitySection: some View {
-        VStack(alignment: .leading, spacing: 3) {
+    /// 原型里没有能力提示条；只在无插件机型（必须后四位）时给一行小字提醒。
+    @ViewBuilder private var capabilitySection: some View {
+        if requiresDigits {
             Text(CourtSmsClipboardDetector.capabilityHint(store.courtSmsCapability))
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
-            if requiresDigits {
-                Text("必填：手机号后四位")
-                    .font(FachuanType.meta.weight(.semibold))
-                    .foregroundStyle(FachuanColor.statusYellowFg)
-            }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var materialEntryForm: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             materialDropzone
             if !materials.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -400,27 +393,24 @@ public struct MenuBarCourtSmsPane: View {
                 .frame(maxHeight: 26)
             }
             HStack(spacing: 8) {
-                TextField("备注（可选）", text: $materialNote)
+                TextField("", text: $materialNote, prompt: Text("备注（可选）").foregroundStyle(theme.fgSubtle(for: colorScheme)))
                     .textFieldStyle(.plain)
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(theme.fg(for: colorScheme))
                     .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(
-                        theme.cardFillStrong(for: colorScheme),
-                        in: RoundedRectangle(cornerRadius: FachuanRadius.pill, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FachuanRadius.pill, style: .continuous)
-                            .strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1)
-                    )
+                    .frame(height: 36)
+                    .background(theme.cardFillStrong(for: colorScheme), in: Capsule())
+                    .overlay(Capsule().strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1))
                     .onSubmit { submitMaterials() }
+                    .zIndex(8)
 
                 Button("归档") {
                     submitMaterials()
                 }
                 .buttonStyle(MenuBarPrimaryButtonStyle(theme: theme))
+                .frame(height: 36)
                 .disabled(isBusy || materials.isEmpty)
+                .zIndex(8)
             }
         }
     }
@@ -431,30 +421,27 @@ public struct MenuBarCourtSmsPane: View {
         } label: {
             VStack(spacing: 5) {
                 Image(systemName: "tray.and.arrow.down")
-                    .font(FachuanType.title.weight(.light))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 18, weight: .light))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .accessibilityHidden(true)
                 Text("拖入案件材料，或点击添加")
-                    .font(FachuanType.small.weight(.semibold))
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.fg(for: colorScheme))
                 Text("PDF / Word / 图片，自动命名入卷")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.fgSubtle(for: colorScheme))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 14)
             .padding(.top, 14)
-            .padding(.bottom, 86)
+            .padding(.bottom, 72)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(maxWidth: .infinity, minHeight: 130, maxHeight: .infinity)
-        .background(
-            theme.cardFill(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
-        )
+        .frame(maxWidth: .infinity, minHeight: 150, maxHeight: .infinity)
+        .background(theme.inputFill(for: colorScheme), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(
                     isDropTargeted ? theme.accent(for: colorScheme) : theme.goldBorder(for: colorScheme),
                     style: StrokeStyle(lineWidth: 1.5, dash: [5, 4])
@@ -472,15 +459,15 @@ public struct MenuBarCourtSmsPane: View {
     private func materialChip(_ file: OutgoingAttachment) -> some View {
         HStack(spacing: 4) {
             Text(file.filename)
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.foreground)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.fg(for: colorScheme))
                 .lineLimit(1)
             Button {
                 materials.removeAll { $0.id == file.id }
             } label: {
                 Image(systemName: "xmark")
-                    .font(FachuanType.micro.weight(.bold))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                     .accessibilityLabel("移除 \(file.filename)")
             }
             .buttonStyle(.plain)
@@ -505,8 +492,8 @@ public struct MenuBarCourtSmsPane: View {
         if let intake = store.courtSmsFlow.materialIntake {
             if !intake.saved.isEmpty {
                 Text("已接收 \(intake.saved.count) 份材料")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.statusGreenFg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.jadeFg(for: colorScheme))
             }
             if !intake.skipped.isEmpty {
                 MenuBarErrorBanner(message: skippedMessage(intake.skipped))
@@ -517,12 +504,8 @@ public struct MenuBarCourtSmsPane: View {
         }
         if let extraCollectMessage {
             Text(extraCollectMessage)
-                .font(FachuanType.meta)
-                .foregroundStyle(
-                    store.courtSmsCollect.phase == .failed
-                        ? FachuanColor.statusRedFg
-                        : FachuanColor.mutedForeground
-                )
+                .font(.system(size: 11))
+                .foregroundStyle(store.courtSmsCollect.phase == .failed ? theme.redFg(for: colorScheme) : theme.fgMuted(for: colorScheme))
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -534,43 +517,52 @@ public struct MenuBarCourtSmsPane: View {
         return "部分材料未接收：" + details.joined(separator: "；")
     }
 
-    // MARK: - Right column (368pt)
+    // MARK: - Right column（原型：占满剩余宽度 = 354pt，`.col-right` 圆角 12）
 
     private var rightColumn: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            MenuBarSectionHeader("最近记录") {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("最近记录")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
+                Spacer(minLength: 0)
                 if store.courtSmsTotal > 0 {
                     Text("\(store.courtSmsTotal)")
-                        .font(FachuanType.meta.monospacedDigit())
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(theme.fgMuted(for: colorScheme))
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 13)
+            .padding(.bottom, 6)
 
             if let error = rightErrorMessage {
                 MenuBarErrorBanner(
                     message: error,
                     onDismiss: store.lastError == error ? { store.clearFeedback() } : nil
                 )
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             } else if let progress = rightProgressMessage {
                 progressBanner(progress)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
 
             if let copyNotice, !copyNotice.isEmpty {
                 Text(copyNotice)
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.statusGreenFg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.jadeFg(for: colorScheme))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
+                    .padding(.bottom, 6)
             }
 
             if store.isCourtSmsFlowActive, let detail = store.courtSmsDetail {
                 activeDetailSection(detail)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
             }
 
             if store.courtSmsItems.isEmpty {
@@ -586,18 +578,20 @@ public struct MenuBarCourtSmsPane: View {
                         ForEach(store.courtSmsItems) { item in
                             smsRow(item)
                             if item.id != store.courtSmsItems.last?.id {
-                                Divider()
-                                    .overlay(FachuanColor.border.opacity(0.6))
+                                Rectangle()
+                                    .fill(theme.hairline(for: colorScheme))
+                                    .frame(height: 1)
                             }
                         }
                     }
-                    .padding(.bottom, 8)
+                    .padding(.bottom, 14)
                 }
+                .scrollIndicators(.hidden)
             }
         }
-        .frame(width: 368, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(maxHeight: .infinity, alignment: .top)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.panel)
+        .menuBarCard(theme: theme, cornerRadius: 12)
         .clipped()
     }
 
@@ -607,8 +601,8 @@ public struct MenuBarCourtSmsPane: View {
                 .controlSize(.small)
                 .accessibilityHidden(true)
             Text(message)
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .font(.system(size: 11))
+                .foregroundStyle(theme.fgMuted(for: colorScheme))
                 .lineLimit(1)
             Spacer(minLength: 0)
         }
@@ -616,11 +610,11 @@ public struct MenuBarCourtSmsPane: View {
         .padding(.vertical, 6)
         .background(
             theme.surfaceFill(for: colorScheme),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                .strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(theme.hairline(for: colorScheme), lineWidth: 1)
         )
         .accessibilityElement(children: .combine)
     }
@@ -629,23 +623,23 @@ public struct MenuBarCourtSmsPane: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("当前处理 #\(detail.id)")
-                    .font(FachuanType.meta.weight(.semibold))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                 Text(CourtSmsPipeline.statusLabel(detail.status))
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
                 Spacer(minLength: 0)
             }
             if detail.documents.isEmpty {
                 Text("暂无可下载文书")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.fgMuted(for: colorScheme))
             } else {
                 ForEach(Array(detail.documents.enumerated()), id: \.offset) { index, document in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(document.name.isEmpty ? "文书 \(index + 1)" : document.name)
-                            .font(FachuanType.small.weight(.medium))
-                            .foregroundStyle(FachuanColor.foreground)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(theme.fg(for: colorScheme))
                             .lineLimit(1)
                         completedDocumentActions(
                             smsId: detail.id,
@@ -658,36 +652,38 @@ public struct MenuBarCourtSmsPane: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .menuBarCard(theme: theme, cornerRadius: FachuanRadius.card)
+        .menuBarCard(theme: theme, cornerRadius: 8, border: .subtle)
     }
 
+    /// 原型 `.sms-row`：padding 12/0、标题 12.5/600、meta 11/muted，状态是纯文字 `.status-text`。
     private func smsRow(_ item: CourtSmsItem) -> some View {
         let dateText = formattedDate(item.receivedAt.isEmpty ? item.createdAt : item.receivedAt)
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rowTitle(item))
-                        .font(FachuanType.small.weight(.semibold))
-                        .foregroundStyle(FachuanColor.foreground)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(theme.fg(for: colorScheme))
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                     HStack(spacing: 6) {
                         if let caseName = item.caseName, !caseName.isEmpty {
                             Text(caseName)
-                                .font(FachuanType.meta)
-                                .foregroundStyle(FachuanColor.mutedForeground)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.fgMuted(for: colorScheme))
                                 .lineLimit(1)
                         }
                         if !dateText.isEmpty {
                             Text(dateText)
-                                .font(FachuanType.meta)
-                                .foregroundStyle(FachuanColor.mutedForeground)
+                                .font(.system(size: 11))
+                                .foregroundStyle(theme.fgMuted(for: colorScheme))
                                 .lineLimit(1)
                         }
                     }
                 }
                 Spacer(minLength: 0)
-                statusTag(for: item)
+                statusText(for: item)
             }
             if item.isPendingManual {
                 pendingManualActions(item)
@@ -700,13 +696,13 @@ public struct MenuBarCourtSmsPane: View {
             }
             if !item.isPendingManual, !item.isCompleted, let error = item.errorMessage, !error.isEmpty {
                 Text(error)
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.statusRedFg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.redFg(for: colorScheme))
                     .lineLimit(2)
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -717,28 +713,43 @@ public struct MenuBarCourtSmsPane: View {
         return "法院短信 #\(item.id)"
     }
 
+    /// 列表时间：原型只给短款（今天 HH:mm，当年「M月d日」，跨年带年份）。
+    /// 后端 `received_at` 是带 6 位小数 + `+08:00` 的 ISO 串，`ISO8601DateFormatter` 解不了，直接按字面拆。
     private func formattedDate(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: trimmed) {
-            return fachuanRelativeDateTime(date)
+        // 形如 2026-12-24T17:20:24.123456+08:00 / 2026-12-24 17:20:24 / 2026-12-24T17:20
+        let separators: [Character] = ["T", " "]
+        guard trimmed.count >= 16,
+              trimmed[trimmed.index(trimmed.startIndex, offsetBy: 4)] == "-",
+              trimmed[trimmed.index(trimmed.startIndex, offsetBy: 7)] == "-",
+              let sepIndex = trimmed.firstIndex(where: { separators.contains($0) }) else {
+            return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed
         }
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: trimmed) {
-            return fachuanRelativeDateTime(date)
+        let datePart = String(trimmed[trimmed.startIndex..<sepIndex])
+        let timeStart = trimmed.index(after: sepIndex)
+        let timePart = String(trimmed[timeStart...].prefix(5))
+        let shanghai = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = shanghai
+        let nowParts = calendar.dateComponents([.year, .month, .day], from: Date())
+        let yearPart = String(datePart.prefix(4))
+        let monthPart = datePart.dropFirst(5).prefix(2)
+        let dayPart = datePart.dropFirst(8).prefix(2)
+        let sameDay = yearPart == String(format: "%04d", nowParts.year ?? 0)
+            && Int(monthPart) == nowParts.month
+            && Int(dayPart) == nowParts.day
+        if sameDay { return timePart }
+        let month = Int(monthPart) ?? 0
+        let day = Int(dayPart) ?? 0
+        if yearPart == String(format: "%04d", nowParts.year ?? 0) {
+            return "\(month)月\(day)日"
         }
-        return trimmed
+        return "\(yearPart)年\(month)月\(day)日"
     }
 
-    private func statusTag(for item: CourtSmsItem) -> some View {
-        let colors = statusColors(for: item.status)
-        return MenuBarTag(
-            text: statusLabel(for: item),
-            foreground: colors.foreground,
-            background: colors.background
-        )
+    private func statusText(for item: CourtSmsItem) -> some View {
+        MenuBarStatusText(text: statusLabel(for: item), color: statusColors(for: item.status).foreground)
     }
 
     private func statusLabel(for item: CourtSmsItem) -> String {
@@ -750,13 +761,13 @@ public struct MenuBarCourtSmsPane: View {
     private func statusColors(for status: String) -> (foreground: Color, background: Color) {
         switch status {
         case "pending_manual":
-            return (FachuanColor.statusYellowFg, FachuanColor.statusYellowBg)
+            return (theme.amberFg(for: colorScheme), theme.amberBg(for: colorScheme))
         case "completed":
-            return (FachuanColor.statusGreenFg, FachuanColor.statusGreenBg)
+            return (theme.jadeFg(for: colorScheme), theme.jadeBg(for: colorScheme))
         case "failed", "download_failed":
-            return (FachuanColor.statusRedFg, FachuanColor.statusRedBg)
+            return (theme.redFg(for: colorScheme), theme.redBg(for: colorScheme))
         default:
-            return (FachuanColor.statusBlueFg, FachuanColor.statusBlueBg)
+            return (theme.skyFg(for: colorScheme), theme.skyBg(for: colorScheme))
         }
     }
 
@@ -853,16 +864,22 @@ public struct MenuBarCourtSmsPane: View {
 
     private func submitSms() {
         guard !isBusy else { return }
-        let normalizedDigits = CourtSmsClipboardDetector.normalizeTailDigits(digits)
-        if normalizedDigits != digits {
-            digits = normalizedDigits
-        }
-        if preferences.lastTailDigits != normalizedDigits {
-            preferences.lastTailDigits = normalizedDigits
+        // 有插件机型（capability.mode == api）不需要后四位：不读旧值、不带 digits 提交。
+        let normalizedDigits: String
+        if requiresDigits {
+            normalizedDigits = CourtSmsClipboardDetector.normalizeTailDigits(digits)
+            if normalizedDigits != digits {
+                digits = normalizedDigits
+            }
+            if preferences.lastTailDigits != normalizedDigits {
+                preferences.lastTailDigits = normalizedDigits
+            }
+        } else {
+            normalizedDigits = ""
         }
         let content = smsText
         Task { @MainActor in
-            let accepted = await store.submitCourtSms(content: content, digits: normalizedDigits)
+            let accepted = await store.submitCourtSms(content: content, digits: normalizedDigits.isEmpty ? nil : normalizedDigits)
             if accepted {
                 smsText = ""
                 clipboardSms = nil

@@ -56,6 +56,7 @@ public struct MenuBarQuietButtonStyle: ButtonStyle {
     }
 }
 
+/// 原型 `.btn` / `.btn-primary` / `.btn-sm` / `.btn-text` 四种按钮口径（数值取自 prototype-v10.html CSS）。
 private struct MenuBarButtonBody: View {
     let configuration: ButtonStyleConfiguration
     let theme: MenuBarTheme
@@ -70,25 +71,26 @@ private struct MenuBarButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: compact ? 11 : 12, weight: .semibold))
+            .font(.system(size: compact ? 11.5 : 12, weight: style == .primary ? .semibold : .medium))
             .lineLimit(1)
             .foregroundStyle(foreground)
-            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.horizontal, style == .quiet ? (compact ? 7 : 9) : (compact ? 9 : 12))
             .frame(height: compact ? 26 : 32)
             .background { background }
-            .overlay(shape.strokeBorder(border, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1))
+            .overlay { overlay }
             .contentShape(shape)
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.45)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.5)
     }
 
     private var shape: RoundedRectangle {
-        RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+        RoundedRectangle(cornerRadius: style == .quiet ? 6 : (compact ? 7 : 10), style: .continuous)
     }
 
     private var foreground: Color {
         switch style {
-        case .primary: return .white
-        case .secondary, .quiet: return FachuanColor.foreground
+        case .primary: return theme.accentForeground(for: colorScheme)
+        case .secondary: return theme.fg(for: colorScheme)
+        case .quiet: return theme.fgMuted(for: colorScheme)
         }
     }
 
@@ -99,12 +101,15 @@ private struct MenuBarButtonBody: View {
                 shape.fill(theme.accent(for: colorScheme))
             } else {
                 shape.fill(theme.accentGradient(for: colorScheme))
+                    .shadow(color: theme.accentRing(for: colorScheme), radius: 7, x: 0, y: 4)
             }
         case .secondary:
             if reduceTransparency {
-                shape.fill(FachuanColor.secondary)
+                shape.fill(FachuanColor.card)
+            } else if configuration.isPressed {
+                shape.fill(theme.surfaceActive(for: colorScheme))
             } else {
-                shape.fill(FachuanColor.secondary.opacity(0.82))
+                shape.fill(theme.cardFillStrong(for: colorScheme))
             }
         case .quiet:
             if configuration.isPressed {
@@ -115,17 +120,29 @@ private struct MenuBarButtonBody: View {
         }
     }
 
-    private var border: Color {
+    @ViewBuilder private var overlay: some View {
+        let strong = colorSchemeContrast == .increased
         switch style {
-        case .primary: return colorSchemeContrast == .increased ? FachuanColor.borderStrong : Color.clear
-        case .secondary: return colorSchemeContrast == .increased ? FachuanColor.borderStrong : theme.goldBorder(for: colorScheme)
-        case .quiet: return .clear
+        case .primary:
+            if strong {
+                shape.strokeBorder(FachuanColor.borderStrong, lineWidth: 1.5)
+            } else {
+                shape.strokeBorder(Color(hex: 0xE4C88C).opacity(0.45), lineWidth: 1)
+            }
+        case .secondary:
+            shape.strokeBorder(
+                strong ? FachuanColor.borderStrong : theme.borderColor(for: colorScheme),
+                lineWidth: strong ? 1.5 : 1
+            )
+        case .quiet:
+            EmptyView()
         }
     }
 }
 
 // MARK: - Pills / labels
 
+/// 原型 `.src-tag`：10px/650、padding 1px 6px、圆角 5px（一张网/邮箱/收款/发票/红票）。
 public struct MenuBarTag: View {
     public let text: String
     public let foreground: Color
@@ -136,18 +153,37 @@ public struct MenuBarTag: View {
         self.text = text
         self.foreground = foreground
         self.background = background
-        self.border = border ?? foreground.opacity(0.35)
+        self.border = border ?? .clear
     }
 
     public var body: some View {
         Text(text)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 10, weight: .bold))
             .lineLimit(1)
             .foregroundStyle(foreground)
             .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(background, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 0.75))
+            .padding(.vertical, 1)
+            .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(border, lineWidth: 0.75))
+    }
+}
+
+/// 原型 `.status-text`：11px/650 纯文字状态（待配案 amber / 已归档 jade），不带底托。
+public struct MenuBarStatusText: View {
+    public let text: String
+    public let color: Color
+
+    public init(text: String, color: Color) {
+        self.text = text
+        self.color = color
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .foregroundStyle(color)
+            .fixedSize()
     }
 }
 
@@ -228,46 +264,290 @@ public struct MenuBarEmptyState: View {
 }
 
 /// 搜索输入框（统一外观）。
+/// 原型 `.search-wrap`：29pt 高、圆角 8、pane-card-strong 底 + border 描边。
 public struct MenuBarSearchField: View {
     public let placeholder: String
     @Binding public var text: String
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     public init(_ placeholder: String, text: Binding<String>) {
         self.placeholder = placeholder
         self._text = text
     }
 
+    private var subtle: Color {
+        colorScheme == .dark ? Color(hex: 0x728894) : Color(hex: 0x708394)
+    }
+
     public var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 11))
-                .foregroundStyle(FachuanColor.mutedForeground)
+                .foregroundStyle(subtle)
                 .accessibilityHidden(true)
-            TextField(placeholder, text: $text)
+            TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(subtle))
                 .textFieldStyle(.plain)
                 .font(.system(size: 12))
-                .foregroundStyle(FachuanColor.foreground)
+                .foregroundStyle(colorScheme == .dark ? Color(hex: 0xEEF4F2) : Color(hex: 0x182330))
             if !text.isEmpty {
                 Button {
                     text = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .foregroundStyle(subtle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除搜索")
             }
         }
         .padding(.horizontal, 9)
-        .frame(height: 28)
-        .background(FachuanColor.card.opacity(0.80), in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
+        .frame(height: 29)
+        .background {
+            let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+            if reduceTransparency {
+                shape.fill(FachuanColor.card)
+            } else {
+                shape.fill(colorScheme == .dark ? Color(hex: 0x131E29).opacity(0.86) : Color.white.opacity(0.88))
+            }
+        }
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                .strokeBorder(FachuanColor.border.opacity(0.9), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(
+                    colorScheme == .dark ? Color(hex: 0x82A8BA).opacity(0.24) : Color(hex: 0x7C94AE).opacity(0.28),
+                    lineWidth: 1
+                )
         )
     }
 }
+
+// MARK: - Plain text editor（原生 NSTextView，自带占位符，修 IME 组词时 placeholder 叠加）
+
+#if os(macOS)
+private final class MenuBarNSTextView: NSTextView {
+    var placeholderText: String = ""
+    var placeholderColor: NSColor = .placeholderTextColor
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholderText.isEmpty else { return }
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font ?? NSFont.systemFont(ofSize: 12.5),
+            .foregroundColor: placeholderColor,
+        ]
+        let inset = textContainerInset
+        let padding = textContainer?.lineFragmentPadding ?? 0
+        let width = max(0, bounds.width - inset.width * 2 - padding * 2)
+        (placeholderText as NSString).draw(
+            with: NSRect(x: inset.width + padding, y: inset.height, width: width, height: bounds.height),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attrs
+        )
+    }
+
+    override func didChangeText() {
+        super.didChangeText()
+        needsDisplay = true
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        needsDisplay = true
+    }
+
+    override func unmarkText() {
+        super.unmarkText()
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+/// 菜单栏多行编辑区：原型 `.sms-input`（12.5px / 行高 1.62 / padding 11 12）。
+public struct MenuBarPlainTextEditor: NSViewRepresentable {
+    @Binding public var text: String
+    public let placeholder: String
+    public var fontSize: CGFloat = 12.5
+    public var lineSpacing: CGFloat = 5.4
+    public var verticalInset: CGFloat = 0
+    public var bottomInset: CGFloat = 0
+    public var onFocusChange: ((Bool) -> Void)? = nil
+
+    public init(
+        text: Binding<String>,
+        placeholder: String,
+        fontSize: CGFloat = 12.5,
+        lineSpacing: CGFloat = 5.4,
+        verticalInset: CGFloat = 0,
+        bottomInset: CGFloat = 0,
+        onFocusChange: ((Bool) -> Void)? = nil
+    ) {
+        self._text = text
+        self.placeholder = placeholder
+        self.fontSize = fontSize
+        self.lineSpacing = lineSpacing
+        self.verticalInset = verticalInset
+        self.bottomInset = bottomInset
+        self.onFocusChange = onFocusChange
+    }
+
+    public func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    public func makeNSView(context: Context) -> NSScrollView {
+        let scroll = ComposerNSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.hasHorizontalScroller = false
+        scroll.automaticallyAdjustsContentInsets = false
+
+        let tv = MenuBarNSTextView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
+        tv.delegate = context.coordinator
+        tv.isRichText = false
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: fontSize)
+        tv.textColor = NSColor(FachuanColor.foreground)
+        tv.insertionPointColor = NSColor(FachuanColor.foreground)
+        tv.textContainerInset = NSSize(width: 0, height: verticalInset)
+        tv.textContainer?.lineFragmentPadding = 0
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        tv.minSize = NSSize(width: 0, height: 0)
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.allowsUndo = true
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        tv.defaultParagraphStyle = paragraph
+        tv.typingAttributes = [
+            .font: NSFont.systemFont(ofSize: fontSize),
+            .foregroundColor: NSColor(FachuanColor.foreground),
+            .paragraphStyle: paragraph,
+        ]
+        tv.placeholderText = placeholder
+        tv.placeholderColor = colorSchemePlaceholder(context)
+        scroll.documentView = tv
+        context.coordinator.textView = tv
+        return scroll
+    }
+
+    public func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? MenuBarNSTextView else { return }
+        tv.font = .systemFont(ofSize: fontSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        tv.defaultParagraphStyle = paragraph
+        tv.placeholderText = placeholder
+        tv.placeholderColor = colorSchemePlaceholder(context)
+        tv.textContainerInset = NSSize(width: 0, height: verticalInset)
+        if tv.string != text, !tv.hasMarkedText() {
+            context.coordinator.isApplyingExternal = true
+            tv.string = text
+            let length = (text as NSString).length
+            tv.setSelectedRange(NSRange(location: length, length: 0))
+            tv.typingAttributes = [
+                .font: NSFont.systemFont(ofSize: fontSize),
+                .foregroundColor: NSColor(FachuanColor.foreground),
+                .paragraphStyle: paragraph,
+            ]
+            context.coordinator.isApplyingExternal = false
+        }
+        tv.needsDisplay = true
+        if let tvWidth = tv.textContainer?.containerSize.width, tvWidth > 0,
+           abs(tv.frame.width - tvWidth) > 0.5 {
+            tv.frame.size.width = tvWidth
+        }
+    }
+
+    private func colorSchemePlaceholder(_ context: Context) -> NSColor {
+        let dark = context.environment.colorScheme == .dark
+        return dark
+            ? NSColor(srgbRed: 0x72 / 255, green: 0x88 / 255, blue: 0x94 / 255, alpha: 1)
+            : NSColor(srgbRed: 0x70 / 255, green: 0x83 / 255, blue: 0x94 / 255, alpha: 1)
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: MenuBarPlainTextEditor
+        fileprivate weak var textView: MenuBarNSTextView?
+        var isApplyingExternal = false
+
+        init(_ parent: MenuBarPlainTextEditor) { self.parent = parent }
+
+        public func textDidChange(_ notification: Notification) {
+            guard !isApplyingExternal, let textView else { return }
+            if parent.text != textView.string { parent.text = textView.string }
+            textView.needsDisplay = true
+        }
+
+        public func textDidBeginEditing(_ notification: Notification) {
+            parent.onFocusChange?(true)
+        }
+
+        public func textDidEndEditing(_ notification: Notification) {
+            parent.onFocusChange?(false)
+        }
+    }
+}
+#else
+public struct MenuBarPlainTextEditor: View {
+    @Binding public var text: String
+    public let placeholder: String
+    public var fontSize: CGFloat = 12.5
+    public var lineSpacing: CGFloat = 5.4
+    public var verticalInset: CGFloat = 0
+    public var bottomInset: CGFloat = 0
+    public var onFocusChange: ((Bool) -> Void)? = nil
+
+    public init(
+        text: Binding<String>,
+        placeholder: String,
+        fontSize: CGFloat = 12.5,
+        lineSpacing: CGFloat = 5.4,
+        verticalInset: CGFloat = 0,
+        bottomInset: CGFloat = 0,
+        onFocusChange: ((Bool) -> Void)? = nil
+    ) {
+        self._text = text
+        self.placeholder = placeholder
+        self.fontSize = fontSize
+        self.lineSpacing = lineSpacing
+        self.verticalInset = verticalInset
+        self.bottomInset = bottomInset
+        self.onFocusChange = onFocusChange
+    }
+
+    public var body: some View {
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: fontSize))
+                    .foregroundStyle(Color(hex: 0x708394))
+                    .padding(.top, verticalInset)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: $text)
+                .font(.system(size: fontSize))
+                .scrollContentBackground(.hidden)
+                .padding(.top, verticalInset)
+        }
+    }
+}
+#endif
 
 // MARK: - File picker / drop loader
 
