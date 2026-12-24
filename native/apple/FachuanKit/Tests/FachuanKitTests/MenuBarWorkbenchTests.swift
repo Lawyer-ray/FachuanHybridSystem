@@ -1046,7 +1046,7 @@ final class MenuBarWorkbenchStoreTests: XCTestCase {
 
         let receipt = await store.copyInvoiceToClipboard(invoiceId: 90)
         XCTAssertEqual(receipt?.copied, 1)
-        XCTAssertTrue((store.lastInfo ?? "").contains("⌘V"))
+        XCTAssertTrue((store.lastInfo ?? "").contains("已复制"))
         let calls = await api.calls
         XCTAssertTrue(calls.contains(.confirmRedReenact(intakeId: 4, newIntakeId: 5, note: "", amountOverride: false)))
         XCTAssertTrue(calls.contains(.copyInvoiceToClipboard(invoiceId: 90)))

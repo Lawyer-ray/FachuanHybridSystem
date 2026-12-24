@@ -18,8 +18,8 @@ public struct MenuBarInboxPane: View {
     @State private var attachmentDownloads: Set<String> = []
     @State private var pickedReturnedCandidate: String?
     @State private var readToggleBusyMessageId: Int?
-    @State private var localFeedback: String?
-    @State private var feedbackClearTask: Task<Void, Never>?
+    @State private var toast: MenuBarToastMessage?
+    @State private var toastTask: Task<Void, Never>?
 
     public init(
         store: MenuBarWorkbenchStore,
@@ -46,6 +46,12 @@ public struct MenuBarInboxPane: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // 仅展示页内临时提示（如复制附件）；store.lastInfo 由根视图统一做底部 toast。
+        .overlay(alignment: .bottom) {
+            MenuBarToastView(toast: toast, theme: theme)
+                .padding(.bottom, 18)
+                .allowsHitTesting(false)
+        }
         .onAppear {
             if searchText != store.inboxSearch {
                 searchText = store.inboxSearch
@@ -59,7 +65,7 @@ public struct MenuBarInboxPane: View {
         }
         .onDisappear {
             searchTask?.cancel()
-            feedbackClearTask?.cancel()
+            toastTask?.cancel()
         }
     }
 
@@ -300,40 +306,14 @@ public struct MenuBarInboxPane: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
+    /// 只留错误条；成功/提示走底部悬浮 toast，不把详情区往下顶。
     @ViewBuilder
     private var feedbackArea: some View {
-        if store.lastError != nil || resolvedInfo != nil {
-            VStack(alignment: .leading, spacing: 5) {
-                MenuBarErrorBanner(message: store.lastError, onDismiss: { store.clearFeedback() })
-                if let info = resolvedInfo {
-                    infoText(info)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 10)
+        if store.lastError != nil {
+            MenuBarErrorBanner(message: store.lastError, onDismiss: { store.clearFeedback() })
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
         }
-    }
-
-    private var resolvedInfo: String? {
-        if let localFeedback, !localFeedback.isEmpty { return localFeedback }
-        if let info = store.lastInfo, !info.isEmpty { return info }
-        return nil
-    }
-
-    private func infoText(_ info: String) -> some View {
-        HStack(alignment: .top, spacing: 5) {
-            Image(systemName: "info.circle")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(FachuanColor.statusGreenFg)
-                .accessibilityHidden(true)
-            Text(info)
-                .font(.system(size: 11))
-                .foregroundStyle(FachuanColor.statusGreenFg)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -928,11 +908,11 @@ public struct MenuBarInboxPane: View {
                     copyFile = file
                 }
                 if MenuBarClipboard.copyDownloadedFile(copyFile) {
-                    showLocalFeedback("已复制 \(copyFile.filename)")
+                    showToast("已复制 \(copyFile.filename)")
                 } else if let fallback = MenuBarClipboard.fallbackFilename(fallbackName) {
-                    showLocalFeedback("已复制文件名 \(fallback)")
+                    showToast("已复制文件名 \(fallback)")
                 } else {
-                    showLocalFeedback("复制失败，请重试")
+                    showToast("复制失败，请重试", style: .error)
                 }
             }
         }
@@ -947,15 +927,13 @@ public struct MenuBarInboxPane: View {
         }
     }
 
-    private func showLocalFeedback(_ message: String) {
-        localFeedback = message
-        feedbackClearTask?.cancel()
-        feedbackClearTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+    private func showToast(_ message: String, style: MenuBarToastMessage.Style = .success) {
+        toastTask?.cancel()
+        toast = MenuBarToastMessage(text: message, style: style)
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
             guard !Task.isCancelled else { return }
-            if localFeedback == message {
-                localFeedback = nil
-            }
+            if toast?.text == message { toast = nil }
         }
     }
 

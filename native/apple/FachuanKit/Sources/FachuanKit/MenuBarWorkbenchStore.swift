@@ -354,6 +354,15 @@ public final class MenuBarWorkbenchStore {
         lastInfo = nil
     }
 
+    /// 轻量成功/提示（不占布局的底部胶囊 toast）：只改 `lastInfo`，由根视图定时清掉。
+    public func postInfo(_ message: String) {
+        lastInfo = message.isEmpty ? nil : message
+    }
+
+    public func clearInfo() {
+        lastInfo = nil
+    }
+
     // MARK: Lifecycle / 账号交接
 
     /// 退出登录 / 切换账号：取消所有轮询、丢弃迟到回执并清空三页签敏感缓存。
@@ -1654,7 +1663,7 @@ public final class MenuBarWorkbenchStore {
             let receipt = try await api.copyInvoiceToClipboard(invoiceId: invoiceId)
             guard gen == generation else { return nil }
             if receipt.success && receipt.copied > 0 {
-                lastInfo = "发票已复制，微信对话框直接 ⌘V 粘贴发送"
+                lastInfo = "已复制发票"
                 lastError = nil
             } else {
                 let reason = receipt.reason == "unsupported" ? "当前环境不支持复制文件本体" : (receipt.reason ?? "复制文件本体失败")

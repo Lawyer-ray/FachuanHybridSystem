@@ -21,6 +21,8 @@ public struct NativeFilePreviewView: View {
     public let pageAnchor: EvidencePageAnchor?
     /// 父视图点「定位」时递增的令牌；变化时重新执行一次跳转。
     public let locateRequest: Int
+    /// 外层容器（如菜单栏预览弹窗）自带标题栏/副本操作时关闭内部标题条，避免双文件名双排按钮。
+    public let showsFileActionBar: Bool
 
     @State private var tempURL: URL?
     @State private var activeMatchIndex = 0
@@ -51,12 +53,14 @@ public struct NativeFilePreviewView: View {
         file: DownloadedFolderFile,
         searchQuery: String? = nil,
         pageAnchor: EvidencePageAnchor? = nil,
-        locateRequest: Int = 0
+        locateRequest: Int = 0,
+        showsFileActionBar: Bool = true
     ) {
         self.file = file
         self.searchQuery = searchQuery
         self.pageAnchor = pageAnchor
         self.locateRequest = locateRequest
+        self.showsFileActionBar = showsFileActionBar
     }
 
     private var isPDF: Bool {
@@ -85,7 +89,7 @@ public struct NativeFilePreviewView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
             #if os(macOS)
-            if !file.isDangerousInline {
+            if showsFileActionBar, !file.isDangerousInline {
                 fileActionBar
             }
             #endif
@@ -528,15 +532,17 @@ public struct NativeFilePreviewView: View {
     private func quickLookPreview(url tempURL: URL) -> some View {
         VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
             #if os(macOS)
-            HStack {
-                Text(file.filename)
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Button("保存副本…") { saveCopy() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
+            if showsFileActionBar {
+                HStack {
+                    Text(file.filename)
+                        .font(FachuanType.meta)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button("保存副本…") { saveCopy() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                }
             }
             NativeQuickLookView(
                 url: tempURL,

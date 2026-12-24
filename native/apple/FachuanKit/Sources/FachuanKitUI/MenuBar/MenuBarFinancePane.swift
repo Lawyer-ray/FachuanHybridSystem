@@ -15,6 +15,8 @@ public struct MenuBarFinancePane: View {
 
     @State private var selectedConfirmedInvoiceId: Int?
     @State private var confirmedProjectIds: [Int: Int] = [:]
+    @State private var toast: MenuBarToastMessage?
+    @State private var toastTask: Task<Void, Never>?
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
@@ -42,6 +44,13 @@ public struct MenuBarFinancePane: View {
         }
         .padding(12)
         .frame(maxHeight: .infinity, alignment: .top)
+        // 成功/提示改为底部悬浮 toast（由根视图统一展示 store.lastInfo），不占布局高度。
+        .overlay(alignment: .bottom) {
+            MenuBarToastView(toast: toast, theme: theme)
+                .padding(.bottom, 18)
+                .allowsHitTesting(false)
+        }
+        .onDisappear { toastTask?.cancel() }
     }
 
     // MARK: - 左栏 · 筛选 / 计数 / 列表
@@ -102,40 +111,6 @@ public struct MenuBarFinancePane: View {
                 MainActor.assumeIsolated { store.clearFeedback() }
             }
         )
-        if let info = store.lastInfo, !info.isEmpty {
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(FachuanColor.statusGreenFg)
-                    .accessibilityHidden(true)
-                Text(info)
-                    .font(.system(size: 11))
-                    .foregroundStyle(FachuanColor.statusGreenFg)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Button {
-                    store.clearFeedback()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(FachuanColor.statusGreenFg)
-                        .accessibilityHidden(true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭提示")
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                FachuanColor.statusGreenBg,
-                in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                    .strokeBorder(FachuanColor.statusGreen.opacity(0.35), lineWidth: 0.75)
-            )
-        }
     }
 
     @ViewBuilder private var listContent: some View {
@@ -347,7 +322,7 @@ public struct MenuBarFinancePane: View {
                     foreground: FachuanColor.statusGreenFg,
                     background: FachuanColor.statusGreenBg
                 )
-                Button("复制发票") {
+                Button("复制") {
                     Task { @MainActor in
                         _ = await store.copyInvoiceToClipboard(invoiceId: row.invoiceId)
                     }
@@ -1578,7 +1553,7 @@ private struct MenuBarConfirmedInvoiceCard: View {
             .menuBarCard(theme: theme, cornerRadius: FachuanRadius.ctl)
 
             HStack(spacing: 8) {
-                Button("复制发微信") {
+                Button("复制") {
                     Task { @MainActor in
                         _ = await store.copyInvoiceToClipboard(invoiceId: row.invoiceId)
                     }

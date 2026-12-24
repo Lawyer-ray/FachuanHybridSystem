@@ -31,7 +31,8 @@ public struct MenuBarCourtSmsPane: View {
     @State private var selectedCases: [Int: Int] = [:]
     @State private var downloadingKey: String?
     @State private var previewingKey: String?
-    @State private var copyNotice: String?
+    @State private var toast: MenuBarToastMessage?
+    @State private var toastTask: Task<Void, Never>?
     @State private var smsFocused = false
     @State private var materialNoteFocused = false
 
@@ -60,8 +61,14 @@ public struct MenuBarCourtSmsPane: View {
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .clipped()
+        .overlay(alignment: .bottom) {
+            MenuBarToastView(toast: toast, theme: theme)
+                .padding(.bottom, 18)
+                .allowsHitTesting(false)
+        }
         .onAppear { handleAppear() }
         .task { await loadInitialIfNeeded() }
+        .onDisappear { toastTask?.cancel() }
     }
 
     private var isBusy: Bool {
@@ -549,16 +556,6 @@ public struct MenuBarCourtSmsPane: View {
                     .padding(.bottom, 8)
             }
 
-            if let copyNotice, !copyNotice.isEmpty {
-                Text(copyNotice)
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.jadeFg(for: colorScheme))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 6)
-            }
-
             if store.isCourtSmsFlowActive, let detail = store.courtSmsDetail {
                 activeDetailSection(detail)
                     .padding(.horizontal, 16)
@@ -815,10 +812,12 @@ public struct MenuBarCourtSmsPane: View {
         let copyKey = "copy-\(smsId)-\(refIndex)"
         let previewKey = "preview-\(smsId)-\(refIndex)"
         return HStack(spacing: 6) {
+            // 固定宽 + 不在按钮文字上切换忙碌文案：否则点一下就变「复制中…」会把同行按钮挤到跳。
             Button {
-                copyDocumentToWechat(smsId: smsId, refIndex: refIndex, fallbackName: fallbackName)
+                copyDocument(smsId: smsId, refIndex: refIndex, fallbackName: fallbackName)
             } label: {
-                Text(downloadingKey == copyKey ? "复制中…" : "复制发微信")
+                Text("复制")
+                    .frame(minWidth: 30)
             }
             .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
             .disabled(downloadingKey != nil || previewingKey != nil)
@@ -826,7 +825,8 @@ public struct MenuBarCourtSmsPane: View {
             Button {
                 previewDocument(smsId: smsId, refIndex: refIndex)
             } label: {
-                Text(previewingKey == previewKey ? "下载中…" : "预览")
+                Text("预览")
+                    .frame(minWidth: 30)
             }
             .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
             .disabled(downloadingKey != nil || previewingKey != nil)
@@ -972,11 +972,10 @@ public struct MenuBarCourtSmsPane: View {
         }
     }
 
-    private func copyDocumentToWechat(smsId: Int, refIndex: Int, fallbackName: String) {
+    private func copyDocument(smsId: Int, refIndex: Int, fallbackName: String) {
         let key = "copy-\(smsId)-\(refIndex)"
         guard downloadingKey == nil, previewingKey == nil else { return }
         downloadingKey = key
-        copyNotice = nil
         Task { @MainActor in
             let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: refIndex)
             if downloadingKey == key {
@@ -985,11 +984,11 @@ public struct MenuBarCourtSmsPane: View {
             guard let file else { return }
             let displayName = file.filename.isEmpty ? fallbackName : file.filename
             if MenuBarClipboard.copyDownloadedFile(file) {
-                copyNotice = "已复制 \(displayName)，微信直接 ⌘V"
+                showToast("已复制 \(displayName)")
             } else if let copied = MenuBarClipboard.fallbackFilename(displayName) {
-                copyNotice = "已复制文件名「\(copied)」，请在微信里手动粘贴"
+                showToast("已复制文件名「\(copied)」")
             } else {
-                copyNotice = "复制失败，请检查剪贴板权限"
+                showToast("复制失败，请检查剪贴板权限", style: .error)
             }
         }
     }
@@ -1006,6 +1005,17 @@ public struct MenuBarCourtSmsPane: View {
             if let file {
                 onPreview(file)
             }
+        }
+    }
+
+    /// 悬浮 toast：固定在窗口底部、不占布局高度 → 不会因为出现/消失把列表顶下去。
+    private func showToast(_ message: String, style: MenuBarToastMessage.Style = .success) {
+        toastTask?.cancel()
+        toast = MenuBarToastMessage(text: message, style: style)
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.2))
+            guard !Task.isCancelled else { return }
+            if toast?.text == message { toast = nil }
         }
     }
 }

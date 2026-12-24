@@ -682,38 +682,127 @@ public struct MenuBarPreviewItem: Identifiable {
     }
 }
 
-/// 在菜单栏弹窗里展示原生原件预览（PDFKit / QuickLook），带关闭按钮。
+/// 菜单栏内的原件预览层：与剧场层同口径，**占满 688×528 面板全幅**（不用 `.sheet`，
+/// 否则弹窗比 688×528 的菜单栏窗口还大，会溢出成独立浮窗且出现双标题排）。
+/// 顶栏 44pt：文件名 + 「保存副本…」+「关闭」，下接 `NativeFilePreviewView`（已关其内层标题条）。
 public struct MenuBarFilePreviewSheet: View {
     public let file: DownloadedFolderFile
+    public let onClose: () -> Void
 
-    public init(file: DownloadedFolderFile) {
+    public init(file: DownloadedFolderFile, onClose: @escaping () -> Void) {
         self.file = file
+        self.onClose = onClose
     }
 
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var dragHint: String?
+
+    private var theme: MenuBarTheme { MenuBarTheme() }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "doc.text")
-                    .font(.system(size: 12))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
                 Text(file.filename)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(FachuanColor.foreground)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(theme.fg(for: colorScheme))
                     .lineLimit(1)
-                Spacer(minLength: 0)
-                Button("关闭") { dismiss() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .truncationMode(.middle)
+                Spacer(minLength: 12)
+                #if os(macOS)
+                FilePromiseDragHandle(file: file) { operation in
+                    dragHint = operation.isEmpty ? "拖出未完成；目标应用不接受拖拽时，用「保存副本…」。" : nil
+                }
+                Button("保存副本…") { saveCopy() }
+                    .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
+                #endif
+                Button("关闭") { onClose() }
+                    .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
+                    .accessibilityLabel("关闭预览")
             }
-            NativeFilePreviewView(file: file)
-                .frame(minWidth: 600, minHeight: 440)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(theme.headFill(for: colorScheme))
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(theme.hairline(for: colorScheme)).frame(height: 1)
+            }
+
+            if let dragHint {
+                Text(dragHint)
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.amberFg(for: colorScheme))
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
+
+            NativeFilePreviewView(file: file, showsFileActionBar: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
         }
-        .padding(12)
-        .frame(width: 680, height: 540)
+        .frame(width: 688, height: 528)
         .background(FachuanColor.background)
+    }
+
+    #if os(macOS)
+    private func saveCopy() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = file.filename
+        panel.canCreateDirectories = true
+        if panel.runModal() == .OK, let url = panel.url {
+            try? file.data.write(to: url, options: [.atomic])
+        }
+    }
+    #endif
+}
+
+/// 悬浮 toast 消息（窗口底部覆盖层，不参与布局）。
+public struct MenuBarToastMessage: Equatable, Identifiable, Sendable {
+    public enum Style: Equatable, Sendable {
+        case success
+        case error
+        case info
+    }
+
+    public let id = UUID()
+    public let text: String
+    public let style: Style
+
+    public init(text: String, style: Style = .success) {
+        self.text = text
+        self.style = style
+    }
+
+    public static func == (lhs: MenuBarToastMessage, rhs: MenuBarToastMessage) -> Bool {
+        lhs.text == rhs.text && lhs.style == rhs.style
+    }
+}
+
+public struct MenuBarToastView: View {
+    public let toast: MenuBarToastMessage?
+    public let theme: MenuBarTheme
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(toast: MenuBarToastMessage?, theme: MenuBarTheme) {
+        self.toast = toast
+        self.theme = theme
+    }
+
+    public var body: some View {
+        if let toast {
+            Text(toast.text)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(hex: 0xF4F7F5))
+                .lineLimit(1)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
+                .background(Color(hex: 0x101A24).opacity(0.94), in: Capsule())
+                .overlay(Capsule().strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.28), radius: 15, x: 0, y: 10)
+                .transition(.opacity)
+                .accessibilityElement(children: .combine)
+        }
     }
 }
 

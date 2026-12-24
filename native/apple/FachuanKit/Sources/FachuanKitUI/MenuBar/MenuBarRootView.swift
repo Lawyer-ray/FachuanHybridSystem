@@ -57,14 +57,14 @@ public struct MenuBarRootView: View {
             } else if let store {
                 ZStack {
                     workLayer(store: store)
-                        .opacity(showTheatre ? 0 : 1)
+                        .opacity(showTheatre || previewItem != nil ? 0 : 1)
                         .scaleEffect(showTheatre ? 0.975 : 1)
-                        .allowsHitTesting(!showTheatre)
-                        .accessibilityHidden(showTheatre)
-                    if !showTheatre {
+                        .allowsHitTesting(!showTheatre && previewItem == nil)
+                        .accessibilityHidden(showTheatre || previewItem != nil)
+                    if !showTheatre, previewItem == nil {
                         linkLayer(selectedTab: store.selectedTab)
                     }
-                    if showTheatre {
+                    if showTheatre, previewItem == nil {
                         MenuBarHyruleTheatreView(
                             theme: theme,
                             preferences: $preferences,
@@ -74,6 +74,13 @@ public struct MenuBarRootView: View {
                         )
                         .transition(.opacity)
                     }
+                    // 预览层：占满 688×528 面板全幅（不用 .sheet —— 弹窗比弹窗面板还大会溢出成浮窗）。
+                    if let item = previewItem {
+                        MenuBarFilePreviewSheet(file: item.file) {
+                            previewItem = nil
+                        }
+                        .transition(.opacity)
+                    }
                 }
             }
         }
@@ -81,11 +88,14 @@ public struct MenuBarRootView: View {
         .clipShape(RoundedRectangle(cornerRadius: panelRadius, style: .continuous))
         .overlay(frameOverlay)
         .background(FachuanColor.background)
-        .sheet(item: $previewItem) { item in
-            MenuBarFilePreviewSheet(file: item.file)
-        }
         .onAppear { startSession() }
         .onDisappear { endSession() }
+        .task(id: store?.lastInfo) {
+            guard let info = store?.lastInfo, !info.isEmpty else { return }
+            try? await Task.sleep(for: .seconds(2.4))
+            guard !Task.isCancelled else { return }
+            if store?.lastInfo == info { store?.clearInfo() }
+        }
         .onChange(of: isPrivacyShielded) { _, shielded in
             if shielded {
                 showTheatre = false
@@ -397,32 +407,20 @@ public struct MenuBarRootView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 8)
         } else if let info = store.lastInfo, !info.isEmpty {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(theme.jadeFg(for: colorScheme))
-                    .accessibilityHidden(true)
-                Text(info)
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.jadeFg(for: colorScheme))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                Button {
-                    store.clearFeedback()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(theme.jadeFg(for: colorScheme))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("关闭提示")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(theme.jadeBg(for: colorScheme).opacity(0.92), in: Capsule())
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
-            .transition(.opacity)
+            // 原型 `.toast`：底部悬浮胶囊，不占布局高度（出现/消失不会顶动列表）。
+            Text(info)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(hex: 0xF4F7F5))
+                .lineLimit(1)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
+                .background(Color(hex: 0x101A24).opacity(0.94), in: Capsule())
+                .overlay(Capsule().strokeBorder(theme.goldBorder(for: colorScheme), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.28), radius: 15, x: 0, y: 10)
+                .padding(.bottom, 18)
+                .transition(.opacity)
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .combine)
         }
     }
 
