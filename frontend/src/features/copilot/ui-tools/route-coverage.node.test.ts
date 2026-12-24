@@ -62,6 +62,10 @@ const DENIED_BY_DESIGN: readonly DeniedRoute[] = [
     reason: '未登录态页面：把律师甩到登录页会当场丢掉他手上的会话',
   },
   {
+    key: 'register',
+    reason: '未登录态的公开注册页：已登录律师不需要、也不应该在会话中被 AI 送到注册表单',
+  },
+  {
     key: 'socialCallback',
     reason: '未登录态页面（飞书/微信授权回调）：它是一次性码的落点，不是可导航的页面',
   },

@@ -14,6 +14,7 @@
 /** 路由模板：只用于 App 路由表声明，不要在跳转里用（会带上 `:id` 字面量） */
 export const ROUTES = {
   login: '/login',
+  register: '/register',
   socialCallback: '/social-callback',
   /** 客户材料上传（公开，链接即凭证） */
   clientUpload: '/u/:token',
@@ -56,6 +57,11 @@ export const ROUTES = {
 /** 登录页（退出登录后跳这里） */
 export function loginPath(): string {
   return ROUTES.login
+}
+
+/** 注册页（登录页「立即注册」入口；只服务未登录用户） */
+export function registerPath(): string {
+  return ROUTES.register
 }
 
 /** 客户上传单页：token 由后端签发，原样透传（不做 encodeURIComponent，链接是后端给的） */

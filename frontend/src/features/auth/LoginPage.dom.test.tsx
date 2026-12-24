@@ -92,6 +92,16 @@ describe('LoginPage：开场动画播放策略', () => {
   })
 })
 
+describe('LoginPage：注册入口', () => {
+  it('底部给「立即注册」链接，指向 /register', async () => {
+    const { container } = renderPage()
+    await waitFor(() => expect(within(container).getByText('账密表单')).toBeTruthy())
+    const link = within(container).getByRole('link', { name: '立即注册' })
+    expect(link.getAttribute('href')).toBe('/register')
+    container.remove()
+  })
+})
+
 describe('LoginPage：账密视图', () => {
   it('无社交 Provider 时只渲染账密表单与通行密钥', async () => {
     const { container } = renderPage()

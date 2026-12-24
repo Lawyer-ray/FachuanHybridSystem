@@ -37,6 +37,7 @@ vi.mock('@/lib/token', () => ({ hasUsableSession: () => true }))
 vi.mock('@/features/auth', () => ({
   LoginPage: () => <div>login-page</div>,
   LoginRoute: () => <div>login-page</div>,
+  RegisterPage: () => <div>register-page</div>,
   SocialCallbackPage: () => <div>social-callback</div>,
   useAuth: (sel: (s: unknown) => unknown) =>
     sel({ user: { id: 1, username: '张律师' }, setUser: vi.fn(), logout: vi.fn() }),

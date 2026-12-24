@@ -90,6 +90,33 @@
   box-shadow: 0 0 0 3px rgba(23, 21, 15, 0.06);
 }
 
+/* 带右侧动作（显示/隐藏密码）的输入行：给按钮留出内边距，避免文字压到按钮 */
+.fc-field__row--action .fc-input {
+  padding-right: 56px;
+}
+
+.fc-input-toggle {
+  position: absolute;
+  top: 0;
+  right: 4px;
+  height: 44px;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.75rem;
+  color: var(--ink-2);
+}
+
+.fc-input-toggle:hover {
+  color: var(--ink);
+}
+
+.fc-field__hint {
+  margin-top: 6px;
+}
+
 .fc-error {
   margin-top: 14px;
   font-size: 0.8125rem;
@@ -168,4 +195,31 @@
 
 .fc-hint--error {
   color: #b3261e;
+}
+
+/* ---------- 登录 / 注册页的底部切换入口 ---------- */
+.fc-auth__alt {
+  margin: 22px 0 0;
+  font-size: 0.8125rem;
+  color: var(--ink-2);
+}
+
+.fc-link {
+  margin-left: 0.25rem;
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.fc-link:hover {
+  color: var(--accent);
+}
+
+/* 注册完成（待审批 / 已激活）页的说明文字 */
+.fc-reg-done__message {
+  margin-top: 16px;
+  font-size: 0.875rem;
+  line-height: 1.8;
+  color: var(--ink-2);
 }
