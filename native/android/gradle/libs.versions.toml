@@ -22,6 +22,7 @@ kotlinxSerialization = "1.13.0"
 kotlinxCoroutines = "1.11.0"
 okhttp = "5.5.1"
 webkit = "1.18.0"
+unifiedpush = "3.3.6"
 browser = "1.10.0"
 biometric = "1.4.0"
 coil = "3.7.0"
@@ -55,6 +56,7 @@ androidx-activity-compose = { group = "androidx.activity", name = "activity-comp
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-window-core = { group = "androidx.window", name = "window-core", version.ref = "windowCore" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "webkit" }
+unifiedpush-connector = { group = "org.unifiedpush.android", name = "connector", version.ref = "unifiedpush" }
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "browser" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastore" }

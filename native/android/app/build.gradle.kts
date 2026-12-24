@@ -118,6 +118,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
     implementation(libs.androidx.webkit)
+    implementation(libs.unifiedpush.connector)
     implementation(libs.androidx.browser)
     implementation(libs.androidx.biometric)
     implementation(libs.coil.compose)

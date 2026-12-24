@@ -57,6 +57,15 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
         </activity>
+
+        <!-- UnifiedPush 推送服务（REVIEW §6：库 AAR 自带 MessagingReceiver/RaiseToForegroundService，只需声明本 service） -->
+        <service
+            android:name=".push.FachuanPushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
     </application>
 
 </manifest>
