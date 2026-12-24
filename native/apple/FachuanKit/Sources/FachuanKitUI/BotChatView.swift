@@ -1512,7 +1512,10 @@ public struct BotChatView: View {
                 composerView
                     .transition(.opacity)
             } else {
-                ComposerScopePlaceholder(isPending: isLoadingHistory)
+                ComposerScopePlaceholder(
+                    isPending: isLoadingHistory,
+                    showsDisclaimerFooter: !usesCenteredEmptyHero
+                )
                     .transition(.opacity)
             }
         }
@@ -1551,7 +1554,8 @@ public struct BotChatView: View {
             focusRequest: composerFocusRequest,
             networkPathStatus: networkPathStatus,
             transportFailureKind: transportFailureKind,
-            activeScopeTitle: activeScopeTitle
+            activeScopeTitle: activeScopeTitle,
+            showsDisclaimerFooter: !usesCenteredEmptyHero
         )
     }
 
@@ -2330,12 +2334,13 @@ public struct BotChatView: View {
             userName: userName,
             currentScope: currentScope,
             scopeContextText: scopeContextText,
-            quickPrompts: Self.quickPrompts(for: currentScope),
+            quickPrompts: Self.homeQuickPrompts(for: currentScope),
             quickPromptAction: input.quickPromptAction,
             quickPromptHint: input.quickPromptHint,
             promptsDisabled: !input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true,
             maxReadingWidth: layoutPolicy.maxReadingWidth,
             showsCenteredComposer: showsCenteredComposer,
+            isBackgroundMode: input.draft.sendMode == .background,
             scopePendingCount: scopePending,
             scopeRunningCount: scopeRunning,
             scopeIntakeCount: scopeIntake,
@@ -2653,6 +2658,20 @@ extension BotChatView {
     /// 有业务范围用本委托/本案那套，否则用通用那套。
     public static func quickPrompts(for scope: SessionScope?) -> [QuickPromptCard] {
         scope == nil ? generalQuickPrompts : scopeQuickPrompts
+    }
+
+    /// BOT 首页迎宾快捷胶囊：在既有两条高频待办基础上补全「合同审查 / 起草合同」形成四枚平衡排布，
+    /// 同时保持 `generalQuickPrompts` 静态集合不变以兼容既有单测契约。
+    private static let extraHomeQuickPrompts: [QuickPromptCard] = [
+        QuickPromptCard(id: "contract-review", icon: "doc.text.magnifyingglass", label: "合同审查",
+                        prompt: "我准备发你一份合同，请帮我从违约责任、付款条件与争议解决角度做风险审查。"),
+        QuickPromptCard(id: "contract-draft", icon: "square.and.pencil", label: "起草合同",
+                        prompt: "帮我起草一份结构清晰、可直接使用的合同初稿，先向我确认核心交易要素。"),
+    ]
+
+    static func homeQuickPrompts(for scope: SessionScope?) -> [QuickPromptCard] {
+        guard scope == nil || scope?.kind == .chat else { return scopeQuickPrompts }
+        return generalQuickPrompts + extraHomeQuickPrompts
     }
 }
 

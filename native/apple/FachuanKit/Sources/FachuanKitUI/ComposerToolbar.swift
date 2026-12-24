@@ -653,17 +653,27 @@ struct ComposerToolbar: View {
                     if canSend {
                         Circle()
                             .fill(
-                                LinearGradient(
-                                    colors: [FachuanColor.primary, FachuanColor.primary.opacity(0.86)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
+                                RadialGradient(
+                                    colors: colorScheme == .dark
+                                        ? [Color(red: 0.96, green: 0.96, blue: 0.99), FachuanColor.primary]
+                                        : [Color(red: 0.25, green: 0.24, blue: 0.34), FachuanColor.primary],
+                                    center: UnitPoint(x: 0.32, y: 0.24),
+                                    startRadius: 1,
+                                    endRadius: 20
                                 )
                             )
                             .overlay(
                                 Circle()
                                     .strokeBorder(
-                                        Color.white.opacity(colorScheme == .dark ? 0.14 : 0.12),
-                                        lineWidth: 0.5
+                                        LinearGradient(
+                                            colors: [
+                                                Color.white.opacity(colorScheme == .dark ? 0.28 : 0.22),
+                                                Color.clear,
+                                            ],
+                                            startPoint: .topLeading,
+                                            endPoint: .bottomTrailing
+                                        ),
+                                        lineWidth: 0.75
                                     )
                             )
                     } else {

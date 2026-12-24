@@ -9,6 +9,7 @@ import SwiftUI
 struct ComposerScopePlaceholder: View {
     /// `true` = 正在确认归属（历史加载中）；`false` = 确认失败 / 归属变化后的受阻态。
     let isPending: Bool
+    var showsDisclaimerFooter: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 首 150ms 不脉冲：本地缓存命中或快速切会话时避免闪一下。
@@ -42,13 +43,15 @@ struct ComposerScopePlaceholder: View {
             .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
 
             // 与 ComposerDisclaimerFooter 等高占位，切到 ComposerView 时零高度跳动
-            ComposerDisclaimerFooter(bgMode: false, outputTokens: 0, inputTokens: 0)
+            if showsDisclaimerFooter {
+                ComposerDisclaimerFooter(bgMode: false, outputTokens: 0, inputTokens: 0)
+            }
         }
         .frame(maxWidth: 780)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, FachuanSpacing.lg)
-        .padding(.top, FachuanSpacing.sm)
-        .padding(.bottom, FachuanSpacing.sm)
+        .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
+        .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .task(id: PulseKey(pending: isPending, reduceMotion: reduceMotion)) {
             pulsing = false
             guard isPending, !reduceMotion else { return }

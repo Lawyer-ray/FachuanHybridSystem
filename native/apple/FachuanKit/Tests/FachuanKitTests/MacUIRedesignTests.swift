@@ -33,10 +33,14 @@ final class MacUIRedesignTests: XCTestCase {
         let evening = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 20, minute: 0))!
         let lateNight = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 1, minute: 0))!
 
-        XCTAssertTrue(fachuanGreeting(userName: "示例名", now: morning, calendar: calendar).hasPrefix("上午好"))
+        XCTAssertTrue(fachuanGreeting(userName: "示例名", now: morning, calendar: calendar).hasPrefix("上午过半"))
         XCTAssertTrue(fachuanGreeting(userName: "示例名", now: afternoon, calendar: calendar).contains("示律师"))
-        XCTAssertTrue(fachuanGreeting(userName: nil, now: evening, calendar: calendar).hasPrefix("晚上好"))
+        XCTAssertTrue(fachuanGreeting(userName: nil, now: evening, calendar: calendar).hasPrefix("夜幕降临"))
         XCTAssertTrue(fachuanGreeting(userName: "示例名", now: lateNight, calendar: calendar).contains("夜深了"))
+
+        let parts = fachuanGreetingParts(userName: "示例名", now: afternoon, calendar: calendar)
+        XCTAssertEqual(parts.lead, "下午过半，接下来先忙哪一件，")
+        XCTAssertEqual(parts.highlight, "示律师？")
     }
 
     func testFileSizeHumanReadableFormatting() {

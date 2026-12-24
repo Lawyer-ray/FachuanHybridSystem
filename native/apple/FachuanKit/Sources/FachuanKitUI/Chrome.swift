@@ -261,32 +261,42 @@ public func fachuanDraftSaveName(documentKey: String?, draftRevision: Int) -> St
     return base
 }
 
+/// 空态时间感知问候语拆分版：前半句克制常规字重、称呼部分半粗体微强调，呈现柔和的桌面编辑感。
+public func fachuanGreetingParts(
+    userName: String?,
+    now: Date = Date(),
+    calendar: Calendar = .current
+) -> (lead: String, highlight: String?) {
+    let hour = calendar.component(.hour, from: now)
+    let period: String
+    switch hour {
+    case 5..<9: period = "晨光初起"
+    case 9..<12: period = "上午过半"
+    case 12..<14: period = "午间小憩"
+    case 14..<18: period = "下午过半"
+    case 18..<23: period = "夜幕降临"
+    default: period = "夜深了"
+    }
+
+    let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+        return ("\(period)，接下来先忙哪一件？", nil)
+    }
+    let addressee = fachuanLawyerAddressee(from: trimmed)
+    if hour >= 23 || hour < 5 {
+        return ("\(period)，辛苦了，", addressee)
+    }
+    return ("\(period)，接下来先忙哪一件，", "\(addressee)？")
+}
+
 /// 空态时间感知问候语（优先基于 `LawyerUser.realName` 生成自然称呼，无中文实名时保持克制称谓）。
 public func fachuanGreeting(
     userName: String?,
     now: Date = Date(),
     calendar: Calendar = .current
 ) -> String {
-    let hour = calendar.component(.hour, from: now)
-    let period: String
-    switch hour {
-    case 5..<9: period = "早安"
-    case 9..<12: period = "上午好"
-    case 12..<14: period = "午安"
-    case 14..<18: period = "下午好"
-    case 18..<23: period = "晚上好"
-    default: period = "夜深了"
-    }
-
-    let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
-        return "\(period)，今天先处理哪一件？"
-    }
-    let addressee = fachuanLawyerAddressee(from: trimmed)
-    if hour >= 23 || hour < 5 {
-        return "\(period)，辛苦了，\(addressee)"
-    }
-    return "\(period)，接下来先忙哪一件，\(addressee)？"
+    let parts = fachuanGreetingParts(userName: userName, now: now, calendar: calendar)
+    return parts.lead + (parts.highlight ?? "")
 }
 
 /// 从姓名/用户名生成得体称呼：2–4 字纯中文姓名取姓氏 +「律师」（兼容常见复姓与已带「律师」后缀）；其他保留原名。

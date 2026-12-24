@@ -57,6 +57,8 @@ public struct ComposerView: View {
     private let transportFailureKind: TransportFailureKind?
     /// 当前会话绑定的案卷 / 委托标题（用于顶部薄荷绿附属状态条）。
     private let activeScopeTitle: String?
+    /// 首页居中空态下可将免责提示锚定到窗口底边，避免夹在输入框与快捷胶囊之间。
+    private let showsDisclaimerFooter: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -125,7 +127,8 @@ public struct ComposerView: View {
         focusRequest: UUID? = nil,
         networkPathStatus: NetworkPathStatus = .unknown,
         transportFailureKind: TransportFailureKind? = nil,
-        activeScopeTitle: String? = nil
+        activeScopeTitle: String? = nil,
+        showsDisclaimerFooter: Bool = true
     ) {
         self._text = text
         self.isStreaming = isStreaming
@@ -168,6 +171,7 @@ public struct ComposerView: View {
         self.networkPathStatus = networkPathStatus
         self.transportFailureKind = transportFailureKind
         self.activeScopeTitle = activeScopeTitle
+        self.showsDisclaimerFooter = showsDisclaimerFooter
     }
 
     private var trimmedText: String {
@@ -242,17 +246,19 @@ public struct ComposerView: View {
                     .padding(.bottom, FachuanSpacing.xs)
             }
             panel
-            ComposerDisclaimerFooter(
-                bgMode: bgMode,
-                outputTokens: outputTokens,
-                inputTokens: inputTokens
-            )
+            if showsDisclaimerFooter {
+                ComposerDisclaimerFooter(
+                    bgMode: bgMode,
+                    outputTokens: outputTokens,
+                    inputTokens: inputTokens
+                )
+            }
         }
         .frame(maxWidth: 780)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, FachuanSpacing.lg)
-        .padding(.top, FachuanSpacing.sm)
-        .padding(.bottom, FachuanSpacing.sm)
+        .padding(.horizontal, showsDisclaimerFooter ? FachuanSpacing.lg : 0)
+        .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
+        .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .onChange(of: text) { _, _ in refreshMenus() }
         .onChange(of: editorSelection) { _, _ in refreshMenus() }
         .onChange(of: networkPathStatus) { _, _ in refreshMenus() }
