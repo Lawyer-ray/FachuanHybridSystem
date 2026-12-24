@@ -23,10 +23,6 @@ extension FocusedValues {
     }
 }
 
-extension Notification.Name {
-    static let fachuanOpenSettings = Notification.Name("fachuanOpenSettings")
-}
-
 /// macOS 菜单栏命令（主会话在 `FachuanApp` 挂 `.commands { FachuanCommands() }`）。
 ///
 /// 主路径：`@FocusedValue` 读取当前前台窗口 `BotTabView` 注入的命令处理器，只落到该窗口；

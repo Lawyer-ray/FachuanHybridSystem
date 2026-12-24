@@ -287,7 +287,14 @@ private struct AppRootView: View {
                     webContent(apiURL: apiURL)
                 }
             } else {
+                #if os(macOS)
+                StartupConfigurationErrorView(model: model, issue: model.startupConfigurationIssue ?? .malformed) {
+                    settingsCategory = .connection
+                    showingSettings = true
+                }
+                #else
                 StartupConfigurationErrorView(model: model, issue: model.startupConfigurationIssue ?? .malformed)
+                #endif
             }
         }
         // 账号交接时 AppModel 轮换 webDataStore；NSViewRepresentable 的 updateNSView 不会因 store 变化重建 WKWebView，

@@ -71,41 +71,52 @@ struct ComposerIconButtonStyle: ButtonStyle {
     }
 }
 
-// MARK: - 幽灵内联下拉标签（修复 macOS Menu 自动把 Image 翻到左侧的问题：用 Text 拼接尾部 chevron）
+// MARK: - 极简无箭头内联选择器（对齐 Codex「6 Luna 高」克制排版：静默纯文字 + 悬停柔和胶囊，消除冗余下拉箭头）
 
 private struct ComposerInlineMenuLabel: View {
     let title: String
     let isDisabled: Bool
     let isPrimary: Bool
+    var isSubtlePill: Bool = false
     var maxTextWidth: CGFloat? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: isSubtlePill ? FachuanRadius.pill : FachuanRadius.ctl, style: .continuous)
         let labelColor = isDisabled
             ? FachuanColor.mutedForeground
             : (isPrimary ? FachuanColor.foreground : FachuanColor.mutedForeground)
-        // 用单节点 Text 拼接尾部 chevron：macOS borderless Menu 对多子视图 HStack 会丢失第二个 Text
-        (Text(title)
-            .fontWeight(isPrimary ? .medium : .regular)
+        let pillFill: Color = {
+            if isSubtlePill {
+                return FachuanColor.muted.opacity(isHovered && !isDisabled ? 1.0 : 0.72)
+            }
+            return isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear
+        }()
+
+        Text(title)
+            .fachuanFont(.meta, weight: isPrimary ? .medium : .regular)
             .foregroundStyle(labelColor)
-         + Text(" ⌄")
-            .fontWeight(.regular)
-            .foregroundStyle(FachuanColor.mutedForeground))
-        .fachuanFont(.meta)
-        .lineLimit(1)
-        .truncationMode(.middle)
-        .frame(maxWidth: maxTextWidth.map { $0 + 14 }, alignment: .leading)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 7)
-        .frame(height: 28)
-        .background(isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear, in: shape)
-        .contentShape(shape)
-        .opacity(isDisabled ? 0.55 : 1)
-        .onHover { isHovered = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: maxTextWidth, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, isSubtlePill ? 8 : 7)
+            .frame(height: isSubtlePill ? 22 : 26)
+            .background(pillFill, in: shape)
+            .overlay {
+                if isSubtlePill {
+                    shape.strokeBorder(
+                        FachuanColor.border.opacity(isHovered && !isDisabled ? 0.95 : 0.65),
+                        lineWidth: 0.6
+                    )
+                }
+            }
+            .contentShape(shape)
+            .opacity(isDisabled ? 0.55 : 1)
+            .onHover { isHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
     }
 }
 
@@ -414,9 +425,9 @@ struct ComposerToolbar: View {
                     .truncationMode(.tail)
                     .frame(maxWidth: 140, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                Text("⌄")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .baselineOffset(1.5)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .accessibilityHidden(true)
             }
             .foregroundStyle(isScopeBound ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
             .padding(.horizontal, 9)
@@ -500,8 +511,13 @@ struct ComposerToolbar: View {
     // MARK: Right Cluster (干净文字型模型/推理选择 + 上下文环 + 麦克风 + 发送球)
 
     private var pickerCluster: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
             agentMenu
+            if onSelectBackend != nil, availableBackends.count > 1, onSelectModel != nil, !modelOptions.isEmpty {
+                Rectangle()
+                    .fill(FachuanColor.border.opacity(0.8))
+                    .frame(width: 1, height: 10)
+            }
             modelMenu
             thinkingMenu
 
@@ -660,6 +676,7 @@ struct ComposerToolbar: View {
                     title: hasExplicitLevel ? thinkingShortLabel(selectedThinkingLevel) : "推理",
                     isDisabled: controlsDisabled,
                     isPrimary: hasExplicitLevel,
+                    isSubtlePill: hasExplicitLevel,
                     maxTextWidth: 52
                 )
             }
