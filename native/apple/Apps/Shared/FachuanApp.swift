@@ -39,8 +39,6 @@ struct FachuanApp: App {
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .commands { FachuanCommands(settings: settings) }
 
-        Settings { SettingsView(settings: settings, model: model).fachuanTextScale(settings.textScale) }
-
         MenuBarExtra {
             FachuanMenuBarView(model: model).fachuanTextScale(settings.textScale)
         } label: {
@@ -99,27 +97,57 @@ private struct AppRootView: View {
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
     @State private var hasOpenedWeb = false
+    // 窗口内独立设置路由（对齐 Codex：左分类导航 + 右纯净画布，取代独立设置小弹窗）。
+    @State private var showingSettings = false
+    @State private var settingsCategory: SettingsCategory = .general
     #endif
 
     var body: some View {
         Group {
             if let issue = model.startupConfigurationIssue {
                 // fail-closed：启动配置非法时不进入 Bot/Web 标签（不创建网络/WebView）。
+                #if os(macOS)
+                if showingSettings {
+                    SettingsView(
+                        settings: settings,
+                        model: model,
+                        initialCategory: settingsCategory,
+                        onClose: { showingSettings = false }
+                    )
+                } else {
+                    StartupConfigurationErrorView(model: model, issue: issue) {
+                        settingsCategory = .connection
+                        showingSettings = true
+                    }
+                }
+                #else
                 StartupConfigurationErrorView(model: model, issue: issue)
+                #endif
             } else {
                 #if os(macOS)
                 macOSTabs
                     .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
                     .focusedSceneValue(\.fachuanSwitchTab) { isBot in
+                        showingSettings = false
                         selectedTab = isBot ? .bot : .web
                         if !isBot { hasOpenedWeb = true }
+                    }
+                    .focusedSceneValue(\.fachuanOpenSettings) {
+                        settingsCategory = .general
+                        showingSettings = true
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
                         guard !isSecondaryWindow,
                               let raw = note.userInfo?["tab"] as? String else { return }
                         let isBot = raw == "bot"
+                        showingSettings = false
                         selectedTab = isBot ? .bot : .web
                         if !isBot { hasOpenedWeb = true }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenSettings)) { _ in
+                        guard !isSecondaryWindow else { return }
+                        settingsCategory = .general
+                        showingSettings = true
                     }
                 #else
                 iOSTabs
@@ -160,13 +188,17 @@ private struct AppRootView: View {
         #endif
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
-            selectedTab = req.isBot ? .bot : .web
             #if os(macOS)
+            showingSettings = false
             if !req.isBot { hasOpenedWeb = true }
             #endif
+            selectedTab = req.isBot ? .bot : .web
         }
         .onChange(of: model.requestedOpenTaskCenter) { _, id in
             guard id != nil, !isSecondaryWindow else { return }
+            #if os(macOS)
+            showingSettings = false
+            #endif
             selectedTab = .bot
         }
         .alert("部分附件未添加", isPresented: Binding(
@@ -215,10 +247,26 @@ private struct AppRootView: View {
     }
 
     private var botTab: some View {
+        #if os(macOS)
+        BotTabView(
+            model: model,
+            onWebLogin: {
+                returnToLogin = model.needsAccessVerification
+                selectedTab = .web
+            },
+            isActive: selectedTab == .bot && !showingSettings,
+            isSecondaryWindow: isSecondaryWindow,
+            onOpenSettings: {
+                settingsCategory = .general
+                showingSettings = true
+            }
+        )
+        #else
         BotTabView(model: model, onWebLogin: {
             returnToLogin = model.needsAccessVerification
             selectedTab = .web
         }, isActive: selectedTab == .bot, isSecondaryWindow: isSecondaryWindow)
+        #endif
     }
 
     private var webTab: some View {
@@ -306,13 +354,24 @@ private struct AppRootView: View {
             if hasOpenedWeb || selectedTab == .web {
                 tabContent(.web) { webTab }
             }
+            if showingSettings {
+                SettingsView(
+                    settings: settings,
+                    model: model,
+                    initialCategory: settingsCategory,
+                    onClose: { showingSettings = false }
+                )
+                .transition(.opacity)
+            }
         }
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
-            // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
-            ToolbarItem(placement: .primaryAction) { Spacer() }
-            ToolbarItem(placement: .primaryAction) {
-                tabSwitcher
+            if !showingSettings {
+                // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
+                ToolbarItem(placement: .primaryAction) { Spacer() }
+                ToolbarItem(placement: .primaryAction) {
+                    tabSwitcher
+                }
             }
         }
         .onChange(of: selectedTab) { _, tab in
@@ -352,7 +411,7 @@ private struct AppRootView: View {
     }
 
     private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
-        let active = selectedTab == tab
+        let active = selectedTab == tab && !showingSettings
         return content()
             .opacity(active ? 1 : 0)
             .allowsHitTesting(active)
@@ -382,7 +441,9 @@ private struct AppRootView: View {
 private struct StartupConfigurationErrorView: View {
     let model: AppModel
     let issue: DeploymentURLIssue
-    #if os(iOS)
+    #if os(macOS)
+    let onOpenSettings: () -> Void
+    #else
     @State private var showSettings = false
     #endif
 
@@ -390,12 +451,10 @@ private struct StartupConfigurationErrorView: View {
         ContentUnavailableView {
             Label("服务器地址配置无效", systemImage: "exclamationmark.triangle")
         } description: {
-            Text("应用已停止联网：\(issue.message)\n请在设置 → 连接中修正 API 地址，然后重新启动应用。")
+            Text("应用已停止联网：\(issue.message)\n请在设置 → 连接与更新中修正 API 地址，然后重新启动应用。")
         } actions: {
             #if os(macOS)
-            SettingsLink {
-                Text("打开设置…")
-            }
+            Button("打开设置…", action: onOpenSettings)
             #else
             Button("打开设置…") { showSettings = true }
                 .sheet(isPresented: $showSettings) {

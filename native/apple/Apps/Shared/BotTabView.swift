@@ -14,6 +14,8 @@ struct BotTabView: View {
     var isActive: Bool = true
     /// D4：辅助窗口独立持有 CopilotStore（不抢占主窗口 currentSessionId 与草稿）。
     var isSecondaryWindow: Bool = false
+    /// macOS 窗口内独立设置路由回调；未注入时回退系统 `openSettings`。
+    var onOpenSettings: (() -> Void)? = nil
     @State private var secondaryStore: CopilotStore?
     @State private var secondaryUserID: String?
 
@@ -28,7 +30,7 @@ struct BotTabView: View {
                     }
             } else if let activeStore = resolvedStore {
                 CopilotScreen(model: model, store: activeStore, isActive: isActive,
-                              isSecondaryWindow: isSecondaryWindow)
+                              isSecondaryWindow: isSecondaryWindow, onOpenSettings: onOpenSettings)
                     .id(ObjectIdentifier(activeStore)) // 换登录时丢弃旧搜索、弹层和选择器；切换 Bot/Web 不变。
             } else {
                 ProgressView("正在准备会话…")
@@ -144,6 +146,7 @@ private struct CopilotScreen: View {
     let isActive: Bool
     /// 主窗 / 「独立办案窗口」：三栏偏好持久化按窗口角色分键（W23-03）。
     let isSecondaryWindow: Bool
+    let onOpenSettings: (() -> Void)?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isEnabled) private var isEnabled
     @State private var presenceToken = UUID()
@@ -391,7 +394,11 @@ private struct CopilotScreen: View {
                 #if os(iOS)
                 showIOSSettings = true
                 #elseif os(macOS)
-                openSettings()
+                if let onOpenSettings {
+                    onOpenSettings()
+                } else {
+                    openSettings()
+                }
                 #endif
             }
         )
