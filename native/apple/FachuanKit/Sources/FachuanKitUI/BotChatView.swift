@@ -2396,6 +2396,7 @@ public struct BotChatView: View {
             maxReadingWidth: layoutPolicy.maxReadingWidth,
             showsCenteredComposer: showsCenteredComposer,
             isBackgroundMode: input.draft.sendMode == .background,
+            enabledSkillsCount: skills.filter { $0.enabled && $0.effective }.count,
             scopePendingCount: scopePending,
             scopeRunningCount: scopeRunning,
             scopeIntakeCount: scopeIntake,

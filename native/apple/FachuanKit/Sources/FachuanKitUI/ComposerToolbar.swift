@@ -84,22 +84,21 @@ private struct ComposerInlineMenuLabel: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-        HStack(spacing: 3) {
-            Text(title)
-                .fachuanFont(.meta, weight: isPrimary ? .medium : .regular)
-                .foregroundStyle(
-                    isDisabled ? FachuanColor.mutedForeground
-                        : (isPrimary ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                )
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(maxWidth: maxTextWidth, alignment: .leading)
-                .fixedSize(horizontal: true, vertical: false)
-            Text("⌄")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .baselineOffset(1.5)
-        }
+        let labelColor = isDisabled
+            ? FachuanColor.mutedForeground
+            : (isPrimary ? FachuanColor.foreground : FachuanColor.mutedForeground)
+        // 用单节点 Text 拼接尾部 chevron：macOS borderless Menu 对多子视图 HStack 会丢失第二个 Text
+        (Text(title)
+            .fontWeight(isPrimary ? .medium : .regular)
+            .foregroundStyle(labelColor)
+         + Text(" ⌄")
+            .fontWeight(.regular)
+            .foregroundStyle(FachuanColor.mutedForeground))
+        .fachuanFont(.meta)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .frame(maxWidth: maxTextWidth.map { $0 + 14 }, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
         .padding(.horizontal, 7)
         .frame(height: 28)
         .background(isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear, in: shape)

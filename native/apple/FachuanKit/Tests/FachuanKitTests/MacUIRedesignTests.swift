@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import FachuanKit
 @testable import FachuanKitUI
@@ -84,5 +85,20 @@ final class MacUIRedesignTests: XCTestCase {
         if let invalid = AVAudioFormat(streamDescription: &zeroDesc) {
             XCTAssertFalse(SpeechDictationController.isValidAudioFormat(invalid))
         }
+    }
+
+    func testHomeStatusEyebrowFormatsDateAndRealSkillCount() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600) ?? .current
+        let date = calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 10, minute: 0))!
+
+        XCTAssertEqual(
+            ChatEmptyStateView<EmptyView>.homeStatusEyebrow(enabledSkillsCount: 4, now: date, calendar: calendar),
+            "12月24日 星期四 · 4 项技能就绪"
+        )
+        XCTAssertEqual(
+            ChatEmptyStateView<EmptyView>.homeStatusEyebrow(enabledSkillsCount: 0, now: date, calendar: calendar),
+            "12月24日 星期四 · 法律工作台"
+        )
     }
 }
