@@ -138,6 +138,60 @@ private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// 端到端真窗口发送测试传输：首发创建会话 + 两轮真实 SSE 流式回话。
+private final class LiveChatRoundTripTransport: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var messageTurns = 0
+    nonisolated(unsafe) private static var sessionCreated = false
+    static func reset() {
+        lock.withLock {
+            messageTurns = 0
+            sessionCreated = false
+        }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, url.host == "e2e.test" else {
+            XCTFail("端到端测试不得访问外部地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let sessionJSON = #"{"session_id":"live-1","title":"实测会话","origin":"chat","agent_kind":"pi","status":"active","llm_model":"kimi-2.6","created_at":"2026-12-24T11:30:00Z","updated_at":"2026-12-24T11:30:00Z"}"#
+        let body: String
+        var mime = "application/json"
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/v1/agent/sessions"):
+            let created = Self.lock.withLock { Self.sessionCreated }
+            body = created ? "[\(sessionJSON)]" : "[]"
+        case ("GET", "/api/v1/agent/backends"):
+            body = #"[{"kind":"pi","label":"Pydantic AI","description":"默认","available":true,"reason":"","models":["kimi-2.6"],"default_model":"kimi-2.6","thinking_levels":["off","low","high"]}]"#
+        case ("GET", "/api/v1/contracts/contracts"): body = #"{"items":[]}"#
+        case ("GET", "/api/v1/cases/cases"): body = "[]"
+        case ("GET", _): body = "[]"
+        case ("POST", "/api/v1/agent/sessions"):
+            Self.lock.withLock { Self.sessionCreated = true }
+            body = sessionJSON
+        case ("POST", "/api/v1/agent/sessions/live-1/messages"):
+            let turn = Self.lock.withLock { () -> Int in
+                Self.messageTurns += 1
+                return Self.messageTurns
+            }
+            mime = "text/event-stream"
+            let reply = turn == 1 ? "收到，这是第一轮回复" : "收到，这是第二轮回复"
+            let msgID = 100 + turn
+            body = "data: {\"type\":\"delta\",\"content\":\"\(reply)\"}\n\ndata: {\"type\":\"done\",\"session_id\":\"live-1\",\"message_id\":\(msgID),\"finish_reason\":\"ok\"}\n\n"
+        default:
+            body = "{}"
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 @MainActor
 final class BotAssemblyTests: XCTestCase {
     private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -154,7 +208,11 @@ final class BotAssemblyTests: XCTestCase {
             "FACHUAN_API_BASE_URL": "https://\(host)/api/v1", "FACHUAN_WEB_URL": "https://\(host)",
         ])
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [host == "first.test" ? FirstSendTransport.self : FixtureTransport.self]
+        switch host {
+        case "first.test": config.protocolClasses = [FirstSendTransport.self]
+        case "e2e.test": config.protocolClasses = [LiveChatRoundTripTransport.self]
+        default: config.protocolClasses = [FixtureTransport.self]
+        }
         return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
                         draftStorage: { [directory, key] in
             ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
@@ -780,5 +838,92 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(calls.restore, 0, "fail-closed 启动不得读取钥匙串/恢复会话")
         XCTAssertEqual(calls.login, 0, "fail-closed 启动不得发起登录请求")
         XCTAssertNil(app.makeSecondaryWindowStore())
+    }
+
+    func testMacWindowLiveComposerTypesAndReceivesStreamingReplyFromHomeAndFollowUp() async throws {
+        _ = NSApplication.shared
+        LiveChatRoundTripTransport.reset()
+        let app = model(host: "e2e.test")
+        await app.login(username: "1", password: "")
+        try await waitFor { app.store?.isScopeConfirmed == true }
+        let store = try XCTUnwrap(app.store)
+        XCTAssertTrue(store.messages.isEmpty, "首页应为空态")
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = NSHostingController(rootView: BotTabView(model: app, onWebLogin: {}))
+        let content = try XCTUnwrap(window.contentView)
+
+        func findTextView(in view: NSView) -> NSTextView? {
+            if let tv = view as? NSTextView, tv.isEditable { return tv }
+            for subview in view.subviews {
+                if let found = findTextView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        // 1) 首页居中态找到真实 NSTextView，输入文字并用 ⌘↩ 发送
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return findTextView(in: content) != nil
+        }
+        let homeEditor = try XCTUnwrap(findTextView(in: content))
+        homeEditor.insertText("你好，请核对第一轮", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(store.draft.text, "你好，请核对第一轮")
+        // 给 SwiftUI 一个 runloop tick 刷新 Binding；同时在真实点击/按键前验证按钮已解锁
+        try await Task.sleep(for: .milliseconds(50))
+
+        let cmdReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        homeEditor.keyDown(with: cmdReturn)
+
+        do {
+            try await waitFor {
+                store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第一轮回复" }
+            }
+        } catch {
+            XCTFail("第一轮未收到回复: session=\(store.currentSessionId ?? "nil") err=\(store.errorMessage ?? "nil") draft=\(store.draft.text) msgs=\(store.messages.map { "\($0.role.rawValue):\($0.content):s=\($0.streaming)" })")
+            throw error
+        }
+        XCTAssertEqual(store.currentSessionId, "live-1")
+        XCTAssertTrue(store.draft.text.isEmpty, "首轮发送后草稿应清空")
+
+        // 2) 从首页切换到活跃消息页后，再次在真实 NSTextView 输入并发送第二轮追问
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return findTextView(in: content) != nil
+        }
+        let chatEditor = try XCTUnwrap(findTextView(in: content))
+        chatEditor.insertText("继续核对第二轮", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(store.draft.text, "继续核对第二轮")
+        try await Task.sleep(for: .milliseconds(50))
+        chatEditor.keyDown(with: cmdReturn)
+
+        do {
+            try await waitFor {
+                store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第二轮回复" }
+            }
+        } catch {
+            XCTFail("第二轮未收到回复: session=\(store.currentSessionId ?? "nil") err=\(store.errorMessage ?? "nil") draft=\(store.draft.text) msgs=\(store.messages.map { "\($0.role.rawValue):\($0.content):s=\($0.streaming)" })")
+            throw error
+        }
+        XCTAssertEqual(store.messages.filter { $0.role == .assistant }.count, 2)
+        await app.logout()
     }
 }
