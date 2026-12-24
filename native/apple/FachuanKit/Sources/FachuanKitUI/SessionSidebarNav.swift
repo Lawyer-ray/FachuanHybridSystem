@@ -2,6 +2,13 @@
 import SwiftUI
 import FachuanKit
 
+/// 侧栏主导航激活态（macOS 在右侧画布直接切换「对话 / 任务中心 / 技能」）。
+public enum SessionSidebarSection: Equatable, Sendable {
+    case chat
+    case taskCenter
+    case skills
+}
+
 struct SessionSidebarNav: View {
     let selectedScope: SessionScope
     let scopeChipTitle: String
@@ -10,6 +17,7 @@ struct SessionSidebarNav: View {
     let pendingCount: Int
     let runningCount: Int
     let skillsCount: Int
+    var activeSection: SessionSidebarSection = .chat
     let isDebouncingQuery: Bool
     @Binding var query: String
     var searchFocused: FocusState<Bool>.Binding
@@ -163,15 +171,16 @@ struct SessionSidebarNav: View {
 
     private func taskCenterNavRow(action: @escaping () -> Void) -> some View {
         let totalActive = pendingCount + runningCount
+        let isSelected = activeSection == .taskCenter
         return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: "tray")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .foregroundStyle(isSelected ? FachuanColor.foreground : FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text("任务中心")
-                    .fachuanFont(.small)
+                    .fachuanFont(.small, weight: isSelected ? .medium : .regular)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -195,6 +204,7 @@ struct SessionSidebarNav: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
+            isSelected: isSelected,
             isHovered: hoveredNav == .taskCenter,
             cornerRadius: FachuanRadius.card
         ))
@@ -207,15 +217,16 @@ struct SessionSidebarNav: View {
     }
 
     private func skillsNavRow(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let isSelected = activeSection == .skills
+        return Button(action: action) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .foregroundStyle(isSelected ? FachuanColor.foreground : FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
                 Text("技能")
-                    .fachuanFont(.small)
+                    .fachuanFont(.small, weight: isSelected ? .medium : .regular)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -232,6 +243,7 @@ struct SessionSidebarNav: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
+            isSelected: isSelected,
             isHovered: hoveredNav == .skills,
             cornerRadius: FachuanRadius.card
         ))

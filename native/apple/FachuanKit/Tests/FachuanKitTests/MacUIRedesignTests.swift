@@ -101,4 +101,13 @@ final class MacUIRedesignTests: XCTestCase {
             "12月24日 星期四 · 法律工作台"
         )
     }
+
+    func testSkillDisplayTitleHumanizesBuiltinSlugsAndPreservesCustomTitles() {
+        let builtin = SkillOut(key: "b:1", name: "deadline-queries", title: "deadline-queries", description: "", scope: "builtin", source: "builtin")
+        XCTAssertEqual(SkillDrawerSheet.displayTitle(for: builtin), "期限与排期查询")
+        XCTAssertEqual(SkillDrawerSheet.displayIcon(for: builtin), "calendar.badge.clock")
+
+        let custom = SkillOut(key: "u:1", name: "contract-audit", title: "并购合同风控审查", description: "", scope: "lawyer", source: "user")
+        XCTAssertEqual(SkillDrawerSheet.displayTitle(for: custom), "并购合同风控审查")
+    }
 }

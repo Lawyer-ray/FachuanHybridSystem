@@ -180,6 +180,7 @@ public struct BotChatView: View {
     @State private var importerOwner: DraftOwner?
     @State private var showFolderSheet = false
     @State private var showSkillDrawer = false
+    @State private var activeDetailSection: SessionSidebarSection = .chat
     /// 附件被拒的原因（不支持的格式 / 超限）——静默 `continue` 会让律师以为自己选上了
     @State private var attachmentNotice: String?
     #if os(macOS)
@@ -643,6 +644,7 @@ public struct BotChatView: View {
 
     private var bodyWithPrimarySheets: some View {
         bodyWithLayoutChrome
+            #if os(iOS)
             .sheet(isPresented: $showTaskCenter) {
                 TaskCenterView(
                     tasks: taskCenterTasks,
@@ -668,6 +670,7 @@ public struct BotChatView: View {
                 )
                 .frame(minWidth: 460, minHeight: 460)
             }
+            #endif
             .sheet(isPresented: $showFind) {
                 SessionFindSheet(
                     messages: messages,
@@ -793,6 +796,11 @@ public struct BotChatView: View {
                 }
             }
             .onChange(of: currentSessionId) { _, id in
+                #if os(macOS)
+                if activeDetailSection != .chat {
+                    activeDetailSection = .chat
+                }
+                #endif
                 workspace.switchSession(id ?? "local")
                 workspaceBodyState = .missing
                 workspaceCitation = nil
@@ -893,7 +901,7 @@ public struct BotChatView: View {
                                                              windowToken: windowToken,
                                                              isActive: isActive,
                                                              allowUntargeted: true) else { return }
-                showTaskCenter = true
+                openTaskCenterView()
             }
             .sheet(item: $review) { snapshot in
                 SendReview(snapshot: snapshot, recovering: recovering, canRecover: input.draft.isEmpty) {
@@ -901,11 +909,13 @@ public struct BotChatView: View {
                     else { input.confirm(snapshot) }
                 }
             }
+            #if os(iOS)
             .sheet(isPresented: $showSkillDrawer) {
                 SkillDrawerSheet(skills: skills) { key, enabled in
                     onToggleSkill?(key, enabled)
                 }
             }
+            #endif
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
@@ -1001,7 +1011,7 @@ public struct BotChatView: View {
     private func consumeTaskCenterTrigger(_ trigger: UUID?) {
         guard let trigger, trigger != lastHandledTaskCenterTrigger else { return }
         lastHandledTaskCenterTrigger = trigger
-        showTaskCenter = true
+        openTaskCenterView()
     }
 
     /// C5：按可信文件锚点重新打开成果区原件页，不猜路径、不信任本地状态。
@@ -1116,20 +1126,51 @@ public struct BotChatView: View {
         )
     }
 
+    private func openTaskCenterView() {
+        #if os(macOS)
+        activeDetailSection = .taskCenter
+        #else
+        showTaskCenter = true
+        #endif
+    }
+
+    private func openSkillsView() {
+        #if os(macOS)
+        activeDetailSection = .skills
+        #else
+        showSkillDrawer = true
+        #endif
+    }
+
     private var sessionListView: some View {
         SessionListView(
             sessions: sessions, scopeOptions: scopeOptions,
-            currentSessionId: currentSessionId, userName: userName,
+            currentSessionId: activeDetailSection == .chat ? currentSessionId : nil, userName: userName,
             selectedScope: selectedScope,
-            onSelect: { id in showSessions = false; onSelectSession(id) },
-            onNewSession: { scope in showSessions = false; onNewSession(scope) },
+            onSelect: { id in
+                showSessions = false
+                activeDetailSection = .chat
+                onSelectSession(id)
+            },
+            onNewSession: { scope in
+                showSessions = false
+                activeDetailSection = .chat
+                onNewSession(scope)
+            },
             onDelete: onDeleteSession,
             onRename: onRenameSession,
             onLogout: onLogout,
-            onSelectScope: { scope in showSessions = false; onSelectScope?(scope) },
+            onSelectScope: { scope in
+                showSessions = false
+                activeDetailSection = .chat
+                onSelectScope?(scope)
+            },
             pendingSessionIds: pendingSessionIds,
             runningSessionIds: runningSessionIds,
-            onOpenTaskCenter: { showSessions = false; showTaskCenter = true },
+            onOpenTaskCenter: {
+                showSessions = false
+                openTaskCenterView()
+            },
             onLoadFolder: onLoadFolder,
             accountKey: accountKey,
             windowToken: windowToken,
@@ -1143,7 +1184,8 @@ public struct BotChatView: View {
             onOpenSkills: {
                 showSessions = false
                 handleManageSkills()
-            }
+            },
+            activeSection: activeDetailSection
         )
     }
 
@@ -1196,7 +1238,7 @@ public struct BotChatView: View {
                                 }
                         })
                 } detail: {
-                    chatContent
+                    macOSDetailPane
                         .frame(minWidth: layoutPolicy.chatMinimumWidth, maxWidth: .infinity)
                         // 系统 inspector：可拖拽列宽、随系统分栏渲染，取代手写 HStack + 1pt 分隔线 + 固定 frame。
                         .inspector(isPresented: dockedInspectorBinding) {
@@ -1211,7 +1253,7 @@ public struct BotChatView: View {
             } else {
                 // B1：小 Mac / iPad 分屏自动收侧栏，聊天优先；侧栏从工具栏按钮以 sheet 打开。
                 NavigationStack {
-                    chatContent
+                    macOSDetailPane
                         .toolbar {
                             ToolbarItem(placement: .navigation) {
                                 Button { showSessions = true } label: { Image(systemName: "list.bullet") }
@@ -1619,9 +1661,53 @@ public struct BotChatView: View {
         if let onManageSkills {
             onManageSkills()
         } else {
-            showSkillDrawer = true
+            openSkillsView()
         }
     }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var macOSDetailPane: some View {
+        switch activeDetailSection {
+        case .chat:
+            chatContent
+        case .skills:
+            SkillDrawerSheet(
+                skills: skills,
+                isEmbedded: true,
+                onClose: { activeDetailSection = .chat }
+            ) { key, enabled in
+                onToggleSkill?(key, enabled)
+            }
+            .onExitCommand { activeDetailSection = .chat }
+        case .taskCenter:
+            TaskCenterView(
+                tasks: taskCenterTasks,
+                pendingEntries: Array(approvalEntries.values) + Array(questionEntries.values),
+                backgroundById: taskCenterBackgroundById,
+                synthesisJobs: taskCenterSynthesisJobs,
+                sessionScopes: taskCenterSessionScopes,
+                onOpenSession: { id in
+                    activeDetailSection = .chat
+                    onSelectSession(id)
+                },
+                onResync: { onTaskCenterResync?() },
+                isResyncing: taskCenterIsResyncing,
+                onCancelTask: onTaskCenterCancel,
+                wechatIntakeRecords: wechatIntakeRecords,
+                wechatIntakeTotal: wechatIntakeTotal,
+                onAskAboutIntake: onAskAboutIntake.map { handler in
+                    { record in activeDetailSection = .chat; handler(record) }
+                },
+                onOpenIntakeInWeb: onOpenIntakeInWeb.map { handler in
+                    { record in activeDetailSection = .chat; handler(record) }
+                },
+                onClose: { activeDetailSection = .chat }
+            )
+            .onExitCommand { activeDetailSection = .chat }
+        }
+    }
+    #endif
 
     private var queuedSteerBar: some View {
         HStack(spacing: FachuanSpacing.xs) {

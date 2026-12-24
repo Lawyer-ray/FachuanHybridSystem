@@ -39,6 +39,8 @@ public struct SessionListView: View {
     /// 技能数量与技能中心入口（可选；侧栏主导航栏按需展示）。
     public let skillsCount: Int
     public let onOpenSkills: (() -> Void)?
+    /// 当前右侧画布激活区域（对话 / 任务中心 / 技能），用于高亮侧栏主导航入口。
+    public let activeSection: SessionSidebarSection
 
     @Environment(\.sessionCommandContext) private var commandContext
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -99,7 +101,8 @@ public struct SessionListView: View {
         onNetworkRecheck: (() -> Void)? = nil,
         onNetworkDismiss: (() -> Void)? = nil,
         skillsCount: Int = 0,
-        onOpenSkills: (() -> Void)? = nil
+        onOpenSkills: (() -> Void)? = nil,
+        activeSection: SessionSidebarSection = .chat
     ) {
         self.sessions = sessions
         self.scopeOptions = scopeOptions
@@ -126,6 +129,7 @@ public struct SessionListView: View {
         self.onNetworkDismiss = onNetworkDismiss
         self.skillsCount = skillsCount
         self.onOpenSkills = onOpenSkills
+        self.activeSection = activeSection
     }
 
     // MARK: - 窗口上下文 / 本机偏好
@@ -298,6 +302,7 @@ public struct SessionListView: View {
                 pendingCount: effectivePendingSessionIds.count,
                 runningCount: effectiveRunningSessionIds.count,
                 skillsCount: skillsCount,
+                activeSection: activeSection,
                 isDebouncingQuery: isDebouncingQuery,
                 query: $query,
                 searchFocused: $searchFocused,

@@ -23,6 +23,8 @@ public struct TaskCenterView: View {
     public let wechatIntakeTotal: Int?
     public let onAskAboutIntake: ((WeChatIntakeRecord) -> Void)?
     public let onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)?
+    /// 内嵌在 macOS 右侧画布时的返回对话回调（nil = 独立弹窗模式）。
+    public let onClose: (() -> Void)?
 
     @State private var category: TaskCenterCategory = .pending
     @State private var selectedCaseId: Int?
@@ -46,7 +48,8 @@ public struct TaskCenterView: View {
         wechatIntakeRecords: [WeChatIntakeRecord] = [],
         wechatIntakeTotal: Int? = nil,
         onAskAboutIntake: ((WeChatIntakeRecord) -> Void)? = nil,
-        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil
+        onOpenIntakeInWeb: ((WeChatIntakeRecord) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         self.tasks = tasks
         self.pendingEntries = pendingEntries
@@ -61,6 +64,7 @@ public struct TaskCenterView: View {
         self.wechatIntakeTotal = wechatIntakeTotal
         self.onAskAboutIntake = onAskAboutIntake
         self.onOpenIntakeInWeb = onOpenIntakeInWeb
+        self.onClose = onClose
     }
 
     private var model: TaskCenterModel {
@@ -146,6 +150,21 @@ public struct TaskCenterView: View {
                 .disabled(isResyncing)
                 .accessibilityLabel(isResyncing ? "同步中" : "重新同步")
                 .accessibilityIdentifier("taskCenter.resync")
+
+                if let onClose {
+                    Button(action: onClose) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.left")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .accessibilityHidden(true)
+                            Text("返回对话")
+                                .fachuanFont(.small, weight: .medium)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("返回当前对话（Esc）")
+                }
             }
 
             HStack(spacing: FachuanSpacing.sm) {
