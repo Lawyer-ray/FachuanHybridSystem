@@ -3,8 +3,9 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="DropTargetGrid" AllowDrop="True" DragOver="DropTarget_DragOver"
-          DragLeave="DropTarget_DragLeave" Drop="DropTarget_Drop">
+          DragLeave="DropTarget_DragLeave" Drop="DropTarget_Drop" Background="Transparent">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
@@ -19,27 +20,72 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Grid.Column="0" x:Name="SessionTitle" Text="新会话" FontSize="13" FontWeight="SemiBold"
-                           Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                           Foreground="{ThemeResource FachuanForeground}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           AutomationProperties.HeadingLevel="Level1" />
                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Button x:Name="MessageSearchOpenButton" FontSize="11" Padding="6,4" Click="MessageSearchOpenButton_Click"
+                            ToolTipService.ToolTip="搜索已加载消息（Ctrl+Shift+F）" AutomationProperties.Name="搜索已加载消息"
+                            AutomationProperties.AcceleratorKey="Ctrl+Shift+F">
+                        <FontIcon Glyph="&#xE721;" FontSize="12" />
+                    </Button>
                     <Button x:Name="ReloadButton" FontSize="11" Padding="6,4" Click="ReloadButton_Click"
-                            ToolTipService.ToolTip="重新加载当前会话" AutomationProperties.Name="重新加载当前会话">
+                            ToolTipService.ToolTip="重新加载当前会话（Ctrl+R）" AutomationProperties.Name="重新加载当前会话"
+                            AutomationProperties.AcceleratorKey="Ctrl+R">
                         <FontIcon Glyph="&#xE72C;" FontSize="12" />
                     </Button>
                 </StackPanel>
             </Grid>
         </Border>
 
+        <!-- In-conversation message search bar (Ctrl+Shift+F); searches only loaded messages. -->
+        <Border Grid.Row="1" x:Name="MessageSearchBar" Visibility="Collapsed" Padding="12,6"
+                BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,0,0,1"
+                Background="{ThemeResource FachuanAcrylicHeader}" KeyDown="MessageSearchBar_KeyDown">
+            <Grid ColumnSpacing="6" MaxWidth="860" HorizontalAlignment="Stretch">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox Grid.Column="0" x:Name="MessageSearchBox" FontSize="12"
+                         PlaceholderText="搜索已加载消息（Enter 下一处 / Shift+Enter 上一处 / Esc 关闭）"
+                         TextChanged="MessageSearchBox_TextChanged" KeyDown="MessageSearchBox_KeyDown"
+                         TextCompositionStarted="MessageSearchBox_TextCompositionStarted"
+                         TextCompositionEnded="MessageSearchBox_TextCompositionEnded"
+                         LostFocus="MessageSearchBox_LostFocus"
+                         AutomationProperties.Name="搜索已加载消息"
+                         AutomationProperties.AcceleratorKey="Ctrl+Shift+F"
+                         ToolTipService.ToolTip="搜索已加载消息（Ctrl+Shift+F）" />
+                <TextBlock Grid.Column="1" x:Name="MessageSearchCount" FontSize="11"
+                           Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="260" />
+                <Button Grid.Column="2" x:Name="MessageSearchPrevButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchPrevButton_Click" ToolTipService.ToolTip="上一处（Shift+Enter）"
+                        AutomationProperties.Name="上一处">
+                    <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                </Button>
+                <Button Grid.Column="3" x:Name="MessageSearchNextButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchNextButton_Click" ToolTipService.ToolTip="下一处（Enter）"
+                        AutomationProperties.Name="下一处">
+                    <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                </Button>
+                <Button Grid.Column="4" x:Name="MessageSearchCloseButton" FontSize="11" Padding="6,4"
+                        Click="MessageSearchCloseButton_Click" ToolTipService.ToolTip="关闭搜索（Esc）"
+                        AutomationProperties.Name="关闭搜索">
+                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                </Button>
+            </Grid>
+        </Border>
+
         <!-- Messages -->
-        <Grid Grid.Row="1">
-            <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged">
-                <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center">
-                    <StackPanel.ChildrenTransitions>
-                        <TransitionCollection>
-                            <EntranceThemeTransition FromHorizontalOffset="0" FromVerticalOffset="14" IsStaggeringEnabled="False" />
-                            <RepositionThemeTransition />
-                        </TransitionCollection>
-                    </StackPanel.ChildrenTransitions>
-                </StackPanel>
+        <Grid Grid.Row="2">
+            <ScrollViewer x:Name="MessageScroller" VerticalScrollBarVisibility="Auto" ViewChanged="MessageScroller_ViewChanged"
+                          IsTabStop="True" IsVerticalScrollChainingEnabled="True"
+                          AutomationProperties.Name="消息列表"
+                          AutomationProperties.LandmarkType="Main">
+                <StackPanel x:Name="MessagePanel" Padding="16,12,16,16" Spacing="14" MaxWidth="860" HorizontalAlignment="Center" />
             </ScrollViewer>
 
             <!-- Floating jump-to-bottom pill -->
@@ -53,11 +99,15 @@
         </Grid>
 
         <!-- Composer -->
-        <Border Grid.Row="2" Padding="16,10,16,12" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0"
+        <Border Grid.Row="3" Padding="16,10,16,12" BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="0,1,0,0"
                 Background="{ThemeResource FachuanAcrylicHeader}">
             <StackPanel MaxWidth="860" HorizontalAlignment="Stretch" Spacing="6">
                 <InfoBar x:Name="ErrorBanner" IsOpen="False" Severity="Error" IsClosable="True"
-                         Title="出错了" Message="" CloseButtonClick="DismissError_Click" />
+                         Title="出错了" Message="" CloseButtonClick="DismissError_Click">
+                    <InfoBar.ActionButton>
+                        <Button x:Name="ErrorActionButton" Click="ErrorActionButton_Click" Visibility="Collapsed" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
 
                 <!-- Pending attachments bar -->
                 <ScrollViewer x:Name="AttachmentScroller" Visibility="Collapsed"
@@ -73,14 +123,18 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <TextBox Grid.Row="0" x:Name="ComposerBox" AcceptsReturn="True" TextWrapping="Wrap"
-                                 PlaceholderText="发消息给法穿 Bot…（Ctrl+Enter 发送 / 流式时 Ctrl+Enter 插话，支持拖拽文件或粘贴图片）"
+                                 PlaceholderText="发消息给法穿 Bot…"
                                  BorderThickness="0" Background="Transparent"
                                  MinHeight="52" MaxHeight="180"
                                  PreviewKeyDown="ComposerBox_PreviewKeyDown"
                                  KeyDown="ComposerBox_KeyDown"
                                  TextChanged="ComposerBox_TextChanged"
-                                 AutomationProperties.Name="消息输入框" />
-                        <Grid Grid.Row="1" Margin="0,4,0,0">
+                                 TextCompositionStarted="ComposerBox_TextCompositionStarted"
+                                 TextCompositionEnded="ComposerBox_TextCompositionEnded"
+                                 LostFocus="ComposerBox_LostFocus"
+                                 AutomationProperties.Name="消息输入框"
+                                 AutomationProperties.HelpText="Ctrl+Enter 发送，流式回复期间 Ctrl+Enter 插话" />
+                        <Grid Grid.Row="1" x:Name="ComposerActionsGrid" Margin="0,4,0,0">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
@@ -89,27 +143,33 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
                             <Button Grid.Column="0" x:Name="AttachButton" Padding="6,4" VerticalAlignment="Center"
                                     Background="Transparent" BorderThickness="0" Foreground="{ThemeResource FachuanMutedForeground}"
-                                    Click="AttachButton_Click" ToolTipService.ToolTip="上传附件（或直接拖入文件）"
-                                    AutomationProperties.Name="上传附件">
+                                    Click="AttachButton_Click" ToolTipService.ToolTip="添加附件（PDF/Word/图片，单件 ≤20 MB，或直接拖入文件）"
+                                    AutomationProperties.Name="添加附件">
                                 <FontIcon Glyph="&#xE723;" FontSize="13" />
                             </Button>
 
-                            <Button Grid.Column="1" x:Name="CompactButton" Content="压缩上下文" FontSize="11" Padding="6,2"
+                            <Button Grid.Column="1" x:Name="CompactButton" FontSize="11" Padding="6,2"
                                     VerticalAlignment="Center" Background="Transparent" BorderThickness="0"
                                     Foreground="{ThemeResource FachuanMutedForeground}"
                                     Click="CompactButton_Click" ToolTipService.ToolTip="压缩当前会话上下文"
-                                    AutomationProperties.Name="压缩上下文" />
+                                    AutomationProperties.Name="压缩上下文">
+                                <StackPanel Orientation="Horizontal" Spacing="4">
+                                    <FontIcon x:Name="CompactButtonIcon" Glyph="&#xE70E;" FontSize="13"
+                                              Visibility="Collapsed" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="CompactButtonText" Text="压缩上下文" FontSize="11" />
+                                </StackPanel>
+                            </Button>
 
                             <DropDownButton Grid.Column="2" x:Name="AgentDropDown" FontSize="11" Padding="8,4" Margin="4,0,0,0"
                                             VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
                                             ToolTipService.ToolTip="选择 Agent" AutomationProperties.Name="选择 Agent">
                                 <DropDownButton.Content>
-                                    <TextBlock x:Name="AgentDropDownText" FontSize="11" Text="Agent" />
+                                    <TextBlock x:Name="AgentDropDownText" FontSize="11" Text="Agent"
+                                               MaxWidth="92" TextTrimming="CharacterEllipsis" />
                                 </DropDownButton.Content>
                             </DropDownButton>
 
@@ -117,7 +177,8 @@
                                             VerticalAlignment="Center" CornerRadius="6" Background="Transparent" BorderThickness="0"
                                             ToolTipService.ToolTip="选择模型" AutomationProperties.Name="选择模型">
                                 <DropDownButton.Content>
-                                    <TextBlock x:Name="ModelDropDownText" FontSize="11" Text="默认模型" />
+                                    <TextBlock x:Name="ModelDropDownText" FontSize="11" Text="默认模型"
+                                               MaxWidth="124" TextTrimming="CharacterEllipsis" />
                                 </DropDownButton.Content>
                             </DropDownButton>
 
@@ -127,31 +188,47 @@
                                 <DropDownButton.Content>
                                     <StackPanel Orientation="Horizontal" Spacing="4">
                                         <FontIcon Glyph="&#xE82F;" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="ThinkingDropDownText" FontSize="11" Text="默认" />
+                                        <TextBlock x:Name="ThinkingDropDownText" FontSize="11" Text="默认"
+                                                   MaxWidth="78" TextTrimming="CharacterEllipsis" />
                                     </StackPanel>
                                 </DropDownButton.Content>
                             </DropDownButton>
 
-                            <TextBlock Grid.Column="6" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
-                                       VerticalAlignment="Center" Margin="0,0,8,0" />
-                            <Button Grid.Column="7" x:Name="SendButton" Height="32" MinWidth="68" VerticalAlignment="Center"
+                            <Button Grid.Column="6" x:Name="SendButton" MinHeight="32" MinWidth="68" VerticalAlignment="Center"
                                     Style="{StaticResource AccentButtonStyle}" CornerRadius="8" Click="SendButton_Click" Content="发送"
-                                    AutomationProperties.Name="发送或停止" />
+                                    ToolTipService.ToolTip="发送（Ctrl+Enter）" AutomationProperties.Name="发送"
+                                    AutomationProperties.AcceleratorKey="Ctrl+Enter" />
                         </Grid>
                     </Grid>
                 </Border>
-                <TextBlock x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}" />
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" x:Name="StatusLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                    <Button Grid.Column="1" x:Name="PendingEntryButton" Visibility="Collapsed" FontSize="11" Padding="8,2"
+                            VerticalAlignment="Center" Click="PendingEntryButton_Click"
+                            ToolTipService.ToolTip="重新打开已稍后处理的审批或问题" />
+                    <TextBlock Grid.Column="2" x:Name="ContextLabel" FontSize="11" Foreground="{ThemeResource FachuanMutedForeground}"
+                               VerticalAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                               MaxWidth="320" HorizontalAlignment="Right" />
+                </Grid>
             </StackPanel>
         </Border>
 
         <!-- Drag-and-drop overlay -->
-        <Border x:Name="DropOverlay" Grid.RowSpan="3" Visibility="Collapsed"
+        <Border x:Name="DropOverlay" Grid.RowSpan="4" Visibility="Collapsed"
                 Background="{ThemeResource FachuanAcrylic}" BorderBrush="{ThemeResource FachuanBlueFg}"
                 BorderThickness="2" CornerRadius="12" Margin="16" IsHitTestVisible="False">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8">
                 <FontIcon Glyph="&#xE898;" FontSize="32" Foreground="{ThemeResource FachuanBlueFg}" />
                 <TextBlock Text="松开鼠标即可上传为当前会话附件" FontSize="14" FontWeight="SemiBold"
                            Foreground="{ThemeResource FachuanForeground}" />
+                <TextBlock Text="支持 PDF / Word / 图片，单件 ≤20 MB" FontSize="12"
+                           Foreground="{ThemeResource FachuanMutedForeground}" HorizontalAlignment="Center" />
             </StackPanel>
         </Border>
     </Grid>

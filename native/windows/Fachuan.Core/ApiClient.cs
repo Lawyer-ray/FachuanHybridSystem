@@ -152,11 +152,20 @@ public sealed class ApiClient : IDisposable
     {
         try
         {
-            return await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+            // ResponseContentRead (not HeadersRead): HttpClient.Timeout must also cover reading the
+            // JSON/upload response body, otherwise a backend that stalls after headers hangs a store
+            // call forever with its state flag stuck (e.g. IsSubmitting / IsLoadingHistory).
+            return await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (ObjectDisposedException)
+        {
+            // HttpClient disposed while in flight (logout/close): surface as a FachuanException so
+            // store callers' catch(FachuanException) paths handle it instead of faulting.
+            throw FachuanException.Cancelled();
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
         {
@@ -184,6 +193,9 @@ public sealed class ApiClient : IDisposable
         foreach (var ch in filename)
         {
             if (ch == '\r' || ch == '\n' || ch == '"' || ch == '\\' || ch == '/') sb.Append('_');
+            // Control and Unicode format characters (bidi overrides like U+202E, zero-width) are
+            // not visible but can disguise the extension ("合同\u202Egnp.exe"); drop them.
+            else if (char.IsControl(ch) || System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format) continue;
             else sb.Append(ch);
         }
         var result = sb.ToString().Trim();

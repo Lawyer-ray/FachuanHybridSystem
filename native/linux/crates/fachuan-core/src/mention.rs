@@ -93,6 +93,14 @@ fn utf16_slice(units: &[u16], start: usize, end: usize) -> String {
 }
 
 impl Mention {
+    /// 上下键移动 `@` 候选高亮的下一位置：在 `len` 个候选间按 `delta` 循环回绕（UX-110c）。
+    pub fn next_highlight(current: usize, len: usize, delta: isize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        (current as isize + delta).rem_euclid(len as isize) as usize
+    }
+
     /// 把查询结果归类为菜单状态；离线/无权限优先于「空结果」。
     pub fn menu_status(
         candidates: &[MentionCandidate],
@@ -508,5 +516,13 @@ mod tests {
             ordered.iter().map(|c| c.kind.clone()).collect::<Vec<_>>(),
             vec!["document".to_string(), "case".to_string(), "contract".to_string()]
         );
+    }
+
+    #[test]
+    fn next_highlight_wraps_within_bounds() {
+        assert_eq!(Mention::next_highlight(0, 3, 1), 1);
+        assert_eq!(Mention::next_highlight(2, 3, 1), 0);
+        assert_eq!(Mention::next_highlight(0, 3, -1), 2);
+        assert_eq!(Mention::next_highlight(5, 0, 1), 0);
     }
 }

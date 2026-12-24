@@ -162,3 +162,19 @@ pub fn save(account: &str, state: &SessionLocalState) {
         let _ = std::fs::write(path, text);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 撤销 = 再 toggle 一次：两次切换后必须回到初始偏好。
+    #[test]
+    fn toggle_pinned_twice_restores() {
+        let mut state = SessionLocalState::default();
+        assert!(!state.is_pinned("session-1"));
+        assert!(state.toggle_pinned("session-1"));
+        assert!(state.is_pinned("session-1"));
+        assert!(!state.toggle_pinned("session-1"));
+        assert_eq!(state, SessionLocalState::default());
+    }
+}

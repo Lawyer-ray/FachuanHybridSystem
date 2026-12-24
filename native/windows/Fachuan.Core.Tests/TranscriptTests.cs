@@ -92,6 +92,23 @@ public class TranscriptTests
     }
 
     [Fact]
+    public void AppendAttachmentBlockDropsBidiAndControlCharactersFromName()
+    {
+        var message = Transcript.AppendAttachmentBlock("请看", "合同\u202Egnp.exe\u0007", "att-b");
+        Assert.True(message.IndexOf('\u202E') < 0);
+        Assert.True(message.IndexOf('\u0007') < 0);
+        Assert.Contains("合同gnp.exe", message);
+        // Round-trip: the parsed attachment name carries the sanitized text, not the raw bidi char.
+        var bubble = Transcript.UserBubble("u1", message);
+        Assert.Contains("合同gnp.exe", bubble.AttachmentNames);
+        Assert.All(bubble.AttachmentNames, n => Assert.True(n.IndexOf('\u202E') < 0));
+        // Historical/inbound block (as echoed by the server from an older build) is sanitized too.
+        var legacy = Transcript.UserBubble("u2", "[已上传附件：合同\u202Egnp.exe\u0007 (attachment_id=att-old)]");
+        Assert.Contains("合同gnp.exe", legacy.AttachmentNames);
+        Assert.All(legacy.AttachmentNames, n => Assert.True(n.IndexOf('\u202E') < 0 && n.IndexOf('\u0007') < 0));
+    }
+
+    [Fact]
     public void AppendAttachmentBlockAloneReturnsJustTheBlock()
     {
         var message = Transcript.AppendAttachmentBlock("   ", "虚构.txt", "att-2");
@@ -191,5 +208,27 @@ public class TranscriptTests
         Assert.Equal("旧", merged[0].Name);
         Assert.Equal("二新", merged[1].Name);
         Assert.Equal("三", merged[2].Name);
+    }
+
+    [Fact]
+    public void MalformedSubpathTail_RefAndQuote_ReturnNoneNotThrow()
+    {
+        // A bare `, subpath="` tail (no value, no closing quote) used to slice [len..^1] with an
+        // inverted range and throw ArgumentOutOfRangeException; Rust strip_prefix?.strip_suffix?
+        // returns None, so the line must simply not parse as a ref/quote.
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\")]\n正文").Refs);
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用选段：\"abc\" (case_id=1, subpath=\")]\n正文").Refs);
+        // Legit shapes still parse.
+        Assert.Equal("a", Assert.Single(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\"a\")]").Refs).Subpath);
+        Assert.Empty(Transcript.SplitRefBlocks("[已引用文件：x (case_id=1, subpath=\"\")]").Refs);
+    }
+
+    [Fact]
+    public void HistoryWithMalformedSubpathLine_DoesNotThrow()
+    {
+        // A transcript containing the malformed line must load whole (the bad line stays as text).
+        var bubble = Transcript.UserBubble("u1", "正文\n[已引用文件：x (case_id=1, subpath=\")]\n后续");
+        Assert.Empty(bubble.Refs);
+        Assert.Contains("后续", bubble.Content);
     }
 }

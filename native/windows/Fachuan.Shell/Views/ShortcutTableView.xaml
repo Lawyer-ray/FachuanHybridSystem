@@ -1,0 +1,48 @@
+<UserControl
+    x:Class="Fachuan.Shell.Views.ShortcutTableView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:svc="using:Fachuan.Shell.Services">
+    <Grid RowSpacing="6" MinWidth="380">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="12" Padding="12,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="132" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <TextBlock Text="快捷键" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
+            <TextBlock Grid.Column="1" Text="操作" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
+        </Grid>
+        <ListView x:Name="List" Grid.Row="1" SelectionMode="None" IsItemClickEnabled="False"
+                  MaxHeight="420" Padding="0,0,8,0" AutomationProperties.Name="快捷键列表"
+                  ContainerContentChanging="List_ContainerContentChanging">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="MinHeight" Value="34" />
+                    <Setter Property="Padding" Value="4,0" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="svc:ShortcutDescriptor">
+                    <Grid ColumnSpacing="16" Padding="0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="116" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border Background="{ThemeResource FachuanMuted}" CornerRadius="4" Padding="6,2"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                            <TextBlock Text="{x:Bind Gesture}" FontSize="12" FontFamily="Consolas"
+                                       Foreground="{ThemeResource FachuanForeground}" />
+                        </Border>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Description}" FontSize="13"
+                                   TextWrapping="Wrap" VerticalAlignment="Center" />
+                    </Grid>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
+</UserControl>

@@ -209,7 +209,8 @@ impl APIClient {
             if status.as_u16() == 401 {
                 if attempt == 0 {
                     let refreshed = self.token_store.refresh_tokens().await?;
-                    access = Some(refreshed.access);
+                    // `TokenPair` 有 `Drop`（清零字段），只能 clone 不能移出。
+                    access = Some(refreshed.access.clone());
                     continue;
                 }
                 return Err(FachuanError::Unauthorized);
@@ -265,7 +266,8 @@ impl APIClient {
             if status.as_u16() == 401 {
                 if attempt == 0 {
                     let refreshed = self.token_store.refresh_tokens().await?;
-                    access = Some(refreshed.access);
+                    // `TokenPair` 有 `Drop`（清零字段），只能 clone 不能移出。
+                    access = Some(refreshed.access.clone());
                     continue;
                 }
                 return Err(FachuanError::Unauthorized);

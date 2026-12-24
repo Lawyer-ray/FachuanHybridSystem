@@ -34,11 +34,20 @@ public sealed class CopilotStore : IDisposable
     private readonly DraftStorage _drafts;
     private readonly object _lock = new();
     private readonly SynchronizationContext? _sync;
-    private CancellationTokenSource? _streamCts;
+    private CancellationTokenSource? _streamCts; // Volatile.Read/Write + _lock
+
+    /// <summary>Raised when a stream pump hits an unexpected exception (logged by the Shell).</summary>
+    public event Action<Exception>? PumpFaulted;
     private long _streamGeneration;
-    private int _tickPending;
+    // Bit flags drained in one atomic Exchange by the 33ms timer: splitting "StreamTick pending"
+    // and "rows dirty" into two ints left a window where a tool event arriving between the two
+    // exchanges saw _tickPending==1 (no timer re-arm) while the callback then cleared it, so the
+    // row refresh waited for the next event. One word + Or() closes that window.
+    private const int TickFlag = 1, RowsFlag = 2;
+    private int _tickFlags;
     private System.Threading.Timer? _tickTimer;
-    private long _sessionsRequest;
+    private long _sessionsQuietRequest;
+    private long _sessionsEpoch; // explicit Load + local Rename/Delete; guards against stale snapshots
     private long _historyRequest;
 
     public event Action<StoreEvent>? Changed;
@@ -52,22 +61,31 @@ public sealed class CopilotStore : IDisposable
         DraftText = _drafts.Get(null);
         _tickTimer = new System.Threading.Timer(_ =>
         {
-            if (Interlocked.Exchange(ref _tickPending, 0) != 0)
-            {
-                Raise(StoreEvent.StreamTick);
-            }
+            if (_disposed) return;
+            // Drain both flags in one atomic exchange; a producer that Or()s after this sees 0 and
+            // re-arms the timer, so no wakeup can be lost.
+            var flags = Interlocked.Exchange(ref _tickFlags, 0);
+            if (_disposed) return; // Dispose raced the drain: never raise after dispose
+            // Tool rows first (full Messages refresh), then the streaming bubble tick, so the
+            // FIFO UI dispatch rebuilds rows before patching the bubble on the same frame.
+            if ((flags & RowsFlag) != 0) Raise(StoreEvent.Messages);
+            if ((flags & TickFlag) != 0) Raise(StoreEvent.StreamTick);
         }, null, Timeout.Infinite, Timeout.Infinite);
     }
 
     /// <summary>
-    /// Coalesce streaming updates: at most one StreamTick per 33ms (30fps), matching the macOS
-    /// RunRegistry 33ms flush. The last delta always flushes because the timer fires after it.
+    /// Coalesce streaming updates and tool-row refreshes: at most one tick per 33ms (30fps),
+    /// matching the macOS RunRegistry 33ms flush. The last delta/tool row always flushes because
+    /// the timer fires after it.
     /// </summary>
     private void RaiseStreamTick()
     {
-        if (Interlocked.Exchange(ref _tickPending, 1) == 0)
+        if (_disposed) return;
+        // Arm the timer only when the tick bit was not already set: Or() returns the previous
+        // word, which may legitimately carry RowsFlag alone (a tool event just set it).
+        if ((Interlocked.Or(ref _tickFlags, TickFlag) & TickFlag) == 0)
         {
-            _tickTimer?.Change(33, Timeout.Infinite);
+            try { _tickTimer?.Change(33, Timeout.Infinite); } catch (ObjectDisposedException) { }
         }
     }
 
@@ -78,31 +96,87 @@ public sealed class CopilotStore : IDisposable
     public List<PendingApproval> Approvals { get; private set; } = new();
     public List<PendingQuestion> Questions { get; private set; } = new();
     public List<BackendOption> Backends { get; private set; } = new();
-    public string? ActiveSessionId { get; private set; }
-    public bool IsStreaming { get; private set; }
-    public bool IsLoadingHistory { get; private set; }
-    public bool IsSubmitting { get; private set; }
-    public string? LastError { get; private set; }
-    public string? ErrorMessage { get; private set; }
-    public long? ContextUsedTokens { get; private set; }
-    public long? ContextTotalTokens { get; private set; }
-    public string DraftText { get; private set; } = "";
+    // Cross-thread scalar state: UI thread, stream pump (thread pool) and the tick timer read/write
+    // these without a dispatcher hop, so every field below is backed by Volatile.Read/Write (or an
+    // immutable reference swapped atomically) and multi-field state is committed under _lock.
+    private string? _activeSessionId;
+    public string? ActiveSessionId { get => Volatile.Read(ref _activeSessionId); private set => Volatile.Write(ref _activeSessionId, value); }
+    private bool _isStreaming;
+    public bool IsStreaming { get => Volatile.Read(ref _isStreaming); private set => Volatile.Write(ref _isStreaming, value); }
+    private bool _isLoadingHistory;
+    public bool IsLoadingHistory { get => Volatile.Read(ref _isLoadingHistory); private set => Volatile.Write(ref _isLoadingHistory, value); }
+    private bool _isSubmitting;
+    public bool IsSubmitting { get => Volatile.Read(ref _isSubmitting); private set => Volatile.Write(ref _isSubmitting, value); }
+    private string? _lastError;
+    public string? LastError { get => Volatile.Read(ref _lastError); private set => Volatile.Write(ref _lastError, value); }
+    /// <summary>Alias kept for callers that read the error as a display string (always equals LastError).</summary>
+    public string? ErrorMessage => LastError;
+    private string _lastTurnOutcome = "";
+    /// <summary>How the last streaming turn ended: "done", "error", "cancelled" (empty before any turn).</summary>
+    public string LastTurnOutcome { get => Volatile.Read(ref _lastTurnOutcome); private set => Volatile.Write(ref _lastTurnOutcome, value ?? ""); }
+    private sealed record ContextUsage(long? Used, long? Total);
+    private ContextUsage? _contextUsage;
+    public long? ContextUsedTokens => Volatile.Read(ref _contextUsage)?.Used;
+    public long? ContextTotalTokens => Volatile.Read(ref _contextUsage)?.Total;
+    private string _draftText = "";
+    public string DraftText { get => Volatile.Read(ref _draftText); private set => Volatile.Write(ref _draftText, value ?? ""); }
     /// <summary>Currently chosen backend kind (empty = use backend default).</summary>
     public string SelectedBackend { get; private set; } = "";
     /// <summary>Currently chosen model (empty = backend default_model).</summary>
     public string SelectedModel { get; private set; } = "";
     /// <summary>Thinking level (off/low/high/xhigh/max; empty = backend default).</summary>
     public string SelectedThinkingLevel { get; private set; } = "";
-    public bool HasMoreHistory { get; private set; } = true;
+    private bool _hasMoreHistory = true;
+    public bool HasMoreHistory { get => Volatile.Read(ref _hasMoreHistory); private set => Volatile.Write(ref _hasMoreHistory, value); }
     public List<ScopeOption> ScopeOptions { get; private set; } = new();
     public List<PendingAttachment> PendingAttachments { get; private set; } = new();
     public SessionStats? Stats { get; private set; }
-    public bool IsCompacting { get; private set; }
-    public bool IsUploadingAttachment { get; private set; }
+    private bool _isCompacting;
+    public bool IsCompacting { get => Volatile.Read(ref _isCompacting); private set => Volatile.Write(ref _isCompacting, value); }
+    private int _uploadingCount;
+    private volatile bool _disposed;
+    private readonly HashSet<string> _inflightDecisions = new(StringComparer.Ordinal);
+    private bool _draftDirty;
+    public bool IsUploadingAttachment => Volatile.Read(ref _uploadingCount) > 0;
     public string? RegeneratingId { get; private set; }
 
+    private sealed record TurnUsageState(long Output, long Input, long CacheRead, long CacheWrite);
+    private TurnUsageState _turnUsage = new(0, 0, 0, 0);
     /// <summary>Latest usage numbers seen this turn (output, input, cache_read, cache_write).</summary>
-    public (long Output, long Input, long CacheRead, long CacheWrite) TurnUsage { get; private set; }
+    public (long Output, long Input, long CacheRead, long CacheWrite) TurnUsage
+    {
+        get
+        {
+            var u = Volatile.Read(ref _turnUsage);
+            return (u.Output, u.Input, u.CacheRead, u.CacheWrite);
+        }
+    }
+
+    // Callers hold _lock for the read-modify-write helpers so concurrent updates cannot be lost.
+    private void SetContextUsage(long? used, long? total) =>
+        Volatile.Write(ref _contextUsage, used is null && total is null ? null : new ContextUsage(used, total));
+
+    private void UpdateContextUsage(long? used, long? total)
+    {
+        var current = Volatile.Read(ref _contextUsage);
+        var nextUsed = used ?? current?.Used;
+        var nextTotal = total ?? current?.Total;
+        Volatile.Write(ref _contextUsage, nextUsed is null && nextTotal is null ? null : new ContextUsage(nextUsed, nextTotal));
+    }
+
+    private void ResetTurnUsage() => Volatile.Write(ref _turnUsage, new TurnUsageState(0, 0, 0, 0));
+
+    private void AddTurnUsage(long output, long input, long cacheRead, long cacheWrite)
+    {
+        var u = Volatile.Read(ref _turnUsage);
+        Volatile.Write(ref _turnUsage, new TurnUsageState(
+            u.Output + output, u.Input + input, u.CacheRead + cacheRead, u.CacheWrite + cacheWrite));
+    }
+
+    private void ResetSubmitting()
+    {
+        lock (_lock) IsSubmitting = false;
+    }
 
     // MARK: - Thread-safe snapshots for UI reads
 
@@ -140,26 +214,36 @@ public sealed class CopilotStore : IDisposable
 
     private void Raise(StoreEvent evt)
     {
-        if (_sync != null) _sync.Post(_ => Changed?.Invoke(evt), null);
+        // Disposed stores never surface events: closes the window between the timer callback's
+        // _disposed check and its Raise call (Dispose can run on another thread in between).
+        if (_disposed) return;
+        if (_sync != null) _sync.Post(_ => { if (!_disposed) Changed?.Invoke(evt); }, null);
         else Changed?.Invoke(evt);
     }
 
     private void SetError(string? message, string? code = null)
     {
+        // ErrorMessage is a computed alias of LastError so the two can never diverge mid-read.
         LastError = message;
-        if (message != null) ErrorMessage = message;
         _ = code;
     }
 
-    public void DismissError()
-    {
-        LastError = null;
-        ErrorMessage = null;
-    }
+    public void DismissError() => LastError = null;
 
     public void SetDraftText(string text)
     {
+        if (_disposed) return; // a disposed store's in-flight continuation must not touch the shared draft file
         DraftText = text ?? "";
+        // Defer disk writes: the composer calls this on every keystroke. FlushDraft persists the
+        // latest text (debounced timer in the shell, plus session switch / send / close / dispose).
+        _draftDirty = true;
+    }
+
+    /// <summary>Persists the current composer draft if it changed since the last flush.</summary>
+    public void FlushDraft()
+    {
+        if (_disposed || !_draftDirty) return;
+        _draftDirty = false;
         _drafts.Set(ActiveSessionId, DraftText);
     }
 
@@ -167,8 +251,13 @@ public sealed class CopilotStore : IDisposable
 
     public async Task<PendingAttachment?> UploadAttachmentAsync(string filename, string mime, byte[] data, CancellationToken ct = default)
     {
-        if (data.Length == 0) return null;
-        IsUploadingAttachment = true;
+        if (data.Length == 0 || _disposed) return null;
+        lock (_lock)
+        {
+            // Same lock as SendAsync's gate: upload-in-flight and send are mutually exclusive.
+            // Interlocked (not ++): the finally below decrements outside the lock.
+            Interlocked.Increment(ref _uploadingCount);
+        }
         Raise(StoreEvent.Status);
         try
         {
@@ -176,13 +265,31 @@ public sealed class CopilotStore : IDisposable
             if (string.IsNullOrEmpty(sessionId))
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
+                if (_disposed) return null;
                 sessionId = created.SessionId;
-                ActiveSessionId = sessionId;
+                if (string.IsNullOrEmpty(sessionId)) return null;
+                bool switched;
+                lock (_lock)
+                {
+                    if (_disposed) return null;
+                    // If the user selected another session while CreateSession was in flight, keep
+                    // their selection and abandon this upload (do not overwrite ActiveSessionId).
+                    switched = ActiveSessionId != null && ActiveSessionId != sessionId;
+                    if (!switched) ActiveSessionId = sessionId;
+                }
+                if (switched)
+                {
+                    await LoadSessionsAsync(ct); // keep the created session in the sidebar without selecting it
+                    if (!_disposed) Raise(StoreEvent.Sessions);
+                    return null;
+                }
                 await LoadSessionsAsync(ct);
+                if (_disposed) return null;
             }
             if (string.IsNullOrEmpty(sessionId)) return null;
 
             var receipt = await _api.UploadAttachmentAsync(sessionId, filename, mime, data, ct);
+            if (_disposed) return null;
             var item = new PendingAttachment
             {
                 AttachmentId = receipt.AttachmentId,
@@ -192,6 +299,9 @@ public sealed class CopilotStore : IDisposable
             };
             lock (_lock)
             {
+                // Re-check under the same lock that appends: a session switch racing the receipt
+                // must never leak an old-session attachment into the new session's composer.
+                if (_disposed || sessionId != ActiveSessionId) return null;
                 PendingAttachments.Add(item);
             }
             Raise(StoreEvent.Attachments);
@@ -199,14 +309,17 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
-            SetError(e.Message);
-            Raise(StoreEvent.Error);
+            if (!_disposed)
+            {
+                SetError(e.Message);
+                Raise(StoreEvent.Error);
+            }
             return null;
         }
         finally
         {
-            IsUploadingAttachment = false;
-            Raise(StoreEvent.Status);
+            Interlocked.Decrement(ref _uploadingCount);
+            if (!_disposed) Raise(StoreEvent.Status);
         }
     }
 
@@ -231,67 +344,148 @@ public sealed class CopilotStore : IDisposable
 
     // MARK: - Sessions
 
-    public async Task LoadSessionsAsync(CancellationToken ct = default)
+    /// <summary>
+    /// Best-effort session list refresh (e.g. to pick up the auto-generated title after the first
+    /// turn). Never sets LastError / raises Error: a failed refresh must not disturb a just-finished
+    /// answer. Does not bump _sessionsEpoch, so it can never drop an explicit LoadSessionsAsync;
+    /// an explicit load or local rename/delete drops an in-flight quiet snapshot instead.
+    /// </summary>
+    public async Task RefreshSessionsQuietAsync(CancellationToken ct = default)
     {
-        var request = Interlocked.Increment(ref _sessionsRequest);
+        long request, epoch;
+        lock (_lock)
+        {
+            request = Interlocked.Increment(ref _sessionsQuietRequest);
+            epoch = Interlocked.Read(ref _sessionsEpoch);
+        }
         try
         {
             var sessions = await _api.ListSessionsAsync(null, ct);
-            if (request != Interlocked.Read(ref _sessionsRequest)) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                if (_disposed || request != Interlocked.Read(ref _sessionsQuietRequest) ||
+                    epoch != Interlocked.Read(ref _sessionsEpoch)) return;
+                Sessions = sessions;
+            }
+            Raise(StoreEvent.Sessions);
+        }
+        catch (Exception)
+        {
+            // Title refresh is an enhancement; stay silent on failure.
+        }
+    }
+
+    public async Task LoadSessionsAsync(CancellationToken ct = default)
+    {
+        long epoch;
+        lock (_lock)
+        {
+            epoch = Interlocked.Increment(ref _sessionsEpoch);
+        }
+        try
+        {
+            var sessions = await _api.ListSessionsAsync(null, ct);
+            if (_disposed) return;
+            lock (_lock)
+            {
+                if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
                 Sessions = sessions;
             }
             Raise(StoreEvent.Sessions);
         }
         catch (FachuanException e)
         {
-            SetError(e.Message);
+            // A stale load (superseded by a newer load, rename or delete) must not pop an error bar
+            // for a list the user already replaced. Re-check under the commit lock so a bump that
+            // lands between the await and here is observed.
+            lock (_lock)
+            {
+                if (_disposed || epoch != Interlocked.Read(ref _sessionsEpoch)) return;
+                SetError(e.Message);
+            }
             Raise(StoreEvent.Error);
         }
     }
 
     public async Task SelectSessionAsync(string sessionId, CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(sessionId)) return;
-        var previous = ActiveSessionId;
-        if (previous != sessionId)
-        {
-            _drafts.Set(previous, DraftText);
-            if (IsStreaming)
-            {
-                // Leaving a committed session does not abort the run; the stream
-                // keeps targeting the old session and its events are discarded
-                // when they no longer match.
-                Interlocked.Increment(ref _streamGeneration);
-                IsStreaming = false;
-            }
-        }
-        ActiveSessionId = sessionId;
-        DraftText = _drafts.Get(sessionId);
+        if (string.IsNullOrEmpty(sessionId) || _disposed) return;
+        // Always persist any pending draft first: a same-session reload (Reload button / duplicate
+        // click) must not overwrite the in-memory dirty draft with the older on-disk copy.
+        FlushDraft();
+        CancellationTokenSource? orphan = null;
+        long request;
         lock (_lock)
         {
+            if (_disposed) return;
+            var previous = ActiveSessionId;
+            if (previous == sessionId && IsStreaming)
+            {
+                // Reloading the session that is currently streaming would clear Messages and orphan the
+                // live bubble (old pump would keep streaming into nothing, then announce completion).
+                // Defer the reload until the turn ends instead of destroying the in-flight answer.
+                return;
+            }
+            if (previous != sessionId)
+            {
+                // Always bump the generation on a real switch (even if the done frame already
+                // cleared IsStreaming but the old pump's finally hasn't run yet): otherwise that
+                // finally would still match and raise StreamFinished (toast/announcement) for the
+                // NEW session. The bump and the ActiveSessionId write share this lock with Send's
+                // commit, so a send racing a switch either commits before the switch (and is
+                // cancelled/cleared here) or observes the new session id and aborts instead of
+                // mixing transcripts. Cancel the local read so the pump, HttpClient response and
+                // linked CTS are released promptly; _streamCts is cleared so StopAsync/Dispose
+                // never touch a newer stream.
+                Interlocked.Increment(ref _streamGeneration);
+                orphan = Volatile.Read(ref _streamCts);
+                Volatile.Write(ref _streamCts, null);
+                IsStreaming = false;
+                Interlocked.And(ref _tickFlags, ~RowsFlag);
+            }
+            // Bump the history request under the SAME lock that resets the transcript: any
+            // in-flight history/older-page continuation is invalidated before this method yields
+            // or raises, so it can never commit a stale page into the fresh session state.
+            request = Interlocked.Increment(ref _historyRequest);
+            ActiveSessionId = sessionId;
             Messages = new List<CopilotMessage>();
             Approvals = new List<PendingApproval>();
             Questions = new List<PendingQuestion>();
             PendingAttachments = new List<PendingAttachment>();
+            SetContextUsage(null, null);
+            Stats = null; // stats belong to the previous session
+            HasMoreHistory = true;
+            IsLoadingHistory = true;
         }
-        ContextUsedTokens = null;
-        ContextTotalTokens = null;
-        HasMoreHistory = true;
-        IsLoadingHistory = true;
+        try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
+        SetError(null); // switching sessions must not carry the previous session's error banner
+        DraftText = _drafts.Get(sessionId);
+        _draftDirty = false;
         Raise(StoreEvent.Messages);
         Raise(StoreEvent.Attachments);
         Raise(StoreEvent.Status);
 
-        var request = Interlocked.Increment(ref _historyRequest);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, null, ct);
-            if (request != Interlocked.Read(ref _historyRequest)) return;
+            if (_disposed) return;
             lock (_lock)
             {
-                Messages = Transcript.HistoryToMessages(rows);
+                // Re-check under the same lock that commits: a newer selection / reload must win
+                // even if it ran between the pre-check and acquiring this lock.
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                var fresh = Transcript.HistoryToMessages(rows);
+                // A send started while history was loading already appended bubbles (ServerId == null
+                // for pending, non-null once the done frame assigns MessageId): keep every local
+                // message whose ServerId is not in the fetched transcript, appended at the tail.
+                var fetchedIds = fresh.Where(m => m.ServerId != null).Select(m => m.ServerId!.Value).ToHashSet();
+                var local = Messages.Where(m => m.ServerId == null || !fetchedIds.Contains(m.ServerId.Value)).ToList();
+                if (local.Count > 0)
+                {
+                    fresh.AddRange(local);
+                }
+                Messages = fresh;
                 HasMoreHistory = rows.Count >= 200;
                 var session = Sessions.FirstOrDefault(x => x.SessionId == sessionId);
                 if (session != null)
@@ -306,59 +500,121 @@ public sealed class CopilotStore : IDisposable
                     var last = Messages.LastOrDefault(m => m.Role == MessageRole.Assistant);
                     if (last != null)
                     {
-                        ContextUsedTokens = last.ContextUsedTokens;
-                        ContextTotalTokens = last.ContextTotalTokens;
+                        SetContextUsage(last.ContextUsedTokens, last.ContextTotalTokens);
                     }
                 }
+                IsLoadingHistory = false;
             }
-            IsLoadingHistory = false;
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.Backends);
             _ = LoadPendingAsync(ct);
         }
         catch (FachuanException e)
         {
-            IsLoadingHistory = false;
+            if (_disposed || request != Interlocked.Read(ref _historyRequest)) return; // superseded by a newer selection
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                IsLoadingHistory = false;
+            }
             SetError(e.Message);
+            Raise(StoreEvent.Error);
+        }
+        catch (OperationCanceledException)
+        {
+            if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                IsLoadingHistory = false;
+            }
+            Raise(StoreEvent.Status); // let the status row leave "加载中…"
+        }
+        catch (Exception e)
+        {
+            if (_disposed || request != Interlocked.Read(ref _historyRequest)) return;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                IsLoadingHistory = false;
+            }
+            SetError("内部错误，请重试");
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
             Raise(StoreEvent.Error);
         }
     }
 
     public async Task LoadOlderHistoryAsync(CancellationToken ct = default)
     {
-        var sessionId = ActiveSessionId;
-        if (string.IsNullOrEmpty(sessionId) || !HasMoreHistory || IsLoadingHistory) return;
-        var firstId = Messages.FirstOrDefault(m => m.ServerId != null)?.ServerId;
-        if (firstId == null)
+        string? sessionId;
+        long? firstId;
+        long request;
+        lock (_lock)
         {
-            HasMoreHistory = false;
-            return;
+            if (_disposed || IsLoadingHistory) return;
+            sessionId = ActiveSessionId;
+            if (string.IsNullOrEmpty(sessionId) || !HasMoreHistory) return;
+            firstId = Messages.FirstOrDefault(m => m.ServerId != null)?.ServerId;
+            if (firstId == null)
+            {
+                HasMoreHistory = false;
+                return;
+            }
+            IsLoadingHistory = true;
+            // Snapshot the history-request generation under the same lock that reads Messages:
+            // SelectSessionAsync bumps it under this lock, so a same-session re-select (s1→s2→s1
+            // or Ctrl+R) invalidates this page before any await below.
+            request = Interlocked.Read(ref _historyRequest);
         }
-        IsLoadingHistory = true;
-        Raise(StoreEvent.Messages);
+        // Status-only: RenderStatus reads IsLoadingHistory; raising Messages here would rebuild the
+        // whole message list twice per page (start + finally) for no visual change.
+        Raise(StoreEvent.Status);
         try
         {
             var rows = await _api.FetchHistoryAsync(sessionId, 200, firstId, ct);
-            if (ActiveSessionId != sessionId) return;
+            if (_disposed) return;
             lock (_lock)
             {
+                // Re-check under the lock that commits: a session switch / reload running between
+                // this page's pre-lock check and here must never see the old page merged in.
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
                 var older = Transcript.HistoryToMessages(rows);
                 var existingIds = Messages.Where(m => m.ServerId != null).Select(m => m.ServerId!.Value).ToHashSet();
                 var merged = older.Where(m => m.ServerId == null || !existingIds.Contains(m.ServerId.Value)).ToList();
                 merged.AddRange(Messages);
                 Messages = merged;
                 HasMoreHistory = rows.Count >= 200;
+                IsLoadingHistory = false;
             }
+            Raise(StoreEvent.Messages);
         }
         catch (FachuanException e)
         {
+            // A stale page (switched session, or same session reloaded meanwhile) must not surface
+            // on the newer/refreshed session.
+            if (_disposed) return;
+            lock (_lock)
+            {
+                if (request != Interlocked.Read(ref _historyRequest) || ActiveSessionId != sessionId) return;
+                IsLoadingHistory = false;
+            }
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
         finally
         {
-            IsLoadingHistory = false;
-            Raise(StoreEvent.Messages);
+            // Only the still-current load owns the shared loading flag; a stale page finishing
+            // after a switch or reload must not clear the new spinner or rebuild its list.
+            if (!_disposed)
+            {
+                bool current;
+                lock (_lock) current = request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId && IsLoadingHistory;
+                if (current)
+                {
+                    lock (_lock) { if (request == Interlocked.Read(ref _historyRequest) && ActiveSessionId == sessionId) IsLoadingHistory = false; }
+                    Raise(StoreEvent.Status);
+                }
+            }
         }
     }
 
@@ -367,16 +623,28 @@ public sealed class CopilotStore : IDisposable
     {
         try
         {
+            var wasNewSession = string.IsNullOrEmpty(ActiveSessionId);
+            FlushDraft();
+            var pendingNewDraft = wasNewSession ? _drafts.Get(null) : "";
             var session = await _api.CreateSessionAsync(title ?? "", agentKind, scope ?? SessionScope.Chat(), ct);
+            if (_disposed) return null;
             await LoadSessionsAsync(ct);
+            if (_disposed) return null;
             if (!string.IsNullOrEmpty(session.SessionId))
             {
+                if (wasNewSession && pendingNewDraft.Length > 0)
+                {
+                    // Keep what the user already typed: move the no-session draft to the new id.
+                    _drafts.Set(session.SessionId, pendingNewDraft);
+                    _drafts.Clear(null);
+                }
                 await SelectSessionAsync(session.SessionId, ct);
             }
             return session;
         }
         catch (FachuanException e)
         {
+            if (_disposed) return null;
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return null;
@@ -390,6 +658,7 @@ public sealed class CopilotStore : IDisposable
             var updated = await _api.RenameSessionAsync(sessionId, title, ct);
             lock (_lock)
             {
+                Interlocked.Increment(ref _sessionsEpoch);
                 for (var i = 0; i < Sessions.Count; i++)
                 {
                     if (Sessions[i].SessionId == sessionId)
@@ -413,27 +682,69 @@ public sealed class CopilotStore : IDisposable
         try
         {
             await _api.DeleteSessionAsync(sessionId, ct);
+            if (_disposed) return;
             lock (_lock)
             {
+                Interlocked.Increment(ref _sessionsEpoch);
                 Sessions = Sessions.Where(s => s.SessionId != sessionId).ToList();
             }
             if (ActiveSessionId == sessionId)
             {
+                _draftDirty = false;
                 _drafts.Clear(sessionId);
                 string? nextId;
+                CancellationTokenSource? orphan = null;
                 lock (_lock)
                 {
+                    // Deleting the active session is a session switch: fence the old pump and clear
+                    // IsStreaming here instead of leaving it orphaned on the deleted session (a
+                    // same-id defer in SelectSessionAsync below would otherwise never run). All
+                    // writes share Send/Select's lock so the old pump can never commit afterwards.
+                    Interlocked.Increment(ref _streamGeneration);
+                    orphan = Volatile.Read(ref _streamCts);
+                    Volatile.Write(ref _streamCts, null);
+                    IsStreaming = false;
+                    Interlocked.And(ref _tickFlags, ~RowsFlag);
                     nextId = Sessions.FirstOrDefault()?.SessionId;
+                    // Same lock as ActiveSessionId/Messages: invalidate any in-flight history or
+                    // older-page request for the deleted session and clear the loading flags it
+                    // would otherwise leave stuck (e.g. deleting the last session left the spinner
+                    // true forever).
+                    Interlocked.Increment(ref _historyRequest);
+                    IsLoadingHistory = false;
+                    HasMoreHistory = true;
                     ActiveSessionId = nextId;
                     Messages = new List<CopilotMessage>();
+                    Approvals = new List<PendingApproval>();
+                    Questions = new List<PendingQuestion>();
+                    PendingAttachments = new List<PendingAttachment>();
+                    SetContextUsage(null, null);
                 }
-                if (nextId != null) await SelectSessionAsync(nextId, ct);
+                try { orphan?.Cancel(); } catch (ObjectDisposedException) { }
+                if (nextId != null)
+                {
+                    await SelectSessionAsync(nextId, ct);
+                }
+                else
+                {
+                    // No session left: drop the deleted session's text from the composer too.
+                    DraftText = "";
+                }
+                Raise(StoreEvent.Attachments);
+                Raise(StoreEvent.Approvals);
+                Raise(StoreEvent.Questions);
+            }
+            else
+            {
+                // Deleting a background session should not leave its draft behind on disk.
+                _drafts.Clear(sessionId);
             }
             Raise(StoreEvent.Sessions);
             Raise(StoreEvent.Messages);
         }
         catch (FachuanException e)
         {
+            if (_disposed) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
@@ -460,6 +771,26 @@ public sealed class CopilotStore : IDisposable
         {
             // Backend list failure is non-fatal; sending still uses defaults.
         }
+    }
+
+    /// <summary>
+    /// Re-applies persisted preferences after the backend list has loaded. Unknown/unavailable
+    /// backends, models or thinking levels fall back to the existing defaults so a removed
+    /// gateway option never breaks sending.
+    /// </summary>
+    public void ApplySavedPreferences(string? backend, string? model, string? thinking)
+    {
+        var b = Backends.FirstOrDefault(x => x.Available && x.Kind == backend);
+        if (b == null) return;
+        SelectedBackend = b.Kind;
+        SelectedModel = model is { Length: > 0 } && (model == b.DefaultModel || b.Models.Contains(model))
+            ? model
+            : (b.DefaultModel ?? "");
+        SelectedThinkingLevel = thinking is { Length: > 0 }
+            && (b.ThinkingLevels.Count == 0 || b.ThinkingLevels.Contains(thinking))
+            ? thinking
+            : "";
+        Raise(StoreEvent.Backends);
     }
 
     /// <summary>
@@ -524,11 +855,22 @@ public sealed class CopilotStore : IDisposable
         {
             var approvals = await _api.PendingApprovalsAsync(ct);
             var questions = await _api.PendingQuestionsAsync(ct);
-            var active = ActiveSessionId;
             lock (_lock)
             {
-                Approvals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
-                Questions = questions.Where(q => active == null || q.SessionId == active).ToList();
+                if (_disposed) return; // disposed while the pull was in flight: do not commit state
+                // Read active under the lock that commits (Select switches + clears cards here).
+                var active = ActiveSessionId;
+                // Keep cards delivered by the live SSE stream while this pull was in flight: merge
+                // the snapshot with any existing pending ids instead of replacing them.
+                var fetchedApprovals = approvals.Where(a => active == null || a.SessionId == null || a.SessionId == active).ToList();
+                var fetchedIds = fetchedApprovals.Select(a => a.ApprovalId).ToHashSet(StringComparer.Ordinal);
+                fetchedApprovals.AddRange(Approvals.Where(a => !fetchedIds.Contains(a.ApprovalId)));
+                Approvals = fetchedApprovals;
+
+                var fetchedQuestions = questions.Where(q => active == null || q.SessionId == active).ToList();
+                var fetchedQuestionIds = fetchedQuestions.Select(q => q.QuestionId).ToHashSet(StringComparer.Ordinal);
+                fetchedQuestions.AddRange(Questions.Where(q => !fetchedQuestionIds.Contains(q.QuestionId)));
+                Questions = fetchedQuestions;
             }
             Raise(StoreEvent.Approvals);
             Raise(StoreEvent.Questions);
@@ -537,15 +879,30 @@ public sealed class CopilotStore : IDisposable
         {
             // Pending pull is best-effort; the stream still delivers live cards.
         }
+        catch (Exception e)
+        {
+            // Fire-and-forget caller: never let an unexpected failure become an unobserved task.
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
+        }
     }
 
     public async Task ApproveAsync(string approvalId, bool approved, string? reason, CancellationToken ct = default)
     {
+        string? sessionId;
+        lock (_lock)
+        {
+            // A stale card / duplicate click after the approval was already removed must not call
+            // the API again; in-flight de-dup handles concurrent double submits.
+            if (!Approvals.Any(a => a.ApprovalId == approvalId)) return;
+            if (!_inflightDecisions.Add("a:" + approvalId)) return; // double-click / duplicate submit
+            sessionId = ActiveSessionId;
+        }
         try
         {
             var result = await _api.DecideApprovalAsync(approvalId, approved, reason, ct);
             if (!result.Success)
             {
+                if (_disposed || ActiveSessionId != sessionId) return; // stale failure after switch/dispose
                 SetError(result.Error ?? "审批失败");
                 Raise(StoreEvent.Error);
                 return;
@@ -558,18 +915,31 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
+        }
+        finally
+        {
+            lock (_lock) _inflightDecisions.Remove("a:" + approvalId);
         }
     }
 
     public async Task AnswerAsync(string questionId, IReadOnlyList<QuestionAnswerItem> answers, bool skipped, CancellationToken ct = default)
     {
+        string? sessionId;
+        lock (_lock)
+        {
+            if (!Questions.Any(q => q.QuestionId == questionId)) return;
+            if (!_inflightDecisions.Add("q:" + questionId)) return; // double-click / duplicate submit
+            sessionId = ActiveSessionId;
+        }
         try
         {
             var result = await _api.AnswerQuestionAsync(questionId, answers, skipped, ct);
             if (!result.Success)
             {
+                if (_disposed || ActiveSessionId != sessionId) return; // stale failure after switch/dispose
                 SetError(result.Error ?? "提交失败");
                 Raise(StoreEvent.Error);
                 return;
@@ -582,18 +952,26 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
+        }
+        finally
+        {
+            lock (_lock) _inflightDecisions.Remove("q:" + questionId);
         }
     }
 
     public async Task RateAsync(long messageId, string rating, CancellationToken ct = default)
     {
+        var sessionId = ActiveSessionId;
+        if (_disposed) return;
         try
         {
             await _api.RateMessageAsync(messageId, rating, ct);
             lock (_lock)
             {
+                if (_disposed) return; // disposed while the request was in flight: do not mutate state
                 var msg = Messages.FirstOrDefault(m => m.ServerId == messageId);
                 if (msg != null) msg.Rating = rating == "none" ? null : rating;
             }
@@ -601,6 +979,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return;
             SetError(e.Message);
             Raise(StoreEvent.Error);
         }
@@ -608,30 +987,61 @@ public sealed class CopilotStore : IDisposable
 
     // MARK: - Send / stream / stop
 
+    // Wire format is LF-only; WinUI TextBox.Text separates lines with a bare '\r'.
+    private static string NormalizeWireText(string text) =>
+        text.Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+
     public async Task<bool> SendAsync(string text, IReadOnlyList<AgentSpec>? agents = null, CancellationToken ct = default)
     {
-        var trimmed = text.Trim();
+        var trimmed = NormalizeWireText(text);
         List<PendingAttachment> attachments;
         lock (_lock)
         {
+            if (_disposed) return false;
             attachments = PendingAttachments.ToList();
+            if ((trimmed.Length == 0 && attachments.Count == 0) || IsStreaming || IsSubmitting || IsCompacting || IsUploadingAttachment)
+                return false;
+            // Atomic check-then-set: two callers racing on SendAsync can never both pass the gate.
+            IsSubmitting = true;
         }
-        if ((trimmed.Length == 0 && attachments.Count == 0) || IsStreaming || IsSubmitting) return false;
-
-        IsSubmitting = true;
         SetError(null);
         try
         {
             var sessionId = ActiveSessionId;
+            var createdNewSession = false;
             if (string.IsNullOrEmpty(sessionId))
             {
                 var created = await _api.CreateSessionAsync("", null, SessionScope.Chat(), ct);
+                if (_disposed) { ResetSubmitting(); return false; }
                 sessionId = created.SessionId;
-                ActiveSessionId = sessionId;
+                if (string.IsNullOrEmpty(sessionId)) { ResetSubmitting(); return false; }
+                bool switched;
+                lock (_lock)
+                {
+                    if (_disposed) { IsSubmitting = false; return false; }
+                    // The user selected another session while CreateSession was awaiting: abandon
+                    // this send without overwriting ActiveSessionId or touching that transcript.
+                    switched = ActiveSessionId != null && ActiveSessionId != sessionId;
+                    if (!switched) ActiveSessionId = sessionId;
+                }
+                if (switched)
+                {
+                    ResetSubmitting();
+                    await LoadSessionsAsync(ct); // keep the created session visible in the sidebar without selecting it
+                    if (!_disposed) Raise(StoreEvent.Sessions);
+                    return false;
+                }
+                createdNewSession = true;
                 await LoadSessionsAsync(ct);
-                Raise(StoreEvent.Sessions);
+                if (!_disposed) Raise(StoreEvent.Sessions);
+                if (_disposed) { ResetSubmitting(); return false; }
             }
-            if (string.IsNullOrEmpty(sessionId)) return false;
+            if (string.IsNullOrEmpty(sessionId))
+            {
+                // Never leak IsSubmitting=true: a subsequent send would be silently rejected until restart.
+                ResetSubmitting();
+                return false;
+            }
 
             var wireText = trimmed;
             foreach (var att in attachments)
@@ -648,39 +1058,156 @@ public sealed class CopilotStore : IDisposable
                 Streaming = true,
                 CreatedAt = DateTime.Now,
             };
+            var sendSessionId = sessionId;
+            long generation;
+            CancellationTokenSource cts;
             lock (_lock)
             {
+                if (_disposed || ActiveSessionId != sendSessionId)
+                {
+                    // A session switch or Dispose raced the awaits above: never append to (or start
+                    // streaming into) a session that is no longer active.
+                    IsSubmitting = false;
+                    return false;
+                }
+                // This send bumps generation, so a still-running previous pump will early-out in
+                // FinishStream without sealing its bubble: release any streaming buffers now.
+                foreach (var m in Messages)
+                {
+                    if (!m.Streaming) continue;
+                    // Generation is about to move: this bubble can never receive another delta, so
+                    // clear Streaming too (otherwise it keeps rendering as a streaming row until
+                    // the new turn's FinishStream sweeps all Streaming messages).
+                    m.Streaming = false;
+                    m.ThinkingDone = true;
+                    m.SealStreamingText();
+                }
                 Messages.Add(userMessage);
                 Messages.Add(assistantPlaceholder);
                 PendingAttachments = new List<PendingAttachment>();
+                IsSubmitting = false;
+                IsStreaming = true;
+                LastTurnOutcome = "";
+                ResetTurnUsage();
+                Interlocked.And(ref _tickFlags, ~RowsFlag);
+                generation = Interlocked.Increment(ref _streamGeneration);
+                cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                Volatile.Write(ref _streamCts, cts);
+            }
+            if (createdNewSession)
+            {
+                // The message is being sent: drop any leftover no-session draft so it cannot
+                // resurface later on a fresh account or empty session list.
+                _drafts.Clear(null);
             }
             DraftText = "";
-            _drafts.Clear(sessionId);
-            IsSubmitting = false;
-            IsStreaming = true;
-            TurnUsage = default;
+            _draftDirty = false;
+            _drafts.Clear(sendSessionId);
             Raise(StoreEvent.Attachments);
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.StreamStarted);
 
-            var generation = Interlocked.Increment(ref _streamGeneration);
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _streamCts = cts;
-            var sendSessionId = sessionId;
             var idempotencyKey = Guid.NewGuid().ToString();
-
+            var sendCts = cts;
             _ = Task.Run(async () =>
             {
-                await PumpStreamAsync(sendSessionId, wireText, agents, idempotencyKey, assistantPlaceholder.Id, generation, cts);
+                await PumpStreamAsync(sendSessionId, wireText, agents, idempotencyKey, assistantPlaceholder.Id, generation, sendCts);
             }, CancellationToken.None);
             return true;
         }
+        catch (OperationCanceledException)
+        {
+            ResetSubmitting();
+            return false;
+        }
         catch (FachuanException e)
         {
-            IsSubmitting = false;
+            ResetSubmitting();
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return false;
+        }
+        catch (Exception e)
+        {
+            // Any unexpected failure must still release the submit lock.
+            ResetSubmitting();
+            SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return false;
+        }
+    }
+
+    /// <summary>Atomically re-check generation+session and set the terminal outcome only once.</summary>
+    private bool TrySetTerminalOutcome(long generation, string sessionId, string outcome)
+    {
+        lock (_lock)
+        {
+            if (!IsCurrentStreamLocked(generation, sessionId)) return false;
+            if (LastTurnOutcome.Length != 0) return false;
+            LastTurnOutcome = outcome;
+            return true;
+        }
+    }
+
+    private bool TrySetErrorOutcome(long generation, string sessionId, string message)
+    {
+        lock (_lock)
+        {
+            if (!IsCurrentStreamLocked(generation, sessionId)) return false;
+            if (LastTurnOutcome.Length != 0) return false;
+            LastTurnOutcome = "error";
+            SetError(message);
+            return true;
+        }
+    }
+
+    private bool IsCurrentStreamLocked(long generation, string sessionId) =>
+        generation == Interlocked.Read(ref _streamGeneration) && ActiveSessionId == sessionId;
+
+    /// <summary>
+    /// Commits the end of a pump under the same lock snapshot checks use. A stale pump (session
+    /// switched, replaced or store disposed) must not clear the new stream's flags or CTS.
+    /// </summary>
+    private bool FinishStream(long generation, string sessionId, CancellationTokenSource cts, out bool rowsDirty)
+    {
+        lock (_lock)
+        {
+            if (!IsCurrentStreamLocked(generation, sessionId))
+            {
+                rowsDirty = false;
+                return false;
+            }
+            // Flush (and clear) any tool-row refresh still waiting on the 33ms tick: cancel / EOF
+            // without done must not drop the final tool rows or leave a later timer rebuild.
+            var flags = Interlocked.Exchange(ref _tickFlags, 0);
+            rowsDirty = (flags & RowsFlag) != 0; // also suppress the trailing StreamTick
+            // An error frame (Failed=true) without a trailing done leaves LastTurnOutcome empty;
+            // don't misreport it as "cancelled".
+            if (LastTurnOutcome.Length == 0)
+            {
+                var hasFailed = Messages.Any(m => m.Role == MessageRole.Assistant && m.Failed && m.Streaming);
+                LastTurnOutcome = hasFailed ? "error" : "cancelled";
+            }
+            foreach (var msg in Messages)
+            {
+                if (msg.Streaming)
+                {
+                    msg.Streaming = false;
+                    msg.ThinkingDone = true; // terminal: collapse the "正在思考…" header
+                    // Release the streaming StringBuilder (cancelled/error streams never see a done
+                    // frame, so without this the buffer would live as long as the message).
+                    msg.SealStreamingText();
+                    // Only the assistant answer bubble carries a terminal badge: never tag tool rows.
+                    if (msg.Role == MessageRole.Assistant && LastTurnOutcome is "cancelled" or "error")
+                    {
+                        msg.FinishReason ??= LastTurnOutcome;
+                        if (LastTurnOutcome == "error") msg.Failed = true;
+                    }
+                }
+            }
+            IsStreaming = false;
+            if (ReferenceEquals(Volatile.Read(ref _streamCts), cts)) Volatile.Write(ref _streamCts, null);
+            return true;
         }
     }
 
@@ -691,123 +1218,141 @@ public sealed class CopilotStore : IDisposable
         {
             await foreach (var frame in _api.SendMessageAsync(sessionId, text, agents, idempotencyKey, cts.Token))
             {
-                if (generation != Interlocked.Read(ref _streamGeneration)) return;
-                ApplyFrame(frame, sessionId, bubbleId);
+                if (!IsCurrentStreamLocked(generation, sessionId)) return;
+                ApplyFrame(frame, sessionId, bubbleId, generation);
             }
         }
         catch (OperationCanceledException)
         {
-            // User stopped or navigated: settle the bubble without an error.
+            // User stopped or navigated: settle the bubble without an error. A done frame may have
+            // already set the terminal outcome; never flip a completed turn back to cancelled.
+            TrySetTerminalOutcome(generation, sessionId, "cancelled");
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
-            // cancelled
+            TrySetTerminalOutcome(generation, sessionId, "cancelled");
         }
         catch (FachuanException e)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            if (TrySetErrorOutcome(generation, sessionId, e.Message)) Raise(StoreEvent.Error);
+        }
+        catch (Exception e)
+        {
+            // Unexpected pump failure: surface as an error turn (instead of an unobserved task that
+            // would be misreported as cancellation) and let the Shell log the exception.
+            if (TrySetErrorOutcome(generation, sessionId, "内部错误，请重试"))
             {
-                SetError(e.Message);
+                try { PumpFaulted?.Invoke(e); } catch (Exception) { }
                 Raise(StoreEvent.Error);
             }
         }
         finally
         {
             cts.Dispose();
-            if (generation == Interlocked.Read(ref _streamGeneration))
-            {
-                lock (_lock)
-                {
-                    foreach (var msg in Messages)
-                    {
-                        if (msg.Streaming) msg.Streaming = false;
-                    }
-                }
-                IsStreaming = false;
-                _streamCts = null;
-                // done frame already raised Messages; only raise StreamFinished here to avoid a
-                // duplicate full rebuild at the end of every turn.
-                Raise(StoreEvent.StreamFinished);
-            }
+            // done frame already raised Messages; only raise StreamFinished here to avoid a
+            // duplicate full rebuild at the end of every turn. If tool rows were still waiting
+            // on the 33ms tick (cancel/EOF without done), flush their Messages now.
+            var finished = FinishStream(generation, sessionId, cts, out var rowsDirty);
+            if (finished && rowsDirty) Raise(StoreEvent.Messages);
+            if (finished) Raise(StoreEvent.StreamFinished);
         }
     }
 
-    private void ApplyFrame(SseFrame frame, string sessionId, string bubbleId)
+    /// <summary>
+    /// Applies one SSE frame. The generation + ActiveSessionId re-check and every state write
+    /// (bubble, approvals/questions, TurnUsage, context usage, terminal outcome, IsStreaming) happen
+    /// under the same _lock critical section, so a frame from a superseded pump can never mutate the
+    /// session/stream that replaced it after the pump's outer check. Events are raised after unlock.
+    /// </summary>
+    private void ApplyFrame(SseFrame frame, string sessionId, string bubbleId, long generation)
     {
         var evt = frame.Event;
-        var needsReload = false;
-        switch (evt.EventType)
-        {
-            case "usage":
-                var usage = StreamAccumulator.UsageFrom(evt);
-                if (usage is { } u)
-                {
-                    TurnUsage = (TurnUsage.Output + u.Output, TurnUsage.Input + u.Input,
-                        TurnUsage.CacheRead + u.CacheRead, TurnUsage.CacheWrite + u.CacheWrite);
-                }
-                return;
-            case "approval_request":
-            case "question_request":
-            case "done":
-            case "error":
-                needsReload = true;
-                break;
-        }
-
+        var raiseTick = false;
+        var raiseRows = false;
+        StoreEvent? raise = null;
+        var refreshSessionsAfterRaise = false;
         lock (_lock)
         {
-            if (evt.EventType == "approval_request" && ActiveSessionId != sessionId) return;
-            if (evt.EventType == "question_request" && ActiveSessionId != sessionId) return;
+            if (!IsCurrentStreamLocked(generation, sessionId)) return;
+            if (evt.EventType == "usage")
+            {
+                var usage = StreamAccumulator.UsageFrom(evt);
+                if (usage is { } u) AddTurnUsage(u.Output, u.Input, u.CacheRead, u.CacheWrite);
+                return;
+            }
             StreamAccumulator.ApplyToBubble(evt, Messages, bubbleId, null, Approvals, Questions);
+            if (evt.EventType == "done")
+            {
+                if (evt.ContextUsedTokens is not null || evt.ContextTotalTokens is not null)
+                    UpdateContextUsage(evt.ContextUsedTokens, evt.ContextTotalTokens);
+                LastTurnOutcome = (evt.FinishReason ?? "").ToLowerInvariant() switch
+                {
+                    "cancelled" or "canceled" => "cancelled",
+                    "error" or "failed" => "error",
+                    _ => "done",
+                };
+                IsStreaming = false;
+            }
+            else if (evt.EventType == "error")
+            {
+                IsStreaming = false;
+                // The stream is failing: the pump's FinishStream runs soon, but a SendAsync that
+                // slips in before it would bump generation and skip that seal, so seal here too
+                // (the message stays Streaming so a late delta/error still attaches).
+                foreach (var m in Messages)
+                {
+                    if (m.Streaming) m.SealStreamingText();
+                }
+            }
+            switch (evt.EventType)
+            {
+                case "delta":
+                case "thinking":
+                case "citations":
+                    // Coalesced: the UI patches the affected bubble only, not the whole transcript.
+                    raiseTick = true;
+                    break;
+                case "tool_call":
+                case "tool_result":
+                case "tool_cancelled":
+                    // Tool rows add or update rows outside the assistant text body; coalesce the
+                    // full Messages refresh into the 33ms tick so a burst of tool events triggers
+                    // one RenderMessages instead of one per event (w28 M3).
+                    Interlocked.Or(ref _tickFlags, RowsFlag);
+                    raiseTick = true;
+                    break;
+                case "approval_request":
+                    raise = StoreEvent.Approvals;
+                    break;
+                case "question_request":
+                    raise = StoreEvent.Questions;
+                    break;
+                case "done":
+                    // Terminal frame carries the final transcript including every tool row:
+                    // absorb any pending coalesced row refresh so a late timer cannot raise a
+                    // second full Messages rebuild after done.
+                    Interlocked.And(ref _tickFlags, ~RowsFlag);
+                    raise = StoreEvent.Messages;
+                    refreshSessionsAfterRaise = true;
+                    break;
+                case "error":
+                    if ((Interlocked.And(ref _tickFlags, ~RowsFlag) & RowsFlag) != 0) raiseRows = true;
+                    raise = StoreEvent.Error;
+                    break;
+                case "meta":
+                case "activity":
+                case "compaction":
+                case "usage":
+                case "ui_action":
+                case "ui_snapshot_request":
+                default:
+                    break;
+            }
         }
-
-        if (evt.EventType == "done")
-        {
-            if (evt.ContextUsedTokens is { } used) ContextUsedTokens = used;
-            if (evt.ContextTotalTokens is { } total) ContextTotalTokens = total;
-        }
-        if (evt.EventType == "done" || evt.EventType == "error")
-        {
-            IsStreaming = false;
-        }
-        switch (evt.EventType)
-        {
-            case "delta":
-            case "thinking":
-            case "citations":
-                // Coalesced: the UI patches the affected bubble only, not the whole transcript.
-                RaiseStreamTick();
-                break;
-            case "tool_call":
-            case "tool_result":
-            case "tool_cancelled":
-                // Tool messages add or update rows outside the assistant text body;
-                // raise Messages so live tool cards appear immediately during streaming.
-                Raise(StoreEvent.Messages);
-                break;
-            case "approval_request":
-                Raise(StoreEvent.Approvals);
-                break;
-            case "question_request":
-                Raise(StoreEvent.Questions);
-                break;
-            case "done":
-                Raise(StoreEvent.Messages);
-                break;
-            case "error":
-                Raise(StoreEvent.Error);
-                break;
-            case "meta":
-            case "activity":
-            case "compaction":
-            case "usage":
-            case "ui_action":
-            case "ui_snapshot_request":
-                break;
-            default:
-                break;
-        }
-        _ = needsReload;
+        if (raiseRows) Raise(StoreEvent.Messages);
+        if (raiseTick) RaiseStreamTick();
+        if (raise is { } r) Raise(r);
+        if (refreshSessionsAfterRaise) _ = RefreshSessionsQuietAsync();
     }
 
     // MARK: - Regenerate / continue / steer / compact
@@ -816,8 +1361,16 @@ public sealed class CopilotStore : IDisposable
     public Task<bool> RegenerateAsync(long fromMessageId, string mode = "regenerate", CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
-        if (string.IsNullOrEmpty(sessionId) || IsStreaming || IsSubmitting) return Task.FromResult(false);
-        IsSubmitting = true;
+        if (string.IsNullOrEmpty(sessionId)) return Task.FromResult(false);
+        if (!MessageReplay.TryParseMode(mode, out var replayMode)) return Task.FromResult(false);
+        var canonicalMode = replayMode == ReplayMode.Continue ? "continue" : "regenerate";
+        lock (_lock)
+        {
+            if (_disposed || IsStreaming || IsSubmitting || IsCompacting || ActiveSessionId != sessionId)
+                return Task.FromResult(false);
+            // Atomic check-then-set with SendAsync/CompactAsync.
+            IsSubmitting = true;
+        }
         SetError(null);
         try
         {
@@ -829,43 +1382,80 @@ public sealed class CopilotStore : IDisposable
                 Streaming = true,
                 CreatedAt = DateTime.Now,
             };
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            long generation;
             lock (_lock)
             {
-                var index = Messages.FindIndex(m => m.ServerId == fromMessageId);
-                if (index >= 0)
+                if (_disposed || ActiveSessionId != sessionId)
                 {
-                    // For regenerate keep the transcript up to the user message before it;
-                    // for continue keep everything (append a new bubble after the target).
-                    if (mode == "regenerate")
-                    {
-                        var cut = index;
-                        while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
-                        if (cut > 0) cut--; // keep the user message that prompted it
-                        Messages = Messages.Take(cut).ToList();
-                    }
+                    IsSubmitting = false;
+                    cts.Dispose();
+                    return Task.FromResult(false);
+                }
+                var index = Messages.FindIndex(m => m.ServerId == fromMessageId);
+                // Defensive gate: the backend only supersedes the target's (turn_no, lane), while
+                // the local truncation below drops everything after the prompting user row. Reject
+                // anything but the final single-lane assistant so a reload cannot revive rows the
+                // client already dropped (old turns, sibling lanes, trailing other-lane tools).
+                if (index < 0 || !MessageReplay.CanStart(Messages, index, replayMode))
+                {
+                    IsSubmitting = false;
+                    cts.Dispose();
+                    return Task.FromResult(false);
+                }
+                // For regenerate keep the transcript up to the user message before it;
+                // for continue keep everything (append a new bubble after the target).
+                // Bumping generation below makes any previous pump skip FinishStream; seal its
+                // streaming text first (also covers the rows dropped by the regenerate truncation).
+                foreach (var m in Messages)
+                {
+                    if (!m.Streaming) continue;
+                    m.Streaming = false;
+                    m.ThinkingDone = true;
+                    m.SealStreamingText();
+                }
+                if (replayMode == ReplayMode.Regenerate)
+                {
+                    // Keep everything up to and including the user message that prompted the
+                    // target assistant bubble; drop the target answer (and any tool rows after
+                    // the prompt). The loop leaves cut = userIndex + 1 (or 0 when no user row).
+                    var cut = index;
+                    while (cut > 0 && Messages[cut - 1].Role != MessageRole.User) cut--;
+                    Messages = Messages.Take(cut).ToList();
                 }
                 Messages.Add(placeholder);
+                IsSubmitting = false;
+                IsStreaming = true;
+                LastTurnOutcome = "";
+                ResetTurnUsage();
+                Interlocked.And(ref _tickFlags, ~RowsFlag);
+                generation = Interlocked.Increment(ref _streamGeneration);
+                Volatile.Write(ref _streamCts, cts);
             }
-            IsSubmitting = false;
-            IsStreaming = true;
-            TurnUsage = default;
             Raise(StoreEvent.Messages);
             Raise(StoreEvent.StreamStarted);
 
-            var generation = Interlocked.Increment(ref _streamGeneration);
-            var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            _streamCts = cts;
             var targetSession = sessionId;
+            var sendCts = cts;
             _ = Task.Run(async () =>
             {
-                await PumpRegenerateAsync(targetSession, fromMessageId, mode, placeholder.Id, generation, cts);
+                await PumpRegenerateAsync(targetSession, fromMessageId, canonicalMode, placeholder.Id, generation, sendCts);
             }, CancellationToken.None);
             return Task.FromResult(true);
         }
         catch (FachuanException e)
         {
-            IsSubmitting = false;
+            ResetSubmitting();
             SetError(e.Message);
+            Raise(StoreEvent.Error);
+            return Task.FromResult(false);
+        }
+        catch (Exception e)
+        {
+            // Never leave IsSubmitting stuck on an unexpected failure (e.g. disposed token source).
+            ResetSubmitting();
+            SetError("内部错误，请重试");
+            try { PumpFaulted?.Invoke(e); } catch (Exception) { }
             Raise(StoreEvent.Error);
             return Task.FromResult(false);
         }
@@ -878,40 +1468,36 @@ public sealed class CopilotStore : IDisposable
         {
             await foreach (var frame in _api.RegenerateAsync(sessionId, fromMessageId, mode, null, cts.Token))
             {
-                if (generation != Interlocked.Read(ref _streamGeneration)) return;
-                ApplyFrame(frame, sessionId, bubbleId);
+                if (!IsCurrentStreamLocked(generation, sessionId)) return;
+                ApplyFrame(frame, sessionId, bubbleId, generation);
             }
         }
         catch (OperationCanceledException)
         {
+            TrySetTerminalOutcome(generation, sessionId, "cancelled");
         }
         catch (FachuanException e) when (e.Kind == ErrorKind.Cancelled)
         {
+            TrySetTerminalOutcome(generation, sessionId, "cancelled");
         }
         catch (FachuanException e)
         {
-            if (generation == Interlocked.Read(ref _streamGeneration))
+            if (TrySetErrorOutcome(generation, sessionId, e.Message)) Raise(StoreEvent.Error);
+        }
+        catch (Exception e)
+        {
+            if (TrySetErrorOutcome(generation, sessionId, "内部错误，请重试"))
             {
-                SetError(e.Message);
+                try { PumpFaulted?.Invoke(e); } catch (Exception) { }
                 Raise(StoreEvent.Error);
             }
         }
         finally
         {
             cts.Dispose();
-            if (generation == Interlocked.Read(ref _streamGeneration))
-            {
-                lock (_lock)
-                {
-                    foreach (var msg in Messages)
-                    {
-                        if (msg.Streaming) msg.Streaming = false;
-                    }
-                }
-                IsStreaming = false;
-                _streamCts = null;
-                Raise(StoreEvent.StreamFinished);
-            }
+            var finished = FinishStream(generation, sessionId, cts, out var rowsDirty);
+            if (finished && rowsDirty) Raise(StoreEvent.Messages);
+            if (finished) Raise(StoreEvent.StreamFinished);
         }
     }
 
@@ -919,7 +1505,8 @@ public sealed class CopilotStore : IDisposable
     public async Task<(bool Success, string Disposition)> SteerAsync(string text, CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
-        var trimmed = text.Trim();
+        if (_disposed) return (false, "");
+        var trimmed = NormalizeWireText(text);
         if (string.IsNullOrEmpty(sessionId) || trimmed.Length == 0) return (false, "");
         try
         {
@@ -928,6 +1515,7 @@ public sealed class CopilotStore : IDisposable
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return (false, "");
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return (false, "");
@@ -937,26 +1525,37 @@ public sealed class CopilotStore : IDisposable
     public async Task<bool> CompactAsync(CancellationToken ct = default)
     {
         var sessionId = ActiveSessionId;
-        if (string.IsNullOrEmpty(sessionId) || IsCompacting) return false;
-        IsCompacting = true;
+        if (string.IsNullOrEmpty(sessionId)) return false;
+        lock (_lock)
+        {
+            if (_disposed || IsCompacting || IsStreaming || IsSubmitting || ActiveSessionId != sessionId) return false;
+            // Atomic check-then-set: two clicks can never run two compactions or race a send.
+            IsCompacting = true;
+        }
         Raise(StoreEvent.Status);
         try
         {
             var receipt = await _api.CompactAsync(sessionId, ct);
-            if (receipt.ContextUsedTokens is { } used) ContextUsedTokens = used;
-            if (receipt.ContextTotalTokens is { } total) ContextTotalTokens = total;
+            if (_disposed) return false;
+            // Drop a stale compaction result if the user switched sessions or a new stream started.
+            lock (_lock)
+            {
+                if (ActiveSessionId == sessionId && !IsStreaming)
+                    UpdateContextUsage(receipt.ContextUsedTokens, receipt.ContextTotalTokens);
+            }
             return receipt.Compacted;
         }
         catch (FachuanException e)
         {
+            if (_disposed || ActiveSessionId != sessionId) return false;
             SetError(e.Message);
             Raise(StoreEvent.Error);
             return false;
         }
         finally
         {
-            IsCompacting = false;
-            Raise(StoreEvent.Status);
+            lock (_lock) IsCompacting = false;
+            if (!_disposed) Raise(StoreEvent.Status);
         }
     }
 
@@ -981,7 +1580,8 @@ public sealed class CopilotStore : IDisposable
         try
         {
             var stats = await _api.SessionStatsAsync(sessionId, ct);
-            Stats = stats;
+            // Check + write under the lock Select uses to switch and clear Stats.
+            lock (_lock) { if (_disposed || ActiveSessionId != sessionId) return; Stats = stats; }
             Raise(StoreEvent.Status);
         }
         catch (FachuanException)
@@ -992,11 +1592,20 @@ public sealed class CopilotStore : IDisposable
 
     public async Task StopAsync(CancellationToken ct = default)
     {
-        var sessionId = ActiveSessionId;
+        string? sessionId;
+        CancellationTokenSource? cts;
+        lock (_lock) { if (_disposed) return; sessionId = ActiveSessionId; cts = Volatile.Read(ref _streamCts); }
         if (string.IsNullOrEmpty(sessionId)) return;
-        var cts = _streamCts;
-        // Cancelling the local SSE read stops UI updates; a server-side abort
-        // is still requested so the turn does not keep running.
+        // Cancel the local SSE read first so the UI settles immediately even if the server-side
+        // abort request is slow or fails; the abort is still requested so the turn doesn't keep running.
+        try
+        {
+            cts?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // already settled
+        }
         try
         {
             await _api.AbortAsync(sessionId, ct);
@@ -1007,33 +1616,48 @@ public sealed class CopilotStore : IDisposable
             {
                 // 409 not_running is expected when the turn already finished.
             }
-            else
+            else if (!_disposed && ActiveSessionId == sessionId)
             {
                 SetError(e.Message);
                 Raise(StoreEvent.Error);
             }
         }
-        try
-        {
-            cts?.Cancel();
-        }
-        catch (ObjectDisposedException)
-        {
-            // already settled
-        }
     }
 
     public void Dispose()
     {
-        Interlocked.Increment(ref _streamGeneration);
+        if (_disposed) return;
+        FlushDraft(); // persist the pending draft before fencing the store
+        CancellationTokenSource? orphan;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            // Orphaned pumps early-out in FinishStream once generation moves, so seal here.
+            foreach (var m in Messages)
+            {
+                if (!m.Streaming) continue;
+                m.Streaming = false;
+                m.ThinkingDone = true;
+                m.SealStreamingText();
+            }
+            Interlocked.Exchange(ref _tickFlags, 0);
+            Interlocked.Increment(ref _streamGeneration);
+            orphan = Volatile.Read(ref _streamCts);
+            Volatile.Write(ref _streamCts, null);
+            IsStreaming = false;
+            IsSubmitting = false;
+            IsCompacting = false;
+        }
         try { _tickTimer?.Dispose(); } catch (ObjectDisposedException) { }
         try
         {
-            _streamCts?.Cancel();
+            orphan?.Cancel();
         }
-        catch (ObjectDisposedException)
+        catch (Exception)
         {
+            // Never let a cancellation callback abort orderly teardown.
         }
-        _streamCts?.Dispose();
+        try { orphan?.Dispose(); } catch (Exception) { }
     }
 }

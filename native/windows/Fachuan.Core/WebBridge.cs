@@ -1,11 +1,11 @@
 using System.Text.Json;
 
-namespace Fachuan.Shell;
+namespace Fachuan.Core;
 
 /// <summary>
 /// WebView2 ↔ native bridge constants and the document-start bootstrap script.
 /// Mirrors native/linux/crates/fachuan-shell/src/web_bridge.rs and the Apple
-/// WebTabView contract.
+/// WebTabView contract. Pure string/JSON logic, cross-platform unit-testable.
 /// </summary>
 public static class WebBridge
 {
@@ -25,12 +25,15 @@ public static class WebBridge
     /// 3) shim window.webkit.messageHandlers.nativeAuth onto chrome.webview.postMessage
     ///    so the existing frontend token.ts bridge works unchanged;
     /// 4) intercept POST .../token/refresh fetches and delegate to the native
-    ///    AuthManager single-flight refresh.
+    ///    AuthManager single-flight refresh (host replies with a chrome.webview message, not a
+    ///    global function).
     /// </summary>
     public static string BootstrapScript(string apiBase) => Template.Replace("__API_BASE_LITERAL__", JsStringLiteral(apiBase));
 
     private const string Template = """
     (function () {
+      // Only the top-level document may install the auth bridge (don't run inside iframes).
+      try { if (window.top !== window) { return; } } catch (e) { return; }
       try { localStorage.setItem('api_base_url', __API_BASE_LITERAL__); } catch (e) {}
       try {
         var cookies = document.cookie.split('; ');
@@ -60,12 +63,25 @@ public static class WebBridge
       window.__fachuanFetchPatched = true;
       var pending = {};
       var seq = 0;
-      window.__fachuanResolveRefresh = function (id, payload) {
-        var resolve = pending[id];
-        if (!resolve) return;
-        delete pending[id];
-        resolve(payload);
-      };
+      // Host answers via postMessage ({type:'refreshResult', id, payload}) instead of calling a
+      // global function: keeps the resolve path inside this closure so page scripts cannot forge
+      // refresh results by calling a well-known window function.
+      try {
+        window.chrome.webview.addEventListener('message', function (event) {
+          // Defense in depth: ignore page-synthesized events (dispatchEvent) and stop propagation
+          // once a real host result matched so later page listeners can't observe tokens.
+          if (event && event.isTrusted === false) return;
+          var data = event && event.data;
+          if (!data || data.type !== 'refreshResult') return;
+          var id = data.id;
+          if (id === undefined || id === null) return;
+          if (!Object.prototype.hasOwnProperty.call(pending, id)) return;
+          if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+          var resolve = pending[id];
+          delete pending[id];
+          resolve(data.payload === undefined ? null : data.payload);
+        });
+      } catch (e) {}
       var origFetch = window.fetch ? window.fetch.bind(window) : null;
       if (!origFetch) return;
       window.fetch = function (input, init) {
@@ -81,11 +97,16 @@ public static class WebBridge
         } catch (e) { isRefresh = false; }
         if (isRefresh && String(method).toUpperCase() === 'POST') {
           return new Promise(function (resolve, reject) {
-            var id = ++seq;
+            // Prefer an unguessable id (hex from crypto) so a stale/forged result can't collide with
+            // a new document's pending promise; fall back to the counter when crypto is unavailable.
+            var id = (window.crypto && crypto.getRandomValues)
+              ? Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('')
+              : ++seq;
             var done = false;
-            function finish(v) { if (done) return; done = true; delete pending[id]; resolve(v); }
+            var timer = 0;
+            function finish(v) { if (done) return; done = true; delete pending[id]; if (timer) clearTimeout(timer); resolve(v); }
             function abort() {
-              if (done) return; done = true; delete pending[id];
+              if (done) return; done = true; delete pending[id]; if (timer) clearTimeout(timer);
               reject(new DOMException('Aborted', 'AbortError'));
             }
             pending[id] = finish;
@@ -94,6 +115,8 @@ public static class WebBridge
               if (signal.aborted) { abort(); return; }
               signal.addEventListener('abort', abort, { once: true });
             }
+            // Native bridge answers normally via postMessage; fall back to null (401) after 15s if it never does.
+            timer = setTimeout(function () { finish(null); }, 15000);
             try {
               window.chrome.webview.postMessage({ type: 'refresh', id: id });
             } catch (e) { finish(null); }

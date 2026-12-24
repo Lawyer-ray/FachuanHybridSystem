@@ -2,7 +2,7 @@
     x:Class="Fachuan.Shell.Views.WebTabView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <Grid>
+    <Grid PointerPressed="Root_PointerPressed">
         <WebView2 x:Name="WebView" />
         <Border x:Name="WebErrorPanel" Visibility="Collapsed"
                 HorizontalAlignment="Center" VerticalAlignment="Center"
@@ -10,7 +10,11 @@
                 CornerRadius="10" Padding="20,16">
             <StackPanel Spacing="10" MaxWidth="420">
                 <TextBlock x:Name="WebErrorLabel" Foreground="{ThemeResource FachuanForeground}" FontSize="12" TextWrapping="Wrap" />
-                <Button Content="重试加载" Click="RetryButton_Click" HorizontalAlignment="Left" CornerRadius="6" />
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                    <Button x:Name="RetryButton" Content="重试加载" Click="RetryButton_Click" CornerRadius="6" />
+                    <Button Content="下载运行时" Click="DownloadRuntimeButton_Click" CornerRadius="6"
+                            ToolTipService.ToolTip="下载 WebView2 Runtime" AutomationProperties.Name="下载 WebView2 Runtime" />
+                </StackPanel>
             </StackPanel>
         </Border>
     </Grid>

@@ -23,7 +23,7 @@
     <control>keyboard</control>
   </supports>
   <requires>
-    <display_length compare="ge">860</display_length>
+    <display_length compare="ge">640</display_length>
   </requires>
   <releases>
     <release version="0.1.0" date="2026-12-22">

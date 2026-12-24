@@ -7,9 +7,10 @@
     <CornerRadius x:Key="ControlCornerRadius">8</CornerRadius>
     <CornerRadius x:Key="OverlayCornerRadius">8</CornerRadius>
 
-    <!-- Win11 typography: Segoe UI Variable (falls back to Segoe UI on Win10) -->
-    <FontFamily x:Key="FachuanUIFont">Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI</FontFamily>
-    <FontFamily x:Key="FachuanMono">Cascadia Mono, Consolas, monospace</FontFamily>
+    <!-- Win11 typography: keep the language-aware default UI font from WinUI; monospace falls
+         back to Microsoft YaHei UI so Chinese comments in code blocks don't rely on random
+         system fallback (Cascadia Mono has no CJK glyphs). -->
+    <FontFamily x:Key="FachuanMono">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
 
     <!-- Semantic tokens across Light, Dark, and HighContrast themes -->
     <ResourceDictionary.ThemeDictionaries>
@@ -38,7 +39,17 @@
             <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#18181B" />
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#18181B" />
 
+            <LinearGradientBrush x:Key="FachuanBrandBackground" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#2B1B45" Offset="0" />
+                <GradientStop Color="#3F2A63" Offset="0.6" />
+                <GradientStop Color="#5A3E86" Offset="1" />
+            </LinearGradientBrush>
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="#D8CFF0" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
+            <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="#F3F3F3" />
             <SolidColorBrush x:Key="FachuanForeground" Color="#E4000000" />
             <SolidColorBrush x:Key="FachuanCard" Color="#CCFFFFFF" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="#E4000000" />
@@ -46,20 +57,28 @@
             <SolidColorBrush x:Key="FachuanMutedForeground" Color="#9E000000" />
             <SolidColorBrush x:Key="FachuanBorder" Color="#0F000000" />
             <SolidColorBrush x:Key="FachuanBorderLight" Color="#0A000000" />
+            <!-- Non-text 3:1 border for controls where the border is the only affordance cue -->
+            <SolidColorBrush x:Key="FachuanControlBorder" Color="#71717A" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#FFFFFF" />
+            <!-- Selected tab foreground: mirror FachuanPrimaryForeground so checked text stays readable -->
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFF" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="#09000000" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="#09000000" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="#12000000" />
             <SolidColorBrush x:Key="FachuanBlueFg" Color="#1D4ED8" />
             <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
-            <SolidColorBrush x:Key="FachuanDestructive" Color="#EF4444" />
+            <!-- Status foreground tokens: theme-specific shades tuned for WCAG contrast on light
+                 surfaces (Destructive/Success/Warning vs #FFFFFF 6.5/7.1/6.9:1); do not copy Dark values here. -->
+            <SolidColorBrush x:Key="FachuanDestructive" Color="#B91C1C" />
             <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
             <SolidColorBrush x:Key="FachuanGreenBg" Color="#F0FDF4" />
-            <SolidColorBrush x:Key="FachuanGreenFg" Color="#15803D" />
+            <SolidColorBrush x:Key="FachuanGreenFg" Color="#166534" />
             <SolidColorBrush x:Key="FachuanYellow" Color="#EAB308" />
             <SolidColorBrush x:Key="FachuanYellowBg" Color="#FEFCE8" />
-            <SolidColorBrush x:Key="FachuanYellowFg" Color="#A16207" />
+            <SolidColorBrush x:Key="FachuanYellowFg" Color="#854D0E" />
             <SolidColorBrush x:Key="FachuanRed" Color="#EF4444" />
             <SolidColorBrush x:Key="FachuanRedBg" Color="#FEF2F2" />
             <SolidColorBrush x:Key="FachuanRedFg" Color="#B91C1C" />
@@ -71,14 +90,14 @@
             <SolidColorBrush x:Key="FachuanUserBubble" Color="#18181B" />
             <SolidColorBrush x:Key="FachuanAssistantBubble" Color="#FFFFFF" />
             <SolidColorBrush x:Key="FachuanToolBubble" Color="#F4F4F5" />
-            <SolidColorBrush x:Key="FachuanSuccess" Color="#22C55E" />
-            <SolidColorBrush x:Key="FachuanWarning" Color="#D97706" />
+            <SolidColorBrush x:Key="FachuanSuccess" Color="#166534" />
+            <SolidColorBrush x:Key="FachuanWarning" Color="#854D0E" />
 
             <!-- Code syntax highlighting (Light) -->
-            <SolidColorBrush x:Key="FachuanCodeKeyword" Color="#7C3AED" />
-            <SolidColorBrush x:Key="FachuanCodeString" Color="#15803D" />
-            <SolidColorBrush x:Key="FachuanCodeComment" Color="#71717A" />
-            <SolidColorBrush x:Key="FachuanCodeNumber" Color="#B45309" />
+            <SolidColorBrush x:Key="FachuanCodeKeyword" Color="#6D28D9" />
+            <SolidColorBrush x:Key="FachuanCodeString" Color="#166534" />
+            <SolidColorBrush x:Key="FachuanCodeComment" Color="#5F5F68" />
+            <SolidColorBrush x:Key="FachuanCodeNumber" Color="#92400E" />
             <SolidColorBrush x:Key="FachuanCodeType" Color="#1D4ED8" />
 
             <media:AcrylicBrush x:Key="FachuanAcrylic" TintColor="#FFFFFF" TintOpacity="0.65"
@@ -111,7 +130,17 @@
             <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="#ECECF0" />
             <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="#ECECF0" />
 
+            <LinearGradientBrush x:Key="FachuanBrandBackground" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#2B1B45" Offset="0" />
+                <GradientStop Color="#3F2A63" Offset="0.6" />
+                <GradientStop Color="#5A3E86" Offset="1" />
+            </LinearGradientBrush>
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="#FFFFFF" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="#D8CFF0" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="#00000000" />
+            <!-- Opaque window fallback when no system backdrop (Mica/Acrylic) is available -->
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="#1C1C20" />
             <SolidColorBrush x:Key="FachuanForeground" Color="#F2FFFFFF" />
             <SolidColorBrush x:Key="FachuanCard" Color="#212126" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="#F2FFFFFF" />
@@ -119,13 +148,18 @@
             <SolidColorBrush x:Key="FachuanMutedForeground" Color="#A6FFFFFF" />
             <SolidColorBrush x:Key="FachuanBorder" Color="#1FFFFFFF" />
             <SolidColorBrush x:Key="FachuanBorderLight" Color="#12FFFFFF" />
+            <SolidColorBrush x:Key="FachuanControlBorder" Color="#A1A1AA" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="#ECECF0" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#111114" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#111114" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="#14FFFFFF" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="#1F1F24" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="#2C2C32" />
             <SolidColorBrush x:Key="FachuanBlueFg" Color="#60A5FA" />
             <SolidColorBrush x:Key="FachuanSidebar" Color="#00000000" />
+            <!-- Status foreground tokens: brighter shades (Destructive/Success/Warning vs #111114 5.2/8.3/8.8:1). -->
             <SolidColorBrush x:Key="FachuanDestructive" Color="#E05A5A" />
             <SolidColorBrush x:Key="FachuanGreen" Color="#22C55E" />
             <SolidColorBrush x:Key="FachuanGreenBg" Color="#1C3527" />
@@ -162,7 +196,23 @@
 
         <!-- HighContrast accessibility theme -->
         <ResourceDictionary x:Key="HighContrast">
+            <!-- Accent palette parity with Light/Dark (w8 P2-15): no app XAML references these Color
+                 keys directly, but keeping the key set complete avoids framework fallbacks to the
+                 Light/Dark monochrome palette in high contrast. Deliberately still no
+                 HighContrastAdjustment=None (framework contrast fixups remain on). -->
+            <StaticResource x:Key="SystemAccentColor" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight1" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight2" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorLight3" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark1" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark2" ResourceKey="SystemColorHighlightColor" />
+            <StaticResource x:Key="SystemAccentColorDark3" ResourceKey="SystemColorHighlightColor" />
+            <SolidColorBrush x:Key="FachuanBrandBackground" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FachuanBrandForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="FachuanBrandMutedForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
+
             <SolidColorBrush x:Key="FachuanBackground" Color="{ThemeResource SystemColorWindowColor}" />
+            <SolidColorBrush x:Key="FachuanWindowBackground" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanCard" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanCardForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
@@ -170,8 +220,12 @@
             <SolidColorBrush x:Key="FachuanMutedForeground" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanBorder" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanBorderLight" Color="{ThemeResource SystemColorWindowTextColor}" />
+            <SolidColorBrush x:Key="FachuanControlBorder" Color="{ThemeResource SystemColorWindowTextColor}" />
             <SolidColorBrush x:Key="FachuanPrimary" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FachuanPrimaryForeground" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="{ThemeResource SystemColorHighlightTextColor}" />
             <SolidColorBrush x:Key="FachuanSecondary" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanSidebarHover" Color="{ThemeResource SystemColorHighlightColor}" />
             <SolidColorBrush x:Key="FachuanSidebarActive" Color="{ThemeResource SystemColorHighlightColor}" />
@@ -204,6 +258,23 @@
             <SolidColorBrush x:Key="FachuanCodeType" Color="{ThemeResource SystemColorHotlightColor}" />
             <SolidColorBrush x:Key="FachuanAcrylic" Color="{ThemeResource SystemColorWindowColor}" />
             <SolidColorBrush x:Key="FachuanAcrylicHeader" Color="{ThemeResource SystemColorWindowColor}" />
+
+            <!-- Accent/system keys used by AccentButtonStyle and LoginView's ProgressRing; defined
+                 explicitly so high contrast never falls back to the Light/Dark accent palette. -->
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="AccentFillColorDisabledBrush" Color="{ThemeResource SystemColorButtonFaceColor}" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorPrimaryBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorSecondaryBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+            <SolidColorBrush x:Key="TextOnAccentFillColorDisabledBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorPrimaryBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorSecondaryBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="AccentTextFillColorTertiaryBrush" Color="{ThemeResource SystemColorGrayTextColor}" />
+            <SolidColorBrush x:Key="SystemControlHighlightAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SystemControlHighlightAltAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+            <SolidColorBrush x:Key="SystemControlForegroundAccentBrush" Color="{ThemeResource SystemColorHotlightColor}" />
+            <SolidColorBrush x:Key="SystemControlBackgroundAccentBrush" Color="{ThemeResource SystemColorHighlightColor}" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 </ResourceDictionary>

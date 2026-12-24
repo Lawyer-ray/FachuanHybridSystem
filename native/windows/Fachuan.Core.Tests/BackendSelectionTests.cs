@@ -98,6 +98,47 @@ public class BackendSelectionTests
     }
 
     [Fact]
+    public async Task ApplySavedPreferences_RestoresKnownBackendModelAndThinking()
+    {
+        var (store, api) = Make();
+        api.Backends.Clear(); api.Backends.AddRange(new[] { Backend("pi", "kimi-2.6", "glm53"), Backend("dsh", "m2") });
+        await store.LoadBackendsAsync();
+        store.ApplySavedPreferences("dsh", "m2", "high");
+        Assert.Equal("dsh", store.SelectedBackend);
+        Assert.Equal("m2", store.SelectedModel);
+        Assert.Equal("high", store.SelectedThinkingLevel);
+    }
+
+    [Fact]
+    public async Task ApplySavedPreferences_UnknownValuesFallBackToDefaults()
+    {
+        var (store, api) = Make();
+        api.Backends.Clear(); api.Backends.Add(Backend("pi", "kimi-2.6", "glm53"));
+        await store.LoadBackendsAsync();
+        store.ApplySavedPreferences("removed-gateway", "gone-model", "xhigh");
+        // Unknown backend keeps the seeded default untouched.
+        Assert.Equal("pi", store.SelectedBackend);
+        Assert.Equal("kimi-2.6", store.SelectedModel);
+        Assert.Equal("", store.SelectedThinkingLevel);
+    }
+
+    [Fact]
+    public async Task ApplySavedPreferences_DropsUnknownModelAndThinkingOnKnownBackend()
+    {
+        var (store, api) = Make();
+        api.Backends.Clear(); api.Backends.Add(Backend("pi", "kimi-2.6", "glm53"));
+        await store.LoadBackendsAsync();
+        store.ApplySavedPreferences("pi", "not-served", "turbo");
+        Assert.Equal("pi", store.SelectedBackend);
+        Assert.Equal("kimi-2.6", store.SelectedModel);
+        Assert.Equal("", store.SelectedThinkingLevel);
+        // An empty model string means backend default, not an error.
+        store.ApplySavedPreferences("pi", "", "max");
+        Assert.Equal("kimi-2.6", store.SelectedModel);
+        Assert.Equal("max", store.SelectedThinkingLevel);
+    }
+
+    [Fact]
     public async Task SendAsync_TransmitsSelectedModelAndThinking()
     {
         var api = new FakeCopilotApi();

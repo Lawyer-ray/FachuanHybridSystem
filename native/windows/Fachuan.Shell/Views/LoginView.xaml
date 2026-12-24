@@ -9,19 +9,16 @@
         </Grid.ColumnDefinitions>
 
         <!-- Brand panel -->
-        <Grid Grid.Column="0">
-            <Grid.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#2B1B45" Offset="0" />
-                    <GradientStop Color="#3F2A63" Offset="0.6" />
-                    <GradientStop Color="#5A3E86" Offset="1" />
-                </LinearGradientBrush>
-            </Grid.Background>
+        <Grid Grid.Column="0" Background="{ThemeResource FachuanBrandBackground}">
             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="16">
                 <Image Source="ms-appx:///Assets/FachuanMark.png" Width="96" Height="96"
                        AutomationProperties.Name="法穿标志" />
-                <TextBlock Text="法穿 SI Copilot" FontSize="26" FontWeight="SemiBold" Foreground="White" HorizontalAlignment="Center" />
-                <TextBlock Text="案件、合同与文书，问一句就够" FontSize="14" Foreground="#D8CFF0" HorizontalAlignment="Center" />
+                <TextBlock Text="法穿SI Copilot" FontSize="26" FontWeight="SemiBold"
+                           Foreground="{ThemeResource FachuanBrandForeground}" HorizontalAlignment="Center"
+                           TextWrapping="Wrap" TextAlignment="Center" MaxWidth="360" />
+                <TextBlock Text="案件、合同与文书，问一句就够" FontSize="14"
+                           Foreground="{ThemeResource FachuanBrandMutedForeground}"
+                           HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="320" />
             </StackPanel>
         </Grid>
 
@@ -30,26 +27,38 @@
                 BorderBrush="{ThemeResource FachuanBorder}" BorderThickness="1">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel VerticalAlignment="Center" Padding="44,32" Spacing="10">
-                    <TextBlock Text="欢迎回来" FontSize="26" FontWeight="Bold" Foreground="{ThemeResource FachuanForeground}" />
-                    <TextBlock Text="登录法穿 SI Copilot" FontSize="14" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,0,0,16" />
+                    <TextBlock Text="欢迎回来" FontSize="26" FontWeight="Bold" Foreground="{ThemeResource FachuanForeground}"
+                               AutomationProperties.HeadingLevel="Level1" />
+                    <TextBlock Text="登录法穿SI Copilot" FontSize="14" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,0,0,16" />
 
                     <TextBlock Text="服务器地址" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" />
                     <TextBox x:Name="ServerBox" PlaceholderText="http://127.0.0.1:8002/api/v1"
-                             AutomationProperties.Name="服务器地址" />
+                             AutomationProperties.Name="服务器地址" KeyDown="Input_KeyDown"
+                             TextCompositionStarted="Input_TextCompositionStarted"
+                             TextCompositionEnded="Input_TextCompositionEnded"
+                             LostFocus="Input_LostFocus"
+                             TextChanged="Input_TextChanged"
+                             IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="用户名" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
-                    <TextBox x:Name="UsernameBox" AutomationProperties.Name="用户名" KeyDown="Input_KeyDown" />
+                    <TextBox x:Name="UsernameBox" AutomationProperties.Name="用户名" KeyDown="Input_KeyDown"
+                             TextCompositionStarted="Input_TextCompositionStarted"
+                             TextCompositionEnded="Input_TextCompositionEnded"
+                             LostFocus="Input_LostFocus"
+                             TextChanged="Input_TextChanged"
+                             IsSpellCheckEnabled="False" />
 
                     <TextBlock Text="密码" FontSize="12" Foreground="{ThemeResource FachuanMutedForeground}" Margin="0,6,0,0" />
-                    <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown" />
+                    <PasswordBox x:Name="PasswordBox" AutomationProperties.Name="密码" KeyDown="Input_KeyDown"
+                                 LostFocus="Input_LostFocus" PasswordChanged="PasswordBox_PasswordChanged" />
 
                     <TextBlock x:Name="LoginError" Foreground="{ThemeResource FachuanRedFg}" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
 
-                    <Button x:Name="LoginButton" HorizontalAlignment="Stretch" Height="44" Margin="0,10,0,0"
+                    <Button x:Name="LoginButton" HorizontalAlignment="Stretch" MinHeight="44" Margin="0,10,0,0"
                             Style="{StaticResource AccentButtonStyle}" Click="LoginButton_Click" CornerRadius="8"
                             AutomationProperties.Name="登录">
                         <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
-                            <ProgressRing x:Name="LoginProgress" IsActive="False" Width="16" Height="16" Foreground="White" />
+                            <ProgressRing x:Name="LoginProgress" IsActive="False" Width="16" Height="16" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
                             <TextBlock x:Name="LoginButtonText" Text="登录" FontSize="14" />
                         </StackPanel>
                     </Button>

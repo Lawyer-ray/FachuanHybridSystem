@@ -25,13 +25,16 @@ native/windows/
 │   ├── StreamAccumulator.cs    # SSE 事件归并到气泡
 │   └── CopilotStore.cs         # 会话/消息/发送/停止/审批/提问状态
 ├── Fachuan.Core.Tests/         # xUnit 单测（net8.0，跨平台）
-└── Fachuan.Shell/              # WinUI 3 桌面壳（net8.0-windows10.0.19041.0，x64）
+└── Fachuan.Shell/              # WinUI 3 桌面壳（net8.0-windows10.0.19041.0，x64 / ARM64）
     ├── App.xaml(.cs)
-    ├── MainWindow.xaml(.cs)    # 登录门 + Bot/Web 切换
-    ├── BotView.xaml(.cs)       # 原生 Bot 页
-    ├── WebBridge.cs            # bootstrap 脚本 / OriginPolicy / nativeAuth 桥
-    ├── WebViewHost.cs          # WebView2 封装
-    └── Theme.xaml              # 设计令牌（对齐 frontend/DESIGN.md）
+    ├── MainWindow.xaml(.cs)    # 登录门 + 标题栏 + Bot/Web 切换
+    ├── Program.cs              # 单实例重定向 + 全局异常兜底 + 启动检查点
+    ├── Views/                  # LoginView / SessionSidebarView / BotChatView / WebTabView / SettingsDialog
+    ├── Rendering/              # MarkdownRenderer（增量块缓存） / MessageRowFactory
+    ├── Services/               # ThemeService / WindowService / DialogService / NotificationService / AppLogger / AppDiagnostics / AppSettings / ScreenReaderService
+    ├── Themes/Tokens.xaml      # Light / Dark / HighContrast 设计令牌
+    └── TaskbarProgress.cs      # ITaskbarList3 任务栏进度
+（Fachuan.Core 另含 AppVersion / LogRedaction / MarkdownIncremental / MarkdownInlineCache / SessionSearch / WebBridge / WebBridgeProtocol 等纯逻辑）
 ```
 
 **硬规则**：`Fachuan.Core` 不引用任何 WinUI/Windows 专属 API（DPAPI 用
@@ -180,7 +183,7 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
     `RateAsync`、`SetDraftText`、`Dispose`
   - 事件 `StoreEvent { Sessions, Messages, Approvals, Questions, StreamStarted, StreamFinished, Error }`
 
-## 5. Fachuan.Shell（WinUI 3，Windows App SDK 1.5，unpackaged，自包含）
+## 5. Fachuan.Shell（WinUI 3，Windows App SDK 1.7，unpackaged，自包含）
 
 - 窗口 1440×900，最小 960×640，标题「法穿SI Copilot」。
 - 环境变量：`FACHUAN_API_BASE_URL`（默认 `http://127.0.0.1:8002/api/v1`）、`FACHUAN_WEB_URL`（默认
@@ -204,12 +207,12 @@ data: {"type":"delta","content":"...","agent":"pi","run_id":"..."}\n
     1) `localStorage.setItem('api_base_url', <apiBase>)`；
     2) 从 `document.cookie` 读 `fachuan_access`/`fachuan_refresh` → 写 localStorage；
     3) patch `window.fetch`：同源 `POST .../token/refresh` → 通过 `window.chrome.webview.postMessage`
-       发 `{type:'refresh', id}` 给原生，等待 `window.__fachuanResolveRefresh(id, payload)`；
+       发 `{type:'refresh', id}` 给原生，等待原生 postMessage 回 `{type:'refreshResult', id, payload}`（bootstrap 闭包内监听，不暴露全局函数）；
     4) 注入 `window.webkit.messageHandlers.nativeAuth.postMessage` 兼容层（转发到 `chrome.webview.postMessage`），
        使现有前端 `token.ts` 的 `tokenUpdate`/`logout` 消息直接可用。
   - `WebMessageReceived` 解析 JSON：`tokenUpdate {access, refresh}` → `AuthManager.SaveTokensAsync`；
-    `logout` → `LogoutAsync` + 回登录页；`refresh {id}` → `RefreshTokensAsync` → `ExecuteScriptAsync`
-    调 `window.__fachuanResolveRefresh(<id>, <payload|null>)`。
+    `logout` → `LogoutAsync` + 回登录页；`refresh {id}` → `RefreshTokensAsync` → `CoreWebView2.PostWebMessageAsJson`
+    发 `{type:'refreshResult', id, payload|null}`（bootstrap 闭包监听器 resolve 对应 Promise）。
   - 先用 `CoreWebView2CookieManager.AddOrUpdateCookieAsync` 写 `fachuan_access`/`fachuan_refresh` cookie
     （domain = web url host），导航到 `FACHUAN_WEB_URL`。
   - 外链（非允许 origin）用 `Launcher.LaunchUriAsync` 交给系统浏览器；

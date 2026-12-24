@@ -42,6 +42,8 @@ pub fn open_skill_drawer(window: &libadwaita::ApplicationWindow, ctx: Arc<AppCon
     let header = libadwaita::HeaderBar::new();
     let refresh_button = gtk4::Button::from_icon_name("view-refresh-symbolic");
     refresh_button.set_tooltip_text(Some("刷新技能列表"));
+    // 图标按钮无可见文字：补 a11y 名称，沿用 tooltip 文案。
+    refresh_button.update_property(&[gtk4::accessible::Property::Label("刷新技能列表")]);
     header.pack_end(&refresh_button);
     toolbar.add_top_bar(&header);
 

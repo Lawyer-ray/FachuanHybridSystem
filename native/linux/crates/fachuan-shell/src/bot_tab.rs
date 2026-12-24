@@ -2,7 +2,7 @@
 //! message list and modern composer. Uses `Weak<BotTabInner>` in child callbacks
 //! (no reference cycles) and `glib::spawn_future_local` (no polling).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ops::Deref;
 use std::rc::{Rc, Weak};
@@ -16,7 +16,8 @@ use gtk4::prelude::*;
 use gtk4::{glib, Align, Orientation};
 use libadwaita::prelude::*;
 
-use crate::app::AppContext;
+use crate::actions::SIDEBAR_KEY_SHORTCUTS;
+use crate::app::{AppContext, ToastAction};
 use crate::composer::{Composer, ComposerCallbacks};
 use crate::dialogs;
 use crate::export_dialog::{self, ExportKind};
@@ -26,6 +27,10 @@ use crate::session_local::{self, SessionLocalState};
 use crate::session_sidebar::{SessionSidebar, SidebarCallbacks};
 use crate::skill_drawer;
 use crate::task_center;
+
+/// 输入停顿时长：到点后自动把输入框正文同步进 store 并异步落盘（UX-232）。
+/// rnote 侧用 ~5s；聊天输入用 1.5s 更稳，同时因为计时器随输入重置，不会每键写盘。
+const DRAFT_AUTOSAVE_DEBOUNCE_MS: u64 = 1500;
 
 /// Shared UI state for the Bot tab (owned by `BotTab`, mutated by children via callbacks).
 #[derive(Clone)]
@@ -98,10 +103,23 @@ pub struct BotTabInner {
     composer: Composer,
     title_label: gtk4::Label,
     streaming_box: gtk4::Box,
+    streaming_spinner: gtk4::Spinner,
+    /// 待触发的「生成中」spinner 延迟显示定时器（短回答不闪，UX-217）。
+    streaming_timer: Cell<Option<glib::SourceId>>,
+    /// 「未确认发送 / 上次退出不完整」恢复条（见 refresh_recovery_banner）。
+    recovery_banner: libadwaita::Banner,
+    /// 上一次已播报的恢复条文案，用于「已显示但条数变了」时仍能播报。
+    last_announced_recovery: RefCell<Option<String>>,
     approval_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     question_dialog: RefCell<Option<(String, libadwaita::Dialog)>>,
     cached_title: RefCell<String>,
     outcome_tx: async_channel::Sender<BotOutcome>,
+    /// 是否有草稿落盘任务在后台线程执行（single-flight，UX-109b）。
+    draft_flush_in_flight: Cell<bool>,
+    /// 在途期间又有新编辑：完成后补刷一次（latest-wins）。
+    draft_flush_pending: Cell<bool>,
+    /// 待触发的草稿自动保存定时器（输入停顿 `DRAFT_AUTOSAVE_DEBOUNCE_MS` 后落盘，UX-232）。
+    draft_autosave_timer: Cell<Option<glib::SourceId>>,
 }
 
 #[derive(Clone)]
@@ -172,7 +190,14 @@ impl BotTab {
         let sidebar_toggle = gtk4::ToggleButton::new();
         sidebar_toggle.set_icon_name("sidebar-show-symbolic");
         sidebar_toggle.add_css_class("flat");
-        sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B）"));
+        sidebar_toggle.set_tooltip_text(Some("折叠 / 展开会话列表（Ctrl+B / F9）"));
+        // 图标按钮无可见文字：补 a11y 名称与快捷键属性。Label 不带快捷键括号
+        // （快捷键只放 KeyShortcuts），否则读屏会把同一组合键念两遍。
+        // KeyShortcuts 属性只有一个值：两组键位合并成空格分隔的单串，写两条会互相覆盖。
+        sidebar_toggle.update_property(&[
+            gtk4::accessible::Property::Label("折叠 / 展开会话列表"),
+            gtk4::accessible::Property::KeyShortcuts(SIDEBAR_KEY_SHORTCUTS),
+        ]);
         sidebar_toggle.set_active(root.shows_sidebar());
         session_bar.append(&sidebar_toggle);
 
@@ -185,8 +210,8 @@ impl BotTab {
 
         let streaming_box = gtk4::Box::new(Orientation::Horizontal, 4);
         streaming_box.set_visible(false);
+        // 不在构造时启动：流式开始的 200ms 后才显示并转动，短回答不闪「生成中」（UX-217）。
         let streaming_spinner = gtk4::Spinner::new();
-        streaming_spinner.start();
         let streaming_label = gtk4::Label::new(Some("生成中"));
         streaming_label.add_css_class("dim-label");
         streaming_box.append(&streaming_spinner);
@@ -197,6 +222,7 @@ impl BotTab {
         export_button.set_icon_name("document-save-symbolic");
         export_button.add_css_class("flat");
         export_button.set_tooltip_text(Some("导出 / 复制会话"));
+        export_button.update_property(&[gtk4::accessible::Property::Label("导出 / 复制会话")]);
         session_bar.append(&export_button);
         chat_column.append(&session_bar);
 
@@ -220,6 +246,12 @@ impl BotTab {
             }),
             on_delete: weak_cb(&slot, |bot, session: AgentSession| {
                 bot.delete_session(session)
+            }),
+            on_toggle_pinned: weak_cb(&slot, |bot, session_id: String| {
+                bot.toggle_pinned(&session_id)
+            }),
+            on_toggle_archived: weak_cb(&slot, |bot, session_id: String| {
+                bot.toggle_archived(&session_id)
             }),
         };
         let sidebar = Rc::new(SessionSidebar::new(
@@ -293,6 +325,7 @@ impl BotTab {
             on_open_question_window: weak_cb(&slot, |bot, question: PendingQuestion| {
                 bot.open_question_dialog(question)
             }),
+            on_quick_prompt: weak_cb(&slot, |bot, prompt: String| bot.quick_prompt(prompt)),
         };
         let messages = Rc::new(MessageList::new(ctx.clone(), message_callbacks));
 
@@ -323,9 +356,19 @@ impl BotTab {
             on_open_skills: weak_cb0(&slot, BotTab::open_skill_drawer),
             on_pick_mention: Rc::new(|_: fachuan_core::mention::MentionCandidate| {}),
             on_changed: weak_cb0(&slot, BotTab::refresh_ui),
+            on_text_edited: weak_cb0(&slot, BotTab::schedule_draft_autosave),
             on_notice: weak_cb(&slot, |bot, message: String| bot.show_notice(message)),
+            on_select_local_draft: weak_cb(&slot, |bot, key: fachuan_core::draft::DraftKey| {
+                bot.select_local_draft(key)
+            }),
+            on_preview: weak_cb0(&slot, BotTab::preview_draft),
         };
         let composer = Composer::new(ctx.clone(), state.clone(), window, composer_callbacks);
+
+        // 恢复条：默认收起，仅在当前稿位有可恢复的未确认发送时由 refresh_recovery_banner 展开。
+        let recovery_banner = libadwaita::Banner::new("");
+        recovery_banner.set_button_label(Some("恢复上一稿"));
+        recovery_banner.set_revealed(false);
 
         let inner = Rc::new(BotTabInner {
             root: root.clone(),
@@ -337,13 +380,32 @@ impl BotTab {
             composer,
             title_label,
             streaming_box,
+            streaming_spinner,
+            streaming_timer: Cell::new(None),
+            recovery_banner,
+            last_announced_recovery: RefCell::new(None),
             approval_dialog: RefCell::new(None),
             question_dialog: RefCell::new(None),
             cached_title: RefCell::new(String::new()),
             outcome_tx,
+            draft_flush_in_flight: Cell::new(false),
+            draft_flush_pending: Cell::new(false),
+            draft_autosave_timer: Cell::new(None),
         });
         *slot.borrow_mut() = Rc::downgrade(&inner);
         let bot = Self { inner };
+
+        // 恢复条夹在标题栏与消息列表之间。
+        chat_column.append(&bot.recovery_banner);
+        {
+            // 点击「恢复上一稿」：把最近一条可恢复快照回填到输入框。
+            let weak = Rc::downgrade(&bot.inner);
+            bot.recovery_banner.connect_button_clicked(move |_| {
+                if let Some(inner) = weak.upgrade() {
+                    BotTab { inner }.restore_recoverable_send();
+                }
+            });
+        }
 
         let messages_root = bot.messages.root.clone();
         chat_column.append(&messages_root);
@@ -359,16 +421,28 @@ impl BotTab {
         chat_column.append(&clamp);
 
         // Two-way sync between toggle button, OverlaySplitView and Settings.
+        // 折叠态（窄窗断点自动 collapsed）下开合侧栏是瞬态，不得写回偏好（UX-210）。
+        let suppress_persist = Rc::new(Cell::new(false));
         {
             let root_ref = root.clone();
             let ctx_ref = ctx.clone();
+            let suppress_persist = suppress_persist.clone();
             sidebar_toggle.connect_toggled(move |btn| {
+                // 下面是程序同步 toggle 状态，不是用户操作：不反推侧栏也不写偏好。
+                if suppress_persist.get() {
+                    return;
+                }
                 let visible = btn.is_active();
                 if root_ref.shows_sidebar() != visible {
                     root_ref.set_show_sidebar(visible);
                 }
+                // collapsed 时侧栏是覆盖层：开合状态不持久化，避免拖窄窗口改掉偏好。
                 let mut settings = ctx_ref.settings.borrow_mut();
-                if settings.sidebar_visible != visible {
+                if crate::settings::sidebar_persist_needed(
+                    root_ref.is_collapsed(),
+                    settings.sidebar_visible,
+                    visible,
+                ) {
                     settings.sidebar_visible = visible;
                     settings.save();
                 }
@@ -376,10 +450,25 @@ impl BotTab {
         }
         {
             let toggle = sidebar_toggle.clone();
+            let suppress_persist_ref = suppress_persist.clone();
             root.connect_show_sidebar_notify(move |split| {
                 let visible = split.shows_sidebar();
                 if toggle.is_active() != visible {
+                    suppress_persist_ref.set(true);
                     toggle.set_active(visible);
+                    suppress_persist_ref.set(false);
+                }
+            });
+        }
+        {
+            let ctx_ref = ctx.clone();
+            root.connect_collapsed_notify(move |split| {
+                // 取消折叠（回到并排布局）时 libadwaita 会默认打开侧栏；按持久化偏好修正。
+                if !split.is_collapsed() {
+                    let want = ctx_ref.settings.borrow().sidebar_visible;
+                    if split.shows_sidebar() != want {
+                        split.set_show_sidebar(want);
+                    }
                 }
             });
         }
@@ -431,7 +520,13 @@ impl BotTab {
                     };
                     let bot = BotTab { inner };
                     match outcome {
-                        BotOutcome::Notice(message) => bot.show_notice(message),
+                        BotOutcome::Notice(message) => {
+                            bot.show_notice(message);
+                            // 插话/追问 POST 返回后 core 清 `is_steering` 但不发 StoreEvent
+                            // （store.rs:2250）：不顺手刷新一遍，流式先结束时被 composer_busy()
+                            // 置灰的 5 个控件会灰住不恢复（review/UX-250c 中-1）。
+                            bot.update_state();
+                        }
                     }
                 }
             });
@@ -444,6 +539,8 @@ impl BotTab {
     // MARK: - Account / lifecycle
 
     pub fn set_account(&self, username: &str, display: &str) {
+        // 换账号后旧自动保存定时器会把新输入框文本写进旧上下文，先撤掉。
+        self.cancel_draft_autosave();
         {
             let mut state = self.state.borrow_mut();
             state.account_key = username.to_string();
@@ -456,6 +553,23 @@ impl BotTab {
             state.expanded_groups.clear();
             state.archived_expanded = false;
         }
+        // 登录/重启后按 last_draft_key 恢复上次本地草稿（UX-226；对标 Apple AppModel.swift:520-529）。
+        // 仅当该 key 是本地草稿（session_id 为 None）且确实在 local_drafts 里（非当前新空书）才恢复；
+        // `select_local_draft` 内部已校验 active/存在/scope 可解析，失败静默保持新草稿。
+        if let Some(preferred) = self.ctx.store.last_draft_key() {
+            if preferred.session_id().is_none()
+                && self
+                    .ctx
+                    .store
+                    .local_drafts()
+                    .iter()
+                    .any(|draft| draft.key == preferred)
+            {
+                self.ctx.store.select_local_draft(&preferred);
+            }
+        }
+        // 恢复成功（或未恢复）后把 shell 侧归属同步到 store 的当前 selection（UX-227，UX-226 复核 M1）。
+        self.state.borrow_mut().selected_scope = self.ctx.store.selected_scope();
         self.sync_composer_from_store();
         self.composer.refresh_controls();
         self.refresh_ui();
@@ -476,8 +590,14 @@ impl BotTab {
             state.search_query = String::new();
         }
         self.composer.clear_text();
+        // 登出后不许再有挂起的自动保存定时器（否则会把空文本写回去）。
+        self.cancel_draft_autosave();
         self.sidebar.clear_search();
         self.cached_title.replace(String::new());
+        // 登出立即收起「生成中」指示并取消待触发的延迟定时器（UX-217b）。
+        self.cancel_streaming_spinner();
+        self.streaming_spinner.stop();
+        self.streaming_box.set_visible(false);
         self.refresh_ui();
     }
 
@@ -490,18 +610,42 @@ impl BotTab {
         }
     }
 
+    /// 同步落盘：关窗 / 重启路径必须等写完再退出（UX-109b）。
+    /// 若后台任务已写成功（`dirty == false`）或草稿本仅内存（无 storage），`begin_flush` 返回 None，
+    /// 本次不写盘。`CopilotStore::flush_drafts()` 丢弃 `job.run()` 的 bool：失败只留在 `DraftBook`
+    /// 状态（`memory_only = true` 且保留 `dirty`），仅后台单飞路径另记一条 `tracing::warn!`。
     pub fn flush_drafts(&self) {
-        self.save_current_text();
+        // 下面已经同步落盘，挂起的自动保存定时器没意义。
+        self.cancel_draft_autosave();
+        self.save_current_text_to_store();
+        self.ctx.store.flush_drafts();
+    }
+
+    /// 宽窗/并排布局下把侧栏开合写入偏好；折叠态（断点）下开合只是覆盖层瞬态，不写（UX-210b）。
+    fn persist_sidebar_if_wide(&self, visible: bool) {
+        let mut settings = self.ctx.settings.borrow_mut();
+        if crate::settings::sidebar_persist_needed(
+            self.root.is_collapsed(),
+            settings.sidebar_visible,
+            visible,
+        ) {
+            settings.sidebar_visible = visible;
+            settings.save();
+        }
     }
 
     pub fn toggle_sidebar(&self) {
         let next = !self.root.shows_sidebar();
         self.root.set_show_sidebar(next);
+        // `show_sidebar_notify` 同步 toggle 时被 suppress_persist 包住，不会走 toggled 里的持久化；
+        // 宽窗键盘/动作开合在此显式落盘（UX-210b）。
+        self.persist_sidebar_if_wide(next);
     }
 
     pub fn focus_search(&self) {
         if !self.root.shows_sidebar() {
             self.root.set_show_sidebar(true);
+            self.persist_sidebar_if_wide(true);
         }
         self.sidebar.focus_search();
     }
@@ -581,6 +725,7 @@ impl BotTab {
         self.refresh_title();
         self.refresh_sidebar();
         self.refresh_streaming_indicator();
+        self.refresh_recovery_banner();
     }
 
     fn refresh_ui(&self) {
@@ -592,6 +737,61 @@ impl BotTab {
             (state.draft_mode, parity::scope_label(&state.selected_scope))
         };
         self.messages.refresh(draft_mode, &scope_label);
+        self.refresh_recovery_banner();
+    }
+
+    /// 刷新恢复条：当前稿位有可恢复的「未确认发送」快照就展开，否则收起。
+    ///
+    /// 只看可恢复快照是否非空（崩溃 / 强杀都可能留下快照），因此文案保持中性、不提退出原因。
+    /// 展开或条数变化时通过 a11y 播报一次；`refresh_ui` 每次事件都会调到这里，靠文案比较去重。
+    pub fn refresh_recovery_banner(&self) {
+        let count = self.ctx.store.recoverable_sends().len();
+        if count == 0 {
+            self.recovery_banner.set_revealed(false);
+            // 清掉已播报记录，便于下次重新出现时再播一次。
+            self.last_announced_recovery.replace(None);
+            return;
+        }
+        // 按钮只恢复最近一条快照，标题就按「最近一条」口径，不能承诺全部恢复（UX-107c）。
+        let title = format!("有 {count} 条消息可能未发出，是否恢复最近一条？");
+        let was_revealed = self.recovery_banner.is_revealed();
+        // 文案未变时不重设标题，避免每次 refresh_ui 都触发一次属性通知（UX-107c）。
+        if self.recovery_banner.title().as_str() != title.as_str() {
+            self.recovery_banner.set_title(&title);
+        }
+        self.recovery_banner.set_revealed(true);
+        // banner 由隐藏变显示，或显示中但条数（文案）变了，都要播报；重复 refresh 不打扰。
+        let announced = self.last_announced_recovery.borrow().clone();
+        if !was_revealed || announced.as_deref() != Some(title.as_str()) {
+            crate::a11y::announce_status(
+                &self.recovery_banner,
+                &format!("{title}，按「恢复上一稿」可恢复"),
+                gtk4::AccessibleAnnouncementPriority::Medium,
+            );
+            self.last_announced_recovery.replace(Some(title));
+        }
+    }
+
+    /// 把最近一条可恢复快照回填到输入框。
+    ///
+    /// 先把输入框现状写回 store：这样已有新稿时由 core 拒绝恢复并报错，不会覆盖刚输入的文字。
+    fn restore_recoverable_send(&self) {
+        // 恢复前先取消挂起的自动保存定时器：避免旧定时器在恢复后把恢复前的输入写回 store（review/UX-232 低-1）。
+        self.cancel_draft_autosave();
+        self.save_current_text_to_store();
+        let owner = self.ctx.store.draft_owner();
+        let Some(snapshot) = self.ctx.store.recoverable_sends().last().cloned() else {
+            // 无快照也不留下脏状态：刚才写回 store 的文字仍落盘（UX-109c）。
+            self.spawn_flush_if_dirty();
+            self.refresh_recovery_banner();
+            return;
+        };
+        self.ctx.store.restore_send(&snapshot.id, &owner);
+        // restore_send 已在锁外补投递落盘；这里再投递只为覆盖它早退或写盘失败的情形（UX-109c）。
+        self.spawn_flush_if_dirty();
+        // restore_send 只改 store 状态、不 emit 事件，需手动把文本回填输入框再整体刷新。
+        self.sync_composer_from_store();
+        self.refresh_ui();
     }
 
     fn refresh_sidebar(&self) {
@@ -649,8 +849,45 @@ impl BotTab {
         }
     }
 
+    /// 同步「生成中」指示：流式开始 200ms 后才显示 spinner，结束时立即收起（UX-217）。
     fn refresh_streaming_indicator(&self) {
-        self.streaming_box.set_visible(self.ctx.store.is_streaming());
+        if !self.ctx.store.is_streaming() {
+            self.cancel_streaming_spinner();
+            self.streaming_spinner.stop();
+            self.streaming_box.set_visible(false);
+            return;
+        }
+        // 用 `get_visible()`（自身标志）而非 `is_visible()`（要求祖先全可见）：UX-217 的
+        // 200ms 定时器按自身标志判断是否已显示，祖先暂时不可见也不应重复排定时器（UX-226c）。
+        if self.streaming_box.get_visible() {
+            return;
+        }
+        // 已有排队的定时器就保留：流式期间每个消息增量都会走到这里，重排会把 200ms 期限
+        // 一再推后，spinner 反而永远不出现。
+        if let Some(pending) = self.streaming_timer.take() {
+            self.streaming_timer.set(Some(pending));
+            return;
+        }
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            // 计时器已在触发，只需清空 Cell，不能再 remove。
+            inner.streaming_timer.take();
+            if inner.ctx.store.is_streaming() {
+                inner.streaming_spinner.start();
+                inner.streaming_box.set_visible(true);
+            }
+        });
+        self.streaming_timer.set(Some(source));
+    }
+
+    /// 取消还在等待的「生成中」延迟定时器（流式结束时）。
+    fn cancel_streaming_spinner(&self) {
+        if let Some(source) = self.streaming_timer.take() {
+            source.remove();
+        }
     }
 
     fn active_approvals(&self) -> Vec<PendingApproval> {
@@ -685,13 +922,86 @@ impl BotTab {
 
     // MARK: - Session actions
 
-    fn save_current_text(&self) {
+    /// 把输入框文本同步进 store（不落盘；落盘由调用方选同步或异步路径，UX-109b）。
+    fn save_current_text_to_store(&self) {
         let text = self.composer.text();
         let owner = self.ctx.store.draft_owner();
         if self.ctx.store.draft().text != text {
             self.ctx.store.set_draft_text(&text, &owner);
         }
-        self.ctx.store.flush_drafts();
+    }
+
+    /// 先同步当前输入框文本到 store，再投递后台落盘；现在只剩 1.5s 自动保存定时器一个
+    /// 调用点（交互路径直调 `spawn_flush_if_dirty`，完成回调也不回读输入框，UX-109d/UX-232c）。
+    fn schedule_flush_drafts(&self) {
+        self.save_current_text_to_store();
+        self.spawn_flush_if_dirty();
+    }
+
+    /// 输入停顿 1.5s 后自动把输入框文本同步进 store 并异步落盘（UX-232）。
+    /// 单次 oneshot 定时器，非轮询（符合 CONTRACT §2.1）；连续打字时旧定时器被撤掉重排。
+    fn schedule_draft_autosave(&self) {
+        self.cancel_draft_autosave();
+        let weak = Rc::downgrade(&self.inner);
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(DRAFT_AUTOSAVE_DEBOUNCE_MS),
+            move || {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                // 计时器已在触发：只清 Cell，不要再 remove（同 mention_debounce 模式）。
+                inner.draft_autosave_timer.take();
+                BotTab { inner }.schedule_flush_drafts();
+            },
+        );
+        self.draft_autosave_timer.set(Some(source));
+    }
+
+    /// 取消还在等待的草稿自动保存定时器（切会话/落盘/登出时）。
+    fn cancel_draft_autosave(&self) {
+        if let Some(source) = self.draft_autosave_timer.take() {
+            source.remove();
+        }
+    }
+
+    /// 只投递当前 store 快照（不再把输入框文本写回 store）：用于 store 已在锁外补投递之后兜底（UX-109c）。
+    fn spawn_flush_if_dirty(&self) {
+        if self.draft_flush_in_flight.get() {
+            self.draft_flush_pending.set(true);
+            return;
+        }
+        let Some(job) = self.ctx.store.begin_flush_drafts() else {
+            return;
+        };
+        self.draft_flush_in_flight.set(true);
+        // `tokio::runtime::Runtime` 不是 Clone：与仓内既有写法一致，用 `handle().clone()`。
+        let handle = self.ctx.runtime.handle().clone();
+        let ui_tx = self.ctx.ui_tx.clone();
+        handle.spawn_blocking(move || {
+            // 任务 panic 也要把 `ok == false` 发回主线程复位 in-flight（UX-109c）。
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()));
+            let ok = matches!(outcome, Ok(true));
+            if ui_tx
+                .try_send(crate::app::UiEvent::DraftFlushFinished { ok })
+                .is_err()
+            {
+                tracing::warn!("草稿落盘完成事件无法回传 UI（通道已关闭）");
+            }
+        });
+    }
+
+    /// 后台落盘完成（主线程）：清 in-flight；若期间又有编辑则再刷一次（UX-109b）。
+    ///
+    /// 这里只投递 store 里已有的脏快照（`spawn_flush_if_dirty`），不再从输入框回读文本：
+    /// 发送成功清空输入框、core 用 `finish(false)` 把原文恢复回 store 时，字符串输入框是空的，
+    /// 回读会把刚恢复的草稿覆成 ""（review/UX-232b 低-2）。输入框的新编辑由 1.5s
+    /// 自动保存定时器负责同步。
+    pub fn on_draft_flush_finished(&self) {
+        self.draft_flush_in_flight.set(false);
+        if self.draft_flush_pending.get() {
+            self.draft_flush_pending.set(false);
+            self.spawn_flush_if_dirty();
+        }
     }
 
     fn sync_composer_from_store(&self) {
@@ -703,16 +1013,23 @@ impl BotTab {
     }
 
     fn select_session(&self, session_id: &str) {
-        self.save_current_text();
+        // 切换后旧自动保存定时器会把新对话的文本重复调度，先撤掉。
+        self.cancel_draft_autosave();
+        // 先把旧会话文本写进旧草稿，再切选中：切选中后 Store 会在锁外补投递落盘（UX-109c）。
+        self.save_current_text_to_store();
+        let session = self
+            .ctx
+            .store
+            .sessions()
+            .into_iter()
+            .find(|session| session.session_id == session_id);
+        let accepted = self.ctx.store.begin_selection(session_id);
         {
             let mut state = self.state.borrow_mut();
-            state.draft_mode = false;
-            let session = self
-                .ctx
-                .store
-                .sessions()
-                .into_iter()
-                .find(|session| session.session_id == session_id);
+            // 与 select_local_draft / new_draft 同口径：draft_mode 按 store 真值推导。
+            // begin_selection 可能早退（空 id / 草稿本已封存 / 同一会话正在流式），
+            // 无条件写 false 会让 UI 与 store 脱钩（UX-231，review/UX-230 低-4）。
+            state.draft_mode = self.ctx.store.active_session_id().is_none();
             if let Some(session) = session {
                 state.selected_scope = scope_of_session(&session);
                 let account = state.account_key.clone();
@@ -722,7 +1039,7 @@ impl BotTab {
                 }
             }
         }
-        if self.ctx.store.begin_selection(session_id) {
+        if accepted {
             self.sync_composer_from_store();
             let store = self.ctx.store.clone();
             let session_id = session_id.to_string();
@@ -730,17 +1047,53 @@ impl BotTab {
                 store.finish_selection(&session_id).await;
             });
         }
+        // begin_selection 已在锁外补投递落盘；这里补投递只为覆盖它早退或写盘失败的情形（UX-109c）。
+        self.spawn_flush_if_dirty();
+        self.refresh_ui();
+    }
+
+    /// 切换到另一条本地草稿：先把当前输入写回旧草稿，再切选中并同步输入框（UX-226b）。
+    fn select_local_draft(&self, key: fachuan_core::draft::DraftKey) {
+        self.cancel_draft_autosave();
+        self.save_current_text_to_store();
+        self.ctx.store.select_local_draft(&key);
+        // 切换成功时 store 会把 current_scope 设为该草稿的 scope（非 chat 的 case/contract）：
+        // 同步回 BotState，避免归属芯片/引用候选仍按旧 scope（UX-227）。
+        // draft_mode 不再无条件置 true：store.select_local_draft 有三条静默 early return
+        //（not active / key 不在 local_drafts / local_scope_for 解析失败），此时置 true 会让
+        // UI 按草稿态渲染真实会话（清空消息）直到下一个 StoreEvent 才自愈（review/UX-228 M1）。
+        // 改为按 store 真值推导，与 update_state 的不变量同构（UX-228b）。
+        let draft_mode = self.ctx.store.active_session_id().is_none();
+        let selected_scope = self.ctx.store.selected_scope();
+        {
+            let mut state = self.state.borrow_mut();
+            state.draft_mode = draft_mode;
+            state.selected_scope = selected_scope;
+        }
+        // 与 new_draft 同口径：store.select_local_draft 已在锁外补投递；早退（!is_active /
+        // key 不在 local_drafts / local_scope_for 解析失败）或写盘失败时由这里补刷（UX-236，
+        // review/UX-235 低-2）。
+        self.spawn_flush_if_dirty();
+        self.sync_composer_from_store();
         self.refresh_ui();
     }
 
     fn new_draft(&self, scope: SessionScope) {
-        self.save_current_text();
+        self.cancel_draft_autosave();
+        // 先把旧草稿的输入文本写回 store，再新建草稿（Store 会在锁外补投递落盘，UX-109c）。
+        self.save_current_text_to_store();
+        self.ctx.store.start_draft(scope.clone());
+        // 与 select_local_draft 同口径：draft_mode 按 store 真值推导，start_draft 早退
+        //（草稿本已封存 !is_active）时不把 UI 切到草稿态（UX-230，review/UX-228b 低-1）。
+        let draft_mode = self.ctx.store.active_session_id().is_none();
+        let selected_scope = self.ctx.store.selected_scope();
         {
             let mut state = self.state.borrow_mut();
-            state.draft_mode = true;
-            state.selected_scope = scope.clone();
+            state.draft_mode = draft_mode;
+            state.selected_scope = selected_scope;
         }
-        self.ctx.store.start_draft(scope);
+        // start_draft 已在锁外补投递落盘；早退（草稿本已封存）或写盘失败时由这里补刷（UX-109c）。
+        self.spawn_flush_if_dirty();
         self.sync_composer_from_store();
         self.composer.focus_input();
         self.refresh_ui();
@@ -791,6 +1144,39 @@ impl BotTab {
         );
     }
 
+    /// 置顶 / 取消置顶：本地偏好落盘后刷新侧栏。菜单点击与 Toast 「撤销」共用。
+    pub fn toggle_pinned(&self, session_id: &str) {
+        let (local, account) = {
+            let mut state = self.state.borrow_mut();
+            state.local.toggle_pinned(session_id);
+            (state.local.clone(), state.account_key.clone())
+        };
+        session_local::save(&account, &local);
+        self.refresh_ui();
+    }
+
+    /// 归档 / 取消归档：本地偏好落盘后刷新侧栏。菜单点击与 Toast 「撤销」共用。
+    pub fn toggle_archived(&self, session_id: &str) {
+        let (local, account) = {
+            let mut state = self.state.borrow_mut();
+            state.local.toggle_archived(session_id);
+            (state.local.clone(), state.account_key.clone())
+        };
+        session_local::save(&account, &local);
+        self.refresh_ui();
+    }
+
+    /// 执行 Toast 动作按钮：撤销即对同一会话再切换一次本地置顶/归档状态。
+    ///
+    /// 隐式前提：撤销依赖「toggle 取反 + 新 toast 顶掉旧 toast（单入口）」才成立；
+    /// 旧 toast 可见期间若新增不发 toast 的置顶/归档入口，撤销会翻到相反状态。
+    pub fn apply_toast_action(&self, action: ToastAction) {
+        match action {
+            ToastAction::TogglePinned(session_id) => self.toggle_pinned(&session_id),
+            ToastAction::ToggleArchived(session_id) => self.toggle_archived(&session_id),
+        }
+    }
+
     // MARK: - Composer actions
 
     fn active_scope(&self) -> SessionScope {
@@ -812,14 +1198,16 @@ impl BotTab {
             .unwrap_or_else(|| state.selected_scope.clone())
     }
 
-    fn send_draft(&self) {
+    /// 把输入框正文与底部选项同步进 store，返回本次发送的 intent。
+    /// 发送与预览共用同一份同步逻辑（UX-249，对齐 Apple 的 send intent）。
+    fn prepare_send_intent(&self) -> Option<fachuan_core::draft::SendIntent> {
         let text = self.composer.text().trim().to_string();
         if text.is_empty() {
-            return;
+            return None;
         }
         if self.ctx.store.is_streaming() {
             self.show_notice("正在生成中，请等待完成或停止");
-            return;
+            return None;
         }
         let draft_state = self.state.borrow().draft.clone();
         let owner = self.ctx.store.draft_owner();
@@ -850,14 +1238,104 @@ impl BotTab {
         } else {
             fachuan_core::draft::SendMode::Message
         };
-        let intent = self.ctx.store.intent(Some(mode));
+        Some(self.ctx.store.intent(Some(mode)))
+    }
+
+    /// 空态快捷卡（对齐 Apple `CopilotStore.quickPrompt`，UX-251）：
+    /// 输入框为空且无材料、非后台模式 → 填入提示词后直接发送；否则只插入到草稿尾部
+    /// （不覆盖已有文字、不自动发送）。
+    fn quick_prompt(&self, prompt: String) {
+        if self.ctx.store.is_loading_history()
+            || self.ctx.store.is_streaming()
+            || self.ctx.store.is_steering()
+        {
+            return;
+        }
+        // 以输入框真值为基线：store 里的草稿文本最多晚 1.5s（打字去抖），拿它当判据会把
+        // 用户刚打的字覆盖掉、甚至在 Apple 只预填的场景直接发出（review/UX-251 中-1）。
+        let current_text = self.composer.text();
+        let has_materials = self.ctx.store.draft().has_materials();
+        let background = self.state.borrow().draft.background;
+        let (next, prefill_only) =
+            quick_prompt_plan(&current_text, has_materials, background, &prompt);
+        // composer.set_text 自带 refresh_send_state；程序化换稿不触发 on_text_edited，
+        // 这里手动同步 store 并投递落盘（与 UX-237 同口径）。
+        self.composer.set_text(&next);
+        self.save_current_text_to_store();
+        self.spawn_flush_if_dirty();
+        if prefill_only {
+            // 预填是「只插入不发送」：把焦点交给输入框，用户可以直接接着编辑（review/UX-251 低-1）。
+            self.composer.focus_input();
+            self.refresh_ui();
+        } else {
+            self.send_draft();
+        }
+    }
+
+    fn send_draft(&self) {
+        let Some(intent) = self.prepare_send_intent() else {
+            return;
+        };
         let ok = self.ctx.store.submit_send(intent);
         if ok {
+            // 发送成功：清空输入框并取消挂起的自动保存定时器。否则 1.5s 后它会把 "" 写回 store，
+            // 抹掉「发送失败、core 用 finish(false) 把原文恢复回 store」的草稿（review/UX-232 中-1）。
+            self.cancel_draft_autosave();
             self.composer.clear_text();
             self.refresh_ui();
-        } else if let Some(error) = self.ctx.store.error_message() {
-            self.show_notice(error);
+        } else {
+            // submit_send 失败 ⇔ validate_intent 拒绝，core 保证每次都写了本次原因
+            // （UX-249e，validate_intent 所有分支均 set_error）；仍兜底一句防极端情况。
+            let message = self
+                .ctx
+                .store
+                .error_message()
+                .unwrap_or_else(|| "当前无法发送，请稍后重试".to_string());
+            self.show_notice(message);
         }
+    }
+
+    /// 打开发送预览弹层（对齐 Apple `onPreview` → `SendReview`，UX-249）：
+    /// 先 `preview_send` 冻结快照，点「确认发送」才走 `confirm_send`（会再校验草稿未变）。
+    fn preview_draft(&self) {
+        let Some(intent) = self.prepare_send_intent() else {
+            return;
+        };
+        // preview_send 失败 ⇔ validate_intent 拒绝，core 现在所有拒绝分支（含 owner 失配）
+        // 都会写本次原因（UX-249e），直接读 + 兜底即可，不再用前后文本比对猜新旧
+        // （review/UX-249d 中-1）。也不先 dismiss_error：它只清 store 不发事件，界面横幅会停在
+        // 空内容上（review/UX-249c 低-2）。
+        let Some(snapshot) = self.ctx.store.preview_send(intent) else {
+            let message = self
+                .ctx
+                .store
+                .error_message()
+                .unwrap_or_else(|| "当前无法预览，请稍后重试".to_string());
+            self.show_notice(message);
+            return;
+        };
+        let store = self.ctx.store.clone();
+        let weak = Rc::downgrade(&self.inner);
+        let snapshot_for_confirm = snapshot.clone();
+        dialogs::send_preview_dialog(&self.window, &snapshot, move || {
+            let ok = store.confirm_send(&snapshot_for_confirm);
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            let bot = BotTab { inner };
+            if ok {
+                bot.cancel_draft_autosave();
+                bot.composer.clear_text();
+                bot.refresh_ui();
+            } else {
+                // confirm_send 失败同样保证有本次原因（validate_intent 拒绝或「内容已更改」）
+                // ——第三个入口收口，不再可能静默或弹旧错（review/UX-249d 低-1）。
+                let message = store
+                    .error_message()
+                    .unwrap_or_else(|| "当前无法发送，请稍后重试".to_string());
+                bot.show_notice(message);
+            }
+        });
     }
 
     fn steer(&self, text: String, follow_up: bool) {
@@ -917,6 +1395,9 @@ impl BotTab {
                 let owner = self.ctx.store.draft_owner();
                 self.ctx.store.set_draft_text(&text, &owner);
                 self.composer.set_text(&text);
+                // 程序化 set_text 不触发 on_text_edited（updating 守卫），这里补投递落盘，
+                // 免得刚填入的正文在崩溃时丢失（UX-109c review 低-7 / UX-235）。
+                self.spawn_flush_if_dirty();
                 self.composer.focus_input();
                 self.show_notice("已填入输入框，可编辑后发送");
             }
@@ -938,6 +1419,8 @@ impl BotTab {
         let owner = self.ctx.store.draft_owner();
         self.ctx.store.set_draft_text(&copy.seed_text, &owner);
         self.composer.set_text(&copy.seed_text);
+        // 同上：new_draft 的补投递发生在 set_draft_text 之前，这里再刷一次（UX-235）。
+        self.spawn_flush_if_dirty();
         self.show_notice(copy.notice);
     }
 
@@ -1101,6 +1584,8 @@ impl BotTab {
 
         let reason_entry = gtk4::Entry::new();
         reason_entry.set_placeholder_text(Some("拒绝理由（可选）"));
+        // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+        reason_entry.update_property(&[gtk4::accessible::Property::Label("拒绝理由（可选）")]);
         reason_entry.set_hexpand(true);
         root.append(&reason_entry);
 
@@ -1240,6 +1725,8 @@ impl BotTab {
             let freeform = if spec.allow_freeform {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("自由输入"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("自由输入")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
@@ -1249,6 +1736,8 @@ impl BotTab {
             let comment = if spec.allow_comment {
                 let entry = gtk4::Entry::new();
                 entry.set_placeholder_text(Some("备注（可选）"));
+                // 仅有 placeholder、无可见 Label：补 a11y 名称，沿用 placeholder 文案。
+                entry.update_property(&[gtk4::accessible::Property::Label("备注（可选）")]);
                 entry.set_hexpand(true);
                 block.append(&entry);
                 Some(entry)
@@ -1375,5 +1864,58 @@ fn truncate_chars(text: &str, max: usize) -> String {
         let mut out: String = text.chars().take(max).collect();
         out.push('…');
         out
+    }
+}
+
+/// 快捷卡的下一步（对齐 Apple `QuickPromptAction` + `CopilotStore.quickPrompt`，UX-251/251b）：
+/// 返回 `(填入后的正文, 是否只预填不发送)`。`current_text` 必须是**输入框真值**（不是 1.5s
+/// 去抖后才落进 store 的草稿文本），否则会吞掉用户刚打的字（review/UX-251 中-1）。
+fn quick_prompt_plan(
+    current_text: &str,
+    has_materials: bool,
+    background: bool,
+    prompt: &str,
+) -> (String, bool) {
+    let prefill_only = !current_text.is_empty() || has_materials || background;
+    let next = if current_text.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{current_text}\n{prompt}")
+    };
+    (next, prefill_only)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quick_prompt_plan;
+
+    /// 空稿 + 无材料 + 非后台 → 直接发送；其余一律只预填（对齐 Apple quickPrompt）。
+    #[test]
+    fn quick_prompt_plan_matches_apple_semantics() {
+        // 1) 完全空白：填入 prompt 并发送。
+        assert_eq!(
+            quick_prompt_plan("", false, false, "今天要跟进什么？"),
+            ("今天要跟进什么？".to_string(), false)
+        );
+        // 2) 已有文字（哪怕 store 还没同步）：只预填，追加到尾部，保留原文。
+        assert_eq!(
+            quick_prompt_plan("帮我看看合同", false, false, "整理时间线"),
+            ("帮我看看合同\n整理时间线".to_string(), true)
+        );
+        // 3) 只有附件/引用（正文空）：只预填，正文只填 prompt。
+        assert_eq!(
+            quick_prompt_plan("", true, false, "核对证据缺口"),
+            ("核对证据缺口".to_string(), true)
+        );
+        // 4) 后台模式：即使空白也只预填，不自动发送。
+        assert_eq!(
+            quick_prompt_plan("", false, true, "到期期限"),
+            ("到期期限".to_string(), true)
+        );
+        // 5) 已有文字 + 后台：追加并预填。
+        assert_eq!(
+            quick_prompt_plan("已有草稿", false, true, "p"),
+            ("已有草稿\np".to_string(), true)
+        );
     }
 }

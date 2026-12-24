@@ -307,6 +307,19 @@ public sealed class ScopeOptionsApi
 
     public static async Task<List<ScopeOption>> FetchAsync(ApiClient client, CancellationToken ct = default)
     {
+        // The two endpoints are independent: run them in parallel (one RTT instead of two). Order of
+        // the merged result stays contracts-then-cases, and a FachuanException on one endpoint does
+        // not block the other (cancellation still propagates).
+        var contractsTask = FetchContractsAsync(client, ct);
+        var casesTask = FetchCasesAsync(client, ct);
+        await Task.WhenAll(contractsTask, casesTask);
+        var options = new List<ScopeOption>(contractsTask.Result);
+        options.AddRange(casesTask.Result);
+        return options;
+    }
+
+    private static async Task<List<ScopeOption>> FetchContractsAsync(ApiClient client, CancellationToken ct)
+    {
         var options = new List<ScopeOption>();
         try
         {
@@ -334,6 +347,12 @@ public sealed class ScopeOptionsApi
         {
             // Failure of one endpoint must not block the other.
         }
+        return options;
+    }
+
+    private static async Task<List<ScopeOption>> FetchCasesAsync(ApiClient client, CancellationToken ct)
+    {
+        var options = new List<ScopeOption>();
         try
         {
             var cases = await client.GetAsync<List<CaseItem>>("cases/cases",

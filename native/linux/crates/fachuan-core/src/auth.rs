@@ -290,7 +290,8 @@ impl AuthManager {
                 return None;
             }
             match self.refresh_tokens().await {
-                Ok(pair) => pair.access,
+                // `TokenPair` 有 `Drop`（清零字段），只能 clone 不能移出。
+                Ok(pair) => pair.access.clone(),
                 Err(_) => return None,
             }
         } else {
@@ -353,7 +354,7 @@ impl AuthManager {
     pub fn refresh_token(&self) -> Option<String> {
         self.store
             .load()
-            .map(|pair| pair.refresh)
+            .map(|pair| pair.refresh.clone())
             .filter(|refresh| !refresh.is_empty())
     }
 
@@ -361,11 +362,11 @@ impl AuthManager {
         let tokens = self.load_tokens_async().await?;
         if is_token_expired_at(&tokens.access, now_unix_secs()) {
             match self.refresh_tokens().await {
-                Ok(pair) => Some(pair.access),
+                Ok(pair) => Some(pair.access.clone()),
                 Err(_) => None,
             }
         } else {
-            Some(tokens.access)
+            Some(tokens.access.clone())
         }
     }
 
