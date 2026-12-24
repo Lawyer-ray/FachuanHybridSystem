@@ -78,25 +78,77 @@ struct BotTabView: View {
 }
 
 /// 登录页：用 FachuanKitUI.LoginView 的外观，状态由 AppModel 持有。
+/// 「立即注册」切到同层级的 `NativeRegisterScreen`（不离开本地登录门）。
 private struct NativeLoginScreen: View {
     @Bindable var model: AppModel
     let onWebLogin: () -> Void
     @State private var username = ""
     @State private var password = ""
+    @State private var showingRegister = false
 
     var body: some View {
-        LoginView(
+        Group {
+            if showingRegister {
+                NativeRegisterScreen(model: model, onBackToLogin: {
+                    model.leaveRegistration()
+                    showingRegister = false
+                })
+            } else {
+                LoginView(
+                    username: $username,
+                    password: $password,
+                    isLoggingIn: model.isLoggingIn,
+                    errorMessage: model.loginError,
+                    server: model.apiURL,
+                    needsVerification: model.needsAccessVerification,
+                    onWebLogin: onWebLogin,
+                    onRegister: {
+                        model.beginRegistration()
+                        showingRegister = true
+                    },
+                    onSubmit: {
+                        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { await model.login(username: name, password: password) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+/// 注册页：用 FachuanKitUI.RegisterView 的外观，状态由 AppModel 持有。
+private struct NativeRegisterScreen: View {
+    @Bindable var model: AppModel
+    let onBackToLogin: () -> Void
+    @State private var username = ""
+    @State private var password = ""
+    @State private var realName = ""
+    @State private var phone = ""
+
+    var body: some View {
+        RegisterView(
             username: $username,
             password: $password,
-            isLoggingIn: model.isLoggingIn,
-            errorMessage: model.loginError,
+            realName: $realName,
+            phone: $phone,
+            isRegistering: model.isRegistering,
+            errorMessage: model.registerError,
+            outcome: model.registrationOutcome,
             server: model.apiURL,
-            needsVerification: model.needsAccessVerification,
-            onWebLogin: onWebLogin,
             onSubmit: {
                 let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
-                Task { await model.login(username: name, password: password) }
-            }
+                let real = realName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let tel = phone.trimmingCharacters(in: .whitespacesAndNewlines)
+                Task {
+                    await model.register(
+                        username: name,
+                        password: password,
+                        realName: real.isEmpty ? nil : real,
+                        phone: tel.isEmpty ? nil : tel
+                    )
+                }
+            },
+            onBackToLogin: onBackToLogin
         )
     }
 }

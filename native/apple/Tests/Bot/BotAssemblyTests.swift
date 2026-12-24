@@ -15,7 +15,15 @@ private actor FixtureAuth: AppAuthentication {
     var isPaused: Bool { paused != nil }
     private var restoreCalls = 0
     private var loginCalls = 0
-    var calls: (restore: Int, login: Int) { (restoreCalls, loginCalls) }
+    private var registerCalls = 0
+    /// 下一次 register 的响应；未设时返回「首位用户已激活」。
+    private var nextRegisterResponse: RegisterResponse?
+    /// 下一次 register 的抛错；优先于响应。
+    private var nextRegisterError: FachuanAPIError?
+    var calls: (restore: Int, login: Int, register: Int) { (restoreCalls, loginCalls, registerCalls) }
+    var lastRegisterInput: (username: String, password: String, realName: String?, phone: String?)?
+    func setNextRegisterResponse(_ response: RegisterResponse?) { nextRegisterResponse = response }
+    func failNextRegister(_ error: FachuanAPIError?) { nextRegisterError = error }
     func pauseNextRestore() { hold = true }
     func failNextRestore() { unavailable = true }
     func release() { paused?.resume(); paused = nil }
@@ -33,6 +41,22 @@ private actor FixtureAuth: AppAuthentication {
         loginCalls += 1
         save(tokens: TokenPair(access: username, refresh: UUID().uuidString))
         return user(username)
+    }
+    func register(
+        username: String,
+        password: String,
+        realName: String?,
+        phone: String?
+    ) throws -> RegisterResponse {
+        registerCalls += 1
+        lastRegisterInput = (username, password, realName, phone)
+        if let error = nextRegisterError {
+            nextRegisterError = nil
+            throw error
+        }
+        let response = nextRegisterResponse ?? RegisterResponse(success: true)
+        nextRegisterResponse = nil
+        return response
     }
     func restoreSession() async -> LawyerUser? {
         restoreCalls += 1
@@ -197,6 +221,8 @@ final class BotAssemblyTests: XCTestCase {
     private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     private let key = SymmetricKey(size: .bits256)
     private let auth = FixtureAuth()
+    /// 单测用注册口令（仅测试样本，非真实凭据）。
+    private let samplePassword = "sample-passwd" // pragma: allowlist secret
 
     private func model(host: String = "h1.test", notificationsEnabled: Bool = false,
                        sink: (any AppNotificationSink)? = nil) -> AppModel {
@@ -808,6 +834,122 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(app.requestedTab?.isBot, true)
 
         await app.logout()
+    }
+
+    // MARK: - 注册（POST /organization/register）
+
+    func testRegisterPendingApprovalStopsAtOutcomeWithoutLogin() async {
+        await auth.setNextRegisterResponse(RegisterResponse(
+            success: true,
+            user: LawyerUser(username: "newlawyer", isAdmin: false, isActive: false),
+            requiresApproval: true,
+            setupInProgress: false,
+            message: "注册成功，请等待管理员审批后登录"
+        ))
+        let app = model()
+        await app.register(username: "  newlawyer ", password: samplePassword, realName: " ", phone: "13800000000")
+
+        XCTAssertNil(app.registerError)
+        XCTAssertEqual(app.registrationOutcome?.isPendingApproval, true)
+        XCTAssertEqual(app.registrationOutcome?.message, "注册成功，请等待管理员审批后登录")
+        XCTAssertNil(app.user, "待审批账号不得建立会话")
+        XCTAssertFalse(app.isRegistering)
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 1)
+        XCTAssertEqual(calls.login, 0, "待审批用户不应尝试登录")
+        let input = await auth.lastRegisterInput
+        XCTAssertEqual(input?.username, "newlawyer")
+        XCTAssertEqual(input?.password, samplePassword)
+        XCTAssertNil(input?.realName, "仅空白的选填字段应传 nil")
+        XCTAssertEqual(input?.phone, "13800000000") // privacy-allow
+    }
+
+    func testRegisterFirstUserLogsInAndClearsOutcomeOnSuccess() async {
+        await auth.setNextRegisterResponse(RegisterResponse(
+            success: true,
+            user: LawyerUser(username: "firstuser", isAdmin: true, isActive: true),
+            requiresApproval: false,
+            setupInProgress: true,
+            message: "注册成功，系统正在初始化..."
+        ))
+        let app = model()
+        await app.register(username: "firstuser", password: samplePassword)
+        _ = try? await ready(app)
+
+        XCTAssertNil(app.registrationOutcome, "自动登录成功直接进系统，不停在结果页")
+        XCTAssertNil(app.registerError)
+        XCTAssertNil(app.loginError)
+        XCTAssertNotNil(app.user)
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 1)
+        XCTAssertEqual(calls.login, 1, "首位用户注册后应走同一登录链路")
+        await app.logout()
+    }
+
+    func testRegisterValidatesInputsBeforeCallingBackend() async {
+        let app = model()
+        await app.register(username: "ab", password: samplePassword)
+        XCTAssertEqual(app.registerError, "用户名至少 3 个字符")
+        await app.register(username: "lawyer", password: "short") // pragma: allowlist secret
+        XCTAssertEqual(app.registerError, "密码至少 8 位")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 0)
+    }
+
+    func testRegisterBusinessFailureShowsServerMessage() async {
+        await auth.setNextRegisterResponse(RegisterResponse(success: false, message: "注册信息无效或用户名已存在"))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "注册信息无效或用户名已存在")
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertFalse(app.isRegistering)
+    }
+
+    func testRegisterNetworkFailureMapsToReadableMessage() async {
+        await auth.failNextRegister(.http(status: 429, body: #"{"message":"请求过于频繁,请 17 秒后重试"}"#))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "请求过于频繁,请 17 秒后重试")
+        XCTAssertFalse(app.isRegistering)
+    }
+
+    func testRegisterFailClosedWithoutAPIURL() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "ftp://bad.example.test/api/v1",
+            "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        let app = AppModel(
+            settings: settings,
+            session: URLSession(configuration: .ephemeral),
+            auth: auth,
+            draftStorage: { [directory, key] in
+                ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
+            },
+            cacheStore: EncryptedSQLiteCacheStore(
+                directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+                keyProvider: { [key] _, _ in key }
+            )
+        )
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "服务器地址配置无效，无法注册。请在设置中修正 API 地址后重新启动应用。")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 0, "fail-closed 启动不得发起注册请求")
+    }
+
+    func testLeaveRegistrationClearsOutcomeAndError() async {
+        await auth.setNextRegisterResponse(RegisterResponse(success: true, requiresApproval: true, message: "等审批"))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertNotNil(app.registrationOutcome)
+        app.beginRegistration()
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertNil(app.registerError)
+        await app.register(username: "lawyer", password: samplePassword)
+        app.leaveRegistration()
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertNil(app.registerError)
+        XCTAssertFalse(app.isRegistering)
     }
 
     func testInvalidStartupConfigurationIsFailClosedWithoutAuthOrNetwork() async {

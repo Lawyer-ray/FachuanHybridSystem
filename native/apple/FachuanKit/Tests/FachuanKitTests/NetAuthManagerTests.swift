@@ -45,6 +45,65 @@ final class NetAuthManagerTests: XCTestCase {
         await manager.clear()
     }
 
+    func testRegisterPostsAnonymousPayloadAndDecodesEnvelope() async throws {
+        let manager = makeManager(store: testStore())
+        let recorder = NetRequestRecorder()
+        NetMockURLProtocol.install { request in
+            recorder.record(request)
+            return .json(#"{"success":true,"user":null,"requires_approval":true,"setup_in_progress":false,"message":"注册成功，请等待管理员审批后登录"}"#)
+        }
+        let response = try await manager.register(
+            username: "newlawyer",
+            password: "sample-password", // pragma: allowlist secret
+            realName: "新律师",
+            phone: nil
+        )
+        XCTAssertTrue(response.success)
+        XCTAssertTrue(response.requiresApproval)
+        XCTAssertFalse(response.setupInProgress)
+        XCTAssertEqual(response.message, "注册成功，请等待管理员审批后登录")
+
+        let request = try XCTUnwrap(recorder.requests.first)
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.url?.path, "/api/v1/organization/register")
+        XCTAssertNil(request.headers["Authorization"], "注册是匿名接口，不得携带 Bearer")
+        let body = try XCTUnwrap(request.body)
+        let decoded = try JSONDecoder().decode([String: String].self, from: body)
+        // 可选字段为 nil 时编码器省略键（后端按可空收）
+        XCTAssertEqual(decoded, ["username": "newlawyer", "password": "sample-password", "real_name": "新律师"]) // pragma: allowlist secret
+        // 注册本身不得写 Keychain
+        let saved = await manager.refreshToken()
+        XCTAssertNil(saved)
+        await manager.clear()
+    }
+
+    func testRegisterBusinessFailureIsReturnedAndRateLimitThrowsHTTP() async throws {
+        let manager = makeManager(store: testStore())
+        NetMockURLProtocol.install { _ in
+            .json(#"{"success":false,"user":null,"requires_approval":true,"setup_in_progress":false,"message":"用户名至少3个字符"}"#)
+        }
+        let rejected = try await manager.register(username: "ab", password: "sample-password") // pragma: allowlist secret
+        XCTAssertFalse(rejected.success)
+        XCTAssertEqual(rejected.message, "用户名至少3个字符")
+
+        NetMockURLProtocol.install { _ in
+            .json(#"{"message":"请求过于频繁,请 17 秒后重试"}"#, status: 429)
+        }
+        do {
+            _ = try await manager.register(username: "lawyer", password: "sample-password") // pragma: allowlist secret
+            XCTFail("429 应抛 HTTP 错误")
+        } catch let error as FachuanAPIError {
+            guard case .http(let status, let body) = error else {
+                XCTFail("应抛 .http，实际 \(error)")
+                return
+            }
+            XCTAssertEqual(status, 429)
+            XCTAssertEqual(MenuBarErrorMessage.message(for: error), "请求过于频繁,请 17 秒后重试")
+            XCTAssertTrue(body.contains("请求过于频繁"))
+        }
+        await manager.clear()
+    }
+
     func testLoginRecognizesAccessChallengeAndRejectsNonTokenResponses() async {
         let manager = makeManager(store: testStore())
         let loginURL = "https://team.cloudflareaccess.com/cdn-cgi/access/login/example.test?state=example"

@@ -11,6 +11,7 @@ import AppKit
 protocol AppAuthentication: TokenStore {
     func setTokenChangeHandler(_ handler: (@Sendable (TokenPair?) -> Void)?) async
     func login(username: String, password: String) async throws -> LawyerUser
+    func register(username: String, password: String, realName: String?, phone: String?) async throws -> RegisterResponse
     func restoreSession() async -> LawyerUser?
     func logout() async
 }
@@ -133,6 +134,12 @@ final class AppModel {
     private var currentAccount: AccountNamespace?
     var isLoggingIn = false
     var loginError: String?
+    /// 注册表单提交中（与登录互斥，各自独立状态）。
+    var isRegistering = false
+    /// 注册表单错误（业务失败 / 网络 / 限流等）。
+    var registerError: String?
+    /// 注册完成后的界面态：nil = 仍在填表；非 nil = 停在结果页（待审批 / 已激活需手动登录）。
+    var registrationOutcome: RegistrationOutcome?
 
     init(settings: SettingsStore, session: URLSession = URLSession(configuration: .ephemeral),
          auth: (any AppAuthentication)? = nil, draftStorage: (() -> any DraftStorage)? = nil,
@@ -273,6 +280,80 @@ final class AppModel {
         }
     }
 
+    /// 进入注册表单前清掉上一次的注册结果与错误，避免回到表单时仍带着结果页或旧报错。
+    func beginRegistration() {
+        registrationOutcome = nil
+        registerError = nil
+        loginError = nil
+    }
+
+    /// 从注册表单 / 结果页返回登录：清掉注册侧状态（不动登录错误，由登录页自己重置）。
+    func leaveRegistration() {
+        registrationOutcome = nil
+        registerError = nil
+        isRegistering = false
+    }
+
+    /// 注册账号（`POST /organization/register`，匿名接口）。
+    ///
+    /// 对齐后端语义：
+    /// - 首位用户（系统尚无已激活账号）注册即激活（`requiresApproval=false`），这里直接走登录链路进系统；
+    /// - 后续用户建号后为待审批状态（`requiresApproval=true`），停在结果页等管理员审批；
+    /// - 业务失败也是 HTTP 200 + `success=false`，必须看 `success` 与 `message`。
+    func register(username: String, password: String, realName: String? = nil, phone: String? = nil) async {
+        guard !isRegistering else { return }
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let realNameTrimmed = realName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let phoneTrimmed = phone?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard name.count >= 3 else {
+            registerError = "用户名至少 3 个字符"
+            return
+        }
+        guard password.count >= 8 else {
+            registerError = "密码至少 8 位"
+            return
+        }
+        guard let authManager else {
+            registerError = "服务器地址配置无效，无法注册。请在设置中修正 API 地址后重新启动应用。"
+            return
+        }
+        isRegistering = true
+        registerError = nil
+        registrationOutcome = nil
+        defer { isRegistering = false }
+        do {
+            let response = try await authManager.register(
+                username: name,
+                password: password,
+                realName: realNameTrimmed.isEmpty ? nil : realNameTrimmed,
+                phone: phoneTrimmed.isEmpty ? nil : phoneTrimmed
+            )
+            guard !Task.isCancelled else { return }
+            guard response.success else {
+                registerError = response.message.isEmpty ? "注册失败，请稍后重试" : response.message
+                return
+            }
+            if response.requiresApproval {
+                registrationOutcome = RegistrationOutcome(
+                    isPendingApproval: true,
+                    message: response.message.isEmpty ? "注册成功，请等待管理员审批后登录" : response.message
+                )
+                return
+            }
+            // 首位用户已激活：直接用刚注册的账密登录进系统；自动登录失败则停在结果页提示手动登录。
+            await login(username: name, password: password)
+            guard user == nil else { return }
+            let detail = loginError ?? (response.message.isEmpty ? "账号已激活，请返回登录页使用新账号登录。" : response.message)
+            registrationOutcome = RegistrationOutcome(isPendingApproval: false, message: detail)
+            loginError = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            needsAccessVerification = (error as? FachuanAPIError) == .accessVerificationRequired
+            registerError = MenuBarErrorMessage.message(for: error)
+        }
+    }
+
     /// 账号交接时彻底丢弃 Web 会话：轮换 nonPersistent store（`webDataStoreGeneration` 变化会
     /// 让 WebTabView 重建 WKWebView，旧页面随旧 WebView 一起销毁），并对旧 store 发一次全量清理，
     /// 确保上一账号的 cookie / localStorage 不留在内存记录里。
@@ -339,6 +420,7 @@ final class AppModel {
 
     func webLogout() {
         detachAccount()
+        leaveRegistration()
         clearPendingOpenEvents()
         guard let authManager else { return }
         signingOut = Task { [authManager, signingOut] in

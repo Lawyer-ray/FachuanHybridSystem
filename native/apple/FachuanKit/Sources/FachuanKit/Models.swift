@@ -18,6 +18,47 @@ public struct LoginResponse: Codable, Equatable, Sendable {
     public var username: String?
 }
 
+/// `POST /organization/register` 的响应（对齐生成物 `RegisterOut`）。
+///
+/// 业务失败（`success=false`）也是 HTTP 200，必须看 `success` 而不是状态码；
+/// `requiresApproval=true` 表示账号已创建但未激活，需要管理员审批后才能登录；
+/// 首位用户注册即激活（`requiresApproval=false`），随后可直接走登录链路。
+public struct RegisterResponse: Codable, Equatable, Sendable {
+    public var success: Bool
+    public var user: LawyerUser?
+    public var requiresApproval: Bool
+    public var setupInProgress: Bool
+    public var message: String
+
+    public init(
+        success: Bool,
+        user: LawyerUser? = nil,
+        requiresApproval: Bool = true,
+        setupInProgress: Bool = false,
+        message: String = ""
+    ) {
+        self.success = success
+        self.user = user
+        self.requiresApproval = requiresApproval
+        self.setupInProgress = setupInProgress
+        self.message = message
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case success, user, requiresApproval, setupInProgress, message
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        success = try container.decode(Bool.self, forKey: .success)
+        user = try container.decodeIfPresent(LawyerUser.self, forKey: .user)
+        // 后端 schema 带默认值，但省略字段时仍应按默认语义解码，而不是整包判失败。
+        requiresApproval = try container.decodeIfPresent(Bool.self, forKey: .requiresApproval) ?? true
+        setupInProgress = try container.decodeIfPresent(Bool.self, forKey: .setupInProgress) ?? false
+        message = try container.decodeIfPresent(String.self, forKey: .message) ?? ""
+    }
+}
+
 public struct LawyerUser: Codable, Equatable, Sendable {
     public var id: Int?
     public var username: String

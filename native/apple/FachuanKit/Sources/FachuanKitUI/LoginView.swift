@@ -10,6 +10,7 @@ public struct LoginView: View {
     private let server: URL?
     private let needsVerification: Bool
     private let onWebLogin: (() -> Void)?
+    private let onRegister: (() -> Void)?
 
     @State private var showPassword = false
     @FocusState private var focusedField: Field?
@@ -23,6 +24,7 @@ public struct LoginView: View {
         server: URL? = nil,
         needsVerification: Bool = false,
         onWebLogin: (() -> Void)? = nil,
+        onRegister: (() -> Void)? = nil,
         onSubmit: @escaping () -> Void
     ) {
         self._username = username
@@ -32,6 +34,7 @@ public struct LoginView: View {
         self.server = server
         self.needsVerification = needsVerification
         self.onWebLogin = onWebLogin
+        self.onRegister = onRegister
         self.onSubmit = onSubmit
     }
 
@@ -142,6 +145,24 @@ public struct LoginView: View {
                         .padding(.top, FachuanSpacing.md)
                 }
             }
+            if let onRegister, !needsVerification {
+                HStack(spacing: FachuanSpacing.xs) {
+                    Text("还没有账号？")
+                        .font(FachuanType.small)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    Button("立即注册") {
+                        focusedField = nil
+                        showPassword = false
+                        onRegister()
+                    }
+                    .buttonStyle(.plain)
+                    .font(FachuanType.small.weight(.semibold))
+                    .foregroundStyle(FachuanColor.loginFocus)
+                    .underline()
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, FachuanSpacing.lg)
+            }
             if let server, let host = server.host {
                 let address = server.port.map { "\(host):\($0)" } ?? host
                 Label(address, systemImage: server.scheme == "https" ? "lock" : "network")
@@ -218,7 +239,8 @@ public struct LoginView: View {
     }
 }
 
-private struct LoginButtonStyle: ButtonStyle {
+/// 登录 / 注册与注册结果页共用主按钮。internal 以便 `RegisterView` 复用同一视觉。
+struct LoginButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
