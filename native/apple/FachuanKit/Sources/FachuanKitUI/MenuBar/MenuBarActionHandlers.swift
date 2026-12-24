@@ -3,6 +3,7 @@ import FachuanKit
 
 /// 菜单栏工作台（`FachuanKitUI`）与 App 壳之间的唯一动作契约。
 /// UI 不直接依赖 `AppModel` / `CopilotStore` / `SettingsStore`；壳层把跳转与偏好写入包成闭包注入。
+@MainActor
 public struct MenuBarActionHandlers {
     public var openMainWindow: () -> Void
     public var openSettings: () -> Void
