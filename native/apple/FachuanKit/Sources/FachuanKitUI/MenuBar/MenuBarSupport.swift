@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import FachuanKit
@@ -442,4 +443,20 @@ public enum MenuBarCopyOutcome {
     case copied
     case fallback(filename: String)
     case failed
+}
+
+
+// MARK: - 输入焦点追踪（休憩闲时判定用）
+
+/// 菜单栏内所有文本输入框/文本编辑区共用同一焦点标志：任一处持有焦点时禁止自动进入休憩态。
+@MainActor
+@Observable
+public final class MenuBarFocusTracker {
+    public var textInputFocused: Bool = false
+
+    public init() {}
+
+    public func setTextInputFocused(_ focused: Bool) {
+        textInputFocused = focused
+    }
 }
