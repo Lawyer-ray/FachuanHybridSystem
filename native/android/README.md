@@ -7,7 +7,7 @@
 契约细节（端点表、SSE、Core 不变量、自适应、桥协议、推送、版本矩阵）见 [`CONTRACT.md`](./CONTRACT.md)；
 唯一权威口径是 `docs/analysis/android-research-2026-12-24/REVIEW.md`（下称 REVIEW）。
 
-**状态（2026-12-24）**：**Phase 0 骨架已落盘**（Gradle 工程 + `:core`/`:app` + Room3/Koin/Nav3/Adaptive + `android-ci.yml`）；`:core:test` / `:app:testDebugUnitTest` / `:app:assembleDebug` / `:app:lintDebug` / `spotlessCheck` 本机实测绿。
+**状态（2026-12-25）**：Phase 0/1 完成，Phase 2/3 客户端核心完成（见下表）；`:core:test` / `:app:testDebugUnitTest` / `:app:assembleDebug` / `:app:lintDebug` / `spotlessCheck` 本机实测绿（138 单测、lint 0）；**未连真后端联调**。
 
 ## 环境要求
 
@@ -132,6 +132,6 @@ adb shell am start -n top.xlaw.fachuan/.MainActivity
 |---|---|---|
 | **Phase 0 骨架 & 编译 Gate** | **已完成** | Gradle 工程（终版锁定表）+ `:core`/`:app` 骨架（Koin 4.2.2 + Room3 3.0.3 + Nav3 1.2.2 + Adaptive 1.3.0 + `CryptoProvider`）+ `android-ci.yml` + `.gitignore`；五条门禁本机实测绿；手机/平板 AVD 旋转/分屏待验收 |
 | Phase 1 Core + Auth | **已完成（骨架版）** | 宽容 DTO、SseParser、17 类事件、StreamAccumulator、DraftBook、OutgoingBuilder、Transcript、AuthManager 单飞、ApiClient、TokenStoreKeystore、EncryptedDraftStorage、Room v2 字段级加密缓存、SettingsStore、AppSessionStore、BotChatScreen/ApprovalQuestionCards/MarkdownBody、SessionDrawer/Shell、Keystore 凭证；未连真后端联调（需后端运行） |
-| Phase 2 自适应 + 系统集成 + 推送 | 部分完成 | AdaptiveBotShell 双栏、deeplink（DeepLinkHandler）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、Room3 字段级加密缓存；缺 PDF 预览、远程推送（connector 3.3.6 + 后端设备表/API）、ListDetailSceneStrategy |
-| Phase 3 Web Tab | **核心已完成** | 双通道桥（WebBridgeCodec/WebBridgeController/FachuanWebTab：主帧守卫、token 注入、fetch 单飞、原生下载单帧信封、onCreateWindow/CustomTabs、onShowFileChooser、onRenderProcessGone 重建、WebViewFeature fail-closed、安全设置）；缺 CF Access 独立 Activity、前端 saveBlob 收口（前端改动待做） |
+| Phase 2 自适应 + 系统集成 + 推送 | **客户端完成（缺后端）** | AdaptiveBotShell 双栏、deeplink（DeepLinkHandler + IncomingRouter）、`ACTION_SEND`（ShareIntake）、本地通知（PendingNotifier/NotifyPolicy/Channels）、PDF 预览（PdfRenderer/PdfPreviewScreen）、Room3 字段级加密缓存、**远程推送客户端**（UnifiedPush connector 3.3.6 + FachuanPushService + PushPayload + PushRegistry）；缺后端设备表/推送 API 与挂点（需另开、涉及 migrate）、ListDetailSceneStrategy |
+| Phase 3 Web Tab | **核心已完成** | 双通道桥（WebBridgeCodec/WebBridgeController/FachuanWebTab：主帧守卫、token 注入、fetch 单飞、原生下载单帧信封、onCreateWindow/CustomTabs、onShowFileChooser、onRenderProcessGone 重建、WebViewFeature fail-closed、安全设置）+ **前端 saveBlob 收口到 window.nativeDownload**（AttachmentDownload/export/preservation-renewal 统一，普通浏览器保持原行为）；缺 CF Access 独立 Activity |
 | Phase 4 追平 Apple | 未开始 | 多栏 ≤5 + 3 并发槽、steer/follow-up/queue、regenerate、任务中心、技能/用量/Bot 切换、搜索、生物识别锁、Baseline Profiles |
