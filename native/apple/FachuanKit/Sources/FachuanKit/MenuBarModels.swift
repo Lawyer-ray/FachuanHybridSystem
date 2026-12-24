@@ -63,6 +63,49 @@ public enum MenuBarFinanceFilter: String, CaseIterable, Codable, Identifiable, S
     }
 }
 
+/// 菜单栏主按钮点缀色风味（偏好设置可选，默认海拉鲁蓝）。
+public enum MenuBarFlavor: String, CaseIterable, Codable, Identifiable, Sendable {
+    case hyrule
+    case jade
+    case ruins
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .hyrule: return "海拉鲁蓝"
+        case .jade: return "左纳乌翡翠"
+        case .ruins: return "遗迹古金"
+        }
+    }
+}
+
+/// 菜单栏工作台的全部持久化偏好（由 App 壳 `SettingsStore` 读写，UI 只通过绑定改）。
+public struct MenuBarPreferences: Equatable, Sendable {
+    public var flavor: MenuBarFlavor
+    public var lastTailDigits: String
+    public var idleTheatreEnabled: Bool
+    public var idleTimeoutSeconds: Int
+    /// 用户自选本地循环视频的 Security-Scoped Bookmark；nil = 未选择。
+    public var theatreVideoBookmark: Data?
+
+    public init(
+        flavor: MenuBarFlavor = .hyrule,
+        lastTailDigits: String = "",
+        idleTheatreEnabled: Bool = true,
+        idleTimeoutSeconds: Int = 15,
+        theatreVideoBookmark: Data? = nil
+    ) {
+        self.flavor = flavor
+        self.lastTailDigits = lastTailDigits
+        self.idleTheatreEnabled = idleTheatreEnabled
+        self.idleTimeoutSeconds = idleTimeoutSeconds
+        self.theatreVideoBookmark = theatreVideoBookmark
+    }
+
+    public static let `default` = MenuBarPreferences()
+}
+
 public enum CourtSmsEntrySource: String, Codable, Equatable, Sendable {
     case sms
     case material
