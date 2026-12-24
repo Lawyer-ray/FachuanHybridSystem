@@ -1,0 +1,443 @@
+package top.xlaw.fachuan.core.net
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import top.xlaw.fachuan.core.auth.AuthManager
+import top.xlaw.fachuan.core.model.AbortReceipt
+import top.xlaw.fachuan.core.model.AgentHistoryMessage
+import top.xlaw.fachuan.core.model.AgentSession
+import top.xlaw.fachuan.core.model.AgentSpec
+import top.xlaw.fachuan.core.model.AgentStreamEvent
+import top.xlaw.fachuan.core.model.ApprovalDecideResult
+import top.xlaw.fachuan.core.model.AttachmentReceipt
+import top.xlaw.fachuan.core.model.BackendOption
+import top.xlaw.fachuan.core.model.CompactReceipt
+import top.xlaw.fachuan.core.model.FachuanJson
+import top.xlaw.fachuan.core.model.PendingApproval
+import top.xlaw.fachuan.core.model.PendingQuestion
+import top.xlaw.fachuan.core.model.QuestionAnswerItem
+import top.xlaw.fachuan.core.model.QuestionAnswerReceipt
+import top.xlaw.fachuan.core.model.RatingReceipt
+import top.xlaw.fachuan.core.model.SSEFrame
+import top.xlaw.fachuan.core.model.ScopeOption
+import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.core.model.SessionStats
+
+/**
+ * 后端 `CopilotAPI` 的 OkHttp 实现（`backend/openapi.json` + 源码校正，lanes/backend-contract.md §2）。
+ *
+ * 规则：
+ * - 所有业务请求带 `Authorization: Bearer <access>`；401 刷新后重放一次（再 401 → [ApiError.Unauthorized]）
+ * - 不自动重连 / 自动重发（SSE 也一样）
+ * - 不记录 token / 正文 / 文件路径到日志
+ */
+class ApiClient(
+    baseUrl: String,
+    private val auth: AuthManager,
+    private val client: OkHttpClient = defaultClient(),
+    private val json: Json = FachuanJson,
+) {
+    private val apiBase = baseUrl.trimEnd('/')
+
+    // ── Session CRUD ───────────────────────────────────────────────────
+
+    fun listSessions(
+        limit: Int = 200,
+        origin: String? = null,
+        caseId: Int? = null,
+        contractId: Int? = null,
+    ): List<AgentSession> {
+        val query = buildList {
+            add("limit=$limit")
+            if (origin != null) add("origin=$origin")
+            if (caseId != null) add("case_id=$caseId")
+            if (contractId != null) add("contract_id=$contractId")
+        }.joinToString("&")
+        return authorized { token -> getList("agent/sessions?$query", token, AgentSession.serializer()) }
+    }
+
+    fun createSession(title: String, agentKind: String?, scope: SessionScope): AgentSession {
+        val body = buildString {
+            append("{\"title\":\"").append(escape(title)).append("\",")
+            append("\"origin\":\"").append(escape(scope.origin)).append("\"")
+            if (scope.kind == SessionScope.Kind.Case && scope.refId != null) append(",\"case_id\":${scope.refId}")
+            if (scope.kind == SessionScope.Kind.Contract &&
+                scope.refId != null
+            ) {
+                append(",\"contract_id\":${scope.refId}")
+            }
+            if (!agentKind.isNullOrEmpty()) append(",\"agent_kind\":\"").append(escape(agentKind)).append("\"")
+            append("}")
+        }
+        return authorized { token -> postJson("agent/sessions", body, token, AgentSession.serializer()) }
+    }
+
+    fun renameSession(sessionId: String, title: String): AgentSession = authorized { token ->
+        patchJson(
+            "agent/sessions/${encodeSegment(sessionId)}",
+            "{\"title\":\"${escape(title)}\"}",
+            token,
+            AgentSession.serializer(),
+        )
+    }
+
+    fun deleteSession(sessionId: String): Boolean {
+        authorized { token -> deleteRaw("agent/sessions/${encodeSegment(sessionId)}", token) }
+        return true
+    }
+
+    fun fetchHistory(sessionId: String, limit: Int = 200, beforeId: Int? = null): List<AgentHistoryMessage> {
+        val query = buildString {
+            append("limit=$limit")
+            if (beforeId != null) append("&before_id=$beforeId")
+        }
+        return authorized { token ->
+            getList(
+                "agent/sessions/${encodeSegment(sessionId)}/messages?$query",
+                token,
+                AgentHistoryMessage.serializer(),
+            )
+        }
+    }
+
+    fun fetchBackends(): List<BackendOption> =
+        authorized { token -> getList("agent/backends", token, BackendOption.serializer()) }
+
+    fun sessionStats(sessionId: String): SessionStats = authorized { token ->
+        getJson("agent/sessions/${encodeSegment(sessionId)}/stats", token, SessionStats.serializer())
+    }
+
+    fun compact(sessionId: String): CompactReceipt = authorized { token ->
+        postJson("agent/sessions/${encodeSegment(sessionId)}/compact", "{}", token, CompactReceipt.serializer())
+    }
+
+    fun fetchScopeOptions(): List<ScopeOption> {
+        val contracts = authorized { token ->
+            getList("contracts/contracts?page_size=200&slim=true", token, ScopeOption.serializer())
+        }
+        val cases = authorized { token ->
+            getList("cases/cases?slim=true&limit=200", token, ScopeOption.serializer())
+        }
+        return contracts + cases
+    }
+
+    // ── Send / abort / approvals / questions ───────────────────────────
+
+    fun abort(sessionId: String): AbortReceipt = authorized { token ->
+        postJson("agent/sessions/${encodeSegment(sessionId)}/abort", "{}", token, AbortReceipt.serializer())
+    }
+
+    fun decideApproval(approvalId: String, approved: Boolean, reason: String = ""): ApprovalDecideResult =
+        authorized { token ->
+            postJson(
+                "agent/approval/${encodeSegment(approvalId)}/decide",
+                "{\"approved\":$approved,\"reason\":\"${escape(reason)}\"}",
+                token,
+                ApprovalDecideResult.serializer(),
+            )
+        }
+
+    fun pendingApprovals(): List<PendingApproval> =
+        authorized { token -> getList("agent/approvals/pending", token, PendingApproval.serializer()) }
+
+    fun answerQuestion(
+        questionId: String,
+        answers: List<QuestionAnswerItem>,
+        skipped: Boolean = false,
+    ): QuestionAnswerReceipt {
+        val items = answers.joinToString(",") { item ->
+            val selections = item.selections.joinToString(",") { "\"${escape(it)}\"" }
+            "{\"id\":\"${escape(item.id)}\",\"selections\":[$selections]," +
+                "\"text\":\"${escape(item.text)}\",\"comment\":\"${escape(item.comment)}\"}"
+        }
+        val body = "{\"answers\":[$items],\"skipped\":$skipped}"
+        return authorized { token ->
+            postJson(
+                "agent/question/${encodeSegment(questionId)}/answer",
+                body,
+                token,
+                QuestionAnswerReceipt.serializer(),
+            )
+        }
+    }
+
+    fun pendingQuestions(): List<PendingQuestion> =
+        authorized { token -> getList("agent/questions/pending", token, PendingQuestion.serializer()) }
+
+    fun rateMessage(messageId: Int, rating: String): RatingReceipt = authorized { token ->
+        postJson(
+            "agent/messages/$messageId/rating",
+            "{\"rating\":\"${escape(rating)}\"}",
+            token,
+            RatingReceipt.serializer(),
+        )
+    }
+
+    fun replayEvents(sessionId: String, lastEventId: Long): List<AgentStreamEvent> {
+        val text = authorized { token ->
+            rawGet("agent/sessions/${encodeSegment(sessionId)}/events/replay?last_event_id=$lastEventId", token)
+        }
+        return try {
+            json.decodeFromString(ListSerializer(AgentStreamEvent.serializer()), text)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** 上传附件（multipart 字段 `file`）；返回 `{attachment_id, filename, size, mime}`。 */
+    fun uploadAttachment(sessionId: String, filename: String, mime: String, data: ByteArray): AttachmentReceipt =
+        authorized { token ->
+            val body = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("file", filename, data.toRequestBody(mime.toMediaType()))
+                .build()
+            execute(
+                "POST",
+                "agent/sessions/${encodeSegment(sessionId)}/attachments",
+                body,
+                token,
+                AttachmentReceipt.serializer(),
+            )
+        }
+
+    // ── SSE: send message ─────────────────────────────────────────────
+
+    /**
+     * 发消息并读 SSE。401 会 refresh 后重放一次（重放前旧连接已随 `use` 关闭）；
+     * 不做自动重连/自动重发；流正常 EOF 不是错误。
+     */
+    fun sendMessage(
+        sessionId: String,
+        message: String,
+        agents: List<AgentSpec>?,
+        idempotencyKey: String?,
+        onFrame: (SSEFrame) -> Unit,
+    ) {
+        val body = buildMessageBody(message, agents, idempotencyKey)
+        var retried = false
+        while (true) {
+            val token = requireToken()
+            val request = Request.Builder()
+                .url("$apiBase/agent/sessions/${encodeSegment(sessionId)}/messages")
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "text/event-stream")
+                .post(body.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            var retryNeeded = false
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 401) {
+                        if (!retried) {
+                            retried = true
+                            retryNeeded = true
+                            return@use
+                        }
+                        throw ApiError.Unauthorized
+                    }
+                    if (!response.isSuccessful) {
+                        val errorBody = response.body.string().take(2048)
+                        throw ApiError.Http(response.code, errorBody)
+                    }
+                    val parser = SseParser(json) { frame -> onFrame(frame) }
+                    val source = response.body.source()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val read = source.read(buffer)
+                        if (read <= 0) break
+                        parser.feed(buffer, 0, read)
+                    }
+                    parser.finish()
+                    return
+                }
+            } catch (e: ApiError) {
+                throw e
+            } catch (e: java.io.IOException) {
+                throw ApiError.Transport(e)
+            }
+            if (retryNeeded) {
+                refreshBlocking()
+                continue
+            }
+        }
+    }
+
+    // ── Internals ──────────────────────────────────────────────────────
+
+    private fun <T> authorized(block: (String) -> T): T {
+        val token = requireToken()
+        return try {
+            block(token)
+        } catch (_: ApiError.Unauthorized) {
+            refreshBlocking()
+            val retryToken = requireToken()
+            try {
+                block(retryToken)
+            } catch (_: ApiError.Unauthorized) {
+                throw ApiError.Unauthorized
+            }
+        }
+    }
+
+    private fun requireToken(): String {
+        auth.accessToken()?.let { if (it.isNotEmpty()) return it }
+        val pair = auth.currentTokens() ?: throw ApiError.Unauthorized
+        return pair.access
+    }
+
+    private fun refreshBlocking() {
+        val pair = runBlocking {
+            try {
+                auth.refreshTokens()
+            } catch (_: ApiError) {
+                null
+            }
+        } ?: throw ApiError.Unauthorized
+        if (pair.access.isEmpty()) throw ApiError.Unauthorized
+    }
+
+    private fun <T> getJson(path: String, token: String, serializer: KSerializer<T>): T {
+        val text = rawGet(path, token)
+        return try {
+            json.decodeFromString(serializer, text)
+        } catch (e: Exception) {
+            throw ApiError.Decode(e)
+        }
+    }
+
+    private fun <T> getList(path: String, token: String, serializer: KSerializer<T>): List<T> =
+        getJson(path, token, ListSerializer(serializer))
+
+    private fun <T> postJson(path: String, body: String, token: String, serializer: KSerializer<T>): T =
+        decode(text = rawBody("POST", path, body.toRequestBody(JSON_MEDIA_TYPE), token), serializer = serializer)
+
+    private fun <T> patchJson(path: String, body: String, token: String, serializer: KSerializer<T>): T =
+        decode(text = rawBody("PATCH", path, body.toRequestBody(JSON_MEDIA_TYPE), token), serializer = serializer)
+
+    private fun <T> execute(
+        method: String,
+        path: String,
+        body: RequestBody,
+        token: String,
+        serializer: KSerializer<T>,
+    ): T = decode(text = rawBody(method, path, body, token), serializer = serializer)
+
+    private fun <T> decode(text: String, serializer: KSerializer<T>): T = try {
+        json.decodeFromString(serializer, text)
+    } catch (e: Exception) {
+        throw ApiError.Decode(e)
+    }
+
+    private fun deleteRaw(path: String, token: String): Int {
+        val request = Request.Builder()
+            .url("$apiBase/$path")
+            .header("Authorization", "Bearer $token")
+            .delete()
+            .build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                val text = response.body.string()
+                if (response.code == 401) throw ApiError.Unauthorized
+                if (!response.isSuccessful) throw ApiError.Http(response.code, text.take(2048))
+                response.code
+            }
+        } catch (e: ApiError) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw ApiError.Transport(e)
+        }
+    }
+
+    private fun rawGet(path: String, token: String): String {
+        val request = Request.Builder()
+            .url("$apiBase/$path")
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return executeRaw(request)
+    }
+
+    private fun rawBody(method: String, path: String, body: RequestBody, token: String): String {
+        val request = Request.Builder()
+            .url("$apiBase/$path")
+            .header("Authorization", "Bearer $token")
+            .method(method, body)
+            .build()
+        return executeRaw(request)
+    }
+
+    private fun executeRaw(request: Request): String {
+        try {
+            client.newCall(request).execute().use { response ->
+                val text = response.body.string()
+                if (response.code == 401) throw ApiError.Unauthorized
+                if (!response.isSuccessful) throw ApiError.Http(response.code, text.take(2048))
+                return text
+            }
+        } catch (e: ApiError) {
+            throw e
+        } catch (e: java.io.IOException) {
+            throw ApiError.Transport(e)
+        }
+    }
+
+    private fun buildMessageBody(message: String, agents: List<AgentSpec>?, idempotencyKey: String?): String {
+        val sb = StringBuilder()
+        sb.append("{\"message\":\"").append(escape(message)).append("\"")
+        if (!agents.isNullOrEmpty()) {
+            sb.append(",\"agents\":[")
+            sb.append(
+                agents.joinToString(",") { spec ->
+                    buildString {
+                        append("{\"kind\":\"").append(escape(spec.kind)).append("\"")
+                        spec.model?.takeIf {
+                            it.isNotEmpty()
+                        }?.let { append(",\"model\":\"").append(escape(it)).append("\"") }
+                        spec.thinkingLevel?.takeIf { it.isNotEmpty() }?.let {
+                            append(",\"thinking_level\":\"").append(escape(it)).append("\"")
+                        }
+                        append("}")
+                    }
+                },
+            )
+            sb.append("]")
+        }
+        if (!idempotencyKey.isNullOrEmpty()) {
+            sb.append(",\"idempotency_key\":\"").append(escape(idempotencyKey)).append("\"")
+        }
+        sb.append("}")
+        return sb.toString()
+    }
+
+    private fun escape(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) append(String.format("\\u%04x", ch.code)) else append(ch)
+            }
+        }
+    }
+
+    private fun encodeSegment(value: String): String = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+    companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun defaultClient(): OkHttpClient = AuthManager.defaultClient()
+
+        @Suppress("unused")
+        private val stringSerializer = String.serializer()
+    }
+}
