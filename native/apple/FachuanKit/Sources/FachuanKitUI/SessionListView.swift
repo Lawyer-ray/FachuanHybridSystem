@@ -348,6 +348,7 @@ public struct SessionListView: View {
                 onLogout: onLogout
             )
         }
+        .textSelection(.disabled)
         .background(FachuanMaterial.sidebarBackground(reduceTransparency: reduceTransparency))
         .onAppear {
             loadLocalStateForAccount()

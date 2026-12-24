@@ -916,6 +916,20 @@ public final class CopilotStore {
         }
     }
 
+    public func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        let created = try await api.createSkill(payload)
+        await loadSkills()
+        return created
+    }
+
+    public func deleteSkill(key: String) async throws {
+        guard drafts.isActive else { throw FachuanAPIError.cancelled }
+        try await api.deleteSkill(key: key)
+        skills.removeAll { $0.key == key }
+        await loadSkills()
+    }
+
     public func loadUsage(days: Int = 30) async {
         if drafts.isActive, let result = try? await api.fetchUsage(days: days), drafts.isActive {
             usage = result

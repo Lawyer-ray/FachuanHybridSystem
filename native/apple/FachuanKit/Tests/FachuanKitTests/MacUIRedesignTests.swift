@@ -110,4 +110,41 @@ final class MacUIRedesignTests: XCTestCase {
         let custom = SkillOut(key: "u:1", name: "contract-audit", title: "并购合同风控审查", description: "", scope: "lawyer", source: "user")
         XCTAssertEqual(SkillDrawerSheet.displayTitle(for: custom), "并购合同风控审查")
     }
+
+    func testSkillMarkdownParserParsesFrontmatterAndFolderSkillMD() throws {
+        let md = """
+        ---
+        name: "MA_DD Review!"
+        description: |
+          用于并购交易尽调清单核查
+          输出风险分级与补正建议
+        ---
+
+        # 并购尽调清单审查
+
+        1. 先核对主体资格与股权穿透。
+        2. 列出核心瑕疵与补正方案。
+        """
+        let parsed = SkillMarkdownParser.parse(markdown: md)
+        XCTAssertEqual(parsed.name, "ma-dd-review")
+        XCTAssertEqual(parsed.title, "并购尽调清单审查")
+        XCTAssertEqual(parsed.description, "用于并购交易尽调清单核查 输出风险分级与补正建议")
+        XCTAssertFalse(parsed.description.contains("\n"))
+        XCTAssertTrue(parsed.body.contains("主体资格与股权穿透"))
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fachuan-skill-test-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("custom-litigation-sop", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir.deletingLastPathComponent()) }
+
+        let skillFile = tempDir.appendingPathComponent("SKILL.md")
+        try "# 诉讼立案核查\n\n核对管辖法院、诉讼时效与基础证据目录。".write(to: skillFile, atomically: true, encoding: .utf8)
+
+        let fromFolder = try SkillMarkdownParser.loadFromLocalURL(tempDir)
+        XCTAssertEqual(fromFolder.name, "custom-litigation-sop")
+        XCTAssertEqual(fromFolder.title, "诉讼立案核查")
+        XCTAssertEqual(fromFolder.description, "核对管辖法院、诉讼时效与基础证据目录。")
+        XCTAssertEqual(fromFolder.sourceFilename, "SKILL.md")
+    }
 }

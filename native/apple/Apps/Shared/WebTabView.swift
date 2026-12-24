@@ -661,6 +661,7 @@ struct WebTabView: View {
     let onLogout: () -> Void
     let refreshHandler: () async -> (access: String, refresh: String)?
     var navigationRequest: (id: UUID, path: String)? = nil
+    var isActive: Bool = true
 
     @State private var recovery = WebRenderRecovery()
 
@@ -676,7 +677,8 @@ struct WebTabView: View {
             refreshHandler: refreshHandler,
             navigationRequest: navigationRequest,
             recovery: recovery,
-            retryGeneration: recovery.retryGeneration
+            retryGeneration: recovery.retryGeneration,
+            isActive: isActive
         )
         .overlay {
             if recovery.isShowingRecovery {
@@ -731,6 +733,7 @@ private struct WebContentView {
     let navigationRequest: (id: UUID, path: String)?
     let recovery: WebRenderRecovery
     let retryGeneration: Int
+    let isActive: Bool
 
     func makeCoordinator() -> WebViewCoordinator {
         WebViewCoordinator(
@@ -769,15 +772,21 @@ extension WebContentView: UIViewRepresentable {
 #elseif os(macOS)
 extension WebContentView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
-        WebViewCoordinator.makeWebView(
+        let webView = WebViewCoordinator.makeWebView(
             coordinator: context.coordinator,
             dataStore: dataStore,
             apiBaseURL: apiBaseURL,
             webURL: url
         )
+        webView.isHidden = !isActive
+        return webView
     }
 
     func updateNSView(_ webView: WKWebView, context: Context) {
+        // 非激活标签必须设为 isHidden，否则 WKWebView 的 NSTrackingArea 会在 ZStack 底层继续劫持鼠标光标（变成 IBeam 选字态）。
+        if webView.isHidden != !isActive {
+            webView.isHidden = !isActive
+        }
         context.coordinator.update(webURL: url, apiBaseURL: apiBaseURL, tokens: tokens, navigationRequest: navigationRequest, retryGeneration: retryGeneration, webView: webView)
     }
 

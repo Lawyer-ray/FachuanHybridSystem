@@ -342,6 +342,14 @@ public struct LiveCopilotAPI: CopilotAPI {
         try await client.patch("agent/skills/\(key)", body: SkillToggleRequest(enabled: enabled))
     }
 
+    public func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut {
+        try await client.post("agent/skills", body: payload)
+    }
+
+    public func deleteSkill(key: String) async throws {
+        try await client.deleteVoid("agent/skills/\(key)")
+    }
+
     public func fetchUsage(days: Int) async throws -> UsageSummary {
         try await client.get("agent/usage", query: ["days": String(days)])
     }

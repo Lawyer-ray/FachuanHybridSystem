@@ -47,6 +47,8 @@ public struct BotChatView: View {
     public let hasSession: Bool
     public let onManageSkills: (() -> Void)?
     public let onToggleSkill: ((String, Bool) -> Void)?
+    public let onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)?
+    public let onDeleteSkill: ((String) async throws -> Void)?
     public let background: BackgroundOut?
     public let uiActionBanner: (action: String, state: String)?
     /// `ui_action` 指向的站内路径（`ui_navigate.path` 或 `ui_copilot_open` 业务归属）。
@@ -268,6 +270,8 @@ public struct BotChatView: View {
         hasSession: Bool = false,
         onManageSkills: (() -> Void)? = nil,
         onToggleSkill: ((String, Bool) -> Void)? = nil,
+        onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? = nil,
+        onDeleteSkill: ((String) async throws -> Void)? = nil,
         background: BackgroundOut? = nil,
         uiActionBanner: (action: String, state: String)? = nil,
         uiActionPath: String? = nil,
@@ -389,6 +393,8 @@ public struct BotChatView: View {
         self.hasSession = hasSession
         self.onManageSkills = onManageSkills
         self.onToggleSkill = onToggleSkill
+        self.onCreateSkill = onCreateSkill
+        self.onDeleteSkill = onDeleteSkill
         self.background = background
         self.uiActionBanner = uiActionBanner
         self.uiActionPath = uiActionPath
@@ -526,6 +532,8 @@ public struct BotChatView: View {
             hasSession: config.conversation.hasSession,
             onManageSkills: config.conversation.onManageSkills,
             onToggleSkill: config.conversation.onToggleSkill,
+            onCreateSkill: config.conversation.onCreateSkill,
+            onDeleteSkill: config.conversation.onDeleteSkill,
             background: config.conversation.background,
             uiActionBanner: config.conversation.uiActionBanner,
             uiActionPath: config.conversation.uiActionPath,
@@ -911,9 +919,12 @@ public struct BotChatView: View {
             }
             #if os(iOS)
             .sheet(isPresented: $showSkillDrawer) {
-                SkillDrawerSheet(skills: skills) { key, enabled in
-                    onToggleSkill?(key, enabled)
-                }
+                SkillDrawerSheet(
+                    skills: skills,
+                    onToggle: { key, enabled in onToggleSkill?(key, enabled) },
+                    onCreateSkill: onCreateSkill,
+                    onDeleteSkill: onDeleteSkill
+                )
             }
             #endif
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
@@ -1180,7 +1191,8 @@ public struct BotChatView: View {
             networkStatus: networkStatus,
             onNetworkRecheck: onNetworkRecheck,
             onNetworkDismiss: onNetworkDismiss,
-            skillsCount: skills.filter { $0.enabled && $0.effective }.count,
+            // 侧栏「技能」角标仅统计用户/团队/律所自建技能，不把系统内置 MCP 调用指引混成莫名数字
+            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count,
             onOpenSkills: {
                 showSessions = false
                 handleManageSkills()
@@ -1675,10 +1687,11 @@ public struct BotChatView: View {
             SkillDrawerSheet(
                 skills: skills,
                 isEmbedded: true,
-                onClose: { activeDetailSection = .chat }
-            ) { key, enabled in
-                onToggleSkill?(key, enabled)
-            }
+                onClose: { activeDetailSection = .chat },
+                onToggle: { key, enabled in onToggleSkill?(key, enabled) },
+                onCreateSkill: onCreateSkill,
+                onDeleteSkill: onDeleteSkill
+            )
             .onExitCommand { activeDetailSection = .chat }
         case .taskCenter:
             TaskCenterView(

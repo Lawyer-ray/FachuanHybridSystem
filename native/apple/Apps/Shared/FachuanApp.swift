@@ -350,7 +350,14 @@ private struct AppRootView: View {
             refreshHandler: {
                 await model.refreshTokensForWeb()
             },
-            navigationRequest: model.requestedWebPath
+            navigationRequest: model.requestedWebPath,
+            isActive: {
+                #if os(macOS)
+                return selectedTab == .web && !showingSettings
+                #else
+                return selectedTab == .web
+                #endif
+            }()
         )
     }
 

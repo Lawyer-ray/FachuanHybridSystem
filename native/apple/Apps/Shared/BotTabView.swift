@@ -492,6 +492,8 @@ private struct CopilotScreen: View {
             onCompact: { Task { if store.selection == epoch { await store.compactContext() } } },
             onMentionQuery: { query in await Self.mentionCandidates(for: query, store: store, owner: owner) },
             onToggleSkill: { key, enabled in Task { await store.toggleSkill(key: key, enabled: enabled) } },
+            onCreateSkill: { payload in try await store.createSkill(payload) },
+            onDeleteSkill: { key in try await store.deleteSkill(key: key) },
             onDismissError: {
                 model.taskMonitor?.clearActionMessage()
                 store.dismissError()

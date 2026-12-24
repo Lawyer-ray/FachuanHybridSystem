@@ -131,6 +131,8 @@ public struct BotConversationSlice {
     public var onMentionQuery: ((String) async -> [MentionCandidate])?
     public var onManageSkills: (() -> Void)?
     public var onToggleSkill: ((String, Bool) -> Void)?
+    public var onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)?
+    public var onDeleteSkill: ((String) async throws -> Void)?
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
@@ -201,6 +203,8 @@ public struct BotConversationSlice {
         onMentionQuery: ((String) async -> [MentionCandidate])? = nil,
         onManageSkills: (() -> Void)? = nil,
         onToggleSkill: ((String, Bool) -> Void)? = nil,
+        onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? = nil,
+        onDeleteSkill: ((String) async throws -> Void)? = nil,
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
@@ -269,6 +273,8 @@ public struct BotConversationSlice {
         self.onMentionQuery = onMentionQuery
         self.onManageSkills = onManageSkills
         self.onToggleSkill = onToggleSkill
+        self.onCreateSkill = onCreateSkill
+        self.onDeleteSkill = onDeleteSkill
         self.onDismissError = onDismissError
         self.onRetry = onRetry
         self.onLoadOlder = onLoadOlder

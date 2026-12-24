@@ -90,6 +90,7 @@ struct SessionSidebarNav: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .fachuanInteractivePointer()
             .onHover { hoveredSearchIcon = $0 }
             .accessibilityLabel("搜索会话")
             .help("筛选侧栏会话（⌥⌘F）")
@@ -107,6 +108,7 @@ struct SessionSidebarNav: View {
                     .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
+            .fachuanInteractivePointer()
             .onHover { hoveredPaletteIcon = $0 }
             .accessibilityLabel("快速跳转命令面板")
             .help("命令面板与全局快速跳转（⌘K）")
