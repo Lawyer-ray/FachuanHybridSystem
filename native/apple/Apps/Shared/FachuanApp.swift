@@ -307,6 +307,7 @@ private struct AppRootView: View {
                 tabContent(.web) { webTab }
             }
         }
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
             ToolbarItem(placement: .primaryAction) { Spacer() }
@@ -485,24 +486,31 @@ private struct FachuanMenuBarView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("法穿SI Copilot")
-                    .font(.headline)
+                    .fachuanFont(.lead, weight: .semibold)
+                    .foregroundStyle(FachuanColor.foreground)
                 Spacer()
                 if badge.pending > 0 {
                     Text("\(badge.pending) 待批")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                        .fachuanFont(.meta, weight: .medium)
+                        .foregroundStyle(FachuanColor.statusYellowFg)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(FachuanColor.statusYellowBg, in: Capsule())
                 }
                 if badge.running > 0 {
                     Text("\(badge.running) 运行中")
-                        .font(.caption)
-                        .foregroundStyle(.blue)
+                        .fachuanFont(.meta, weight: .medium)
+                        .foregroundStyle(FachuanColor.statusBlueFg)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(FachuanColor.statusBlueBg, in: Capsule())
                 }
             }
 
             if model.user == nil {
                 Text("尚未登录，请先打开主窗口登录。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .fachuanFont(.small)
+                    .foregroundStyle(FachuanColor.mutedForeground)
             } else {
                 TextField("速问或粘贴要审查的条款…", text: $quickText, axis: .vertical)
                     .textFieldStyle(.roundedBorder)

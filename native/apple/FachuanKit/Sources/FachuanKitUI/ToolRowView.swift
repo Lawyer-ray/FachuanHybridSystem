@@ -8,6 +8,7 @@ public struct ToolRowView: View {
     public let onCancelTool: ((String) -> Void)?
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
 
     public init(
@@ -36,7 +37,8 @@ public struct ToolRowView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             header
             if expanded {
                 expandedContent
@@ -44,16 +46,12 @@ public struct ToolRowView: View {
         }
         .padding(.horizontal, FachuanSpacing.sm)
         .padding(.vertical, FachuanSpacing.sm)
-        .background(
-            FachuanColor.muted.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
-        )
+        .background(FachuanColor.muted.opacity(0.45), in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(
-                    state == .error ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6),
-                    lineWidth: 1
-                )
+            shape.strokeBorder(
+                state == .error ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.65),
+                lineWidth: 0.5
+            )
         )
     }
 
@@ -62,12 +60,15 @@ public struct ToolRowView: View {
         let name = ToolView.shortName(message.toolName)
         return HStack(spacing: FachuanSpacing.xs) {
             Button {
-                expanded.toggle()
+                FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.15)) {
+                    expanded.toggle()
+                }
             } label: {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityHidden(true)
                     stateIcon
                         .frame(width: 12, height: 12)
                     Text(name)
@@ -120,18 +121,22 @@ public struct ToolRowView: View {
             Image(systemName: "pause.fill")
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.statusYellowFg)
+                .accessibilityHidden(true)
         case .ok:
             Image(systemName: "checkmark")
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.statusGreenFg)
+                .accessibilityHidden(true)
         case .error:
             Image(systemName: "xmark")
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.statusRedFg)
+                .accessibilityHidden(true)
         case .stopped:
             Image(systemName: "minus")
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.mutedForeground)
+                .accessibilityHidden(true)
         }
     }
 
@@ -236,6 +241,7 @@ public struct ToolActivityGroupView: View {
     public let onCancelTool: ((String) -> Void)?
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Bool
 
     public init(
@@ -251,14 +257,18 @@ public struct ToolActivityGroupView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
+        return VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
             Button {
-                expanded.toggle()
+                FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.15)) {
+                    expanded.toggle()
+                }
             } label: {
                 HStack(spacing: FachuanSpacing.xs) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityHidden(true)
                     if summary.isActive {
                         ProgressView()
                             .controlSize(.mini)
@@ -266,10 +276,12 @@ public struct ToolActivityGroupView: View {
                         Image(systemName: "exclamationmark.triangle")
                             .font(FachuanType.micro)
                             .foregroundStyle(FachuanColor.statusRedFg)
+                            .accessibilityHidden(true)
                     } else {
                         Image(systemName: "checkmark")
                             .font(FachuanType.micro)
                             .foregroundStyle(FachuanColor.statusGreenFg)
+                            .accessibilityHidden(true)
                     }
                     Text(summary.headline)
                         .font(FachuanType.meta.weight(.medium))
@@ -294,16 +306,12 @@ public struct ToolActivityGroupView: View {
         }
         .padding(.horizontal, FachuanSpacing.sm)
         .padding(.vertical, FachuanSpacing.sm)
-        .background(
-            FachuanColor.muted.opacity(0.55),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
-        )
+        .background(FachuanColor.muted.opacity(0.45), in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(
-                    summary.hasFailure ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.6),
-                    lineWidth: 1
-                )
+            shape.strokeBorder(
+                summary.hasFailure ? FachuanColor.statusRed.opacity(0.35) : FachuanColor.border.opacity(0.65),
+                lineWidth: 0.5
+            )
         )
     }
 }
@@ -320,6 +328,7 @@ private struct ToolActivityStepRow: View {
                     .font(FachuanType.micro)
                     .foregroundStyle(iconColor)
                     .frame(width: 12)
+                    .accessibilityHidden(true)
                 Text(step.toolName)
                     .font(FachuanType.meta.weight(.medium))
                     .foregroundStyle(FachuanColor.foreground)

@@ -296,16 +296,17 @@ enum WCAGContrast {
 
 /// 语义色 hex 表（唯一真源）。改色只改这里，`FachuanColor` 与单测自动同步。
 enum FachuanPalette {
-    // 表面
-    static let background = FachuanHexPair(light: 0xFAFAFA, dark: 0x17171B)
-    static let card = FachuanHexPair(light: 0xFFFFFF, dark: 0x212126)
-    static let muted = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
-    static let secondary = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
-    static let border = FachuanHexPair(light: 0xE4E4E7, dark: 0x3A3A42)
-    static let borderLight = FachuanHexPair(light: 0xF4F4F5, dark: 0x26262B)
-    static let sidebar = FachuanHexPair(light: 0xF6F6F7, dark: 0x141417)
-    static let sidebarHover = FachuanHexPair(light: 0xECECEE, dark: 0x1F1F24)
-    static let sidebarActive = FachuanHexPair(light: 0xE6E6E9, dark: 0x2C2C32)
+    // 表面（克制精致的 macOS 层次：侧栏微冷灰 < 主画布纯净白 < 卡片纯白浮层）
+    static let background = FachuanHexPair(light: 0xFCFCFD, dark: 0x17171B)
+    static let card = FachuanHexPair(light: 0xFFFFFF, dark: 0x202026)
+    static let muted = FachuanHexPair(light: 0xF4F4F6, dark: 0x26262D)
+    static let secondary = FachuanHexPair(light: 0xF4F4F6, dark: 0x26262D)
+    static let border = FachuanHexPair(light: 0xE5E5EA, dark: 0x363640)
+    static let borderLight = FachuanHexPair(light: 0xF1F1F5, dark: 0x26262D)
+    static let sidebar = FachuanHexPair(light: 0xF5F5F7, dark: 0x131317)
+    static let sidebarHover = FachuanHexPair(light: 0xEBEBF0, dark: 0x1F1F26)
+    static let sidebarActive = FachuanHexPair(light: 0xE5E5EC, dark: 0x2B2B34)
+    static let userBubble = FachuanHexPair(light: 0xEFEFF5, dark: 0x272731)
     // 前景
     static let foreground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
     static let cardForeground = FachuanHexPair(light: 0x18181B, dark: 0xECECF0)
@@ -363,6 +364,14 @@ public enum FachuanColor {
     public static let sidebar = fachuanDynamic(FachuanPalette.sidebar)
     public static let sidebarHover = fachuanDynamic(FachuanPalette.sidebarHover)
     public static let sidebarActive = fachuanDynamic(FachuanPalette.sidebarActive)
+    /// 柔和用户气泡底色：替代高对比纯黑块，保持主阅读画布轻盈克制。
+    public static let userBubble = fachuanDynamic(FachuanPalette.userBubble)
+    /// 侧栏计数徽章 / 技能徽章的轻柔薰衣草语义色（复用过 WCAG AA 的紫色对）。
+    public static let accentPillBg = fachuanDynamic(FachuanPalette.statusPurpleBg)
+    public static let accentPillFg = fachuanDynamic(FachuanPalette.statusPurpleFg)
+    /// 底部悬浮输入框顶部状态条的清透薄荷底色（复用过 WCAG AA 的绿色对）。
+    public static let composerStripBg = fachuanDynamic(FachuanPalette.statusGreenBg)
+    public static let composerStripFg = fachuanDynamic(FachuanPalette.statusGreenFg)
     public static let primary = fachuanDynamic(FachuanPalette.primary)
     public static let primaryForeground = fachuanDynamic(FachuanPalette.primaryForeground)
     public static let secondary = fachuanDynamic(FachuanPalette.secondary)
@@ -399,6 +408,84 @@ public enum FachuanColor {
 
 private func fachuanDynamic(_ pair: FachuanHexPair) -> Color {
     fachuanDynamic(pair.light, pair.dark)
+}
+
+// MARK: - Floating Card Surface (macOS 精细层级：双层环境影 + 发丝描边 + 暗色顶边微高光)
+
+/// 悬浮卡片表面修饰器（用于底部输入卡片、内联审批条、快捷胶囊与浮层面板）。
+/// 遵循高对比度无障碍模式（`colorSchemeContrast == .increased` 自动切换 1.5pt `borderStrong`）。
+public struct FachuanFloatingCardModifier: ViewModifier {
+    private let cornerRadius: CGFloat
+    private let isFocused: Bool
+    private let accentBorder: Color?
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    public init(
+        cornerRadius: CGFloat = FachuanRadius.panel,
+        isFocused: Bool = false,
+        accentBorder: Color? = nil
+    ) {
+        self.cornerRadius = cornerRadius
+        self.isFocused = isFocused
+        self.accentBorder = accentBorder
+    }
+
+    public func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let increaseContrast = colorSchemeContrast == .increased
+        let strokeColor: Color = {
+            if increaseContrast { return FachuanColor.borderStrong }
+            if let accentBorder { return accentBorder }
+            return isFocused ? FachuanColor.borderStrong.opacity(0.65) : FachuanColor.border.opacity(0.9)
+        }()
+        let lineWidth: CGFloat = increaseContrast ? 1.5 : (isFocused ? 1.0 : 0.75)
+
+        content
+            .background(FachuanColor.card, in: shape)
+            .clipShape(shape)
+            .overlay(
+                shape.strokeBorder(strokeColor, lineWidth: lineWidth)
+            )
+            .overlay {
+                if colorScheme == .dark && !increaseContrast {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.08), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        ),
+                        lineWidth: 0.5
+                    )
+                }
+            }
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.34 : 0.045),
+                radius: colorScheme == .dark ? 14 : 3,
+                x: 0,
+                y: colorScheme == .dark ? 6 : 1
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.18 : 0.065),
+                radius: colorScheme == .dark ? 4 : 16,
+                x: 0,
+                y: colorScheme == .dark ? 2 : 6
+            )
+    }
+}
+
+public extension View {
+    func fachuanFloatingCard(
+        cornerRadius: CGFloat = FachuanRadius.panel,
+        isFocused: Bool = false,
+        accentBorder: Color? = nil
+    ) -> some View {
+        modifier(FachuanFloatingCardModifier(
+            cornerRadius: cornerRadius,
+            isFocused: isFocused,
+            accentBorder: accentBorder
+        ))
+    }
 }
 
 #Preview("Theme tokens") {

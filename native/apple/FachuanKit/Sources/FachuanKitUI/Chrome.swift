@@ -260,3 +260,79 @@ public func fachuanDraftSaveName(documentKey: String?, draftRevision: Int) -> St
     }
     return base
 }
+
+/// 空态时间感知问候语（优先基于 `LawyerUser.realName` 生成自然称呼，无中文实名时保持克制称谓）。
+public func fachuanGreeting(
+    userName: String?,
+    now: Date = Date(),
+    calendar: Calendar = .current
+) -> String {
+    let hour = calendar.component(.hour, from: now)
+    let period: String
+    switch hour {
+    case 5..<9: period = "早安"
+    case 9..<12: period = "上午好"
+    case 12..<14: period = "午安"
+    case 14..<18: period = "下午好"
+    case 18..<23: period = "晚上好"
+    default: period = "夜深了"
+    }
+
+    let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+        return "\(period)，今天先处理哪一件？"
+    }
+    let addressee = fachuanLawyerAddressee(from: trimmed)
+    if hour >= 23 || hour < 5 {
+        return "\(period)，辛苦了，\(addressee)"
+    }
+    return "\(period)，接下来先忙哪一件，\(addressee)？"
+}
+
+/// 从姓名/用户名生成得体称呼：2–4 字纯中文姓名取姓氏 +「律师」（兼容常见复姓与已带「律师」后缀）；其他保留原名。
+public func fachuanLawyerAddressee(from rawName: String) -> String {
+    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "律师" }
+    if trimmed.hasSuffix("律师") { return trimmed }
+    let isPureCJK = trimmed.unicodeScalars.allSatisfy { scalar in
+        (0x4E00...0x9FFF).contains(scalar.value)
+    }
+    guard isPureCJK, trimmed.count >= 2, trimmed.count <= 4 else {
+        return trimmed
+    }
+    let compoundSurnames: Set<String> = [
+        "欧阳", "太史", "端木", "上官", "司马", "东方", "独孤", "南宫",
+        "万俟", "闻人", "夏侯", "诸葛", "尉迟", "公羊", "赫连", "澹台",
+        "皇甫", "宗政", "濮阳", "公冶", "太叔", "申屠", "公孙", "慕容",
+        "仲孙", "钟离", "长孙", "宇文", "司徒", "鲜于", "司空", "闾丘",
+        "子车", "亓官", "司寇", "巫马", "公西", "颛孙", "壤驷", "公良",
+        "漆雕", "乐正", "宰父", "谷梁", "拓跋", "夹谷", "轩辕", "令狐",
+        "段干", "百里", "呼延", "东郭", "南门", "羊舌", "微生", "公户",
+        "公玉", "公仪", "梁丘", "公仲", "公上", "公门", "公山", "公坚",
+        "左丘", "公伯", "西门", "公祖", "第五", "公乘", "贯丘", "公皙",
+        "南荣", "东里", "东宫", "仲长", "子书", "子桑", "即墨", "达奚", "褚师",
+    ]
+    if trimmed.count >= 3 {
+        let prefix2 = String(trimmed.prefix(2))
+        if compoundSurnames.contains(prefix2) {
+            return "\(prefix2)律师"
+        }
+    }
+    return "\(trimmed.prefix(1))律师"
+}
+
+/// 易读文件体积格式（替代原始字节数 `102400 B`）。
+public func fachuanFileSize(_ bytes: Int) -> String {
+    guard bytes > 0 else { return "0 B" }
+    if bytes < 1024 { return "\(bytes) B" }
+    let kb = Double(bytes) / 1024.0
+    if kb < 1024 {
+        return kb < 10 ? String(format: "%.1f KB", kb) : "\(Int(kb.rounded())) KB"
+    }
+    let mb = kb / 1024.0
+    if mb < 1024 {
+        return mb < 10 ? String(format: "%.1f MB", mb) : "\(Int(mb.rounded())) MB"
+    }
+    let gb = mb / 1024.0
+    return String(format: "%.2f GB", gb)
+}

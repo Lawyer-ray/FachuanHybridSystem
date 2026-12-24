@@ -27,10 +27,18 @@ public struct MessageRow: View {
     public let onSaveAsMemoryNote: ((CopilotMessage) -> Void)?
     /// C4：从工具改写行直接打开成果区修订对比。
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
+    /// 是否为当前会话最后一条助手消息（macOS 上保持底栏完整可见，其余助手行静默淡化至悬停显现）。
+    public let isLatestAssistant: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var thinkingExpanded: Bool
     @State private var copied = false
     @State private var activeCitation: EvidenceItem?
+    #if os(macOS)
+    @State private var isUserHovered = false
+    @State private var isAssistantHovered = false
+    @State private var isThinkingHovered = false
+    #endif
 
     public init(
         message: CopilotMessage,
@@ -47,7 +55,8 @@ public struct MessageRow: View {
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
-        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
+        isLatestAssistant: Bool = false
     ) {
         self.message = message
         self.userName = userName
@@ -64,6 +73,7 @@ public struct MessageRow: View {
         self.onOpenCandidateDraft = onOpenCandidateDraft
         self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
+        self.isLatestAssistant = isLatestAssistant
         _thinkingExpanded = State(initialValue: !message.thinkingDone)
     }
 
@@ -89,7 +99,8 @@ public struct MessageRow: View {
     // MARK: - User
 
     private var userRow: some View {
-        HStack(alignment: .bottom, spacing: FachuanSpacing.sm) {
+        let bubbleShape = RoundedRectangle(cornerRadius: FachuanRadius.panel, style: .continuous)
+        return HStack(alignment: .bottom, spacing: FachuanSpacing.sm) {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: FachuanSpacing.xs) {
                 userContextChips
@@ -97,19 +108,14 @@ public struct MessageRow: View {
                 if !trimmed.isEmpty {
                     Text(message.content)
                         .font(FachuanType.body)
-                        .foregroundStyle(FachuanColor.primaryForeground)
+                        .foregroundStyle(FachuanColor.foreground)
                         .textSelection(.enabled)
                         .multilineTextAlignment(.leading)
                         .padding(.horizontal, FachuanSpacing.md)
-                        .padding(.vertical, FachuanSpacing.sm)
-                        .background(
-                            FachuanColor.primary,
-                            in: UnevenRoundedRectangle(
-                                topLeadingRadius: FachuanRadius.panel,
-                                bottomLeadingRadius: FachuanRadius.panel,
-                                bottomTrailingRadius: FachuanRadius.tag,
-                                topTrailingRadius: FachuanRadius.panel
-                            )
+                        .padding(.vertical, 9)
+                        .background(FachuanColor.userBubble, in: bubbleShape)
+                        .overlay(
+                            bubbleShape.strokeBorder(FachuanColor.border.opacity(0.55), lineWidth: 0.5)
                         )
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -118,10 +124,16 @@ public struct MessageRow: View {
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
+                        #if os(macOS)
+                        .opacity(isUserHovered ? 1 : 0)
+                        .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isUserHovered)
+                        #endif
                 }
             }
-            FachuanAvatar(name: userName, size: 24)
         }
+        #if os(macOS)
+        .onHover { isUserHovered = $0 }
+        #endif
     }
 
     @ViewBuilder
@@ -142,6 +154,7 @@ public struct MessageRow: View {
                     Image(systemName: "quote.opening")
                         .font(FachuanType.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityHidden(true)
                     Text(quote.text)
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
@@ -170,6 +183,7 @@ public struct MessageRow: View {
             Image(systemName: icon)
                 .font(FachuanType.micro)
                 .foregroundStyle(FachuanColor.foreground)
+                .accessibilityHidden(true)
             Text(text)
                 .font(FachuanType.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
@@ -197,12 +211,6 @@ public struct MessageRow: View {
             FachuanOrb(size: 24)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                if let model = message.model, !model.isEmpty {
-                    Text(model)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-
                 if !message.thinking.isEmpty {
                     thinkingView
                 }
@@ -254,6 +262,9 @@ public struct MessageRow: View {
             }
             Spacer(minLength: 0)
         }
+        #if os(macOS)
+        .onHover { isAssistantHovered = $0 }
+        #endif
         .onChange(of: message.streaming) { wasStreaming, streaming in
             guard let announcement = MessageActions.streamingCompletionAnnouncement(
                 wasStreaming: wasStreaming,
@@ -266,26 +277,73 @@ public struct MessageRow: View {
     }
 
     private var thinkingView: some View {
-        DisclosureGroup(isExpanded: $thinkingExpanded) {
-            Text(message.thinking)
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, FachuanSpacing.xs)
-        } label: {
-            HStack(spacing: FachuanSpacing.xs) {
-                if !message.thinkingDone {
-                    StreamingDots()
+        VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
+            Button {
+                FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.16)) {
+                    thinkingExpanded.toggle()
                 }
-                Text(message.thinkingDone ? "思考过程" : "正在思考…")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+            } label: {
+                HStack(spacing: 5) {
+                    if !message.thinkingDone {
+                        StreamingDots()
+                    } else {
+                        Image(systemName: "sparkles")
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .accessibilityHidden(true)
+                    }
+                    Text(message.thinkingDone ? "思考过程" : "正在思考…")
+                        .font(FachuanType.meta.weight(.medium))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                    Image(systemName: thinkingExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(thinkingPillBackground, in: Capsule())
+                .overlay(Capsule().strokeBorder(FachuanColor.border.opacity(0.6), lineWidth: 0.5))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            #if os(macOS)
+            .onHover { isThinkingHovered = $0 }
+            .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isThinkingHovered)
+            #endif
+            .accessibilityLabel(message.thinkingDone ? "思考过程" : "正在思考")
+            .accessibilityValue(thinkingExpanded ? "已展开" : "已收起")
+            .accessibilityHint(thinkingExpanded ? "收起思考过程" : "展开查看思考过程")
+
+            if thinkingExpanded {
+                HStack(alignment: .top, spacing: FachuanSpacing.sm) {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(FachuanColor.border)
+                        .frame(width: 2)
+                        .padding(.vertical, 2)
+                    Text(message.thinking)
+                        .font(FachuanType.small)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.leading, FachuanSpacing.xs)
+                .padding(.top, 2)
             }
         }
         .onChange(of: message.thinkingDone) { _, done in
-            thinkingExpanded = !done
+            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.16)) {
+                thinkingExpanded = !done
+            }
         }
+    }
+
+    private var thinkingPillBackground: Color {
+        #if os(macOS)
+        isThinkingHovered ? FachuanColor.sidebarHover : FachuanColor.muted
+        #else
+        FachuanColor.muted
+        #endif
     }
 
     /// 同号同内容去重，同号不同内容标为来源冲突（不任取其中一条）；
@@ -355,7 +413,28 @@ public struct MessageRow: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: FachuanSpacing.xs) {
+        let hasPlainCopy = !message.content.isEmpty
+        let showsOverflowMenu = hasPlainCopy || !newActionMenuItems.isEmpty
+        let hasRating = message.rating == "up" || message.rating == "down"
+        #if os(macOS)
+        let footerActive = isAssistantHovered || isLatestAssistant || hasRating
+        #else
+        let footerActive = true
+        #endif
+
+        return HStack(spacing: FachuanSpacing.xs) {
+            if !message.content.isEmpty {
+                iconButton(
+                    systemName: copied ? "checkmark" : "doc.on.doc",
+                    label: "复制",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
+                    identifier: "bot.message.copy"
+                ) {
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                }
+            }
             if canRegenerate, let serverId = message.serverId, let onRegenerate {
                 buttonLabel(
                     systemName: "arrow.clockwise",
@@ -373,29 +452,6 @@ public struct MessageRow: View {
                 ) {
                     onRegenerate(serverId, .continue)
                 }
-            }
-            if !message.content.isEmpty {
-                iconButton(
-                    systemName: copied ? "checkmark" : "doc.on.doc",
-                    label: "复制",
-                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
-                    identifier: "bot.message.copy"
-                ) {
-                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-                }
-                iconButton(
-                    systemName: "textformat",
-                    label: "复制纯文本",
-                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyPlainText),
-                    identifier: "bot.message.copy.plain"
-                ) {
-                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
-                }
-            }
-            if !newActionMenuItems.isEmpty {
-                newActionMenu
             }
             if let serverId = message.serverId {
                 iconButton(
@@ -415,6 +471,16 @@ public struct MessageRow: View {
                     accessibilityValue: message.rating == "down" ? "已选" : "未选"
                 ) { onRate?(serverId, message.rating == "down" ? "none" : "down") }
             }
+            if showsOverflowMenu {
+                newActionMenu
+            }
+            if let model = message.model, !model.isEmpty {
+                Text(model)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+                    .padding(.leading, FachuanSpacing.xs)
+            }
             if let createdAt = message.createdAt {
                 Text(fachuanClock(createdAt))
                     .font(FachuanType.micro)
@@ -423,6 +489,10 @@ public struct MessageRow: View {
                     .padding(.leading, FachuanSpacing.xs)
             }
         }
+        #if os(macOS)
+        .opacity(footerActive ? 1.0 : 0.35)
+        .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: footerActive)
+        #endif
     }
 
     /// 关键交互命中区：iOS 44×44；macOS 用 28×28 作为等价命中密度。
@@ -445,9 +515,21 @@ public struct MessageRow: View {
         ).filter(\.isVisible)
     }
 
-    /// 新动作菜单：可用性由 `MessageActions.actionMenu` 决定；`newActionMenuItems` 为空时整个菜单不渲染。
+    /// 更多操作菜单：收纳「复制纯文本」与 `MessageActions.actionMenu` 的可见动作。
     private var newActionMenu: some View {
         Menu {
+            if !message.content.isEmpty {
+                Button {
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
+                } label: {
+                    Label("复制纯文本", systemImage: "textformat")
+                }
+                .accessibilityLabel(MessageActions.actionAccessibilityLabel(for: .copyPlainText))
+                .accessibilityIdentifier("bot.message.copy.plain")
+            }
+            if !message.content.isEmpty && !newActionMenuItems.isEmpty {
+                Divider()
+            }
             ForEach(newActionMenuItems) { item in
                 Button {
                     performMenuItem(item.action)
@@ -464,6 +546,7 @@ public struct MessageRow: View {
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .frame(width: actionHitTarget, height: actionHitTarget)
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
@@ -471,7 +554,7 @@ public struct MessageRow: View {
         #endif
         .fixedSize()
         .accessibilityLabel("更多操作")
-        .accessibilityHint("取回草稿、编辑后另发或复制到新会话")
+        .accessibilityHint("复制纯文本、取回草稿、编辑后另发或复制到新会话")
         .accessibilityIdentifier("bot.message.more")
     }
 
@@ -502,7 +585,9 @@ public struct MessageRow: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: systemName).font(FachuanType.micro)
+                Image(systemName: systemName)
+                    .font(FachuanType.micro)
+                    .accessibilityHidden(true)
                 Text(label).font(FachuanType.meta)
             }
             .foregroundStyle(FachuanColor.mutedForeground)
@@ -534,6 +619,7 @@ public struct MessageRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl))
                 .frame(width: actionHitTarget, height: actionHitTarget)
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel ?? label)

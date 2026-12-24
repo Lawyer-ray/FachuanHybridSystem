@@ -71,9 +71,9 @@ public extension FachuanRowState {
     var background: Color {
         switch self {
         case .rest: return .clear
-        case .hover: return FachuanColor.sidebarHover.opacity(0.7)
+        case .hover: return FachuanColor.sidebarHover.opacity(0.75)
         case .selected: return FachuanColor.sidebarActive
-        case .pressed: return FachuanColor.sidebarActive.opacity(0.85)
+        case .pressed: return FachuanColor.sidebarActive
         case .keyboardFocus: return FachuanColor.sidebarHover
         }
     }
@@ -89,20 +89,30 @@ public extension FachuanRowState {
 private struct FachuanRowStateModifier: ViewModifier {
     let input: FachuanRowStateInput
     let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let appearance = FachuanRowStateResolver.appearance(for: input)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(appearance.state.background, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .background {
+                ZStack {
+                    shape.fill(appearance.state.background)
+                    if appearance.state == .pressed {
+                        shape.fill(FachuanColor.foreground.opacity(0.05))
+                    }
+                }
+            }
             .overlay {
                 if appearance.showsFocusRing {
-                    RoundedRectangle(cornerRadius: cornerRadius)
+                    shape
                         .strokeBorder(
                             FachuanColor.borderStrong,
                             lineWidth: FachuanRowState.keyboardFocusRingWidth
                         )
                 }
             }
+            .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: appearance.state)
             .contentShape(Rectangle())
     }
 }

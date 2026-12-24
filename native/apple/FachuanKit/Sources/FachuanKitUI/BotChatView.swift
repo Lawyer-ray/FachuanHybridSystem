@@ -231,6 +231,8 @@ public struct BotChatView: View {
     /// C13：按会话保存最近一次取消回执（同一份任务中心同源文案；切走不串显、切回仍可看到）。
     @State private var taskCancelNotices: [String: TaskCancelTopBarModel.Notice] = [:]
     @State private var composerFocusRequest: UUID?
+    /// 点击悬浮审批条「详情」（或高风险/对象不明点「同意」）时打开完整 ApprovalSheet。
+    @State private var detailApprovalID: String?
 
 
     public init(
@@ -795,6 +797,7 @@ public struct BotChatView: View {
                 workspaceBodyState = .missing
                 workspaceCitation = nil
                 lastClosedSelection = nil
+                detailApprovalID = nil
                 onSnapshotAnchorChange?(nil)
             }
             .onAppear { consumeWorkspaceReopenTrigger(workspaceReopenTrigger) }
@@ -852,6 +855,7 @@ public struct BotChatView: View {
                 review = nil
                 attachmentNotice = nil
                 dropTargeted = false
+                detailApprovalID = nil
             }
             .onChange(of: sessions.map(\.sessionId)) { _, current in
                 let visible = Set(current)
@@ -1134,7 +1138,12 @@ public struct BotChatView: View {
             onOpenSettings: onOpenSettings,
             networkStatus: networkStatus,
             onNetworkRecheck: onNetworkRecheck,
-            onNetworkDismiss: onNetworkDismiss
+            onNetworkDismiss: onNetworkDismiss,
+            skillsCount: skills.filter { $0.enabled && $0.effective }.count,
+            onOpenSkills: {
+                showSessions = false
+                handleManageSkills()
+            }
         )
     }
 
@@ -1216,20 +1225,33 @@ public struct BotChatView: View {
         #endif
     }
 
+    /// macOS 空对话且无阻塞提示/审批时采用居中迎宾画布，将悬浮输入框直接置于问候语与快捷胶囊之间。
+    private var usesCenteredEmptyHero: Bool {
+        #if os(macOS)
+        return messages.isEmpty
+            && !isLoadingHistory
+            && (errorMessage ?? "").isEmpty
+            && input.status == nil
+            && approvals.isEmpty
+        #else
+        return false
+        #endif
+    }
+
     private var chatContent: some View {
         VStack(spacing: 0) {
+            if showsTopBar { topBar }
             if let crossDeviceBanner {
                 CrossDeviceBannerView(
                     model: crossDeviceBanner,
                     onRecheck: onCrossDeviceRecheck,
                     onDismiss: onCrossDeviceDismiss
                 )
-                    .frame(maxWidth: 780)
+                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
                     .padding(.top, FachuanSpacing.xs)
             }
-            if showsTopBar { topBar }
             if currentScope?.kind == .caseGroup,
                let caseId = currentScope?.refId,
                caseDeadlineSlice.caseId == caseId {
@@ -1241,7 +1263,7 @@ public struct BotChatView: View {
                     onRetry: caseDeadlineSlice.onRetry,
                     onOpenWeb: deadlineWebAction
                 )
-                    .frame(maxWidth: 780)
+                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
                     .padding(.top, FachuanSpacing.xs)
@@ -1255,7 +1277,7 @@ public struct BotChatView: View {
                     onRecheck: onNetworkRecheck,
                     onDismiss: onNetworkDismiss
                 )
-                    .frame(maxWidth: 780)
+                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
                     .frame(maxWidth: .infinity)
                     .padding(.horizontal, FachuanSpacing.lg)
                     .padding(.top, FachuanSpacing.xs)
@@ -1266,70 +1288,40 @@ public struct BotChatView: View {
             if let errorMessage, !errorMessage.isEmpty {
                 errorBanner(errorMessage)
             }
-            messageArea
-            if !queuedSteers.isEmpty {
-                queuedSteerBar
-            }
-            if let attachmentNotice {
-                attachmentNoticeRow(attachmentNotice)
-            }
-            if let exportNotice {
-                HStack(spacing: FachuanSpacing.xs) {
-                    Image(systemName: "square.and.arrow.up").font(FachuanType.micro)
-                    Text(exportNotice).font(FachuanType.meta).lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button { self.exportNotice = nil } label: { Image(systemName: "xmark").font(FachuanType.micro) }
-                        .buttonStyle(.plain).accessibilityLabel("关闭导出提示")
-                }
-                .foregroundStyle(FachuanColor.statusBlueFg)
-                .padding(.horizontal, FachuanSpacing.lg)
-                .padding(.vertical, 4)
-            }
-            if let status = input.status {
-                let titles = Dictionary(sessions.map { ($0.sessionId, $0.title) }, uniquingKeysWith: { first, _ in first })
-                RunStatusView(status: status, input: input, sessionTitles: titles, select: onSelectSession)
-                    .id(status.id)
-            }
-            draftStatus
-            // 首行选段或已选材料（@ 引用 / 附件）有内容时才出现材料区。
-            if input.draft.hasMaterials {
-                VStack(spacing: 0) {
-                    if let pending = quoteReplacement {
-                        quoteReplacementBar(pending)
-                    }
-                    if let quote = input.draft.quote {
-                        QuotedBar(quote: quote, onRemove: input.removeQuote)
-                    }
-                    if !input.draft.mentions.isEmpty {
-                        MentionChips(
-                            mentions: input.draft.mentions,
-                            onRemove: input.removeMention,
-                            scope: currentScope
-                        )
-                    }
-                    if !input.draft.attachments.isEmpty {
-                        AttachmentChipsView(
-                            attachments: input.draft.attachments,
-                            onRemove: input.removeAttachment
-                        )
+            if usesCenteredEmptyHero {
+                emptyStateView(showsCenteredComposer: true) {
+                    VStack(spacing: 0) {
+                        composerPreDockAccessories
+                        composerWithPanels
                     }
                 }
-                .frame(maxWidth: 780)
-                .frame(maxWidth: .infinity)
-            }
-            BackgroundRunsBar(background: background)
-                .frame(maxWidth: 780)
-                .frame(maxWidth: .infinity)
-            composer
-                .background {
-                    // 面板跟随单稿失效；同一会话提交后保留 TextEditor 焦点，下一句可直接输入。
-                    Color.clear
-                        .fileImporter(isPresented: presentingImporter, allowedContentTypes: [.data],
-                                      allowsMultipleSelection: true, onCompletion: handleImport)
-                        .sheet(isPresented: $showFolderSheet) { folderTreeSheet }
-                        .id(input.owner)
+            } else {
+                messageArea
+                composerPreDockAccessories
+                if let status = input.status {
+                    let titles = Dictionary(sessions.map { ($0.sessionId, $0.title) }, uniquingKeysWith: { first, _ in first })
+                    RunStatusView(status: status, input: input, sessionTitles: titles, select: onSelectSession)
+                        .id(status.id)
                 }
-                .id(input.owner?.selection.generation)
+                if let pendingApproval = approvals.first {
+                    InlineApprovalBar(
+                        approval: pendingApproval,
+                        entry: approvalEntries[pendingApproval.approvalId],
+                        isActionable: approvalEntries[pendingApproval.approvalId]?.isActionable,
+                        ownershipNote: approvalOwnershipNote(pendingApproval),
+                        queuedCount: approvals.count,
+                        onOpenDetail: { detailApprovalID = pendingApproval.approvalId },
+                        onDecide: { approved, reason in
+                            onApprove(pendingApproval.approvalId, approved, reason)
+                        }
+                    )
+                    .frame(maxWidth: layoutPolicy.maxReadingWidth)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, FachuanSpacing.lg)
+                    .padding(.bottom, FachuanSpacing.sm)
+                }
+                composerWithPanels
+            }
         }
         .background(FachuanColor.background)
         #if os(macOS)
@@ -1354,16 +1346,89 @@ public struct BotChatView: View {
         } message: { payload in
             Text(payload.preflight.sensitivityNotice ?? "包含思考过程或工具调用记录，请确认后再粘贴到外部文档。")
         }
-        .sheet(item: pendingApprovalBinding) { approval in
+        .sheet(item: approvalDetailBinding) { approval in
             ApprovalSheet(
                 approval: approval,
                 isActionable: approvalEntries[approval.approvalId]?.isActionable,
                 ownershipNote: approvalOwnershipNote(approval),
                 onDecide: { approved, reason in
+                    detailApprovalID = nil
                     onApprove(approval.approvalId, approved, reason)
                 }
             )
         }
+    }
+
+    @ViewBuilder
+    private var composerPreDockAccessories: some View {
+        if !queuedSteers.isEmpty {
+            queuedSteerBar
+        }
+        if let attachmentNotice {
+            attachmentNoticeRow(attachmentNotice)
+        }
+        if let exportNotice {
+            HStack(spacing: FachuanSpacing.xs) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(FachuanType.micro)
+                    .accessibilityHidden(true)
+                Text(exportNotice).font(FachuanType.meta).lineLimit(2)
+                Spacer(minLength: 0)
+                Button { self.exportNotice = nil } label: {
+                    Image(systemName: "xmark")
+                        .font(FachuanType.micro)
+                        .accessibilityHidden(true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("关闭导出提示")
+            }
+            .foregroundStyle(FachuanColor.statusBlueFg)
+            .padding(.horizontal, FachuanSpacing.lg)
+            .padding(.vertical, 4)
+        }
+        draftStatus
+        // 首行选段或已选材料（@ 引用 / 附件）有内容时才出现材料区。
+        if input.draft.hasMaterials {
+            VStack(spacing: 0) {
+                if let pending = quoteReplacement {
+                    quoteReplacementBar(pending)
+                }
+                if let quote = input.draft.quote {
+                    QuotedBar(quote: quote, onRemove: input.removeQuote)
+                }
+                if !input.draft.mentions.isEmpty {
+                    MentionChips(
+                        mentions: input.draft.mentions,
+                        onRemove: input.removeMention,
+                        scope: currentScope
+                    )
+                }
+                if !input.draft.attachments.isEmpty {
+                    AttachmentChipsView(
+                        attachments: input.draft.attachments,
+                        onRemove: input.removeAttachment
+                    )
+                }
+            }
+            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: .infinity)
+        }
+        BackgroundRunsBar(background: background)
+            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: .infinity)
+    }
+
+    private var composerWithPanels: some View {
+        composer
+            .background {
+                // 面板跟随单稿失效；同一会话提交后保留 TextEditor 焦点，下一句可直接输入。
+                Color.clear
+                    .fileImporter(isPresented: presentingImporter, allowedContentTypes: [.data],
+                                  allowsMultipleSelection: true, onCompletion: handleImport)
+                    .sheet(isPresented: $showFolderSheet) { folderTreeSheet }
+                    .id(input.owner)
+            }
+            .id(input.owner?.selection.generation)
     }
 
     @ViewBuilder
@@ -1424,7 +1489,7 @@ public struct BotChatView: View {
             }
         }
         .padding(FachuanSpacing.sm)
-        .frame(maxWidth: 780, alignment: .leading)
+        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
         .background(FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
         .padding(.horizontal, FachuanSpacing.lg)
         .accessibilityIdentifier("bot.quote.replacement")
@@ -1485,7 +1550,8 @@ public struct BotChatView: View {
                 .joined(separator: " "),
             focusRequest: composerFocusRequest,
             networkPathStatus: networkPathStatus,
-            transportFailureKind: transportFailureKind
+            transportFailureKind: transportFailureKind,
+            activeScopeTitle: activeScopeTitle
         )
     }
 
@@ -1533,170 +1599,53 @@ public struct BotChatView: View {
     }
 
     private var topBar: some View {
-        HStack(spacing: FachuanSpacing.xs) {
-            if let title = topBarTitle {
-                Image(systemName: topBarIcon)
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                Text(title)
-                    .font(FachuanType.small.weight(.medium))
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(1)
-                if isCurrentTask, let state = currentSession?.taskState, let badge = TaskBadge.badge(for: state) {
-                    let tone = taskBadgeColors(badge.tone)
-                    Text(badge.label)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(tone.fg)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(tone.bg, in: Capsule())
-                }
-                if isCurrentTask {
-                    switch topBarCancelAction {
-                    case .cancel(let title):
-                        if let onCancelTask {
-                            Button(title) { runCancelTask(onCancelTask) }
-                                .font(FachuanType.micro)
-                                .buttonStyle(.plain)
-                                .foregroundStyle(FachuanColor.destructive)
-                                .disabled(currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false)
-                                .accessibilityIdentifier("bot.topBar.cancelTask")
-                        }
-                    case .runningLockHint(let title):
-                        Label(title, systemImage: "lock")
-                            .font(FachuanType.micro)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .help("任务已开始运行，暂不支持中途终止；它会跑到自然结束")
-                            .accessibilityIdentifier("bot.topBar.cancelRunningHint")
-                    case .none:
-                        EmptyView()
-                    }
-                }
+        ChatHeaderBar(
+            currentSession: currentSession,
+            currentScope: currentScope,
+            scopeContextText: scopeContextText,
+            scopeWebPath: scopeWebPath,
+            isCurrentTask: isCurrentTask,
+            isStreaming: isStreaming,
+            hasMessages: !messages.isEmpty,
+            cancelAction: topBarCancelAction,
+            isCancellingTask: currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false,
+            bots: bots,
+            hasReviewSynthesis: reviewSynthesis != nil,
+            onRenameSession: onRenameSession,
+            onCancelTask: onCancelTask.map { handler in { runCancelTask(handler) } },
+            onOpenFind: { showFind = true },
+            onOpenCaseContext: onOpenCaseContext,
+            onOpenInWeb: onOpenInWeb,
+            onSelectBot: onSelectBot,
+            onOpenMultiLane: { showMultiLane = true },
+            onOpenReviewSynthesis: { showReviewSynthesis = true },
+            onOpenMemoryNote: {
+                memoryDraft = MemoryNoteDraft(
+                    content: "",
+                    target: memoryTargets.first(where: \.isValid),
+                    sessionID: currentSessionId,
+                    kind: .inference,
+                    classification: .teamCaseNote
+                )
+                memoryRetainReason = nil
+                showMemoryNote = true
+            },
+            onExport: { format, includeThinking, includeTools, jsonMode in
+                exportSession(
+                    format: format,
+                    includeThinking: includeThinking,
+                    includeTools: includeTools,
+                    jsonMode: jsonMode
+                )
+            },
+            onCopySession: { markdown, includeThinking, includeTools in
+                copySession(
+                    markdown: markdown,
+                    includeThinking: includeThinking,
+                    includeTools: includeTools
+                )
             }
-            Spacer(minLength: FachuanSpacing.sm)
-            if isStreaming {
-                HStack(spacing: FachuanSpacing.xs) {
-                    StreamingDots(tint: FachuanColor.statusBlueFg)
-                    Text("生成中")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.statusBlueFg)
-                }
-            }
-            if !messages.isEmpty {
-                Button {
-                    showFind = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-                .buttonStyle(.plain)
-                .help("在当前会话查找（⌘F）")
-                .accessibilityLabel("在当前会话查找")
-            }
-            if let onOpenCaseContext, currentScope?.refId != nil {
-                Button {
-                    onOpenCaseContext()
-                } label: {
-                    Image(systemName: "note.text")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-                .buttonStyle(.plain)
-                .help("本案上下文与团队笔记")
-                .accessibilityLabel("本案上下文")
-            }
-            if let path = scopeWebPath, let onOpenInWeb {
-                Button {
-                    onOpenInWeb(path)
-                } label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-                .buttonStyle(.plain)
-                .help("在 Web 标签打开当前业务页面")
-                .accessibilityLabel("在 Web 标签打开")
-            }
-            Menu {
-                if !bots.isEmpty, let onSelectBot {
-                    Menu("专业 Bot") {
-                        ForEach(bots) { bot in
-                            Button(bot.name) { onSelectBot(bot) }
-                        }
-                    }
-                    Divider()
-                }
-                Button("参与者 / 多答…") { showMultiLane = true }
-                if reviewSynthesis != nil {
-                    Button("评审与综合…") { showReviewSynthesis = true }
-                }
-                if let onOpenCaseContext {
-                    Button("本案上下文 / 团队笔记…") { onOpenCaseContext() }
-                }
-                Button("保存为案件笔记…") {
-                    memoryDraft = MemoryNoteDraft(
-                        content: "",
-                        target: memoryTargets.first(where: \.isValid),
-                        sessionID: currentSessionId,
-                        kind: .inference,
-                        classification: .teamCaseNote
-                    )
-                    memoryRetainReason = nil
-                    showMemoryNote = true
-                }
-                Divider()
-                Button("导出 Markdown") { exportSession(format: .markdown) }
-                    .disabled(messages.isEmpty)
-                Button("导出纯文本") { exportSession(format: .plainText) }
-                    .disabled(messages.isEmpty)
-                Button("导出 Markdown（含思考与工具）") {
-                    exportSession(format: .markdown, includeThinking: true, includeTools: true)
-                }
-                .disabled(messages.isEmpty)
-                Button("导出 JSON") { exportSession(format: .json) }
-                    .disabled(messages.isEmpty)
-                Button("导出 JSON（精简）") { exportSession(format: .json, jsonMode: .simple) }
-                    .disabled(messages.isEmpty)
-                Divider()
-                Button("复制整段答复") { copySession(markdown: true) }
-                    .disabled(messages.isEmpty)
-                Button("复制整段答复（纯文本）") { copySession(markdown: false) }
-                    .disabled(messages.isEmpty)
-                Button("复制整段答复（含思考与工具）") {
-                    copySession(markdown: true, includeThinking: true, includeTools: true)
-                }
-                .disabled(messages.isEmpty)
-            } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("参与者、案件笔记与导出")
-        }
-        .padding(.horizontal, FachuanSpacing.lg)
-        .frame(height: 34)
-        .background(FachuanColor.background.opacity(0.96))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(FachuanColor.border.opacity(0.6)).frame(height: 1)
-        }
-    }
-
-    private var topBarTitle: String? {
-        if currentScope != nil || isCurrentTask { return scopeContextText }
-        if let session = currentSession {
-            let title = session.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? "新会话" : title
-        }
-        return nil
-    }
-
-    private var topBarIcon: String {
-        if currentScope?.kind == .caseGroup { return "briefcase" }
-        if currentScope != nil { return "square.stack" }
-        return "bubble.left"
+        )
     }
 
     private var isCurrentTask: Bool { currentSession?.origin == "task" }
@@ -1790,14 +1739,10 @@ public struct BotChatView: View {
         return title.isEmpty ? "任务会话" : "任务 · \(title)"
     }
 
-    private func taskBadgeColors(_ tone: String) -> (bg: Color, fg: Color) {
-        switch tone {
-        case "yellow": return (FachuanColor.statusYellowBg, FachuanColor.statusYellowFg)
-        case "blue": return (FachuanColor.statusBlueBg, FachuanColor.statusBlueFg)
-        case "green": return (FachuanColor.statusGreenBg, FachuanColor.statusGreenFg)
-        case "red": return (FachuanColor.statusRedBg, FachuanColor.statusRedFg)
-        default: return (FachuanColor.muted, FachuanColor.mutedForeground)
-        }
+    /// 仅在已绑定案件/委托时返回的归属文案（供输入框顶部状态条展示；通用对话返回 nil）。
+    private var activeScopeTitle: String? {
+        guard let scope = currentScope, scope.kind != .chat else { return nil }
+        return scopeContextText
     }
 
     /// 动作名 → 中文名；未知动作原样回落（「AI 操作了 ui_xxx」比一行空白更可诊断）。
@@ -1957,6 +1902,7 @@ public struct BotChatView: View {
     private var messageArea: some View {
         let key = input.draft.key
         let groups = Self.messageGroups(messages)
+        let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let anchor = reading[key] ?? ReadingAnchor()
         return ScrollViewReader { proxy in
             ScrollView {
@@ -1978,7 +1924,7 @@ public struct BotChatView: View {
                         }
                         LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
                             ForEach(groups) { group in
-                                messageGroup(group)
+                                messageGroup(group, latestAssistantID: latestAssistantID)
                                     .id(group.id)
                                     // 只在消息组跨过视口顶边时记录 ID，滚动像素与正文都不入索引。
                                     .onGeometryChange(for: Bool.self) { geometry in
@@ -1994,7 +1940,7 @@ public struct BotChatView: View {
                                 .onAppear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = true } }
                                 .onDisappear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = false } }
                         }
-                        .frame(maxWidth: 780, alignment: .leading)
+                        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
                         .padding(.horizontal, FachuanSpacing.lg)
                         .padding(.vertical, FachuanSpacing.lg)
                         .frame(maxWidth: .infinity)
@@ -2273,7 +2219,7 @@ public struct BotChatView: View {
     }
 
     @ViewBuilder
-    private func messageGroup(_ group: MessageGroup) -> some View {
+    private func messageGroup(_ group: MessageGroup, latestAssistantID: String?) -> some View {
         let rendered = renderRows(group.rows)
         let openDraft: (CopilotMessage) -> Void = { msg in openCandidateDraft(for: msg, in: group.rows) }
         let saveNote: (CopilotMessage) -> Void = { msg in openMemoryNote(from: msg) }
@@ -2287,7 +2233,8 @@ public struct BotChatView: View {
                        onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
                        onOpenCandidateDraft: openDraft,
                        onSaveAsMemoryNote: saveNote,
-                       onOpenRewrite: openRewrite)
+                       onOpenRewrite: openRewrite,
+                       isLatestAssistant: message.id == latestAssistantID)
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
                             onRegenerate: onRegenerate, onCancelTool: onCancelTool,
@@ -2311,7 +2258,8 @@ public struct BotChatView: View {
                                    onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
                                    onOpenCandidateDraft: openDraft,
                                    onSaveAsMemoryNote: saveNote,
-                                   onOpenRewrite: openRewrite)
+                                   onOpenRewrite: openRewrite,
+                                   isLatestAssistant: message.id == latestAssistantID)
                     case .toolGroup(_, let summary):
                         ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: openRewrite)
                     }
@@ -2348,119 +2296,58 @@ public struct BotChatView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: FachuanSpacing.md) {
-            FachuanOrb(size: 44)
-            Text(emptyTitle)
-                .font(FachuanType.title)
-                .foregroundStyle(FachuanColor.foreground)
-            Text(emptySubtitle)
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .multilineTextAlignment(.center)
-            if let scope = currentScope, scope.kind != .chat {
-                let scopePending = sessions.filter { s in
-                    pendingSessionIds.contains(s.sessionId)
-                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
-                            || (scope.kind == .contract && s.contractId == scope.refId))
-                }.count
-                let scopeRunning = sessions.filter { s in
-                    runningSessionIds.contains(s.sessionId)
-                        && ((scope.kind == .caseGroup && s.caseId == scope.refId)
-                            || (scope.kind == .contract && s.contractId == scope.refId))
-                }.count
-                let scopeIntake = scope.kind == .contract
-                    ? wechatIntakeRecords.filter { $0.contractId == scope.refId }.count
-                    : 0
-                CaseSituationCard(
-                    scope: scope,
-                    pendingCount: scopePending,
-                    runningCount: scopeRunning,
-                    recentIntakeCount: scopeIntake,
-                    onOpenInWeb: scopeWebPath.flatMap { path in onOpenInWeb.map { handler in { handler(path) } } },
-                    onOpenContext: onOpenCaseContext
-                )
-            }
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 150), spacing: FachuanSpacing.sm)],
-                spacing: FachuanSpacing.sm
-            ) {
-                ForEach(Self.quickPrompts(for: currentScope)) { item in
-                    Button {
-                        input.quickPrompt(item.prompt)
-                        // 「插入」语义下光标直接进输入框；「发送」语义下发送后焦点归位。
-                        requestComposerFocus()
-                    } label: {
-                        HStack(spacing: FachuanSpacing.sm) {
-                            Image(systemName: item.icon)
-                                .font(FachuanType.meta)
-                                .foregroundStyle(FachuanColor.primary)
-                            Text(item.label)
-                                .font(FachuanType.small)
-                                .foregroundStyle(FachuanColor.foreground)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            Text(input.quickPromptAction == .prefill ? "插入" : "发送")
-                                .font(FachuanType.micro)
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                        }
-                        .padding(.horizontal, FachuanSpacing.md)
-                        .padding(.vertical, FachuanSpacing.sm)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.panel))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: FachuanRadius.panel)
-                                .stroke(FachuanColor.border, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true)
-                    .help(input.quickPromptHint ?? item.prompt)
-                    .accessibilityLabel(item.label)
-                }
-            }
-            .frame(maxWidth: 420)
-            if let hint = input.quickPromptHint {
-                Text(hint)
-                    .font(FachuanType.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .multilineTextAlignment(.center)
-            }
-            // 首屏单一主 CTA：主入口交给下方已聚焦的输入框；此处不再放"新建会话"
-            // （空态本身就在新草稿里，再点只会 startDraft 同 scope，观感是 no-op）。
-            Text(emptyInputHint)
-                .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .multilineTextAlignment(.center)
-        }
-        .padding(FachuanSpacing.xxl)
-        .frame(maxWidth: .infinity)
-        .padding(.top, 60)
+        emptyStateView(showsCenteredComposer: false) { EmptyView() }
     }
 
-    private var emptyTitle: String {
-        switch currentScope?.kind {
-        case .caseGroup: return "在本案中提问"
-        case .contract: return "在本委托中提问"
-        default: return "你好，我是法穿 Bot"
+    private func emptyStateView<ComposerSlot: View>(
+        showsCenteredComposer: Bool,
+        @ViewBuilder composerSlot: @escaping () -> ComposerSlot
+    ) -> some View {
+        let scopePending: Int = {
+            guard let scope = currentScope, scope.kind != .chat else { return 0 }
+            return sessions.filter { s in
+                pendingSessionIds.contains(s.sessionId)
+                    && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                        || (scope.kind == .contract && s.contractId == scope.refId))
+            }.count
+        }()
+        let scopeRunning: Int = {
+            guard let scope = currentScope, scope.kind != .chat else { return 0 }
+            return sessions.filter { s in
+                runningSessionIds.contains(s.sessionId)
+                    && ((scope.kind == .caseGroup && s.caseId == scope.refId)
+                        || (scope.kind == .contract && s.contractId == scope.refId))
+            }.count
+        }()
+        let scopeIntake: Int = {
+            guard let scope = currentScope, scope.kind == .contract else { return 0 }
+            return wechatIntakeRecords.filter { $0.contractId == scope.refId }.count
+        }()
+        let openWebAction: (() -> Void)? = scopeWebPath.flatMap { path in
+            onOpenInWeb.map { handler in { handler(path) } }
         }
-    }
-
-    private var emptySubtitle: String {
-        switch currentScope?.kind {
-        case .caseGroup: return "已关联本案材料；点一张卡片开始，或直接在下方输入框提问。文件也能直接拖进来。"
-        case .contract: return "已关联本委托材料；点一张卡片开始，或直接在下方输入框提问。文件也能直接拖进来。"
-        default: return "可以帮你检索合同、案件材料，或起草文书。"
-        }
-    }
-
-    /// 空态输入引导：发送键位随平台不同（macOS 是 ⌘↩，iOS 只有按钮）。
-    private var emptyInputHint: String {
-        #if os(macOS)
-        "也可以直接在下方输入框输入问题，按 ⌘↩ 发送"
-        #else
-        "也可以直接在下方输入框输入问题，点发送即可"
-        #endif
+        return ChatEmptyStateView(
+            userName: userName,
+            currentScope: currentScope,
+            scopeContextText: scopeContextText,
+            quickPrompts: Self.quickPrompts(for: currentScope),
+            quickPromptAction: input.quickPromptAction,
+            quickPromptHint: input.quickPromptHint,
+            promptsDisabled: !input.scopeConfirmed || input.creating || input.submitting || input.status?.blocksSend == true,
+            maxReadingWidth: layoutPolicy.maxReadingWidth,
+            showsCenteredComposer: showsCenteredComposer,
+            scopePendingCount: scopePending,
+            scopeRunningCount: scopeRunning,
+            scopeIntakeCount: scopeIntake,
+            onOpenInWeb: openWebAction,
+            onOpenCaseContext: onOpenCaseContext,
+            onQuickPrompt: { item in
+                input.quickPrompt(item.prompt)
+                // 「插入」语义下光标直接进输入框；「发送」语义下发送后焦点归位。
+                requestComposerFocus()
+            },
+            composerSlot: composerSlot
+        )
     }
 
     private func scrollToLast(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -2711,8 +2598,17 @@ public struct BotChatView: View {
         }
     }
 
-    private var pendingApprovalBinding: Binding<PendingApproval?> {
-        Binding(get: { approvals.first }, set: { _ in })
+    /// 可关闭的审批详情弹窗绑定：点「详情」或高风险审批点「同意」打开；队列中该审批消失时自动收起。
+    private var approvalDetailBinding: Binding<PendingApproval?> {
+        Binding(
+            get: {
+                guard let id = detailApprovalID else { return nil }
+                return approvals.first { $0.approvalId == id }
+            },
+            set: { next in
+                if next == nil { detailApprovalID = nil }
+            }
+        )
     }
 
     private var pendingQuestionBinding: Binding<PendingQuestion?> {

@@ -194,6 +194,8 @@ private struct CopilotScreen: View {
     @State private var recoveryHideTask: Task<Void, Never>?
     #if os(iOS)
     @State private var showIOSSettings = false
+    #elseif os(macOS)
+    @Environment(\.openSettings) private var openSettings
     #endif
 
     private func taskCenterSessionScopes(store: CopilotStore) -> [String: SessionScope] {
@@ -388,6 +390,8 @@ private struct CopilotScreen: View {
             onOpenSettings: {
                 #if os(iOS)
                 showIOSSettings = true
+                #elseif os(macOS)
+                openSettings()
                 #endif
             }
         )
