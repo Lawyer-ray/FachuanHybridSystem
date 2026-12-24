@@ -773,19 +773,26 @@ struct SettingsView: View {
         SettingsGroup(title: "macOS 权限状态") {
             PermissionStatusRow(
                 title: "系统通知",
-                detail: "任务完成提醒；需在系统设置中允许法穿发送通知。",
+                detail: permissions.notificationNotice ?? "任务完成提醒；需在系统设置中允许法穿发送通知。",
                 state: permissions.notification,
                 showsDivider: true
             ) {
                 switch permissions.notification {
                 case .notDetermined:
-                    Button("请求授权") {
-                        Task {
-                            await model.requestNotificationPermission()
-                            await permissions.refresh()
+                    HStack(spacing: 6) {
+                        Button("请求授权") {
+                            Task {
+                                await permissions.requestNotification()
+                            }
+                        }
+                        .controlSize(.small)
+                        if permissions.notificationNotice != nil {
+                            Button("打开系统设置") {
+                                SettingsSystemSettingsLink.open(SettingsSystemSettingsLink.notifications)
+                            }
+                            .controlSize(.small)
                         }
                     }
-                    .controlSize(.small)
                 case .allowed, .enabled:
                     EmptyView()
                 default:

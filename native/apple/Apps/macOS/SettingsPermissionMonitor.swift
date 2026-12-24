@@ -123,6 +123,7 @@ final class SettingsPermissionMonitor {
     private(set) var notification: SettingsPermissionState = .notDetermined
     private(set) var microphone: SettingsPermissionState = .notDetermined
     private(set) var speech: SettingsPermissionState = .notDetermined
+    private(set) var notificationNotice: String?
 
     @ObservationIgnored private let probes: SettingsPermissionProbes
 
@@ -134,6 +135,23 @@ final class SettingsPermissionMonitor {
         notification = await probes.notification()
         microphone = probes.microphone()
         speech = probes.speech()
+        if notification.isGranted {
+            notificationNotice = nil
+        }
+    }
+
+    func requestNotification() async {
+        notificationNotice = nil
+        do {
+            let granted = try await Self.requestNotificationAccess()
+            await refresh()
+            if !granted && notification == .notDetermined {
+                notificationNotice = "系统未弹出通知授权框（若为本地未签名构建会受 macOS 限制），可点右侧打开系统设置检查。"
+            }
+        } catch {
+            await refresh()
+            notificationNotice = "请求通知权限失败：\(error.localizedDescription)"
+        }
     }
 
     func requestMicrophone() async {
@@ -144,6 +162,10 @@ final class SettingsPermissionMonitor {
     func requestSpeech() async {
         _ = await Self.requestSpeechAccess()
         await refresh()
+    }
+
+    nonisolated private static func requestNotificationAccess() async throws -> Bool {
+        try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
     }
 
     nonisolated private static func requestAudioAccess() async -> Bool {
