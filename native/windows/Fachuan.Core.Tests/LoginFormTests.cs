@@ -22,7 +22,7 @@ public class LoginFormTests
     [InlineData("127.0.0.1:8002/api/v1")]
     [InlineData("http://")]
     [InlineData("ftp://127.0.0.1:9/api/v1")]
-    [InlineData("https://user:pw@app.xlaw.top/api/v1")]
+    [InlineData("https://user:pw@app.xlaw.top/api/v1")] // privacy-allow：测试 URL userinfo，非邮箱
     [InlineData("file:///c:/api")]
     public void InvalidServer_RejectedBeforeAnyRequest(string server)
     {

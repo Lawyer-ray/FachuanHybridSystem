@@ -44,11 +44,11 @@ public class OriginPolicyTests
     {
         Assert.True(OriginPolicy.IsAllowed("http://localhost/", "http://127.0.0.1:80"));
         Assert.True(OriginPolicy.IsAllowed("https://APP.XLAW.TOP/x", "https://app.xlaw.top"));
-        Assert.True(OriginPolicy.IsAllowed("https://user:pw@app.xlaw.top/x", "https://app.xlaw.top"));
+        Assert.True(OriginPolicy.IsAllowed("https://user:pw@app.xlaw.top/x", "https://app.xlaw.top")); // privacy-allow：测试 URL userinfo，非邮箱
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top./", "https://app.xlaw.top"));
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "https://app.xlaw.top./"));
         Assert.False(OriginPolicy.IsAllowed("http://localhost./x", "http://localhost"));
-        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top@evil.com/", "https://app.xlaw.top"));
+        Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top@evil.com/", "https://app.xlaw.top")); // privacy-allow：测试 URL userinfo，非邮箱
         Assert.False(OriginPolicy.IsAllowed("http://127.0.0.1:5090/", "file:///x"));
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "javascript:alert(1)"));
         Assert.False(OriginPolicy.IsAllowed("https://app.xlaw.top/", "relative/path"));
