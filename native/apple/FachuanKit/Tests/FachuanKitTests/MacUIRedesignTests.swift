@@ -159,4 +159,13 @@ final class MacUIRedesignTests: XCTestCase {
         XCTAssertEqual(zulu, naive)
         XCTAssertEqual((frac?.timeIntervalSince1970 ?? 0) - (zulu?.timeIntervalSince1970 ?? 0), 0.5, accuracy: 0.0001)
     }
+
+    @MainActor
+    func testTaskCenterRowAppearsOnlyOnDemand() {
+        XCTAssertFalse(SessionSidebarNav.shouldShowTaskCenterRow(pendingCount: 0, runningCount: 0, intakeCount: 0, activeSection: .chat))
+        XCTAssertTrue(SessionSidebarNav.shouldShowTaskCenterRow(pendingCount: 1, runningCount: 0, intakeCount: 0, activeSection: .chat))
+        XCTAssertTrue(SessionSidebarNav.shouldShowTaskCenterRow(pendingCount: 0, runningCount: 2, intakeCount: 0, activeSection: .chat))
+        XCTAssertTrue(SessionSidebarNav.shouldShowTaskCenterRow(pendingCount: 0, runningCount: 0, intakeCount: 1, activeSection: .chat))
+        XCTAssertTrue(SessionSidebarNav.shouldShowTaskCenterRow(pendingCount: 0, runningCount: 0, intakeCount: 0, activeSection: .taskCenter))
+    }
 }

@@ -1206,6 +1206,7 @@ public struct BotChatView: View {
                 showSessions = false
                 handleManageSkills()
             },
+            intakeCount: wechatIntakeRecords.count,
             activeSection: activeDetailSection,
             onOpenCommandPaletteHost: {
                 #if os(macOS)

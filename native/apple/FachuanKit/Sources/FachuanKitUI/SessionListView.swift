@@ -39,6 +39,8 @@ public struct SessionListView: View {
     /// 技能数量与技能中心入口（可选；侧栏主导航栏按需展示）。
     public let skillsCount: Int
     public let onOpenSkills: (() -> Void)?
+    /// 微信来件自动入卷记录数（用于驱动侧栏「任务中心」按需浮现）。
+    public let intakeCount: Int
     /// 当前右侧画布激活区域（对话 / 任务中心 / 技能），用于高亮侧栏主导航入口。
     public let activeSection: SessionSidebarSection
     /// 可选外置命令面板宿主回调（macOS 由 BotChatView 以支持点击空白关闭的全窗浮层承载；nil 回退 sheet）。
@@ -104,6 +106,7 @@ public struct SessionListView: View {
         onNetworkDismiss: (() -> Void)? = nil,
         skillsCount: Int = 0,
         onOpenSkills: (() -> Void)? = nil,
+        intakeCount: Int = 0,
         activeSection: SessionSidebarSection = .chat,
         onOpenCommandPaletteHost: (() -> Void)? = nil
     ) {
@@ -132,6 +135,7 @@ public struct SessionListView: View {
         self.onNetworkDismiss = onNetworkDismiss
         self.skillsCount = skillsCount
         self.onOpenSkills = onOpenSkills
+        self.intakeCount = intakeCount
         self.activeSection = activeSection
         self.onOpenCommandPaletteHost = onOpenCommandPaletteHost
     }
@@ -305,6 +309,7 @@ public struct SessionListView: View {
                 caseOptions: caseOptions,
                 pendingCount: effectivePendingSessionIds.count,
                 runningCount: effectiveRunningSessionIds.count,
+                intakeCount: intakeCount,
                 skillsCount: skillsCount,
                 activeSection: activeSection,
                 isDebouncingQuery: isDebouncingQuery,

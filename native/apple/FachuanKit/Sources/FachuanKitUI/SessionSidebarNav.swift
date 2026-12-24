@@ -16,6 +16,7 @@ struct SessionSidebarNav: View {
     let caseOptions: [ScopeOption]
     let pendingCount: Int
     let runningCount: Int
+    var intakeCount: Int = 0
     let skillsCount: Int
     var activeSection: SessionSidebarSection = .chat
     let isDebouncingQuery: Bool
@@ -118,12 +119,28 @@ struct SessionSidebarNav: View {
         .padding(.bottom, 6)
     }
 
-    // MARK: - Primary Nav List（仅保留 3 个高频核心入口，无重复搜索框）
+    /// 按需显示「任务中心」：仅在存在待处理、运行中任务、微信来件，或当前正停留在任务中心视图时呈现。
+    static func shouldShowTaskCenterRow(
+        pendingCount: Int,
+        runningCount: Int,
+        intakeCount: Int,
+        activeSection: SessionSidebarSection
+    ) -> Bool {
+        pendingCount > 0 || runningCount > 0 || intakeCount > 0 || activeSection == .taskCenter
+    }
+
+    // MARK: - Primary Nav List（极简高频入口：新建对话 / 技能；任务中心按需浮现）
 
     private var primaryNavList: some View {
         VStack(spacing: 2) {
             newChatNavRow
-            if let onOpenTaskCenter {
+            if let onOpenTaskCenter,
+               Self.shouldShowTaskCenterRow(
+                   pendingCount: pendingCount,
+                   runningCount: runningCount,
+                   intakeCount: intakeCount,
+                   activeSection: activeSection
+               ) {
                 taskCenterNavRow(action: onOpenTaskCenter)
             }
             if let onOpenSkills {
