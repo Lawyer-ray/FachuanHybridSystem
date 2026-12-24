@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from playwright.async_api import Frame, Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from apps.core.services.browser import BrowserProfile, create_browser_async
 from apps.oa_filing.services.oa_scripts.jtn.auth.service import inject_to_context
@@ -479,9 +480,15 @@ class PlaywrightFilingMixin:  # pragma: no cover
         if upload_frame is None:
             raise RuntimeError("未找到合同附件上传弹窗 iframe")
 
+        # frame 一挂载就带 URL，此时文档还未解析完（webuploader 的 input 尚未入 DOM）。
+        # 直接 count() 会因时序误判为 0（归档上传已踩同坑，见 playwright_archive
+        # _upload_files 的同类等待）；必须等控件真正出现。
+        try:
+            await upload_frame.wait_for_selector('input[type="file"]', state="attached", timeout=15_000)
+        except PlaywrightTimeoutError:
+            raise RuntimeError("上传弹窗内未找到文件选择控件") from None
+
         file_input = upload_frame.locator('input[type="file"]')
-        if await file_input.count() == 0:
-            raise RuntimeError("上传弹窗内未找到文件选择控件")
         # webuploader 支持多选：一次性设置全部附件
         await file_input.first.set_input_files(file_paths)
         # 给 webuploader 附件入队留短抖动容错

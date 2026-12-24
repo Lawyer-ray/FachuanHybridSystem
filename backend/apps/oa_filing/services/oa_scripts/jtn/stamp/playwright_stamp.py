@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from playwright.async_api import Page
+from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from apps.core.services.browser import (
     BrowserProfile,
@@ -296,7 +297,13 @@ class PlaywrightStampMixin:  # pragma: no cover
 
         logger.info("上传 iframe: %s", upload_frame.url[:100])
 
-        # 3. 设置文件
+        # 3. 设置文件（frame 挂载时文档可能还没解析完，先等控件出现，
+        #    否则 set_input_files 会因控件尚未入 DOM 而超时）
+        try:
+            await upload_frame.wait_for_selector('input[type="file"]', state="attached", timeout=15_000)
+        except PlaywrightTimeoutError:
+            raise RuntimeError("文件上传弹窗内未找到文件选择控件") from None
+
         file_input = upload_frame.locator('input[type="file"]')
         await file_input.first.set_input_files(file_path)
         # 给 webuploader 文件入队留短抖动容错（之后点击上传按钮）
