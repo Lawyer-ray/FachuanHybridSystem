@@ -79,7 +79,6 @@ public struct ComposerView: View {
     @State private var editorSelection = ComposerSelection.zero
     @State private var editorHeight: CGFloat = ComposerNativeEditor.minHeight
     @State private var isEditorFocused = false
-    @State private var stripDismissed = false
     @State private var editorBridge = ComposerEditorBridge()
     @State private var dictation = SpeechDictationController()
     @State private var sendHapticTick = 0
@@ -190,16 +189,6 @@ public struct ComposerView: View {
 
     private var enabledSkillsCount: Int {
         skills.filter { $0.enabled && $0.effective }.count
-    }
-
-    private var normalizedScopeTitle: String? {
-        guard let raw = activeScopeTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else { return nil }
-        return raw
-    }
-
-    private var showTopStrip: Bool {
-        !stripDismissed && (enabledSkillsCount > 0 || normalizedScopeTitle != nil)
     }
 
     /// 组词态：`editorSelection.isMarked` 驱动按钮视觉刷新，`editorBridge.isComposing` 实时读原生（非 @Observable，
@@ -320,18 +309,6 @@ public struct ComposerView: View {
 
     private var panel: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if showTopStrip {
-                ComposerTopStrip(
-                    skills: skills,
-                    activeScopeTitle: normalizedScopeTitle,
-                    onManageSkills: onManageSkills,
-                    onDismiss: {
-                        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.16)) {
-                            stripDismissed = true
-                        }
-                    }
-                )
-            }
             if let dictationError = dictation.errorMessage, !dictationError.isEmpty {
                 dictationErrorBar(dictationError)
             }
@@ -770,6 +747,7 @@ public struct ComposerView: View {
             onPickFolder: onPickFolder,
             onManageSkills: onManageSkills,
             enabledSkillsCount: enabledSkillsCount,
+            totalSkillsCount: skills.count,
             scopeOptions: scopeOptions,
             selectedScope: selectedScope,
             hasSession: hasSession,
@@ -821,6 +799,7 @@ public struct ComposerView: View {
             onPickFolder: onPickFolder,
             onManageSkills: onManageSkills,
             enabledSkillsCount: enabledSkillsCount,
+            totalSkillsCount: skills.count,
             scopeOptions: scopeOptions,
             selectedScope: selectedScope,
             hasSession: hasSession,

@@ -1,4 +1,4 @@
-// 侧栏底部固定区域：模型与偏好设置行 + 账号与用量弹出面板行。
+// 侧栏底部极简单行底栏（对齐 Codex / Antigravity：左侧头像+姓名打开用量与退出浮层，右侧紧凑设置按钮）。
 import SwiftUI
 import FachuanKit
 
@@ -33,12 +33,15 @@ struct SessionSidebarFooter: View {
                     .fill(FachuanColor.border.opacity(0.45))
                     .frame(height: 0.5)
 
-                VStack(spacing: 2) {
-                    if let onOpenSettings {
-                        settingsRow(action: onOpenSettings)
-                    }
+                HStack(spacing: 4) {
                     if showsAccountRow {
-                        accountRow
+                        accountButton
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+
+                    if let onOpenSettings {
+                        settingsButton(action: onOpenSettings)
                     }
                 }
                 .padding(.horizontal, 8)
@@ -47,59 +50,26 @@ struct SessionSidebarFooter: View {
         }
     }
 
-    private func settingsRow(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .frame(width: 20)
-                    .accessibilityHidden(true)
-                Text("模型与偏好设置")
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                #if os(macOS)
-                Text("⌘,")
-                    .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                #endif
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 32)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(FachuanRowButtonStyle(
-            isHovered: hoveredSettings,
-            cornerRadius: FachuanRadius.card
-        ))
-        .onHover { hoveredSettings = $0 }
-        .accessibilityLabel("设置")
-        .help("模型与偏好设置")
-    }
-
-    private var accountRow: some View {
+    private var accountButton: some View {
         Button {
             showAccountPopover.toggle()
         } label: {
             HStack(spacing: 8) {
-                FachuanAvatar(name: userName, size: 24)
+                FachuanAvatar(name: userName, size: 22)
                 Text(displayName)
                     .fachuanFont(.small, weight: .medium)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let usageSummary {
-                    usageIndicator(usageSummary)
+                if let usageSummary, usageSummary.budgetWarn {
+                    Circle()
+                        .fill(FachuanColor.statusYellowFg)
+                        .frame(width: 6, height: 6)
                 }
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 8)
-            .frame(height: 36)
+            .frame(height: 32)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
@@ -114,24 +84,22 @@ struct SessionSidebarFooter: View {
         }
     }
 
-    @ViewBuilder
-    private func usageIndicator(_ usage: UsageSummary) -> some View {
-        if usage.budgetWarn {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(FachuanColor.statusYellowFg)
-                    .frame(width: 6, height: 6)
-                Text(BotUsageCard.formatTokens(usage.totalTokens))
-                    .fachuanFont(.micro, weight: .medium)
-                    .foregroundStyle(FachuanColor.statusYellowFg)
-                    .monospacedDigit()
-            }
-        } else if usage.totalTokens > 0 {
-            Text(BotUsageCard.formatTokens(usage.totalTokens))
-                .fachuanFont(.micro)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .monospacedDigit()
+    private func settingsButton(action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(hoveredSettings ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                .frame(width: 32, height: 32)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
+        .buttonStyle(FachuanRowButtonStyle(
+            isHovered: hoveredSettings,
+            cornerRadius: FachuanRadius.card
+        ))
+        .onHover { hoveredSettings = $0 }
+        .accessibilityLabel("设置")
+        .help("偏好设置（⌘,）")
     }
 
     private var accountPopoverContent: some View {

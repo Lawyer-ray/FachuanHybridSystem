@@ -1,9 +1,6 @@
-// 侧栏顶部品牌标题、结构化主导航列表（新建对话 / 搜索对话 / 任务中心 / 技能中心）与嵌入式搜索栏。
+// 侧栏顶部品牌标题（含搜索/任务图标按钮）、极简主导航列表（新建对话 / 任务中心 / 技能中心）与按需展开的嵌入式搜索栏。
 import SwiftUI
 import FachuanKit
-#if os(macOS)
-import AppKit
-#endif
 
 struct SessionSidebarNav: View {
     let selectedScope: SessionScope
@@ -25,47 +22,97 @@ struct SessionSidebarNav: View {
 
     private enum NavItem: Hashable {
         case newChat
-        case searchPalette
         case taskCenter
         case skills
     }
 
     @State private var hoveredNav: NavItem?
+    @State private var showInlineSearch = false
+    @State private var hoveredSearchIcon = false
+    @State private var hoveredPaletteIcon = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var inlineSearchVisible: Bool {
+        showInlineSearch || !query.isEmpty || searchFocused.wrappedValue
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             brandHeader
             primaryNavList
-            recessedSearchField
+            if inlineSearchVisible {
+                recessedSearchField
+            }
         }
+        .padding(.bottom, inlineSearchVisible ? 2 : 6)
     }
 
-    // MARK: - Brand Header
+    // MARK: - Brand Header（对齐 Codex / Antigravity：品牌名左 + 极简搜索图标右）
 
     private var brandHeader: some View {
         HStack(spacing: 8) {
-            SquirrelPet(size: 20)
-            HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("法穿")
-                    .fachuanFont(.lead, weight: .semibold)
-                    .foregroundStyle(FachuanColor.foreground)
-                Text("AI 助手")
-                    .fachuanFont(.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-            }
+            SquirrelPet(size: 18)
+            Text("法穿")
+                .fachuanFont(.lead, weight: .semibold)
+                .foregroundStyle(FachuanColor.foreground)
             Spacer(minLength: 0)
+
+            Button {
+                if inlineSearchVisible && query.isEmpty {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                        showInlineSearch = false
+                        searchFocused.wrappedValue = false
+                    }
+                } else {
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                        showInlineSearch = true
+                    }
+                    searchFocused.wrappedValue = true
+                }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(inlineSearchVisible ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        (hoveredSearchIcon || inlineSearchVisible) ? FachuanColor.sidebarHover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredSearchIcon = $0 }
+            .accessibilityLabel("搜索会话")
+            .help("筛选侧栏会话（⌥⌘F）")
+
+            Button(action: onOpenCommandPalette) {
+                Image(systemName: "command")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .frame(width: 26, height: 26)
+                    .background(
+                        hoveredPaletteIcon ? FachuanColor.sidebarHover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredPaletteIcon = $0 }
+            .accessibilityLabel("快速跳转命令面板")
+            .help("命令面板与全局快速跳转（⌘K）")
         }
         .padding(.horizontal, 12)
         .padding(.top, 10)
         .padding(.bottom, 6)
     }
 
-    // MARK: - Primary Nav List
+    // MARK: - Primary Nav List（仅保留 3 个高频核心入口，无重复搜索框）
 
     private var primaryNavList: some View {
         VStack(spacing: 2) {
             newChatNavRow
-            searchPaletteNavRow
             if let onOpenTaskCenter {
                 taskCenterNavRow(action: onOpenTaskCenter)
             }
@@ -95,9 +142,6 @@ struct SessionSidebarNav: View {
                 Text("⌘N")
                     .fachuanFont(.micro, weight: .medium)
                     .foregroundStyle(FachuanColor.mutedForeground)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(FachuanColor.sidebarHover, in: RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous))
                 #endif
             }
             .padding(.horizontal, 8)
@@ -113,65 +157,15 @@ struct SessionSidebarNav: View {
             if hovering { hoveredNav = .newChat }
             else if hoveredNav == .newChat { hoveredNav = nil }
         }
-        .help("新建对话（⌘N）；可在聊天输入框随时关联项目或案件")
+        .help("新建对话（⌘N）；可在聊天输入栏随时关联项目或案件")
         .accessibilityLabel("新对话")
     }
 
-    private var searchPaletteNavRow: some View {
-        Button {
-            onOpenCommandPalette()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text("搜索对话")
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                #if os(macOS)
-                Text("⌘K")
-                    .fachuanFont(.micro, weight: .medium)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(
-                        FachuanColor.muted,
-                        in: RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous)
-                            .strokeBorder(FachuanColor.border.opacity(0.65), lineWidth: 0.5)
-                    )
-                #endif
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(FachuanRowButtonStyle(
-            isHovered: hoveredNav == .searchPalette,
-            cornerRadius: FachuanRadius.card
-        ))
-        .onHover { hovering in
-            if hovering { hoveredNav = .searchPalette }
-            else if hoveredNav == .searchPalette { hoveredNav = nil }
-        }
-        .help("快速搜索会话、案件、合同与动作（⌘K）")
-        .accessibilityLabel("搜索对话")
-    }
-
     private func taskCenterNavRow(action: @escaping () -> Void) -> some View {
-        let activeCount = pendingCount + runningCount
-        let badgeBg = pendingCount > 0 ? FachuanColor.statusYellowBg : FachuanColor.statusBlueBg
-        let badgeFg = pendingCount > 0 ? FachuanColor.statusYellowFg : FachuanColor.statusBlueFg
-
+        let totalActive = pendingCount + runningCount
         return Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: "tray.full")
+                Image(systemName: "tray")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .frame(width: 18)
@@ -181,18 +175,23 @@ struct SessionSidebarNav: View {
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                if activeCount > 0 {
-                    Text("\(activeCount)")
+                if totalActive > 0 {
+                    let isPending = pendingCount > 0
+                    Text("\(totalActive)")
                         .fachuanFont(.micro, weight: .semibold)
-                        .foregroundStyle(badgeFg)
+                        .foregroundStyle(isPending ? FachuanColor.statusYellowFg : FachuanColor.statusBlueFg)
                         .monospacedDigit()
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
-                        .background(badgeBg, in: Capsule())
+                        .background(
+                            isPending ? FachuanColor.statusYellowBg : FachuanColor.statusBlueBg,
+                            in: Capsule()
+                        )
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
@@ -203,8 +202,8 @@ struct SessionSidebarNav: View {
             if hovering { hoveredNav = .taskCenter }
             else if hoveredNav == .taskCenter { hoveredNav = nil }
         }
-        .help("打开任务中心：查看待处理审批与后台运行任务")
-        .accessibilityLabel(activeCount > 0 ? "任务中心，\(activeCount) 项进行中或待处理" : "任务中心")
+        .help("打开任务中心（⇧⌘T）")
+        .accessibilityLabel(totalActive > 0 ? "任务中心，\(totalActive) 项待处理或运行中" : "任务中心")
     }
 
     private func skillsNavRow(action: @escaping () -> Void) -> some View {
@@ -215,23 +214,21 @@ struct SessionSidebarNav: View {
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .frame(width: 18)
                     .accessibilityHidden(true)
-                Text("技能中心")
+                Text("技能")
                     .fachuanFont(.small)
                     .foregroundStyle(FachuanColor.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if skillsCount > 0 {
                     Text("\(skillsCount)")
-                        .fachuanFont(.micro, weight: .semibold)
-                        .foregroundStyle(FachuanColor.accentPillFg)
+                        .fachuanFont(.micro, weight: .medium)
+                        .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(FachuanColor.accentPillBg, in: Capsule())
                 }
             }
             .padding(.horizontal, 8)
             .frame(height: 30)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(FachuanRowButtonStyle(
@@ -242,11 +239,11 @@ struct SessionSidebarNav: View {
             if hovering { hoveredNav = .skills }
             else if hoveredNav == .skills { hoveredNav = nil }
         }
-        .help("浏览与管理 AI 技能")
-        .accessibilityLabel(skillsCount > 0 ? "技能中心，\(skillsCount) 项技能" : "技能中心")
+        .help("管理已启用的法律技能")
+        .accessibilityLabel(skillsCount > 0 ? "技能，已启用 \(skillsCount) 项" : "技能")
     }
 
-    // MARK: - Sleek Recessed Inline Search
+    // MARK: - 按需展开的嵌入式搜索框（仅点 🔍 或按 ⌥⌘F 时出现）
 
     private var recessedSearchField: some View {
         let isFocused = searchFocused.wrappedValue
@@ -262,29 +259,25 @@ struct SessionSidebarNav: View {
                 .fachuanFont(.small)
                 .foregroundStyle(FachuanColor.foreground)
                 .focused(searchFocused)
-            if query.isEmpty {
-                #if os(macOS)
-                Text("⌥⌘F")
-                    .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                #endif
-            } else {
-                if isDebouncingQuery {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .accessibilityLabel("搜索中")
-                }
-                Button {
-                    query = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .fachuanFont(.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .accessibilityHidden(true)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清空搜索")
+            if isDebouncingQuery {
+                ProgressView()
+                    .controlSize(.mini)
+                    .accessibilityLabel("搜索中")
             }
+            Button {
+                query = ""
+                FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.14)) {
+                    showInlineSearch = false
+                    searchFocused.wrappedValue = false
+                }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .fachuanFont(.meta)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("清空搜索")
         }
         .padding(.horizontal, 8)
         .frame(height: 28)
@@ -297,6 +290,6 @@ struct SessionSidebarNav: View {
         )
         .padding(.horizontal, 8)
         .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.bottom, 4)
     }
 }

@@ -1436,30 +1436,65 @@ public struct BotChatView: View {
         if input.memoryOnly || !input.localDrafts.isEmpty || !input.recoverable.isEmpty {
             HStack(spacing: FachuanSpacing.sm) {
                 if input.memoryOnly {
-                    Label("草稿仅本次可用", systemImage: "lock.slash")
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.slash")
+                            .font(.system(size: 10, weight: .medium))
+                            .accessibilityHidden(true)
+                        Text("草稿仅本次可用")
+                            .fachuanFont(.micro)
+                    }
+                    .foregroundStyle(FachuanColor.mutedForeground)
                 }
-                Spacer(minLength: 0)
                 if !input.localDrafts.isEmpty {
-                    Menu("本地草稿 (\(input.localDrafts.count))") {
+                    Menu {
                         ForEach(input.localDrafts, id: \.key) { item in
                             Button(draftLabel(item)) { input.selectLocal(item.key) }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 10, weight: .medium))
+                                .accessibilityHidden(true)
+                            Text("草稿 \(input.localDrafts.count)")
+                                .fachuanFont(.micro, weight: .medium)
+                        }
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(FachuanColor.muted, in: Capsule())
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                 }
                 if !input.recoverable.isEmpty {
-                    Menu("查看待发送内容 (\(input.recoverable.count))") {
+                    Menu {
                         ForEach(input.recoverable) { snapshot in
                             Button(String(snapshot.text.prefix(36))) { recovering = true; review = snapshot }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.system(size: 10, weight: .medium))
+                                .accessibilityHidden(true)
+                            Text("未确认发送 \(input.recoverable.count)")
+                                .fachuanFont(.micro, weight: .medium)
+                        }
+                        .foregroundStyle(FachuanColor.statusYellowFg)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(FachuanColor.statusYellowBg, in: Capsule())
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                 }
+                Spacer(minLength: 0)
             }
-            .font(FachuanType.meta)
-            .foregroundStyle(FachuanColor.mutedForeground)
+            .frame(maxWidth: layoutPolicy.maxReadingWidth)
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, FachuanSpacing.lg)
-            .padding(.top, FachuanSpacing.xs)
+            .padding(.bottom, FachuanSpacing.xs)
         }
     }
 
@@ -1911,113 +1946,118 @@ public struct BotChatView: View {
         let groups = Self.messageGroups(messages)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let anchor = reading[key] ?? ReadingAnchor()
-        return ScrollViewReader { proxy in
-            ScrollView {
-                if isLoadingHistory && messages.isEmpty {
-                    VStack(spacing: FachuanSpacing.sm) {
-                        ProgressView()
-                        Text("正在加载历史…")
-                            .font(FachuanType.small)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
-                } else if messages.isEmpty {
-                    emptyState
-                } else {
-                    VStack(spacing: 0) {
-                        if hasOlder {
-                            loadOlderRow
+        return GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    if isLoadingHistory && messages.isEmpty {
+                        VStack(spacing: FachuanSpacing.sm) {
+                            ProgressView()
+                            Text("正在加载历史…")
+                                .font(FachuanType.small)
+                                .foregroundStyle(FachuanColor.mutedForeground)
                         }
-                        LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
-                            ForEach(groups) { group in
-                                messageGroup(group, latestAssistantID: latestAssistantID)
-                                    .id(group.id)
-                                    // 只在消息组跨过视口顶边时记录 ID，滚动像素与正文都不入索引。
-                                    .onGeometryChange(for: Bool.self) { geometry in
-                                        let frame = geometry.frame(in: .scrollView)
-                                        return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
-                                    } action: { atTop in
-                                        if atTop, input.isCurrent() { reading[key, default: ReadingAnchor()].topID = group.id }
-                                    }
-                            }
-                            Color.clear
-                                .frame(height: 1)
-                                .id("bottom-anchor")
-                                .onAppear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = true } }
-                                .onDisappear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = false } }
-                        }
-                        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
-                        .padding(.horizontal, FachuanSpacing.lg)
-                        .padding(.vertical, FachuanSpacing.lg)
                         .frame(maxWidth: .infinity)
-                    }
-                }
-            }
-            #if os(iOS)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
-            // W24-09：在底部时把「流式内容增长跟随」交给系统滚动锚点
-            // （macOS 14 / iOS 17 的 defaultScrollAnchor），不再随 33ms 流式微批
-            // 反复调用 scrollToLast。用户上翻后 bottom-anchor 哨兵离开视口 →
-            // anchor.atBottom=false → 锚点置 nil，自动停止跟随；
-            // 显式跳转、回到底部与切会话恢复仍走 scrollToLast。
-            .defaultScrollAnchor(anchor.atBottom ? .bottom : nil)
-            .onChange(of: messages.last?.id) { _, _ in
-                // 新消息只兜底滚一次（保留原语义）；流式逐字增长交给上面的锚点。
-                if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
-            }
-            .onChange(of: pendingJumpMessageID) { _, targetID in
-                guard let targetID else { return }
-                if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
-                    reading[key, default: ReadingAnchor()].atBottom = false
-                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(group.id, anchor: .center)
-                    }
-                }
-                pendingJumpMessageID = nil
-            }
-            // B4：向上分页头插更早历史时保持当前可见消息不跳底。
-            .onChange(of: messages.first?.id) { old, new in
-                guard old != nil, new != nil, old != new, let top = reading[key]?.topID,
-                      groups.contains(where: { $0.id == top }) else { return }
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(30))
-                    proxy.scrollTo(top, anchor: .top)
-                }
-            }
-            .onAppear {
-                if !anchor.atBottom, let id = anchor.topID, groups.contains(where: { $0.id == id }) {
-                    proxy.scrollTo(id, anchor: .top)
-                } else {
-                    scrollToLast(proxy, animated: false)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !anchor.atBottom && !messages.isEmpty {
-                    Button {
-                        reading[key, default: ReadingAnchor()].atBottom = true
-                        scrollToLast(proxy)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 12, weight: .semibold))
-                            if isStreaming {
-                                Text("有新内容")
-                                    .font(FachuanType.meta)
+                        .padding(.top, 80)
+                    } else if messages.isEmpty {
+                        emptyState
+                    } else {
+                        VStack(spacing: 0) {
+                            if hasOlder {
+                                loadOlderRow
                             }
+                            LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
+                                ForEach(groups) { group in
+                                    messageGroup(group, latestAssistantID: latestAssistantID)
+                                        .id(group.id)
+                                        // 只在消息组跨过视口顶边时记录 ID，滚动像素与正文都不入索引。
+                                        .onGeometryChange(for: Bool.self) { geometry in
+                                            let frame = geometry.frame(in: .scrollView)
+                                            return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
+                                        } action: { atTop in
+                                            if atTop, input.isCurrent() { reading[key, default: ReadingAnchor()].topID = group.id }
+                                        }
+                                }
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("bottom-anchor")
+                                    .onAppear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = true } }
+                                    .onDisappear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = false } }
+                            }
+                            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+                            .padding(.horizontal, FachuanSpacing.lg)
+                            .padding(.vertical, FachuanSpacing.lg)
+                            .frame(maxWidth: .infinity)
                         }
-                        .foregroundStyle(FachuanColor.foreground)
-                        .padding(.horizontal, 10)
-                        .frame(minWidth: 30, minHeight: 30)
-                        .background(FachuanColor.card, in: Capsule())
-                        .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
-                        .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+                        // 保证短对话（1-2 条消息）始终从顶部开始排版，不被 defaultScrollAnchor(.bottom) 顶到底部；
+                        // 一旦消息超出视口高度，defaultScrollAnchor(.bottom) 仍平滑跟随流式增长。
+                        .frame(minHeight: viewport.size.height, alignment: .top)
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, FachuanSpacing.lg)
-                    .padding(.bottom, 12)
-                    .accessibilityLabel("回到底部")
+                }
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                // W24-09：在底部时把「流式内容增长跟随」交给系统滚动锚点
+                // （macOS 14 / iOS 17 的 defaultScrollAnchor），不再随 33ms 流式微批
+                // 反复调用 scrollToLast。用户上翻后 bottom-anchor 哨兵离开视口 →
+                // anchor.atBottom=false → 锚点置 nil，自动停止跟随；
+                // 显式跳转、回到底部与切会话恢复仍走 scrollToLast。
+                .defaultScrollAnchor(anchor.atBottom ? .bottom : nil)
+                .onChange(of: messages.last?.id) { _, _ in
+                    // 新消息只兜底滚一次（保留原语义）；流式逐字增长交给上面的锚点。
+                    if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
+                }
+                .onChange(of: pendingJumpMessageID) { _, targetID in
+                    guard let targetID else { return }
+                    if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
+                        reading[key, default: ReadingAnchor()].atBottom = false
+                        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.2)) {
+                            proxy.scrollTo(group.id, anchor: .center)
+                        }
+                    }
+                    pendingJumpMessageID = nil
+                }
+                // B4：向上分页头插更早历史时保持当前可见消息不跳底。
+                .onChange(of: messages.first?.id) { old, new in
+                    guard old != nil, new != nil, old != new, let top = reading[key]?.topID,
+                          groups.contains(where: { $0.id == top }) else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(30))
+                        proxy.scrollTo(top, anchor: .top)
+                    }
+                }
+                .onAppear {
+                    if !anchor.atBottom, let id = anchor.topID, groups.contains(where: { $0.id == id }) {
+                        proxy.scrollTo(id, anchor: .top)
+                    } else {
+                        scrollToLast(proxy, animated: false)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !anchor.atBottom && !messages.isEmpty {
+                        Button {
+                            reading[key, default: ReadingAnchor()].atBottom = true
+                            scrollToLast(proxy)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.down")
+                                    .font(.system(size: 12, weight: .semibold))
+                                if isStreaming {
+                                    Text("有新内容")
+                                        .font(FachuanType.meta)
+                                }
+                            }
+                            .foregroundStyle(FachuanColor.foreground)
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 30, minHeight: 30)
+                            .background(FachuanColor.card, in: Capsule())
+                            .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, FachuanSpacing.lg)
+                        .padding(.bottom, 12)
+                        .accessibilityLabel("回到底部")
+                    }
                 }
             }
         }

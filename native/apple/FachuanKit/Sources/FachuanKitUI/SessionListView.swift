@@ -750,7 +750,7 @@ public struct SessionListView: View {
             .padding(.top, 2)
             .padding(.bottom, 8)
         }
-        .scrollIndicators(.hidden)
+        .scrollIndicators(.never)
         #if os(iOS)
         .refreshable {
             await onRefresh?()

@@ -1,4 +1,6 @@
-// 底部输入卡片工具栏：28pt 统一底栏、幽灵菜单簇、圆形上下文进度环、高质感发送/停止球与克制免责声明尾注。
+// 底部输入卡片工具栏：对齐 Codex / Antigravity 极简克制风格 + 法穿「关联项目」法律工作台特色。
+// 左区：`+` 统一菜单（附件/案卷目录/技能管理/后台模式/预览）+「关联项目」胶囊；
+// 右区：模型/推理内联文字下拉 + 上下文圆环 + 麦克风 + 悬浮圆形发送/停止球。
 import SwiftUI
 import FachuanKit
 #if os(macOS)
@@ -30,77 +32,65 @@ struct ComposerIconButtonStyle: ButtonStyle {
         let activeBorder: Color?
         let cornerRadius: CGFloat
 
-        @Environment(\.isEnabled) private var isEnabled
         @Environment(\.accessibilityReduceMotion) private var reduceMotion
         @State private var isHovered = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            let fillColor: Color = {
+            let fill: Color = {
+                if configuration.isPressed { return FachuanColor.sidebarActive }
                 if let activeFill { return activeFill }
-                if configuration.isPressed && isEnabled { return FachuanColor.muted }
-                if isHovered && isEnabled { return FachuanColor.muted.opacity(0.85) }
-                return Color.clear
+                if isHovered { return FachuanColor.muted.opacity(0.9) }
+                return .clear
             }()
 
             configuration.label
-                .background(fillColor, in: shape)
+                .background(fill, in: shape)
                 .overlay {
                     if let activeBorder {
-                        shape.strokeBorder(activeBorder, lineWidth: 0.5)
+                        shape.strokeBorder(activeBorder, lineWidth: 0.75)
                     }
                 }
                 .contentShape(shape)
-                .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
                 .onHover { isHovered = $0 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
         }
     }
 }
 
-// MARK: - 幽灵下拉标签（常态无底框，悬停柔灰）
+// MARK: - 幽灵内联下拉标签（修复 macOS Menu 自动把 Image 翻到左侧的问题：用 Text 拼接尾部 chevron）
 
-private struct ComposerGhostMenuLabel: View {
-    let text: String?
-    let icon: String?
-    let showChevron: Bool
+private struct ComposerInlineMenuLabel: View {
+    let title: String
     let isDisabled: Bool
-    let isHighlighted: Bool
+    let isPrimary: Bool
     var maxTextWidth: CGFloat? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(isHighlighted && !isDisabled ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
-            }
-            if let text, !text.isEmpty {
-                Text(text)
-                    .fachuanFont(.meta)
-                    .foregroundStyle(isDisabled ? FachuanColor.mutedForeground : FachuanColor.foreground)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .frame(maxWidth: maxTextWidth, alignment: .leading)
-            }
-            if showChevron {
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
-            }
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+        HStack(spacing: 3) {
+            Text(title)
+                .fachuanFont(.meta, weight: isPrimary ? .medium : .regular)
+                .foregroundStyle(
+                    isDisabled ? FachuanColor.mutedForeground
+                        : (isPrimary ? FachuanColor.foreground : FachuanColor.mutedForeground)
+                )
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .frame(maxWidth: maxTextWidth, alignment: .leading)
+                .fixedSize(horizontal: true, vertical: false)
+            Text("⌄")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .baselineOffset(1.5)
         }
-        .padding(.horizontal, text == nil ? 6 : 7)
+        .padding(.horizontal, 7)
         .frame(height: 28)
-        .background(
-            isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
+        .background(isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear, in: shape)
+        .contentShape(shape)
         .opacity(isDisabled ? 0.55 : 1)
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
@@ -154,14 +144,14 @@ struct ContextUsageRing: View {
             } label: {
                 ZStack {
                     Circle()
-                        .stroke(FachuanColor.border, lineWidth: 2)
+                        .stroke(FachuanColor.border, lineWidth: 1.8)
                     Circle()
                         .trim(from: 0, to: progress)
-                        .stroke(stroke, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .stroke(stroke, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: percent)
                 }
-                .frame(width: 20, height: 20)
+                .frame(width: 17, height: 17)
                 .frame(width: 28, height: 28)
             }
             .buttonStyle(ComposerIconButtonStyle())
@@ -174,7 +164,7 @@ struct ContextUsageRing: View {
     }
 }
 
-// MARK: - 28pt 统一底部工具栏
+// MARK: - 28pt 极简底部工具栏（Codex / Antigravity 节奏 + 法穿项目上下文）
 
 struct ComposerToolbar: View {
     let isEnabled: Bool
@@ -190,6 +180,7 @@ struct ComposerToolbar: View {
     let onPickFolder: (() -> Void)?
     let onManageSkills: (() -> Void)?
     let enabledSkillsCount: Int
+    let totalSkillsCount: Int
 
     let scopeOptions: [ScopeOption]
     let selectedScope: SessionScope
@@ -231,6 +222,7 @@ struct ComposerToolbar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showScopePicker = false
     @State private var scopePickerAvailableHeight: CGFloat?
+    @State private var isPlusHovered = false
 
     private var controlsDisabled: Bool { !isEnabled || isStreaming || isSteering }
 
@@ -265,7 +257,7 @@ struct ComposerToolbar: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 leftCluster
-                Spacer(minLength: 4)
+                Spacer(minLength: 8)
                 rightCluster
             }
             HStack(spacing: 6) {
@@ -285,185 +277,174 @@ struct ComposerToolbar: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: Left Utility Cluster
+    // MARK: Left Cluster (`+` 统一工具菜单 + 法穿「关联项目」胶囊 + 激活态后台胶囊)
 
     private var leftCluster: some View {
         HStack(spacing: 4) {
-            // 0. 聊天区直接加载/切换项目或案件
+            unifiedPlusMenu
             if let onSelectScope {
-                Button {
-                    #if os(macOS)
-                    let window = NSApp.keyWindow ?? NSApp.mainWindow
-                    let windowHeight = window?.contentLayoutRect.height
-                    let screenHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height
-                    scopePickerAvailableHeight = [windowHeight, screenHeight].compactMap { $0 }.min()
-                    #endif
-                    showScopePicker = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: scopeButtonIcon)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .accessibilityHidden(true)
-                        Text(scopeButtonLabel)
-                            .fachuanFont(.meta, weight: isScopeBound ? .medium : .regular)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                            .accessibilityHidden(true)
-                    }
-                    .foregroundStyle(isScopeBound ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .frame(maxWidth: 164)
-                }
-                .buttonStyle(ComposerIconButtonStyle(
-                    activeFill: isScopeBound ? FachuanColor.accentPillBg : nil,
-                    activeBorder: isScopeBound ? FachuanColor.statusPurple.opacity(0.25) : nil,
-                    cornerRadius: FachuanRadius.pill
-                ))
-                .disabled(controlsDisabled)
-                .accessibilityIdentifier("bot.composer.scope")
-                .accessibilityLabel(isScopeBound ? "当前项目：\(scopeButtonLabel)" : "关联项目或案件")
-                .help(
-                    hasSession
-                        ? "当前归属：\(scopeButtonLabel)。点击可切换其他项目并开启新对话"
-                        : (isScopeBound ? "已关联「\(scopeButtonLabel)」，点击切换或取消关联" : "选择项目（合同）或案件，关联对应案卷材料与文书目录")
-                )
-                #if os(macOS)
-                .popover(isPresented: $showScopePicker, arrowEdge: .bottom) {
-                    scopePickerContent(onSelectScope: onSelectScope)
-                }
-                #else
-                .sheet(isPresented: $showScopePicker) {
-                    scopePickerContent(onSelectScope: onSelectScope)
-                }
-                #endif
+                scopePickerButton(onSelectScope: onSelectScope)
             }
+            if bgMode {
+                activeBackgroundPill
+            }
+        }
+    }
 
-            // 1. 添加附件
+    private var unifiedPlusMenu: some View {
+        Menu {
             Button(action: onPickAttachment) {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
+                Label("添加附件…", systemImage: "paperclip")
             }
-            .buttonStyle(ComposerIconButtonStyle())
             .disabled(isStreaming || !isEnabled)
-            .accessibilityLabel("添加附件")
-            .help("添加附件")
 
-            // 2. 文件夹材料
             if let onPickFolder {
                 Button(action: onPickFolder) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
+                    Label("引用案卷目录…", systemImage: "folder")
                 }
-                .buttonStyle(ComposerIconButtonStyle())
                 .disabled(isStreaming || !isEnabled)
-                .accessibilityLabel("引用文件夹材料")
-                .help("从绑定文件夹里挑文件或目录引用")
             }
 
-            // 3. 技能抽屉（启用技能时薄荷绿柔亮胶囊）
-            if let onManageSkills {
-                let active = enabledSkillsCount > 0
-                Button(action: onManageSkills) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(active ? FachuanColor.composerStripFg : FachuanColor.mutedForeground)
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
-                }
-                .buttonStyle(ComposerIconButtonStyle(
-                    activeFill: active ? FachuanColor.composerStripBg : nil,
-                    activeBorder: active ? FachuanColor.statusGreen.opacity(0.25) : nil
-                ))
-                .disabled(!isEnabled)
-                .accessibilityLabel(active ? "管理技能（已启用 \(enabledSkillsCount) 项）" : "管理技能")
-                .help(active ? "技能管理 · 已启用 \(enabledSkillsCount) 项" : "管理可用技能")
-            }
-
-            // 4. iOS 相册 / 扫描仪
             #if os(iOS)
-            if supportsPhotoAttachment {
-                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 5, matching: .images) {
-                    Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
+            if supportsDocumentScanner {
+                Button(action: onOpenDocumentScanner) {
+                    Label("扫描纸质合同或证据", systemImage: "doc.viewfinder")
                 }
-                .buttonStyle(.plain)
                 .disabled(controlsDisabled)
-                .accessibilityLabel("从相册选择图片")
-
-                if supportsDocumentScanner {
-                    Button(action: onOpenDocumentScanner) {
-                        Image(systemName: "doc.viewfinder")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .frame(width: 28, height: 28)
-                            .accessibilityHidden(true)
-                    }
-                    .buttonStyle(ComposerIconButtonStyle())
-                    .disabled(controlsDisabled)
-                    .accessibilityLabel("扫描纸质合同或证据")
-                }
             }
             #endif
 
-            // 5. 语音听写
-            Button(action: onToggleDictation) {
-                Image(systemName: isRecording ? "mic.fill" : "mic")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isRecording ? FachuanColor.statusRedFg : FachuanColor.mutedForeground)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-            }
-            .buttonStyle(ComposerIconButtonStyle(
-                activeFill: isRecording ? FachuanColor.statusRedBg : nil,
-                activeBorder: isRecording ? FachuanColor.statusRed.opacity(0.28) : nil
-            ))
-            .disabled(!isEnabled || isStreaming)
-            .accessibilityLabel(isRecording ? "停止语音听写" : "语音听写")
-            .help(isRecording ? "点击停止语音听写" : "语音听写输入（优先端侧离线识别）")
+            Divider()
 
-            // 6. 后台运行模式（关闭时 28×28 纯图标；开启时柔紫胶囊「后台」）
+            if let onManageSkills {
+                Button(action: onManageSkills) {
+                    let skillLabel = totalSkillsCount > 0
+                        ? "技能中心（已启用 \(enabledSkillsCount)/\(totalSkillsCount)）"
+                        : "技能中心"
+                    Label(skillLabel, systemImage: "sparkles")
+                }
+                .disabled(!isEnabled)
+            }
+
             Button {
                 FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.16)) {
                     bgMode.toggle()
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: bgMode ? "clock.fill" : "clock")
-                        .font(.system(size: bgMode ? 11.5 : 13, weight: .medium))
-                        .accessibilityHidden(true)
-                    if bgMode {
-                        Text("后台")
-                            .fachuanFont(.meta, weight: .medium)
-                            .lineLimit(1)
-                    }
-                }
-                .foregroundStyle(bgMode ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
-                .padding(.horizontal, bgMode ? 8 : 0)
-                .frame(minWidth: 28, minHeight: 28, maxHeight: 28)
+                Label(bgMode ? "关闭后台运行模式" : "开启后台运行模式", systemImage: bgMode ? "clock.fill" : "clock")
             }
-            .buttonStyle(ComposerIconButtonStyle(
-                activeFill: bgMode ? FachuanColor.accentPillBg : nil,
-                activeBorder: bgMode ? FachuanColor.statusPurple.opacity(0.25) : nil,
-                cornerRadius: bgMode ? FachuanRadius.pill : FachuanRadius.ctl
-            ))
             .disabled(isStreaming || !isEnabled)
-            .accessibilityLabel("后台运行模式")
-            .accessibilityValue(bgMode ? "开" : "关")
             .accessibilityIdentifier("bot.composer.background")
-            .help(bgMode ? "后台运行已开启：提交的任务在后台执行" : "切换为后台运行：适合要跑几分钟的长任务")
+
+            if let onPreview, !isStreaming, !trimmedText.isEmpty {
+                Divider()
+                Button(action: onPreview) {
+                    Label("预览本次发送内容", systemImage: "eye")
+                }
+                .disabled(!canSend)
+            }
+        } label: {
+            Text("+")
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(FachuanColor.mutedForeground)
+                .frame(width: 28, height: 28)
+                .background(
+                    isPlusHovered ? FachuanColor.muted.opacity(0.9) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isPlusHovered = $0 }
+        .accessibilityLabel("更多输入工具（附件、技能、后台模式）")
+        .help("添加附件、引用目录、管理技能或切换后台运行")
+    }
+
+    private func scopePickerButton(onSelectScope: @escaping (SessionScope) -> Void) -> some View {
+        Button {
+            #if os(macOS)
+            let window = NSApp.keyWindow ?? NSApp.mainWindow
+            let windowHeight = window?.contentLayoutRect.height
+            let screenHeight = (window?.screen ?? NSScreen.main)?.visibleFrame.height
+            scopePickerAvailableHeight = [windowHeight, screenHeight].compactMap { $0 }.min()
+            #endif
+            showScopePicker = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: scopeButtonIcon)
+                    .font(.system(size: 11, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(scopeButtonLabel)
+                    .fachuanFont(.meta, weight: isScopeBound ? .medium : .regular)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: 140, alignment: .leading)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("⌄")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .baselineOffset(1.5)
+            }
+            .foregroundStyle(isScopeBound ? FachuanColor.accentPillFg : FachuanColor.mutedForeground)
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(ComposerIconButtonStyle(
+            activeFill: isScopeBound ? FachuanColor.accentPillBg : FachuanColor.muted.opacity(0.65),
+            activeBorder: isScopeBound ? FachuanColor.statusPurple.opacity(0.22) : nil,
+            cornerRadius: FachuanRadius.pill
+        ))
+        .disabled(controlsDisabled)
+        .accessibilityIdentifier("bot.composer.scope")
+        .accessibilityLabel(isScopeBound ? "当前项目：\(scopeButtonLabel)" : "关联项目或案件")
+        .help(
+            hasSession
+                ? "当前归属：\(scopeButtonLabel)。点击可切换其他项目并开启新对话"
+                : (isScopeBound ? "已关联「\(scopeButtonLabel)」，点击切换或取消关联" : "选择项目（合同）或案件，关联对应案卷材料与文书目录")
+        )
+        #if os(macOS)
+        .popover(isPresented: $showScopePicker, arrowEdge: .bottom) {
+            scopePickerContent(onSelectScope: onSelectScope)
+        }
+        #else
+        .sheet(isPresented: $showScopePicker) {
+            scopePickerContent(onSelectScope: onSelectScope)
+        }
+        #endif
+    }
+
+    private var activeBackgroundPill: some View {
+        Button {
+            FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.16)) {
+                bgMode = false
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "clock.fill")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .accessibilityHidden(true)
+                Text("后台")
+                    .fachuanFont(.meta, weight: .medium)
+                    .lineLimit(1)
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(FachuanColor.accentPillFg)
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(ComposerIconButtonStyle(
+            activeFill: FachuanColor.accentPillBg,
+            activeBorder: FachuanColor.statusPurple.opacity(0.22),
+            cornerRadius: FachuanRadius.pill
+        ))
+        .disabled(isStreaming || !isEnabled)
+        .accessibilityLabel("关闭后台运行模式")
+        .help("后台运行已开启，点击关闭")
     }
 
     private func scopePickerContent(onSelectScope: @escaping (SessionScope) -> Void) -> some View {
@@ -484,10 +465,10 @@ struct ComposerToolbar: View {
         )
     }
 
-    // MARK: Right Action Cluster
+    // MARK: Right Cluster (干净文字型模型/推理选择 + 上下文环 + 麦克风 + 发送球)
 
     private var pickerCluster: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             agentMenu
             modelMenu
             thinkingMenu
@@ -503,19 +484,37 @@ struct ComposerToolbar: View {
 
     private var trailingActionCluster: some View {
         HStack(spacing: 4) {
-            if let onPreview, !isStreaming, !trimmedText.isEmpty {
-                Button(action: onPreview) {
-                    Image(systemName: "eye")
+            #if os(iOS)
+            if supportsPhotoAttachment {
+                PhotosPicker(selection: $pickedPhotos, maxSelectionCount: 5, matching: .images) {
+                    Image(systemName: "photo.on.rectangle")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .frame(width: 28, height: 28)
                         .accessibilityHidden(true)
                 }
-                .buttonStyle(ComposerIconButtonStyle())
-                .disabled(!canSend)
-                .accessibilityLabel("预览")
-                .help("预览本次发送的完整内容")
+                .buttonStyle(.plain)
+                .disabled(controlsDisabled)
+                .accessibilityLabel("从相册选择图片")
             }
+            #endif
+
+            // 语音听写（对齐 Codex / Antigravity：紧邻发送球左侧）
+            Button(action: onToggleDictation) {
+                Image(systemName: isRecording ? "mic.fill" : "mic")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isRecording ? FachuanColor.statusRedFg : FachuanColor.mutedForeground)
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+            }
+            .buttonStyle(ComposerIconButtonStyle(
+                activeFill: isRecording ? FachuanColor.statusRedBg : nil,
+                activeBorder: isRecording ? FachuanColor.statusRed.opacity(0.28) : nil,
+                cornerRadius: FachuanRadius.pill
+            ))
+            .disabled(!isEnabled || isStreaming)
+            .accessibilityLabel(isRecording ? "停止语音听写" : "语音听写")
+            .help(isRecording ? "点击停止语音听写" : "语音听写输入")
 
             actionCluster
                 .padding(.leading, 2)
@@ -531,7 +530,7 @@ struct ComposerToolbar: View {
 
     @ViewBuilder
     private var agentMenu: some View {
-        if onSelectBackend != nil, !availableBackends.isEmpty {
+        if onSelectBackend != nil, availableBackends.count > 1 {
             Menu {
                 ForEach(availableBackends) { option in
                     Button {
@@ -546,13 +545,11 @@ struct ComposerToolbar: View {
                     }
                 }
             } label: {
-                ComposerGhostMenuLabel(
-                    text: currentBackend?.label ?? effectiveBackend,
-                    icon: nil,
-                    showChevron: true,
+                ComposerInlineMenuLabel(
+                    title: currentBackend?.label ?? effectiveBackend,
                     isDisabled: controlsDisabled,
-                    isHighlighted: false,
-                    maxTextWidth: 96
+                    isPrimary: false,
+                    maxTextWidth: 88
                 )
             }
             .menuStyle(.borderlessButton)
@@ -592,13 +589,11 @@ struct ComposerToolbar: View {
                     }
                 }
             } label: {
-                ComposerGhostMenuLabel(
-                    text: selectedModel.isEmpty ? "默认模型" : selectedModel,
-                    icon: "cpu",
-                    showChevron: true,
+                ComposerInlineMenuLabel(
+                    title: selectedModel.isEmpty ? "默认模型" : selectedModel,
                     isDisabled: controlsDisabled,
-                    isHighlighted: !selectedModel.isEmpty,
-                    maxTextWidth: 148
+                    isPrimary: true,
+                    maxTextWidth: 140
                 )
             }
             .menuStyle(.borderlessButton)
@@ -620,21 +615,20 @@ struct ComposerToolbar: View {
                     Button {
                         onSelectThinkingLevel?(level)
                     } label: {
-                        if level == selectedThinkingLevel {
-                            Label(Self.thinkingLabel(level), systemImage: "checkmark")
+                        if selectedThinkingLevel == level {
+                            Label(thinkingLabel(level), systemImage: "checkmark")
                                 .labelStyle(.titleAndIcon)
                         } else {
-                            Text(Self.thinkingLabel(level))
+                            Text(thinkingLabel(level))
                         }
                     }
                 }
             } label: {
-                ComposerGhostMenuLabel(
-                    text: hasExplicitLevel ? Self.thinkingLabel(selectedThinkingLevel) : nil,
-                    icon: "brain",
-                    showChevron: hasExplicitLevel,
+                ComposerInlineMenuLabel(
+                    title: hasExplicitLevel ? thinkingShortLabel(selectedThinkingLevel) : "推理",
                     isDisabled: controlsDisabled,
-                    isHighlighted: hasExplicitLevel
+                    isPrimary: hasExplicitLevel,
+                    maxTextWidth: 52
                 )
             }
             .menuStyle(.borderlessButton)
@@ -642,52 +636,57 @@ struct ComposerToolbar: View {
             .fixedSize()
             .disabled(controlsDisabled)
             .accessibilityIdentifier("bot.composer.thinking")
-            .accessibilityLabel("思考强度：\(Self.thinkingLabel(selectedThinkingLevel))")
-            .help("思考强度（当前：\(Self.thinkingLabel(selectedThinkingLevel))）")
+            .accessibilityLabel("思考强度：\(thinkingLabel(selectedThinkingLevel))")
+            .help("思考强度：\(thinkingLabel(selectedThinkingLevel))")
         }
     }
 
-    static func thinkingLabel(_ level: String) -> String {
+    private func thinkingLabel(_ level: String) -> String {
         switch level {
-        case "off": return "不思考"
-        case "minimal": return "极简"
-        case "low": return "低"
-        case "medium": return "中"
-        case "high": return "高"
-        case "xhigh": return "极高"
-        case "max": return "最大"
-        default: return level.isEmpty ? "默认" : level
+        case "": return "默认思考"
+        case "off": return "关闭思考"
+        case "low": return "轻度思考"
+        case "medium": return "中度思考"
+        case "high": return "深度思考"
+        case "xhigh": return "极深思考"
+        case "max": return "最大思考"
+        default: return level
         }
     }
 
-    // MARK: Elevated Send / Stop Orb
+    private func thinkingShortLabel(_ level: String) -> String {
+        switch level {
+        case "low": return "轻度"
+        case "medium": return "中度"
+        case "high": return "高"
+        case "xhigh": return "极深"
+        case "max": return "最大"
+        default: return level
+        }
+    }
+
+    // MARK: Send / Stop Orb
 
     @ViewBuilder
     private var actionCluster: some View {
         if isStreaming {
-            HStack(spacing: 6) {
-                if canSteer, !trimmedText.isEmpty {
+            HStack(spacing: 4) {
+                if canSteer && !trimmedText.isEmpty {
                     Button(action: onSubmitSteer) {
-                        HStack(spacing: 3) {
-                            if isSteering {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 9, weight: .semibold))
-                                    .accessibilityHidden(true)
-                            }
-                            Text("插话")
-                                .fachuanFont(.meta, weight: .medium)
-                        }
-                        .foregroundStyle(canSteerNow ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .background(canSteerNow ? FachuanColor.primary : FachuanColor.muted, in: Capsule())
+                        Text("插话")
+                            .fachuanFont(.meta, weight: .medium)
+                            .foregroundStyle(canSteerNow ? FachuanColor.primaryForeground : FachuanColor.mutedForeground)
+                            .padding(.horizontal, 9)
+                            .frame(height: 28)
+                            .background(
+                                canSteerNow ? FachuanColor.primary : FachuanColor.muted,
+                                in: Capsule()
+                            )
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSteerNow)
                     .accessibilityLabel("插话")
-                    .help("插话：当前工具调用结束后、下次模型调用前生效，不改已经生成的输出")
+                    .help("插话：当前工具调用结束后、下次模型调用前生效")
 
                     Button(action: onSubmitFollowUp) {
                         Text("追问")
@@ -701,7 +700,7 @@ struct ComposerToolbar: View {
                     .buttonStyle(.plain)
                     .disabled(!canSteerNow)
                     .accessibilityLabel("追问")
-                    .help("追问：本轮结束后作为下一轮发送，不改当前这轮")
+                    .help("追问：本轮结束后作为下一轮发送")
                 }
 
                 Button(action: onStop) {
@@ -739,14 +738,8 @@ struct ComposerToolbar: View {
                 .padding(.horizontal, 10)
                 .frame(height: 28)
                 .background(
-                    canSend ? FachuanColor.primary : FachuanColor.muted,
+                    canSend ? FachuanColor.primary : FachuanColor.sidebarActive,
                     in: Capsule()
-                )
-                .shadow(
-                    color: canSend ? Color.black.opacity(colorScheme == .dark ? 0.32 : 0.14) : Color.clear,
-                    radius: 4,
-                    x: 0,
-                    y: 2
                 )
             }
             .buttonStyle(.plain)
@@ -785,7 +778,7 @@ struct ComposerToolbar: View {
                             )
                     } else {
                         Circle()
-                            .fill(FachuanColor.muted)
+                            .fill(FachuanColor.sidebarActive)
                     }
                     Image(systemName: "arrow.up")
                         .font(.system(size: 13, weight: .semibold))
@@ -809,7 +802,7 @@ struct ComposerToolbar: View {
     }
 }
 
-// MARK: - 卡片下方常驻克制免责声明尾注
+// MARK: - 按需极简尾注（不再常驻黄色警告条；仅后台模式或本轮有用量统计时静默展示）
 
 struct ComposerDisclaimerFooter: View {
     let bgMode: Bool
@@ -823,44 +816,31 @@ struct ComposerDisclaimerFooter: View {
     }
 
     var body: some View {
-        HStack(spacing: FachuanSpacing.sm) {
-            if turnStatsText == nil {
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 4) {
+        if bgMode || turnStatsText != nil {
+            HStack(spacing: FachuanSpacing.sm) {
                 if bgMode {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(FachuanColor.accentPillFg)
-                        .accessibilityHidden(true)
-                    Text("后台任务跑完会写入会话通知；高危操作会等你回来审批")
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.badge.checkmark")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(FachuanColor.accentPillFg)
+                            .accessibilityHidden(true)
+                        Text("后台任务完成后将自动通知；高危写回操作仍会等你确认")
+                            .fachuanFont(.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let stats = turnStatsText {
+                    Text(stats)
                         .fachuanFont(.micro)
                         .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
-                } else {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(FachuanColor.statusYellowFg)
-                        .accessibilityHidden(true)
-                    Text("AI 辅助内容仅供参考，重要法律结论与引用请以原件为准")
-                        .fachuanFont(.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
                         .lineLimit(1)
                 }
             }
-
-            Spacer(minLength: 0)
-
-            if let stats = turnStatsText {
-                Text(stats)
-                    .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
+            .padding(.horizontal, 6)
+            .padding(.top, 5)
         }
-        .padding(.horizontal, 6)
-        .padding(.top, 6)
     }
 }
