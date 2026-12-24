@@ -34,7 +34,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .account: return "查看当前登录的律师账户与连接状态"
         case .general: return "外观主题、界面字号、窗口恢复与开机启动偏好"
-        case .workspace: return "全局速问热键与文书工作区写回安全门禁"
+        case .workspace: return "全局速问热键、菜单栏工作台与文书工作区写回安全门禁"
         case .privacy: return "系统通知、窗口防窥遮挡、Touch ID 锁定与聚焦索引"
         case .permissions: return "查看并管理 macOS 系统通知、热键、麦克风与听写权限"
         case .connection: return "配置服务端连接地址、查看版本号与自动更新偏好"
@@ -61,7 +61,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .general:
             return ["常规", "外观", "浅色", "深色", "跟随系统", "字号", "字体", "缩放", "窗口", "恢复", "启动", "登录项", "开机", "appearance", "theme", "font"]
         case .workspace:
-            return ["桌面", "文书", "热键", "快捷键", "Option", "Space", "速问", "DOCX", "Word", "写回", "候选稿", "hotkey", "quickask"]
+            return ["桌面", "文书", "热键", "快捷键", "Option", "Space", "速问", "菜单栏", "休憩", "剧场", "风味", "视频", "书签", "DOCX", "Word", "写回", "候选稿", "hotkey", "quickask", "menubar", "theatre"]
         case .privacy:
             return ["通知", "隐私", "安全", "遮挡", "防窥", "Touch ID", "指纹", "口令", "锁定", "超时", "Spotlight", "索引", "privacy", "biometric", "lock"]
         case .permissions:
@@ -617,6 +617,75 @@ struct SettingsView: View {
                 .padding(.vertical, 14)
         }
 
+        SettingsGroup(title: "菜单栏工作台") {
+            SettingsRow(
+                title: "主按钮点缀色",
+                description: "菜单栏工作台主按钮与选中态的点缀色风味。"
+            ) {
+                Picker("主按钮点缀色", selection: $settings.menuBarFlavor) {
+                    ForEach(MenuBarFlavor.allCases) { flavor in
+                        Text(flavor.title).tag(flavor.rawValue)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 168)
+            }
+
+            SettingsRow(
+                title: "空闲自动进入休憩剧场",
+                description: "菜单栏弹窗无操作达到等待时长且无输入焦点时，自动切换到空岛光效或自定义视频。"
+            ) {
+                Toggle("空闲自动进入休憩剧场", isOn: $settings.menuBarIdleTheatreEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+            }
+
+            SettingsRow(
+                title: "空闲等待时长",
+                description: "空闲超过该时长后进入休憩剧场；可选 5/10/15/30/60 秒。"
+            ) {
+                Picker("空闲等待时长", selection: $settings.menuBarIdleTimeoutSeconds) {
+                    Text("5 秒").tag(5)
+                    Text("10 秒").tag(10)
+                    Text("15 秒").tag(15)
+                    Text("30 秒").tag(30)
+                    Text("60 秒").tag(60)
+                }
+                .labelsHidden()
+                .frame(width: 120)
+                .disabled(!settings.menuBarIdleTheatreEnabled)
+            }
+
+            SettingsRow(
+                title: "记住的菜单栏偏好",
+                description: settings.menuBarLastTailDigits.isEmpty
+                    ? "尚未记住法院短信代收的手机号后四位。"
+                    : "已记住法院短信代收的手机号后四位；清除后下次需重新填写。"
+            ) {
+                Button("清除菜单栏偏好") {
+                    settings.menuBarLastTailDigits = ""
+                }
+                .controlSize(.small)
+                .disabled(settings.menuBarLastTailDigits.isEmpty)
+                .accessibilityLabel("清除记住的手机号后四位")
+            }
+
+            SettingsRow(
+                title: "休憩剧场自定义视频",
+                description: settings.menuBarTheatreVideoBookmark == nil
+                    ? "未选择本地视频；休憩剧场使用内置空岛光效。"
+                    : "已选择本地视频，休憩剧场将静音循环播放；书签失效时自动回退内置光效。",
+                showsDivider: false
+            ) {
+                Button("清除视频书签") {
+                    settings.menuBarTheatreVideoBookmark = nil
+                }
+                .controlSize(.small)
+                .disabled(settings.menuBarTheatreVideoBookmark == nil)
+                .accessibilityLabel("清除休憩剧场视频书签")
+            }
+        }
+
         SettingsGroup(title: "文书工作区") {
             SettingsRow(
                 title: "允许候选稿经确认后写回原 DOCX",
@@ -1057,7 +1126,7 @@ struct SettingsView: View {
 
             SettingsRow(
                 title: "恢复默认设置",
-                description: "将 15 项设备偏好恢复为默认值；不会退出登录，也不会删除本地加密缓存与草稿。",
+                description: "将 20 项设备偏好恢复为默认值；不会退出登录，也不会删除本地加密缓存与草稿。",
                 showsDivider: false
             ) {
                 SettingsDangerButton(title: "恢复默认…") {
@@ -1067,7 +1136,7 @@ struct SettingsView: View {
                     Button("恢复默认设置", role: .destructive) { resetSettings() }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("外观跟随系统、切出自动遮挡关闭、写回原 DOCX 关闭、Touch ID 解锁关闭、Spotlight 索引关闭、通知开启、全局热键开启、离线缓存开启、自动更新开启、退出窗口恢复跟随系统、界面字号恢复默认；连接地址恢复默认，重启后生效（环境变量覆盖的地址重启后仍会优先）。不会退出登录，也不会删除本地加密缓存与草稿。若通知此前关闭，恢复默认后可能再次请求系统通知授权。")
+                    Text("外观跟随系统、切出自动遮挡关闭、写回原 DOCX 关闭、Touch ID 解锁关闭、Spotlight 索引关闭、通知开启、全局热键开启、离线缓存开启、自动更新开启、退出窗口恢复跟随系统、界面字号恢复默认、菜单栏恢复海拉鲁蓝且休憩剧场开启 15 秒（清除记住的后四位与视频书签）；连接地址恢复默认，重启后生效（环境变量覆盖的地址重启后仍会优先）。不会退出登录，也不会删除本地加密缓存与草稿。若通知此前关闭，恢复默认后可能再次请求系统通知授权。")
                 }
             }
         }

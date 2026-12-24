@@ -40,7 +40,8 @@ struct FachuanApp: App {
         .commands { FachuanCommands(settings: settings) }
 
         MenuBarExtra {
-            FachuanMenuBarView(model: model).fachuanTextScale(settings.textScale)
+            FachuanMenuBarContainer(model: model, settings: settings)
+                .fachuanTextScale(settings.textScale)
         } label: {
             MenuBarIconLabel(model: model)
         }
@@ -520,25 +521,11 @@ private struct MenuBarIconLabel: View {
     }
 }
 
-/// macOS 菜单栏常驻与悬浮速问窗：关掉主窗口也不中断后台监控，可一键读取剪贴板发起提问。
-private struct FachuanMenuBarView: View {
+/// macOS 菜单栏工作台容器：把 AppModel 的菜单栏 store 与壳层动作接给 `MenuBarRootView`。
+private struct FachuanMenuBarContainer: View {
     @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.openWindow) private var openWindow
-    @State private var quickText = ""
-
-    /// 与菜单栏图标同一份计数（见 `AppModel.menuBarBadgeState`），不在面板里重算。
-    private var badge: MenuBarBadgeState { model.menuBarBadgeState }
-
-    private var canDirectSend: Bool {
-        guard let store = model.store else { return false }
-        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty
-            && store.isScopeConfirmed
-            && !store.isStreaming
-            && !store.isSubmitting
-            && !store.isCreatingSession
-            && store.runStatus?.blocksSend != true
-    }
 
     /// 主窗只允许 1 个：先在 NSApp.windows 里找已有主窗（含已关闭但仍在列表里的隐藏窗），
     /// 一个都没有才让 SwiftUI 新建；避免 WindowGroup 的 openWindow 直接开成第 2 个主窗。
@@ -546,7 +533,6 @@ private struct FachuanMenuBarView: View {
         if let window = NSApp.windows.first(where: {
             $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
         }) {
-            // makeKeyAndOrderFront 不会把最小化到 Dock 的窗口还原，先 deminiaturize 再置前。
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -555,110 +541,38 @@ private struct FachuanMenuBarView: View {
         NSApp.activate()
     }
 
+    private var actions: MenuBarActionHandlers {
+        MenuBarActionHandlers(
+            openMainWindow: { showMainWindow() },
+            openSettings: {
+                showMainWindow()
+                NotificationCenter.default.post(name: .fachuanOpenSettings, object: nil)
+            },
+            openWebPath: { path in
+                model.openInWeb(path: path)
+                showMainWindow()
+            },
+            updatePreferences: { preferences in
+                settings.menuBarPreferences = preferences
+            }
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("法穿SI Copilot")
-                    .fachuanFont(.lead, weight: .semibold)
-                    .foregroundStyle(FachuanColor.foreground)
-                Spacer()
-                if badge.pending > 0 {
-                    Text("\(badge.pending) 待批")
-                        .fachuanFont(.meta, weight: .medium)
-                        .foregroundStyle(FachuanColor.statusYellowFg)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(FachuanColor.statusYellowBg, in: Capsule())
-                }
-                if badge.running > 0 {
-                    Text("\(badge.running) 运行中")
-                        .fachuanFont(.meta, weight: .medium)
-                        .foregroundStyle(FachuanColor.statusBlueFg)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(FachuanColor.statusBlueBg, in: Capsule())
-                }
-            }
-
-            if model.user == nil {
-                Text("尚未登录，请先打开主窗口登录。")
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-            } else {
-                TextField("速问或粘贴要审查的条款…", text: $quickText, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(2...4)
-
-                HStack(spacing: 8) {
-                    Button("粘贴剪贴板") {
-                        if let clip = NSPasteboard.general.string(forType: .string) {
-                            let trimmed = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty { quickText = trimmed }
-                        }
-                    }
-                    .controlSize(.small)
-
-                    Spacer()
-
-                    Button("带入草稿") {
-                        guard let store = model.store else { return }
-                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        store.setDraftText(trimmed, for: store.draftOwner)
-                        quickText = ""
-                        model.requestedTab = (UUID(), true)
-                        showMainWindow()
-                    }
-                    .controlSize(.small)
-                    .disabled(quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    Button("直接发送") {
-                        guard let store = model.store, canDirectSend else { return }
-                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let owner = store.draftOwner
-                        store.setDraftText(trimmed, for: owner)
-                        store.submit(store.intent())
-                        quickText = ""
-                        model.requestedTab = (UUID(), true)
-                        showMainWindow()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(!canDirectSend)
-                }
-
-                Divider()
-
-                Button("打开任务中心") {
-                    model.requestedTab = (UUID(), true)
-                    model.requestedOpenTaskCenter = UUID()
-                    showMainWindow()
-                }
-                .buttonStyle(.plain)
-
-                Button("新建独立办案窗口") {
-                    openWindow(id: "secondary-bot")
-                    NSApp.activate()
-                }
-                .buttonStyle(.plain)
-            }
-
-            Divider()
-
-            HStack {
-                Button("显示主窗口") {
-                    showMainWindow()
-                }
-                .controlSize(.small)
-                Spacer()
-                Button("退出") {
-                    NSApp.terminate(nil)
-                }
-                .controlSize(.small)
-            }
+        MenuBarRootView(
+            preferences: Binding(
+                get: { settings.menuBarPreferences },
+                set: { settings.menuBarPreferences = $0 }
+            ),
+            store: model.menuBarStore,
+            isLoggedIn: model.user != nil,
+            isPrivacyShielded: model.isMacScreenLocked || model.biometricLock.isLocked,
+            actions: actions
+        )
+        .task {
+            OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
         }
-        .padding(12)
-        .frame(width: 300)
     }
 }
+
 #endif

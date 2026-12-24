@@ -215,6 +215,11 @@ final class SettingsStoreTests: XCTestCase {
         settings.spotlightIndexingEnabled = true
         settings.autoCheckUpdates = false
         settings.textScale = 1.3
+        settings.menuBarFlavor = "jade"
+        settings.menuBarLastTailDigits = "4821"
+        settings.menuBarIdleTheatreEnabled = false
+        settings.menuBarIdleTimeoutSeconds = 30
+        settings.menuBarTheatreVideoBookmark = Data([0x01, 0x02])
         defaults.set(["s1"], forKey: "fachuan.sessionLocal.v1.canary")
 
         settings.resetToDefaults()
@@ -237,6 +242,13 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(settings.apiBaseURL, SettingsStore.defaultAPIBaseURL)
         XCTAssertEqual(settings.apiBaseURLValue?.absoluteString, SettingsStore.defaultAPIBaseURL)
         XCTAssertEqual(settings.webURL, SettingsStore.defaultWebURL)
+        XCTAssertEqual(settings.menuBarFlavor, "hyrule")
+        XCTAssertEqual(settings.menuBarLastTailDigits, "")
+        XCTAssertTrue(settings.menuBarIdleTheatreEnabled)
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, MenuBarIdlePolicy.defaultTimeoutSeconds)
+        XCTAssertNil(settings.menuBarTheatreVideoBookmark)
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarTheatreVideoBookmark"))
+        XCTAssertEqual(settings.menuBarPreferences, MenuBarPreferences.default)
         XCTAssertEqual(defaults.stringArray(forKey: "fachuan.sessionLocal.v1.canary"), ["s1"])
     }
 
@@ -261,6 +273,156 @@ final class SettingsStoreTests: XCTestCase {
         let data = try encoder.encode(payload)
         let decoded = try decoder.decode(SettingsStore.PortableSettings.self, from: data)
         XCTAssertEqual(decoded, payload)
+    }
+
+    // MARK: - 菜单栏偏好
+
+    func testMenuBarPreferencesDefaultWithoutWritingKeys() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(settings.menuBarFlavor, "hyrule")
+        XCTAssertEqual(settings.menuBarLastTailDigits, "")
+        XCTAssertTrue(settings.menuBarIdleTheatreEnabled)
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, MenuBarIdlePolicy.defaultTimeoutSeconds)
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, 15)
+        XCTAssertNil(settings.menuBarTheatreVideoBookmark)
+        XCTAssertEqual(settings.menuBarPreferences, MenuBarPreferences.default)
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarFlavor"), "首次启动不写脏 key")
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarLastTailDigits"))
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarIdleTheatreEnabled"))
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarIdleTimeoutSeconds"))
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarTheatreVideoBookmark"))
+    }
+
+    func testMenuBarPreferencesPersistAcrossReload() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        settings.menuBarFlavor = "jade"
+        settings.menuBarLastTailDigits = "4821"
+        settings.menuBarIdleTheatreEnabled = false
+        settings.menuBarIdleTimeoutSeconds = 30
+        let bookmark = Data([0x01, 0x02, 0x03])
+        settings.menuBarTheatreVideoBookmark = bookmark
+
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarFlavor"), "jade")
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarLastTailDigits"), "4821")
+        XCTAssertFalse(defaults.bool(forKey: "fachuan.menuBarIdleTheatreEnabled"))
+        XCTAssertEqual(defaults.integer(forKey: "fachuan.menuBarIdleTimeoutSeconds"), 30)
+        XCTAssertEqual(defaults.data(forKey: "fachuan.menuBarTheatreVideoBookmark"), bookmark)
+
+        let reread = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(reread.menuBarFlavor, "jade")
+        XCTAssertEqual(reread.menuBarLastTailDigits, "4821")
+        XCTAssertFalse(reread.menuBarIdleTheatreEnabled)
+        XCTAssertEqual(reread.menuBarIdleTimeoutSeconds, 30)
+        XCTAssertEqual(reread.menuBarTheatreVideoBookmark, bookmark)
+
+        reread.menuBarLastTailDigits = ""
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarLastTailDigits"), "", "清除后保留空串，不保留旧后四位")
+    }
+
+    func testMenuBarFlavorNormalizesInvalidValuesToHyrule() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        for flavor in MenuBarFlavor.allCases {
+            settings.menuBarFlavor = flavor.rawValue
+            XCTAssertEqual(settings.menuBarFlavor, flavor.rawValue)
+            XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarFlavor"), flavor.rawValue)
+            XCTAssertEqual(settings.menuBarPreferences.flavor, flavor)
+        }
+
+        settings.menuBarFlavor = "emerald"
+        XCTAssertEqual(settings.menuBarFlavor, "hyrule")
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarFlavor"), "hyrule")
+        XCTAssertEqual(settings.menuBarPreferences.flavor, .hyrule)
+
+        defaults.set("not-a-flavor", forKey: "fachuan.menuBarFlavor")
+        let corrupt = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(corrupt.menuBarFlavor, "hyrule", "读盘非法风味回落 hyrule")
+        XCTAssertEqual(corrupt.menuBarPreferences.flavor, .hyrule)
+    }
+
+    func testMenuBarIdleTimeoutClampsAndPersists() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, 15)
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarIdleTimeoutSeconds"), "首次启动不写脏 key")
+
+        settings.menuBarIdleTimeoutSeconds = 1
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, MenuBarIdlePolicy.timeoutRange.lowerBound)
+        XCTAssertEqual(
+            defaults.integer(forKey: "fachuan.menuBarIdleTimeoutSeconds"),
+            MenuBarIdlePolicy.timeoutRange.lowerBound
+        )
+
+        settings.menuBarIdleTimeoutSeconds = 999
+        XCTAssertEqual(settings.menuBarIdleTimeoutSeconds, MenuBarIdlePolicy.timeoutRange.upperBound)
+        XCTAssertEqual(
+            defaults.integer(forKey: "fachuan.menuBarIdleTimeoutSeconds"),
+            MenuBarIdlePolicy.timeoutRange.upperBound
+        )
+
+        settings.menuBarIdleTimeoutSeconds = 30
+        XCTAssertEqual(defaults.integer(forKey: "fachuan.menuBarIdleTimeoutSeconds"), 30)
+
+        defaults.set(1, forKey: "fachuan.menuBarIdleTimeoutSeconds")
+        XCTAssertEqual(
+            SettingsStore(defaults: defaults, environment: [:]).menuBarIdleTimeoutSeconds,
+            MenuBarIdlePolicy.timeoutRange.lowerBound,
+            "读盘 clamp 下限"
+        )
+
+        defaults.set(999, forKey: "fachuan.menuBarIdleTimeoutSeconds")
+        XCTAssertEqual(
+            SettingsStore(defaults: defaults, environment: [:]).menuBarIdleTimeoutSeconds,
+            MenuBarIdlePolicy.timeoutRange.upperBound,
+            "读盘 clamp 上限"
+        )
+
+        defaults.set("not-a-number", forKey: "fachuan.menuBarIdleTimeoutSeconds")
+        XCTAssertEqual(SettingsStore(defaults: defaults, environment: [:]).menuBarIdleTimeoutSeconds, 15, "非法存储值回落 15")
+    }
+
+    func testMenuBarTheatreVideoBookmarkPersistsAndNilRemovesKey() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertNil(settings.menuBarTheatreVideoBookmark)
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarTheatreVideoBookmark"))
+
+        let bookmark = Data([0xDE, 0xAD, 0xBE, 0xEF])
+        settings.menuBarTheatreVideoBookmark = bookmark
+        XCTAssertEqual(defaults.data(forKey: "fachuan.menuBarTheatreVideoBookmark"), bookmark)
+        XCTAssertEqual(SettingsStore(defaults: defaults, environment: [:]).menuBarTheatreVideoBookmark, bookmark)
+
+        settings.menuBarTheatreVideoBookmark = nil
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarTheatreVideoBookmark"), "置 nil 须移除键，不留脏值")
+        XCTAssertNil(SettingsStore(defaults: defaults, environment: [:]).menuBarTheatreVideoBookmark)
+    }
+
+    func testMenuBarPreferencesRoundTripBridgesAllFiveKeys() {
+        let defaults = suite()
+        let settings = SettingsStore(defaults: defaults, environment: [:])
+        let preferences = MenuBarPreferences(
+            flavor: .ruins,
+            lastTailDigits: "A9c2",
+            idleTheatreEnabled: false,
+            idleTimeoutSeconds: 60,
+            theatreVideoBookmark: Data([0x10, 0x20])
+        )
+        settings.menuBarPreferences = preferences
+        XCTAssertEqual(settings.menuBarPreferences, preferences)
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarFlavor"), "ruins")
+        XCTAssertEqual(defaults.string(forKey: "fachuan.menuBarLastTailDigits"), "A9c2")
+        XCTAssertFalse(defaults.bool(forKey: "fachuan.menuBarIdleTheatreEnabled"))
+        XCTAssertEqual(defaults.integer(forKey: "fachuan.menuBarIdleTimeoutSeconds"), 60)
+        XCTAssertEqual(defaults.data(forKey: "fachuan.menuBarTheatreVideoBookmark"), Data([0x10, 0x20]))
+
+        let reread = SettingsStore(defaults: defaults, environment: [:])
+        XCTAssertEqual(reread.menuBarPreferences, preferences)
+
+        settings.menuBarPreferences = MenuBarPreferences.default
+        XCTAssertEqual(settings.menuBarPreferences, MenuBarPreferences.default)
+        XCTAssertNil(defaults.object(forKey: "fachuan.menuBarTheatreVideoBookmark"), "整体写回 nil 书签同样移除键")
     }
 
     // MARK: - 更新检查时间戳（B06）

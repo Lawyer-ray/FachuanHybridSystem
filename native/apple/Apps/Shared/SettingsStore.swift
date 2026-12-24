@@ -48,6 +48,11 @@ final class SettingsStore {
         static let lastUpdateCheckAt = "fachuan.lastUpdateCheckAt"
         static let windowRestorationPolicy = "fachuan.windowRestorationPolicy"
         static let textScale = "fachuan.textScale"
+        static let menuBarFlavor = "fachuan.menuBarFlavor"
+        static let menuBarLastTailDigits = "fachuan.menuBarLastTailDigits"
+        static let menuBarIdleTheatreEnabled = "fachuan.menuBarIdleTheatreEnabled"
+        static let menuBarIdleTimeoutSeconds = "fachuan.menuBarIdleTimeoutSeconds"
+        static let menuBarTheatreVideoBookmark = "fachuan.menuBarTheatreVideoBookmark"
     }
 
     // MARK: - 导出 / 重置（B09）
@@ -221,6 +226,69 @@ final class SettingsStore {
         }
     }
 
+    /// 菜单栏主按钮点缀色风味："hyrule"（默认）/ "jade" / "ruins"；非法值归一为 hyrule。
+    var menuBarFlavor: String {
+        didSet {
+            let normalized = SettingsStore.normalizedMenuBarFlavor(menuBarFlavor)
+            if normalized != menuBarFlavor {
+                menuBarFlavor = normalized
+            }
+            defaults.set(normalized, forKey: DefaultsKey.menuBarFlavor)
+        }
+    }
+
+    /// 法院短信代收记住的手机号后四位（空串 = 未记住）。
+    var menuBarLastTailDigits: String {
+        didSet { defaults.set(menuBarLastTailDigits, forKey: DefaultsKey.menuBarLastTailDigits) }
+    }
+
+    /// 菜单栏打开后空闲自动进入休憩剧场（默认开）。
+    var menuBarIdleTheatreEnabled: Bool {
+        didSet { defaults.set(menuBarIdleTheatreEnabled, forKey: DefaultsKey.menuBarIdleTheatreEnabled) }
+    }
+
+    /// 空闲进入休憩剧场的等待秒数（默认 15）；写入前经 `MenuBarIdlePolicy.clampedTimeout` 限幅。
+    var menuBarIdleTimeoutSeconds: Int {
+        didSet {
+            let clamped = MenuBarIdlePolicy.clampedTimeout(menuBarIdleTimeoutSeconds)
+            if clamped != menuBarIdleTimeoutSeconds {
+                menuBarIdleTimeoutSeconds = clamped
+            }
+            defaults.set(clamped, forKey: DefaultsKey.menuBarIdleTimeoutSeconds)
+        }
+    }
+
+    /// 用户自选的本地休憩剧场循环视频 Security-Scoped Bookmark；nil 时移除键。
+    var menuBarTheatreVideoBookmark: Data? {
+        didSet {
+            if let menuBarTheatreVideoBookmark {
+                defaults.set(menuBarTheatreVideoBookmark, forKey: DefaultsKey.menuBarTheatreVideoBookmark)
+            } else {
+                defaults.removeObject(forKey: DefaultsKey.menuBarTheatreVideoBookmark)
+            }
+        }
+    }
+
+    /// 菜单栏偏好整体桥接：读写五个持久化键，供 `FachuanKitUI` 动作闭包一次写回。
+    var menuBarPreferences: MenuBarPreferences {
+        get {
+            MenuBarPreferences(
+                flavor: MenuBarFlavor(rawValue: menuBarFlavor) ?? .hyrule,
+                lastTailDigits: menuBarLastTailDigits,
+                idleTheatreEnabled: menuBarIdleTheatreEnabled,
+                idleTimeoutSeconds: menuBarIdleTimeoutSeconds,
+                theatreVideoBookmark: menuBarTheatreVideoBookmark
+            )
+        }
+        set {
+            menuBarFlavor = newValue.flavor.rawValue
+            menuBarLastTailDigits = newValue.lastTailDigits
+            menuBarIdleTheatreEnabled = newValue.idleTheatreEnabled
+            menuBarIdleTimeoutSeconds = newValue.idleTimeoutSeconds
+            menuBarTheatreVideoBookmark = newValue.theatreVideoBookmark
+        }
+    }
+
     @ObservationIgnored
     private let defaults: UserDefaults
 
@@ -239,6 +307,9 @@ final class SettingsStore {
         let storedAppearance = defaults.string(forKey: DefaultsKey.appearance)
         let storedDefaultBackend = defaults.string(forKey: DefaultsKey.defaultBackend)
         let storedWindowRestorationPolicy = defaults.string(forKey: DefaultsKey.windowRestorationPolicy)
+        let storedMenuBarFlavor = defaults.string(forKey: DefaultsKey.menuBarFlavor)
+        let storedMenuBarIdleTimeout = (defaults.object(forKey: DefaultsKey.menuBarIdleTimeoutSeconds) as? Int)
+            ?? MenuBarIdlePolicy.defaultTimeoutSeconds
 
         let rawAPIBaseURL = SettingsStore.nonEmpty(environment[EnvironmentKey.apiBaseURL])
             ?? SettingsStore.nonEmpty(storedAPIBaseURL)
@@ -283,6 +354,11 @@ final class SettingsStore {
         self.spotlightIndexingEnabled = (defaults.object(forKey: DefaultsKey.spotlightIndexingEnabled) as? Bool) ?? false
         self.autoCheckUpdates = (defaults.object(forKey: DefaultsKey.autoCheckUpdates) as? Bool) ?? true
         self.lastUpdateCheckAt = defaults.object(forKey: DefaultsKey.lastUpdateCheckAt) as? Date
+        self.menuBarFlavor = SettingsStore.normalizedMenuBarFlavor(storedMenuBarFlavor)
+        self.menuBarLastTailDigits = defaults.string(forKey: DefaultsKey.menuBarLastTailDigits) ?? ""
+        self.menuBarIdleTheatreEnabled = (defaults.object(forKey: DefaultsKey.menuBarIdleTheatreEnabled) as? Bool) ?? true
+        self.menuBarIdleTimeoutSeconds = MenuBarIdlePolicy.clampedTimeout(storedMenuBarIdleTimeout)
+        self.menuBarTheatreVideoBookmark = defaults.data(forKey: DefaultsKey.menuBarTheatreVideoBookmark)
         // didSet 不会在 init 赋值时触发；末尾回放一次，已存 "always"/"never" 但 Darwin 键被外部删除时自愈。
         self.applyWindowRestorationPolicy()
     }
@@ -334,6 +410,13 @@ final class SettingsStore {
     private static func normalizedWindowRestorationPolicy(_ value: String?) -> String {
         guard let value, ["system", "always", "never"].contains(value) else {
             return defaultWindowRestorationPolicy
+        }
+        return value
+    }
+
+    private static func normalizedMenuBarFlavor(_ value: String?) -> String {
+        guard let value, MenuBarFlavor(rawValue: value) != nil else {
+            return MenuBarFlavor.hyrule.rawValue
         }
         return value
     }
@@ -393,7 +476,7 @@ final class SettingsStore {
         return try encoder.encode(payload)
     }
 
-    /// 把 15 个设备偏好恢复为默认值。不清凭据、离线缓存、草稿；
+    /// 把 20 个设备偏好恢复为默认值。不清凭据、离线缓存、草稿；
     /// 连接地址走 `apiBaseURLDraft` 校验流（同步更新生效地址、清掉非法输入报错），恢复后需重启生效；
     /// Spotlight 索引由设置页现有 `.onChange` 重新同步。
     func resetToDefaults() {
@@ -414,6 +497,11 @@ final class SettingsStore {
         offlineCacheEnabled = true
         spotlightIndexingEnabled = false
         autoCheckUpdates = true
+        menuBarFlavor = MenuBarFlavor.hyrule.rawValue
+        menuBarLastTailDigits = ""
+        menuBarIdleTheatreEnabled = true
+        menuBarIdleTimeoutSeconds = MenuBarIdlePolicy.defaultTimeoutSeconds
+        menuBarTheatreVideoBookmark = nil
         apiBaseURLDraft = Self.defaultAPIBaseURL
         webURL = Self.defaultWebURL
     }

@@ -97,6 +97,8 @@ final class AppModel {
     private(set) var store: CopilotStore?
     private var secondaryStores: [WeakStoreBox] = []
     private(set) var taskMonitor: TaskMonitor?
+    /// macOS 菜单栏工作台：与主 Bot / Web 共用同一登录凭据与网络监视器；退登/换号时立即清场。
+    private(set) var menuBarStore: MenuBarWorkbenchStore?
     /// App 级唯一网络监视器：主窗口与辅助窗口共享同一实例。
     let networkMonitor = NetworkMonitor()
     private(set) var memoryNoteAPI: (any MemoryNoteAPI)?
@@ -295,6 +297,9 @@ final class AppModel {
         webLogin = nil
         taskMonitor?.stop()
         taskMonitor = nil
+        menuBarStore?.invalidate()
+        menuBarStore = nil
+        MenuBarTemporaryFiles.cleanup()
         monitorAccountID = nil
         pendingRoute = nil
         monitorPresence = [:]
@@ -555,6 +560,7 @@ final class AppModel {
         isScreenLocked = locked
         #endif
         guard locked else { return }
+        menuBarStore?.clearSensitiveContentForPrivacyShield()
         biometricLock.noteBackgrounded(enabled: settings.biometricLockEnabled, immediateLock: true)
         evictSensitiveMemoryKeys()
     }
@@ -712,6 +718,15 @@ final class AppModel {
         reminderAPI = LiveReminderAPI(baseURL: apiURL, tokenStore: source, session: session)
         reviewSynthesisAPI = LiveReviewSynthesisAPI(baseURL: apiURL, tokenStore: source, session: session)
         docWorkspaceAPI = LiveDocWorkspaceAPI(baseURL: apiURL, tokenStore: source, session: session)
+        menuBarStore = MenuBarWorkbenchStore(
+            api: LiveMenuBarDomainAPI(
+                baseURL: apiURL,
+                tokenStore: source,
+                session: session,
+                monitor: networkMonitor
+            ),
+            account: account
+        )
         store = created
         taskMonitor = monitor
         monitorAccountID = account.identifier
