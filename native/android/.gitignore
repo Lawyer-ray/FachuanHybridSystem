@@ -1,0 +1,24 @@
+# Gradle / Kotlin / Android Studio 本地状态
+.gradle/
+.kotlin/
+captures/
+.cxx/
+.externalNativeBuild/
+*.iml
+
+# 本地 SDK 路径（绝对路径，不入库）
+local.properties
+
+# 构建产物（根 .gitignore 已有 build/；这里兜底单独的 apk/aab）
+*.apk
+*.aab
+*.idsig
+*.ap_
+*.dex
+
+# 签名材料：绝不入库
+keystore.properties
+keystore/
+*.jks
+*.keystore
+*.p12

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  仅 debug 放行本机开发栈的明文 HTTP（REVIEW §5 / lanes/webview.md §5）。
+  模拟器访问宿主机：127.0.0.1 需 adb reverse，10.0.2.2 为模拟器网关。
+  release 不引用本文件，usesCleartextTraffic=false。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

@@ -257,6 +257,8 @@ backend/bilibili_screenshot.png
 !native/linux/fachuan-icon.png
 !native/windows/Fachuan.Shell/Assets/FachuanMark.png
 !native/windows/Fachuan.Shell/Assets/Fachuan.ico
+!native/android/app/src/main/res/mipmap-*/ic_launcher*.png
+!native/android/art/ic_launcher-playstore.png
 /assets/videos/ggbond-competition-20260128.mp4
 
 # 表格与 Office 文档（业务数据，普遍含真实当事人/员工信息，不入库）

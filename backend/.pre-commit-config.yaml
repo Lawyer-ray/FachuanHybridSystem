@@ -71,7 +71,7 @@ repos:
         language: python
         additional_dependencies: ['detect-secrets==1.5.0']
         types: [file]
-        exclude: ^.*/(logs|htmlcov|media|migrations|staticfiles|\.venv)/.*$|^backend/\.secrets\.baseline$|frontend/pnpm-lock\.yaml$
+        exclude: ^.*/(logs|htmlcov|media|migrations|staticfiles|\.venv)/.*$|^backend/\.secrets\.baseline$|frontend/pnpm-lock\.yaml$|^native/android/app/schemas/.*\.json$
 
   - repo: local
     hooks:

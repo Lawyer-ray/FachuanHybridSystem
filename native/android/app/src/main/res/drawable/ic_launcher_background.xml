@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 0 占位启动图标背景（深紫底，品牌母版 frontend/public/fachuan.svg 的底色）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#3D2A63"
+        android:pathData="M0,0h108v108h-108z" />
+</vector>
