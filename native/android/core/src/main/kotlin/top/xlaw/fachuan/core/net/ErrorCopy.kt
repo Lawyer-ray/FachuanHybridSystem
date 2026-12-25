@@ -1,5 +1,6 @@
 package top.xlaw.fachuan.core.net
 
+import top.xlaw.fachuan.core.model.AgentStreamEvent
 import top.xlaw.fachuan.core.model.RegisterResponse
 
 /**
@@ -82,5 +83,27 @@ object ErrorCopy {
         RegisterOutcome.Ok(resp.requiresApproval, resp.message.ifBlank { fallback })
     } else {
         RegisterOutcome.Rejected(resp.message.ifBlank { "注册失败" })
+    }
+
+    /** 流内 `error` 事件的用户可见文案（稳定错误码优先，未知码退回服务端 message）。 */
+    fun streamErrorText(event: AgentStreamEvent): String = when (event.code) {
+        "duplicate_message" -> "该提问已提交，正在核对已有结果。"
+        "rate_limited", "quota_exceeded" -> "当前使用人数较多，请稍后重试。"
+        "turn_still_running" -> "上一轮仍在后台继续跑，请稍候再发，或刷新该会话查看结果。"
+        "backend_unavailable" -> "Agent 运行时不可用，请联系管理员（详见服务端日志）"
+        "context_overflow" -> "上下文已超出模型窗口，请先压缩上下文或新开会话"
+        "auth_failed" -> "无法为当前用户签发工具访问凭证，请联系管理员"
+        else -> event.message?.takeIf { it.isNotEmpty() } ?: "请求失败"
+    }
+
+    /** 手动压缩上下文的错误文案（409 回答中 / 400 后端不支持有专门说明）。 */
+    fun compactError(error: Throwable): String = when (error) {
+        is ApiError.Http -> when (error.status) {
+            409 -> "当前会话正在回答中，请等本轮结束后再压缩上下文"
+            400 -> "当前后端不支持压缩上下文"
+            else -> forSession(error)
+        }
+
+        else -> forSession(error)
     }
 }

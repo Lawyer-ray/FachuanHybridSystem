@@ -52,6 +52,7 @@ import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
+import top.xlaw.fachuan.core.stream.TranscriptReconciler
 import top.xlaw.fachuan.data.cache.SessionCacheRepository
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.UUID
@@ -85,6 +86,8 @@ data class BotUiState(
     val tokenVersion: Long = 0,
     val pendingDownload: DownloadEnvelope? = null,
     val pendingWebPath: String? = null,
+    val pendingTab: String? = null,
+    val isCompacting: Boolean = false,
     val pendingExternalUrl: String? = null,
     val loggedOutByAuth: Boolean = false,
 )
@@ -265,7 +268,13 @@ class AppSessionStore(
                     }
                 }
                 book.select(choice.key, scope)
-                _state.update { it.copy(currentSessionId = null, scope = scope, draft = book.current) }
+                _state.update {
+                    it.copy(
+                        currentSessionId = null,
+                        scope = scope,
+                        draft = book.current,
+                    )
+                }
             }
 
             BootstrapSelection.Choice.None -> Unit
@@ -299,6 +308,7 @@ class AppSessionStore(
                     questions = emptyList(),
                     errorMessage = null,
                     draft = draftBook?.current,
+                    pendingTab = "bot",
                 )
             }
             loadHistory(sessionId)
@@ -382,6 +392,7 @@ class AppSessionStore(
                 contextUsage = null,
                 errorMessage = null,
                 draft = book.current,
+                pendingTab = "bot",
             )
         }
     }
@@ -692,7 +703,9 @@ class AppSessionStore(
         val needsSync: Boolean
         synchronized(runLock) {
             confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
-            needsSync = !confirmed && (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
+            needsSync = !confirmed && run.failed.isEmpty() &&
+                (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
+            if (run.failed.isNotEmpty()) run.phase = RunPhase.Failed
             if (needsSync) run.phase = RunPhase.NeedsSync
         }
         if (confirmed) {
@@ -724,9 +737,7 @@ class AppSessionStore(
                     },
                 )
             }
-            if (needsSync) {
-                reconcile(sessionId, run.lastEventId)
-            }
+            reconcile(sessionId, run.lastEventId)
         }
         refreshSessions()
     }
@@ -791,7 +802,7 @@ class AppSessionStore(
                 if (_state.value.currentSessionId == sessionId) {
                     _state.update {
                         it.copy(
-                            messages = Transcript.historyToMessages(rows),
+                            messages = TranscriptReconciler.merge(it.messages, rows),
                             hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
                         )
                     }
@@ -966,8 +977,18 @@ class AppSessionStore(
         return current
     }
 
+    fun requestBotTab() {
+        _state.update { it.copy(pendingTab = "bot") }
+    }
+
+    fun consumePendingTab(): String? {
+        val tab = _state.value.pendingTab
+        if (tab != null) _state.update { it.copy(pendingTab = null) }
+        return tab
+    }
+
     fun openWebPath(path: String) {
-        _state.update { it.copy(pendingWebPath = path) }
+        _state.update { it.copy(pendingWebPath = path, pendingTab = "web") }
     }
 
     fun consumePendingWebPath(): String? {
@@ -998,6 +1019,34 @@ class AppSessionStore(
 
     fun clearError() {
         _state.update { it.copy(errorMessage = null) }
+    }
+
+    fun compactContext() {
+        val current = _state.value
+        val sessionId = current.currentSessionId ?: return
+        if (current.isCompacting || current.streaming) return
+        _state.update { it.copy(isCompacting = true) }
+        storeScope.launch {
+            try {
+                val receipt = withContext(Dispatchers.IO) { api.compact(sessionId) }
+                if (receipt.compacted) {
+                    _state.update {
+                        it.copy(
+                            contextUsage = ContextUsage(
+                                used = receipt.contextUsedTokens ?: it.contextUsage?.used,
+                                total = receipt.contextTotalTokens ?: it.contextUsage?.total,
+                            ),
+                        )
+                    }
+                } else {
+                    showNotice("会话还没有对话历史，无需压缩")
+                }
+            } catch (e: Exception) {
+                _state.update { it.copy(errorMessage = ErrorCopy.compactError(e)) }
+            } finally {
+                _state.update { it.copy(isCompacting = false) }
+            }
+        }
     }
 
     fun refreshStats() {
@@ -1031,11 +1080,7 @@ class AppSessionStore(
 
     private fun bookAccount(): String = _state.value.accountId ?: AccountNamespace.fromAccountId("anon").value
 
-    private fun errorText(event: AgentStreamEvent): String? = when (event.code) {
-        "duplicate_message" -> "该提问已提交，正在核对已有结果。"
-        "rate_limited" -> "当前使用人数较多，请稍后重试。"
-        else -> event.message ?: "请求失败"
-    }
+    private fun errorText(event: AgentStreamEvent): String? = ErrorCopy.streamErrorText(event)
 
     private fun friendlyError(e: Throwable): String = ErrorCopy.forSession(e)
 

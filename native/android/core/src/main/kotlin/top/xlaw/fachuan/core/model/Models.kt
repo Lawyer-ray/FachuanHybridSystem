@@ -194,6 +194,24 @@ data class ContextUsage(val used: Int? = null, val total: Int? = null) {
             if (t <= 0) return null
             return kotlin.math.round(u.toDouble() / t * 100).toInt()
         }
+
+    val tokenDetailText: String?
+        get() {
+            val u = used ?: return null
+            val t = total ?: return null
+            if (t <= 0) return null
+            return "$u / $t tokens"
+        }
+
+    val percentLabel: String?
+        get() {
+            val u = used ?: return null
+            val t = total ?: return null
+            if (t <= 0) return null
+            val raw = u * 100.0 / t
+            if (raw > 0.0 && raw < 1.0) return "<1%"
+            return "${kotlin.math.round(raw).toInt()}%"
+        }
 }
 
 // ── Attachments / approvals / questions ─────────────────────────────────

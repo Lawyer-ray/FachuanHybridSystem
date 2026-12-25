@@ -70,6 +70,24 @@ class WebBridgeCodecTest {
     }
 
     @Test
+    fun themeScriptGuardsMainFrameAndGeneratesDarkOrLightBranch() {
+        val dark = themeScript(true)
+        val darkBody = dark.substringAfter("(function () {").trimStart()
+        assertTrue(darkBody.startsWith("if (window !== window.top) return;"))
+        assertTrue(dark.contains("var root = document.documentElement;"))
+        assertTrue(dark.contains("if (!root) return;"))
+        assertTrue(dark.contains("if (true)"))
+        assertTrue(dark.contains("classList.add('dark')"))
+        assertTrue(dark.contains("colorScheme = 'dark'"))
+
+        val light = themeScript(false)
+        assertTrue(light.contains("if (window !== window.top) return;"))
+        assertTrue(light.contains("if (false)"))
+        assertTrue(light.contains("classList.remove('dark')"))
+        assertTrue(light.contains("colorScheme = 'light'"))
+    }
+
+    @Test
     fun downloadEnvelopeRoundTripsChineseFilename() {
         val bytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0, 1, 2, 127, -1)
         val mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

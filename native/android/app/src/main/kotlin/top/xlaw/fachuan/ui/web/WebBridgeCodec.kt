@@ -153,6 +153,31 @@ fun tokenInjectionScript(accessToken: String, refreshToken: String): String {
     """.trimIndent()
 }
 
+/**
+ * 生成让 Web 页面跟随系统深浅色的脚本（真机调试记录 #11）：给 `<html>` 加/移除 `dark` 类并设置
+ * `colorScheme`，使前端 `dark:` 样式与原生外壳同步。首句主帧守卫与 [bootstrapScript] 一致；
+ * 脚本只由 Kotlin Boolean 生成，无用户输入拼接。
+ */
+fun themeScript(darkTheme: Boolean): String {
+    val darkLiteral = darkTheme.toString()
+    return """
+        (function () {
+          if (window !== window.top) return;
+          try {
+            var root = document.documentElement;
+            if (!root) return;
+            if ($darkLiteral) {
+              root.classList.add('dark');
+              root.style.colorScheme = 'dark';
+            } else {
+              root.classList.remove('dark');
+              root.style.colorScheme = 'light';
+            }
+          } catch (e) {}
+        })();
+    """.trimIndent()
+}
+
 /** `nativeDownload` 二进制信封解出的下载内容（REVIEW §5 单帧二进制信封）。 */
 data class DownloadEnvelope(val filename: String, val mime: String, val bytes: ByteArray) {
     override fun equals(other: Any?): Boolean {

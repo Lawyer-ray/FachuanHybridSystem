@@ -26,7 +26,14 @@ sealed interface SessionScopeAction {
     data object NewChat : SessionScopeAction
     data object TaskCenter : SessionScopeAction
     data object WechatIntake : SessionScopeAction
+
+    /**
+     * 保留类型但 [IncomingRouter] 不再产出：`fachuan://case/<id>` 改为打开 Web 案件详情页
+     * （对齐 Apple `AppModel+Ecosystem.swift:143-147`）。
+     */
     data class Case(val caseId: Int) : SessionScopeAction
+
+    /** 保留类型但 [IncomingRouter] 不再产出：`fachuan://contract/<id>` 改为打开 Web 项目详情页。 */
     data class Contract(val contractId: Int) : SessionScopeAction
     data class Session(val sessionId: String) : SessionScopeAction
     data class Web(val path: String) : SessionScopeAction
@@ -61,11 +68,17 @@ object IncomingRouter {
                     openSessionId = dest.sessionId,
                 )
 
-                is DeepLink.Destination.CaseDetail -> RoutedIncoming(scope = SessionScopeAction.Case(dest.caseId))
+                // 对齐 Apple `AppModel+Ecosystem.swift:143-147`：案件/项目深链直接打开 Web 详情页，
+                // 不再落到 Bot 新建草稿的归属选择。
+                is DeepLink.Destination.CaseDetail -> {
+                    val path = "/cases/${dest.caseId}"
+                    RoutedIncoming(scope = SessionScopeAction.Web(path), openWebPath = path)
+                }
 
-                is DeepLink.Destination.ContractDetail -> RoutedIncoming(
-                    scope = SessionScopeAction.Contract(dest.contractId),
-                )
+                is DeepLink.Destination.ContractDetail -> {
+                    val path = "/projects/${dest.contractId}"
+                    RoutedIncoming(scope = SessionScopeAction.Web(path), openWebPath = path)
+                }
 
                 is DeepLink.Destination.Web -> RoutedIncoming(
                     scope = SessionScopeAction.Web(incoming.webPath ?: dest.path),

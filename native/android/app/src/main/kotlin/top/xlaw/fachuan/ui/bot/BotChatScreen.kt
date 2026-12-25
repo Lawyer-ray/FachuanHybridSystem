@@ -27,8 +27,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -107,6 +105,8 @@ fun BotChatScreen(
     onBackendSelected: (String) -> Unit,
     onModelSelected: (String?) -> Unit,
     onThinkingLevelSelected: (String) -> Unit,
+    isCompacting: Boolean = false,
+    onCompact: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     attachments: List<DraftAttachment> = emptyList(),
     onAttachFile: (OutgoingAttachment) -> Unit = {},
@@ -126,7 +126,7 @@ fun BotChatScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showConfigSheet by remember { mutableStateOf(false) }
-    var scopeMenuExpanded by remember { mutableStateOf(false) }
+    var showScopePicker by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
 
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
@@ -146,7 +146,6 @@ fun BotChatScreen(
             append(" · ").append(selectedThinkingLevel)
         }
     }
-    val usageLabel = contextUsageLabel(contextUsage)
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
 
     val pickDocumentLauncher = rememberLauncherForActivityResult(
@@ -181,7 +180,7 @@ fun BotChatScreen(
         // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条
         val sessionTitle = session?.title?.takeIf { it.isNotBlank() }
         val hasScopeBanner = sessionScope != null && sessionScope.kind != SessionScope.Kind.Chat
-        if (sessionTitle != null || hasScopeBanner || usageLabel != null) {
+        if (sessionTitle != null || hasScopeBanner || contextUsage != null || isCompacting) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -218,11 +217,11 @@ fun BotChatScreen(
                 } else {
                     Spacer(modifier = Modifier.weight(1f))
                 }
-                if (usageLabel != null) {
-                    Text(
-                        text = usageLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (contextUsage != null || isCompacting) {
+                    ContextUsageBadge(
+                        usage = contextUsage,
+                        isCompacting = isCompacting,
+                        onCompact = onCompact,
                     )
                 }
             }
@@ -400,46 +399,14 @@ fun BotChatScreen(
 
                     // 归属选择（仅新建草稿且有可选项时）
                     if (session == null && scopeOptions.isNotEmpty()) {
-                        Box {
-                            ComposerPillButton(
-                                label = when {
-                                    sessionScope == null || sessionScope.isChat -> "通用"
-                                    sessionScope.title.isNotBlank() -> sessionScope.title
-                                    else -> "#${sessionScope.refId ?: 0}"
-                                },
-                                onClick = { scopeMenuExpanded = true },
-                            )
-                            DropdownMenu(
-                                expanded = scopeMenuExpanded,
-                                onDismissRequest = { scopeMenuExpanded = false },
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("通用对话") },
-                                    onClick = {
-                                        scopeMenuExpanded = false
-                                        onSelectScope(SessionScope.chat)
-                                    },
-                                )
-                                scopeOptions.take(30).forEach { opt ->
-                                    val refId = opt.id.substringAfter(':').toIntOrNull()
-                                    if (refId != null) {
-                                        val kind = if (opt.kind == "case") {
-                                            SessionScope.Kind.Case
-                                        } else {
-                                            SessionScope.Kind.Contract
-                                        }
-                                        val prefix = if (kind == SessionScope.Kind.Case) "案件" else "项目"
-                                        DropdownMenuItem(
-                                            text = { Text("$prefix · ${opt.name}") },
-                                            onClick = {
-                                                scopeMenuExpanded = false
-                                                onSelectScope(SessionScope(kind, refId, opt.name))
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        ComposerPillButton(
+                            label = when {
+                                sessionScope == null || sessionScope.isChat -> "通用"
+                                sessionScope.title.isNotBlank() -> sessionScope.title
+                                else -> "#${sessionScope.refId ?: 0}"
+                            },
+                            onClick = { showScopePicker = true },
+                        )
                     }
 
                     Spacer(modifier = Modifier.weight(1f))
@@ -600,6 +567,19 @@ fun BotChatScreen(
             }
         }
     }
+
+    // 归属选择弹窗（全量项目 / 案件 + 搜索）
+    if (showScopePicker) {
+        ScopePickerSheet(
+            scopeOptions = scopeOptions,
+            selected = sessionScope ?: SessionScope.chat,
+            onPick = { next ->
+                showScopePicker = false
+                onSelectScope(next)
+            },
+            onDismiss = { showScopePicker = false },
+        )
+    }
 }
 
 @Composable
@@ -720,12 +700,3 @@ private val ALLOWED_PICKER_MIMES = arrayOf(
     "image/*",
     "text/plain",
 )
-
-private fun contextUsageLabel(usage: ContextUsage?): String? {
-    usage ?: return null
-    usage.percent?.let { return "上下文 $it%" }
-    val used = usage.used ?: return null
-    val total = usage.total ?: return null
-    if (total <= 0) return null
-    return "上下文 $used/$total"
-}

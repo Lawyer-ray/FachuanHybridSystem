@@ -3,6 +3,8 @@ package top.xlaw.fachuan.ui.shell
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.lifecycle.ViewModel
+import top.xlaw.fachuan.core.model.ComposerDraft
+import top.xlaw.fachuan.core.model.DraftKey
 import top.xlaw.fachuan.store.AppSessionStore
 
 /**
@@ -11,16 +13,18 @@ import top.xlaw.fachuan.store.AppSessionStore
  */
 class ShellViewModel : ViewModel() {
     val input = TextFieldState()
+    private var boundKey: DraftKey? = null
     private var boundDraftRevision: Long = -1L
     private var lastPushedText: String = ""
 
     /** 从 store 的当前草稿刷新输入框（只在外部草稿变化时覆盖，避免打断输入法组词）。 */
-    fun syncFromDraft(draftText: String, revision: Long) {
-        if (revision == boundDraftRevision) return
-        boundDraftRevision = revision
-        if (draftText != lastPushedText) {
-            lastPushedText = draftText
-            input.setTextAndPlaceCursorAtEnd(draftText)
+    fun syncFromDraft(draft: ComposerDraft) {
+        if (boundKey == draft.key && boundDraftRevision == draft.revision) return
+        boundKey = draft.key
+        boundDraftRevision = draft.revision
+        if (draft.text != lastPushedText || draft.text != input.text.toString()) {
+            lastPushedText = draft.text
+            input.setTextAndPlaceCursorAtEnd(draft.text)
         }
     }
 
@@ -40,7 +44,8 @@ class ShellViewModel : ViewModel() {
     }
 
     fun clearDraftState(store: AppSessionStore) {
-        boundDraftRevision = store.state.value.draft?.revision ?: -1L
+        boundKey = null
+        boundDraftRevision = -1L
         resetInput()
     }
 }

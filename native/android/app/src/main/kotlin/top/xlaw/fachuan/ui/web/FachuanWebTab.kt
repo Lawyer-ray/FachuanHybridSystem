@@ -25,6 +25,7 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,6 +130,8 @@ fun FachuanWebTab(
     webController: WebTabController? = null,
 ) {
     val context = LocalContext.current
+    val darkTheme = isSystemInDarkTheme()
+    val currentDarkTheme by rememberUpdatedState(darkTheme)
     val bridgeSupported = remember {
         WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
     }
@@ -223,6 +226,12 @@ fun FachuanWebTab(
             view.evaluateJavascript(tokenInjectionScript(access, refresh), null)
         }
 
+        // 系统深浅色切换及新页面加载后同步 Web 页面（与原生外壳一致，不启用算法暗化避免双暗化）
+        LaunchedEffect(darkTheme, webViewState.value) {
+            val view = webViewState.value ?: return@LaunchedEffect
+            view.evaluateJavascript(themeScript(darkTheme), null)
+        }
+
         // 精确按 id 结算每一次 fetch('/token/refresh')，无论成功或失败都不挂死 Promise
         LaunchedEffect(webViewState.value, refreshResults) {
             val view = webViewState.value ?: return@LaunchedEffect
@@ -245,6 +254,7 @@ fun FachuanWebTab(
                 WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
                 val initialUrl = lastUrl.value
                 val webView = WebView(viewContext)
+                webView.setBackgroundColor(if (darkTheme) 0xFF17171B.toInt() else 0xFFFCFCFD.toInt())
                 tabHolder.webView = webView
                 tabHolder.requestedUrl = webUrl
                 tabHolder.scriptAccess = accessToken.orEmpty()
@@ -268,6 +278,7 @@ fun FachuanWebTab(
                     tokenScript = {
                         tokenInjectionScript(currentAccessToken.orEmpty(), currentRefreshToken.orEmpty())
                     },
+                    themeScriptProvider = { themeScript(currentDarkTheme) },
                 )
                 webView.webChromeClient = FachuanWebChromeClient(
                     context = viewContext,
@@ -474,6 +485,7 @@ private class FachuanWebViewClient(
     private val documentStartSupported: Boolean,
     private val bootstrapScript: () -> String,
     private val tokenScript: () -> String,
+    private val themeScriptProvider: () -> String,
 ) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -511,6 +523,12 @@ private class FachuanWebViewClient(
     override fun onPageFinished(view: WebView, url: String?) {
         if (!documentStartSupported && url != null && isAllowedOrigin(url)) {
             view.evaluateJavascript(tokenScript(), null)
+        }
+        if (url != null &&
+            (url.startsWith("http://") || url.startsWith("https://")) &&
+            isAllowedOrigin(url)
+        ) {
+            view.evaluateJavascript(themeScriptProvider(), null)
         }
     }
 }

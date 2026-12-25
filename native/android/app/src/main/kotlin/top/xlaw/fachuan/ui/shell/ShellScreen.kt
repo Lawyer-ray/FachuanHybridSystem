@@ -85,6 +85,7 @@ import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.bot.AdaptiveBotShell
 import top.xlaw.fachuan.ui.bot.BotChatScreen
 import top.xlaw.fachuan.ui.bot.isTwoPane
+import top.xlaw.fachuan.ui.settings.SettingsSheet
 import top.xlaw.fachuan.ui.theme.FachuanBrandMark
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
@@ -134,6 +135,7 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
     var renameTarget by remember { mutableStateOf<AgentSession?>(null) }
     var deleteTarget by remember { mutableStateOf<AgentSession?>(null) }
     var savingEnvelope by remember { mutableStateOf<DownloadEnvelope?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
     val webController = remember { WebTabController() }
 
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
@@ -171,8 +173,8 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
         store.loadScopeOptions()
         store.refreshPending()
     }
-    LaunchedEffect(state.draft?.revision, state.draft?.text) {
-        state.draft?.let { shellViewModel.syncFromDraft(it.text, it.revision) }
+    LaunchedEffect(state.draft?.key, state.draft?.revision, state.draft?.text) {
+        state.draft?.let { shellViewModel.syncFromDraft(it) }
     }
     // 输入即落草稿（与 Apple DraftBook.edit 的 250ms 合并写同口径）：
     // 之前只在点发送时才 flushToDraft，导致输入到一半退进程/重启后草稿全丢（「重进恢复草稿」失效）。
@@ -208,6 +210,22 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
             currentWebPath = path
             webVisited = true
             selectedTab = ShellTab.Web
+        }
+    }
+    LaunchedEffect(state.pendingTab) {
+        val tab = store.consumePendingTab()
+        when (tab) {
+            "web" -> {
+                webVisited = true
+                selectedTab = ShellTab.Web
+            }
+
+            "bot" -> {
+                selectedTab = ShellTab.Bot
+                runCatching { drawerState.close() }
+            }
+
+            else -> Unit
         }
     }
     LaunchedEffect(state.pendingDownload) {
@@ -275,6 +293,10 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
         )
     }
 
+    if (showSettings) {
+        SettingsSheet(onDismiss = { showSettings = false })
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !twoPane && selectedTab == ShellTab.Bot,
@@ -295,6 +317,10 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
                 },
                 onRename = { session -> renameTarget = session },
                 onDelete = { session -> deleteTarget = session },
+                onOpenSettings = {
+                    scope.launch { drawerState.close() }
+                    showSettings = true
+                },
                 onLogout = {
                     scope.launch { drawerState.close() }
                     performLogout()
@@ -346,6 +372,7 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
                             onRename = { renameTarget = it },
                             onDelete = { deleteTarget = it },
                             onLogout = performLogout,
+                            onOpenSettings = { showSettings = true },
                             widthSizeClass = adaptiveInfo.windowSizeClass,
                             heightSizeClass = adaptiveInfo.windowSizeClass,
                         )
@@ -510,6 +537,7 @@ private fun BotTabContent(
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
     onLogout: () -> Unit,
+    onOpenSettings: () -> Unit,
     widthSizeClass: androidx.window.core.layout.WindowSizeClass,
     heightSizeClass: androidx.window.core.layout.WindowSizeClass,
 ) {
@@ -541,6 +569,7 @@ private fun BotTabContent(
                     },
                     onRename = onRename,
                     onDelete = onDelete,
+                    onOpenSettings = onOpenSettings,
                     onLogout = onLogout,
                 )
                 Box(
@@ -561,6 +590,8 @@ private fun BotTabContent(
                 streaming = state.streaming,
                 errorMessage = state.errorMessage,
                 contextUsage = state.contextUsage,
+                isCompacting = state.isCompacting,
+                onCompact = { store.compactContext() },
                 inputState = shellViewModel.input,
                 selectedAgents = emptyList(),
                 backends = state.backends,
@@ -662,6 +693,7 @@ private fun SessionDrawerSheet(
     onNewChat: () -> Unit,
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
+    onOpenSettings: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
@@ -677,6 +709,7 @@ private fun SessionDrawerSheet(
             onNewChat = onNewChat,
             onRename = onRename,
             onDelete = onDelete,
+            onOpenSettings = onOpenSettings,
             onLogout = onLogout,
         )
     }
@@ -692,6 +725,7 @@ private fun SessionDrawerContent(
     onNewChat: () -> Unit,
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
+    onOpenSettings: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val semantic = LocalFachuanColors.current
@@ -756,6 +790,13 @@ private fun SessionDrawerContent(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = onOpenSettings) {
+                Text(
+                    text = "设置",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             TextButton(onClick = onLogout) {
                 Icon(
                     imageVector = FachuanIcons.Logout,
