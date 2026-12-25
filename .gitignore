@@ -251,9 +251,9 @@ backend/bilibili_screenshot.png
 !backend/apps/**/static/**/*.png
 !frontend/public/apple-touch-icon.png
 !native/apple/Apps/Shared/Assets.xcassets/AppIcon.appiconset/*.png
-!native/apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/FachuanMark.imageset/FachuanMark.png
-!native/apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/PineForest.imageset/PineForest.png
-!native/apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/Squirrel*.imageset/Squirrel*.png
+# 品牌 / 菜单栏 asset catalog 里的 PNG 是随源码入库的资源；*.png 全局规则只为拦截图
+!native/apple/FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets/*.imageset/*.png
+!native/apple/FachuanKit/Sources/FachuanKitUI/Resources/MenuBar.xcassets/*.imageset/*.png
 !native/linux/fachuan-icon.png
 !native/windows/Fachuan.Shell/Assets/FachuanMark.png
 !native/windows/Fachuan.Shell/Assets/Fachuan.ico

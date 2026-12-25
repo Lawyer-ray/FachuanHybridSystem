@@ -1,6 +1,15 @@
 bin/
 obj/
 artifacts/
+publish/
 .vs/
 *.user
 *.suo
+
+# dotnet test / pack / 崩溃转储与符号文件
+TestResults/
+*.trx
+*.binlog
+*.nupkg
+*.dmp
+*.pdb

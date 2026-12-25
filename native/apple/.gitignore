@@ -11,4 +11,16 @@ xcuserdata/
 *.dSYM/
 *.ipa
 *.app/
+*.dmg
 .DS_Store
+
+# 签名 / 描述文件：绝不入库
+*.p8
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+
+# Xcode 可能自动生成的 workspace 与 xctrace 结果
+*.xcworkspace/
+*.trace/

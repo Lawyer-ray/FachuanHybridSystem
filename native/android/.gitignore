@@ -15,6 +15,8 @@ local.properties
 *.idsig
 *.ap_
 *.dex
+# gradle.properties 开了 -XX:+HeapDumpOnOutOfMemoryError，OOM 会在项目根落 java_pid*.hprof
+*.hprof
 
 # 签名材料：绝不入库
 keystore.properties
