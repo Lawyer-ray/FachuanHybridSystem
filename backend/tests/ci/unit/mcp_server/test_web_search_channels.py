@@ -290,11 +290,52 @@ class TestYuanbaoChannel:
         remaining, reason = module._BREAKER.info(module.CHANNEL_YUANBAO_ARTICLES)
         assert remaining > 300 and "验证码" in reason, "验证码后必须熔断，不许刷"
 
-    def test_auto_escalation_headless_linux_does_not_pop(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """无头 Linux（DISPLAY / WAYLAND_DISPLAY 都空）下 auto 不弹：服务器上弹窗无人可看。"""
+    def test_default_off_never_pops_even_on_macos(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """未设 ESCALATE_BROWSER 时默认不弹：共享 MCP 是后台服务，不能把搜索页推到用户屏幕。"""
         module = _module()
         popped: list[str] = []
         monkeypatch.delenv("FACHUAN_SEARCH_ESCALATE_BROWSER", raising=False)
+        monkeypatch.setenv("DISPLAY", ":0")
+        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+        monkeypatch.setattr(module.sys, "platform", "darwin")
+        monkeypatch.setattr(module.webbrowser, "open", lambda url, new=0: popped.append(url) or True)
+
+        assert module._yb_escalate_browser() is False
+        assert popped == [], "默认不得自动弹浏览器"
+
+    def test_empty_mode_does_not_pop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """空串与默认同义（不弹）：.env 里留空该键不应意外恢复弹窗。"""
+        module = _module()
+        popped: list[str] = []
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "")
+        monkeypatch.setattr(module.sys, "platform", "darwin")
+        monkeypatch.setattr(module.webbrowser, "open", lambda url, new=0: popped.append(url) or True)
+
+        assert module._yb_escalate_browser() is False
+        assert popped == []
+
+    def test_captcha_default_does_not_pop_and_gives_url(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """验证码默认只返回提示链接、不弹浏览器；通道仍须熔断住。"""
+        module = _module()
+        module._BREAKER.reset()
+        monkeypatch.delenv("FACHUAN_SEARCH_ESCALATE_BROWSER", raising=False)
+        monkeypatch.setattr(module, "_rate_limit", lambda: None)
+        monkeypatch.setattr(module, "_yb_fetch", lambda params: "<html>请输入下方验证码完成安全验证 tcaptcha</html>")
+        popped: list[str] = []
+        monkeypatch.setattr(module.webbrowser, "open", lambda url, new=0: popped.append(url) or True)
+
+        text = module._do_search("默认不弹验证码用例-公众号", 5, 1, "articles")
+
+        assert popped == [], "默认不得自动弹浏览器"
+        assert module._YB_SEARCH_URL in text
+        remaining, _ = module._BREAKER.info(module.CHANNEL_YUANBAO_ARTICLES)
+        assert remaining > 300
+
+    def test_auto_escalation_headless_linux_does_not_pop(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """显式 auto 且无头 Linux（DISPLAY / WAYLAND_DISPLAY 都空）下不弹：服务器上弹窗无人可看。"""
+        module = _module()
+        popped: list[str] = []
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto")
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setattr(module.sys, "platform", "linux")
@@ -304,10 +345,10 @@ class TestYuanbaoChannel:
         assert popped == [], "无头服务器不得弹浏览器"
 
     def test_auto_escalation_linux_desktop_pops_browser(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Linux 桌面（有 DISPLAY）下 auto 要弹浏览器：律师坐在本机，手动过验证就能解封 IP。"""
+        """显式 auto + Linux 桌面（有 DISPLAY）要弹：律师坐在本机，手动过验证就能解封 IP。"""
         module = _module()
         popped: list[str] = []
-        monkeypatch.delenv("FACHUAN_SEARCH_ESCALATE_BROWSER", raising=False)
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto")
         monkeypatch.setenv("DISPLAY", ":0")
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setattr(module.sys, "platform", "linux")
@@ -317,10 +358,10 @@ class TestYuanbaoChannel:
         assert popped == [module._YB_SEARCH_URL], "必须把用户带到元宝搜索页"
 
     def test_auto_escalation_wayland_desktop_pops_browser(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """纯 Wayland 会话没有 DISPLAY 但有 WAYLAND_DISPLAY，同样算「有图形显示」。"""
+        """纯 Wayland 会话没有 DISPLAY 但有 WAYLAND_DISPLAY，显式 auto 同样算「有图形显示」。"""
         module = _module()
         popped: list[str] = []
-        monkeypatch.delenv("FACHUAN_SEARCH_ESCALATE_BROWSER", raising=False)
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto")
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.setenv("WAYLAND_DISPLAY", "wayland-0")
         monkeypatch.setattr(module.sys, "platform", "linux")
@@ -330,10 +371,10 @@ class TestYuanbaoChannel:
         assert popped == [module._YB_SEARCH_URL]
 
     def test_auto_escalation_darwin_still_pops_without_display_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """macOS 不靠 DISPLAY 环境变量，保持既有行为：auto 下照弹。"""
+        """显式 auto + macOS 不靠 DISPLAY 环境变量：照弹。"""
         module = _module()
         popped: list[str] = []
-        monkeypatch.delenv("FACHUAN_SEARCH_ESCALATE_BROWSER", raising=False)
+        monkeypatch.setenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto")
         monkeypatch.delenv("DISPLAY", raising=False)
         monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
         monkeypatch.setattr(module.sys, "platform", "darwin")
