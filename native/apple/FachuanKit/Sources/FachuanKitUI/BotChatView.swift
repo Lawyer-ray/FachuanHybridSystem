@@ -1,5 +1,6 @@
 // 法穿 Bot 主界面：会话侧栏 + 居中消息流 + 统一圆角输入区。
 import Foundation
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import FachuanKit
@@ -193,11 +194,10 @@ public struct BotChatView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showSessions = false
     /// 阅读位置只在当前窗口内按会话保存，不进草稿或发送快照。
-    private struct ReadingAnchor {
-        var topID: String?
-        var atBottom = true
-    }
-    @State private var reading: [DraftKey: ReadingAnchor] = [:]
+    /// 放在非观察引用盒中：滚动过程写 `topID` 零视图失效，避免触发整窗（含侧栏）重绘。
+    @State private var readingStore = ReadingAnchorStore()
+    /// 仅由底部「回到底部 / 有新内容」悬浮钮订阅的贴底态；与消息流及侧栏隔离。
+    @State private var scrollState = ChatScrollBottomState()
     @State private var dropTargeted = false
     @State private var showTaskCenter = false
     @State private var showFind = false
@@ -876,8 +876,7 @@ public struct BotChatView: View {
                 detailApprovalID = nil
             }
             .onChange(of: sessions.map(\.sessionId)) { _, current in
-                let visible = Set(current)
-                reading = reading.filter { visible.contains($0.key.sessionID ?? "") }
+                readingStore.prune(keepingSessionIDs: Set(current))
             }
             #if os(macOS)
             .onReceive(NotificationCenter.default.publisher(for: .fachuanFindInSession)) { note in
@@ -1163,10 +1162,28 @@ public struct BotChatView: View {
     }
 
     private var sessionListView: some View {
-        SessionListView(
-            sessions: sessions, scopeOptions: scopeOptions,
-            currentSessionId: activeDetailSection == .chat ? currentSessionId : nil, userName: userName,
+        EquatableSessionListContainer(
+            sessions: sessions,
+            scopeOptions: scopeOptions,
+            currentSessionId: activeDetailSection == .chat ? currentSessionId : nil,
+            userName: userName,
             selectedScope: selectedScope,
+            pendingSessionIds: pendingSessionIds,
+            runningSessionIds: runningSessionIds,
+            accountKey: accountKey,
+            windowToken: windowToken,
+            usageSummary: usageSummary,
+            networkStatus: networkStatus,
+            // 侧栏「技能」角标仅统计用户/团队/律所自建技能，不把系统内置 MCP 调用指引混成莫名数字
+            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count,
+            intakeCount: wechatIntakeRecords.count,
+            activeSection: activeDetailSection,
+            draftSelectionGeneration: input.owner?.selection.generation,
+            hasFolderLoader: onLoadFolder != nil,
+            hasRename: onRenameSession != nil,
+            hasLogout: onLogout != nil,
+            hasRefresh: onRefreshSessions != nil,
+            hasSettings: onOpenSettings != nil,
             onSelect: { id in
                 showSessions = false
                 activeDetailSection = .chat
@@ -1185,29 +1202,19 @@ public struct BotChatView: View {
                 activeDetailSection = .chat
                 onSelectScope?(scope)
             },
-            pendingSessionIds: pendingSessionIds,
-            runningSessionIds: runningSessionIds,
             onOpenTaskCenter: {
                 showSessions = false
                 openTaskCenterView()
             },
             onLoadFolder: onLoadFolder,
-            accountKey: accountKey,
-            windowToken: windowToken,
-            usageSummary: usageSummary,
             onRefresh: onRefreshSessions,
             onOpenSettings: onOpenSettings,
-            networkStatus: networkStatus,
             onNetworkRecheck: onNetworkRecheck,
             onNetworkDismiss: onNetworkDismiss,
-            // 侧栏「技能」角标仅统计用户/团队/律所自建技能，不把系统内置 MCP 调用指引混成莫名数字
-            skillsCount: skills.filter { $0.scope != "builtin" && $0.enabled && $0.effective }.count,
             onOpenSkills: {
                 showSessions = false
                 handleManageSkills()
             },
-            intakeCount: wechatIntakeRecords.count,
-            activeSection: activeDetailSection,
             onOpenCommandPaletteHost: {
                 #if os(macOS)
                 return {
@@ -1220,6 +1227,7 @@ public struct BotChatView: View {
                 #endif
             }()
         )
+        .equatable()
     }
 
     @ViewBuilder
@@ -2134,123 +2142,139 @@ public struct BotChatView: View {
         let key = input.draft.key
         let groups = Self.messageGroups(messages)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
-        let anchor = reading[key] ?? ReadingAnchor()
-        return GeometryReader { viewport in
-            ScrollViewReader { proxy in
-                ScrollView {
-                    if isLoadingHistory && messages.isEmpty {
-                        VStack(spacing: FachuanSpacing.sm) {
-                            ProgressView()
-                            Text("正在加载历史…")
-                                .font(FachuanType.small)
-                                .foregroundStyle(FachuanColor.mutedForeground)
+        let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                if isLoadingHistory && messages.isEmpty {
+                    VStack(spacing: FachuanSpacing.sm) {
+                        ProgressView()
+                        Text("正在加载历史…")
+                            .font(FachuanType.small)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 80)
+                } else if messages.isEmpty {
+                    emptyState
+                } else {
+                    VStack(spacing: 0) {
+                        if hasOlder {
+                            loadOlderRow
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 80)
-                    } else if messages.isEmpty {
-                        emptyState
-                    } else {
-                        VStack(spacing: 0) {
-                            if hasOlder {
-                                loadOlderRow
-                            }
-                            LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
-                                ForEach(groups) { group in
-                                    messageGroup(group, latestAssistantID: latestAssistantID)
-                                        .id(group.id)
-                                        // 只在消息组跨过视口顶边时记录 ID，滚动像素与正文都不入索引。
-                                        .onGeometryChange(for: Bool.self) { geometry in
-                                            let frame = geometry.frame(in: .scrollView)
-                                            return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
-                                        } action: { atTop in
-                                            if atTop, input.isCurrent() { reading[key, default: ReadingAnchor()].topID = group.id }
+                        LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
+                            ForEach(groups) { group in
+                                messageGroup(group, latestAssistantID: latestAssistantID)
+                                    .id(group.id)
+                                    // 只写非观察引用盒，滚动跨顶时零 SwiftUI 重绘（不再触发整窗与侧栏重算）。
+                                    .onGeometryChange(for: Bool.self) { geometry in
+                                        let frame = geometry.frame(in: .scrollView)
+                                        return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
+                                    } action: { atTop in
+                                        if atTop, input.isCurrent() {
+                                            readingStore.setTopID(group.id, for: key)
                                         }
-                                }
-                                Color.clear
-                                    .frame(height: 1)
-                                    .id("bottom-anchor")
-                                    .onAppear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = true } }
-                                    .onDisappear { if input.isCurrent() { reading[key, default: ReadingAnchor()].atBottom = false } }
+                                    }
                             }
-                            .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
-                            .padding(.horizontal, FachuanSpacing.lg)
-                            .padding(.vertical, FachuanSpacing.lg)
-                            .frame(maxWidth: .infinity)
+                            bottomAnchorSentinel(for: key)
                         }
-                        // 保证短对话（1-2 条消息）始终从顶部开始排版，不被 defaultScrollAnchor(.bottom) 顶到底部；
-                        // 一旦消息超出视口高度，defaultScrollAnchor(.bottom) 仍平滑跟随流式增长。
-                        .frame(minHeight: viewport.size.height, alignment: .top)
+                        .frame(maxWidth: layoutPolicy.maxReadingWidth, alignment: .leading)
+                        .padding(.horizontal, FachuanSpacing.lg)
+                        .padding(.vertical, FachuanSpacing.lg)
+                        .frame(maxWidth: .infinity)
                     }
                 }
-                #if os(iOS)
-                .scrollDismissesKeyboard(.interactively)
-                #endif
-                // W24-09：在底部时把「流式内容增长跟随」交给系统滚动锚点
-                // （macOS 14 / iOS 17 的 defaultScrollAnchor），不再随 33ms 流式微批
-                // 反复调用 scrollToLast。用户上翻后 bottom-anchor 哨兵离开视口 →
-                // anchor.atBottom=false → 锚点置 nil，自动停止跟随；
-                // 显式跳转、回到底部与切会话恢复仍走 scrollToLast。
-                .defaultScrollAnchor(anchor.atBottom ? .bottom : nil)
-                .onChange(of: messages.last?.id) { _, _ in
-                    // 新消息只兜底滚一次（保留原语义）；流式逐字增长交给上面的锚点。
-                    if anchor.atBottom { scrollToLast(proxy, animated: !isStreaming) }
+            }
+            #if os(iOS)
+            .scrollDismissesKeyboard(.interactively)
+            #endif
+            .modifier(ChatScrollTrackingModifier(
+                key: key,
+                isCurrent: input.isCurrent,
+                isStreaming: isStreaming,
+                streamTailVersion: streamTailVersion,
+                readingStore: readingStore,
+                scrollState: scrollState,
+                onFollowBottom: {
+                    scrollToLast(proxy, animated: false)
                 }
-                .onChange(of: pendingJumpMessageID) { _, targetID in
-                    guard let targetID else { return }
-                    if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
-                        reading[key, default: ReadingAnchor()].atBottom = false
-                        FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.2)) {
-                            proxy.scrollTo(group.id, anchor: .center)
-                        }
-                    }
-                    pendingJumpMessageID = nil
+            ))
+            .onChange(of: messages.last?.id) { _, _ in
+                if scrollState.isAtBottom && !scrollState.isUserInteracting {
+                    scrollToLast(proxy, animated: !isStreaming)
                 }
-                // B4：向上分页头插更早历史时保持当前可见消息不跳底。
-                .onChange(of: messages.first?.id) { old, new in
-                    guard old != nil, new != nil, old != new, let top = reading[key]?.topID,
-                          groups.contains(where: { $0.id == top }) else { return }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(30))
-                        proxy.scrollTo(top, anchor: .top)
+            }
+            .onChange(of: pendingJumpMessageID) { _, targetID in
+                guard let targetID else { return }
+                if let group = groups.first(where: { g in g.rows.contains(where: { $0.id == targetID }) }) {
+                    scrollState.cancelPendingFollow()
+                    scrollState.setAtBottom(false)
+                    readingStore.setAtBottom(false, for: key)
+                    FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(group.id, anchor: .center)
                     }
                 }
-                .onAppear {
-                    if !anchor.atBottom, let id = anchor.topID, groups.contains(where: { $0.id == id }) {
-                        proxy.scrollTo(id, anchor: .top)
-                    } else {
-                        scrollToLast(proxy, animated: false)
-                    }
+                pendingJumpMessageID = nil
+            }
+            // B4：向上分页头插更早历史时保持当前可见消息不跳底。
+            .onChange(of: messages.first?.id) { old, new in
+                guard old != nil, new != nil, old != new,
+                      let top = readingStore.anchor(for: key).topID,
+                      groups.contains(where: { $0.id == top }) else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(30))
+                    proxy.scrollTo(top, anchor: .top)
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if !anchor.atBottom && !messages.isEmpty {
-                        Button {
-                            reading[key, default: ReadingAnchor()].atBottom = true
-                            scrollToLast(proxy)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "arrow.down")
-                                    .font(.system(size: 12, weight: .semibold))
-                                if isStreaming {
-                                    Text("有新内容")
-                                        .font(FachuanType.meta)
-                                }
-                            }
-                            .foregroundStyle(FachuanColor.foreground)
-                            .padding(.horizontal, 10)
-                            .frame(minWidth: 30, minHeight: 30)
-                            .background(FachuanColor.card, in: Capsule())
-                            .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
-                            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, FachuanSpacing.lg)
-                        .padding(.bottom, 12)
-                        .accessibilityLabel("回到底部")
-                    }
+            }
+            .onAppear {
+                let saved = readingStore.anchor(for: key)
+                scrollState.resetForSession(atBottom: saved.atBottom)
+                if !saved.atBottom, let id = saved.topID, groups.contains(where: { $0.id == id }) {
+                    proxy.scrollTo(id, anchor: .top)
+                } else {
+                    scrollToLast(proxy, animated: false)
+                }
+            }
+            .onDisappear {
+                scrollState.cancelPendingFollow()
+            }
+            .overlay(alignment: .bottomTrailing) {
+                ScrollToBottomOverlayButton(
+                    scrollState: scrollState,
+                    hasMessages: !messages.isEmpty,
+                    isStreaming: isStreaming
+                ) {
+                    scrollState.cancelPendingFollow()
+                    scrollState.setAtBottom(true)
+                    readingStore.setAtBottom(true, for: key)
+                    scrollToLast(proxy)
                 }
             }
         }
         .id(input.owner?.selection)
+    }
+
+    @ViewBuilder
+    private func bottomAnchorSentinel(for key: DraftKey) -> some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            Color.clear
+                .frame(height: 1)
+                .id("bottom-anchor")
+        } else {
+            Color.clear
+                .frame(height: 1)
+                .id("bottom-anchor")
+                .onAppear {
+                    guard input.isCurrent() else { return }
+                    scrollState.setAtBottom(true)
+                    readingStore.setAtBottom(true, for: key)
+                }
+                .onDisappear {
+                    guard input.isCurrent() else { return }
+                    scrollState.cancelPendingFollow()
+                    scrollState.setAtBottom(false)
+                    readingStore.setAtBottom(false, for: key)
+                }
+        }
     }
 
 
@@ -3070,5 +3094,341 @@ public struct SessionFindSheet: View {
         #if os(macOS)
         .onExitCommand { dismiss() }
         #endif
+    }
+}
+
+// MARK: - 滚动状态与侧栏隔离组件
+
+/// 阅读位置（`topID` / `atBottom`）按会话保存在非观察引用盒中：
+/// 滚动时更新锚点不触发 `BotChatView` 整树重绘。
+@MainActor
+private final class ReadingAnchorStore {
+    struct Anchor {
+        var topID: String?
+        var atBottom = true
+    }
+
+    private var storage: [DraftKey: Anchor] = [:]
+
+    func anchor(for key: DraftKey) -> Anchor {
+        storage[key] ?? Anchor()
+    }
+
+    func setTopID(_ topID: String, for key: DraftKey) {
+        var next = storage[key] ?? Anchor()
+        guard next.topID != topID else { return }
+        next.topID = topID
+        storage[key] = next
+    }
+
+    func setAtBottom(_ atBottom: Bool, for key: DraftKey) {
+        var next = storage[key] ?? Anchor()
+        guard next.atBottom != atBottom else { return }
+        next.atBottom = atBottom
+        storage[key] = next
+    }
+
+    func prune(keepingSessionIDs visible: Set<String>) {
+        storage = storage.filter { visible.contains($0.key.sessionID ?? "") }
+    }
+}
+
+/// 滚动几何快照（纯值类型，供 `ChatScrollFollowPolicy` 判底与流式跟底使用）。
+struct ChatScrollGeometryMetrics: Equatable, Sendable {
+    let contentHeight: CGFloat
+    let visibleMinY: CGFloat
+    let visibleMaxY: CGFloat
+    let visibleHeight: CGFloat
+
+    var distanceFromBottom: CGFloat {
+        max(0, contentHeight - visibleMaxY)
+    }
+
+    var isContentShort: Bool {
+        contentHeight <= visibleHeight + 4
+    }
+
+    var isNearBottom: Bool {
+        isContentShort || distanceFromBottom <= ChatScrollFollowPolicy.bottomThreshold
+    }
+}
+
+/// 聊天滚动自动跟底决策（纯函数）：
+/// - 杜绝动态切换 `.defaultScrollAnchor(.bottom / nil)` 与 `NSScrollView` 惯性打架；
+/// - 用户一旦上翻（触控板 / 滚轮 / 拖动滚动条），立刻解除跟底并取消待发跟底任务；
+/// - 仅在已贴底且非用户交互期间，内容向下增长才触发节流跟底。
+enum ChatScrollFollowPolicy {
+    static let bottomThreshold: CGFloat = 40
+
+    struct Decision: Equatable, Sendable {
+        let isAtBottom: Bool
+        let shouldFollowBottom: Bool
+        let shouldCancelFollow: Bool
+    }
+
+    static func evaluate(
+        previous: ChatScrollGeometryMetrics?,
+        current: ChatScrollGeometryMetrics,
+        wasAtBottom: Bool,
+        isUserInteracting: Bool
+    ) -> Decision {
+        if current.isNearBottom {
+            let contentGrew = previous.map { current.contentHeight > $0.contentHeight + 1 } ?? false
+            let needsFollow = contentGrew && !current.isContentShort && !isUserInteracting && current.distanceFromBottom > 2
+            return Decision(isAtBottom: true, shouldFollowBottom: needsFollow, shouldCancelFollow: false)
+        }
+
+        let contentShrank = previous.map { current.contentHeight < $0.contentHeight - 2 } ?? false
+        let scrolledUp = previous.map { current.visibleMinY < $0.visibleMinY - 2 } ?? false
+        if isUserInteracting || (scrolledUp && !contentShrank) {
+            return Decision(isAtBottom: false, shouldFollowBottom: false, shouldCancelFollow: true)
+        }
+
+        let contentGrew = previous.map { current.contentHeight > $0.contentHeight + 1 } ?? false
+        if wasAtBottom {
+            return Decision(isAtBottom: true, shouldFollowBottom: contentGrew, shouldCancelFollow: false)
+        }
+        return Decision(isAtBottom: false, shouldFollowBottom: false, shouldCancelFollow: false)
+    }
+}
+
+/// 仅由底部「回到底部 / 有新内容」悬浮钮订阅的贴底态；
+/// 贴底切换与流式跟底节流都在此收敛，不触发消息行或侧栏重绘。
+@MainActor
+@Observable
+private final class ChatScrollBottomState {
+    private(set) var isAtBottom = true
+    @ObservationIgnored private(set) var isUserInteracting = false
+    @ObservationIgnored private var pendingFollowTask: Task<Void, Never>?
+    @ObservationIgnored private var lastFollowTime: ContinuousClock.Instant?
+
+    private static let followThrottle: Duration = .milliseconds(100)
+
+    func resetForSession(atBottom: Bool) {
+        cancelPendingFollow()
+        isUserInteracting = false
+        lastFollowTime = nil
+        if isAtBottom != atBottom {
+            isAtBottom = atBottom
+        }
+    }
+
+    func setAtBottom(_ value: Bool) {
+        if isAtBottom != value {
+            isAtBottom = value
+        }
+    }
+
+    func setUserInteracting(_ interacting: Bool) {
+        isUserInteracting = interacting
+        if interacting {
+            cancelPendingFollow()
+        }
+    }
+
+    func cancelPendingFollow() {
+        pendingFollowTask?.cancel()
+        pendingFollowTask = nil
+    }
+
+    func scheduleFollowBottom(_ action: @escaping @MainActor () -> Void) {
+        guard isAtBottom, !isUserInteracting else { return }
+        let now = ContinuousClock.now
+        if let last = lastFollowTime, now - last < Self.followThrottle {
+            guard pendingFollowTask == nil else { return }
+            let remaining = Self.followThrottle - (now - last)
+            pendingFollowTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: remaining)
+                guard let self, !Task.isCancelled else { return }
+                self.pendingFollowTask = nil
+                guard self.isAtBottom, !self.isUserInteracting else { return }
+                self.lastFollowTime = ContinuousClock.now
+                action()
+            }
+            return
+        }
+        lastFollowTime = now
+        action()
+    }
+}
+
+/// 仅订阅 `scrollState.isAtBottom` 的轻量悬浮按钮。
+private struct ScrollToBottomOverlayButton: View {
+    let scrollState: ChatScrollBottomState
+    let hasMessages: Bool
+    let isStreaming: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        if !scrollState.isAtBottom && hasMessages {
+            Button(action: onTap) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 12, weight: .semibold))
+                        .accessibilityHidden(true)
+                    if isStreaming {
+                        Text("有新内容")
+                            .font(FachuanType.meta)
+                    }
+                }
+                .foregroundStyle(FachuanColor.foreground)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 30, minHeight: 30)
+                .background(FachuanColor.card, in: Capsule())
+                .overlay(Capsule().stroke(FachuanColor.border, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 2)
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, FachuanSpacing.lg)
+            .padding(.bottom, 12)
+            .accessibilityLabel("回到底部")
+        }
+    }
+}
+
+/// macOS 15+ / iOS 18+ 使用 `onScrollGeometryChange` + `onScrollPhaseChange` 精确识别用户上翻与流式增长；
+/// macOS 14 / iOS 17 回退到尾部字数变化时的节流跟底，同样不动态切换 `defaultScrollAnchor`。
+private struct ChatScrollTrackingModifier: ViewModifier {
+    let key: DraftKey
+    let isCurrent: () -> Bool
+    let isStreaming: Bool
+    let streamTailVersion: Int
+    let readingStore: ReadingAnchorStore
+    let scrollState: ChatScrollBottomState
+    let onFollowBottom: @MainActor () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, newPhase in
+                    scrollState.setUserInteracting(newPhase == .interacting || newPhase == .decelerating)
+                }
+                .onScrollGeometryChange(for: ChatScrollGeometryMetrics.self) { geo in
+                    ChatScrollGeometryMetrics(
+                        contentHeight: (geo.contentSize.height / 4).rounded() * 4,
+                        visibleMinY: (geo.visibleRect.minY / 4).rounded() * 4,
+                        visibleMaxY: (geo.visibleRect.maxY / 4).rounded() * 4,
+                        visibleHeight: (geo.visibleRect.height / 4).rounded() * 4
+                    )
+                } action: { previous, current in
+                    guard isCurrent() else { return }
+                    let decision = ChatScrollFollowPolicy.evaluate(
+                        previous: previous,
+                        current: current,
+                        wasAtBottom: scrollState.isAtBottom,
+                        isUserInteracting: scrollState.isUserInteracting
+                    )
+                    if decision.shouldCancelFollow {
+                        scrollState.cancelPendingFollow()
+                    }
+                    scrollState.setAtBottom(decision.isAtBottom)
+                    readingStore.setAtBottom(decision.isAtBottom, for: key)
+                    if decision.shouldFollowBottom {
+                        scrollState.scheduleFollowBottom(onFollowBottom)
+                    }
+                }
+        } else {
+            content
+                .onChange(of: streamTailVersion) { _, _ in
+                    guard isStreaming, isCurrent(), scrollState.isAtBottom, !scrollState.isUserInteracting else { return }
+                    scrollState.scheduleFollowBottom(onFollowBottom)
+                }
+        }
+    }
+}
+
+/// 将 `SessionListView` 隔在 `Equatable` 值边界之后：
+/// 流式 33ms 更新消息文本时，会话列表、归属、待办/运行集合均未变化，直接跳过 161+ 条侧栏重建。
+private struct EquatableSessionListContainer: View, Equatable {
+    let sessions: [AgentSession]
+    let scopeOptions: [ScopeOption]
+    let currentSessionId: String?
+    let userName: String?
+    let selectedScope: SessionScope
+    let pendingSessionIds: Set<String>
+    let runningSessionIds: Set<String>
+    let accountKey: String?
+    let windowToken: UUID?
+    let usageSummary: UsageSummary?
+    let networkStatus: NetworkStatusModel?
+    let skillsCount: Int
+    let intakeCount: Int
+    let activeSection: SessionSidebarSection
+    let draftSelectionGeneration: UUID?
+    let hasFolderLoader: Bool
+    let hasRename: Bool
+    let hasLogout: Bool
+    let hasRefresh: Bool
+    let hasSettings: Bool
+
+    let onSelect: (String) -> Void
+    let onNewSession: (SessionScope) -> Void
+    let onDelete: (String) -> Void
+    let onRename: ((String, String) -> Void)?
+    let onLogout: (() -> Void)?
+    let onSelectScope: (SessionScope) -> Void
+    let onOpenTaskCenter: () -> Void
+    let onLoadFolder: ((SessionScope, String) async -> FolderEntries)?
+    let onRefresh: (() async -> Void)?
+    let onOpenSettings: (() -> Void)?
+    let onNetworkRecheck: (() -> Void)?
+    let onNetworkDismiss: (() -> Void)?
+    let onOpenSkills: () -> Void
+    let onOpenCommandPaletteHost: (() -> Void)?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessions == rhs.sessions
+            && lhs.scopeOptions == rhs.scopeOptions
+            && lhs.currentSessionId == rhs.currentSessionId
+            && lhs.userName == rhs.userName
+            && lhs.selectedScope == rhs.selectedScope
+            && lhs.pendingSessionIds == rhs.pendingSessionIds
+            && lhs.runningSessionIds == rhs.runningSessionIds
+            && lhs.accountKey == rhs.accountKey
+            && lhs.windowToken == rhs.windowToken
+            && lhs.usageSummary == rhs.usageSummary
+            && lhs.networkStatus == rhs.networkStatus
+            && lhs.skillsCount == rhs.skillsCount
+            && lhs.intakeCount == rhs.intakeCount
+            && lhs.activeSection == rhs.activeSection
+            && lhs.draftSelectionGeneration == rhs.draftSelectionGeneration
+            && lhs.hasFolderLoader == rhs.hasFolderLoader
+            && lhs.hasRename == rhs.hasRename
+            && lhs.hasLogout == rhs.hasLogout
+            && lhs.hasRefresh == rhs.hasRefresh
+            && lhs.hasSettings == rhs.hasSettings
+    }
+
+    var body: some View {
+        SessionListView(
+            sessions: sessions,
+            scopeOptions: scopeOptions,
+            currentSessionId: currentSessionId,
+            userName: userName,
+            selectedScope: selectedScope,
+            onSelect: onSelect,
+            onNewSession: onNewSession,
+            onDelete: onDelete,
+            onRename: onRename,
+            onLogout: onLogout,
+            onSelectScope: onSelectScope,
+            pendingSessionIds: pendingSessionIds,
+            runningSessionIds: runningSessionIds,
+            onOpenTaskCenter: onOpenTaskCenter,
+            onLoadFolder: onLoadFolder,
+            accountKey: accountKey,
+            windowToken: windowToken,
+            usageSummary: usageSummary,
+            onRefresh: onRefresh,
+            onOpenSettings: onOpenSettings,
+            networkStatus: networkStatus,
+            onNetworkRecheck: onNetworkRecheck,
+            onNetworkDismiss: onNetworkDismiss,
+            skillsCount: skillsCount,
+            onOpenSkills: onOpenSkills,
+            intakeCount: intakeCount,
+            activeSection: activeSection,
+            onOpenCommandPaletteHost: onOpenCommandPaletteHost
+        )
     }
 }

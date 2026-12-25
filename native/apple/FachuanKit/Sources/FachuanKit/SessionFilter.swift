@@ -606,7 +606,7 @@ public enum SessionFilter {
 
     /// 高性能零分配 ISO-8601 时间戳解析（避免每条会话反复构造 ISO8601DateFormatter / DateFormatter 造成主线程卡顿）。
     /// 支持 `YYYY-MM-DD[T ]HH:MM:SS[.frac][Z|±HH[:]MM]`，极少数非标准格式再回退系统解析器。
-    static func parseTimestamp(_ raw: String) -> Date? {
+    public static func parseTimestamp(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if let fast = parseISO8601Fast(trimmed) {

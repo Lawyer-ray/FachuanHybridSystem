@@ -106,23 +106,9 @@ public func fachuanShortDate(
 ) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    var date = iso.date(from: trimmed)
-    if date == nil {
-        iso.formatOptions = [.withInternetDateTime]
-        date = iso.date(from: trimmed)
+    guard let date = SessionFilter.parseTimestamp(trimmed) else {
+        return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed
     }
-    if date == nil {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
-            formatter.dateFormat = format
-            if let parsed = formatter.date(from: trimmed) { date = parsed; break }
-        }
-    }
-    guard let date else { return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed }
     var calendar = Calendar.current
     calendar.timeZone = timeZone
     let style = fachuanDateFormatStyle(locale: locale, timeZone: timeZone)
