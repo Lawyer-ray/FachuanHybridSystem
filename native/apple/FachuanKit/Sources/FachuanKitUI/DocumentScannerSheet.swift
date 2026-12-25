@@ -36,30 +36,37 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
 
     public func updateUIViewController(_ uiViewController: VNDocumentCameraViewController, context: Context) {}
 
+    @MainActor
     public final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
         private let parent: DocumentScannerSheet
 
         init(_ parent: DocumentScannerSheet) { self.parent = parent }
 
-        public func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
-            parent.onCancel()
+        nonisolated public func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            MainActor.assumeIsolated {
+                parent.onCancel()
+            }
         }
 
-        public func documentCameraViewController(
+        nonisolated public func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFailWithError error: Error
         ) {
             FachuanLog.record(.document_scanner_failed, level: .warning)
-            parent.onError("文档扫描失败：\(error.localizedDescription)")
+            MainActor.assumeIsolated {
+                parent.onError("文档扫描失败：\(error.localizedDescription)")
+            }
         }
 
-        public func documentCameraViewController(
+        nonisolated public func documentCameraViewController(
             _ controller: VNDocumentCameraViewController,
             didFinishWith scan: VNDocumentCameraScan
         ) {
             let pageCount = scan.pageCount
             guard pageCount > 0 else {
-                parent.onCancel()
+                MainActor.assumeIsolated {
+                    parent.onCancel()
+                }
                 return
             }
 
@@ -72,7 +79,9 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
             }
 
             guard let data = pdf.dataRepresentation(), !data.isEmpty else {
-                parent.onError("无法生成扫描件 PDF，请重试。")
+                MainActor.assumeIsolated {
+                    parent.onError("无法生成扫描件 PDF，请重试。")
+                }
                 return
             }
 
@@ -84,7 +93,9 @@ public struct DocumentScannerSheet: UIViewControllerRepresentable {
                 "pages": "\(pageCount)",
                 "bytes": "\(data.count)"
             ])
-            parent.onScanned(attachment)
+            MainActor.assumeIsolated {
+                parent.onScanned(attachment)
+            }
         }
     }
 }
