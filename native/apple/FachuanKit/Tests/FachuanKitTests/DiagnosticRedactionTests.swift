@@ -3,7 +3,7 @@ import XCTest
 
 final class DiagnosticRedactionTests: XCTestCase {
     func testRegistryIsClosedAndAllKeysAreValidIdentifiers() {
-        XCTAssertEqual(DiagnosticEvent.allCases.count, 47)
+        XCTAssertEqual(DiagnosticEvent.allCases.count, 49)
         for event in DiagnosticEvent.allCases {
             for key in event.spec.keys.keys {
                 XCTAssertTrue(DiagnosticSchema.isValidKeyName(key), "\(event.rawValue) 的键 \(key) 不合规")
@@ -71,6 +71,11 @@ final class DiagnosticRedactionTests: XCTestCase {
             DiagnosticRedaction.sanitize(["result": "cancelled"], for: .biometric_unlock_failed).metadata["result"],
             "cancelled"
         )
+        XCTAssertEqual(
+            DiagnosticRedaction.sanitize(["error_code": "-43"], for: .file_promise_write_failed).metadata,
+            ["error_code": "-43"]
+        )
+        XCTAssertTrue(DiagnosticEvent.file_promise_missing_snapshot.spec.keys.isEmpty)
     }
 
     /// W25-01：Spotlight 隐私事件必须在封闭注册表里，且 index 事件只保留白名单键 `count`。

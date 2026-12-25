@@ -15,7 +15,15 @@ private actor FixtureAuth: AppAuthentication {
     var isPaused: Bool { paused != nil }
     private var restoreCalls = 0
     private var loginCalls = 0
-    var calls: (restore: Int, login: Int) { (restoreCalls, loginCalls) }
+    private var registerCalls = 0
+    /// 下一次 register 的响应；未设时返回「首位用户已激活」。
+    private var nextRegisterResponse: RegisterResponse?
+    /// 下一次 register 的抛错；优先于响应。
+    private var nextRegisterError: FachuanAPIError?
+    var calls: (restore: Int, login: Int, register: Int) { (restoreCalls, loginCalls, registerCalls) }
+    var lastRegisterInput: (username: String, password: String, realName: String?, phone: String?)?
+    func setNextRegisterResponse(_ response: RegisterResponse?) { nextRegisterResponse = response }
+    func failNextRegister(_ error: FachuanAPIError?) { nextRegisterError = error }
     func pauseNextRestore() { hold = true }
     func failNextRestore() { unavailable = true }
     func release() { paused?.resume(); paused = nil }
@@ -33,6 +41,22 @@ private actor FixtureAuth: AppAuthentication {
         loginCalls += 1
         save(tokens: TokenPair(access: username, refresh: UUID().uuidString))
         return user(username)
+    }
+    func register(
+        username: String,
+        password: String,
+        realName: String?,
+        phone: String?
+    ) throws -> RegisterResponse {
+        registerCalls += 1
+        lastRegisterInput = (username, password, realName, phone)
+        if let error = nextRegisterError {
+            nextRegisterError = nil
+            throw error
+        }
+        let response = nextRegisterResponse ?? RegisterResponse(success: true)
+        nextRegisterResponse = nil
+        return response
     }
     func restoreSession() async -> LawyerUser? {
         restoreCalls += 1
@@ -138,11 +162,67 @@ private final class FirstSendTransport: URLProtocol, @unchecked Sendable {
     }
 }
 
+/// 端到端真窗口发送测试传输：首发创建会话 + 两轮真实 SSE 流式回话。
+private final class LiveChatRoundTripTransport: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var messageTurns = 0
+    nonisolated(unsafe) private static var sessionCreated = false
+    static func reset() {
+        lock.withLock {
+            messageTurns = 0
+            sessionCreated = false
+        }
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let url = request.url, url.host == "e2e.test" else {
+            XCTFail("端到端测试不得访问外部地址")
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let sessionJSON = #"{"session_id":"live-1","title":"实测会话","origin":"chat","agent_kind":"pi","status":"active","llm_model":"kimi-2.6","created_at":"2026-12-24T11:30:00Z","updated_at":"2026-12-24T11:30:00Z"}"#
+        let body: String
+        var mime = "application/json"
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/api/v1/agent/sessions"):
+            let created = Self.lock.withLock { Self.sessionCreated }
+            body = created ? "[\(sessionJSON)]" : "[]"
+        case ("GET", "/api/v1/agent/backends"):
+            body = #"[{"kind":"pi","label":"Pydantic AI","description":"默认","available":true,"reason":"","models":["kimi-2.6"],"default_model":"kimi-2.6","thinking_levels":["off","low","high"]}]"#
+        case ("GET", "/api/v1/contracts/contracts"): body = #"{"items":[]}"#
+        case ("GET", "/api/v1/cases/cases"): body = "[]"
+        case ("GET", _): body = "[]"
+        case ("POST", "/api/v1/agent/sessions"):
+            Self.lock.withLock { Self.sessionCreated = true }
+            body = sessionJSON
+        case ("POST", "/api/v1/agent/sessions/live-1/messages"):
+            let turn = Self.lock.withLock { () -> Int in
+                Self.messageTurns += 1
+                return Self.messageTurns
+            }
+            mime = "text/event-stream"
+            let reply = turn == 1 ? "收到，这是第一轮回复" : "收到，这是第二轮回复"
+            let msgID = 100 + turn
+            body = "data: {\"type\":\"delta\",\"content\":\"\(reply)\"}\n\ndata: {\"type\":\"done\",\"session_id\":\"live-1\",\"message_id\":\(msgID),\"finish_reason\":\"ok\"}\n\n"
+        default:
+            body = "{}"
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": mime])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 @MainActor
 final class BotAssemblyTests: XCTestCase {
     private let directory = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
     private let key = SymmetricKey(size: .bits256)
     private let auth = FixtureAuth()
+    /// 单测用注册口令（仅测试样本，非真实凭据）。
+    private let samplePassword = "sample-passwd" // pragma: allowlist secret
 
     private func model(host: String = "h1.test", notificationsEnabled: Bool = false,
                        sink: (any AppNotificationSink)? = nil) -> AppModel {
@@ -154,7 +234,11 @@ final class BotAssemblyTests: XCTestCase {
             "FACHUAN_API_BASE_URL": "https://\(host)/api/v1", "FACHUAN_WEB_URL": "https://\(host)",
         ])
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [host == "first.test" ? FirstSendTransport.self : FixtureTransport.self]
+        switch host {
+        case "first.test": config.protocolClasses = [FirstSendTransport.self]
+        case "e2e.test": config.protocolClasses = [LiveChatRoundTripTransport.self]
+        default: config.protocolClasses = [FixtureTransport.self]
+        }
         return AppModel(settings: settings, session: URLSession(configuration: config), auth: auth,
                         draftStorage: { [directory, key] in
             ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
@@ -752,6 +836,122 @@ final class BotAssemblyTests: XCTestCase {
         await app.logout()
     }
 
+    // MARK: - 注册（POST /organization/register）
+
+    func testRegisterPendingApprovalStopsAtOutcomeWithoutLogin() async {
+        await auth.setNextRegisterResponse(RegisterResponse(
+            success: true,
+            user: LawyerUser(username: "newlawyer", isAdmin: false, isActive: false),
+            requiresApproval: true,
+            setupInProgress: false,
+            message: "注册成功，请等待管理员审批后登录"
+        ))
+        let app = model()
+        await app.register(username: "  newlawyer ", password: samplePassword, realName: " ", phone: "13800000000")
+
+        XCTAssertNil(app.registerError)
+        XCTAssertEqual(app.registrationOutcome?.isPendingApproval, true)
+        XCTAssertEqual(app.registrationOutcome?.message, "注册成功，请等待管理员审批后登录")
+        XCTAssertNil(app.user, "待审批账号不得建立会话")
+        XCTAssertFalse(app.isRegistering)
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 1)
+        XCTAssertEqual(calls.login, 0, "待审批用户不应尝试登录")
+        let input = await auth.lastRegisterInput
+        XCTAssertEqual(input?.username, "newlawyer")
+        XCTAssertEqual(input?.password, samplePassword)
+        XCTAssertNil(input?.realName, "仅空白的选填字段应传 nil")
+        XCTAssertEqual(input?.phone, "13800000000") // privacy-allow
+    }
+
+    func testRegisterFirstUserLogsInAndClearsOutcomeOnSuccess() async {
+        await auth.setNextRegisterResponse(RegisterResponse(
+            success: true,
+            user: LawyerUser(username: "firstuser", isAdmin: true, isActive: true),
+            requiresApproval: false,
+            setupInProgress: true,
+            message: "注册成功，系统正在初始化..."
+        ))
+        let app = model()
+        await app.register(username: "firstuser", password: samplePassword)
+        _ = try? await ready(app)
+
+        XCTAssertNil(app.registrationOutcome, "自动登录成功直接进系统，不停在结果页")
+        XCTAssertNil(app.registerError)
+        XCTAssertNil(app.loginError)
+        XCTAssertNotNil(app.user)
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 1)
+        XCTAssertEqual(calls.login, 1, "首位用户注册后应走同一登录链路")
+        await app.logout()
+    }
+
+    func testRegisterValidatesInputsBeforeCallingBackend() async {
+        let app = model()
+        await app.register(username: "ab", password: samplePassword)
+        XCTAssertEqual(app.registerError, "用户名至少 3 个字符")
+        await app.register(username: "lawyer", password: "short") // pragma: allowlist secret
+        XCTAssertEqual(app.registerError, "密码至少 8 位")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 0)
+    }
+
+    func testRegisterBusinessFailureShowsServerMessage() async {
+        await auth.setNextRegisterResponse(RegisterResponse(success: false, message: "注册信息无效或用户名已存在"))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "注册信息无效或用户名已存在")
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertFalse(app.isRegistering)
+    }
+
+    func testRegisterNetworkFailureMapsToReadableMessage() async {
+        await auth.failNextRegister(.http(status: 429, body: #"{"message":"请求过于频繁,请 17 秒后重试"}"#))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "请求过于频繁,请 17 秒后重试")
+        XCTAssertFalse(app.isRegistering)
+    }
+
+    func testRegisterFailClosedWithoutAPIURL() async {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let settings = SettingsStore(defaults: defaults, environment: [
+            "FACHUAN_API_BASE_URL": "ftp://bad.example.test/api/v1",
+            "FACHUAN_WEB_URL": "https://h1.test",
+        ])
+        let app = AppModel(
+            settings: settings,
+            session: URLSession(configuration: .ephemeral),
+            auth: auth,
+            draftStorage: { [directory, key] in
+                ProtectedDraftStorage(directory: directory, keyProvider: { _, _ in key })
+            },
+            cacheStore: EncryptedSQLiteCacheStore(
+                directory: directory.appending(path: "cache", directoryHint: .isDirectory),
+                keyProvider: { [key] _, _ in key }
+            )
+        )
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertEqual(app.registerError, "服务器地址配置无效，无法注册。请在设置中修正 API 地址后重新启动应用。")
+        let calls = await auth.calls
+        XCTAssertEqual(calls.register, 0, "fail-closed 启动不得发起注册请求")
+    }
+
+    func testLeaveRegistrationClearsOutcomeAndError() async {
+        await auth.setNextRegisterResponse(RegisterResponse(success: true, requiresApproval: true, message: "等审批"))
+        let app = model()
+        await app.register(username: "lawyer", password: samplePassword)
+        XCTAssertNotNil(app.registrationOutcome)
+        app.beginRegistration()
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertNil(app.registerError)
+        await app.register(username: "lawyer", password: samplePassword)
+        app.leaveRegistration()
+        XCTAssertNil(app.registrationOutcome)
+        XCTAssertNil(app.registerError)
+        XCTAssertFalse(app.isRegistering)
+    }
+
     func testInvalidStartupConfigurationIsFailClosedWithoutAuthOrNetwork() async {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let settings = SettingsStore(defaults: defaults, environment: [
@@ -780,5 +980,95 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertEqual(calls.restore, 0, "fail-closed 启动不得读取钥匙串/恢复会话")
         XCTAssertEqual(calls.login, 0, "fail-closed 启动不得发起登录请求")
         XCTAssertNil(app.makeSecondaryWindowStore())
+    }
+
+    func testMacWindowLiveComposerTypesAndReceivesStreamingReplyFromHomeAndFollowUp() async throws {
+        _ = NSApplication.shared
+        LiveChatRoundTripTransport.reset()
+        let app = model(host: "e2e.test")
+        await app.login(username: "1", password: "")
+        try await waitFor { app.store?.isScopeConfirmed == true }
+        let store = try XCTUnwrap(app.store)
+        XCTAssertTrue(store.messages.isEmpty, "首页应为空态")
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1280, height: 860),
+            styleMask: [.titled, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentViewController = NSHostingController(rootView: BotTabView(model: app, onWebLogin: {}))
+        let content = try XCTUnwrap(window.contentView)
+
+        func findTextView(in view: NSView) -> NSTextView? {
+            if let tv = view as? NSTextView, tv.isEditable { return tv }
+            for subview in view.subviews {
+                if let found = findTextView(in: subview) { return found }
+            }
+            return nil
+        }
+
+        // 1) 首页居中态找到真实 NSTextView，验证默认开启后端最高思考强度，输入文字并用裸回车发送
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return findTextView(in: content) != nil
+        }
+        try await waitFor { !store.backends.isEmpty }
+        XCTAssertEqual(store.selectedThinkingLevel, "high", "加载后端后应默认启用当前支持的最高思考档位")
+
+        let homeEditor = try XCTUnwrap(findTextView(in: content))
+        homeEditor.insertText("你好，请核对第一轮", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(store.draft.text, "你好，请核对第一轮")
+        // 给 SwiftUI 一个 runloop tick 刷新 Binding；同时在真实点击/按键前验证按钮已解锁
+        try await Task.sleep(for: .milliseconds(50))
+
+        let plainReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        homeEditor.keyDown(with: plainReturn)
+
+        do {
+            try await waitFor {
+                store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第一轮回复" }
+            }
+        } catch {
+            XCTFail("第一轮未收到回复: session=\(store.currentSessionId ?? "nil") err=\(store.errorMessage ?? "nil") draft=\(store.draft.text) msgs=\(store.messages.map { "\($0.role.rawValue):\($0.content):s=\($0.streaming)" })")
+            throw error
+        }
+        XCTAssertEqual(store.currentSessionId, "live-1")
+        XCTAssertTrue(store.draft.text.isEmpty, "首轮发送后草稿应清空")
+
+        // 2) 从首页切换到活跃消息页后，再次在真实 NSTextView 输入并发送第二轮追问
+        try await waitFor {
+            content.layoutSubtreeIfNeeded()
+            return findTextView(in: content) != nil
+        }
+        let chatEditor = try XCTUnwrap(findTextView(in: content))
+        chatEditor.insertText("继续核对第二轮", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(store.draft.text, "继续核对第二轮")
+        try await Task.sleep(for: .milliseconds(50))
+        chatEditor.keyDown(with: plainReturn)
+
+        do {
+            try await waitFor {
+                store.messages.contains { $0.role == .assistant && !$0.streaming && $0.content == "收到，这是第二轮回复" }
+            }
+        } catch {
+            XCTFail("第二轮未收到回复: session=\(store.currentSessionId ?? "nil") err=\(store.errorMessage ?? "nil") draft=\(store.draft.text) msgs=\(store.messages.map { "\($0.role.rawValue):\($0.content):s=\($0.streaming)" })")
+            throw error
+        }
+        XCTAssertEqual(store.messages.filter { $0.role == .assistant }.count, 2)
+        await app.logout()
     }
 }

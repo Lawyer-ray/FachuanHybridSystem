@@ -121,6 +121,8 @@ public protocol CopilotAPI: Sendable {
     func cancelTask(sessionId: String) async throws -> TaskCancelReceipt
     func fetchSkills() async throws -> [SkillOut]
     func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt
+    func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut
+    func deleteSkill(key: String) async throws
     func fetchUsage(days: Int) async throws -> UsageSummary
     func fetchFolderEntries(scope: SessionScope, subpath: String) async throws -> FolderEntries
     func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile
@@ -170,6 +172,14 @@ public extension CopilotAPI {
     }
 
     func toggleSkill(key: String, enabled: Bool) async throws -> SkillToggleReceipt {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func createSkill(_ payload: SkillCreateRequest) async throws -> SkillOut {
+        throw FachuanAPIError.network("未实现")
+    }
+
+    func deleteSkill(key: String) async throws {
         throw FachuanAPIError.network("未实现")
     }
 

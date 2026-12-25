@@ -20,6 +20,12 @@ export type User = Pick<components['schemas']['LawyerOut'], 'id' | 'username' | 
  *  生成物 schema 名随后端密码绑定改造更新：现为 PasswordBoundTokenObtainPairInputSchema */
 export type LoginRequest = components['schemas']['PasswordBoundTokenObtainPairInputSchema']
 
+/** 注册入参（POST /organization/register 的 requestBody，生成物 RegisterIn） */
+export type RegisterRequest = components['schemas']['RegisterIn']
+
+/** 注册响应（POST /organization/register，生成物 RegisterOut） */
+export type RegisterResponse = components['schemas']['RegisterOut']
+
 /** 已启用的社交登录方式（GET /social/providers 的行，生成物 ProviderOut）。
  *  client_config 是渲染所需公开信息（app_id / authorize_url / 二维码尺寸等，
  *  生成物按 dict 收成字符串索引签名），不含密钥；provider-catalog 里为 null

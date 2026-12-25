@@ -9,6 +9,7 @@ import SwiftUI
 struct ComposerScopePlaceholder: View {
     /// `true` = 正在确认归属（历史加载中）；`false` = 确认失败 / 归属变化后的受阻态。
     let isPending: Bool
+    var showsDisclaimerFooter: Bool = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 首 150ms 不脉冲：本地缓存命中或快速切会话时避免闪一下。
@@ -33,26 +34,24 @@ struct ComposerScopePlaceholder: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ghostInputRow
-            statusRow
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                ghostInputRow
+                statusRow
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fachuanFloatingCard(cornerRadius: FachuanRadius.panel)
+
+            // 与 ComposerDisclaimerFooter 等高占位，切到 ComposerView 时零高度跳动
+            if showsDisclaimerFooter {
+                ComposerDisclaimerFooter(bgMode: false, outputTokens: 0, inputTokens: 0)
+            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            FachuanColor.card,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.panel)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.panel)
-                .stroke(FachuanColor.border, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.04), radius: 4, x: 0, y: 2)
         .frame(maxWidth: 780)
         .frame(maxWidth: .infinity)
         .padding(.horizontal, FachuanSpacing.lg)
-        .padding(.vertical, FachuanSpacing.md)
+        .padding(.top, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
+        .padding(.bottom, showsDisclaimerFooter ? FachuanSpacing.sm : 0)
         .task(id: PulseKey(pending: isPending, reduceMotion: reduceMotion)) {
             pulsing = false
             guard isPending, !reduceMotion else { return }
@@ -67,38 +66,49 @@ struct ComposerScopePlaceholder: View {
         }
     }
 
-    // MARK: - 同布局骨架（高度对齐 `ComposerView` 空稿：输入行 22 + 竖直内边距 4×2；底栏 28）
+    // MARK: - 同布局骨架（高度对齐新版 `ComposerView` 空稿：输入区 36 + 顶 10 / 底 6；底栏 30 + 顶 2 / 底 8）
 
     private var ghostInputRow: some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
+        RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
             .fill(FachuanColor.muted)
-            .frame(width: 220, height: 12)
-            .frame(height: 22, alignment: .leading)
-            .padding(.horizontal, 2)
-            .padding(.vertical, 4)
+            .frame(width: 240, height: 13)
+            .padding(.top, 2)
+            .frame(height: 36, alignment: .topLeading)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
             .opacity(ghostOpacity)
             .accessibilityHidden(true)
     }
 
     private var statusRow: some View {
-        HStack(spacing: FachuanSpacing.xs) {
+        HStack(spacing: 4) {
             ghostPill(width: 28, height: 28)
             ghostPill(width: 28, height: 28)
-            ghostPill(width: 64, height: 24)
+            ghostPill(width: 28, height: 28)
             Spacer(minLength: 0)
             Label(statusText, systemImage: statusSymbol)
-                .font(FachuanType.meta)
+                .fachuanFont(.meta)
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .lineLimit(1)
                 .layoutPriority(1)
                 .accessibilityLabel(statusText)
                 .accessibilityIdentifier("bot.composer.scopeStatus")
+            Circle()
+                .fill(FachuanColor.muted)
+                .frame(width: 30, height: 30)
+                .padding(.leading, 4)
+                .opacity(ghostOpacity)
+                .accessibilityHidden(true)
         }
-        .frame(height: 28)
+        .frame(minHeight: 30)
+        .padding(.horizontal, 10)
+        .padding(.top, 2)
+        .padding(.bottom, 8)
     }
 
     private func ghostPill(width: CGFloat, height: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: min(height / 2, FachuanRadius.ctl), style: .continuous)
+        RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
             .fill(FachuanColor.muted)
             .frame(width: width, height: height)
             .opacity(ghostOpacity)

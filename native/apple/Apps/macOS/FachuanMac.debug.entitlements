@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<!-- Sparkle 2 沙盒模式：只启用 Installer Launcher/Status XPC，不启用 Downloader XPC（本 App 已有 network.client）。 -->
+	<key>com.apple.security.temporary-exception.mach-lookup.global-name</key>
+	<array>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spks</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER)-spki</string>
+	</array>
+	<!-- 仅 Debug：Apple Development 签名 + 自动 provision profile 下启用 Data Protection Keychain，
+	     避免旧版 login keychain 的 cdhash ACL 在每次重编译后弹密码框。Release 由 Developer ID 直发，
+	     不带此 entitlement（无 profile 会签署失败），仍写旧 login 区，但 Developer ID 的设计要求（DR）
+	     跨版本稳定，不会每次重编译都触发授权。 -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)top.xlaw.fachuan.mac</string>
+	</array>
+</dict>
+</plist>

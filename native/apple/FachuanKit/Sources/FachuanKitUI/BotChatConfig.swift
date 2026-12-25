@@ -131,6 +131,8 @@ public struct BotConversationSlice {
     public var onMentionQuery: ((String) async -> [MentionCandidate])?
     public var onManageSkills: (() -> Void)?
     public var onToggleSkill: ((String, Bool) -> Void)?
+    public var onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)?
+    public var onDeleteSkill: ((String) async throws -> Void)?
     public var onDismissError: (() -> Void)?
     public var onRetry: ((UUID) -> Void)?
     public var onLoadOlder: (() -> Void)?
@@ -146,6 +148,10 @@ public struct BotConversationSlice {
     public var onCancelQuoteReplacement: (() -> Void)?
     public var onCrossDeviceRecheck: (() -> Void)?
     public var onCrossDeviceDismiss: (() -> Void)?
+    /// 单条活跃流式气泡的叶子文本缓冲查询器：仅正在生成的 `MessageRow` 订阅，外层大视图保持 0Hz 刷新。
+    public var liveStreamBuffer: ((String) -> StreamingMessageBuffer?)?
+    /// 滚动交互活跃态变更回调：用户触控板/滚轮滑动时暂缓把流式增量发布到 UI，停滚立刻补齐。
+    public var onScrollInteractionChange: ((Bool) -> Void)?
 
     public init(
         messages: [CopilotMessage],
@@ -201,6 +207,8 @@ public struct BotConversationSlice {
         onMentionQuery: ((String) async -> [MentionCandidate])? = nil,
         onManageSkills: (() -> Void)? = nil,
         onToggleSkill: ((String, Bool) -> Void)? = nil,
+        onCreateSkill: ((SkillCreateRequest) async throws -> SkillOut)? = nil,
+        onDeleteSkill: ((String) async throws -> Void)? = nil,
         onDismissError: (() -> Void)? = nil,
         onRetry: ((UUID) -> Void)? = nil,
         onLoadOlder: (() -> Void)? = nil,
@@ -214,7 +222,9 @@ public struct BotConversationSlice {
         onConfirmQuoteReplacement: (() -> Void)? = nil,
         onCancelQuoteReplacement: (() -> Void)? = nil,
         onCrossDeviceRecheck: (() -> Void)? = nil,
-        onCrossDeviceDismiss: (() -> Void)? = nil
+        onCrossDeviceDismiss: (() -> Void)? = nil,
+        liveStreamBuffer: ((String) -> StreamingMessageBuffer?)? = nil,
+        onScrollInteractionChange: ((Bool) -> Void)? = nil
     ) {
         self.messages = messages
         self.isStreaming = isStreaming
@@ -269,6 +279,8 @@ public struct BotConversationSlice {
         self.onMentionQuery = onMentionQuery
         self.onManageSkills = onManageSkills
         self.onToggleSkill = onToggleSkill
+        self.onCreateSkill = onCreateSkill
+        self.onDeleteSkill = onDeleteSkill
         self.onDismissError = onDismissError
         self.onRetry = onRetry
         self.onLoadOlder = onLoadOlder
@@ -283,6 +295,8 @@ public struct BotConversationSlice {
         self.onCancelQuoteReplacement = onCancelQuoteReplacement
         self.onCrossDeviceRecheck = onCrossDeviceRecheck
         self.onCrossDeviceDismiss = onCrossDeviceDismiss
+        self.liveStreamBuffer = liveStreamBuffer
+        self.onScrollInteractionChange = onScrollInteractionChange
     }
 }
 

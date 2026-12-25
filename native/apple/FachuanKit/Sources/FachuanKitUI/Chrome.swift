@@ -106,23 +106,9 @@ public func fachuanShortDate(
 ) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
-    let iso = ISO8601DateFormatter()
-    iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    var date = iso.date(from: trimmed)
-    if date == nil {
-        iso.formatOptions = [.withInternetDateTime]
-        date = iso.date(from: trimmed)
+    guard let date = SessionFilter.parseTimestamp(trimmed) else {
+        return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed
     }
-    if date == nil {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss"] {
-            formatter.dateFormat = format
-            if let parsed = formatter.date(from: trimmed) { date = parsed; break }
-        }
-    }
-    guard let date else { return trimmed.count > 16 ? String(trimmed.prefix(16)) : trimmed }
     var calendar = Calendar.current
     calendar.timeZone = timeZone
     let style = fachuanDateFormatStyle(locale: locale, timeZone: timeZone)
@@ -171,10 +157,43 @@ public func fachuanAbsoluteDate(_ raw: String, timeZone: TimeZone = .current) ->
     return formatter.string(from: Date(timeIntervalSince1970: epoch))
 }
 
+/// 分钟级时刻字符串缓存：避免消息列表滚动/重绘时每行重复构造 `Date.FormatStyle` 与调用 ICU 格式化。
+private final class FachuanClockCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let minuteBucket: Int64
+        let localeID: String
+        let timeZoneID: String
+    }
+
+    static let shared = FachuanClockCache()
+    private let lock = NSLock()
+    private var storage: [Key: String] = [:]
+
+    func format(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
+        let bucket = Int64(floor(date.timeIntervalSince1970 / 60.0))
+        let key = Key(minuteBucket: bucket, localeID: locale.identifier, timeZoneID: timeZone.identifier)
+        lock.lock()
+        if let cached = storage[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let rendered = date.formatted(fachuanDateFormatStyle(locale: locale, timeZone: timeZone).hour().minute())
+        lock.lock()
+        if storage.count >= 512 {
+            storage.removeAll(keepingCapacity: true)
+        }
+        storage[key] = rendered
+        lock.unlock()
+        return rendered
+    }
+}
+
 /// 时刻（时:分）——消息气泡下的时间戳；12/24 小时制由 locale 决定。
 public func fachuanClock(_ date: Date?, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
     guard let date else { return "" }
-    return date.formatted(fachuanDateFormatStyle(locale: locale, timeZone: timeZone).hour().minute())
+    return FachuanClockCache.shared.format(date, locale: locale, timeZone: timeZone)
 }
 
 /// 空的 `Date.FormatStyle` 基座：只保留 locale / 日历 / 时区，由调用点按需追加年/月/日/时/分符号。
@@ -259,4 +278,90 @@ public func fachuanDraftSaveName(documentKey: String?, draftRevision: Int) -> St
         base = "候选稿-v\(max(1, draftRevision)).\(ext)"
     }
     return base
+}
+
+/// 空态时间感知问候语拆分版：前半句克制常规字重、称呼部分半粗体微强调，呈现柔和的桌面编辑感。
+public func fachuanGreetingParts(
+    userName: String?,
+    now: Date = Date(),
+    calendar: Calendar = .current
+) -> (lead: String, highlight: String?) {
+    let hour = calendar.component(.hour, from: now)
+    let period: String
+    switch hour {
+    case 5..<9: period = "晨光初起"
+    case 9..<12: period = "上午过半"
+    case 12..<14: period = "午间小憩"
+    case 14..<18: period = "下午过半"
+    case 18..<23: period = "夜幕降临"
+    default: period = "夜深了"
+    }
+
+    let trimmed = (userName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else {
+        return ("\(period)，接下来先忙哪一件？", nil)
+    }
+    let addressee = fachuanLawyerAddressee(from: trimmed)
+    if hour >= 23 || hour < 5 {
+        return ("\(period)，辛苦了，", addressee)
+    }
+    return ("\(period)，接下来先忙哪一件，", "\(addressee)？")
+}
+
+/// 空态时间感知问候语（优先基于 `LawyerUser.realName` 生成自然称呼，无中文实名时保持克制称谓）。
+public func fachuanGreeting(
+    userName: String?,
+    now: Date = Date(),
+    calendar: Calendar = .current
+) -> String {
+    let parts = fachuanGreetingParts(userName: userName, now: now, calendar: calendar)
+    return parts.lead + (parts.highlight ?? "")
+}
+
+/// 从姓名/用户名生成得体称呼：2–4 字纯中文姓名取姓氏 +「律师」（兼容常见复姓与已带「律师」后缀）；其他保留原名。
+public func fachuanLawyerAddressee(from rawName: String) -> String {
+    let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "律师" }
+    if trimmed.hasSuffix("律师") { return trimmed }
+    let isPureCJK = trimmed.unicodeScalars.allSatisfy { scalar in
+        (0x4E00...0x9FFF).contains(scalar.value)
+    }
+    guard isPureCJK, trimmed.count >= 2, trimmed.count <= 4 else {
+        return trimmed
+    }
+    let compoundSurnames: Set<String> = [
+        "欧阳", "太史", "端木", "上官", "司马", "东方", "独孤", "南宫",
+        "万俟", "闻人", "夏侯", "诸葛", "尉迟", "公羊", "赫连", "澹台",
+        "皇甫", "宗政", "濮阳", "公冶", "太叔", "申屠", "公孙", "慕容",
+        "仲孙", "钟离", "长孙", "宇文", "司徒", "鲜于", "司空", "闾丘",
+        "子车", "亓官", "司寇", "巫马", "公西", "颛孙", "壤驷", "公良",
+        "漆雕", "乐正", "宰父", "谷梁", "拓跋", "夹谷", "轩辕", "令狐",
+        "段干", "百里", "呼延", "东郭", "南门", "羊舌", "微生", "公户",
+        "公玉", "公仪", "梁丘", "公仲", "公上", "公门", "公山", "公坚",
+        "左丘", "公伯", "西门", "公祖", "第五", "公乘", "贯丘", "公皙",
+        "南荣", "东里", "东宫", "仲长", "子书", "子桑", "即墨", "达奚", "褚师",
+    ]
+    if trimmed.count >= 3 {
+        let prefix2 = String(trimmed.prefix(2))
+        if compoundSurnames.contains(prefix2) {
+            return "\(prefix2)律师"
+        }
+    }
+    return "\(trimmed.prefix(1))律师"
+}
+
+/// 易读文件体积格式（替代原始字节数 `102400 B`）。
+public func fachuanFileSize(_ bytes: Int) -> String {
+    guard bytes > 0 else { return "0 B" }
+    if bytes < 1024 { return "\(bytes) B" }
+    let kb = Double(bytes) / 1024.0
+    if kb < 1024 {
+        return kb < 10 ? String(format: "%.1f KB", kb) : "\(Int(kb.rounded())) KB"
+    }
+    let mb = kb / 1024.0
+    if mb < 1024 {
+        return mb < 10 ? String(format: "%.1f MB", mb) : "\(Int(mb.rounded())) MB"
+    }
+    let gb = mb / 1024.0
+    return String(format: "%.2f GB", gb)
 }

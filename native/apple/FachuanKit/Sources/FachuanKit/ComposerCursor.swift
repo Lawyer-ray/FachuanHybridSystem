@@ -37,6 +37,7 @@ public struct ComposerEdit: Equatable, Sendable {
 /// 原生按键的抽象；IME 合成态优先级高于所有菜单/提交快捷键（PIT-006）。
 public enum ComposerKey: Equatable, Sendable {
     case returnKey
+    case shiftReturn
     case commandReturn
     case upArrow
     case downArrow
@@ -188,14 +189,15 @@ public enum ComposerCursor {
         return "\(token.start):\(token.query)"
     }
 
-    /// PIT-006 的唯一键盘裁决点：
+    /// PIT-006 键盘裁决：
     /// 1. 合成态（markedText）期间全部交还输入法，Enter 只确认候选、绝不发送；
-    /// 2. ⌘↩ 一次提交；
-    /// 3. 菜单打开时上下键移动、Enter 选中、Esc 先关菜单；
-    /// 4. 普通 Enter 换行；Esc 在没有菜单时不触发停止。
+    /// 2. 菜单打开时上下键移动、Enter 选中、Esc 先关菜单；
+    /// 3. Shift/Option+Enter 换行；
+    /// 4. 普通 Enter 与 ⌘↩ 均提交发送；Esc 在没有菜单时不触发停止。
     public static func routeKey(_ key: ComposerKey, isMarkedText: Bool, menuOpen: Bool) -> ComposerKeyRoute {
         if isMarkedText { return .pass }
         if key == .commandReturn { return .submit }
+        if key == .shiftReturn { return .insertNewline }
         if menuOpen {
             switch key {
             case .upArrow: return .menuUp
@@ -203,13 +205,14 @@ public enum ComposerCursor {
             case .returnKey: return .menuPick
             case .escape: return .menuDismiss
             case .commandReturn: return .submit
+            case .shiftReturn: return .insertNewline
             case .other: return .pass
             }
         }
         switch key {
-        case .returnKey: return .insertNewline
+        case .returnKey, .commandReturn: return .submit
+        case .shiftReturn: return .insertNewline
         case .escape: return .pass
-        case .commandReturn: return .submit
         case .upArrow, .downArrow, .other: return .pass
         }
     }

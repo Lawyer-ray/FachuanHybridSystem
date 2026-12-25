@@ -35,11 +35,11 @@ public struct MarkdownContentView: View {
     }
 
     public var body: some View {
-        let version = MarkdownRenderCache.contentVersion(text)
-        let cacheKey = stableID ?? "anon-\(version)"
+        let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
         let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             if !streaming, onQuoteSelection != nil {
+                let version = MarkdownRenderCache.contentVersion(text)
                 ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { offset, segment in
                     switch segment {
                     case .prose(let slice):
@@ -60,12 +60,26 @@ public struct MarkdownContentView: View {
                             onQuoteSelection: onQuoteSelection
                         )
                     case .card(let block, let index):
-                        blockView(block, blockIndex: index)
+                        EquatableMarkdownBlockView(
+                            block: block,
+                            blockIndex: index,
+                            knownCitations: knownCitations,
+                            streaming: false,
+                            renderCache: renderCache
+                        )
+                        .equatable()
                     }
                 }
             } else {
                 ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
-                    blockView(block, blockIndex: index)
+                    EquatableMarkdownBlockView(
+                        block: block,
+                        blockIndex: index,
+                        knownCitations: knownCitations,
+                        streaming: streaming,
+                        renderCache: renderCache
+                    )
+                    .equatable()
                 }
             }
         }
@@ -108,15 +122,32 @@ public struct MarkdownContentView: View {
         }
         return result
     }
+}
 
-    @ViewBuilder
-    private func blockView(_ block: MarkdownBlock, blockIndex: Int) -> some View {
+/// 块级 `Equatable` 隔离视图：
+/// 流式期间前 N-1 个已闭合块完全跳过 `body`、`inlineAttributed` 查表与 SwiftUI diff；
+/// 同时在 `streaming == true` 时延后挂载 `.textSelection(.enabled)`（流式一结束即切入 `SelectableMarkdownView` 支持跨段划词）。
+private struct EquatableMarkdownBlockView: View, Equatable {
+    let block: MarkdownBlock
+    let blockIndex: Int
+    let knownCitations: Set<Int>
+    let streaming: Bool
+    let renderCache: MarkdownRenderCache
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.blockIndex == rhs.blockIndex
+            && lhs.streaming == rhs.streaming
+            && lhs.knownCitations == rhs.knownCitations
+            && lhs.block == rhs.block
+    }
+
+    var body: some View {
         switch block {
         case .heading(let level, let content):
             Text(inline(content))
                 .font(headingFont(level))
                 .foregroundStyle(FachuanColor.foreground)
-                .textSelection(.enabled)
+                .modifier(SettledTextSelectionModifier(enabled: !streaming))
                 .padding(.top, level <= 2 ? FachuanSpacing.xs : 0)
                 .id(MarkdownOutline.anchorID(blockIndex: blockIndex))
 
@@ -125,7 +156,7 @@ public struct MarkdownContentView: View {
                 .font(FachuanType.body)
                 .foregroundStyle(FachuanColor.foreground)
                 .lineSpacing(4)
-                .textSelection(.enabled)
+                .modifier(SettledTextSelectionModifier(enabled: !streaming))
                 .fixedSize(horizontal: false, vertical: true)
 
         case .code(let language, let content):
@@ -147,7 +178,7 @@ public struct MarkdownContentView: View {
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(renderCache.highlightedCode(content, language: language))
-                        .textSelection(.enabled)
+                        .modifier(SettledTextSelectionModifier(enabled: !streaming))
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
@@ -161,42 +192,28 @@ public struct MarkdownContentView: View {
         case .bullet(let items):
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, rawItem in
-                    let parsed = ParsedListItem.parse(rawItem)
-                    HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
-                        if let checked = parsed.taskChecked {
-                            Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                .font(.system(size: 12))
-                                .foregroundStyle(checked ? FachuanColor.statusGreenFg : FachuanColor.mutedForeground)
-                        } else {
-                            Text(parsed.indentLevel == 0 ? "•" : "◦")
-                                .font(FachuanType.body)
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                        }
-                        Text(inline(parsed.text))
-                            .font(FachuanType.body)
-                            .foregroundStyle(FachuanColor.foreground)
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(.leading, CGFloat(parsed.indentLevel) * 14)
+                    EquatableMarkdownListItemView(
+                        rawItem: rawItem,
+                        ordinal: nil,
+                        knownCitations: knownCitations,
+                        streaming: streaming,
+                        renderCache: renderCache
+                    )
+                    .equatable()
                 }
             }
 
         case .numbered(let items):
             VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
-                    HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
-                        Text("\(index + 1).")
-                            .font(FachuanType.body.monospacedDigit())
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                        Text(inline(item))
-                            .font(FachuanType.body)
-                            .foregroundStyle(FachuanColor.foreground)
-                            .lineSpacing(4)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    EquatableMarkdownListItemView(
+                        rawItem: item,
+                        ordinal: index + 1,
+                        knownCitations: knownCitations,
+                        streaming: streaming,
+                        renderCache: renderCache
+                    )
+                    .equatable()
                 }
             }
 
@@ -209,7 +226,7 @@ public struct MarkdownContentView: View {
                     .font(FachuanType.body)
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .lineSpacing(4)
-                    .textSelection(.enabled)
+                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -218,7 +235,7 @@ public struct MarkdownContentView: View {
                 Text(formula)
                     .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(FachuanColor.foreground)
-                    .textSelection(.enabled)
+                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
             }
             .padding(FachuanSpacing.md)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,7 +291,7 @@ public struct MarkdownContentView: View {
                     .font(isHeader ? FachuanType.small.weight(.semibold) : FachuanType.small)
                     .foregroundStyle(isHeader ? FachuanColor.foreground : FachuanColor.foreground.opacity(0.92))
                     .lineSpacing(2)
-                    .textSelection(.enabled)
+                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
                     .padding(.horizontal, FachuanSpacing.md)
                     .padding(.vertical, FachuanSpacing.sm)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -298,6 +315,72 @@ public struct MarkdownContentView: View {
 
     private func inline(_ source: String) -> AttributedString {
         renderCache.inlineAttributed(source, knownCitations: knownCitations)
+    }
+}
+
+/// 长列表（如 50 条编号/无序列表）的单行 `Equatable` 隔离：流式追加末尾项时前 N-1 项零重算。
+private struct EquatableMarkdownListItemView: View, Equatable {
+    let rawItem: String
+    let ordinal: Int?
+    let knownCitations: Set<Int>
+    let streaming: Bool
+    let renderCache: MarkdownRenderCache
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.ordinal == rhs.ordinal
+            && lhs.streaming == rhs.streaming
+            && lhs.knownCitations == rhs.knownCitations
+            && lhs.rawItem == rhs.rawItem
+    }
+
+    var body: some View {
+        if let ordinal {
+            HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
+                Text("\(ordinal).")
+                    .font(FachuanType.body.monospacedDigit())
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                Text(renderCache.inlineAttributed(rawItem, knownCitations: knownCitations))
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineSpacing(4)
+                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            let parsed = ParsedListItem.parse(rawItem)
+            HStack(alignment: .firstTextBaseline, spacing: FachuanSpacing.sm) {
+                if let checked = parsed.taskChecked {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 12))
+                        .foregroundStyle(checked ? FachuanColor.statusGreenFg : FachuanColor.mutedForeground)
+                        .accessibilityHidden(true)
+                } else {
+                    Text(parsed.indentLevel == 0 ? "•" : "◦")
+                        .font(FachuanType.body)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                }
+                Text(renderCache.inlineAttributed(parsed.text, knownCitations: knownCitations))
+                    .font(FachuanType.body)
+                    .foregroundStyle(FachuanColor.foreground)
+                    .lineSpacing(4)
+                    .modifier(SettledTextSelectionModifier(enabled: !streaming))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, CGFloat(parsed.indentLevel) * 14)
+        }
+    }
+}
+
+private struct SettledTextSelectionModifier: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.textSelection(.enabled)
+        } else {
+            content
+        }
     }
 }
 

@@ -44,7 +44,7 @@ public struct DiagnosticEventSpec: Equatable, Sendable {
 
 /// 封闭诊断事件枚举：rawValue 即事件码，也是诊断导出 JSON 中 `event` 字段的编码形状。
 ///
-/// 共 47 个事件：既有生产事件清单（W05-06 实测）+ 后续 PR-8 / W25-01 / W40-06 新增。
+/// 共 49 个事件：既有生产事件清单（W05-06 实测）+ 后续 PR-8 / W25-01 / W40-06 / 文件拖出诊断新增。
 /// 任何新增事件都必须同步更新 `DiagnosticRedactionTests` 的 `allCases.count`。
 public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
     // 网络 / 鉴权
@@ -67,6 +67,8 @@ public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
     case speech_dictation_stopped
     case document_scanner_failed
     case document_scanner_completed
+    case file_promise_missing_snapshot
+    case file_promise_write_failed
     // 生态
     case global_hotkey_registered
     case global_hotkey_handler_failed
@@ -128,8 +130,13 @@ public enum DiagnosticEvent: String, CaseIterable, Codable, Sendable {
             return .init(category: .auth)
         case .speech_dictation_started:
             return .init(category: .ui, keys: ["on_device": .boolean])
-        case .speech_dictation_failed, .speech_dictation_stopped, .document_scanner_failed:
+        case .speech_dictation_failed, .speech_dictation_stopped, .document_scanner_failed,
+             .file_promise_missing_snapshot:
             return .init(category: .ui)
+        case .file_promise_write_failed:
+            return .init(category: .ui, keys: [
+                "error_code": .integer(min: -100_000, max: 100_000),
+            ])
         case .document_scanner_completed:
             return .init(category: .ui, keys: [
                 "pages": .integer(min: 0, max: 100_000),

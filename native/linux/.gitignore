@@ -1,1 +1,7 @@
-/target
+# Cargo 构建产物（workspace 根与各 crate 可能各自现造 target/）
+target/
+
+# Flatpak / 本地打包产物
+.flatpak-builder/
+*.deb
+*.AppImage

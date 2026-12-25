@@ -54,6 +54,7 @@ extension CopilotStore {
 
     private func settleBubbles(_ session: SessionRuntime, run: SessionRun) {
         flushPendingStreamText(in: session, run: run)
+        session.commitAllLiveBuffers(removing: true)
         session.queuedSteers = []
         for i in session.messages.indices where session.messages[i].localTurn == run.id {
             switch session.messages[i].role {

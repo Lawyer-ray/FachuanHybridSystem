@@ -39,10 +39,9 @@ struct FachuanApp: App {
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .commands { FachuanCommands(settings: settings) }
 
-        Settings { SettingsView(settings: settings, model: model).fachuanTextScale(settings.textScale) }
-
         MenuBarExtra {
-            FachuanMenuBarView(model: model).fachuanTextScale(settings.textScale)
+            FachuanMenuBarContainer(model: model, settings: settings)
+                .fachuanTextScale(settings.textScale)
         } label: {
             MenuBarIconLabel(model: model)
         }
@@ -93,33 +92,64 @@ private struct AppRootView: View {
     let model: AppModel
     var isSecondaryWindow: Bool = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selectedTab: AppTab = .bot
     @State private var returnToLogin = false
 
     #if os(macOS)
     // 首次选中才创建 WKWebView，之后和 Bot 一样保留页面状态。
     @State private var hasOpenedWeb = false
+    // 窗口内独立设置路由（对齐 Codex：左分类导航 + 右纯净画布，取代独立设置小弹窗）。
+    @State private var showingSettings = false
+    @State private var settingsCategory: SettingsCategory = .general
     #endif
 
     var body: some View {
         Group {
             if let issue = model.startupConfigurationIssue {
                 // fail-closed：启动配置非法时不进入 Bot/Web 标签（不创建网络/WebView）。
+                #if os(macOS)
+                if showingSettings {
+                    SettingsView(
+                        settings: settings,
+                        model: model,
+                        initialCategory: settingsCategory,
+                        onClose: { showingSettings = false }
+                    )
+                } else {
+                    StartupConfigurationErrorView(model: model, issue: issue) {
+                        settingsCategory = .connection
+                        showingSettings = true
+                    }
+                }
+                #else
                 StartupConfigurationErrorView(model: model, issue: issue)
+                #endif
             } else {
                 #if os(macOS)
                 macOSTabs
                     .onChange(of: settings.appearance) { _, _ in model.applyAppearance() }
                     .focusedSceneValue(\.fachuanSwitchTab) { isBot in
+                        showingSettings = false
                         selectedTab = isBot ? .bot : .web
                         if !isBot { hasOpenedWeb = true }
+                    }
+                    .focusedSceneValue(\.fachuanOpenSettings) {
+                        settingsCategory = .general
+                        showingSettings = true
                     }
                     .onReceive(NotificationCenter.default.publisher(for: .fachuanSwitchTab)) { note in
                         guard !isSecondaryWindow,
                               let raw = note.userInfo?["tab"] as? String else { return }
                         let isBot = raw == "bot"
+                        showingSettings = false
                         selectedTab = isBot ? .bot : .web
                         if !isBot { hasOpenedWeb = true }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .fachuanOpenSettings)) { _ in
+                        guard !isSecondaryWindow else { return }
+                        settingsCategory = .general
+                        showingSettings = true
                     }
                 #else
                 iOSTabs
@@ -160,13 +190,17 @@ private struct AppRootView: View {
         #endif
         .onChange(of: model.requestedTab?.id) { _, _ in
             guard let req = model.requestedTab else { return }
-            selectedTab = req.isBot ? .bot : .web
             #if os(macOS)
+            showingSettings = false
             if !req.isBot { hasOpenedWeb = true }
             #endif
+            selectedTab = req.isBot ? .bot : .web
         }
         .onChange(of: model.requestedOpenTaskCenter) { _, id in
             guard id != nil, !isSecondaryWindow else { return }
+            #if os(macOS)
+            showingSettings = false
+            #endif
             selectedTab = .bot
         }
         .alert("部分附件未添加", isPresented: Binding(
@@ -215,10 +249,26 @@ private struct AppRootView: View {
     }
 
     private var botTab: some View {
+        #if os(macOS)
+        BotTabView(
+            model: model,
+            onWebLogin: {
+                returnToLogin = model.needsAccessVerification
+                selectedTab = .web
+            },
+            isActive: selectedTab == .bot && !showingSettings,
+            isSecondaryWindow: isSecondaryWindow,
+            onOpenSettings: {
+                settingsCategory = .general
+                showingSettings = true
+            }
+        )
+        #else
         BotTabView(model: model, onWebLogin: {
             returnToLogin = model.needsAccessVerification
             selectedTab = .web
         }, isActive: selectedTab == .bot, isSecondaryWindow: isSecondaryWindow)
+        #endif
     }
 
     private var webTab: some View {
@@ -239,7 +289,14 @@ private struct AppRootView: View {
                     webContent(apiURL: apiURL)
                 }
             } else {
+                #if os(macOS)
+                StartupConfigurationErrorView(model: model, issue: model.startupConfigurationIssue ?? .malformed) {
+                    settingsCategory = .connection
+                    showingSettings = true
+                }
+                #else
                 StartupConfigurationErrorView(model: model, issue: model.startupConfigurationIssue ?? .malformed)
+                #endif
             }
         }
         // 账号交接时 AppModel 轮换 webDataStore；NSViewRepresentable 的 updateNSView 不会因 store 变化重建 WKWebView，
@@ -295,7 +352,14 @@ private struct AppRootView: View {
             refreshHandler: {
                 await model.refreshTokensForWeb()
             },
-            navigationRequest: model.requestedWebPath
+            navigationRequest: model.requestedWebPath,
+            isActive: {
+                #if os(macOS)
+                return selectedTab == .web && !showingSettings
+                #else
+                return selectedTab == .web
+                #endif
+            }()
         )
     }
 
@@ -304,14 +368,31 @@ private struct AppRootView: View {
         ZStack {
             tabContent(.bot) { botTab }
             if hasOpenedWeb || selectedTab == .web {
+                // 首次打开 Web 是「插入」：不带 transition 会直接盖在 Bot 上，淡出变硬切。
                 tabContent(.web) { webTab }
+                    .transition(.opacity)
+            }
+            if showingSettings {
+                SettingsView(
+                    settings: settings,
+                    model: model,
+                    initialCategory: settingsCategory,
+                    onClose: { showingSettings = false }
+                )
+                .transition(.opacity)
             }
         }
+        // Bot / Web / 设置互切统一 0.16s 纯透明度过渡（高频切换不加位移；Reduce Motion 直接切）。
+        .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: selectedTab)
+        .animation(FachuanMotion.animation(FachuanMotion.tabSwitch, reduceMotion: reduceMotion), value: showingSettings)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
-            // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
-            ToolbarItem(placement: .primaryAction) { Spacer() }
-            ToolbarItem(placement: .primaryAction) {
-                tabSwitcher
+            if !showingSettings {
+                // 在同一工具栏区域留出弹性空间，否则切换器会紧跟分栏分隔线。
+                ToolbarItem(placement: .primaryAction) { Spacer() }
+                ToolbarItem(placement: .primaryAction) {
+                    tabSwitcher
+                }
             }
         }
         .onChange(of: selectedTab) { _, tab in
@@ -350,13 +431,17 @@ private struct AppRootView: View {
         .help("切换 Bot / Web")
     }
 
+    /// Bot 始终留在底层不透明（保证侧栏毛玻璃不吃到整窗实底、切换过程中不露窗口背板）；
+    /// Web 与设置页覆在其上做 0↔1 透明度淡入淡出：切到 Web = Web 淡入盖过 Bot，
+    /// 切回 Bot = Web 淡出露出 Bot；设置页本身不透明，淡入/淡出同理。
     private func tabContent(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
-        let active = selectedTab == tab
+        let selected = selectedTab == tab
+        let interactive = selected && !showingSettings
         return content()
-            .opacity(active ? 1 : 0)
-            .allowsHitTesting(active)
-            .accessibilityHidden(!active)
-            .disabled(!active)
+            .opacity(tab == .bot || selected ? 1 : 0)
+            .allowsHitTesting(interactive)
+            .accessibilityHidden(!interactive)
+            .disabled(!interactive)
     }
     #else
     private var iOSTabs: some View {
@@ -381,7 +466,9 @@ private struct AppRootView: View {
 private struct StartupConfigurationErrorView: View {
     let model: AppModel
     let issue: DeploymentURLIssue
-    #if os(iOS)
+    #if os(macOS)
+    let onOpenSettings: () -> Void
+    #else
     @State private var showSettings = false
     #endif
 
@@ -389,12 +476,10 @@ private struct StartupConfigurationErrorView: View {
         ContentUnavailableView {
             Label("服务器地址配置无效", systemImage: "exclamationmark.triangle")
         } description: {
-            Text("应用已停止联网：\(issue.message)\n请在设置 → 连接中修正 API 地址，然后重新启动应用。")
+            Text("应用已停止联网：\(issue.message)\n请在设置 → 连接与更新中修正 API 地址，然后重新启动应用。")
         } actions: {
             #if os(macOS)
-            SettingsLink {
-                Text("打开设置…")
-            }
+            Button("打开设置…", action: onOpenSettings)
             #else
             Button("打开设置…") { showSettings = true }
                 .sheet(isPresented: $showSettings) {
@@ -446,25 +531,11 @@ private struct MenuBarIconLabel: View {
     }
 }
 
-/// macOS 菜单栏常驻与悬浮速问窗：关掉主窗口也不中断后台监控，可一键读取剪贴板发起提问。
-private struct FachuanMenuBarView: View {
+/// macOS 菜单栏工作台容器：把 AppModel 的菜单栏 store 与壳层动作接给 `MenuBarRootView`。
+private struct FachuanMenuBarContainer: View {
     @Bindable var model: AppModel
+    @Bindable var settings: SettingsStore
     @Environment(\.openWindow) private var openWindow
-    @State private var quickText = ""
-
-    /// 与菜单栏图标同一份计数（见 `AppModel.menuBarBadgeState`），不在面板里重算。
-    private var badge: MenuBarBadgeState { model.menuBarBadgeState }
-
-    private var canDirectSend: Bool {
-        guard let store = model.store else { return false }
-        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !trimmed.isEmpty
-            && store.isScopeConfirmed
-            && !store.isStreaming
-            && !store.isSubmitting
-            && !store.isCreatingSession
-            && store.runStatus?.blocksSend != true
-    }
 
     /// 主窗只允许 1 个：先在 NSApp.windows 里找已有主窗（含已关闭但仍在列表里的隐藏窗），
     /// 一个都没有才让 SwiftUI 新建；避免 WindowGroup 的 openWindow 直接开成第 2 个主窗。
@@ -472,7 +543,6 @@ private struct FachuanMenuBarView: View {
         if let window = NSApp.windows.first(where: {
             $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
         }) {
-            // makeKeyAndOrderFront 不会把最小化到 Dock 的窗口还原，先 deminiaturize 再置前。
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else {
@@ -481,103 +551,38 @@ private struct FachuanMenuBarView: View {
         NSApp.activate()
     }
 
+    private var actions: MenuBarActionHandlers {
+        MenuBarActionHandlers(
+            openMainWindow: { showMainWindow() },
+            openSettings: {
+                showMainWindow()
+                NotificationCenter.default.post(name: .fachuanOpenSettings, object: nil)
+            },
+            openWebPath: { path in
+                model.openInWeb(path: path)
+                showMainWindow()
+            },
+            updatePreferences: { preferences in
+                settings.menuBarPreferences = preferences
+            }
+        )
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("法穿SI Copilot")
-                    .font(.headline)
-                Spacer()
-                if badge.pending > 0 {
-                    Text("\(badge.pending) 待批")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                if badge.running > 0 {
-                    Text("\(badge.running) 运行中")
-                        .font(.caption)
-                        .foregroundStyle(.blue)
-                }
-            }
-
-            if model.user == nil {
-                Text("尚未登录，请先打开主窗口登录。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                TextField("速问或粘贴要审查的条款…", text: $quickText, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(2...4)
-
-                HStack(spacing: 8) {
-                    Button("粘贴剪贴板") {
-                        if let clip = NSPasteboard.general.string(forType: .string) {
-                            let trimmed = clip.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty { quickText = trimmed }
-                        }
-                    }
-                    .controlSize(.small)
-
-                    Spacer()
-
-                    Button("带入草稿") {
-                        guard let store = model.store else { return }
-                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        store.setDraftText(trimmed, for: store.draftOwner)
-                        quickText = ""
-                        model.requestedTab = (UUID(), true)
-                        showMainWindow()
-                    }
-                    .controlSize(.small)
-                    .disabled(quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    Button("直接发送") {
-                        guard let store = model.store, canDirectSend else { return }
-                        let trimmed = quickText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let owner = store.draftOwner
-                        store.setDraftText(trimmed, for: owner)
-                        store.submit(store.intent())
-                        quickText = ""
-                        model.requestedTab = (UUID(), true)
-                        showMainWindow()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(!canDirectSend)
-                }
-
-                Divider()
-
-                Button("打开任务中心") {
-                    model.requestedTab = (UUID(), true)
-                    model.requestedOpenTaskCenter = UUID()
-                    showMainWindow()
-                }
-                .buttonStyle(.plain)
-
-                Button("新建独立办案窗口") {
-                    openWindow(id: "secondary-bot")
-                    NSApp.activate()
-                }
-                .buttonStyle(.plain)
-            }
-
-            Divider()
-
-            HStack {
-                Button("显示主窗口") {
-                    showMainWindow()
-                }
-                .controlSize(.small)
-                Spacer()
-                Button("退出") {
-                    NSApp.terminate(nil)
-                }
-                .controlSize(.small)
-            }
+        MenuBarRootView(
+            preferences: Binding(
+                get: { settings.menuBarPreferences },
+                set: { settings.menuBarPreferences = $0 }
+            ),
+            store: model.menuBarStore,
+            isLoggedIn: model.user != nil,
+            isPrivacyShielded: model.isMacScreenLocked || model.biometricLock.isLocked,
+            actions: actions
+        )
+        .task {
+            OpenEventBridge.shared.registerOpenMainWindow { openWindow(id: "main") }
         }
-        .padding(12)
-        .frame(width: 300)
     }
 }
+
 #endif

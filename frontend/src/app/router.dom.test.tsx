@@ -42,6 +42,7 @@ vi.mock('@/features/auth', async () => {
       const state = useLocation().state as { from?: string } | null
       return <div data-testid="login">{state?.from ?? '(无原地址)'}</div>
     },
+    RegisterPage: () => <div data-testid="register">注册页</div>,
     SocialCallbackPage: () => <div data-testid="social">回调页</div>,
   }
 })
@@ -274,6 +275,22 @@ describe('LoginEntryRoute：/login 的已登录前转', () => {
     renderAt(ROUTES.login)
 
     expect(screen.getByTestId('login')).toBeTruthy()
+  })
+})
+
+describe('RegisterEntryRoute：/register 的未登录入口', () => {
+  it('未登录：渲染注册页', () => {
+    session.usable = false
+    renderAt(ROUTES.register)
+
+    expect(screen.getByTestId('register')).toBeTruthy()
+  })
+
+  it('已有可用会话：不进注册页，直接回首页', () => {
+    renderAt(ROUTES.register)
+
+    expect(screen.getByTestId('home')).toBeTruthy()
+    expect(screen.queryByTestId('register')).toBeNull()
   })
 })
 

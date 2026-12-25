@@ -1,0 +1,301 @@
+import CoreSpotlight
+import Foundation
+import FachuanKit
+import FachuanKitUI
+#if os(macOS)
+import AppKit
+#endif
+
+extension AppModel {
+    // MARK: - Shell settings & notifications
+
+    var lastSessionId: String? { store?.lastDraftKey?.sessionID }
+
+    func selectSession(_ id: String) async { await store?.selectSession(id) }
+
+    func postNotification(title: String, body: String, userInfo: [String: String] = [:]) {
+        guard user != nil, settings.notificationsEnabled else { return }
+        let id = UUID().uuidString
+        notificationIDs.append(id)
+        notificationSink.post(title: title, body: body, identifier: id, userInfo: userInfo)
+    }
+
+    /// 设置页显式请求系统通知授权（走注入 sink，授权结束后由设置页刷新三态回显）。
+    func requestNotificationPermission() async {
+        await notificationSink.requestAuthorization()
+    }
+
+    /// 只在用户打开通知开关时请求系统授权；关闭开关不弹窗。
+    func notificationsSettingChanged(_ enabled: Bool) {
+        guard enabled else { return }
+        Task { [notificationSink] in await notificationSink.requestAuthorization() }
+    }
+
+    // MARK: - Application-level TaskMonitor & routing
+
+    func updatePresence(token: UUID, windowVisible: Bool, appActive: Bool, botVisible: Bool) {
+        let presence = TaskPresence(token: token, windowVisible: windowVisible, appActive: appActive, botVisible: botVisible)
+        monitorPresence[token] = presence
+        taskMonitor?.updatePresence(presence)
+    }
+
+    func removePresence(token: UUID) {
+        monitorPresence.removeValue(forKey: token)
+        taskMonitor?.removePresence(token: token)
+    }
+
+    func updateBotSelection(sessionId: String?, streaming: Bool) {
+        taskMonitor?.updateBotSelection(sessionID: sessionId, streaming: streaming)
+    }
+
+    /// 通知点击/受限深链：必须经过登录态、账号匹配和会话所有权核验，只导航，不审批不执行。
+    func handleNotificationTap(userInfo: [String: String]) {
+        guard let sessionId = userInfo["sessionId"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !sessionId.isEmpty, !sessionId.contains("/") else { return }
+        guard let accountID = userInfo["accountID"], !accountID.isEmpty else { return }
+        guard user != nil, let store else {
+            pendingRoute = (accountID: accountID, sessionId: sessionId)
+            return
+        }
+        guard accountID == monitorAccountID else { return }
+        let epoch = loginEpoch
+        Task { [weak self] in
+            guard let self, self.loginEpoch == epoch, self.store === store, self.user != nil else { return }
+            if !store.sessions.contains(where: { $0.sessionId == sessionId }) {
+                await store.loadSessions()
+                guard self.loginEpoch == epoch, self.store === store else { return }
+            }
+            let known = store.sessions.contains { $0.sessionId == sessionId }
+                || self.taskMonitor?.tasks.contains { $0.sessionId == sessionId && $0.verification == .verifiedTask } == true
+            guard known else { return }
+            self.requestedTab = (UUID(), true)
+            await store.selectSession(sessionId)
+        }
+    }
+
+    /// Bot ↔ Web Tab 安全跳转：仅接受站内相对路径（以 `/` 开头且非 `//`）。
+    func openInWeb(path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/"), !trimmed.hasPrefix("//"), !trimmed.contains("\\") else { return }
+        requestedWebPath = (UUID(), trimmed)
+        requestedTab = (UUID(), false)
+    }
+
+    /// `fachuan://` 与 LaunchServices `file://` 外部唤起入口：只做导航或带入附件，不直接审批、删除或写回。
+    /// 未登录 / 尚未就绪时先入队，`attach` 成功后补消费；解析与校验交给 `FachuanDeepLink`。
+    func handleOpenURL(_ url: URL) {
+        enqueueOpenURLs([url])
+    }
+
+    func enqueueOpenURLs(_ urls: [URL]) {
+        let files = urls.filter(\.isFileURL)
+        let links = urls.filter { !$0.isFileURL }
+        for link in links {
+            guard let destination = FachuanDeepLink.parse(link) else { continue }
+            enqueueOpenEvent(.destination(destination))
+        }
+        guard !files.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let intake = AttachmentIntake.load(from: files)
+            await MainActor.run { [weak self] in
+                self?.acceptAttachmentIntake(intake)
+            }
+        }
+    }
+
+    private var isReadyForOpenEvents: Bool {
+        user != nil && store != nil && monitorAccountID != nil
+    }
+
+    private func enqueueOpenEvent(_ event: PendingOpenEvent) {
+        guard isReadyForOpenEvents else {
+            pendingOpenEvents.append(event)
+            return
+        }
+        consume(event)
+    }
+
+    private func acceptAttachmentIntake(_ intake: AttachmentIntake.Result) {
+        if !intake.rejected.isEmpty {
+            attachmentRejectionNotice = intake.rejected.joined(separator: "；")
+        }
+        guard !intake.loaded.isEmpty else { return }
+        enqueueOpenEvent(.attachments(intake.loaded))
+    }
+
+    private func consume(_ event: PendingOpenEvent) {
+        switch event {
+        case .attachments(let attachments):
+            ingestEcosystemAttachments(attachments)
+        case .destination(let destination):
+            consume(destination)
+        }
+    }
+
+    private func consume(_ destination: FachuanDeepLink.Destination) {
+        switch destination {
+        case .taskCenter:
+            requestedTab = (UUID(), true)
+            requestedOpenTaskCenter = UUID()
+        case .session(let sessionId):
+            guard let accountID = monitorAccountID else { return }
+            handleNotificationTap(userInfo: ["sessionId": sessionId, "accountID": accountID])
+        case .caseDetail(let id):
+            openInWeb(path: "/cases/\(id)")
+        case .contractDetail(let id):
+            // 前端合同/项目详情规范路由是 `/projects/:id`（`frontend/src/app/paths.ts`）。
+            openInWeb(path: "/projects/\(id)")
+        case .web(let path):
+            openInWeb(path: path)
+        case .wechatIntake:
+            requestedTab = (UUID(), true)
+            requestedOpenTaskCenter = UUID()
+        case .newChat:
+            requestedTab = (UUID(), true)
+            store?.startDraft(scope: .chat)
+        case .shareIntake(let batchID):
+            guard let batch = AppGroupHandoff.consumeBatch(batchID: batchID) else { return }
+            requestedTab = (UUID(), true)
+            if !batch.attachments.isEmpty {
+                ingestEcosystemAttachments(batch.attachments)
+            }
+            if let text = batch.text, !text.isEmpty {
+                ingestEcosystemPrompt(text, autoSend: false)
+            }
+        }
+    }
+
+    func drainPendingOpenEvents() {
+        guard isReadyForOpenEvents, !pendingOpenEvents.isEmpty else { return }
+        let events = pendingOpenEvents
+        pendingOpenEvents.removeAll()
+        for event in events { consume(event) }
+    }
+
+    func clearPendingOpenEvents() {
+        pendingOpenEvents.removeAll()
+    }
+
+    /// 供全局热键悬浮窗 / Siri 快捷指令 / macOS Services / Share Extension 统一带入提问。
+    func ingestEcosystemPrompt(_ text: String, autoSend: Bool) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let store else { return }
+        let owner = store.draftOwner
+        let existing = store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let merged = existing.isEmpty ? trimmed : existing + "\n" + trimmed
+        store.setDraftText(merged, for: owner)
+        if autoSend, store.isScopeConfirmed, !store.isStreaming, !store.isSubmitting, !store.isCreatingSession {
+            store.submit(store.intent())
+        }
+        requestedTab = (UUID(), true)
+        #if os(macOS)
+        NSApp?.activate()
+        #endif
+    }
+
+    /// 供 Share Extension / macOS Services / Dock 拖入带入受检附件；未登录时入队，登录后补消费。
+    func ingestEcosystemAttachments(_ attachments: [OutgoingAttachment]) {
+        guard !attachments.isEmpty else { return }
+        guard let store else {
+            enqueueOpenEvent(.attachments(attachments))
+            return
+        }
+        store.addAttachments(attachments, for: store.draftOwner)
+        requestedTab = (UUID(), true)
+        #if os(macOS)
+        NSApp?.activate()
+        #endif
+    }
+
+    // MARK: - Privacy, cache, Spotlight, Handoff, appearance & updates
+
+    func clearOfflineCache() async {
+        if let account = currentAccount {
+            await cacheStore.clear(for: account)
+        }
+        await store?.clearOfflineCache()
+    }
+
+    /// 系统锁屏/解锁的唯一内存态处理：通知回调与壳层单测共用，测试不再广播系统通知。
+    func applyMacScreenLockState(_ locked: Bool) {
+        #if os(macOS)
+        isScreenLocked = locked
+        #endif
+        guard locked else { return }
+        menuBarStore?.clearSensitiveContentForPrivacyShield()
+        biometricLock.noteBackgrounded(enabled: settings.biometricLockEnabled, immediateLock: true)
+        evictSensitiveMemoryKeys()
+    }
+
+    /// 屏锁 / 切后台 / 生物识别锁生效时驱逐内存里的对称密钥（缓存 + 草稿）。
+    /// 磁盘密文与 Keychain 项保留，解锁后读写按需重取；仅在确实会要求重新解锁（生物识别锁或
+    /// 切后台遮罩）时生效，避免普通切窗多一次 Keychain 读取。
+    func evictSensitiveMemoryKeys() {
+        guard settings.biometricLockEnabled || settings.lockOnInactive else { return }
+        if let account = currentAccount {
+            Task { [cacheStore] in await cacheStore.evictKey(for: account) }
+        }
+        (activeDraftStorage as? ProtectedDraftStorage)?.evictMemoryKeys()
+    }
+
+    /// 账号注销 / 清除本机数据：销毁当前账号的缓存与草稿密文及 Keychain 密钥。
+    /// 注意：普通退登保留加密草稿（既有契约：同账号重登恢复草稿），此方法供显式清本机数据路径调用。
+    func destroyLocalEncryptedData() async throws {
+        guard let account = currentAccount else { return }
+        await cacheStore.destroyKey(for: account)
+        if let drafts = activeDraftStorage as? ProtectedDraftStorage {
+            try drafts.wipe(for: account)
+        }
+    }
+
+    func spotlightSettingChanged(_ enabled: Bool) {
+        guard let accountID = monitorAccountID, let rows = store?.sessions else {
+            spotlightIndexer.clearAll()
+            return
+        }
+        spotlightIndexer.sync(sessions: rows, accountID: accountID, enabled: enabled)
+    }
+
+    /// 隐私遮罩（系统锁屏 / 切后台遮挡 / 生物识别锁）出现与撤下时同步 Spotlight 域。
+    /// 遮罩期间只清当前账号域并拦截后续写回；遮罩真正撤下后才重建。
+    func setSpotlightPrivacyShielded(_ shielded: Bool, accountID: String) {
+        guard accountID == monitorAccountID else { return }
+        if shielded {
+            spotlightIndexer.maskForLock(accountID: accountID)
+        } else {
+            spotlightIndexer.resume(
+                sessions: store?.sessions ?? [],
+                accountID: accountID,
+                enabled: settings.spotlightIndexingEnabled
+            )
+        }
+    }
+
+    func handleSpotlightActivity(_ activity: NSUserActivity) {
+        guard activity.activityType == CSSearchableItemActionType,
+              let raw = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+              let parsed = SpotlightIndexer.parseIdentifier(raw) else { return }
+        handleNotificationTap(userInfo: ["accountID": parsed.accountID, "sessionId": parsed.sessionID])
+    }
+
+    func handleHandoffActivity(_ activity: NSUserActivity) {
+        guard let route = HandoffCoordinator.extractSessionRoute(from: activity) else { return }
+        handleNotificationTap(userInfo: ["accountID": route.accountID, "sessionId": route.sessionID])
+    }
+
+    /// 更新检查返回三态结果（不再压成 String），设置页据此区分「已是最新 / 有新版」与「失败 + 重试」。
+    func checkForUpdates(currentVersion: String) async -> AppUpdateCheckResult {
+        let feedURL = webURL.appending(path: "releases/apple-appcast.json")
+        let checker = AppUpdateChecker(feedURL: feedURL, session: session)
+        return await checker.check(currentVersion: currentVersion)
+    }
+
+    func applyAppearance() {
+        #if os(macOS)
+        // 高对比度开关开启时保留 .accessibilityHighContrast* 变体，不写死 .aqua / .darkAqua。
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let name = FachuanSystemAppearance.name(for: settings.appearance, increaseContrast: highContrast)
+        NSApp.appearance = name.flatMap { NSAppearance(named: $0) }
+        #endif
+    }
+}

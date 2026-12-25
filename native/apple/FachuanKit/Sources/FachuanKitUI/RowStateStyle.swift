@@ -71,9 +71,9 @@ public extension FachuanRowState {
     var background: Color {
         switch self {
         case .rest: return .clear
-        case .hover: return FachuanColor.sidebarHover.opacity(0.7)
+        case .hover: return FachuanColor.sidebarHover
         case .selected: return FachuanColor.sidebarActive
-        case .pressed: return FachuanColor.sidebarActive.opacity(0.85)
+        case .pressed: return FachuanColor.sidebarActive
         case .keyboardFocus: return FachuanColor.sidebarHover
         }
     }
@@ -89,25 +89,55 @@ public extension FachuanRowState {
 private struct FachuanRowStateModifier: ViewModifier {
     let input: FachuanRowStateInput
     let cornerRadius: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         let appearance = FachuanRowStateResolver.appearance(for: input)
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         content
-            .background(appearance.state.background, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .background {
+                ZStack {
+                    shape.fill(appearance.state.background)
+                    if appearance.state == .pressed {
+                        shape.fill(FachuanColor.foreground.opacity(0.05))
+                    }
+                }
+            }
             .overlay {
                 if appearance.showsFocusRing {
-                    RoundedRectangle(cornerRadius: cornerRadius)
+                    shape
                         .strokeBorder(
                             FachuanColor.borderStrong,
                             lineWidth: FachuanRowState.keyboardFocusRingWidth
                         )
                 }
             }
+            .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: appearance.state)
+            .textSelection(.disabled)
             .contentShape(Rectangle())
+            .fachuanInteractivePointer()
+    }
+}
+
+private struct FachuanInteractivePointerModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        if #available(macOS 15.0, *) {
+            content.pointerStyle(.link)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
     }
 }
 
 public extension View {
+    /// macOS 15+ 显式声明可点击手形指针，避免从输入区/隐藏 WebView 移入侧栏按钮时残留 IBeam 选字光标。
+    func fachuanInteractivePointer() -> some View {
+        modifier(FachuanInteractivePointerModifier())
+    }
     /// 统一行状态样式：底色由 `FachuanRowStateResolver` 决定，键盘焦点时叠加焦点描边。
     func fachuanRowState(
         _ input: FachuanRowStateInput,

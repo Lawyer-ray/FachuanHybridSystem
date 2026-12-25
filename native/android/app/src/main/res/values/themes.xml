@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 平台级无 ActionBar 主题；颜色/字体主题由 Compose FachuanTheme 提供。 -->
+    <style name="Theme.Fachuan" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/window_background</item>
+    </style>
+</resources>

@@ -22,6 +22,8 @@ public struct MultiAnswerView: View {
     public let onOpenCandidateDraft: ((CopilotMessage) -> Void)?
     public let onSaveAsMemoryNote: ((CopilotMessage) -> Void)?
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
+    public let isScrolling: (() -> Bool)?
+    public let liveStreamBuffer: ((String) -> StreamingMessageBuffer?)?
 
     public init(
         messages: [CopilotMessage],
@@ -38,7 +40,9 @@ public struct MultiAnswerView: View {
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
-        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
+        isScrolling: (() -> Bool)? = nil,
+        liveStreamBuffer: ((String) -> StreamingMessageBuffer?)? = nil
     ) {
         self.messages = messages
         self.userName = userName
@@ -55,6 +59,8 @@ public struct MultiAnswerView: View {
         self.onOpenCandidateDraft = onOpenCandidateDraft
         self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
+        self.isScrolling = isScrolling
+        self.liveStreamBuffer = liveStreamBuffer
     }
 
     private struct AnswerColumn: Identifiable {
@@ -174,7 +180,9 @@ public struct MultiAnswerView: View {
             onOpenSource: onOpenSource,
             onOpenCandidateDraft: onOpenCandidateDraft,
             onSaveAsMemoryNote: onSaveAsMemoryNote,
-            onOpenRewrite: onOpenRewrite
+            onOpenRewrite: onOpenRewrite,
+            isScrolling: isScrolling,
+            liveStreamBuffer: message.streaming ? liveStreamBuffer?(message.id) : nil
         )
     }
 

@@ -27,8 +27,9 @@
  * 表单面板。登录方式由 login-methods 分组派发，新增方式无需改这里。
  */
 import { useEffect, useMemo, useState, type CSSProperties } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
+import { registerPath } from '@/app/paths'
 import { useMediaQuery } from '@/hooks/use-media'
 import './login.css'
 import { socialAuthApi, SOCIAL_PROVIDERS_KEY } from './social-api'
@@ -241,6 +242,14 @@ export function LoginPage() {
             <SocialQrPanel provider={activeQr.provider} />
           </>
         )}
+
+        {/* 注册入口：与登录页同层级的公开未登录页（/register） */}
+        <p className="fc-auth__alt">
+          还没有账号？
+          <Link to={registerPath()} className="fc-link">
+            立即注册
+          </Link>
+        </p>
       </main>
     </div>
   )

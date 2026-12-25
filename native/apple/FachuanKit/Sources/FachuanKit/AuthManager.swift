@@ -104,6 +104,33 @@ public actor AuthManager: TokenStore {
         return user
     }
 
+    /// 注册账号（`POST /organization/register`，匿名接口，后端 AUTH 限流）。
+    ///
+    /// 不写 Keychain、不触发 token 回调：注册只负责建号。首位用户（`requiresApproval=false`）
+    /// 由上层接着调 `login` 进入系统；后续用户停在待审批。
+    public func register(
+        username: String,
+        password: String,
+        realName: String? = nil,
+        phone: String? = nil
+    ) async throws -> RegisterResponse {
+        struct RegisterBody: Encodable {
+            let username: String
+            let password: String
+            let realName: String?
+            let phone: String?
+        }
+        let body = RegisterBody(username: username, password: password, realName: realName, phone: phone)
+        return try await Self.sendJSON(
+            baseURL: baseURL,
+            session: session,
+            method: "POST",
+            path: "organization/register",
+            bodyData: try Self.encode(body),
+            accessToken: nil
+        )
+    }
+
     public func restoreSession() async -> LawyerUser? {
         let restoring = epoch
         guard let tokens = currentTokens() else { return nil }

@@ -26,12 +26,19 @@ iOS 和 macOS 共用 `Apps/Shared/Assets.xcassets/AppIcon.appiconset`，Xcode �
 保留 iOS 的不透明满版图和 macOS 的透明外边距，不要把预览截图放进资产目录。
 `FachuanKit/Sources/FachuanKitUI/Resources/Brand.xcassets` 由 SwiftPM 打包。消息头像使用静态 `FachuanMark`。登录页和侧栏共用母版拆出的 `SquirrelHead`，眼睛、前爪和可舒展的尾巴由 Canvas 绘制。改母版时同步检查 `LoginSquirrel.swift` 的五官、`ForestSquirrelTail.swift` 的轮廓与脚本生成的 Web 角标 `squirrel-layers.svg`。
 
-## 命令行构建（无签名）
+## 命令行构建
 
-macOS：
+macOS 日常开发用签名 Debug（`project.yml` 的 `FachuanMac` Debug 配置已写死 Apple Development 签名、Team `QUD4727KNJ` 与 `FachuanMac.debug.entitlements` 的 `keychain-access-groups`，让 Data Protection Keychain 可用，避免旧 login 钥匙串的 cdhash ACL 每次重编译都弹密码框）：
 
 ```bash
 cd native/apple
+xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
+  -destination 'platform=macOS' build
+```
+
+需要无签名构建（CI / 不登录 Apple ID 的机器）时仍可 `CODE_SIGNING_ALLOWED=NO`（不嵌 provisioning profile，钥匙串自动回退旧 login 区）：
+
+```bash
 xcodebuild -project Fachuan.xcodeproj -scheme FachuanMac \
   -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
 ```
@@ -79,7 +86,7 @@ xcodebuild -project native/apple/Fachuan.xcodeproj -scheme FachuanBotTests \
 | Web | `Apps/Shared/WebTabView.swift` | `WKWebView` 加载现有 React 前端。iOS 用 `UIViewRepresentable`，macOS 用 `NSViewRepresentable`，同一份文件内 `#if os(iOS)` / `#if os(macOS)` 分支。 |
 
 - iOS：`WindowGroup` 内 `TabView`（底部 Tab）。
-- macOS：窗口工具栏右侧的 `Bot / Web` 分段控件不随会话侧栏移动。只有 Bot 会话页显示侧栏按钮；Web 首次打开时加载，切换时保留页面。新窗口默认取屏幕可用宽高的 90%，初始尺寸上限 1800×1120 pt，内容区最小 900×600 pt。恢复窗口时沿用上次的大小和位置。
+- macOS：窗口工具栏右侧的 `Bot / Web` 分段控件不随会话侧栏移动。只有 Bot 会话页显示侧栏按钮；Web 首次打开时加载，切换时保留页面。Bot/Web/设置互切用 0.16s 纯透明度交叉淡入淡出（`FachuanMotion.tabSwitch`，Reduce Motion 直接切）；Web 首次加载就绪前盖与 Bot 同色的原生底，SPA 挂出 `#root` 后淡出；切回 Bot 时 WebView 延迟到淡出播完再 `isHidden`。新窗口默认取屏幕可用宽高的 90%，初始尺寸上限 1800×1120 pt，内容区最小 900×600 pt。恢复窗口时沿用上次的大小和位置。
 - 登录态在 `AppModel`（`Apps/Shared/AppModel.swift`）：`AuthManager` 持 Keychain 为唯一 token 源，Bot Tab 走 `APIClient` 自动刷新，Web Tab 通过 `nativeAuth` 桥读写同一份 Keychain（`AuthManager.setTokenChangeHandler` 回调更新 `model.tokens` → `WebTabView.update` → `applyTokens` 写 cookie + localStorage）。
 
 ## 配置与环境变量

@@ -6,7 +6,7 @@ import { api, API_BASE_URL, createAnonymousClient } from '@/lib/api'
 import { errMessage } from '@/lib/errors'
 import { setTokens, type TokenPair } from '@/lib/token'
 import type { components } from '@/types/api-schema'
-import type { LoginRequest, User } from './types'
+import type { LoginRequest, RegisterRequest, RegisterResponse, User } from './types'
 
 /** POST /token/pair 的响应（生成物）；含 username 冗余字段，存侧只取 access/refresh（TokenPair） */
 type TokenPairResponse = components['schemas']['TokenObtainPairOutputSchema']
@@ -29,6 +29,28 @@ export const authApi = {
         headers: { Authorization: `Bearer ${accessToken}` },
       })
       .json<User>()
+  },
+
+  /**
+   * 注册账号（POST /organization/register，匿名 + 后端限流）。
+   *
+   * 响应是业务信封：`requires_approval=true` 表示后续用户待管理员审批；
+   * 首位用户会直接激活（`requires_approval=false`），由注册页接着走登录。
+   * 网络 / HTTP 错误统一收敛成 `success:false`，文案口径与登录一致。
+   */
+  async register(data: RegisterRequest): Promise<RegisterResponse> {
+    try {
+      return await anonymousClient
+        .post(`${API_BASE_URL}/organization/register`, { json: data })
+        .json<RegisterResponse>()
+    } catch (e) {
+      return {
+        success: false,
+        requires_approval: true,
+        setup_in_progress: false,
+        message: errMessage(e, '注册失败，请检查网络后重试'),
+      }
+    }
   },
 
   async login(data: LoginRequest): Promise<{ success: boolean; user?: User; message?: string }> {

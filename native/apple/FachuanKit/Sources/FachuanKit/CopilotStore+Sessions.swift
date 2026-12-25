@@ -1,0 +1,317 @@
+import Foundation
+
+extension CopilotStore {
+    // MARK: - Sessions
+
+    public func loadSessions() async { await refreshSessions(reportError: true) }
+
+    /// 网络恢复/「重新核对」专用：只刷新会话列表，不把离线失败写到 `errorMessage`。
+    public func refreshSessionsSilently() async { await refreshSessions(reportError: false) }
+
+    func refreshSessions(reportError: Bool = false) async {
+        guard drafts.isActive else { return }
+        let request = UUID(), epoch = selection
+        sessionsRequest = request
+        if sessions.isEmpty, let cache, let cached = await cache.loadSessions(for: account),
+           !cached.isEmpty, drafts.isActive, sessionsRequest == request {
+            sessions = cached
+            isShowingCachedSessions = true
+            FachuanLog.record(.sessions_hydrated_from_cache, level: .info, metadata: [
+                "count": "\(cached.count)"
+            ])
+        }
+        do {
+            let rows = try await api.listSessions(limit: 200, origin: nil, caseId: nil, contractId: nil)
+            guard drafts.isActive, sessionsRequest == request, !Task.isCancelled else { return }
+            sessions = rows
+            isShowingCachedSessions = false
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.saveSessions(rows, for: targetAccount)
+                }
+            }
+            onSessionsRefreshed?(rows)
+            let byID = Dictionary(rows.map { ($0.sessionId, $0) }, uniquingKeysWith: { first, _ in first })
+            runs.remove(where: { key in
+                guard let id = key.sessionID else { return false }
+                guard let scope = byID[id]?.businessScope else { return true }
+                return !key.matches(scope)
+            }, drafts: drafts)
+            // 列表刷新也可能改变可见范围。封存原稿，不让旧投影留在新归属下，亦不向已不可信的 ID 发 abort。
+            if let id = currentSessionId, selection.key.kind != nil {
+                guard let scope = selectedSession?.businessScope, selection.key.matches(scope) else {
+                    activate(.session(id), scope: nil)
+                    errorMessage = "会话归属已变化或暂时无法确认，原稿已保留，请重新选择会话。"
+                    return
+                }
+                currentScope = scope.kind == .chat ? nil : scope
+            }
+        } catch {
+            if drafts.matches(epoch), sessionsRequest == request { onTaskMutation?() }
+            if reportError, drafts.matches(epoch), sessionsRequest == request { errorMessage = Self.errorMessage(for: error) }
+        }
+    }
+
+    // MARK: - Background / catalog loading
+
+    /// 该会话后台还有什么在跑（增强信息，失败静默；切会话后迟到的结果丢弃）。
+    public func refreshBackground() async {
+        let epoch = selection
+        guard isScopeConfirmed, let sessionId = currentSessionId,
+              let result = try? await api.fetchBackground(sessionId: sessionId),
+              drafts.matches(epoch), !Task.isCancelled, result.sessionId == sessionId else { return }
+        background = result
+    }
+
+    public func loadScopeOptions() async {
+        guard drafts.isActive, let rows = try? await api.fetchScopeOptions(), drafts.isActive else { return }
+        scopeOptions = rows
+    }
+
+    public func loadBots() async {
+        guard drafts.isActive, let rows = try? await api.fetchBots(), drafts.isActive else { return }
+        bots = rows
+    }
+
+    public func loadWeChatIntake(limit: Int = 20) async {
+        guard drafts.isActive, let page = try? await api.fetchWeChatIntakeRecords(limit: limit, status: nil), drafts.isActive else { return }
+        wechatIntakeRecords = page.items
+        wechatIntakeTotal = page.total
+    }
+
+    public func fetchFolderFile(ownerKind: String, ownerId: Int, subpath: String) async throws -> DownloadedFolderFile {
+        guard drafts.isActive else { throw CancellationError() }
+        return try await api.fetchFolderFile(ownerKind: ownerKind, ownerId: ownerId, subpath: subpath)
+    }
+
+    public func compactContext() async {
+        guard let sessionId = currentSessionId, !isCompacting, !isStreaming else { return }
+        let epoch = selection
+        isCompacting = true
+        defer { if drafts.matches(epoch) { isCompacting = false } }
+        do {
+            let receipt = try await api.compact(sessionId: sessionId)
+            guard drafts.matches(epoch) else { return }
+            if receipt.compacted {
+                contextUsage = ContextUsage(used: receipt.contextUsedTokens, total: receipt.contextTotalTokens)
+            } else {
+                errorMessage = "会话还没有对话历史，无需压缩"
+            }
+        } catch {
+            if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+        }
+    }
+
+    public func refreshContextUsage(sessionId: String) async {
+        let epoch = selection, turn = latestTurn
+        if currentSessionId == sessionId, !isStreaming, let stats = try? await api.sessionStats(sessionId: sessionId),
+           drafts.matches(epoch), latestTurn == turn, !isStreaming {
+            contextUsage = ContextUsage(used: stats.contextUsedTokens, total: stats.contextTotalTokens)
+        }
+    }
+
+    // MARK: - Selection & History
+
+    public func selectSession(_ sessionId: String) async {
+        await beginSelection(sessionId)?.value
+    }
+
+    @discardableResult
+    public func beginSelection(_ sessionId: String) -> Task<Void, Never>? {
+        guard drafts.isActive, !sessionId.isEmpty, !deleting.contains(sessionId) else { return nil }
+        if currentSessionId == sessionId, isStreaming { return nil }
+        activate(.session(sessionId), scope: nil)
+        let loading = selection
+        isLoadingHistory = true
+        return Task { await loadSelection(sessionId, loading: loading) }
+    }
+
+    private func loadSelection(_ sessionId: String, loading: SelectionEpoch) async {
+        guard drafts.matches(loading) else { return }
+        let destination = loading.key.destination
+        if !sessions.contains(where: { $0.sessionId == sessionId }) {
+            await refreshSessions(reportError: true)
+            guard drafts.matches(loading) else { return }
+        }
+        guard let expected = selectedSession?.businessScope else {
+            isLoadingHistory = false
+            if errorMessage == nil { errorMessage = "未能确认会话归属，请刷新列表后重新选择。" }
+            return
+        }
+        let key = DraftKey(account: loading.key.account, destination: destination, scope: expected)
+        let target = runs.project(key)
+        let request = UUID()
+        target.historyRequest = request
+
+        // Local-First 秒开：若本地加密 SQLite 有该会话缓存，先立即渲染只读历史，同时后台拉取最新权威页。
+        var hydratedFromCache = false
+        if target.messages.isEmpty, let cache,
+           let cachedRows = await cache.loadHistory(sessionId: sessionId, for: account),
+           !cachedRows.isEmpty, drafts.matches(loading), target.historyRequest == request {
+            mergeHistory(cachedRows, into: target)
+            runtime = target
+            isShowingCachedHistory = true
+            hydratedFromCache = true
+            FachuanLog.record(.history_hydrated_from_cache, level: .info, metadata: [
+                "rows": "\(cachedRows.count)"
+            ])
+        }
+
+        let rows: [AgentHistoryMessage]
+        do {
+            rows = try await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: nil)
+        } catch {
+            guard drafts.matches(loading) else { return }
+            if hydratedFromCache {
+                // 弱网/离线时保留已解密缓存供律师继续查阅，仅展示非阻断错误提示。
+                isShowingCachedHistory = true
+            }
+            errorMessage = Self.errorMessage(for: error)
+            isLoadingHistory = false
+            return
+        }
+        guard drafts.matches(loading) else { return }
+        isLoadingHistory = false
+        isShowingCachedHistory = false
+        // 历史没有业务锚；在请求期间列表可能刷新。同名或同号合同都不是原案件。
+        guard let session = selectedSession, let scope = session.businessScope,
+              expected.kind == scope.kind, expected.refId == scope.refId else {
+            errorMessage = "会话归属已变化，请重新选择会话。"
+            return
+        }
+        drafts.select(destination, scope: scope)
+        currentScope = scope.kind == .chat ? nil : scope
+        runtime = target
+        if target.historyRequest == request {
+            mergeHistory(rows, into: target)
+            if rows.count < 200 { target.noMoreHistory = true }
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.saveHistory(rows, sessionId: sessionId, for: targetAccount)
+                }
+            }
+        }
+        if (selectedModel ?? "").isEmpty, !session.llmModel.isEmpty { selectedModel = session.llmModel }
+        if (selectedBackend ?? "").isEmpty, !session.agentKind.isEmpty { selectedBackend = session.agentKind }
+        let epoch = selection
+        await loadPending()
+        guard drafts.matches(epoch) else { return }
+        await refreshContextUsage(sessionId: sessionId)
+    }
+
+    /// 往更早翻一页历史（`beforeId` = 当前最早一条已落库消息的主键）。
+    public func loadOlderHistory() async {
+        guard let sessionId = currentSessionId, !isLoadingOlder, !noMoreHistory,
+              !isLoadingHistory, !isStreaming else { return }
+        guard let beforeId = messages.first(where: { $0.serverId != nil })?.serverId else { return }
+        let epoch = selection, turn = latestTurn
+        isLoadingOlder = true
+        defer { if drafts.matches(epoch) { isLoadingOlder = false } }
+        let rows = try? await api.fetchHistory(sessionId: sessionId, limit: 200, beforeId: beforeId)
+        guard drafts.matches(epoch), turn == latestTurn, let rows else { return }
+        if rows.count < 200 { runtime.noMoreHistory = true }
+        runtime.messages = TranscriptReconciler.merge(messages, rows: rows, page: .older, superseded: runtime.superseded)
+    }
+
+    // MARK: - Create / Delete / Rename
+
+    public func startDraft(scope: SessionScope) {
+        guard drafts.isActive else { return }
+        activate(.local(UUID()), scope: scope)
+    }
+
+    public func selectLocalDraft(_ key: DraftKey) {
+        guard drafts.isActive, drafts.localDrafts.contains(where: { $0.key == key }),
+              let scope = localScope(for: key) else { return }
+        activate(key.destination, scope: scope)
+    }
+
+    /// 显式 API 与首发共用创建闸门。界面上的「新建」只选一个独立本地稿，不预建空会话。
+    public func newSession(agentKind: String? = nil, scope: SessionScope? = nil) async {
+        guard drafts.isActive else { return }
+        let target = scope ?? selectedScope
+        guard target.kind == .chat ? target.refId == nil : (target.refId ?? 0) > 0 else {
+            errorMessage = "请先确认新会话归属"
+            return
+        }
+        if currentSessionId != nil || !selection.key.matches(target) { startDraft(scope: target) }
+        guard !isCreatingSession, !isSubmitting, runtime.turn?.phase != .creationUnknown else { return }
+        let epoch = selection
+        do {
+            let session = try await ensureSession(epoch.key, scope: target, agentKind: agentKind)
+            guard drafts.matches(epoch), let actual = session.businessScope,
+                  let key = drafts.bindLocal(epoch.key, to: session.sessionId, scope: actual) else { return }
+            activate(key.destination, scope: actual.title.isEmpty ? target : actual)
+        } catch {
+            if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+        }
+    }
+
+    func ensureSession(_ local: DraftKey, scope: SessionScope, agentKind: String?) async throws -> AgentSession {
+        guard drafts.isActive, local.sessionID == nil, local.matches(scope), creating.insert(local).inserted else {
+            throw SendIssue("新会话正在创建，请稍候。")
+        }
+        defer { creating.remove(local) }
+        let session = try await api.createSession(title: "", agentKind: agentKind, scope: scope)
+        try Task.checkCancellation()
+        guard drafts.isActive, !session.sessionId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              session.origin == scope.origin, session.status != "archived",
+              let actual = session.businessScope, local.matches(actual),
+              !sessions.contains(where: { $0.sessionId == session.sessionId }) else {
+            throw SendIssue("新会话归属未确认，原稿已保留，请核对会话列表。")
+        }
+        sessionsRequest = UUID()
+        sessions.insert(session, at: 0)
+        return session
+    }
+
+    public func deleteSession(_ sessionId: String) async {
+        guard drafts.isActive, !deleting.contains(sessionId) else { return }
+        let state = sessions.first { $0.sessionId == sessionId }?.taskState
+        guard !runs.hasActiveRun(sessionID: sessionId), state != "queued", state != "running",
+              !drafts.hasSubmission(sessionID: sessionId) else {
+            errorMessage = "该会话正在运行，请先明确停止或等待完成后再删除。"
+            return
+        }
+        let epoch = selection
+        deleting.insert(sessionId)
+        defer { deleting.remove(sessionId) }
+        do {
+            let count = try await api.deleteSession(sessionId: sessionId)
+            guard drafts.isActive else { return }
+            guard count > 0 else { throw SendIssue("未确认删除，草稿已保留。") }
+            sessionsRequest = UUID()
+            sessions.removeAll { $0.sessionId == sessionId }
+            if currentSessionId == sessionId { activate(.local(UUID()), scope: .chat) }
+            runs.remove(where: { $0.sessionID == sessionId }, drafts: drafts)
+            drafts.discardSession(sessionId)
+            if let cache {
+                let targetAccount = account
+                Task.detached(priority: .utility) {
+                    await cache.deleteSession(sessionId, for: targetAccount)
+                }
+            }
+            onTaskMutation?()
+        } catch {
+            if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+            onTaskMutation?()
+        }
+    }
+
+    public func renameSession(id: String, title: String) async {
+        guard drafts.isActive else { return }
+        let epoch = selection
+        do {
+            let updated = try await api.renameSession(sessionId: id, title: title)
+            guard drafts.isActive, updated.sessionId == id else { return }
+            // 重命名只确认标题，不用它覆盖同时刷新过的归属和任务状态。
+            if let index = sessions.firstIndex(where: { $0.sessionId == updated.sessionId }) {
+                sessions[index].title = updated.title
+            }
+        } catch {
+            if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
+        }
+    }
+}

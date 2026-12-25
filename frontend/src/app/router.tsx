@@ -4,7 +4,7 @@ import { Navigate, Route, Routes, useLocation, useParams } from 'react-router'
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { RouteFallback } from './shell/route-fallback'
 import { hasUsableSession } from '@/lib/token'
-import { LoginRoute, SocialCallbackPage } from '@/features/auth'
+import { LoginRoute, RegisterPage, SocialCallbackPage } from '@/features/auth'
 import { AppShell } from './shell/AppShell'
 import {
   AssistantPageLazy,
@@ -123,12 +123,25 @@ function LoginEntryRoute() {
   return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
 }
 
+/**
+ * `/register`：与 `/login` 同口径的未登录入口——已有可用会话的人不需要再注册，
+ * 直接回 `state.from` 或首页，避免已登录用户误入注册表单。
+ */
+function RegisterEntryRoute() {
+  const location = useLocation()
+  if (!hasUsableSession()) return <RegisterPage />
+  const state = location.state as { from?: string } | null
+  return <Navigate to={state?.from && state.from !== ROUTES.login ? state.from : ROUTES.home} replace />
+}
+
 export function AppRouter() {
   return (
     <ErrorBoundary>
       <Routes>
         {/* 登录页：已登录则回原页/首页，否则渲染登录表单 */}
         <Route path={ROUTES.login} element={<LoginEntryRoute />} />
+        {/* 注册页（公开）：与 /login 同层级；已登录用户前转回原页/首页 */}
+        <Route path={ROUTES.register} element={<RegisterEntryRoute />} />
         {/* 社交登录回调：飞书/微信授权后由后端 302 到此，用一次性码换 JWT */}
         <Route path={ROUTES.socialCallback} element={<SocialCallbackPage />} />
         {/* 客户材料上传（公开）：链接即凭证，不进 RequireAuth */}

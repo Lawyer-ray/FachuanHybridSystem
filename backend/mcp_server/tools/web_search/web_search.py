@@ -140,6 +140,8 @@ _BREAKER = ChannelBreaker()
 # 3. **公众号是验证码闸门后的**：触发时页面里出现 t.captcha.qq.com / tcaptcha/unban。
 #    封禁是 **IP 级**，所以「弹浏览器让律师手动过验证」真的能救——人过完验证，
 #    本机 IP 解封，服务端下一个请求即可恢复（不依赖 cookie 共享）。
+#    但自动弹浏览器默认关闭（``FACHUAN_SEARCH_ESCALATE_BROWSER`` 显式开启才弹）：
+#    共享 MCP 是后台服务，agent 检索撞验证码时把页面推到用户屏幕上无从预期。
 _YB_SEARCH_URL = "https://so.qq.com/isearch"
 _YB_HOME_URL = "https://so.qq.com/ihome"
 _YB_HEADERS = {
@@ -825,17 +827,20 @@ def _yb_escalate_browser() -> bool:
     为什么真能救：腾讯的封禁是 **IP 级**（``/captcha/tcaptcha/unban``），人在浏览器里
     过完验证，本机 IP 立即解封，服务端下一个请求就恢复正常——不需要共享 cookie。
 
-    ``FACHUAN_SEARCH_ESCALATE_BROWSER``：``auto``（默认，macOS 或存在图形显示
-    ``DISPLAY`` / ``WAYLAND_DISPLAY`` 的 Linux 桌面）/ ``1`` 总是 / ``0`` 从不。
-    **共享 MCP 跑在无图形界面的服务器上时设 0**：那里弹窗没意义。
+    ``FACHUAN_SEARCH_ESCALATE_BROWSER``：默认 ``0``（不弹）/ ``1`` 总是弹 /
+    ``auto`` 按桌面环境判断（macOS，或存在 ``DISPLAY`` / ``WAYLAND_DISPLAY`` 的
+    Linux 桌面）。默认关闭：共享 MCP 是后台服务，agent 检索撞到验证码时自动
+    弹浏览器会把 so.qq.com 推到用户屏幕上，用户无从预期（2026-12-25 实测：
+    搜狗桌面与元宝同时反爬，聊天里每次联网检索都弹一次）。只在单进程本机调试
+    时显式设 ``1`` 或 ``auto``。
     """
-    mode = os.getenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "auto").strip().lower()
-    if mode in {"0", "false", "off", "no"}:
-        return False
-    if mode in {"auto", ""}:
+    mode = os.getenv("FACHUAN_SEARCH_ESCALATE_BROWSER", "0").strip().lower()
+    if mode in {"auto"}:
         has_display = bool(os.environ.get("DISPLAY", "").strip() or os.environ.get("WAYLAND_DISPLAY", "").strip())
         if sys.platform != "darwin" and not has_display:
             return False
+    elif mode not in {"1", "true", "on", "yes"}:
+        return False
     try:
         return bool(webbrowser.open(_YB_SEARCH_URL, new=2))
     except (OSError, webbrowser.Error, RuntimeError) as exc:  # 弹窗失败绝不能影响检索主流程
@@ -1004,9 +1009,11 @@ async def web_search(
         - **需要微信公众号文章时传 ``source="articles"``**：这是全系统唯一能拿到
           公众号文章的路径。这类结果**均为自媒体内容**，只能当实务观点与线索，
           引用前必须核原文，**不得直接作为法源**（返回顶部有显式声明）。
-        - **遇到验证码时工具会尝试为你弹出浏览器**：腾讯的封禁是 IP 级验证，
-          在浏览器里手动过验证即解封本机 IP，随后重试即可（若没弹窗，按返回
-          提示的网址手动打开）。不要在没有完成验证的情况下反复重试。
+        - **遇到验证码时默认不会自动弹浏览器**：腾讯的封禁是 IP 级验证，返回里会给出
+          验证页地址（``https://so.qq.com/isearch``）；请如实告知用户在浏览器打开并
+          手动过验证，解封本机 IP 后重试即可（仅本机调试显式开
+          ``FACHUAN_SEARCH_ESCALATE_BROWSER=1`` 时才自动弹）。不要在没有完成验证的
+          情况下反复重试。
         - **兜底引擎的结果没有发布日期、来源以自媒体为主**：这类结果会带
           一行显式提醒，且已按来源权威性重排（官方/法院优先）。引用前
           必须核原文，不得直接当法源。

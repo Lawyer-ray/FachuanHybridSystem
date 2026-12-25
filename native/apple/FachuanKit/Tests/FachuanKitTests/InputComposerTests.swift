@@ -71,12 +71,13 @@ final class InputComposerTests: XCTestCase {
         XCTAssertEqual(replaced?.text, "结合 @证据卷  第3段")
         XCTAssertEqual(replaced?.selection.location, 8, "替换 token 后光标紧跟插入文本，不吞后文")
 
-        // PIT-006：合成态 Enter 交还输入法（只确认候选），⌘↩ 一次提交，菜单键只作用于菜单。
+        // PIT-006：合成态 Enter 交还输入法（只确认候选），普通 Enter / ⌘↩ 发送，Shift+Enter 换行，菜单键只作用于菜单。
         XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: true, menuOpen: false), .pass)
         XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: true, menuOpen: true), .pass)
         XCTAssertEqual(ComposerCursor.routeKey(.commandReturn, isMarkedText: true, menuOpen: false), .pass)
         XCTAssertEqual(ComposerCursor.routeKey(.commandReturn, isMarkedText: false, menuOpen: true), .submit)
-        XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: false, menuOpen: false), .insertNewline)
+        XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: false, menuOpen: false), .submit)
+        XCTAssertEqual(ComposerCursor.routeKey(.shiftReturn, isMarkedText: false, menuOpen: false), .insertNewline)
         XCTAssertEqual(ComposerCursor.routeKey(.upArrow, isMarkedText: false, menuOpen: true), .menuUp)
         XCTAssertEqual(ComposerCursor.routeKey(.downArrow, isMarkedText: false, menuOpen: true), .menuDown)
         XCTAssertEqual(ComposerCursor.routeKey(.returnKey, isMarkedText: false, menuOpen: true), .menuPick)

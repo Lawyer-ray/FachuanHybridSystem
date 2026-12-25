@@ -20,7 +20,7 @@ let package = Package(
             name: "FachuanKitUI",
             dependencies: ["FachuanKit"],
             path: "Sources/FachuanKitUI",
-            resources: [.process("Resources/Brand.xcassets")]
+            resources: [.process("Resources/Brand.xcassets"), .process("Resources/MenuBar.xcassets")]
         ),
         .testTarget(
             name: "FachuanKitTests",

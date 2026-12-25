@@ -117,7 +117,8 @@ final class MotionGuardTests: XCTestCase {
         XCTAssertEqual(periodic, [
             "ApprovalSheet.swift": 2,
             "BackgroundRunsBar.swift": 1,
-            "BotChatView.swift": 1,
+            "BotChatView+Banners.swift": 1,
+            "InlineApprovalBar.swift": 1,
             "QuestionSheet.swift": 1,
             "RunStatusView.swift": 1,
         ], "审批/提问时限、重试冷却、后台耗时的每秒刷新是信息时钟，不得按 Reduce Motion 关掉")

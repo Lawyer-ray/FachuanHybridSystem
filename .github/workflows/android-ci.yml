@@ -1,0 +1,65 @@
+name: Android CI
+
+on:
+  pull_request:
+    paths:
+      - 'native/android/**'
+      - '.github/workflows/android-ci.yml'
+  push:
+    paths:
+      - 'native/android/**'
+      - '.github/workflows/android-ci.yml'
+
+concurrency:
+  group: android-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: native/android
+    env:
+      # runner 预装 Android SDK（含 platforms;android-37.1 / build-tools;36.0.0），无需 setup-android
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # 一次 Gradle 调用跑完，复用同一 configuration cache；Phase 2 起追加 :app:verifyRoborazziDebug
+      - name: Core tests + app tests + debug APK + lint + spotless
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug spotlessCheck --stacktrace
+
+      - name: Upload debug APK
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-debug-apk
+          path: native/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: ignore
+
+      - name: Upload test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-reports
+          path: |
+            native/android/core/build/reports/tests/test/
+            native/android/app/build/reports/lint-results-*.html
+            native/android/app/build/test-results/
+          if-no-files-found: ignore

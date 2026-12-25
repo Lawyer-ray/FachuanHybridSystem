@@ -1,7 +1,7 @@
 import { startTransition, Suspense, useEffect, useOptimistic, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { LogOut, Menu, Search, Sparkles, User } from 'lucide-react'
+import { LogOut, Search, Sparkles, User } from 'lucide-react'
 
 import { isCaseDetailPath, loginPath, materialPrep, projectList, ROUTES, settings } from '@/app/paths'
 import { preloadPartyPages } from '@/app/preload'
@@ -81,7 +81,6 @@ export function AppNavbar({
   searchOpen,
   onSearchOpenChange,
 }: AppNavbarProps) {
-  const [menuOpen, setMenuOpen] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   // 新建项目对话框：走真实建项目流程（含「从示例开始」模板），
   // 不再只是一句 toast 占位
@@ -131,9 +130,8 @@ export function AppNavbar({
 
   const notify = (msg: string) => onNotify?.(msg)
 
-  /** 导航入口（桌面 <nav> 与手机溢出菜单）共用的站内跳转：乐观高亮 + 路由更新同一个 transition */
+  /** 导航入口站内跳转：乐观高亮 + 路由更新同一个 transition */
   const navigateTo = (to: string) => {
-    setMenuOpen(false)
     startTransition(() => {
       setNavPath(to)
       // 同 Link：重复点当前页用 replace，不堆历史记录
@@ -143,20 +141,16 @@ export function AppNavbar({
 
   /** 导航入口点击：自己接管站内导航，好把乐观高亮与路由更新放进同一个 transition */
   const selectNav = (to: string, e: React.MouseEvent<HTMLAnchorElement>) => {
-    setMenuOpen(false)
     // 带修饰键 / 非左键：Link 本身也不会站内导航（交给浏览器开新标签等），不抢先高亮
     if (e.defaultPrevented || !isPlainLeftClick(e)) return
     e.preventDefault()
     navigateTo(to)
   }
 
-  // 导航入口（桌面 <nav> 与手机溢出菜单共用同一份定义）：label / 目标 / 高亮
-  // 判定只写一遍，否则两处的高亮条件会飘。
-  // 「收件箱」与「材料预处理」已合并为一个入口：它们是同一条流水线的前后两段
-  // （收件箱 → 拆包 → 归案），并排两个按钮看不出先后关系。现在阶段在页内切换，
-  // active 同时覆盖 /inbox 这个旧前缀，让前转期间不会两个入口都不高亮。
+  // 一级导航只保留「预处理」「项目」两项（点品牌 Logo 回首页，不再单占一个「首页」按钮；
+  // 两项在手机端也能直接平铺在顶栏，不再折叠进 ☰ 汉堡抽屉）。
+  // 「收件箱」与「材料预处理」已合并为一个入口，active 同时覆盖 /inbox 旧前缀。
   const navItems = [
-    { to: ROUTES.home, label: '首页', active: navPath === ROUTES.home },
     {
       to: materialPrep(),
       label: '预处理',
@@ -186,27 +180,22 @@ export function AppNavbar({
   }
 
   return (
-    <header className="sticky top-0 z-50 flex h-(--app-navbar-h) items-center gap-2 border-b border-border bg-card/80 px-[22px] backdrop-blur-[14px]">
-      <button
-        type="button"
-        className="hidden h-8 w-8 items-center justify-center rounded-card text-foreground max-[760px]:flex"
-        onClick={() => setMenuOpen((v) => !v)}
-        aria-label="菜单"
+    <header className="fixed inset-x-0 top-0 z-50 flex h-(--app-navbar-h) items-center gap-2 border-b border-border bg-card/80 px-[22px] backdrop-blur-[14px] max-[760px]:px-3.5">
+      {/* 品牌：产品名（点击回首页，替代独立「首页」导航按钮）。字标统一由 BrandMark 出 */}
+      <Link
+        to={ROUTES.home}
+        aria-current={navPath === ROUTES.home ? 'page' : undefined}
+        onClick={(e) => selectNav(ROUTES.home, e)}
+        onMouseEnter={() => onPrefetch?.(ROUTES.home)}
+        onFocus={() => onPrefetch?.(ROUTES.home)}
+        onTouchStart={() => onPrefetch?.(ROUTES.home)}
+        className="flex flex-none items-center pr-1.5 no-underline"
       >
-        <Menu className="h-[18px] w-[18px]" />
-      </button>
-
-      {/* 品牌：产品名（点击回首页）。字标统一由 BrandMark 出，客户上传页也用它，
-          保证对外门面与登录后的观感一致 */}
-      <Link to={ROUTES.home} className="flex flex-none items-center pr-1.5 no-underline">
         <BrandMark pet subClassName="max-[420px]:hidden" />
       </Link>
 
-      <nav
-        className={`items-center gap-[2px] max-[760px]:fixed max-[760px]:inset-x-0 max-[760px]:top-(--app-navbar-h) max-[760px]:z-49 max-[760px]:flex-col max-[760px]:items-stretch max-[760px]:border-b max-[760px]:border-border max-[760px]:bg-card max-[760px]:p-2 max-[760px]:shadow-md ${
-          menuOpen ? 'flex' : 'max-[760px]:hidden'
-        } min-[760px]:flex`}
-      >
+      {/* 全宽 / 手机端均直接平铺展示「预处理」「项目」，不再收进 ☰ 菜单 */}
+      <nav className="flex items-center gap-[2px]">
         {navItems.map((item) => (
           <NavLink key={item.to} {...item} onSelect={selectNav} onPrefetch={onPrefetch} />
         ))}
@@ -290,13 +279,8 @@ export function AppNavbar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* 手机端唯一可见的动作入口：检索 / 新建项目 / 用户菜单都收进这个按
-            导航 / 动作 / 账户 分组的浮层（Bot 不进来——它的手机入口是
-            AppShell 底部那枚 composer pill） */}
+        {/* 手机端动作与账户溢出菜单（导航入口已直接平铺在顶栏，无需再塞进浮层） */}
         <NavbarMobileMenu
-          navItems={navItems}
-          onNavigate={navigateTo}
-          onPrefetch={onPrefetch}
           onOpenSearch={() => onSearchOpenChange(true)}
           onOpenNewProject={() => setNewProjectOpen(true)}
           onOpenNewParty={() => setNewPartyOpen(true)}
@@ -370,7 +354,7 @@ function NavLink({
       onMouseEnter={prefetch}
       onFocus={prefetch}
       onTouchStart={prefetch}
-      className={`cursor-pointer rounded-card px-3 py-[7px] text-body font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground ${
+      className={`cursor-pointer rounded-card px-3 py-[7px] text-body font-medium whitespace-nowrap no-underline transition-colors hover:bg-secondary hover:text-foreground max-[760px]:px-2.5 ${
         active ? 'bg-secondary text-foreground' : 'text-secondary-foreground'
       }`}
     >

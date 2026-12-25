@@ -1,0 +1,374 @@
+import Foundation
+import Observation
+
+// macOS 菜单栏工作台状态机（Phase 1）：三页签数据、轮询、计数汇总与账号交接清场。
+// 只依赖 `MenuBarDomainAPI`，不直接持有 AppModel / CopilotStore；单测用 Mock API。
+
+@MainActor
+@Observable
+public final class MenuBarWorkbenchStore {
+    let api: any MenuBarDomainAPI
+    public let config: MenuBarWorkbenchConfig
+    public let account: AccountNamespace
+
+    // 全局 / 反馈
+    public internal(set) var selectedTab: MenuBarTab = .courtSms
+    public internal(set) var lastError: String?
+    public internal(set) var lastInfo: String?
+    public internal(set) var isRefreshingCounts = false
+
+    // 顶栏计数
+    public internal(set) var courtSmsManualCount = 0
+    public internal(set) var inboxCounts = InboxCounts()
+    public internal(set) var paymentPendingCount = 0
+    public internal(set) var invoicePendingCount = 0
+
+    // 法院短信
+    public internal(set) var courtSmsCapability: CourtSmsCollectCapability?
+    public internal(set) var courtSmsCollect = CourtSmsCollectState()
+    public internal(set) var courtSmsItems: [CourtSmsItem] = []
+    public internal(set) var courtSmsTotal = 0
+    public internal(set) var courtSmsFlow = CourtSmsFlowState()
+    public internal(set) var courtSmsDetail: CourtSmsDetail?
+    public internal(set) var courtSmsMaxStage = 0
+    public internal(set) var isLoadingCourtSms = false
+    public internal(set) var isLoadingCourtSmsCapability = false
+    public internal(set) var courtSmsCaseOptions: [CourtSmsCaseOption] = []
+    public internal(set) var isLoadingCourtSmsCaseOptions = false
+
+    // 收件箱
+    public internal(set) var inboxMessages: [InboxMessageRow] = []
+    public internal(set) var inboxDetail: InboxMessageDetail?
+    public internal(set) var inboxSelectedMessageId: Int?
+    public internal(set) var inboxContractMatch: InboxContractMatch?
+    public internal(set) var inboxReturnedFilings: [Int: ReturnedFiling] = [:]
+    public internal(set) var inboxNextCursor: String?
+    public internal(set) var inboxSourceFilter: MenuBarInboxSourceFilter = .all
+    public internal(set) var inboxUnreadOnly = false
+    public internal(set) var inboxSearch = ""
+    public internal(set) var isLoadingInbox = false
+    public internal(set) var isLoadingMoreInbox = false
+    public internal(set) var isLoadingInboxDetail = false
+    public internal(set) var isSyncingInbox = false
+    public internal(set) var inboxActionKeys: Set<String> = []
+    public internal(set) var lastArchiveResult: ArchiveMessageResult?
+    public internal(set) var lastSubmitToSmsResult: SubmitToSmsResult?
+
+    // 收款 / 发票
+    public internal(set) var paymentIntakes: [PaymentIntakeItem] = []
+    public internal(set) var invoiceIntakes: [InvoiceIntakeItem] = []
+    public internal(set) var financeFilter: MenuBarFinanceFilter = .all
+    public internal(set) var financeSelection: MenuBarFinanceSelection?
+    public internal(set) var isLoadingFinance = false
+    public internal(set) var isSyncingFinance = false
+    public internal(set) var financeBusyKeys: Set<String> = []
+    public internal(set) var recentlyConfirmedInvoices: [ConfirmedInvoice] = []
+    public internal(set) var paymentSelectableContracts: [SelectableContract] = []
+    public internal(set) var invoiceSelectableContracts: [SelectableContract] = []
+    public internal(set) var paymentContractSearch = ""
+    public internal(set) var invoiceContractSearch = ""
+
+    /// 登录代次 / 失效令牌：`invalidate` 后旧请求与旧轮询的迟到回执一律丢弃。
+    @ObservationIgnored var generation: UInt64 = 0
+    @ObservationIgnored var collectEpoch: UInt64 = 0
+    @ObservationIgnored var detailEpoch: UInt64 = 0
+    @ObservationIgnored var collectTask: Task<Void, Never>?
+    @ObservationIgnored var detailTask: Task<Void, Never>?
+    @ObservationIgnored var inboxListRequest = UUID()
+    @ObservationIgnored var inboxDetailRequest = UUID()
+    @ObservationIgnored var inboxSyncRequest = UUID()
+    @ObservationIgnored var financeRequest = UUID()
+    @ObservationIgnored var financeSyncRequest = UUID()
+    @ObservationIgnored var paymentContractRequest = UUID()
+    @ObservationIgnored var invoiceContractRequest = UUID()
+    @ObservationIgnored var courtSmsCountEstablished = false
+
+    public init(
+        api: any MenuBarDomainAPI,
+        account: AccountNamespace = .temporary,
+        config: MenuBarWorkbenchConfig = .default
+    ) {
+        self.api = api
+        self.account = account
+        self.config = config
+    }
+
+    // MARK: Derived state
+
+    public var counts: MenuBarWorkbenchCounts {
+        MenuBarWorkbenchCounts(
+            courtSmsManual: courtSmsManualCount,
+            inboxUnread: inboxCounts.unread,
+            financePending: paymentPendingCount + invoicePendingCount
+        )
+    }
+
+    public var isCourtSmsCollecting: Bool {
+        courtSmsCollect.phase == .starting || courtSmsCollect.phase == .running
+    }
+
+    public var isCourtSmsFlowActive: Bool {
+        courtSmsFlow.phase != .idle
+    }
+
+    public var courtSmsStageDisplay: CourtSmsStageDisplay {
+        CourtSmsPipeline.stageForDisplay(
+            status: courtSmsDetail?.status ?? "",
+            source: courtSmsFlow.source,
+            maxStage: courtSmsMaxStage
+        )
+    }
+
+    public var courtSmsStages: [String] {
+        CourtSmsPipeline.stages(for: courtSmsFlow.source)
+    }
+
+    public var visiblePaymentIntakes: [PaymentIntakeItem] {
+        financeFilter == .invoice ? [] : paymentIntakes
+    }
+
+    public var visibleInvoiceIntakes: [InvoiceIntakeItem] {
+        financeFilter == .payment ? [] : invoiceIntakes
+    }
+
+    public var financePendingCount: Int { paymentPendingCount + invoicePendingCount }
+
+    public var selectedPaymentIntake: PaymentIntakeItem? {
+        guard case .payment(let id) = financeSelection else { return nil }
+        return paymentIntakes.first { $0.id == id }
+    }
+
+    public var selectedInvoiceIntake: InvoiceIntakeItem? {
+        guard case .invoice(let id) = financeSelection else { return nil }
+        return invoiceIntakes.first { $0.id == id }
+    }
+
+    public func returnedFiling(forMessageId messageId: Int) -> ReturnedFiling? {
+        inboxReturnedFilings.values
+            .filter { $0.inboxMessageId == messageId }
+            .sorted { lhs, rhs in
+                if lhs.status != rhs.status {
+                    // 已归位优先于待确认，再优先于失败（与后端去重口径一致）
+                    let rank: [String: Int] = ["filed": 0, "needs_confirm": 1, "failed": 2]
+                    return (rank[lhs.status] ?? 3) < (rank[rhs.status] ?? 3)
+                }
+                return lhs.id > rhs.id
+            }
+            .first
+    }
+
+    public func isInboxBusy(_ key: String) -> Bool {
+        inboxActionKeys.contains(key)
+    }
+
+    public func isFinanceBusy(_ key: String) -> Bool {
+        financeBusyKeys.contains(key)
+    }
+
+    public func clearFeedback() {
+        lastError = nil
+        lastInfo = nil
+    }
+
+    /// 轻量成功/提示（不占布局的底部胶囊 toast）：只改 `lastInfo`，由根视图定时清掉。
+    public func postInfo(_ message: String) {
+        lastInfo = message.isEmpty ? nil : message
+    }
+
+    public func clearInfo() {
+        lastInfo = nil
+    }
+
+    // MARK: Lifecycle / 账号交接
+
+    /// 退出登录 / 切换账号：取消所有轮询、丢弃迟到回执并清空三页签敏感缓存。
+    public func invalidate() {
+        generation &+= 1
+        collectEpoch &+= 1
+        detailEpoch &+= 1
+        collectTask?.cancel()
+        collectTask = nil
+        detailTask?.cancel()
+        detailTask = nil
+
+        cancelPendingRequests()
+
+        courtSmsManualCount = 0
+        courtSmsCountEstablished = false
+        inboxCounts = InboxCounts()
+        paymentPendingCount = 0
+        invoicePendingCount = 0
+        selectedTab = .courtSms
+        lastError = nil
+        lastInfo = nil
+        isRefreshingCounts = false
+        courtSmsCapability = nil
+        courtSmsCollect = CourtSmsCollectState()
+        courtSmsItems = []
+        courtSmsTotal = 0
+        courtSmsFlow = CourtSmsFlowState()
+        courtSmsDetail = nil
+        courtSmsMaxStage = 0
+        isLoadingCourtSms = false
+        isLoadingCourtSmsCapability = false
+        courtSmsCaseOptions = []
+        isLoadingCourtSmsCaseOptions = false
+
+        inboxMessages = []
+        inboxDetail = nil
+        inboxSelectedMessageId = nil
+        inboxContractMatch = nil
+        inboxReturnedFilings = [:]
+        inboxNextCursor = nil
+        inboxSourceFilter = .all
+        inboxUnreadOnly = false
+        inboxSearch = ""
+        isLoadingInbox = false
+        isLoadingMoreInbox = false
+        isLoadingInboxDetail = false
+        isSyncingInbox = false
+        inboxActionKeys = []
+        lastArchiveResult = nil
+        lastSubmitToSmsResult = nil
+
+        paymentIntakes = []
+        invoiceIntakes = []
+        financeFilter = .all
+        financeSelection = nil
+        isLoadingFinance = false
+        isSyncingFinance = false
+        financeBusyKeys = []
+        recentlyConfirmedInvoices = []
+        paymentSelectableContracts = []
+        invoiceSelectableContracts = []
+        paymentContractSearch = ""
+        invoiceContractSearch = ""
+    }
+
+    func cancelPendingRequests() {
+        inboxListRequest = UUID()
+        inboxDetailRequest = UUID()
+        inboxSyncRequest = UUID()
+        financeRequest = UUID()
+        financeSyncRequest = UUID()
+        paymentContractRequest = UUID()
+        invoiceContractRequest = UUID()
+    }
+
+    // MARK: Tabs / initial load
+
+    /// 菜单栏展开时的首次装配：先拉三页签角标（驱动顶栏/菜单栏计数），再拉当前页签明细。
+    public func loadInitial() async {
+        await refreshCounts()
+        await loadCurrentTab()
+    }
+
+    public func selectTab(_ tab: MenuBarTab) async {
+        selectedTab = tab
+        await loadCurrentTab()
+    }
+
+    public func loadCurrentTab() async {
+        switch selectedTab {
+        case .courtSms:
+            async let capability: Void = loadCourtSmsCapability()
+            async let list: Void = loadCourtSms()
+            _ = await (capability, list)
+            await refreshCourtSmsCount()
+        case .inbox:
+            await loadInbox()
+            await loadInboxCounts()
+        case .finance:
+            await loadFinance()
+        }
+    }
+
+    /// 顶栏 ↻：按当前页签触发对应同步动作。
+    public func syncCurrentTab() async {
+        switch selectedTab {
+        case .courtSms:
+            await loadCourtSmsCapability()
+            await loadCourtSms()
+            await refreshCourtSmsCount()
+        case .inbox:
+            await syncInboxSources()
+        case .finance:
+            await syncPendingFinance()
+        }
+    }
+
+    // MARK: Counts
+
+    public func refreshCounts() async {
+        let gen = generation
+        isRefreshingCounts = true
+        defer { if gen == generation { isRefreshingCounts = false } }
+
+        async let courtRequest = try? api.fetchCourtSmsPendingManualCount()
+        async let inboxRequest = try? api.fetchInboxCounts(sourceType: MenuBarInboxSourceFilter.all.sourceTypeParam)
+        async let paymentRequest = try? api.fetchPaymentIntakeCount()
+        async let invoiceRequest = try? api.fetchInvoiceIntakeCount()
+        let (court, inbox, payment, invoice) = await (courtRequest, inboxRequest, paymentRequest, invoiceRequest)
+        guard gen == generation else { return }
+        if let court {
+            courtSmsManualCount = max(0, court)
+            courtSmsCountEstablished = true
+        }
+        if let inbox { inboxCounts = inbox }
+        if let payment { paymentPendingCount = max(0, payment) }
+        if let invoice { invoicePendingCount = max(0, invoice) }
+    }
+
+    // MARK: 屏锁 / 隐私遮罩
+
+    /// 系统锁屏时清空正文/列表敏感内容（保留计数与轻量状态机）；解锁后 UI 重新 `loadCurrentTab` 即可。
+    public func clearSensitiveContentForPrivacyShield(preservingCounts: Bool = true) {
+        if !preservingCounts {
+            courtSmsManualCount = 0
+            courtSmsCountEstablished = false
+            inboxCounts = InboxCounts()
+            paymentPendingCount = 0
+            invoicePendingCount = 0
+        }
+        // 递增 generation，让清场前已在途的列表/详情回包同样作废；解锁后 UI 重新加载会用新代次。
+        generation &+= 1
+        cancelDetailPolling()
+        collectEpoch &+= 1
+        collectTask?.cancel()
+        collectTask = nil
+        isLoadingCourtSms = false
+        isLoadingCourtSmsCapability = false
+        isLoadingCourtSmsCaseOptions = false
+        isLoadingInbox = false
+        isLoadingMoreInbox = false
+        isLoadingInboxDetail = false
+        isSyncingInbox = false
+        isLoadingFinance = false
+        isSyncingFinance = false
+        isRefreshingCounts = false
+        courtSmsCollect = CourtSmsCollectState()
+        courtSmsDetail = nil
+        courtSmsItems = []
+        courtSmsFlow = CourtSmsFlowState()
+        courtSmsCaseOptions = []
+        inboxMessages = []
+        inboxDetail = nil
+        inboxSelectedMessageId = nil
+        inboxContractMatch = nil
+        inboxReturnedFilings = [:]
+        inboxNextCursor = nil
+        paymentIntakes = []
+        invoiceIntakes = []
+        financeSelection = nil
+        recentlyConfirmedInvoices = []
+        paymentSelectableContracts = []
+        invoiceSelectableContracts = []
+        lastArchiveResult = nil
+        lastSubmitToSmsResult = nil
+        lastError = nil
+        lastInfo = nil
+        inboxActionKeys = []
+        financeBusyKeys = []
+        cancelPendingRequests()
+    }
+}

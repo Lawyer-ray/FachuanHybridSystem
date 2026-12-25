@@ -19,14 +19,15 @@ public struct QuotedBar: View {
     public var body: some View {
         HStack(alignment: .top, spacing: FachuanSpacing.sm) {
             Image(systemName: "quote.opening")
-                .font(FachuanType.meta)
+                .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(FachuanColor.primary)
-                .frame(width: 26, height: 26)
+                .accessibilityHidden(true)
+                .frame(width: 24, height: 24)
                 .background(
-                    FachuanColor.primary.opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+                    FachuanColor.primary.opacity(0.08),
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
                 )
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(quote.text)
                     .font(FachuanType.small)
                     .foregroundStyle(FachuanColor.foreground)
@@ -42,27 +43,29 @@ public struct QuotedBar: View {
             Spacer(minLength: 0)
             Button(action: onRemove) {
                 Image(systemName: "xmark")
-                    .font(FachuanType.micro)
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(FachuanColor.mutedForeground)
                     .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("移除引用选段")
             .help("移除引用（不影响编辑器里的选中）")
         }
-        .padding(.vertical, 6)
-        .padding(.leading, FachuanSpacing.md)
-        .padding(.trailing, FachuanSpacing.xs)
+        .padding(.vertical, 7)
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
-            FachuanColor.secondary.opacity(0.5),
-            in: RoundedRectangle(cornerRadius: FachuanRadius.card)
+            FachuanColor.card,
+            in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(FachuanColor.border, lineWidth: 1)
+            RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+                .strokeBorder(FachuanColor.border.opacity(0.75), lineWidth: 0.75)
         )
-        .padding(.horizontal, FachuanSpacing.md)
+        .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, FachuanSpacing.xs)
     }
 }
@@ -94,7 +97,7 @@ public struct MentionChips: View {
         if !mentions.isEmpty {
             let fold = MaterialFoldModel.fold(total: mentions.count, expanded: expanded, limit: foldLimit)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: FachuanSpacing.xs) {
+                HStack(spacing: 6) {
                     ForEach(Array(mentions.prefix(fold.visibleCount).enumerated()), id: \.offset) { index, mention in
                         chip(mention, index: index)
                     }
@@ -118,7 +121,7 @@ public struct MentionChips: View {
                             .foregroundStyle(FachuanColor.mutedForeground)
                     }
                 }
-                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.vertical, FachuanSpacing.xs)
             }
         }
@@ -126,14 +129,16 @@ public struct MentionChips: View {
 
     private func chip(_ mention: MentionCandidate, index: Int) -> some View {
         let issue = Mention.validationIssue(mention, scope: scope)
-        return HStack(spacing: FachuanSpacing.xs) {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+        return HStack(spacing: 6) {
             Image(systemName: issue == nil ? MentionMenuModel.kindIcon(mention.kind) : "exclamationmark.triangle.fill")
-                .font(.system(size: 9, weight: .medium))
+                .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(issue == nil ? FachuanColor.primary : FachuanColor.statusYellowFg)
+                .accessibilityHidden(true)
                 .frame(width: 18, height: 18)
                 .background(
-                    (issue == nil ? FachuanColor.primary : FachuanColor.statusYellow).opacity(0.1),
-                    in: RoundedRectangle(cornerRadius: FachuanRadius.ctl)
+                    (issue == nil ? FachuanColor.primary : FachuanColor.statusYellow).opacity(0.09),
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous)
                 )
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: FachuanSpacing.xs) {
@@ -156,20 +161,24 @@ public struct MentionChips: View {
                 onRemove(index)
             } label: {
                 Image(systemName: "xmark")
-                    .font(FachuanType.micro)
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(FachuanColor.mutedForeground)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("移除引用 \(mention.label)")
         }
         .padding(.vertical, 4)
-        .padding(.leading, FachuanSpacing.sm)
-        .padding(.trailing, 2)
-        .background(issue == nil ? FachuanColor.card : FachuanColor.statusYellowBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
+        .background(issue == nil ? FachuanColor.card : FachuanColor.statusYellowBg, in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(issue == nil ? FachuanColor.border : FachuanColor.statusYellowFg.opacity(0.5), lineWidth: 1)
+            shape.strokeBorder(
+                issue == nil ? FachuanColor.border.opacity(0.75) : FachuanColor.statusYellowFg.opacity(0.5),
+                lineWidth: 0.75
+            )
         )
         .help(issue.map { "\(MentionMenuModel.kindTitle(mention.kind))：\(mention.label) · \($0)" } ?? "\(MentionMenuModel.kindTitle(mention.kind))：\(mention.label)")
     }

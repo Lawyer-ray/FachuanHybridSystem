@@ -16,6 +16,8 @@ import { lazy } from 'react'
 export { LoginPage } from './LoginPage'
 /** `/login` 路由入口：有可用凭证直接进系统，否则渲染登录页（见 LoginRoute.tsx） */
 export { LoginRoute } from './LoginRoute'
+/** `/register` 注册页：首位用户注册即激活进系统，后续用户停在待审批页 */
+export { RegisterPage } from './RegisterPage'
 export { SocialCallbackPage } from './SocialCallbackPage'
 export { useAuth } from './store'
 

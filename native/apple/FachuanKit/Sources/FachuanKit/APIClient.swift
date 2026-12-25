@@ -107,6 +107,11 @@ public struct APIClient: Sendable {
         return try await execute(request)
     }
 
+    public func deleteVoid(_ path: String) async throws {
+        let request = makeRequest(method: "DELETE", path: path)
+        try await executeVoid(request)
+    }
+
     public func upload<T: Decodable>(_ path: String, filename: String, mime: String, data: Data) async throws -> T {
         let boundary = "FachuanKit-\(UUID().uuidString)"
         let safeFilename = filename
@@ -201,6 +206,43 @@ public struct APIClient: Sendable {
 
     func execute<T: Decodable>(_ request: URLRequest) async throws -> T {
         return try await executeWithStatus(request).value
+    }
+
+    func executeVoid(_ request: URLRequest) async throws {
+        let signpost = FachuanLog.beginInterval("api_request")
+        let started = ContinuousClock.now
+        defer { FachuanLog.endInterval("api_request", signpost) }
+
+        var attempt = try await authorizedRequest(request)
+        var (data, http) = try await perform(attempt)
+
+        if http.statusCode == 401 {
+            FachuanLog.record(.api_401_refresh_retry, level: .info, metadata: [
+                "method": request.httpMethod ?? "DELETE"
+            ])
+            let refreshed = try await tokenStore.refreshTokens()
+            attempt = authorizedRequest(request, accessToken: refreshed.access)
+            (data, http) = try await perform(attempt)
+            if http.statusCode == 401 {
+                FachuanLog.record(.api_401_after_refresh, level: .warning)
+                throw FachuanAPIError.unauthorized
+            }
+        }
+
+        let elapsedMs = Int((ContinuousClock.now - started).components.seconds * 1000)
+            + Int((ContinuousClock.now - started).components.attoseconds / 1_000_000_000_000_000)
+        guard (200..<300).contains(http.statusCode) else {
+            FachuanLog.record(.api_http_error, level: .warning, metadata: [
+                "method": request.httpMethod ?? "DELETE",
+                "status": "\(http.statusCode)",
+                "ms": "\(elapsedMs)"
+            ])
+            throw FachuanAPIError.http(
+                status: http.statusCode,
+                body: String(decoding: data.prefix(2000), as: UTF8.self)
+            )
+        }
+        await monitor?.markSuccess()
     }
 
     /// 成功时返回解码值与真实 HTTP 状态；非 2xx 仍走 `FachuanAPIError.http(status:body:)`。

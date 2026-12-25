@@ -89,7 +89,7 @@ final class FilePromiseDragDelegate: NSObject, NSFilePromiseProviderDelegate, @u
         completionHandler: @escaping (Error?) -> Void
     ) {
         guard let snapshot = filePromiseProvider.userInfo as? FilePromiseSnapshot else {
-            FachuanLog.record(.ui, level: .warning, event: "file_promise_missing_snapshot")
+            FachuanLog.record(.file_promise_missing_snapshot, level: .warning)
             completionHandler(FilePromiseDragError.missingSnapshot)
             return
         }
@@ -101,8 +101,7 @@ final class FilePromiseDragDelegate: NSObject, NSFilePromiseProviderDelegate, @u
             completionHandler(nil)
         } catch {
             let nsError = error as NSError
-            FachuanLog.record(.ui, level: .warning, event: "file_promise_write_failed", metadata: [
-                "error_domain": nsError.domain,
+            FachuanLog.record(.file_promise_write_failed, level: .warning, metadata: [
                 "error_code": String(nsError.code),
             ])
             completionHandler(error)

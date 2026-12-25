@@ -73,6 +73,38 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
+/** 测试用注册口令（仅单测，非真实凭据） */
+const REGISTER_PASSWORD = 'testpass123' // pragma: allowlist secret
+
+describe('authApi.register（注册信封）', () => {
+  it('成功：POST /organization/register 并原样返回 RegisterOut', async () => {
+    const response = {
+      success: true,
+      user: null,
+      requires_approval: true,
+      setup_in_progress: false,
+      message: '注册成功，请等待管理员审批后登录',
+    }
+    kyPost.mockReturnValueOnce({ json: () => Promise.resolve(response) })
+
+    const res = await authApi.register({ username: 'lawyer', password: REGISTER_PASSWORD })
+
+    expect(kyPost).toHaveBeenCalledWith('/api/v1/organization/register', {
+      json: { username: 'lawyer', password: REGISTER_PASSWORD },
+    })
+    expect(res).toEqual(response)
+    expect(setTokens).not.toHaveBeenCalled()
+  })
+
+  it('请求异常：收敛成 success:false（含可读文案），不抛错', async () => {
+    kyPost.mockReturnValueOnce(jsonReject(new FakeHTTPError(429, '请求过于频繁,请 17 秒后重试')))
+    const res = await authApi.register({ username: 'lawyer', password: REGISTER_PASSWORD })
+    expect(res.success).toBe(false)
+    expect(res.requires_approval).toBe(true)
+    expect(res.message).toBe('注册失败，请检查网络后重试')
+  })
+})
+
 describe('authApi.login（错误分级）', () => {
   it('成功：token pair 落库、拉取 organization/me 返回用户', async () => {
     kyPost.mockReturnValueOnce(tokenResponse())

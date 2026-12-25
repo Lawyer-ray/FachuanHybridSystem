@@ -53,13 +53,25 @@ final class MarkdownRenderCache: @unchecked Sendable {
         var lastUsed: UInt64
     }
 
+    private struct HeightKey: Hashable {
+        let docID: ObjectIdentifier
+        let quantizedWidth: Int
+    }
+
+    private struct HeightEntry {
+        let height: CGFloat
+        var lastUsed: UInt64
+    }
+
     private struct Entry {
         let text: String
-        let version: UInt64
         let streaming: Bool
-        let lineCount: Int
+        let lines: [String]
+        let endedWithCR: Bool
         let blocks: [MarkdownParsedBlock]
         var lastUsed: UInt64
+
+        var lineCount: Int { lines.count }
     }
 
     static let shared = MarkdownRenderCache()
@@ -68,11 +80,13 @@ final class MarkdownRenderCache: @unchecked Sendable {
     private let inlineCapacity: Int
     private let documentCapacity: Int
     private let codeHighlightCapacity: Int
+    private let heightCapacity: Int
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
     private var inlineEntries: [InlineKey: InlineEntry] = [:]
     private var documentEntries: [String: DocumentEntry] = [:]
     private var codeHighlightEntries: [CodeHighlightKey: CodeHighlightEntry] = [:]
+    private var heightEntries: [HeightKey: HeightEntry] = [:]
     private var tick: UInt64 = 0
     private var stats = Statistics()
 
@@ -81,6 +95,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
         self.inlineCapacity = max(64, capacity * 4)
         self.documentCapacity = max(16, capacity * 2)
         self.codeHighlightCapacity = max(32, capacity)
+        self.heightCapacity = max(64, capacity * 4)
     }
 
     var statistics: Statistics {
@@ -97,7 +112,17 @@ final class MarkdownRenderCache: @unchecked Sendable {
         defer { lock.unlock() }
         entries.removeValue(forKey: stableID)
         let prefix = "\(stableID)#"
-        documentEntries = documentEntries.filter { !$0.key.hasPrefix(prefix) }
+        var removedDocIDs: Set<ObjectIdentifier> = []
+        documentEntries = documentEntries.filter { key, entry in
+            if key.hasPrefix(prefix) {
+                removedDocIDs.insert(ObjectIdentifier(entry.document))
+                return false
+            }
+            return true
+        }
+        if !removedDocIDs.isEmpty {
+            heightEntries = heightEntries.filter { !removedDocIDs.contains($0.key.docID) }
+        }
     }
 
     /// 会话释放 / 退登时清空。
@@ -108,6 +133,7 @@ final class MarkdownRenderCache: @unchecked Sendable {
         inlineEntries.removeAll()
         documentEntries.removeAll()
         codeHighlightEntries.removeAll()
+        heightEntries.removeAll()
     }
 
     /// 内容版本：确定性的 FNV-1a 64 位 hash（仅进程内缓存，不跨端）。
@@ -124,10 +150,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         tick &+= 1
-        let version = Self.contentVersion(text)
 
         if var entry = entries[stableID] {
-            if entry.version == version, entry.text == text, entry.streaming == streaming {
+            if entry.streaming == streaming, entry.text.utf8.count == text.utf8.count, entry.text == text {
                 stats.hitCount += 1
                 stats.lastReusedBlockCount = entry.blocks.count
                 entry.lastUsed = tick
@@ -135,11 +160,16 @@ final class MarkdownRenderCache: @unchecked Sendable {
                 return entry.blocks.map(\.block)
             }
 
-            // 流式追加：复用已闭合块，只重算尾部窗口。
-            if streaming, entry.streaming, text.hasPrefix(entry.text), text != entry.text {
+            // 流式追加：仅对新增 suffix 做行切分并复用已闭合块，避免每 33ms 对全文 O(N) 重扫重分。
+            if streaming, entry.streaming, text.utf8.count > entry.text.utf8.count, text.hasPrefix(entry.text) {
                 let oldTextEndsWithNewline = entry.text.hasSuffix("\n")
                 let reused = reusableBlockCount(in: entry, oldTextEndsWithNewline: oldTextEndsWithNewline)
-                let newLines = MarkdownParser.normalizedLines(text)
+                let suffixText = String(text.dropFirst(entry.text.count))
+                let newLines = Self.appendNormalizedLines(
+                    existing: entry.lines,
+                    endedWithCR: entry.endedWithCR,
+                    suffix: suffixText
+                )
                 let cutLine: Int
                 if reused < entry.blocks.count {
                     cutLine = entry.blocks[reused].startLine
@@ -157,9 +187,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
                 stats.lastReusedBlockCount = reused
                 let updated = Entry(
                     text: text,
-                    version: version,
                     streaming: true,
-                    lineCount: newLines.count,
+                    lines: newLines,
+                    endedWithCR: text.utf8.last == 0x0D,
                     blocks: merged,
                     lastUsed: tick
                 )
@@ -177,14 +207,41 @@ final class MarkdownRenderCache: @unchecked Sendable {
         stats.lastReusedBlockCount = 0
         entries[stableID] = Entry(
             text: text,
-            version: version,
             streaming: streaming,
-            lineCount: lines.count,
+            lines: lines,
+            endedWithCR: text.utf8.last == 0x0D,
             blocks: parsed,
             lastUsed: tick
         )
         evictIfNeeded()
         return parsed.map(\.block)
+    }
+
+    /// O(delta) 增量拼接规范化行数组，与 `MarkdownParser.normalizedLines(old + suffix)` 严格等价（含跨片 `\r` + `\n`）。
+    private static func appendNormalizedLines(
+        existing: [String],
+        endedWithCR: Bool,
+        suffix: String
+    ) -> [String] {
+        var result = existing
+        let suffixLines = MarkdownParser.normalizedLines(suffix)
+        guard !result.isEmpty else { return suffixLines }
+        if endedWithCR, suffix.hasPrefix("\n") {
+            if result[result.count - 1].hasSuffix("\r") {
+                result[result.count - 1].removeLast()
+            }
+            if suffixLines.count > 1 {
+                result.append(contentsOf: suffixLines.dropFirst())
+            } else {
+                result.append("")
+            }
+            return result
+        }
+        result[result.count - 1] += suffixLines[0]
+        if suffixLines.count > 1 {
+            result.append(contentsOf: suffixLines.dropFirst())
+        }
+        return result
     }
 
     /// 行内 Markdown 解析 + `[Kn]` citation 链接缓存：`MarkdownContentView.body` 只查表，
@@ -241,6 +298,10 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
         lock.lock()
         tick &+= 1
+        if let replaced = documentEntries[key] {
+            let oldID = ObjectIdentifier(replaced.document)
+            heightEntries = heightEntries.filter { $0.key.docID != oldID }
+        }
         documentEntries[key] = DocumentEntry(
             version: version,
             known: knownCitations,
@@ -251,6 +312,30 @@ final class MarkdownRenderCache: @unchecked Sendable {
         evictDocumentEntriesIfNeeded()
         lock.unlock()
         return built
+    }
+
+    /// 跨 `LazyVStack` 复用周期的文档排版高度缓存：按 `(文档实例标识, 0.5pt 量化宽度)` 命中，
+    /// 避免滚动反复创建 `NSTextView` / `Coordinator` 时同步重跑 `NSLayoutManager.ensureLayout`。
+    func measuredHeight(for document: NSAttributedString, width: CGFloat) -> CGFloat? {
+        guard width.isFinite, width > 0 else { return nil }
+        let key = HeightKey(docID: ObjectIdentifier(document), quantizedWidth: Int((width * 2).rounded()))
+        lock.lock()
+        defer { lock.unlock() }
+        guard var entry = heightEntries[key] else { return nil }
+        tick &+= 1
+        entry.lastUsed = tick
+        heightEntries[key] = entry
+        return entry.height
+    }
+
+    func recordMeasuredHeight(_ height: CGFloat, for document: NSAttributedString, width: CGFloat) {
+        guard height > 0, width.isFinite, width > 0 else { return }
+        let key = HeightKey(docID: ObjectIdentifier(document), quantizedWidth: Int((width * 2).rounded()))
+        lock.lock()
+        defer { lock.unlock() }
+        tick &+= 1
+        heightEntries[key] = HeightEntry(height: height, lastUsed: tick)
+        evictHeightEntriesIfNeeded()
     }
 
     /// 代码块语法高亮缓存：流式/滚动重算 `body` 时同一代码块不再重复 tokenize。
@@ -344,8 +429,17 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
     private func evictDocumentEntriesIfNeeded() {
         while documentEntries.count > documentCapacity {
-            guard let victim = documentEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
-            documentEntries.removeValue(forKey: victim)
+            guard let victim = documentEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed }) else { break }
+            let docID = ObjectIdentifier(victim.value.document)
+            documentEntries.removeValue(forKey: victim.key)
+            heightEntries = heightEntries.filter { $0.key.docID != docID }
+        }
+    }
+
+    private func evictHeightEntriesIfNeeded() {
+        while heightEntries.count > heightCapacity {
+            guard let victim = heightEntries.min(by: { $0.value.lastUsed < $1.value.lastUsed })?.key else { break }
+            heightEntries.removeValue(forKey: victim)
         }
     }
 

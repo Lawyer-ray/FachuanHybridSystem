@@ -139,6 +139,7 @@ extension CopilotStore {
         guard let id = run.bubbles[lane] else { return }
         var bubble = CopilotMessage(id: id, role: .assistant, streaming: true, agentKind: agent?.kind, model: agent?.model)
         bubble.localTurn = run.id
+        runtime.ensureLiveBuffer(for: id, seedingFrom: bubble)
         runtime.messages.append(bubble)
     }
 
@@ -229,6 +230,7 @@ extension CopilotStore {
     }
 
     private func failBeforeSubmission(_ session: SessionRuntime, _ run: SessionRun, error: Error?) {
+        for id in run.bubbleIDs { session.liveBuffers.removeValue(forKey: id) }
         session.messages.removeAll { run.bubbleIDs.contains($0.id) }
         if let id = run.sendID, let snapshot = drafts.pending(id, for: session.key),
            let restored = drafts.finish(snapshot, confirmed: false) {

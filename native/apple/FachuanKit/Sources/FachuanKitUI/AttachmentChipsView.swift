@@ -51,7 +51,7 @@ public struct AttachmentChipsView: View {
         if !attachments.isEmpty {
             let fold = MaterialFoldModel.fold(total: attachments.count, expanded: expanded, limit: foldLimit)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: FachuanSpacing.sm) {
+                HStack(spacing: 6) {
                     ForEach(Array(attachments.prefix(fold.visibleCount))) { attachment in
                         chip(attachment)
                     }
@@ -63,7 +63,7 @@ public struct AttachmentChipsView: View {
                                 .font(FachuanType.meta)
                                 .foregroundStyle(FachuanColor.foreground)
                                 .padding(.horizontal, FachuanSpacing.sm)
-                                .padding(.vertical, FachuanSpacing.xs)
+                                .padding(.vertical, 4)
                                 .background(FachuanColor.secondary, in: Capsule())
                         }
                         .buttonStyle(.plain)
@@ -78,7 +78,7 @@ public struct AttachmentChipsView: View {
                         .padding(.horizontal, FachuanSpacing.xs)
                     }
                 }
-                .padding(.horizontal, FachuanSpacing.md)
+                .padding(.horizontal, FachuanSpacing.lg)
                 .padding(.vertical, FachuanSpacing.xs)
             }
         }
@@ -87,42 +87,68 @@ public struct AttachmentChipsView: View {
     @ViewBuilder
     private func chip(_ attachment: DraftAttachment) -> some View {
         let invalid = Self.invalidReason(attachment)
-        HStack(spacing: FachuanSpacing.xs) {
+        let shape = RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
+        HStack(spacing: 6) {
             Image(systemName: invalid == nil ? "doc" : "exclamationmark.triangle.fill")
-                .font(FachuanType.meta)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(invalid == nil ? FachuanColor.primary : FachuanColor.statusYellowFg)
+                .accessibilityHidden(true)
+                .frame(width: 18, height: 18)
+                .background(
+                    (invalid == nil ? FachuanColor.primary : FachuanColor.statusYellow).opacity(0.09),
+                    in: RoundedRectangle(cornerRadius: FachuanRadius.tag, style: .continuous)
+                )
             VStack(alignment: .leading, spacing: 1) {
-                Text(attachment.filename + (invalid == nil ? " · \(attachment.size) B" : ""))
-                    .font(FachuanType.meta)
-                    .lineLimit(1)
+                HStack(spacing: FachuanSpacing.xs) {
+                    Text(attachment.filename)
+                        .font(FachuanType.meta)
+                        .foregroundStyle(invalid == nil ? FachuanColor.foreground : FachuanColor.statusYellowFg)
+                        .lineLimit(1)
+                    if invalid == nil {
+                        Text(fachuanFileSize(attachment.size))
+                            .font(FachuanType.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                }
                 if let invalid {
                     Text("失效：\(invalid)")
                         .font(FachuanType.micro)
+                        .foregroundStyle(FachuanColor.statusYellowFg)
                         .lineLimit(1)
                 }
             }
             Button { onRemove(attachment.id) } label: {
-                Image(systemName: "xmark").font(FachuanType.micro)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+                    .accessibilityHidden(true)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("移除附件 \(attachment.filename)")
         }
-        .foregroundStyle(invalid == nil ? FachuanColor.foreground : FachuanColor.statusYellowFg)
-        .padding(.horizontal, FachuanSpacing.sm)
-        .padding(.vertical, FachuanSpacing.xs)
+        .padding(.vertical, 4)
+        .padding(.leading, 6)
+        .padding(.trailing, 4)
         .background(
-            invalid == nil ? FachuanColor.muted : FachuanColor.statusYellowBg,
-            in: RoundedRectangle(cornerRadius: FachuanRadius.tag)
+            invalid == nil ? FachuanColor.card : FachuanColor.statusYellowBg,
+            in: shape
         )
         .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.tag)
-                .stroke(invalid == nil ? Color.clear : FachuanColor.statusYellowFg.opacity(0.5), lineWidth: 1)
+            shape.strokeBorder(
+                invalid == nil ? FachuanColor.border.opacity(0.75) : FachuanColor.statusYellowFg.opacity(0.5),
+                lineWidth: 0.75
+            )
         )
-        .help(invalid.map { "\(attachment.filename)：\($0)" } ?? attachment.filename)
+        .help(invalid.map { "\(attachment.filename)：\($0)" } ?? "\(attachment.filename)（\(fachuanFileSize(attachment.size))）")
     }
 }
 
 #Preview("Attachment chips") {
     AttachmentChipsView(attachments: [DraftAttachment(OutgoingAttachment(
-        filename: "合同.pdf", mime: "application/pdf", data: Data(repeating: 0, count: 1024)
+        filename: "合同.pdf", mime: "application/pdf", data: Data(repeating: 0, count: 1024 * 340)
     ))], onRemove: { _ in })
 }

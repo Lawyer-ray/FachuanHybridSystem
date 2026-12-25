@@ -27,10 +27,18 @@ public struct MessageRow: View {
     public let onSaveAsMemoryNote: ((CopilotMessage) -> Void)?
     /// C4：从工具改写行直接打开成果区修订对比。
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
+    /// 是否为当前会话最后一条助手消息（macOS 上保持底栏完整可见，其余助手行静默淡化至悬停显现）。
+    public let isLatestAssistant: Bool
+    /// 滚动活跃判定（非观察闭包）：滚动途经静止鼠标时不触发行悬停状态翻转与动画。
+    public let isScrolling: (() -> Bool)?
+    /// 流式助手消息的叶子文本缓冲：存在时仅内部叶子视图订阅 `content`/`thinking`，整条消息行与外层视图零重算。
+    public let liveStreamBuffer: StreamingMessageBuffer?
 
-    @State private var thinkingExpanded: Bool
     @State private var copied = false
     @State private var activeCitation: EvidenceItem?
+    #if os(macOS)
+    @State private var hoverBox = RowHoverBox()
+    #endif
 
     public init(
         message: CopilotMessage,
@@ -47,7 +55,10 @@ public struct MessageRow: View {
         onOpenSource: ((String, Int, Citation) -> Void)? = nil,
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
-        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil
+        onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
+        isLatestAssistant: Bool = false,
+        isScrolling: (() -> Bool)? = nil,
+        liveStreamBuffer: StreamingMessageBuffer? = nil
     ) {
         self.message = message
         self.userName = userName
@@ -64,7 +75,9 @@ public struct MessageRow: View {
         self.onOpenCandidateDraft = onOpenCandidateDraft
         self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
-        _thinkingExpanded = State(initialValue: !message.thinkingDone)
+        self.isLatestAssistant = isLatestAssistant
+        self.isScrolling = isScrolling
+        self.liveStreamBuffer = liveStreamBuffer
     }
 
     public var body: some View {
@@ -72,122 +85,20 @@ public struct MessageRow: View {
         case .user:
             if message.isLocalCopy {
                 DisclosureGroup {
-                    userRow
+                    MessageUserBubbleView(message: message, isScrolling: isScrolling)
                 } label: {
                     Label("本地提问副本 · 无编号可关联", systemImage: "doc.on.doc")
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
-            } else { userRow }
+            } else {
+                MessageUserBubbleView(message: message, isScrolling: isScrolling)
+            }
         case .assistant:
             assistantRow
         case .tool:
             ToolRowView(message: message, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
         }
-    }
-
-    // MARK: - User
-
-    private var userRow: some View {
-        HStack(alignment: .bottom, spacing: FachuanSpacing.sm) {
-            Spacer(minLength: 48)
-            VStack(alignment: .trailing, spacing: FachuanSpacing.xs) {
-                userContextChips
-                let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty {
-                    Text(message.content)
-                        .font(FachuanType.body)
-                        .foregroundStyle(FachuanColor.primaryForeground)
-                        .textSelection(.enabled)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, FachuanSpacing.md)
-                        .padding(.vertical, FachuanSpacing.sm)
-                        .background(
-                            FachuanColor.primary,
-                            in: UnevenRoundedRectangle(
-                                topLeadingRadius: FachuanRadius.panel,
-                                bottomLeadingRadius: FachuanRadius.panel,
-                                bottomTrailingRadius: FachuanRadius.tag,
-                                topTrailingRadius: FachuanRadius.panel
-                            )
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let createdAt = message.createdAt {
-                    Text(fachuanClock(createdAt))
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .monospacedDigit()
-                }
-            }
-            FachuanAvatar(name: userName, size: 24)
-        }
-    }
-
-    @ViewBuilder
-    private var userContextChips: some View {
-        VStack(alignment: .trailing, spacing: FachuanSpacing.xs) {
-            if let biz = message.bizHint {
-                chip(
-                    icon: "briefcase",
-                    text: "\(biz.kind == "case" ? "本案" : "本委托") · \(biz.title)",
-                    trailing: "#\(biz.refId)"
-                )
-            }
-            if let page = message.pageHint, !page.isEmpty {
-                chip(icon: "mappin", text: page, trailing: nil)
-            }
-            if let quote = message.quote, !quote.text.isEmpty {
-                HStack(spacing: FachuanSpacing.xs) {
-                    Image(systemName: "quote.opening")
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                    Text(quote.text)
-                        .font(FachuanType.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(2)
-                }
-                .padding(.horizontal, FachuanSpacing.sm)
-                .padding(.vertical, FachuanSpacing.xs)
-                .frame(maxWidth: 320, alignment: .leading)
-                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
-                .overlay(
-                    RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                        .stroke(FachuanColor.border, lineWidth: 1)
-                )
-            }
-            ForEach(Array(message.refs.enumerated()), id: \.offset) { _, ref in
-                chip(icon: ref.isFolder ? "folder" : "doc.text", text: ref.name, trailing: nil)
-            }
-            ForEach(Array(message.attachmentNames.enumerated()), id: \.offset) { _, name in
-                chip(icon: "paperclip", text: name, trailing: nil)
-            }
-        }
-    }
-
-    private func chip(icon: String, text: String, trailing: String?) -> some View {
-        HStack(spacing: FachuanSpacing.xs) {
-            Image(systemName: icon)
-                .font(FachuanType.micro)
-                .foregroundStyle(FachuanColor.foreground)
-            Text(text)
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .lineLimit(1)
-            if let trailing {
-                Text(trailing)
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .monospacedDigit()
-            }
-        }
-        .padding(.horizontal, FachuanSpacing.sm)
-        .padding(.vertical, 3)
-        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl))
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.ctl)
-                .stroke(FachuanColor.border, lineWidth: 1)
-        )
     }
 
     // MARK: - Assistant
@@ -197,30 +108,43 @@ public struct MessageRow: View {
             FachuanOrb(size: 24)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                if let model = message.model, !model.isEmpty {
-                    Text(model)
-                        .font(FachuanType.micro)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                }
-
-                if !message.thinking.isEmpty {
-                    thinkingView
-                }
-
-                if !message.content.isEmpty {
-                    MarkdownContentView(
-                        text: message.content,
-                        citations: message.citations,
-                        streaming: message.streaming,
+                if message.streaming, let liveStreamBuffer {
+                    LiveStreamingAssistantBody(
                         stableID: message.id,
+                        citations: message.citations,
+                        liveBuffer: liveStreamBuffer,
+                        isScrolling: isScrolling,
+                        hasQuoteSelection: onInsertExcerpt != nil,
                         onCitationTap: { citeNo in openCitation(citeNo) },
                         onQuoteSelection: onInsertExcerpt
                     )
-                    // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
-                    .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
-                } else if message.streaming && message.thinking.isEmpty {
-                    StreamingDots()
-                        .padding(.vertical, FachuanSpacing.sm)
+                } else {
+                    if !message.thinking.isEmpty {
+                        ThinkingBlockView(
+                            thinking: message.thinking,
+                            thinkingDone: message.thinkingDone,
+                            isScrolling: isScrolling
+                        )
+                        .equatable()
+                    }
+
+                    if !message.content.isEmpty {
+                        EquatableMarkdownBody(
+                            text: message.content,
+                            citations: message.citations,
+                            streaming: message.streaming,
+                            stableID: message.id,
+                            hasQuoteSelection: onInsertExcerpt != nil,
+                            onCitationTap: { citeNo in openCitation(citeNo) },
+                            onQuoteSelection: onInsertExcerpt
+                        )
+                        .equatable()
+                        // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
+                        .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
+                    } else if message.streaming && message.thinking.isEmpty {
+                        StreamingDots()
+                            .padding(.vertical, FachuanSpacing.sm)
+                    }
                 }
 
                 if message.failed {
@@ -254,6 +178,12 @@ public struct MessageRow: View {
             }
             Spacer(minLength: 0)
         }
+        #if os(macOS)
+        .onHover { hovered in
+            if hovered && (isScrolling?() == true) { return }
+            if hoverBox.isHovered != hovered { hoverBox.isHovered = hovered }
+        }
+        #endif
         .onChange(of: message.streaming) { wasStreaming, streaming in
             guard let announcement = MessageActions.streamingCompletionAnnouncement(
                 wasStreaming: wasStreaming,
@@ -262,29 +192,6 @@ public struct MessageRow: View {
                 truncated: message.truncated
             ) else { return }
             AccessibilityNotification.Announcement(announcement).post()
-        }
-    }
-
-    private var thinkingView: some View {
-        DisclosureGroup(isExpanded: $thinkingExpanded) {
-            Text(message.thinking)
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, FachuanSpacing.xs)
-        } label: {
-            HStack(spacing: FachuanSpacing.xs) {
-                if !message.thinkingDone {
-                    StreamingDots()
-                }
-                Text(message.thinkingDone ? "思考过程" : "正在思考…")
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-            }
-        }
-        .onChange(of: message.thinkingDone) { _, done in
-            thinkingExpanded = !done
         }
     }
 
@@ -355,7 +262,24 @@ public struct MessageRow: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: FachuanSpacing.xs) {
+        let hasPlainCopy = !message.content.isEmpty
+        let showsOverflowMenu = hasPlainCopy || !newActionMenuItems.isEmpty
+        let hasRating = message.rating == "up" || message.rating == "down"
+        let alwaysVisible = isLatestAssistant || hasRating
+
+        return HStack(spacing: FachuanSpacing.xs) {
+            if !message.content.isEmpty {
+                iconButton(
+                    systemName: copied ? "checkmark" : "doc.on.doc",
+                    label: "复制",
+                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
+                    identifier: "bot.message.copy"
+                ) {
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
+                    copied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                }
+            }
             if canRegenerate, let serverId = message.serverId, let onRegenerate {
                 buttonLabel(
                     systemName: "arrow.clockwise",
@@ -373,29 +297,6 @@ public struct MessageRow: View {
                 ) {
                     onRegenerate(serverId, .continue)
                 }
-            }
-            if !message.content.isEmpty {
-                iconButton(
-                    systemName: copied ? "checkmark" : "doc.on.doc",
-                    label: "复制",
-                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
-                    identifier: "bot.message.copy"
-                ) {
-                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
-                    copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
-                }
-                iconButton(
-                    systemName: "textformat",
-                    label: "复制纯文本",
-                    accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyPlainText),
-                    identifier: "bot.message.copy.plain"
-                ) {
-                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
-                }
-            }
-            if !newActionMenuItems.isEmpty {
-                newActionMenu
             }
             if let serverId = message.serverId {
                 iconButton(
@@ -415,6 +316,16 @@ public struct MessageRow: View {
                     accessibilityValue: message.rating == "down" ? "已选" : "未选"
                 ) { onRate?(serverId, message.rating == "down" ? "none" : "down") }
             }
+            if showsOverflowMenu {
+                newActionMenu
+            }
+            if let model = message.model, !model.isEmpty {
+                Text(model)
+                    .font(FachuanType.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+                    .padding(.leading, FachuanSpacing.xs)
+            }
             if let createdAt = message.createdAt {
                 Text(fachuanClock(createdAt))
                     .font(FachuanType.micro)
@@ -423,6 +334,9 @@ public struct MessageRow: View {
                     .padding(.leading, FachuanSpacing.xs)
             }
         }
+        #if os(macOS)
+        .modifier(RowHoverOpacityModifier(hoverBox: hoverBox, alwaysVisible: alwaysVisible, restingOpacity: 0.35))
+        #endif
     }
 
     /// 关键交互命中区：iOS 44×44；macOS 用 28×28 作为等价命中密度。
@@ -445,9 +359,21 @@ public struct MessageRow: View {
         ).filter(\.isVisible)
     }
 
-    /// 新动作菜单：可用性由 `MessageActions.actionMenu` 决定；`newActionMenuItems` 为空时整个菜单不渲染。
+    /// 更多操作菜单：收纳「复制纯文本」与 `MessageActions.actionMenu` 的可见动作。
     private var newActionMenu: some View {
         Menu {
+            if !message.content.isEmpty {
+                Button {
+                    fachuanCopy(SessionExporter.messageCopyText(message, markdown: false))
+                } label: {
+                    Label("复制纯文本", systemImage: "textformat")
+                }
+                .accessibilityLabel(MessageActions.actionAccessibilityLabel(for: .copyPlainText))
+                .accessibilityIdentifier("bot.message.copy.plain")
+            }
+            if !message.content.isEmpty && !newActionMenuItems.isEmpty {
+                Divider()
+            }
             ForEach(newActionMenuItems) { item in
                 Button {
                     performMenuItem(item.action)
@@ -464,6 +390,7 @@ public struct MessageRow: View {
                 .foregroundStyle(FachuanColor.mutedForeground)
                 .frame(width: actionHitTarget, height: actionHitTarget)
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         #if os(macOS)
         .menuStyle(.borderlessButton)
@@ -471,7 +398,7 @@ public struct MessageRow: View {
         #endif
         .fixedSize()
         .accessibilityLabel("更多操作")
-        .accessibilityHint("取回草稿、编辑后另发或复制到新会话")
+        .accessibilityHint("复制纯文本、取回草稿、编辑后另发或复制到新会话")
         .accessibilityIdentifier("bot.message.more")
     }
 
@@ -502,7 +429,9 @@ public struct MessageRow: View {
     ) -> some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: systemName).font(FachuanType.micro)
+                Image(systemName: systemName)
+                    .font(FachuanType.micro)
+                    .accessibilityHidden(true)
                 Text(label).font(FachuanType.meta)
             }
             .foregroundStyle(FachuanColor.mutedForeground)
@@ -534,6 +463,7 @@ public struct MessageRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: FachuanRadius.ctl))
                 .frame(width: actionHitTarget, height: actionHitTarget)
                 .contentShape(Rectangle())
+                .accessibilityHidden(true)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel ?? label)
@@ -550,6 +480,51 @@ public struct MessageRow: View {
             .background(bg, in: Capsule())
     }
 
+}
+
+/// 仅订阅单个 `StreamingMessageBuffer` 的叶子视图：
+/// 流式增量到达时只重绘这一个局部节点，完全隔绝 `CopilotScreen` / `BotChatView` / `LazyVStack` / 历史消息行。
+private struct LiveStreamingAssistantBody: View {
+    let stableID: String
+    let citations: [Citation]
+    let liveBuffer: StreamingMessageBuffer
+    let isScrolling: (() -> Bool)?
+    let hasQuoteSelection: Bool
+    let onCitationTap: (Int) -> Void
+    let onQuoteSelection: ((String) -> Void)?
+
+    var body: some View {
+        let thinking = liveBuffer.thinking
+        let thinkingDone = liveBuffer.thinkingDone
+        let content = liveBuffer.content
+        Group {
+            if !thinking.isEmpty {
+                ThinkingBlockView(
+                    thinking: thinking,
+                    thinkingDone: thinkingDone,
+                    isScrolling: isScrolling
+                )
+                .equatable()
+            }
+
+            if !content.isEmpty {
+                EquatableMarkdownBody(
+                    text: content,
+                    citations: citations,
+                    streaming: true,
+                    stableID: stableID,
+                    hasQuoteSelection: hasQuoteSelection,
+                    onCitationTap: onCitationTap,
+                    onQuoteSelection: onQuoteSelection
+                )
+                .equatable()
+                .accessibilityAddTraits([.updatesFrequently])
+            } else if thinking.isEmpty {
+                StreamingDots()
+                    .padding(.vertical, FachuanSpacing.sm)
+            }
+        }
+    }
 }
 
 private func previewCitations() -> [Citation] {

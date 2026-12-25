@@ -3,12 +3,16 @@ import { Download } from 'lucide-react'
 import { toast } from 'sonner'
 
 import { API_BASE_URL } from '@/lib/api'
+import { filenameFromDisposition, saveBlob } from '@/lib/download'
 import { hasTicket, withDownloadTicket } from '@/lib/download-ticket'
 import { useCopilot } from '../store'
 
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
 
-/** 不信任工具返回的 URL；只按当前会话和校验后的标识换一次性票据。 */
+/**
+ * 不信任工具返回的 URL；只按当前会话和校验后的标识换一次性票据。
+ * 下载统一收口到 `lib/download.saveBlob`（REVIEW §5），Android Web Tab 由它转 nativeDownload 桥。
+ */
 export function AttachmentDownload({ attachmentId, label }: { attachmentId: string; label: string }) {
   const sessionId = useCopilot((s) => s.sessionId)
   const [busy, setBusy] = useState(false)
@@ -22,13 +26,7 @@ export function AttachmentDownload({ attachmentId, label }: { attachmentId: stri
       const response = await fetch(href, { cache: 'no-store', redirect: 'error' })
       if (!response.ok || !response.headers.get('content-disposition')?.startsWith('attachment')) throw new Error('download')
       const blob = await response.blob()
-      const anchor = document.createElement('a')
-      const disposition = response.headers.get('content-disposition') ?? ''
-      const encoded = /filename\*=utf-8''([^;]+)/i.exec(disposition)?.[1]
-      anchor.download = encoded ? decodeURIComponent(encoded) : /filename="([^"]+)"/.exec(disposition)?.[1] || '文书'
-      anchor.href = URL.createObjectURL(blob)
-      anchor.click()
-      window.setTimeout(() => URL.revokeObjectURL(anchor.href), 30_000)
+      saveBlob(blob, filenameFromDisposition(response.headers.get('content-disposition'), '文书'))
     } catch {
       toast.error('下载失败，请确认文件仍可用后重试')
     } finally {

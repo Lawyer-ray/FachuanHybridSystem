@@ -279,6 +279,10 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    /* 顶栏为 fixed，锚点跳转与键盘聚焦滚动时自动避开导航栏高度 */
+    scroll-padding-top: var(--app-navbar-h);
+  }
   body {
     @apply bg-background text-foreground;
   }

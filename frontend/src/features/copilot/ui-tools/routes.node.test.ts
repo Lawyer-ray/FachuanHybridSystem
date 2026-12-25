@@ -60,6 +60,10 @@ describe('pathForNavigate：拒绝未登录态页面与链接即凭证的公开�
     expect(pathForNavigate(ROUTES.login)).toBeNull()
   })
 
+  it('注册页', () => {
+    expect(pathForNavigate(ROUTES.register)).toBeNull()
+  })
+
   it('社交登录回调页', () => {
     expect(pathForNavigate(ROUTES.socialCallback)).toBeNull()
   })

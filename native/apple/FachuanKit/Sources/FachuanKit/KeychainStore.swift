@@ -60,9 +60,27 @@ public struct KeychainStore: Sendable {
 
     public func load() -> TokenPair? {
         // 1) primary 区（DP → 旧 login 回退）
+        #if os(macOS)
+        if useDataProtectionKeychain {
+            if let pair = load(query: queryDictionary(dataProtection: true, account: account)) {
+                return pair
+            }
+            // DP 未命中：旧 login 区命中后迁到 DP，以后不再走 cdhash ACL 的老条目
+            // （否则旧 Debug 构建的 ldhash ACL 在每次重编译后仍会弹密码框）。
+            if let pair = load(query: queryDictionary(dataProtection: false, account: account)) {
+                migrateZone(pair)
+                return pair
+            }
+        } else {
+            for query in zoneQueries(for: account) {
+                if let pair = load(query: query) { return pair }
+            }
+        }
+        #else
         for query in zoneQueries(for: account) {
             if let pair = load(query: query) { return pair }
         }
+        #endif
         // 2) legacy account 回退：命中后尽力迁移到 primary；迁移失败仍返回 token。
         for legacy in legacyAccounts {
             for query in zoneQueries(for: legacy) {
@@ -74,6 +92,19 @@ public struct KeychainStore: Sendable {
         }
         return nil
     }
+
+    #if os(macOS)
+    /// 同一 account 的旧 login 条目迁到 DP：写 DP 成功才删旧区，失败保留旧项下次再试。
+    private func migrateZone(_ tokens: TokenPair) {
+        guard let data = try? JSONEncoder().encode(tokens) else { return }
+        do {
+            try save(data, query: queryDictionary(dataProtection: true, account: account))
+            delete(account: account, dataProtection: false)
+        } catch {
+            // DP 仍不可用（无 entitlement）或写失败：保留旧项，行为与之前一致。
+        }
+    }
+    #endif
 
     private func load(query base: [String: Any]) -> TokenPair? {
         var query = base

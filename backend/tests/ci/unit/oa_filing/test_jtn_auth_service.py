@@ -193,6 +193,23 @@ class TestCookieInjection:
         call_args = mock_context.add_cookies.call_args[0][0]
         assert call_args[0]["path"] == "/"
 
+    @pytest.mark.asyncio
+    async def test_inject_to_context_restores_domain_for_empty_domain(self):
+        """空 domain（旧版扁平落盘脏缓存）按名还原域，避免 Playwright 报 domain/url 缺失。"""
+        mock_context = AsyncMock()
+        cookies = [
+            {"name": "session", "value": "v", "domain": "", "path": "/"},
+            {"name": "ASP.NET_SessionId", "value": "s", "domain": None},
+        ]
+
+        await inject_to_context(mock_context, cookies)
+
+        first = mock_context.add_cookies.call_args_list[0][0][0][0]
+        second = mock_context.add_cookies.call_args_list[1][0][0][0]
+        assert first["domain"] == "access.jtn.com"
+        assert second["domain"] == "ims.jtn.com"
+        assert first["path"] == "/" and second["path"] == "/"
+
 
 # ──────────── 委托链路 ────────────
 

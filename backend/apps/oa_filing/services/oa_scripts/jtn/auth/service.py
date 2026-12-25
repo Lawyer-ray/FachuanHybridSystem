@@ -587,15 +587,23 @@ def inject_to_httpx(client: Any, cookies: list[dict[str, Any]]) -> None:
 
 # ↓↓ 由 JtnAuthService 下沉的模块级纯函数（四层架构静态方法棘轮）
 async def inject_to_context(context: Any, cookies: list[dict[str, Any]]) -> None:
-    """将 cookies 注入 Playwright BrowserContext。"""
+    """将 cookies 注入 Playwright BrowserContext。
+
+    空 domain（旧版扁平落盘遗留的脏缓存）会触发 Playwright
+    "Cookie should have a url or a domain/path pair"，按 resolve_cookie_domain
+    还原域名（SSO 门户 cookie → access.jtn.com，其余 → ims.jtn.com），
+    path 至少为 /。
+    """
+    from ..http_session import resolve_cookie_domain
+
     for c in cookies:
         await context.add_cookies(
             [
                 {
                     "name": c["name"],
                     "value": c["value"],
-                    "domain": c["domain"],
-                    "path": c.get("path", "/"),
+                    "domain": resolve_cookie_domain(c),
+                    "path": c.get("path") or "/",
                 }
             ]
         )

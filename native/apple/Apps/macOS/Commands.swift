@@ -7,10 +7,19 @@ struct FachuanTabSwitchKey: FocusedValueKey {
     typealias Value = (Bool) -> Void
 }
 
+struct FachuanOpenSettingsKey: FocusedValueKey {
+    typealias Value = () -> Void
+}
+
 extension FocusedValues {
     var fachuanSwitchTab: ((Bool) -> Void)? {
         get { self[FachuanTabSwitchKey.self] }
         set { self[FachuanTabSwitchKey.self] = newValue }
+    }
+
+    var fachuanOpenSettings: (() -> Void)? {
+        get { self[FachuanOpenSettingsKey.self] }
+        set { self[FachuanOpenSettingsKey.self] = newValue }
     }
 }
 
@@ -33,6 +42,7 @@ struct FachuanCommands: Commands {
     let settings: SettingsStore
     @FocusedValue(\.fachuanWindowCommands) private var windowCommands
     @FocusedValue(\.fachuanSwitchTab) private var switchTab
+    @FocusedValue(\.fachuanOpenSettings) private var openInWindowSettings
     @Environment(\.openWindow) private var openWindow
 
     /// 显式 init 必须写：结构体含 `private` 的 `@FocusedValue` 属性，合成的 memberwise init 会降为 private。
@@ -47,6 +57,14 @@ struct FachuanCommands: Commands {
     private var canToggleInspector: Bool { windowCommands.map { $0.toggleInspector != nil } ?? true }
 
     var body: some Commands {
+        // App：⌘, 直接在当前主窗口内切入独立设置路由，不再弹出独立小设置窗。
+        CommandGroup(replacing: .appSettings) {
+            Button("设置…") {
+                performOpenSettings()
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+
         // File：新建（HIG 标准 ⌘N）+ 命令面板。
         CommandGroup(replacing: .newItem) {
             Button("新建会话") {
@@ -208,6 +226,24 @@ struct FachuanCommands: Commands {
             object: nil,
             userInfo: ["tab": isBot ? "bot" : "web"]
         )
+    }
+
+    private func performOpenSettings() {
+        if let openInWindowSettings {
+            openInWindowSettings()
+            return
+        }
+        if let mainWindow = NSApp.windows.first(where: {
+            $0.identifier?.rawValue.hasPrefix("main-AppWindow") == true
+        }) {
+            if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
+            mainWindow.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+        } else {
+            openWindow(id: "main")
+            NSApp.activate()
+        }
+        NotificationCenter.default.post(name: .fachuanOpenSettings, object: nil)
     }
 
     /// FocusedValue 不可用（如焦点在非 SwiftUI 视图）时的兜底：只发给当前 key window 的 Bot 令牌。

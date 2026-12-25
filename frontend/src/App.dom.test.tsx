@@ -37,6 +37,7 @@ vi.mock('@/lib/token', () => ({ hasUsableSession: () => true }))
 vi.mock('@/features/auth', () => ({
   LoginPage: () => <div>login-page</div>,
   LoginRoute: () => <div>login-page</div>,
+  RegisterPage: () => <div>register-page</div>,
   SocialCallbackPage: () => <div>social-callback</div>,
   useAuth: (sel: (s: unknown) => unknown) =>
     sel({ user: { id: 1, username: '张律师' }, setUser: vi.fn(), logout: vi.fn() }),
@@ -162,7 +163,7 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     setupApp({ idleFiresNow: false })
     expect(header()).toBeTruthy()
     expect(await screen.findByText('home-page')).toBeTruthy()
-    expect(current('首页')).toBe('page')
+    expect(current('法穿SI Copilot')).toBe('page')
   })
 
   it('切到已缓存页面：header 是同一个 DOM 节点，内容区替换', async () => {
@@ -175,7 +176,7 @@ describe('AppShell：导航栏常驻 + 懒加载切页不闪', () => {
     expect(screen.queryByText('home-page')).toBeNull()
     expect(header()).toBe(headerBefore)
     expect(current('预处理')).toBe('page')
-    expect(current('首页')).toBeNull()
+    expect(current('法穿SI Copilot')).toBeNull()
   })
 
   it('切到 chunk 未到的页面：旧页面保持、无全屏 fallback、标签先行高亮；chunk 到达后平滑替换', async () => {
@@ -309,9 +310,8 @@ describe('AppShell：Bot 面板开关', () => {
     await act(async () => {})
     expect(copilotPanel()).toBeNull()
 
-    // 状态确实切过去了：离开本页（回首页）就该看到抽屉——否则上面那条「不存在」
-    // 只证得出「没开」，压不住「开了也不叠」这个语义
-    fireEvent.click(screen.getByRole('link', { name: '首页' }))
+    // 状态确实切过去了：离开本页（点品牌 Logo 回首页）就该看到抽屉
+    fireEvent.click(screen.getByRole('link', { name: '法穿SI Copilot' }))
     await waitForPanel(true)
   })
 

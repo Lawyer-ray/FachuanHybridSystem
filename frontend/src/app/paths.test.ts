@@ -21,6 +21,7 @@ import {
   projectList,
   projectReview,
   publicUpload,
+  registerPath,
   ROUTES,
   settings,
 } from './paths'
@@ -89,6 +90,11 @@ describe('paths：材料预处理与公开入口', () => {
   it('登录页与设置页', () => {
     expect(loginPath()).toBe('/login')
     expect(settings()).toBe('/settings')
+  })
+
+  it('注册页（登录页「立即注册」入口）', () => {
+    expect(registerPath()).toBe('/register')
+    expect(ROUTES.register).toBe('/register')
   })
 })
 

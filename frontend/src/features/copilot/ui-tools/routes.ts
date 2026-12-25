@@ -12,7 +12,7 @@
  * 三道明确的排除（不能靠「模板里没有所以匹配不上」来兜）：
  * 1. `ROUTES.clientUpload`（`/u/:token`）——**链接即凭证**，AI 把它写进地址栏等于
  *    泄露客户上传入口；它不是登录态页面，校验兜不住；
- * 2. `ROUTES.login` / `ROUTES.socialCallback` —— 未登录态页面，AI 把律师甩到登录页
+ * 2. `ROUTES.login` / `ROUTES.register` / `ROUTES.socialCallback` —— 未登录态页面，AI 把律师甩到登录页
  *    会当场丢掉他手上的会话；
  * 3. 一切带 query 的路径，除材料预处理页的 `stage`——query 是模型夹带参数的天然
  *    缝隙（`?message=` 是深链接直达能力，不该由模型设）。
@@ -41,6 +41,7 @@ export function isMaterialPrepStage(value: unknown): value is MaterialPrepStage 
 const DENIED_ROUTE_TEMPLATES: ReadonlySet<string> = new Set([
   ROUTES.clientUpload,
   ROUTES.login,
+  ROUTES.register,
   ROUTES.socialCallback,
   // 演示页（/demo、/demo/cn-th）：只有样例数据，且 demo 会话（sid）是临时创建的，
   // AI 跳过去大概率落在一个空会话上，还会把律师带离真实工作。
