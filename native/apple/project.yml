@@ -115,6 +115,7 @@ targets:
         excludes:
           - Info.plist
           - FachuanMac.entitlements
+          - FachuanMac.debug.entitlements
     dependencies:
       - package: FachuanKit
         product: FachuanKit
@@ -135,6 +136,16 @@ targets:
         # 发布前必须替换为 Sparkle `generate_keys` 生成的 EdDSA 公钥（私钥只进钥匙串 / CI secret，不入仓）。
         SPARKLE_PUBLIC_ED_KEY: REPLACE_WITH_SPARKLE_GENERATE_KEYS_PUBLIC_KEY
         # LSUIElement=false 写在 Apps/macOS/Info.plist
+      configs:
+        # 仅 Debug：用 Apple Development 身份签名（Team 非敏感，可入库），让 Data Protection Keychain
+        # 可用，消除旧 login keychain 的 cdhash ACL 每次重编译都弹密码框的问题。
+        # 本机 Xcode 已有该 Team 的开发证书与 `Mac Team Provisioning Profile`；新机器首次构建需
+        # Xcode 登录对应 Apple ID（`-allowProvisioningUpdates` 自动生成 profile）。
+        Debug:
+          DEVELOPMENT_TEAM: QUD4727KNJ
+          CODE_SIGN_STYLE: Automatic
+          CODE_SIGN_IDENTITY: Apple Development
+          CODE_SIGN_ENTITLEMENTS: Apps/macOS/FachuanMac.debug.entitlements
 
   # 无宿主：只编译壳层装配，不启动正式 App、恢复真实凭据或创建 Web 标签页。
   FachuanBotTests:
