@@ -29,12 +29,13 @@ public struct MessageRow: View {
     public let onOpenRewrite: ((String, RewriteArgs) -> Void)?
     /// 是否为当前会话最后一条助手消息（macOS 上保持底栏完整可见，其余助手行静默淡化至悬停显现）。
     public let isLatestAssistant: Bool
+    /// 滚动活跃判定（非观察闭包）：滚动途经静止鼠标时不触发行悬停状态翻转与动画。
+    public let isScrolling: (() -> Bool)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copied = false
     @State private var activeCitation: EvidenceItem?
     #if os(macOS)
-    @State private var isAssistantHovered = false
+    @State private var hoverBox = RowHoverBox()
     #endif
 
     public init(
@@ -53,7 +54,8 @@ public struct MessageRow: View {
         onOpenCandidateDraft: ((CopilotMessage) -> Void)? = nil,
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
         onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
-        isLatestAssistant: Bool = false
+        isLatestAssistant: Bool = false,
+        isScrolling: (() -> Bool)? = nil
     ) {
         self.message = message
         self.userName = userName
@@ -71,6 +73,7 @@ public struct MessageRow: View {
         self.onSaveAsMemoryNote = onSaveAsMemoryNote
         self.onOpenRewrite = onOpenRewrite
         self.isLatestAssistant = isLatestAssistant
+        self.isScrolling = isScrolling
     }
 
     public var body: some View {
@@ -78,14 +81,14 @@ public struct MessageRow: View {
         case .user:
             if message.isLocalCopy {
                 DisclosureGroup {
-                    MessageUserBubbleView(message: message)
+                    MessageUserBubbleView(message: message, isScrolling: isScrolling)
                 } label: {
                     Label("本地提问副本 · 无编号可关联", systemImage: "doc.on.doc")
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                 }
             } else {
-                MessageUserBubbleView(message: message)
+                MessageUserBubbleView(message: message, isScrolling: isScrolling)
             }
         case .assistant:
             assistantRow
@@ -104,8 +107,10 @@ public struct MessageRow: View {
                 if !message.thinking.isEmpty {
                     ThinkingBlockView(
                         thinking: message.thinking,
-                        thinkingDone: message.thinkingDone
+                        thinkingDone: message.thinkingDone,
+                        isScrolling: isScrolling
                     )
+                    .equatable()
                 }
 
                 if !message.content.isEmpty {
@@ -158,7 +163,10 @@ public struct MessageRow: View {
             Spacer(minLength: 0)
         }
         #if os(macOS)
-        .onHover { isAssistantHovered = $0 }
+        .onHover { hovered in
+            if hovered && (isScrolling?() == true) { return }
+            if hoverBox.isHovered != hovered { hoverBox.isHovered = hovered }
+        }
         #endif
         .onChange(of: message.streaming) { wasStreaming, streaming in
             guard let announcement = MessageActions.streamingCompletionAnnouncement(
@@ -241,11 +249,7 @@ public struct MessageRow: View {
         let hasPlainCopy = !message.content.isEmpty
         let showsOverflowMenu = hasPlainCopy || !newActionMenuItems.isEmpty
         let hasRating = message.rating == "up" || message.rating == "down"
-        #if os(macOS)
-        let footerActive = isAssistantHovered || isLatestAssistant || hasRating
-        #else
-        let footerActive = true
-        #endif
+        let alwaysVisible = isLatestAssistant || hasRating
 
         return HStack(spacing: FachuanSpacing.xs) {
             if !message.content.isEmpty {
@@ -315,8 +319,7 @@ public struct MessageRow: View {
             }
         }
         #if os(macOS)
-        .opacity(footerActive ? 1.0 : 0.35)
-        .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: footerActive)
+        .modifier(RowHoverOpacityModifier(hoverBox: hoverBox, alwaysVisible: alwaysVisible, restingOpacity: 0.35))
         #endif
     }
 

@@ -199,4 +199,132 @@ final class ChatScrollAndRenderingPerfTests: XCTestCase {
         XCTAssertTrue(decision.isAtBottom)
         XCTAssertFalse(decision.shouldFollowBottom, "用户手势进行中不得调用 scrollTo 抢回滚动")
     }
+
+    // MARK: - ChatScrollFollowPolicy.sample 120Hz 滚动零回调降噪
+
+    func testSampleCollapsesNonStreamingMidScrollToConstantIdleValue() {
+        let s1 = ChatScrollFollowPolicy.sample(
+            contentHeight: 6000,
+            visibleMinY: 120,
+            visibleMaxY: 820,
+            visibleHeight: 700,
+            isStreaming: false
+        )
+        let s2 = ChatScrollFollowPolicy.sample(
+            contentHeight: 6000,
+            visibleMinY: 2800,
+            visibleMaxY: 3500,
+            visibleHeight: 700,
+            isStreaming: false
+        )
+        let s3 = ChatScrollFollowPolicy.sample(
+            contentHeight: 6000,
+            visibleMinY: 5280,
+            visibleMaxY: 5980,
+            visibleHeight: 700,
+            isStreaming: false
+        )
+
+        XCTAssertEqual(s1, .idle(isNearBottom: false))
+        XCTAssertEqual(s1, s2, "非流式在远离底部区域滑动时采样值必须恒等，避免每帧触发 SwiftUI 回调")
+        XCTAssertEqual(s3, .idle(isNearBottom: true))
+    }
+
+    func testSampleCollapsesScrolledUpStreamingToConstantFarFromBottom() {
+        let s1 = ChatScrollFollowPolicy.sample(
+            contentHeight: 5000,
+            visibleMinY: 1200,
+            visibleMaxY: 1900,
+            visibleHeight: 700,
+            isStreaming: true
+        )
+        let s2 = ChatScrollFollowPolicy.sample(
+            contentHeight: 5420,
+            visibleMinY: 1500,
+            visibleMaxY: 2200,
+            visibleHeight: 700,
+            isStreaming: true
+        )
+        let nearMetrics = ChatScrollGeometryMetrics(
+            contentHeight: 5420,
+            visibleMinY: 4652,
+            visibleMaxY: 5352,
+            visibleHeight: 700
+        )
+        let s3 = ChatScrollFollowPolicy.sample(
+            contentHeight: 5420,
+            visibleMinY: 4651,
+            visibleMaxY: 5351,
+            visibleHeight: 700,
+            isStreaming: true
+        )
+
+        XCTAssertEqual(s1, .streamingFarFromBottom)
+        XCTAssertEqual(s1, s2, "流式期间上翻历史后，底部增长与继续上翻都必须折叠为恒等状态")
+        XCTAssertEqual(s3, .streamingNear(nearMetrics), "近底流式区域按 4pt 量化去抖并保留跟随采样")
+    }
+
+    // MARK: - MarkdownRenderCache 跨回收高度缓存与 CJK 预固化
+
+    @MainActor
+    func testMarkdownRenderCacheMeasuresHeightsAcrossRecycleAndInvalidatesCleanly() {
+        let cache = MarkdownRenderCache()
+        let key = "session-a:msg-1"
+        let doc = cache.document(for: key, version: 1, knownCitations: [], sliceIndex: 0) {
+            NSAttributedString(string: "第一段中文分析与法规条文引用。")
+        }
+
+        XCTAssertNil(cache.measuredHeight(for: doc, width: 680))
+        cache.recordMeasuredHeight(312.5, for: doc, width: 680)
+        XCTAssertEqual(cache.measuredHeight(for: doc, width: 680), 312.5)
+        XCTAssertEqual(cache.measuredHeight(for: doc, width: 680.2), 312.5, "0.5pt 量化桶内应直接命中")
+        XCTAssertNil(cache.measuredHeight(for: doc, width: 520), "宽度改变必须重新测量")
+
+        // 同一 key 内容更新（版本递增）后，旧文档高度缓存必须清理
+        let updated = cache.document(for: key, version: 2, knownCitations: [], sliceIndex: 0) {
+            NSAttributedString(string: "更新后的中文正文。")
+        }
+        XCTAssertNil(cache.measuredHeight(for: doc, width: 680))
+        XCTAssertNil(cache.measuredHeight(for: updated, width: 680))
+
+        cache.recordMeasuredHeight(120, for: updated, width: 680)
+        cache.invalidate(key)
+        XCTAssertNil(cache.measuredHeight(for: updated, width: 680))
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testUnifiedMarkdownDocumentBuilderPreFixesCJKAttributes() {
+        let blocks = MarkdownParser.parse("我分三层说，都是刚查的：\n\n1. **账号身份**：测试账号\n2. **长期记忆**：0 条")
+        let doc = UnifiedMarkdownDocumentBuilder.build(blocks: blocks, knownCitations: [])
+
+        // fixAttributes 预固化后，中文字符段不应保留未回退的裸系统字体
+        let cjkRange = (doc.string as NSString).range(of: "我分三层说")
+        XCTAssertNotEqual(cjkRange.location, NSNotFound)
+        let font = doc.attribute(.font, at: cjkRange.location, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(font)
+        // 验证放进 NSTextStorage 后字体属性不再被 AppKit 改写
+        let storage = NSTextStorage()
+        storage.setAttributedString(doc)
+        let afterFont = storage.attribute(.font, at: cjkRange.location, effectiveRange: nil) as? NSFont
+        XCTAssertEqual(font, afterFont, "预固化后放入 NSTextStorage 不应再触发 CJK 字体回退重排")
+    }
+    #endif
+
+    // MARK: - fachuanClock 分钟桶缓存
+
+    func testFachuanClockCacheReturnsStableFormattedOutput() {
+        let tz = TimeZone(secondsFromGMT: 8 * 3600)!
+        let locale = Locale(identifier: "zh_CN")
+        let date1 = Date(timeIntervalSince1970: 1_735_000_200) // exact minute
+        let date2 = date1.addingTimeInterval(25)              // same minute
+        let date3 = date1.addingTimeInterval(65)              // next minute
+
+        let s1 = fachuanClock(date1, locale: locale, timeZone: tz)
+        let s2 = fachuanClock(date2, locale: locale, timeZone: tz)
+        let s3 = fachuanClock(date3, locale: locale, timeZone: tz)
+
+        XCTAssertEqual(s1, s2, "同一分钟内的时间戳格式化结果应一致并命中缓存")
+        XCTAssertNotEqual(s1, s3, "跨分钟应返回新的时钟文本")
+    }
 }

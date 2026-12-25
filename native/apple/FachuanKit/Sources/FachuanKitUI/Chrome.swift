@@ -157,10 +157,43 @@ public func fachuanAbsoluteDate(_ raw: String, timeZone: TimeZone = .current) ->
     return formatter.string(from: Date(timeIntervalSince1970: epoch))
 }
 
+/// 分钟级时刻字符串缓存：避免消息列表滚动/重绘时每行重复构造 `Date.FormatStyle` 与调用 ICU 格式化。
+private final class FachuanClockCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let minuteBucket: Int64
+        let localeID: String
+        let timeZoneID: String
+    }
+
+    static let shared = FachuanClockCache()
+    private let lock = NSLock()
+    private var storage: [Key: String] = [:]
+
+    func format(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
+        let bucket = Int64(floor(date.timeIntervalSince1970 / 60.0))
+        let key = Key(minuteBucket: bucket, localeID: locale.identifier, timeZoneID: timeZone.identifier)
+        lock.lock()
+        if let cached = storage[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let rendered = date.formatted(fachuanDateFormatStyle(locale: locale, timeZone: timeZone).hour().minute())
+        lock.lock()
+        if storage.count >= 512 {
+            storage.removeAll(keepingCapacity: true)
+        }
+        storage[key] = rendered
+        lock.unlock()
+        return rendered
+    }
+}
+
 /// 时刻（时:分）——消息气泡下的时间戳；12/24 小时制由 locale 决定。
 public func fachuanClock(_ date: Date?, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
     guard let date else { return "" }
-    return date.formatted(fachuanDateFormatStyle(locale: locale, timeZone: timeZone).hour().minute())
+    return FachuanClockCache.shared.format(date, locale: locale, timeZone: timeZone)
 }
 
 /// 空的 `Date.FormatStyle` 基座：只保留 locale / 日历 / 时区，由调用点按需追加年/月/日/时/分符号。

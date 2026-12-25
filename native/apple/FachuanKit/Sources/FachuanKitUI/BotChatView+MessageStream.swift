@@ -4,7 +4,7 @@ import SwiftUI
 import FachuanKit
 
 extension BotChatView {
-    struct MessageGroup: Identifiable {
+    struct MessageGroup: Identifiable, Equatable {
         let id: String
         var rows: [CopilotMessage]
     }
@@ -55,21 +55,39 @@ extension BotChatView {
                 } else {
                     VStack(spacing: 0) {
                         if hasOlder {
-                            loadOlderRow
+                            loadOlderRow(anchorID: groups.first?.id, key: key)
                         }
                         LazyVStack(alignment: .leading, spacing: FachuanSpacing.lg) {
                             ForEach(groups) { group in
-                                messageGroup(group, latestAssistantID: latestAssistantID)
-                                    .id(group.id)
-                                    // 只写非观察引用盒，滚动跨顶时零 SwiftUI 重绘（不再触发整窗与侧栏重算）。
-                                    .onGeometryChange(for: Bool.self) { geometry in
-                                        let frame = geometry.frame(in: .scrollView)
-                                        return frame.minY <= FachuanSpacing.lg && frame.maxY > 0
-                                    } action: { atTop in
-                                        if atTop, input.isCurrent() {
-                                            readingStore.setTopID(group.id, for: key)
-                                        }
-                                    }
+                                EquatableMessageGroupRow(
+                                    group: group,
+                                    latestAssistantID: latestAssistantID,
+                                    userName: userName,
+                                    evidenceScope: currentScope ?? selectedScope,
+                                    hasRate: onRate != nil,
+                                    hasRegenerate: onRegenerate != nil,
+                                    hasCancelTool: onCancelTool != nil,
+                                    hasInsertToDraft: onInsertToDraft != nil,
+                                    hasEditAndResend: onEditAndResend != nil,
+                                    hasCopyToNewSession: onCopyToNewSession != nil,
+                                    hasQuoteEvidence: onQuoteEvidence != nil,
+                                    hasInsertExcerpt: onInsertExcerpt != nil,
+                                    onRate: onRate,
+                                    onRegenerate: onRegenerate,
+                                    onCancelTool: onCancelTool,
+                                    onInsertToDraft: onInsertToDraft,
+                                    onEditAndResend: onEditAndResend,
+                                    onCopyToNewSession: onCopyToNewSession,
+                                    onQuoteEvidence: onQuoteEvidence,
+                                    onInsertExcerpt: onInsertExcerpt,
+                                    onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
+                                    onOpenCandidateDraft: { msg in openCandidateDraft(for: msg, in: group.rows) },
+                                    onSaveAsMemoryNote: { msg in openMemoryNote(from: msg) },
+                                    onOpenRewrite: { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) },
+                                    isScrolling: { scrollState.isUserInteracting }
+                                )
+                                .equatable()
+                                .id(group.id)
                             }
                             bottomAnchorSentinel(for: key)
                         }
@@ -113,9 +131,9 @@ extension BotChatView {
             }
             // B4：向上分页头插更早历史时保持当前可见消息不跳底。
             .onChange(of: messages.first?.id) { old, new in
-                guard old != nil, new != nil, old != new,
-                      let top = readingStore.anchor(for: key).topID,
-                      groups.contains(where: { $0.id == top }) else { return }
+                guard old != nil, new != nil, old != new else { return }
+                let anchorID = readingStore.anchor(for: key).topID ?? old
+                guard let top = anchorID, groups.contains(where: { $0.id == top }) else { return }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(30))
                     proxy.scrollTo(top, anchor: .top)
@@ -173,59 +191,12 @@ extension BotChatView {
         }
     }
 
-    @ViewBuilder
-    private func messageGroup(_ group: MessageGroup, latestAssistantID: String?) -> some View {
-        let rendered = renderRows(group.rows)
-        let openDraft: (CopilotMessage) -> Void = { msg in openCandidateDraft(for: msg, in: group.rows) }
-        let saveNote: (CopilotMessage) -> Void = { msg in openMemoryNote(from: msg) }
-        let openRewrite: (String, RewriteArgs) -> Void = { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) }
-        if group.rows.count == 1, rendered.count == 1, case .message(let message) = rendered[0] {
-            MessageRow(message: message, userName: userName, onRate: onRate,
-                       onRegenerate: onRegenerate, onCancelTool: onCancelTool,
-                       onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                       onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
-                       onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                       onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
-                       onOpenCandidateDraft: openDraft,
-                       onSaveAsMemoryNote: saveNote,
-                       onOpenRewrite: openRewrite,
-                       isLatestAssistant: message.id == latestAssistantID)
-        } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
-            MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
-                            onRegenerate: onRegenerate, onCancelTool: onCancelTool,
-                            onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                            onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
-                            onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                            onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
-                            onOpenCandidateDraft: openDraft,
-                            onSaveAsMemoryNote: saveNote,
-                            onOpenRewrite: openRewrite)
-        } else {
-            VStack(alignment: .leading, spacing: FachuanSpacing.md) {
-                ForEach(rendered) { item in
-                    switch item {
-                    case .message(let message):
-                        MessageRow(message: message, userName: userName, onRate: onRate,
-                                   onRegenerate: onRegenerate, onCancelTool: onCancelTool,
-                                   onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
-                                   onCopyToNewSession: onCopyToNewSession, evidenceScope: currentScope ?? selectedScope,
-                                   onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
-                                   onOpenSource: onOpenSource ?? { id, no, citation in openWorkspaceSource(stableMessageID: id, citeNo: no, citation: citation) },
-                                   onOpenCandidateDraft: openDraft,
-                                   onSaveAsMemoryNote: saveNote,
-                                   onOpenRewrite: openRewrite,
-                                   isLatestAssistant: message.id == latestAssistantID)
-                    case .toolGroup(_, let summary):
-                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: openRewrite)
-                    }
-                }
-            }
-        }
-    }
-
     /// 显式上翻才加载：不做无限滚动（长会话里自动加载会让人丢掉正在读的位置）。
-    private var loadOlderRow: some View {
+    private func loadOlderRow(anchorID: String?, key: DraftKey) -> some View {
         Button {
+            if let anchorID {
+                readingStore.setTopID(anchorID, for: key)
+            }
             onLoadOlder?()
         } label: {
             HStack(spacing: FachuanSpacing.xs) {
@@ -316,7 +287,7 @@ extension BotChatView {
     }
 
     /// B5：每组里连续工具消息折叠成一个摘要行；其余 assistant/user 仍按原样渲染。
-    private func renderRows(_ rows: [CopilotMessage]) -> [MessageRenderItem] {
+    static func renderRows(_ rows: [CopilotMessage]) -> [MessageRenderItem] {
         var items: [MessageRenderItem] = []
         var toolBuffer: [CopilotMessage] = []
         func flushTools() {
@@ -338,5 +309,100 @@ extension BotChatView {
         }
         flushTools()
         return items
+    }
+}
+
+/// 将每组历史消息隔在 `Equatable` 边界之后：
+/// 流式每 33ms 仅末尾活跃组 `group.rows` 变化，屏幕内其余历史消息组 O(1) 跳过 `body`、`renderRows` 与工具摘要重算。
+struct EquatableMessageGroupRow: View, Equatable {
+    let group: BotChatView.MessageGroup
+    let latestAssistantID: String?
+    let userName: String?
+    let evidenceScope: SessionScope?
+    let hasRate: Bool
+    let hasRegenerate: Bool
+    let hasCancelTool: Bool
+    let hasInsertToDraft: Bool
+    let hasEditAndResend: Bool
+    let hasCopyToNewSession: Bool
+    let hasQuoteEvidence: Bool
+    let hasInsertExcerpt: Bool
+
+    let onRate: ((Int, String) -> Void)?
+    let onRegenerate: ((Int, RegenerateMode) -> Void)?
+    let onCancelTool: ((String) -> Void)?
+    let onInsertToDraft: ((String) -> Void)?
+    let onEditAndResend: ((CopilotMessage) -> Void)?
+    let onCopyToNewSession: ((String) -> Void)?
+    let onQuoteEvidence: ((SelectionQuote) -> Void)?
+    let onInsertExcerpt: ((String) -> Void)?
+    let onOpenSource: ((String, Int, Citation) -> Void)?
+    let onOpenCandidateDraft: (CopilotMessage) -> Void
+    let onSaveAsMemoryNote: (CopilotMessage) -> Void
+    let onOpenRewrite: (String, RewriteArgs) -> Void
+    let isScrolling: () -> Bool
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.group == rhs.group
+            && lhs.latestAssistantID == rhs.latestAssistantID
+            && lhs.userName == rhs.userName
+            && lhs.evidenceScope == rhs.evidenceScope
+            && lhs.hasRate == rhs.hasRate
+            && lhs.hasRegenerate == rhs.hasRegenerate
+            && lhs.hasCancelTool == rhs.hasCancelTool
+            && lhs.hasInsertToDraft == rhs.hasInsertToDraft
+            && lhs.hasEditAndResend == rhs.hasEditAndResend
+            && lhs.hasCopyToNewSession == rhs.hasCopyToNewSession
+            && lhs.hasQuoteEvidence == rhs.hasQuoteEvidence
+            && lhs.hasInsertExcerpt == rhs.hasInsertExcerpt
+    }
+
+    var body: some View {
+        let rendered = BotChatView.renderRows(group.rows)
+        if group.rows.count == 1, rendered.count == 1, case .message(let message) = rendered[0] {
+            MessageRow(message: message, userName: userName, onRate: onRate,
+                       onRegenerate: onRegenerate, onCancelTool: onCancelTool,
+                       onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
+                       onCopyToNewSession: onCopyToNewSession, evidenceScope: evidenceScope,
+                       onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                       onOpenSource: onOpenSource,
+                       onOpenCandidateDraft: onOpenCandidateDraft,
+                       onSaveAsMemoryNote: onSaveAsMemoryNote,
+                       onOpenRewrite: onOpenRewrite,
+                       isLatestAssistant: message.id == latestAssistantID,
+                       isScrolling: isScrolling)
+        } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
+            MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
+                            onRegenerate: onRegenerate, onCancelTool: onCancelTool,
+                            onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
+                            onCopyToNewSession: onCopyToNewSession, evidenceScope: evidenceScope,
+                            onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                            onOpenSource: onOpenSource,
+                            onOpenCandidateDraft: onOpenCandidateDraft,
+                            onSaveAsMemoryNote: onSaveAsMemoryNote,
+                            onOpenRewrite: onOpenRewrite,
+                            isScrolling: isScrolling)
+        } else {
+            VStack(alignment: .leading, spacing: FachuanSpacing.md) {
+                ForEach(rendered) { item in
+                    switch item {
+                    case .message(let message):
+                        MessageRow(message: message, userName: userName, onRate: onRate,
+                                   onRegenerate: onRegenerate, onCancelTool: onCancelTool,
+                                   onInsertToDraft: onInsertToDraft, onEditAndResend: onEditAndResend,
+                                   onCopyToNewSession: onCopyToNewSession, evidenceScope: evidenceScope,
+                                   onQuoteEvidence: onQuoteEvidence, onInsertExcerpt: onInsertExcerpt,
+                                   onOpenSource: onOpenSource,
+                                   onOpenCandidateDraft: onOpenCandidateDraft,
+                                   onSaveAsMemoryNote: onSaveAsMemoryNote,
+                                   onOpenRewrite: onOpenRewrite,
+                                   isLatestAssistant: message.id == latestAssistantID,
+                                   isScrolling: isScrolling)
+                    case .toolGroup(_, let summary):
+                        ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
+                    }
+                }
+            }
+        }
     }
 }

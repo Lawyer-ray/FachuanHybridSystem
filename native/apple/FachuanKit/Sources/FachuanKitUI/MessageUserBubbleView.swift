@@ -5,10 +5,10 @@ import FachuanKit
 
 struct MessageUserBubbleView: View {
     let message: CopilotMessage
+    var isScrolling: (() -> Bool)? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
-    @State private var isHovered = false
+    @State private var hoverBox = RowHoverBox()
     #endif
 
     var body: some View {
@@ -38,14 +38,16 @@ struct MessageUserBubbleView: View {
                         .foregroundStyle(FachuanColor.mutedForeground)
                         .monospacedDigit()
                         #if os(macOS)
-                        .opacity(isHovered ? 1 : 0)
-                        .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: isHovered)
+                        .modifier(RowHoverOpacityModifier(hoverBox: hoverBox, alwaysVisible: false, restingOpacity: 0))
                         #endif
                 }
             }
         }
         #if os(macOS)
-        .onHover { isHovered = $0 }
+        .onHover { hovered in
+            if hovered && (isScrolling?() == true) { return }
+            if hoverBox.isHovered != hovered { hoverBox.isHovered = hovered }
+        }
         #endif
     }
 

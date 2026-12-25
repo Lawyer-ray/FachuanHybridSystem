@@ -61,17 +61,52 @@ struct ChatScrollGeometryMetrics: Equatable, Sendable {
     }
 }
 
+/// 滚动几何采样（用于减少 `onScrollGeometryChange` 跨帧回调频率）：
+/// - 非流式完成态仅关心是否贴底（2 次/整段滚动，中间 0 回调）；
+/// - 流式远底态（用户已上翻 > 120pt）坍缩为单一常量，33ms 尾部增长与用户继续滑动均 0 回调；
+/// - 仅流式贴底区（距底 ≤ 120pt）保持 4pt 量化，保证用户上翻立刻解锁、贴底顺滑跟底。
+enum ChatScrollTrackedSample: Equatable, Sendable {
+    case idle(isNearBottom: Bool)
+    case streamingNear(ChatScrollGeometryMetrics)
+    case streamingFarFromBottom
+}
+
 /// 聊天滚动自动跟底决策（纯函数）：
 /// - 杜绝动态切换 `.defaultScrollAnchor(.bottom / nil)` 与 `NSScrollView` 惯性打架；
 /// - 用户一旦上翻（触控板 / 滚轮 / 拖动滚动条），立刻解除跟底并取消待发跟底任务；
 /// - 仅在已贴底且非用户交互期间，内容向下增长才触发节流跟底。
 enum ChatScrollFollowPolicy {
     static let bottomThreshold: CGFloat = 40
+    static let streamingTrackZone: CGFloat = 120
 
     struct Decision: Equatable, Sendable {
         let isAtBottom: Bool
         let shouldFollowBottom: Bool
         let shouldCancelFollow: Bool
+    }
+
+    static func sample(
+        contentHeight: CGFloat,
+        visibleMinY: CGFloat,
+        visibleMaxY: CGFloat,
+        visibleHeight: CGFloat,
+        isStreaming: Bool
+    ) -> ChatScrollTrackedSample {
+        let distanceFromBottom = max(0, contentHeight - visibleMaxY)
+        let isContentShort = contentHeight <= visibleHeight + 4
+        let isNearBottom = isContentShort || distanceFromBottom <= bottomThreshold
+        if !isStreaming {
+            return .idle(isNearBottom: isNearBottom)
+        }
+        if !isContentShort && distanceFromBottom > streamingTrackZone {
+            return .streamingFarFromBottom
+        }
+        return .streamingNear(ChatScrollGeometryMetrics(
+            contentHeight: (contentHeight / 4).rounded() * 4,
+            visibleMinY: (visibleMinY / 4).rounded() * 4,
+            visibleMaxY: (visibleMaxY / 4).rounded() * 4,
+            visibleHeight: (visibleHeight / 4).rounded() * 4
+        ))
     }
 
     static func evaluate(
@@ -110,7 +145,7 @@ final class ChatScrollBottomState {
     @ObservationIgnored private var pendingFollowTask: Task<Void, Never>?
     @ObservationIgnored private var lastFollowTime: ContinuousClock.Instant?
 
-    private static let followThrottle: Duration = .milliseconds(100)
+    private static let followThrottle: Duration = .milliseconds(66)
 
     func resetForSession(atBottom: Bool) {
         cancelPendingFollow()
@@ -211,28 +246,46 @@ struct ChatScrollTrackingModifier: ViewModifier {
                 .onScrollPhaseChange { _, newPhase in
                     scrollState.setUserInteracting(newPhase == .interacting || newPhase == .decelerating)
                 }
-                .onScrollGeometryChange(for: ChatScrollGeometryMetrics.self) { geo in
-                    ChatScrollGeometryMetrics(
-                        contentHeight: (geo.contentSize.height / 4).rounded() * 4,
-                        visibleMinY: (geo.visibleRect.minY / 4).rounded() * 4,
-                        visibleMaxY: (geo.visibleRect.maxY / 4).rounded() * 4,
-                        visibleHeight: (geo.visibleRect.height / 4).rounded() * 4
+                .onScrollGeometryChange(for: ChatScrollTrackedSample.self) { geo in
+                    ChatScrollFollowPolicy.sample(
+                        contentHeight: geo.contentSize.height,
+                        visibleMinY: geo.visibleRect.minY,
+                        visibleMaxY: geo.visibleRect.maxY,
+                        visibleHeight: geo.visibleRect.height,
+                        isStreaming: isStreaming
                     )
                 } action: { previous, current in
                     guard isCurrent() else { return }
-                    let decision = ChatScrollFollowPolicy.evaluate(
-                        previous: previous,
-                        current: current,
-                        wasAtBottom: scrollState.isAtBottom,
-                        isUserInteracting: scrollState.isUserInteracting
-                    )
-                    if decision.shouldCancelFollow {
+                    switch current {
+                    case .idle(let isNearBottom):
                         scrollState.cancelPendingFollow()
-                    }
-                    scrollState.setAtBottom(decision.isAtBottom)
-                    readingStore.setAtBottom(decision.isAtBottom, for: key)
-                    if decision.shouldFollowBottom {
-                        scrollState.scheduleFollowBottom(onFollowBottom)
+                        scrollState.setAtBottom(isNearBottom)
+                        readingStore.setAtBottom(isNearBottom, for: key)
+                    case .streamingFarFromBottom:
+                        scrollState.cancelPendingFollow()
+                        scrollState.setAtBottom(false)
+                        readingStore.setAtBottom(false, for: key)
+                    case .streamingNear(let metrics):
+                        let prevMetrics: ChatScrollGeometryMetrics?
+                        if case .streamingNear(let prev) = previous {
+                            prevMetrics = prev
+                        } else {
+                            prevMetrics = nil
+                        }
+                        let decision = ChatScrollFollowPolicy.evaluate(
+                            previous: prevMetrics,
+                            current: metrics,
+                            wasAtBottom: scrollState.isAtBottom,
+                            isUserInteracting: scrollState.isUserInteracting
+                        )
+                        if decision.shouldCancelFollow {
+                            scrollState.cancelPendingFollow()
+                        }
+                        scrollState.setAtBottom(decision.isAtBottom)
+                        readingStore.setAtBottom(decision.isAtBottom, for: key)
+                        if decision.shouldFollowBottom {
+                            scrollState.scheduleFollowBottom(onFollowBottom)
+                        }
                     }
                 }
         } else {

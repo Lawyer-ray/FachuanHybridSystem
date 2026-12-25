@@ -97,6 +97,11 @@ enum UnifiedMarkdownDocumentBuilder {
                 break
             }
         }
+        // 预先一次性固化中文字体回退（SF → PingFang SC），避免 LazyVStack 滚动新建 NSTextView 时
+        // 每次 setAttributedString 在主线程重新逐字扫描整段中文做 fixAttributes。
+        if output.length > 0 {
+            output.fixAttributes(in: NSRange(location: 0, length: output.length))
+        }
         return output
     }
 
@@ -281,6 +286,8 @@ struct SelectableMarkdownView: View {
     let searchQuery: String?
     let maxHighlightMatches: Int
 
+    @Environment(\.markdownRenderCache) private var renderCache
+
     init(
         attributedText: NSAttributedString,
         knownCitations: Set<Int>,
@@ -304,7 +311,8 @@ struct SelectableMarkdownView: View {
             onCitationTap: onCitationTap,
             onQuoteSelection: onQuoteSelection,
             searchQuery: searchQuery,
-            maxHighlightMatches: maxHighlightMatches
+            maxHighlightMatches: maxHighlightMatches,
+            renderCache: renderCache
         )
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -353,6 +361,7 @@ private final class SelectableMarkdownNSTextView: NSTextView {
     init() {
         let storage = NSTextStorage()
         let layoutManager = SearchHighlightLayoutManager()
+        layoutManager.allowsNonContiguousLayout = true
         storage.addLayoutManager(layoutManager)
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
@@ -362,6 +371,16 @@ private final class SelectableMarkdownNSTextView: NSTextView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    /// 斩断与 SwiftUI 外层 HostingScrollView（NSScrollView）的寄生绑定：
+    /// AppKit 的 NSTextView 默认沿 superview 抓住外层 NSScrollView 并监听其 NSClipView.boundsDidChangeNotification，
+    /// 导致外层 120Hz 滚动时屏幕上所有挂载的 NSTextView 每像素同步唤醒重算字形区间与光标追踪区。
+    override var enclosingScrollView: NSScrollView? { nil }
+
+    /// 触控板/滚轮事件零损耗直传响应链上的外层 ScrollView，避免内层 NSTextView 拦截或抖动。
+    override func scrollWheel(with event: NSEvent) {
+        nextResponder?.scrollWheel(with: event)
     }
 
     /// 链接色是动态 NSColor；系统外观 / 高对比度切换后重设，避免继续用旧外观解析出的色值。
@@ -416,14 +435,24 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
     let onQuoteSelection: ((String) -> Void)?
     let searchQuery: String?
     let maxHighlightMatches: Int
+    let renderCache: MarkdownRenderCache
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> SelectableMarkdownNSTextView {
         let tv = SelectableMarkdownNSTextView()
+        tv.wantsLayer = true
+        tv.layerContentsRedrawPolicy = .onSetNeedsDisplay
         tv.isEditable = false
         tv.isSelectable = true
         tv.drawsBackground = false
+        tv.allowsUndo = false
+        tv.isAutomaticLinkDetectionEnabled = false
+        tv.isAutomaticDataDetectionEnabled = false
+        tv.isAutomaticTextCompletionEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.isGrammarCheckingEnabled = false
         tv.textContainerInset = .zero
         tv.textContainer?.lineFragmentPadding = 0
         tv.textContainer?.widthTracksTextView = true
@@ -450,10 +479,16 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView tv: SelectableMarkdownNSTextView, context: Context) -> CGSize? {
         context.coordinator.parent = self
-        _ = context.coordinator.syncContentIfNeeded(attributedText, in: tv)
-        let proposedWidth = proposal.width ?? tv.bounds.width
-        guard proposedWidth.isFinite, proposedWidth > 20 else { return nil }
-        return context.coordinator.measureSize(for: attributedText, in: tv, width: proposedWidth)
+        if let proposed = proposal.width {
+            // SwiftUI 每轮布局都会用 width=0 探最小尺寸；直接 O(1) 返回，避免 return nil 触发 tv.fittingSize Auto Layout 求解。
+            if proposed.isFinite, proposed <= 20 {
+                return CGSize(width: max(0, proposed), height: 18)
+            }
+            let width = proposed.isFinite ? proposed : (tv.bounds.width > 20 ? tv.bounds.width : 680)
+            return context.coordinator.measureSize(for: attributedText, in: tv, width: width)
+        }
+        let width = tv.bounds.width > 20 ? tv.bounds.width : 680
+        return context.coordinator.measureSize(for: attributedText, in: tv, width: width)
     }
 
     @MainActor
@@ -479,9 +514,18 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
         }
 
         func measureSize(for incoming: NSAttributedString, in tv: SelectableMarkdownNSTextView, width: CGFloat) -> CGSize {
-            if let cached = syncTracker.cachedHeight(for: incoming, width: width) {
+            if let cached = parent.renderCache.measuredHeight(for: incoming, width: width) {
+                if let container = tv.textContainer, abs(container.containerSize.width - width) > 0.5 {
+                    container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+                }
+                syncTracker.recordHeight(cached, for: incoming, width: width)
                 return CGSize(width: width, height: cached)
             }
+            if let cached = syncTracker.cachedHeight(for: incoming, width: width) {
+                parent.renderCache.recordMeasuredHeight(cached, for: incoming, width: width)
+                return CGSize(width: width, height: cached)
+            }
+            _ = syncContentIfNeeded(incoming, in: tv)
             guard let container = tv.textContainer, let layout = tv.layoutManager else {
                 return CGSize(width: width, height: 20)
             }
@@ -491,6 +535,7 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
             layout.ensureLayout(for: container)
             let height = max(18, ceil(layout.usedRect(for: container).height) + 2)
             syncTracker.recordHeight(height, for: incoming, width: width)
+            parent.renderCache.recordMeasuredHeight(height, for: incoming, width: width)
             return CGSize(width: width, height: height)
         }
 
@@ -565,6 +610,7 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
     let onQuoteSelection: ((String) -> Void)?
     let searchQuery: String?
     let maxHighlightMatches: Int
+    let renderCache: MarkdownRenderCache
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -592,10 +638,15 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: SelectableMarkdownUITextView, context: Context) -> CGSize? {
         context.coordinator.parent = self
-        context.coordinator.syncContentIfNeeded(attributedText, in: tv)
-        let proposedWidth = proposal.width ?? tv.bounds.width
-        guard proposedWidth.isFinite, proposedWidth > 20 else { return nil }
-        return context.coordinator.measureSize(for: attributedText, in: tv, width: proposedWidth)
+        if let proposed = proposal.width {
+            if proposed.isFinite, proposed <= 20 {
+                return CGSize(width: max(0, proposed), height: 18)
+            }
+            let width = proposed.isFinite ? proposed : (tv.bounds.width > 20 ? tv.bounds.width : 340)
+            return context.coordinator.measureSize(for: attributedText, in: tv, width: width)
+        }
+        let width = tv.bounds.width > 20 ? tv.bounds.width : 340
+        return context.coordinator.measureSize(for: attributedText, in: tv, width: width)
     }
 
     @MainActor
@@ -612,11 +663,18 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
         }
 
         func measureSize(for incoming: NSAttributedString, in tv: SelectableMarkdownUITextView, width: CGFloat) -> CGSize {
-            if let cached = syncTracker.cachedHeight(for: incoming, width: width) {
+            if let cached = parent.renderCache.measuredHeight(for: incoming, width: width) {
+                syncTracker.recordHeight(cached, for: incoming, width: width)
                 return CGSize(width: width, height: cached)
             }
+            if let cached = syncTracker.cachedHeight(for: incoming, width: width) {
+                parent.renderCache.recordMeasuredHeight(cached, for: incoming, width: width)
+                return CGSize(width: width, height: cached)
+            }
+            syncContentIfNeeded(incoming, in: tv)
             let fitted = max(18, ceil(tv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height) + 2)
             syncTracker.recordHeight(fitted, for: incoming, width: width)
+            parent.renderCache.recordMeasuredHeight(fitted, for: incoming, width: width)
             return CGSize(width: width, height: fitted)
         }
 

@@ -268,13 +268,13 @@ struct ComposerNativeEditor: NSViewRepresentable {
             }
             context.coordinator.isApplyingExternal = false
             context.coordinator.reportSelectionSoon()
+            context.coordinator.reportHeightSoon()
         } else if let pending = bridge.consumePendingSelection() {
             context.coordinator.isApplyingExternal = true
             tv.setSelectedRange(ComposerCursor.clampedRange(pending.range, utf16Length: length))
             context.coordinator.isApplyingExternal = false
             context.coordinator.reportSelectionSoon()
         }
-        context.coordinator.reportHeightSoon()
         context.coordinator.requestFocusIfNeeded()
     }
 

@@ -97,12 +97,13 @@ struct CopilotScreen: View {
         // 本机偏好按 `AccountNamespace` 隔离：用户名可能改名或在不同部署/租户重名，
         // 不能作为跨部署/跨账号的 UserDefaults 键。
         let accountKey = store.draft.key.account.identifier
+        let statusIDs = sessionStatusIDs()
         let commandContext = SessionCommandContext(
             windowToken: commandWindowToken,
             isActive: isActive,
             accountKey: accountKey,
-            pendingSessionIds: pendingSessionIDs,
-            runningSessionIds: runningSessionIDs,
+            pendingSessionIds: statusIDs.pending,
+            runningSessionIds: statusIDs.running,
             onLoadFolder: loadFolder
         )
         let windowCommands = FachuanWindowCommandHandler(
@@ -136,8 +137,8 @@ struct CopilotScreen: View {
             selectedScope: store.selectedScope,
             currentScope: store.currentScope,
             userName: model.user?.realName?.isEmpty == false ? model.user?.realName : model.user?.username,
-            pendingSessionIds: pendingSessionIDs,
-            runningSessionIds: runningSessionIDs,
+            pendingSessionIds: statusIDs.pending,
+            runningSessionIds: statusIDs.running,
             usageSummary: store.usage,
             bots: store.bots,
             onSelectSession: { id in store.beginSelection(id) },
@@ -454,7 +455,9 @@ struct CopilotScreen: View {
             to: withSheets,
             accountKey: accountKey,
             windowCommands: windowCommands,
-            newDraft: newDraft
+            newDraft: newDraft,
+            pendingCount: statusIDs.pending.count,
+            runningCount: statusIDs.running.count
         )
     }
 }

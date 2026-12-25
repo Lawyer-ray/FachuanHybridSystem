@@ -135,34 +135,46 @@ extension BotChatView {
     }
 
     private var composerView: some View {
-        ComposerView(
-            text: input.text, isStreaming: isStreaming, isEnabled: !isLoadingHistory,
+        let localDraftMenus: [ComposerDraftMenuItem] = Array(input.localDrafts.enumerated()).map { idx, item in
+            ComposerDraftMenuItem(id: "draft-\(idx)-\(item.key.hashValue)", title: draftLabel(item)) {
+                input.selectLocal(item.key)
+            }
+        }
+        let recoverableSendMenus: [ComposerDraftMenuItem] = input.recoverable.map { snapshot in
+            let preview = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = preview.isEmpty ? "含材料/选段" : String(preview.prefix(32))
+            return ComposerDraftMenuItem(id: snapshot.id.uuidString, title: label) {
+                recovering = true
+                review = snapshot
+            }
+        }
+        let mentionErrorText = [errorMessage, lastErrorDetail]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let pickFolder = folderPickAction
+        return EquatableComposerContainer(
+            text: input.text,
+            draftText: input.text.wrappedValue,
+            bgMode: input.background,
+            bgModeValue: input.background.wrappedValue,
+            isStreaming: isStreaming,
+            isEnabled: !isLoadingHistory,
             isSteering: isSteering || input.submitting || input.creating || input.status?.blocksSend == true,
             canSteer: canSteer,
-            background: input.background, onSubmit: input.submit,
-            onPreview: { recovering = false; review = input.preview() }, onStop: onStop,
-            onPickAttachment: { if input.isCurrent() { importerOwner = input.owner } },
-            onMentionQuery: onMentionQuery, onPickMention: input.pickMention,
-            skills: skills, hasSession: hasSession, onCompact: onCompact,
-            onManageSkills: { handleManageSkills() },
-            outputTokens: turnOutputTokens, inputTokens: turnInputTokens,
-            contextUsage: contextUsage, isCompacting: isCompacting,
-            onPasteAttachment: { addPastedAttachment($0) },
-            onPasteFileURLs: { urls in
-                guard input.isCurrent() else { return }
-                addAttachments(from: urls)
-            },
-            onPickFolder: folderPickAction,
-            backends: backends, selectedBackend: selectedBackend,
-            selectedModel: selectedModel, selectedThinkingLevel: selectedThinkingLevel,
-            onSelectBackend: onSelectBackend, onSelectModel: onSelectModel,
-            onSelectThinkingLevel: onSelectThinkingLevel,
+            skills: skills,
+            hasSession: hasSession,
+            outputTokens: turnOutputTokens,
+            inputTokens: turnInputTokens,
+            contextUsage: contextUsage,
+            isCompacting: isCompacting,
+            backends: backends,
+            selectedBackend: selectedBackend,
+            selectedModel: selectedModel,
+            selectedThinkingLevel: selectedThinkingLevel,
             mentionScope: currentScope,
             mentionDraftGeneration: input.owner?.selection.generation.uuidString,
-            mentionErrorText: [errorMessage, lastErrorDetail]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-                .joined(separator: " "),
+            mentionErrorText: mentionErrorText,
             focusRequest: composerFocusRequest,
             networkPathStatus: networkPathStatus,
             transportFailureKind: transportFailureKind,
@@ -170,21 +182,37 @@ extension BotChatView {
             showsDisclaimerFooter: !usesCenteredEmptyHero,
             scopeOptions: scopeOptions,
             selectedScope: currentScope ?? selectedScope,
-            onSelectScope: onSelectScope,
-            localDraftMenus: Array(input.localDrafts.enumerated()).map { idx, item in
-                ComposerDraftMenuItem(id: "draft-\(idx)-\(item.key.hashValue)", title: draftLabel(item)) {
-                    input.selectLocal(item.key)
-                }
+            localDraftMenuTokens: localDraftMenus.map { "\($0.id)|\($0.title)" },
+            recoverableSendMenuTokens: recoverableSendMenus.map { "\($0.id)|\($0.title)" },
+            hasMentionQuery: onMentionQuery != nil,
+            hasCompactAction: onCompact != nil,
+            hasPickFolderAction: pickFolder != nil,
+            hasSelectBackendAction: onSelectBackend != nil,
+            hasSelectModelAction: onSelectModel != nil,
+            hasSelectThinkingLevelAction: onSelectThinkingLevel != nil,
+            hasSelectScopeAction: onSelectScope != nil,
+            localDraftMenus: localDraftMenus,
+            recoverableSendMenus: recoverableSendMenus,
+            onSubmit: input.submit,
+            onPreview: { recovering = false; review = input.preview() },
+            onStop: onStop,
+            onPickAttachment: { if input.isCurrent() { importerOwner = input.owner } },
+            onMentionQuery: onMentionQuery,
+            onPickMention: input.pickMention,
+            onCompact: onCompact,
+            onManageSkills: { handleManageSkills() },
+            onPasteAttachment: { addPastedAttachment($0) },
+            onPasteFileURLs: { urls in
+                guard input.isCurrent() else { return }
+                addAttachments(from: urls)
             },
-            recoverableSendMenus: input.recoverable.map { snapshot in
-                let preview = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = preview.isEmpty ? "含材料/选段" : String(preview.prefix(32))
-                return ComposerDraftMenuItem(id: snapshot.id.uuidString, title: label) {
-                    recovering = true
-                    review = snapshot
-                }
-            }
+            onPickFolder: pickFolder,
+            onSelectBackend: onSelectBackend,
+            onSelectModel: onSelectModel,
+            onSelectThinkingLevel: onSelectThinkingLevel,
+            onSelectScope: onSelectScope
         )
+        .equatable()
     }
 
     /// 文件夹按钮：只有外部给得出目录加载器且有绑定业务范围时才出现
@@ -321,5 +349,151 @@ extension BotChatView {
         .foregroundStyle(FachuanColor.mutedForeground)
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, 4)
+    }
+}
+
+/// 输入区 Equatable 边界：流式 33ms 文本增量期间，输入区全部值字段均未变化，
+/// 直接跳过 `ComposerView` / `ComposerToolbar` / `ComposerNativeEditor` 的整棵子树 diff。
+private struct EquatableComposerContainer: View, Equatable {
+    let text: Binding<String>
+    let draftText: String
+    let bgMode: Binding<Bool>
+    let bgModeValue: Bool
+    let isStreaming: Bool
+    let isEnabled: Bool
+    let isSteering: Bool
+    let canSteer: Bool
+    let skills: [SkillOut]
+    let hasSession: Bool
+    let outputTokens: Int
+    let inputTokens: Int
+    let contextUsage: ContextUsage?
+    let isCompacting: Bool
+    let backends: [BackendOption]
+    let selectedBackend: String?
+    let selectedModel: String
+    let selectedThinkingLevel: String
+    let mentionScope: SessionScope?
+    let mentionDraftGeneration: String?
+    let mentionErrorText: String
+    let focusRequest: UUID?
+    let networkPathStatus: NetworkPathStatus
+    let transportFailureKind: TransportFailureKind?
+    let activeScopeTitle: String?
+    let showsDisclaimerFooter: Bool
+    let scopeOptions: [ScopeOption]
+    let selectedScope: SessionScope
+    let localDraftMenuTokens: [String]
+    let recoverableSendMenuTokens: [String]
+    let hasMentionQuery: Bool
+    let hasCompactAction: Bool
+    let hasPickFolderAction: Bool
+    let hasSelectBackendAction: Bool
+    let hasSelectModelAction: Bool
+    let hasSelectThinkingLevelAction: Bool
+    let hasSelectScopeAction: Bool
+
+    let localDraftMenus: [ComposerDraftMenuItem]
+    let recoverableSendMenus: [ComposerDraftMenuItem]
+    let onSubmit: (SendMode) -> Void
+    let onPreview: () -> Void
+    let onStop: () -> Void
+    let onPickAttachment: () -> Void
+    let onMentionQuery: ((String) async -> [MentionCandidate])?
+    let onPickMention: (MentionCandidate) -> Bool
+    let onCompact: (() -> Void)?
+    let onManageSkills: () -> Void
+    let onPasteAttachment: @MainActor (OutgoingAttachment) -> Void
+    let onPasteFileURLs: @MainActor ([URL]) -> Void
+    let onPickFolder: (() -> Void)?
+    let onSelectBackend: ((String) -> Void)?
+    let onSelectModel: ((String) -> Void)?
+    let onSelectThinkingLevel: ((String) -> Void)?
+    let onSelectScope: ((SessionScope) -> Void)?
+
+    nonisolated static func == (lhs: EquatableComposerContainer, rhs: EquatableComposerContainer) -> Bool {
+        lhs.draftText == rhs.draftText
+            && lhs.bgModeValue == rhs.bgModeValue
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.isEnabled == rhs.isEnabled
+            && lhs.isSteering == rhs.isSteering
+            && lhs.canSteer == rhs.canSteer
+            && lhs.skills == rhs.skills
+            && lhs.hasSession == rhs.hasSession
+            && lhs.outputTokens == rhs.outputTokens
+            && lhs.inputTokens == rhs.inputTokens
+            && lhs.contextUsage == rhs.contextUsage
+            && lhs.isCompacting == rhs.isCompacting
+            && lhs.backends == rhs.backends
+            && lhs.selectedBackend == rhs.selectedBackend
+            && lhs.selectedModel == rhs.selectedModel
+            && lhs.selectedThinkingLevel == rhs.selectedThinkingLevel
+            && lhs.mentionScope == rhs.mentionScope
+            && lhs.mentionDraftGeneration == rhs.mentionDraftGeneration
+            && lhs.mentionErrorText == rhs.mentionErrorText
+            && lhs.focusRequest == rhs.focusRequest
+            && lhs.networkPathStatus == rhs.networkPathStatus
+            && lhs.transportFailureKind == rhs.transportFailureKind
+            && lhs.activeScopeTitle == rhs.activeScopeTitle
+            && lhs.showsDisclaimerFooter == rhs.showsDisclaimerFooter
+            && lhs.scopeOptions == rhs.scopeOptions
+            && lhs.selectedScope == rhs.selectedScope
+            && lhs.localDraftMenuTokens == rhs.localDraftMenuTokens
+            && lhs.recoverableSendMenuTokens == rhs.recoverableSendMenuTokens
+            && lhs.hasMentionQuery == rhs.hasMentionQuery
+            && lhs.hasCompactAction == rhs.hasCompactAction
+            && lhs.hasPickFolderAction == rhs.hasPickFolderAction
+            && lhs.hasSelectBackendAction == rhs.hasSelectBackendAction
+            && lhs.hasSelectModelAction == rhs.hasSelectModelAction
+            && lhs.hasSelectThinkingLevelAction == rhs.hasSelectThinkingLevelAction
+            && lhs.hasSelectScopeAction == rhs.hasSelectScopeAction
+    }
+
+    var body: some View {
+        ComposerView(
+            text: text,
+            isStreaming: isStreaming,
+            isEnabled: isEnabled,
+            isSteering: isSteering,
+            canSteer: canSteer,
+            background: bgMode,
+            onSubmit: onSubmit,
+            onPreview: onPreview,
+            onStop: onStop,
+            onPickAttachment: onPickAttachment,
+            onMentionQuery: onMentionQuery,
+            onPickMention: onPickMention,
+            skills: skills,
+            hasSession: hasSession,
+            onCompact: onCompact,
+            onManageSkills: onManageSkills,
+            outputTokens: outputTokens,
+            inputTokens: inputTokens,
+            contextUsage: contextUsage,
+            isCompacting: isCompacting,
+            onPasteAttachment: onPasteAttachment,
+            onPasteFileURLs: onPasteFileURLs,
+            onPickFolder: onPickFolder,
+            backends: backends,
+            selectedBackend: selectedBackend,
+            selectedModel: selectedModel,
+            selectedThinkingLevel: selectedThinkingLevel,
+            onSelectBackend: onSelectBackend,
+            onSelectModel: onSelectModel,
+            onSelectThinkingLevel: onSelectThinkingLevel,
+            mentionScope: mentionScope,
+            mentionDraftGeneration: mentionDraftGeneration,
+            mentionErrorText: mentionErrorText,
+            focusRequest: focusRequest,
+            networkPathStatus: networkPathStatus,
+            transportFailureKind: transportFailureKind,
+            activeScopeTitle: activeScopeTitle,
+            showsDisclaimerFooter: showsDisclaimerFooter,
+            scopeOptions: scopeOptions,
+            selectedScope: selectedScope,
+            onSelectScope: onSelectScope,
+            localDraftMenus: localDraftMenus,
+            recoverableSendMenus: recoverableSendMenus
+        )
     }
 }

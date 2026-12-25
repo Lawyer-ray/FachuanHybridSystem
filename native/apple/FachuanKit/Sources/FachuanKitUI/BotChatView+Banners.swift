@@ -11,7 +11,7 @@ extension BotChatView {
     }
 
     var topBar: some View {
-        ChatHeaderBar(
+        EquatableChatHeaderContainer(
             currentSession: currentSession,
             currentScope: currentScope,
             scopeContextText: scopeContextText,
@@ -23,6 +23,11 @@ extension BotChatView {
             isCancellingTask: currentSessionId.map { cancellingTaskSessionIds.contains($0) } ?? false,
             bots: bots,
             hasReviewSynthesis: reviewSynthesis != nil,
+            hasRenameAction: onRenameSession != nil,
+            hasCancelTaskAction: onCancelTask != nil,
+            hasCaseContextAction: onOpenCaseContext != nil,
+            hasOpenInWebAction: onOpenInWeb != nil,
+            hasSelectBotAction: onSelectBot != nil,
             onRenameSession: onRenameSession,
             onCancelTask: onCancelTask.map { handler in { runCancelTask(handler) } },
             onOpenFind: { showFind = true },
@@ -58,6 +63,7 @@ extension BotChatView {
                 )
             }
         )
+        .equatable()
     }
 
     private var isCurrentTask: Bool { currentSession?.origin == "task" }
@@ -289,5 +295,83 @@ extension BotChatView {
         .foregroundStyle(FachuanColor.statusYellowFg)
         .padding(.horizontal, FachuanSpacing.lg)
         .padding(.vertical, 4)
+    }
+}
+
+/// 顶栏 Equatable 边界：流式每 33ms 推进正文增量时，顶栏显示字段完全不变，直接跳过 `ChatHeaderBar` 子树重算。
+private struct EquatableChatHeaderContainer: View, Equatable {
+    let currentSession: AgentSession?
+    let currentScope: SessionScope?
+    let scopeContextText: String
+    let scopeWebPath: String?
+    let isCurrentTask: Bool
+    let isStreaming: Bool
+    let hasMessages: Bool
+    let cancelAction: TaskCancelTopBarModel.Action
+    let isCancellingTask: Bool
+    let bots: [AgentBotSummary]
+    let hasReviewSynthesis: Bool
+    let hasRenameAction: Bool
+    let hasCancelTaskAction: Bool
+    let hasCaseContextAction: Bool
+    let hasOpenInWebAction: Bool
+    let hasSelectBotAction: Bool
+
+    let onRenameSession: ((String, String) -> Void)?
+    let onCancelTask: (() -> Void)?
+    let onOpenFind: () -> Void
+    let onOpenCaseContext: (() -> Void)?
+    let onOpenInWeb: ((String) -> Void)?
+    let onSelectBot: ((AgentBotSummary) -> Void)?
+    let onOpenMultiLane: () -> Void
+    let onOpenReviewSynthesis: () -> Void
+    let onOpenMemoryNote: () -> Void
+    let onExport: (_ format: SessionExportFormat, _ includeThinking: Bool, _ includeTools: Bool, _ jsonMode: SessionJSONExportMode) -> Void
+    let onCopySession: (_ markdown: Bool, _ includeThinking: Bool, _ includeTools: Bool) -> Void
+
+    nonisolated static func == (lhs: EquatableChatHeaderContainer, rhs: EquatableChatHeaderContainer) -> Bool {
+        lhs.currentSession == rhs.currentSession
+            && lhs.currentScope == rhs.currentScope
+            && lhs.scopeContextText == rhs.scopeContextText
+            && lhs.scopeWebPath == rhs.scopeWebPath
+            && lhs.isCurrentTask == rhs.isCurrentTask
+            && lhs.isStreaming == rhs.isStreaming
+            && lhs.hasMessages == rhs.hasMessages
+            && lhs.cancelAction == rhs.cancelAction
+            && lhs.isCancellingTask == rhs.isCancellingTask
+            && lhs.bots == rhs.bots
+            && lhs.hasReviewSynthesis == rhs.hasReviewSynthesis
+            && lhs.hasRenameAction == rhs.hasRenameAction
+            && lhs.hasCancelTaskAction == rhs.hasCancelTaskAction
+            && lhs.hasCaseContextAction == rhs.hasCaseContextAction
+            && lhs.hasOpenInWebAction == rhs.hasOpenInWebAction
+            && lhs.hasSelectBotAction == rhs.hasSelectBotAction
+    }
+
+    var body: some View {
+        ChatHeaderBar(
+            currentSession: currentSession,
+            currentScope: currentScope,
+            scopeContextText: scopeContextText,
+            scopeWebPath: scopeWebPath,
+            isCurrentTask: isCurrentTask,
+            isStreaming: isStreaming,
+            hasMessages: hasMessages,
+            cancelAction: cancelAction,
+            isCancellingTask: isCancellingTask,
+            bots: bots,
+            hasReviewSynthesis: hasReviewSynthesis,
+            onRenameSession: onRenameSession,
+            onCancelTask: onCancelTask,
+            onOpenFind: onOpenFind,
+            onOpenCaseContext: onOpenCaseContext,
+            onOpenInWeb: onOpenInWeb,
+            onSelectBot: onSelectBot,
+            onOpenMultiLane: onOpenMultiLane,
+            onOpenReviewSynthesis: onOpenReviewSynthesis,
+            onOpenMemoryNote: onOpenMemoryNote,
+            onExport: onExport,
+            onCopySession: onCopySession
+        )
     }
 }

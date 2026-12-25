@@ -1,9 +1,38 @@
-// 思考过程折叠块与 Markdown Equatable 隔离容器：
-// - `EquatableMarkdownBody`：防止鼠标悬停/外层刷新重算已落定正文与 `NSTextView`；
+// 思考过程折叠块、局部悬停透明度隔离与 Markdown Equatable 容器：
+// - `RowHoverBox` / `RowHoverOpacityModifier`：把 macOS 行悬停态收敛到叶子透明度，悬停不触发整行重绘，且滚动中零触发；
+// - `EquatableMarkdownBody`：防止外层刷新重算已落定正文与 `NSTextView`；
 // - `ThinkingTextChunker` / `ThinkingBlockView`：超长思考按稳定前缀块分片，流式每 33ms 仅重排末尾块。
 import Foundation
+import Observation
 import SwiftUI
 import FachuanKit
+
+/// 行悬停态隔离盒：父视图在 `.onHover` 只写入 `isHovered` 而不读取，
+/// 仅需要渐显的叶子（如助手底栏、用户时间戳）订阅它，避免滑过消息行时重算整行正文与思考块。
+@MainActor
+@Observable
+final class RowHoverBox {
+    var isHovered = false
+}
+
+struct RowHoverOpacityModifier: ViewModifier {
+    let hoverBox: RowHoverBox
+    let alwaysVisible: Bool
+    let restingOpacity: Double
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        let active = alwaysVisible || hoverBox.isHovered
+        content
+            .opacity(active ? 1.0 : restingOpacity)
+            .animation(FachuanMotion.animation(.easeOut(duration: 0.14), reduceMotion: reduceMotion), value: active)
+        #else
+        content
+        #endif
+    }
+}
 
 /// 把 `MarkdownContentView` 隔在 `Equatable` 边界内：
 /// 鼠标悬停在消息行、点击复制反馈、或外层其他消息流式更新时，已落定消息的正文和 `NSTextView` 不再重算。
@@ -99,10 +128,12 @@ private struct ThinkingChunkRow: View, Equatable {
 }
 
 /// 思考过程折叠视图：独立持有展开与悬停态，避免影响同行的正文渲染；
+/// 实现 `Equatable`，思考结束后正文流式期间完全跳过重算；
 /// 流式期间按稳定块增量渲染并延后启用文本选择，结束后自动折叠，手动展开时恢复可复制。
-struct ThinkingBlockView: View {
+struct ThinkingBlockView: View, Equatable {
     let thinking: String
     let thinkingDone: Bool
+    let isScrolling: (() -> Bool)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Bool
@@ -110,10 +141,15 @@ struct ThinkingBlockView: View {
     @State private var isHovered = false
     #endif
 
-    init(thinking: String, thinkingDone: Bool) {
+    init(thinking: String, thinkingDone: Bool, isScrolling: (() -> Bool)? = nil) {
         self.thinking = thinking
         self.thinkingDone = thinkingDone
+        self.isScrolling = isScrolling
         _expanded = State(initialValue: !thinkingDone)
+    }
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.thinking == rhs.thinking && lhs.thinkingDone == rhs.thinkingDone
     }
 
     var body: some View {
@@ -148,7 +184,10 @@ struct ThinkingBlockView: View {
             }
             .buttonStyle(.plain)
             #if os(macOS)
-            .onHover { isHovered = $0 }
+            .onHover { hovered in
+                if hovered && (isScrolling?() == true) { return }
+                if isHovered != hovered { isHovered = hovered }
+            }
             .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isHovered)
             #endif
             .accessibilityLabel(thinkingDone ? "思考过程" : "正在思考")

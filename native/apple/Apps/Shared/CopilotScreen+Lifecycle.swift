@@ -20,37 +20,40 @@ extension CopilotScreen {
         return out
     }
 
-    var pendingSessionIDs: Set<String> {
-        var ids = Set<String>()
+    /// 单次扫描会话与任务状态，同时产出互斥的待处理与运行中会话集合（待处理 > 运行中），
+    /// 避免流式每 33ms 渲染时重复遍历数百条 `store.sessions`。
+    func sessionStatusIDs() -> (pending: Set<String>, running: Set<String>) {
+        var pending = Set<String>()
+        var running = store.activeStreamingSessionIDs
         if let monitor = model.taskMonitor {
             for entry in monitor.pending.entries.values where entry.isActionable {
                 let sid = entry.key.sessionID
-                if !sid.isEmpty { ids.insert(sid) }
+                if !sid.isEmpty { pending.insert(sid) }
             }
-            for task in monitor.tasks where task.state == .queued && task.verification == .verifiedTask {
-                if !task.sessionId.isEmpty { ids.insert(task.sessionId) }
-            }
-        }
-        for session in store.sessions where SessionFilter.isPending(session) {
-            ids.insert(session.sessionId)
-        }
-        return ids
-    }
-
-    var runningSessionIDs: Set<String> {
-        var ids = store.activeStreamingSessionIDs
-        if let monitor = model.taskMonitor {
-            for task in monitor.tasks where task.state == .running && task.verification == .verifiedTask {
-                if !task.sessionId.isEmpty { ids.insert(task.sessionId) }
+            for task in monitor.tasks where task.verification == .verifiedTask && !task.sessionId.isEmpty {
+                if task.state == .queued {
+                    pending.insert(task.sessionId)
+                } else if task.state == .running {
+                    running.insert(task.sessionId)
+                }
             }
         }
-        for session in store.sessions where SessionFilter.isRunning(session) {
-            ids.insert(session.sessionId)
+        for session in store.sessions {
+            if SessionFilter.isPending(session) {
+                pending.insert(session.sessionId)
+            } else if SessionFilter.isRunning(session) {
+                running.insert(session.sessionId)
+            }
         }
         // 状态优先级统一（待处理 > 运行中）：两集合在源头就互斥，行内点、命令面板、
         // 快捷筛选与底部/实时活动计数自然同口径，不会同一条会话既算待处理又算运行中。
-        return ids.subtracting(pendingSessionIDs)
+        running.subtract(pending)
+        return (pending, running)
     }
+
+    var pendingSessionIDs: Set<String> { sessionStatusIDs().pending }
+
+    var runningSessionIDs: Set<String> { sessionStatusIDs().running }
 
     func crossDeviceBannerModel(accountKey: String) -> CrossDeviceBannerModel? {
         guard let monitor = model.taskMonitor else { return nil }
@@ -203,7 +206,9 @@ extension CopilotScreen {
         to content: Content,
         accountKey: String,
         windowCommands: FachuanWindowCommandHandler,
-        newDraft: @escaping (SessionScope) -> Void
+        newDraft: @escaping (SessionScope) -> Void,
+        pendingCount: Int,
+        runningCount: Int
     ) -> some View {
         #if os(macOS)
         // 隐私遮罩（锁屏 / lockOnInactive 切后台 / 生物识别锁）任一成立即屏蔽 Spotlight 域，
@@ -303,12 +308,12 @@ extension CopilotScreen {
                 #endif
             }
 
-        let liveActivityKey = "\(runningSessionIDs.count):\(pendingSessionIDs.count)"
+        let liveActivityKey = "\(runningCount):\(pendingCount)"
         base
             #if os(iOS)
             .onChange(of: liveActivityKey) { _, _ in
                 LiveActivityCoordinator.shared.sync(
-                    runningCount: runningSessionIDs.count,
+                    runningCount: runningCount,
                     pendingApprovals: model.taskMonitor?.pending.entries.values.filter(\.isActionable).count ?? 0,
                     accountTag: String(accountKey.prefix(8))
                 )

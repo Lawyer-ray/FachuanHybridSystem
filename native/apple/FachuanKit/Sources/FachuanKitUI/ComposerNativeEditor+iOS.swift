@@ -85,11 +85,11 @@ struct ComposerNativeEditor: UIViewRepresentable {
                 tv.selectedRange = NSRange(location: length, length: 0)
             }
             context.coordinator.reportSelectionSoon()
+            context.coordinator.reportHeightSoon()
         } else if let pending = bridge.consumePendingSelection() {
             tv.selectedRange = ComposerCursor.clampedRange(pending.range, utf16Length: length)
             context.coordinator.reportSelectionSoon()
         }
-        context.coordinator.reportHeightSoon()
         context.coordinator.requestFocusIfNeeded()
     }
 
