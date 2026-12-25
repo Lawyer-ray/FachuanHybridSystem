@@ -1,0 +1,223 @@
+// 输入区工具栏原子控件：草稿恢复菜单项、图标按钮样式、内联选择器标签、上下文用量环与底栏尾注。
+import SwiftUI
+import FachuanKit
+
+/// 收进 `+` 菜单的本地草稿 / 历史未送达恢复条目（避免在输入框上方漂浮碍眼提示）。
+public struct ComposerDraftMenuItem: Identifiable {
+    public let id: String
+    public let title: String
+    public let action: () -> Void
+
+    public init(id: String, title: String, action: @escaping () -> Void) {
+        self.id = id
+        self.title = title
+        self.action = action
+    }
+}
+
+// MARK: - 轻量化悬浮图标按钮样式
+
+struct ComposerIconButtonStyle: ButtonStyle {
+    var activeFill: Color? = nil
+    var activeBorder: Color? = nil
+    var cornerRadius: CGFloat = FachuanRadius.ctl
+
+    func makeBody(configuration: Configuration) -> some View {
+        HoverBody(
+            configuration: configuration,
+            activeFill: activeFill,
+            activeBorder: activeBorder,
+            cornerRadius: cornerRadius
+        )
+    }
+
+    private struct HoverBody: View {
+        let configuration: Configuration
+        let activeFill: Color?
+        let activeBorder: Color?
+        let cornerRadius: CGFloat
+
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @State private var isHovered = false
+
+        var body: some View {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            let fill: Color = {
+                if configuration.isPressed { return FachuanColor.sidebarActive }
+                if let activeFill { return activeFill }
+                if isHovered { return FachuanColor.muted.opacity(0.9) }
+                return .clear
+            }()
+
+            configuration.label
+                .background(fill, in: shape)
+                .overlay {
+                    if let activeBorder {
+                        shape.strokeBorder(activeBorder, lineWidth: 0.75)
+                    }
+                }
+                .contentShape(shape)
+                .onHover { isHovered = $0 }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+        }
+    }
+}
+
+// MARK: - 极简无箭头内联选择器
+
+struct ComposerInlineMenuLabel: View {
+    let title: String
+    let isDisabled: Bool
+    let isPrimary: Bool
+    var isSubtlePill: Bool = false
+    var maxTextWidth: CGFloat? = nil
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: isSubtlePill ? FachuanRadius.pill : FachuanRadius.ctl, style: .continuous)
+        let labelColor = isDisabled
+            ? FachuanColor.mutedForeground
+            : (isPrimary ? FachuanColor.foreground : FachuanColor.mutedForeground)
+        let pillFill: Color = {
+            if isSubtlePill {
+                return FachuanColor.muted.opacity(isHovered && !isDisabled ? 1.0 : 0.72)
+            }
+            return isHovered && !isDisabled ? FachuanColor.muted.opacity(0.85) : Color.clear
+        }()
+
+        Text(title)
+            .fachuanFont(.meta, weight: isPrimary ? .medium : .regular)
+            .foregroundStyle(labelColor)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: maxTextWidth, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, isSubtlePill ? 8 : 7)
+            .frame(height: isSubtlePill ? 22 : 26)
+            .background(pillFill, in: shape)
+            .overlay {
+                if isSubtlePill {
+                    shape.strokeBorder(
+                        FachuanColor.border.opacity(isHovered && !isDisabled ? 0.95 : 0.65),
+                        lineWidth: 0.6
+                    )
+                }
+            }
+            .contentShape(shape)
+            .opacity(isDisabled ? 0.55 : 1)
+            .onHover { isHovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+// MARK: - 圆形上下文用量进度环
+
+struct ContextUsageRing: View {
+    let contextUsage: ContextUsage?
+    let isCompacting: Bool
+    let isStreaming: Bool
+    let onCompact: (() -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private func ringColor(for percent: Int) -> Color {
+        if percent >= 90 { return FachuanColor.statusRed }
+        if percent >= 70 { return FachuanColor.statusYellow }
+        return FachuanColor.mutedForeground
+    }
+
+    private func helpText(usage: ContextUsage, percent: Int) -> String {
+        if let detail = usage.tokenDetailText {
+            return "上下文窗口占用：\(detail)（\(percent)%）· 点击手动压缩上下文"
+        }
+        return "上下文窗口占用 \(percent)% · 点击手动压缩上下文"
+    }
+
+    var body: some View {
+        if isCompacting {
+            HStack(spacing: 4) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text("压缩中")
+                    .fachuanFont(.micro)
+                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 28)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("正在压缩上下文")
+        } else if let usage = contextUsage, let percent = usage.percent {
+            let clamped = CGFloat(min(100, max(0, percent))) / 100
+            let progress = percent > 0 ? max(clamped, 0.04) : 0
+            let stroke = ringColor(for: percent)
+
+            Button {
+                onCompact?()
+            } label: {
+                ZStack {
+                    Circle()
+                        .stroke(FachuanColor.border, lineWidth: 1.8)
+                    Circle()
+                        .trim(from: 0, to: progress)
+                        .stroke(stroke, style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: percent)
+                }
+                .frame(width: 17, height: 17)
+                .frame(width: 28, height: 28)
+            }
+            .buttonStyle(ComposerIconButtonStyle())
+            .disabled(onCompact == nil || isCompacting || isStreaming)
+            .accessibilityIdentifier("bot.composer.context")
+            .accessibilityLabel("上下文用量 \(percent)%")
+            .accessibilityValue("\(percent)%")
+            .help(helpText(usage: usage, percent: percent))
+        }
+    }
+}
+
+// MARK: - 按需极简尾注
+
+struct ComposerDisclaimerFooter: View {
+    let bgMode: Bool
+    let outputTokens: Int
+    let inputTokens: Int
+
+    private var turnStatsText: String? {
+        guard outputTokens > 0 else { return nil }
+        if inputTokens > 0 { return "输出 \(outputTokens) tokens · 输入 \(inputTokens)" }
+        return "输出 \(outputTokens) tokens"
+    }
+
+    var body: some View {
+        if bgMode || turnStatsText != nil {
+            HStack(spacing: FachuanSpacing.sm) {
+                if bgMode {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.badge.checkmark")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(FachuanColor.accentPillFg)
+                            .accessibilityHidden(true)
+                        Text("后台任务完成后将自动通知；高危写回操作仍会等你确认")
+                            .fachuanFont(.micro)
+                            .foregroundStyle(FachuanColor.mutedForeground)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if let stats = turnStatsText {
+                    Text(stats)
+                        .fachuanFont(.micro)
+                        .foregroundStyle(FachuanColor.mutedForeground)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 5)
+        }
+    }
+}

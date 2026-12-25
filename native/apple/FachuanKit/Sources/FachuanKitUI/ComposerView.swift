@@ -13,84 +13,84 @@ import UIKit
 #endif
 
 public struct ComposerView: View {
-    @Binding private var text: String
-    private let isStreaming: Bool
-    private let isEnabled: Bool
-    private let isSteering: Bool
-    private let canSteer: Bool
-    @Binding private var bgMode: Bool
-    private let onSubmit: (SendMode) -> Void
-    private let onPreview: (() -> Void)?
-    private let onStop: () -> Void
-    private let onPickAttachment: () -> Void
-    private let mentionCandidates: [MentionCandidate]
-    private let onMentionQuery: ((String) async -> [MentionCandidate])?
-    private let onPickMention: ((MentionCandidate) -> Bool)?
-    private let slashItems: [SlashItem]?
-    private let skills: [SkillOut]
-    private let hasSession: Bool
-    private let compactionEnabled: Bool
-    private let onCompact: (() -> Void)?
-    private let onManageSkills: (() -> Void)?
-    private let outputTokens: Int
-    private let inputTokens: Int
-    private let contextUsage: ContextUsage?
-    private let isCompacting: Bool
-    private let onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)?
-    private let onPasteFileURLs: (@MainActor ([URL]) -> Void)?
-    private let onPickFolder: (() -> Void)?
-    private let backends: [BackendOption]
-    private let selectedBackend: String?
-    private let selectedModel: String
-    private let selectedThinkingLevel: String
-    private let onSelectBackend: ((String) -> Void)?
-    private let onSelectModel: ((String) -> Void)?
-    private let onSelectThinkingLevel: ((String) -> Void)?
-    private let mentionScope: SessionScope?
-    private let mentionDraftGeneration: String?
-    private let mentionErrorText: String?
+    @Binding var text: String
+    let isStreaming: Bool
+    let isEnabled: Bool
+    let isSteering: Bool
+    let canSteer: Bool
+    @Binding var bgMode: Bool
+    let onSubmit: (SendMode) -> Void
+    let onPreview: (() -> Void)?
+    let onStop: () -> Void
+    let onPickAttachment: () -> Void
+    let mentionCandidates: [MentionCandidate]
+    let onMentionQuery: ((String) async -> [MentionCandidate])?
+    let onPickMention: ((MentionCandidate) -> Bool)?
+    let slashItems: [SlashItem]?
+    let skills: [SkillOut]
+    let hasSession: Bool
+    let compactionEnabled: Bool
+    let onCompact: (() -> Void)?
+    let onManageSkills: (() -> Void)?
+    let outputTokens: Int
+    let inputTokens: Int
+    let contextUsage: ContextUsage?
+    let isCompacting: Bool
+    let onPasteAttachment: (@MainActor (OutgoingAttachment) -> Void)?
+    let onPasteFileURLs: (@MainActor ([URL]) -> Void)?
+    let onPickFolder: (() -> Void)?
+    let backends: [BackendOption]
+    let selectedBackend: String?
+    let selectedModel: String
+    let selectedThinkingLevel: String
+    let onSelectBackend: ((String) -> Void)?
+    let onSelectModel: ((String) -> Void)?
+    let onSelectThinkingLevel: ((String) -> Void)?
+    let mentionScope: SessionScope?
+    let mentionDraftGeneration: String?
+    let mentionErrorText: String?
     /// 显式聚焦令牌：父视图递增后由原生编辑器异步拉焦点，不在 onAppear 同步硬抢。
-    private let focusRequest: UUID?
+    let focusRequest: UUID?
     /// App 级 `NetworkMonitor` 注入的设备路径状态（不再在 ComposerView 内自建路径监视器）。
-    private let networkPathStatus: NetworkPathStatus
+    let networkPathStatus: NetworkPathStatus
     /// 最近一次传输失败分类；只影响 `@` 菜单提示，不参与发送校验。
-    private let transportFailureKind: TransportFailureKind?
+    let transportFailureKind: TransportFailureKind?
     /// 当前会话绑定的案卷 / 委托标题（用于顶部薄荷绿附属状态条）。
-    private let activeScopeTitle: String?
+    let activeScopeTitle: String?
     /// 首页居中空态下可将免责提示锚定到窗口底边，避免夹在输入框与快捷胶囊之间。
-    private let showsDisclaimerFooter: Bool
+    let showsDisclaimerFooter: Bool
     /// 聊天界面直接加载/切换项目或案件（替代侧栏狭小下拉）。
-    private let scopeOptions: [ScopeOption]
-    private let selectedScope: SessionScope
-    private let onSelectScope: ((SessionScope) -> Void)?
-    private let localDraftMenus: [ComposerDraftMenuItem]
-    private let recoverableSendMenus: [ComposerDraftMenuItem]
+    let scopeOptions: [ScopeOption]
+    let selectedScope: SessionScope
+    let onSelectScope: ((SessionScope) -> Void)?
+    let localDraftMenus: [ComposerDraftMenuItem]
+    let recoverableSendMenus: [ComposerDraftMenuItem]
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
 
     /// 当前识别到的 `@` / `/` token（来自原生编辑器的实际选区/光标）
-    @State private var menuToken: MentionToken?
+    @State var menuToken: MentionToken?
     /// Esc 关掉的 token 签名（起点 + 查询词）
-    @State private var dismissedTokenSignature: String?
-    @State private var mentionItems: [MentionCandidate] = []
-    @State private var mentionStatus: MentionMenuStatus = .idle
-    @State private var mentionIndex = 0
-    @State private var slashIndex = 0
-    @State private var mentionQueryTask: Task<Void, Never>?
-    @State private var queryGate = MentionQueryGate()
-    @State private var editorSelection = ComposerSelection.zero
-    @State private var editorHeight: CGFloat = ComposerNativeEditor.minHeight
-    @State private var isEditorFocused = false
-    @State private var hasMarkedInput = false
-    @State private var editorBridge = ComposerEditorBridge()
-    @State private var dictation = SpeechDictationController()
-    @State private var sendHapticTick = 0
+    @State var dismissedTokenSignature: String?
+    @State var mentionItems: [MentionCandidate] = []
+    @State var mentionStatus: MentionMenuStatus = .idle
+    @State var mentionIndex = 0
+    @State var slashIndex = 0
+    @State var mentionQueryTask: Task<Void, Never>?
+    @State var queryGate = MentionQueryGate()
+    @State var editorSelection = ComposerSelection.zero
+    @State var editorHeight: CGFloat = ComposerNativeEditor.minHeight
+    @State var isEditorFocused = false
+    @State var hasMarkedInput = false
+    @State var editorBridge = ComposerEditorBridge()
+    @State var dictation = SpeechDictationController()
+    @State var sendHapticTick = 0
     /// 合并父视图令牌与「提交后归还焦点」的内部令牌，直接喂给 ComposerNativeEditor。
-    @State private var activeFocusRequest: UUID?
+    @State var activeFocusRequest: UUID?
     #if os(iOS)
-    @State private var pickedPhotos: [PhotosPickerItem] = []
-    @State private var showDocumentScanner = false
-    @State private var scannerNotice: String?
+    @State var pickedPhotos: [PhotosPickerItem] = []
+    @State var showDocumentScanner = false
+    @State var scannerNotice: String?
     #endif
 
     public init(
@@ -326,262 +326,6 @@ public struct ComposerView: View {
             cornerRadius: FachuanRadius.panel,
             isFocused: isEditorFocused
         )
-    }
-
-    // MARK: - 菜单
-
-    /// 正在显示的菜单对应的 token；Esc 关掉的同一个 token 签名不再弹。
-    private var activeMenuToken: MentionToken? {
-        guard let menuToken else { return nil }
-        if let dismissed = dismissedTokenSignature, dismissed == ComposerCursor.tokenSignature(menuToken) { return nil }
-        if menuToken.trigger == "@", mentionCandidates.isEmpty, onMentionQuery == nil { return nil }
-        return menuToken
-    }
-
-    private var slashSourceItems: [SlashItem] {
-        if let slashItems { return slashItems }
-        return SlashCommand.items(
-            skills: skills,
-            hasSession: hasSession,
-            compactionEnabled: compactionEnabled
-        )
-    }
-
-    private var visibleSlashItems: [SlashItem] {
-        guard let token = activeMenuToken, token.trigger == "/" else { return [] }
-        return SlashCommand.filter(slashSourceItems, query: token.query)
-    }
-
-    @ViewBuilder
-    private func menu(_ token: MentionToken) -> some View {
-        if token.trigger == "@" {
-            if mentionItems.isEmpty {
-                mentionNotice
-            } else {
-                MentionMenuView(
-                    items: mentionItems,
-                    selectedIndex: mentionIndex,
-                    onHover: { mentionIndex = $0 },
-                    onPick: { index in
-                        guard mentionItems.indices.contains(index) else { return }
-                        pickMention(mentionItems[index], token: token)
-                    }
-                )
-            }
-        } else {
-            SlashMenuView(
-                items: visibleSlashItems,
-                selectedIndex: slashIndex,
-                onHover: { slashIndex = $0 },
-                onPick: { index in
-                    let items = visibleSlashItems
-                    guard items.indices.contains(index) else { return }
-                    pickSlash(items[index], token: token)
-                }
-            )
-        }
-    }
-
-    private var mentionNotice: some View {
-        let notice = mentionStatus.notice ?? "没有匹配的引用对象 · 试试案件名或文件名"
-        let icon: String = {
-            switch mentionStatus {
-            case .loading: return "magnifyingglass"
-            case .offline: return "wifi.slash"
-            case .unreachable: return "wifi.exclamationmark"
-            case .forbidden: return "lock"
-            default: return "at"
-            }
-        }()
-        return HStack(spacing: FachuanSpacing.xs) {
-            if case .loading = mentionStatus {
-                ProgressView().controlSize(.mini)
-            } else {
-                Image(systemName: icon)
-                    .font(FachuanType.meta)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
-            }
-            Text(notice)
-                .font(FachuanType.meta)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, FachuanSpacing.md)
-        .padding(.vertical, FachuanSpacing.sm)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card))
-        .overlay(
-            RoundedRectangle(cornerRadius: FachuanRadius.card)
-                .stroke(FachuanColor.border, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
-        .accessibilityLabel(notice)
-    }
-
-    /// 草稿/选区变化后重新识别 token；`@` 查询 150ms 去抖，并用 query+caret+草稿代次丢弃旧响应。
-    private func refreshMenus() {
-        mentionQueryTask?.cancel()
-        queryGate.invalidate()
-        let token = ComposerCursor.token(text: text, selection: editorSelection)
-        guard let token else {
-            menuToken = nil
-            dismissedTokenSignature = nil
-            mentionItems = []
-            mentionStatus = .idle
-            mentionIndex = 0
-            slashIndex = 0
-            return
-        }
-        let signature = ComposerCursor.tokenSignature(token)
-        if let dismissed = dismissedTokenSignature, dismissed != signature {
-            dismissedTokenSignature = nil
-        }
-        menuToken = token
-        guard signature != dismissedTokenSignature else {
-            mentionStatus = .idle
-            return
-        }
-        if token.trigger == "@" {
-            slashIndex = 0
-            if let queryProvider = onMentionQuery {
-                mentionItems = []
-                mentionIndex = 0
-                mentionStatus = .loading(query: token.query)
-                let query = token.query
-                let caret = token.end
-                let start = token.start
-                let generation = mentionDraftGeneration
-                let scope = mentionScope
-                let errorText = mentionErrorText
-                let ticket = queryGate.begin(query: query, caretUTF16: caret, draftGeneration: generation)
-                mentionQueryTask = Task { @MainActor in
-                    try? await Task.sleep(nanoseconds: Mention.queryDebounceNanoseconds)
-                    guard !Task.isCancelled else { return }
-                    let result = await queryProvider(query)
-                    guard !Task.isCancelled,
-                          queryGate.accepts(ticket, query: query, caretUTF16: caret, draftGeneration: generation),
-                          let live = menuToken,
-                          live.trigger == "@", live.start == start, live.query == query, live.end == caret,
-                          editorSelection.isCollapsed, editorSelection.location == caret,
-                          !editorSelection.isMarked
-                    else { return }
-                    let ordered = Mention.prioritize(MentionMenuModel.ordered(result), scope: scope)
-                    mentionItems = ordered
-                    mentionIndex = 0
-                    mentionStatus = Mention.menuStatus(
-                        candidates: ordered, isOffline: networkPathStatus == .unsatisfied,
-                        transportFailure: transportFailureKind, errorText: errorText, query: query
-                    )
-                }
-            } else {
-                let filtered = MentionMenuModel.filter(mentionCandidates, query: token.query)
-                let ordered = Mention.prioritize(filtered, scope: mentionScope)
-                mentionItems = ordered
-                mentionIndex = 0
-                mentionStatus = Mention.menuStatus(
-                    candidates: ordered, isOffline: networkPathStatus == .unsatisfied,
-                    transportFailure: transportFailureKind, errorText: mentionErrorText, query: token.query
-                )
-            }
-        } else {
-            mentionItems = []
-            mentionStatus = .idle
-            mentionIndex = 0
-            slashIndex = 0
-        }
-    }
-
-    private func applyInsertion(_ insertion: String, token: MentionToken) {
-        if let edit = ComposerCursor.replaceToken(text: text, selection: editorSelection, token: token, with: insertion) {
-            text = edit.text
-            editorSelection = edit.selection
-            editorBridge.requestSelection(edit.selection)
-        } else {
-            let result = Mention.insert(text: text, token: token, insertText: insertion)
-            text = result.text
-            let selection = ComposerSelection(location: result.caretUTF16, length: 0)
-            editorSelection = selection
-            editorBridge.requestSelection(selection)
-        }
-    }
-
-    private func pickMention(_ candidate: MentionCandidate, token: MentionToken) {
-        guard onPickMention?(candidate) != false else { dismissMenu(); return }
-        applyInsertion("@\(candidate.label) ", token: token)
-        closeMenu()
-    }
-
-    private func pickSlash(_ item: SlashItem, token: MentionToken) {
-        guard !item.disabled else { return }
-        if item.kind == "skill" {
-            applyInsertion("/skill:\(item.id) ", token: token)
-        } else if item.id == "compact" {
-            applyInsertion("", token: token)
-            onCompact?()
-        } else if item.id == "manage-skills" {
-            applyInsertion("", token: token)
-            onManageSkills?()
-        } else {
-            applyInsertion("/\(item.id) ", token: token)
-        }
-        closeMenu()
-    }
-
-    private func closeMenu() {
-        mentionQueryTask?.cancel()
-        queryGate.invalidate()
-        menuToken = nil
-        mentionItems = []
-        mentionStatus = .idle
-        mentionIndex = 0
-        slashIndex = 0
-        dismissedTokenSignature = nil
-    }
-
-    private func dismissMenu() {
-        dismissedTokenSignature = ComposerCursor.tokenSignature(menuToken)
-        closeMenu(keepDismissed: true)
-    }
-
-    private func closeMenu(keepDismissed: Bool) {
-        mentionQueryTask?.cancel()
-        queryGate.invalidate()
-        menuToken = nil
-        mentionItems = []
-        mentionStatus = .idle
-        mentionIndex = 0
-        slashIndex = 0
-        if !keepDismissed { dismissedTokenSignature = nil }
-    }
-
-    private func moveSelection(in token: MentionToken, step: Int) {
-        if token.trigger == "@" {
-            let count = mentionItems.count
-            guard count > 0 else { return }
-            mentionIndex = (mentionIndex + step + count) % count
-        } else {
-            let items = visibleSlashItems
-            guard !items.isEmpty else { return }
-            var next = slashIndex
-            for _ in 0..<items.count {
-                next = (next + step + items.count) % items.count
-                if !items[next].disabled { break }
-            }
-            slashIndex = next
-        }
-    }
-
-    private func pickSelection(in token: MentionToken) {
-        if token.trigger == "@" {
-            guard mentionItems.indices.contains(mentionIndex) else { return }
-            pickMention(mentionItems[mentionIndex], token: token)
-        } else {
-            let items = visibleSlashItems
-            guard items.indices.contains(slashIndex) else { return }
-            pickSlash(items[slashIndex], token: token)
-        }
     }
 
     // MARK: - 宽裕无框输入区与流式提示
@@ -833,118 +577,6 @@ public struct ComposerView: View {
         )
         #endif
     }
-
-    // MARK: - iOS 相册加载 & macOS 粘贴兜底
-
-    #if os(iOS)
-    private func loadPickedPhotos(_ items: [PhotosPickerItem]) {
-        guard let onPasteAttachment else { return }
-        Task { @MainActor in
-            for (idx, item) in items.enumerated() {
-                guard let data = try? await item.loadTransferable(type: Data.self),
-                      !data.isEmpty,
-                      data.count <= DraftAttachment.maxBytes else { continue }
-                let filename = "photo-\(Int(Date().timeIntervalSince1970))-\(idx + 1).jpg"
-                onPasteAttachment(OutgoingAttachment(filename: filename, mime: "image/jpeg", data: data))
-            }
-        }
-    }
-    #endif
-
-    #if os(macOS)
-    /// 剪贴板里的图片或 Finder 文件直接成附件（兜底入口）。
-    private func handlePaste(_ providers: [NSItemProvider]) {
-        guard let onPasteAttachment else { return }
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                Self.loadPastedFileAttachment(from: provider) { payload in
-                    guard let payload else { return }
-                    Task { @MainActor in onPasteAttachment(payload) }
-                }
-                continue
-            }
-            let kind: (identifier: String, ext: String, mime: String)
-            if provider.hasItemConformingToTypeIdentifier(UTType.png.identifier) {
-                kind = (UTType.png.identifier, "png", "image/png")
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.jpeg.identifier) {
-                kind = (UTType.jpeg.identifier, "jpg", "image/jpeg")
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.tiff.identifier) {
-                kind = (UTType.tiff.identifier, "tiff", "image/tiff")
-            } else {
-                continue
-            }
-            let filename = "paste-\(Int(Date().timeIntervalSince1970)).\(kind.ext)"
-            Self.loadPastedImageAttachment(
-                from: provider,
-                typeIdentifier: kind.identifier,
-                filename: filename,
-                mime: kind.mime
-            ) { payload in
-                guard let payload else { return }
-                Task { @MainActor in onPasteAttachment(payload) }
-            }
-        }
-    }
-
-    /// Swift 6：`NSItemProvider` 回调在后台 XPC 队列执行，同步 `nonisolated static` 包装避免继承 `@MainActor` 崩溃且不跨越 async sending 边界。
-    nonisolated private static func loadPastedFileAttachment(
-        from provider: NSItemProvider,
-        completion: @escaping @Sendable (OutgoingAttachment?) -> Void
-    ) {
-        provider.loadObject(ofClass: NSURL.self) { item, _ in
-            guard let url = item as? URL, url.isFileURL else {
-                completion(nil)
-                return
-            }
-            let ext = url.pathExtension.lowercased()
-            guard DraftAttachment.allowedExtensions.contains(ext) else {
-                completion(nil)
-                return
-            }
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url), !data.isEmpty,
-                  data.count <= DraftAttachment.maxBytes else {
-                completion(nil)
-                return
-            }
-            completion(OutgoingAttachment(
-                filename: url.lastPathComponent,
-                mime: Self.mime(for: ext),
-                data: data
-            ))
-        }
-    }
-
-    nonisolated private static func loadPastedImageAttachment(
-        from provider: NSItemProvider,
-        typeIdentifier: String,
-        filename: String,
-        mime: String,
-        completion: @escaping @Sendable (OutgoingAttachment?) -> Void
-    ) {
-        provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
-            guard let data, !data.isEmpty, data.count <= DraftAttachment.maxBytes else {
-                completion(nil)
-                return
-            }
-            completion(OutgoingAttachment(filename: filename, mime: mime, data: data))
-        }
-    }
-
-    nonisolated private static func mime(for ext: String) -> String {
-        switch ext {
-        case "pdf": return "application/pdf"
-        case "docx": return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        case "doc": return "application/msword"
-        case "png": return "image/png"
-        case "jpg", "jpeg": return "image/jpeg"
-        case "tif", "tiff": return "image/tiff"
-        case "txt": return "text/plain"
-        default: return "application/octet-stream"
-        }
-    }
-    #endif
 }
 
 private struct ComposerPreview: View {

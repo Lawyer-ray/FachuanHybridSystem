@@ -21,24 +21,24 @@ public struct SkillDrawerSheet: View {
     /// 删除个人技能回调（DELETE /api/v1/agent/skills/{key}）。
     public let onDeleteSkill: ((String) async throws -> Void)?
 
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) var dismiss
+    @Environment(\.accessibilityReduceMotion) var reduceMotion
+    @Environment(\.colorScheme) var colorScheme
 
-    @State private var searchText = ""
-    @State private var selectedScope: String = "all"
-    @State private var hoveredKey: String?
-    @State private var isBackHovered = false
-    @State private var showBuiltinSkills = false
-    @State private var isBuiltinToggleHovered = false
+    @State var searchText = ""
+    @State var selectedScope: String = "all"
+    @State var hoveredKey: String?
+    @State var isBackHovered = false
+    @State var showBuiltinSkills = false
+    @State var isBuiltinToggleHovered = false
 
     // 安装 / 新建 / 删除交互态
-    @State private var showEditorSheet = false
-    @State private var editorDraft = ParsedSkillDraft(name: "", title: "", description: "", body: "")
-    @State private var importErrorMessage: String?
-    @State private var installBannerMessage: String?
-    @State private var deletingSkill: SkillOut?
-    @State private var showIOSFileImporter = false
+    @State var showEditorSheet = false
+    @State var editorDraft = ParsedSkillDraft(name: "", title: "", description: "", body: "")
+    @State var importErrorMessage: String?
+    @State var installBannerMessage: String?
+    @State var deletingSkill: SkillOut?
+    @State var showIOSFileImporter = false
 
     public init(
         skills: [SkillOut],
@@ -99,15 +99,15 @@ public struct SkillDrawerSheet: View {
         }
     }
 
-    private var customSkills: [SkillOut] {
+    var customSkills: [SkillOut] {
         skills.filter { $0.scope != "builtin" }
     }
 
-    private var builtinSkills: [SkillOut] {
+    var builtinSkills: [SkillOut] {
         skills.filter { $0.scope == "builtin" }
     }
 
-    private var availableCustomScopes: [String] {
+    var availableCustomScopes: [String] {
         let order = ["lawyer", "team", "law_firm"]
         let present = Set(customSkills.map(\.scope))
         let ordered = order.filter { present.contains($0) }
@@ -115,11 +115,11 @@ public struct SkillDrawerSheet: View {
         return ordered + extras
     }
 
-    private var enabledCustomCount: Int {
+    var enabledCustomCount: Int {
         customSkills.filter { $0.enabled && $0.effective }.count
     }
 
-    private func matchesSearch(_ skill: SkillOut) -> Bool {
+    func matchesSearch(_ skill: SkillOut) -> Bool {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !query.isEmpty else { return true }
         let title = Self.displayTitle(for: skill).lowercased()
@@ -129,7 +129,7 @@ public struct SkillDrawerSheet: View {
             || Self.scopeLabel(skill.scope).lowercased().contains(query)
     }
 
-    private var filteredCustomSkills: [SkillOut] {
+    var filteredCustomSkills: [SkillOut] {
         customSkills.filter { skill in
             if selectedScope != "all", skill.scope != selectedScope {
                 return false
@@ -138,11 +138,11 @@ public struct SkillDrawerSheet: View {
         }
     }
 
-    private var filteredBuiltinSkills: [SkillOut] {
+    var filteredBuiltinSkills: [SkillOut] {
         builtinSkills.filter { matchesSearch($0) }
     }
 
-    private var isSearching: Bool {
+    var isSearching: Bool {
         !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -467,263 +467,6 @@ public struct SkillDrawerSheet: View {
         )
     }
 
-    // MARK: - Filter & Search Row
-
-    private var filterToolbar: some View {
-        HStack(spacing: 12) {
-            if availableCustomScopes.count > 1 {
-                HStack(spacing: 4) {
-                    scopeFilterChip(id: "all", label: "全部")
-                    ForEach(availableCustomScopes, id: \.self) { scope in
-                        scopeFilterChip(id: scope, label: Self.scopeLabel(scope))
-                    }
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .accessibilityHidden(true)
-                TextField("搜索技能", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .fachuanFont(.small)
-                    .foregroundStyle(FachuanColor.foreground)
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .accessibilityHidden(true)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清除技能搜索词")
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(width: 210, height: 30)
-            .background(
-                FachuanColor.card.opacity(colorScheme == .dark ? 0.65 : 0.92),
-                in: Capsule()
-            )
-            .overlay(
-                Capsule().strokeBorder(FachuanColor.border.opacity(0.85), lineWidth: 0.75)
-            )
-        }
-    }
-
-    private func scopeFilterChip(id: String, label: String) -> some View {
-        let active = selectedScope == id
-        return Button {
-            selectedScope = id
-        } label: {
-            Text(label)
-                .fachuanFont(.small, weight: active ? .medium : .regular)
-                .foregroundStyle(active ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(active ? FachuanColor.muted : Color.clear, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fachuanInteractivePointer()
-    }
-
-    // MARK: - Hairline Skill List
-
-    private func skillList(_ items: [SkillOut], allowsDelete: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Rectangle()
-                .fill(FachuanColor.borderLight)
-                .frame(height: 0.75)
-
-            ForEach(Array(items.enumerated()), id: \.element.key) { index, skill in
-                skillRow(
-                    skill,
-                    showsDivider: index < items.count - 1,
-                    allowsDelete: allowsDelete && skill.scope == "lawyer"
-                )
-            }
-        }
-    }
-
-    private func skillRow(_ skill: SkillOut, showsDivider: Bool, allowsDelete: Bool) -> some View {
-        let isHovered = hoveredKey == skill.key
-        let title = Self.displayTitle(for: skill)
-        let icon = Self.displayIcon(for: skill)
-
-        return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                        .fill(skill.enabled ? FachuanColor.muted : FachuanColor.background)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                                .strokeBorder(FachuanColor.border.opacity(skill.enabled ? 0.85 : 0.55), lineWidth: 0.65)
-                        )
-                    Image(systemName: icon)
-                        .font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(skill.enabled ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                        .accessibilityHidden(true)
-                }
-                .frame(width: 36, height: 36)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 7) {
-                        Text(title)
-                            .fachuanFont(.lead, weight: .medium)
-                            .foregroundStyle(skill.enabled ? FachuanColor.foreground : FachuanColor.mutedForeground)
-                            .lineLimit(1)
-
-                        Text(Self.scopeLabel(skill.scope))
-                            .fachuanFont(.micro, weight: .medium)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(FachuanColor.muted, in: Capsule())
-
-                        Text("/skill:\(skill.name)")
-                            .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .lineLimit(1)
-                    }
-
-                    if !skill.description.isEmpty {
-                        Text(skill.description)
-                            .fachuanFont(.small)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                            .lineSpacing(2.5)
-                            .lineLimit(3)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-
-                Spacer(minLength: 16)
-
-                HStack(spacing: 10) {
-                    if allowsDelete {
-                        Button {
-                            deletingSkill = skill
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 12, weight: .regular))
-                                .foregroundStyle(FachuanColor.mutedForeground)
-                                .frame(width: 26, height: 26)
-                                .accessibilityHidden(true)
-                        }
-                        .buttonStyle(.plain)
-                        .fachuanInteractivePointer()
-                        .opacity(isHovered ? 1 : 0.35)
-                        .accessibilityLabel("删除技能 \(title)")
-                        .help("删除该个人技能")
-                    }
-
-                    Toggle("", isOn: Binding(
-                        get: { skill.enabled },
-                        set: { enabled in onToggle(skill.key, enabled) }
-                    ))
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .accessibilityLabel(skill.enabled ? "停用 \(title)" : "启用 \(title)")
-                    .help(skill.enabled ? "停用后 /skill:\(skill.name) 不再参与对话" : "启用 \(title)")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 15)
-            .background(
-                isHovered ? FachuanColor.muted.opacity(0.45) : Color.clear,
-                in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-            )
-            #if os(macOS)
-            .onHover { hovered in
-                hoveredKey = hovered ? skill.key : (hoveredKey == skill.key ? nil : hoveredKey)
-            }
-            .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isHovered)
-            #endif
-
-            if showsDivider {
-                Rectangle()
-                    .fill(FachuanColor.borderLight)
-                    .frame(height: 0.75)
-                    .padding(.horizontal, 10)
-            }
-        }
-    }
-
-    // MARK: - Collapsible Built-in MCP Playbooks
-
-    private var builtinDisclosureSection: some View {
-        let expanded = showBuiltinSkills || (isSearching && !filteredBuiltinSkills.isEmpty)
-        let shownItems = isSearching ? filteredBuiltinSkills : builtinSkills
-
-        return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                FachuanMotion.run(reduceMotion: reduceMotion, animation: .easeOut(duration: 0.18)) {
-                    showBuiltinSkills.toggle()
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .frame(width: 12)
-                        .accessibilityHidden(true)
-
-                    Text("系统内置调用指引（\(builtinSkills.count)）")
-                        .fachuanFont(.small, weight: .medium)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-
-                    Text("· 用于规范模型调用 MCP 业务接口，通常无需手动调整")
-                        .fachuanFont(.meta)
-                        .foregroundStyle(FachuanColor.mutedForeground)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    isBuiltinToggleHovered ? FachuanColor.muted.opacity(0.55) : Color.clear,
-                    in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .fachuanInteractivePointer()
-            #if os(macOS)
-            .onHover { isBuiltinToggleHovered = $0 }
-            .animation(FachuanMotion.animation(.easeOut(duration: 0.12), reduceMotion: reduceMotion), value: isBuiltinToggleHovered)
-            #endif
-
-            if expanded && !shownItems.isEmpty {
-                skillList(shownItems, allowsDelete: false)
-            }
-        }
-        .padding(.top, 8)
-    }
-
-    private var noMatchView: some View {
-        VStack(spacing: 10) {
-            Text("未找到与「\(searchText)」匹配的自定义技能")
-                .fachuanFont(.body, weight: .medium)
-                .foregroundStyle(FachuanColor.foreground)
-            Button("清除筛选") {
-                searchText = ""
-                selectedScope = "all"
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 40)
-    }
-
     // MARK: - Local File Import & Blank Editor
 
     private func openBlankSkillEditor() {
@@ -760,240 +503,6 @@ public struct SkillDrawerSheet: View {
             showEditorSheet = true
         } catch {
             importErrorMessage = error.localizedDescription
-        }
-    }
-}
-
-// MARK: - Skill Install / Authoring Sheet
-
-private struct SkillInstallSheet: View {
-    let initialDraft: ParsedSkillDraft
-    let onPickAnotherFile: (() -> Void)?
-    let onInstall: (SkillCreateRequest) async throws -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var title: String
-    @State private var name: String
-    @State private var description: String
-    @State private var bodyText: String
-    @State private var isSubmitting = false
-    @State private var errorMessage: String?
-
-    init(
-        initialDraft: ParsedSkillDraft,
-        onPickAnotherFile: (() -> Void)?,
-        onInstall: @escaping (SkillCreateRequest) async throws -> Void
-    ) {
-        self.initialDraft = initialDraft
-        self.onPickAnotherFile = onPickAnotherFile
-        self.onInstall = onInstall
-        _title = State(initialValue: initialDraft.title)
-        _name = State(initialValue: initialDraft.name)
-        _description = State(initialValue: initialDraft.description)
-        _bodyText = State(initialValue: initialDraft.body)
-    }
-
-    private var sanitizedSlug: String {
-        SkillMarkdownParser.sanitizeSlug(name)
-    }
-
-    private var canSubmit: Bool {
-        !isSubmitting
-            && !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !sanitizedSlug.isEmpty
-            && !description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(initialDraft.sourceFilename == nil ? "新建个人技能" : "安装本地技能")
-                        .fachuanFont(.title, weight: .semibold)
-                        .foregroundStyle(FachuanColor.foreground)
-                    if let source = initialDraft.sourceFilename {
-                        Text("已从「\(source)」解析，确认信息后即可安装启用")
-                            .fachuanFont(.small)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                    } else {
-                        Text("填写技能名称、触发说明与 Markdown 操作规程，安装后即可在对话中调用")
-                            .fachuanFont(.small)
-                            .foregroundStyle(FachuanColor.mutedForeground)
-                    }
-                }
-                Spacer()
-                if let onPickAnotherFile {
-                    Button("从本地加载…") {
-                        dismiss()
-                        onPickAnotherFile()
-                    }
-                    .controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 24)
-            .padding(.top, 22)
-            .padding(.bottom, 16)
-
-            Rectangle()
-                .fill(FachuanColor.borderLight)
-                .frame(height: 0.75)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if let errorMessage {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(FachuanColor.statusRedFg)
-                                .accessibilityHidden(true)
-                            Text(errorMessage)
-                                .fachuanFont(.small)
-                                .foregroundStyle(FachuanColor.statusRedFg)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(FachuanColor.statusRedBg, in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
-                    }
-
-                    HStack(alignment: .top, spacing: 14) {
-                        fieldBlock(label: "显示名称", hint: "律师界面展示的中文名称") {
-                            TextField("例如：并购尽调清单审查", text: $title)
-                                .textFieldStyle(.plain)
-                                .fachuanFont(.body)
-                                .padding(.horizontal, 10)
-                                .frame(height: 32)
-                                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                                        .strokeBorder(FachuanColor.border, lineWidth: 0.75)
-                                )
-                        }
-
-                        fieldBlock(
-                            label: "命令标识",
-                            hint: sanitizedSlug.isEmpty ? "小写字母、数字和连字符" : "调用命令：/skill:\(sanitizedSlug)"
-                        ) {
-                            TextField("例如：ma-dd-review", text: $name)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .padding(.horizontal, 10)
-                                .frame(height: 32)
-                                .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                                        .strokeBorder(FachuanColor.border, lineWidth: 0.75)
-                                )
-                        }
-                    }
-
-                    fieldBlock(label: "触发说明（单行）", hint: "决定 AI 在什么场景自动启用该技能") {
-                        TextField("例如：审查并购交易尽调清单与风险披露事项时使用", text: $description)
-                            .textFieldStyle(.plain)
-                            .fachuanFont(.body)
-                            .padding(.horizontal, 10)
-                            .frame(height: 32)
-                            .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: FachuanRadius.ctl, style: .continuous)
-                                    .strokeBorder(FachuanColor.border, lineWidth: 0.75)
-                            )
-                    }
-
-                    fieldBlock(label: "技能正文（Markdown）", hint: "写清审查步骤、输出结构与注意事项") {
-                        TextEditor(text: $bodyText)
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .padding(8)
-                            .frame(minHeight: 200, maxHeight: 280)
-                            .background(FachuanColor.card, in: RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-                                    .strokeBorder(FachuanColor.border, lineWidth: 0.75)
-                            )
-                    }
-                }
-                .padding(24)
-            }
-
-            Rectangle()
-                .fill(FachuanColor.borderLight)
-                .frame(height: 0.75)
-
-            // Footer
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(isSubmitting)
-
-                Button {
-                    submit()
-                } label: {
-                    HStack(spacing: 6) {
-                        if isSubmitting {
-                            ProgressView().controlSize(.mini)
-                        }
-                        Text(isSubmitting ? "安装中…" : "安装并启用")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSubmit)
-            }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 14)
-        }
-        .background(FachuanColor.background)
-        #if os(macOS)
-        .frame(width: 600, height: 540)
-        #endif
-    }
-
-    private func fieldBlock<Content: View>(
-        label: String,
-        hint: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(label)
-                    .fachuanFont(.small, weight: .medium)
-                    .foregroundStyle(FachuanColor.foreground)
-                Spacer()
-                Text(hint)
-                    .fachuanFont(.micro)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .lineLimit(1)
-            }
-            content()
-        }
-    }
-
-    private func submit() {
-        guard canSubmit else { return }
-        errorMessage = nil
-        isSubmitting = true
-        let cleanDesc = description
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let payload = SkillCreateRequest(
-            name: sanitizedSlug,
-            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-            description: cleanDesc,
-            body: bodyText.trimmingCharacters(in: .whitespacesAndNewlines),
-            scope: "lawyer"
-        )
-        Task {
-            do {
-                try await onInstall(payload)
-                dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-                isSubmitting = false
-            }
         }
     }
 }
