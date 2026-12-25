@@ -99,7 +99,6 @@ private struct NativeLoginScreen: View {
                     password: $password,
                     isLoggingIn: model.isLoggingIn,
                     errorMessage: model.loginError,
-                    server: model.apiURL,
                     needsVerification: model.needsAccessVerification,
                     onWebLogin: onWebLogin,
                     onRegister: {
@@ -134,7 +133,6 @@ private struct NativeRegisterScreen: View {
             isRegistering: model.isRegistering,
             errorMessage: model.registerError,
             outcome: model.registrationOutcome,
-            server: model.apiURL,
             onSubmit: {
                 let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
                 let real = realName.trimmingCharacters(in: .whitespacesAndNewlines)

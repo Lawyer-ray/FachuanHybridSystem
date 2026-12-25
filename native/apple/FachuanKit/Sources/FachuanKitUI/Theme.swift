@@ -321,9 +321,6 @@ enum FachuanPalette {
     static let destructiveSolid = FachuanHexPair(light: 0xB91C1C, dark: 0xC53030)
     // 新增：控件描边角色（SC 1.4.11 非文本 3:1），装饰分隔线继续用 border
     static let borderStrong = FachuanHexPair(light: 0x7A7A86, dark: 0x7A7A86)
-    // 原生登录
-    static let loginAction = FachuanHexPair(light: 0x321E4B, dark: 0x68499C)
-    static let loginFocus = FachuanHexPair(light: 0x744BA1, dark: 0xBF9BEC)
     // 状态五色：主色 / 浅背景 / 文字档
     static let statusGreen = FachuanHexPair(light: 0x22C55E, dark: 0x22C55E)
     static let statusGreenBg = FachuanHexPair(light: 0xF0FDF4, dark: 0x1C3527)
@@ -379,10 +376,6 @@ public enum FachuanColor {
     public static let destructive = fachuanDynamic(FachuanPalette.destructive)
     // 白字实底角色：与 destructive 拆开，避免一值两用数学上不可能同时达标
     public static let destructiveSolid = fachuanDynamic(FachuanPalette.destructiveSolid)
-
-    // 原生登录：呼应图标的深紫底，输入焦点和主操作共用一组色相。
-    static let loginAction = fachuanDynamic(FachuanPalette.loginAction)
-    static let loginFocus = fachuanDynamic(FachuanPalette.loginFocus)
 
     // 状态五色：主色 / 浅背景 / 文字档
     public static let statusGreen = fachuanDynamic(FachuanPalette.statusGreen)

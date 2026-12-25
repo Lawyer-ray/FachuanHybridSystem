@@ -12,8 +12,8 @@ public struct RegistrationOutcome: Equatable, Sendable {
     }
 }
 
-/// 桌面并排展示品牌与注册表单；窄屏收成单栏。与 `LoginView` 共用同一套登录场景与字段样式，
-/// 不播开场动画，也不提供 Web 登录/通行密钥等替代入口（注册必须在本页完成）。
+/// 原生注册页：与 `LoginView` 共用 5090 素白单栏骨架（400pt、暖灰 + 黄铜、等宽大写标签、发丝线字段）。
+/// 字段与后端 `POST /organization/register` 对齐：用户名 / 密码必填，真实姓名 / 手机号选填。
 public struct RegisterView: View {
     @Binding public var username: String
     @Binding public var password: String
@@ -22,7 +22,6 @@ public struct RegisterView: View {
     public let isRegistering: Bool
     public let errorMessage: String?
     public let outcome: RegistrationOutcome?
-    private let server: URL?
     private let onSubmit: () -> Void
     private let onBackToLogin: () -> Void
 
@@ -38,7 +37,6 @@ public struct RegisterView: View {
         isRegistering: Bool,
         errorMessage: String?,
         outcome: RegistrationOutcome?,
-        server: URL? = nil,
         onSubmit: @escaping () -> Void,
         onBackToLogin: @escaping () -> Void
     ) {
@@ -49,7 +47,6 @@ public struct RegisterView: View {
         self.isRegistering = isRegistering
         self.errorMessage = errorMessage
         self.outcome = outcome
-        self.server = server
         self.onSubmit = onSubmit
         self.onBackToLogin = onBackToLogin
     }
@@ -63,164 +60,117 @@ public struct RegisterView: View {
     }
 
     public var body: some View {
-        GeometryReader { viewport in
-            let wide = viewport.size.width >= 860
-            HStack(spacing: 0) {
-                if wide {
-                    LoginScene(coverEyes: focusedField == .password || showPassword)
-                        .frame(width: min(viewport.size.width * 0.52, viewport.size.width - 448))
-                        .ignoresSafeArea()
-                }
-                ScrollView {
-                    content(wide: wide)
-                        .frame(maxWidth: 424)
-                        .padding(.horizontal, wide ? 44 : FachuanSpacing.xl)
-                        .padding(.vertical, FachuanSpacing.xl)
-                        .frame(maxWidth: .infinity, minHeight: viewport.size.height)
-                }
-                .scrollBounceBehavior(.basedOnSize)
+        LoginPageScaffold(coverEyes: focusedField == .password || showPassword) {
+            if let outcome {
+                status(outcome)
+            } else {
+                form
             }
         }
-        .foregroundStyle(FachuanColor.foreground)
-        .background(FachuanColor.card.ignoresSafeArea())
         #if os(macOS)
         .onAppear { focusedField = .username }
         #endif
     }
 
-    @ViewBuilder
-    private func content(wide: Bool) -> some View {
-        if let outcome {
-            status(wide: wide, outcome: outcome)
-        } else {
-            form(wide: wide)
-        }
-    }
-
     // MARK: - 表单
 
-    private func form(wide: Bool) -> some View {
+    private var form: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header(wide: wide, title: "创建账号", subtitle: "注册法穿 SI Copilot")
+            LoginEyebrow(text: "注册 / Sign up")
+                .padding(.top, 8)
+            Text("创建账号")
+                .fachuanFont(.hero, weight: .bold)
+                .tracking(-0.4)
+                .foregroundStyle(LoginPalette.ink)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 10)
 
-            fields.padding(.top, FachuanSpacing.xxl)
+            fields
+                .padding(.top, 24)
+
             if let errorMessage, !errorMessage.isEmpty {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.statusRedFg)
+                    .fachuanFont(.body)
+                    .foregroundStyle(LoginPalette.error)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, FachuanSpacing.md)
+                    .padding(.top, 14)
             }
+
             Button(action: onSubmit) {
-                HStack(spacing: FachuanSpacing.sm) {
-                    if isRegistering { ProgressView().controlSize(.small).tint(.white) }
-                    if isRegistering {
-                        Text("注册中…")
-                    } else {
-                        Text("注册")
-                    }
+                HStack(spacing: 8) {
+                    if isRegistering { ProgressView().controlSize(.small).tint(LoginPalette.paper) }
+                    Text(isRegistering ? "注册中…" : "注册")
                 }
             }
             .buttonStyle(LoginButtonStyle())
             .disabled(!canSubmit)
             .keyboardShortcut(.defaultAction)
-            .padding(.top, FachuanSpacing.xl)
+            .padding(.top, 20)
 
-            HStack(spacing: FachuanSpacing.xs) {
+            HStack(spacing: 4) {
                 Text("已有账号？")
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .fachuanFont(.body)
+                    .foregroundStyle(LoginPalette.inkSecondary)
                 Button("返回登录") {
                     focusedField = nil
                     showPassword = false
                     onBackToLogin()
                 }
-                .buttonStyle(.plain)
-                .font(FachuanType.small.weight(.semibold))
-                .foregroundStyle(FachuanColor.loginFocus)
-                .underline()
+                .buttonStyle(LoginLinkButtonStyle())
             }
-            .padding(.top, FachuanSpacing.md)
-
-            if let server, let host = server.host {
-                let address = server.port.map { "\(host):\($0)" } ?? host
-                Label(address, systemImage: server.scheme == "https" ? "lock" : "network")
-                    .font(FachuanType.small)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, FachuanSpacing.xxl)
-            }
-        }
-    }
-
-    private func header(wide: Bool, title: String, subtitle: String) -> some View {
-        HStack(spacing: FachuanSpacing.md) {
-            if !wide {
-                LoginScene(coverEyes: focusedField == .password || showPassword, compact: true)
-                    .frame(width: 80, height: 80)
-            }
-            VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                Text(title)
-                    .font(FachuanType.hero)
-                    .accessibilityAddTraits(.isHeader)
-                Text(subtitle)
-                    .font(FachuanType.lead)
-                    .foregroundStyle(FachuanColor.mutedForeground)
-            }
+            .padding(.top, 22)
         }
     }
 
     private var fields: some View {
-        VStack(spacing: FachuanSpacing.lg) {
-            field(.username, label: String(localized: "用户名", comment: "注册页用户名字段标签"),
-                  trailingPadding: FachuanSpacing.lg) {
-                TextField("请输入用户名", text: $username)
+        VStack(alignment: .leading, spacing: 16) {
+            LoginField(
+                label: "用户名 / Username",
+                isFocused: focusedField == .username
+            ) {
+                TextField("请输入用户名", text: $username, prompt: prompt("请输入用户名（至少 3 个字符）"))
                     .textContentType(.username)
                     .focused($focusedField, equals: .username)
                     .submitLabel(.next)
                     .onSubmit { focusedField = .password }
             }
-            field(.password, label: String(localized: "密码", comment: "注册页密码字段标签"),
-                  trailingPadding: 0) {
+            LoginField(
+                label: "密码 / Password",
+                isFocused: focusedField == .password,
+                hint: "至少 8 位，不能是纯数字或常见密码",
+                onTap: { focusedField = .password }
+            ) {
                 Group {
                     if showPassword {
-                        TextField("请输入密码", text: $password)
+                        TextField("请输入密码", text: $password, prompt: prompt("请输入密码（至少 8 位）"))
                     } else {
-                        SecureField("请输入密码", text: $password)
+                        SecureField("请输入密码", text: $password, prompt: prompt("请输入密码（至少 8 位）"))
                     }
                 }
                 .textContentType(.newPassword)
                 .focused($focusedField, equals: .password)
                 .submitLabel(.next)
                 .onSubmit { focusedField = .realName }
-                Button {
+                LoginPasswordToggle(showPassword: showPassword) {
                     showPassword.toggle()
                     focusedField = .password
-                } label: {
-                    Image(systemName: showPassword ? "eye.slash" : "eye")
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .accessibilityLabel(showPassword ? Text("隐藏密码") : Text("显示密码"))
             }
-            Text("至少 8 位，不能是纯数字或常见密码")
-                .font(FachuanType.small)
-                .foregroundStyle(FachuanColor.mutedForeground)
-                .padding(.top, -FachuanSpacing.sm)
-
-            field(.realName, label: String(localized: "真实姓名（选填）", comment: "注册页真实姓名字段标签"),
-                  trailingPadding: FachuanSpacing.lg) {
-                TextField("请输入真实姓名（选填）", text: $realName)
+            LoginField(
+                label: "真实姓名 / Name（选填）",
+                isFocused: focusedField == .realName
+            ) {
+                TextField("请输入真实姓名（选填）", text: $realName, prompt: prompt("用于案件文书与审批显示"))
                     .textContentType(.name)
                     .focused($focusedField, equals: .realName)
                     .submitLabel(.next)
                     .onSubmit { focusedField = .phone }
             }
-            field(.phone, label: String(localized: "手机号（选填）", comment: "注册页手机号字段标签"),
-                  trailingPadding: FachuanSpacing.lg) {
-                TextField("请输入手机号（选填）", text: $phone)
+            LoginField(
+                label: "手机号 / Phone（选填）",
+                isFocused: focusedField == .phone
+            ) {
+                TextField("请输入手机号（选填）", text: $phone, prompt: prompt("请输入手机号"))
                     .textContentType(.telephoneNumber)
                     .focused($focusedField, equals: .phone)
                     .submitLabel(.done)
@@ -230,73 +180,54 @@ public struct RegisterView: View {
                     #endif
             }
         }
+        .tint(LoginPalette.ink)
         #if os(iOS)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         #endif
     }
 
-    private func field<Content: View>(
-        _ field: Field,
-        label: String,
-        trailingPadding: CGFloat,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: FachuanRadius.card, style: .continuous)
-        return VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-            Text(label).font(FachuanType.body.weight(.semibold))
-            HStack(spacing: FachuanSpacing.sm) { content() }
-                .font(FachuanType.lead.weight(.regular))
-                .textFieldStyle(.plain)
-                .padding(.leading, FachuanSpacing.lg)
-                .padding(.trailing, trailingPadding)
-                .frame(minHeight: 48)
-                .background(FachuanColor.card, in: shape)
-                .overlay {
-                    shape.strokeBorder(focusedField == field ? FachuanColor.loginFocus : FachuanColor.border)
-                        .allowsHitTesting(false)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { focusedField = field }
-        }
+    private func prompt(_ text: LocalizedStringKey) -> Text {
+        Text(text).foregroundStyle(LoginPalette.inkTertiary)
     }
 
     // MARK: - 注册结果（待审批 / 已激活需手动登录）
 
-    private func status(wide: Bool, outcome: RegistrationOutcome) -> some View {
+    private func status(_ outcome: RegistrationOutcome) -> some View {
         let pending = outcome.isPendingApproval
         return VStack(alignment: .leading, spacing: 0) {
-            header(
-                wide: wide,
-                title: pending ? "等待管理员审批" : "注册成功",
-                subtitle: pending ? "账号已提交注册申请" : "请使用新账号登录"
+            LoginEyebrow(text: "注册 / Sign up")
+                .padding(.top, 8)
+            Text(pending ? "等待管理员审批" : "注册成功")
+                .fachuanFont(.hero, weight: .bold)
+                .tracking(-0.4)
+                .foregroundStyle(LoginPalette.ink)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 10)
+
+            Label(
+                pending ? "账号已创建，管理员审批通过后即可登录。" : "账号已激活，请返回登录页使用新账号登录。",
+                systemImage: pending ? "clock" : "checkmark.circle"
             )
-            if pending {
-                Label("账号已创建，管理员审批通过后即可登录。", systemImage: "clock")
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, FachuanSpacing.xxl)
-            } else {
-                Label("账号已激活，请返回登录页使用新账号登录。", systemImage: "checkmark.circle")
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.foreground)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, FachuanSpacing.xxl)
-            }
+            .fachuanFont(.body)
+            .foregroundStyle(LoginPalette.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 24)
+
             if !outcome.message.isEmpty {
                 Text(outcome.message)
-                    .font(FachuanType.body)
-                    .foregroundStyle(FachuanColor.mutedForeground)
+                    .fachuanFont(.body)
+                    .foregroundStyle(LoginPalette.inkSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, FachuanSpacing.md)
+                    .padding(.top, 12)
             }
+
             Button("返回登录") {
                 onBackToLogin()
             }
             .buttonStyle(LoginButtonStyle())
             .keyboardShortcut(.defaultAction)
-            .padding(.top, FachuanSpacing.xl)
+            .padding(.top, 20)
         }
     }
 }
@@ -318,6 +249,6 @@ public struct RegisterView: View {
         onBackToLogin: {}
     )
     #if os(macOS)
-    .frame(width: 1800, height: 1080)
+    .frame(width: 1440, height: 900)
     #endif
 }
