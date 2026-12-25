@@ -117,7 +117,7 @@ final class MotionGuardTests: XCTestCase {
         XCTAssertEqual(periodic, [
             "ApprovalSheet.swift": 2,
             "BackgroundRunsBar.swift": 1,
-            "BotChatView.swift": 1,
+            "BotChatView+Banners.swift": 1,
             "InlineApprovalBar.swift": 1,
             "QuestionSheet.swift": 1,
             "RunStatusView.swift": 1,
