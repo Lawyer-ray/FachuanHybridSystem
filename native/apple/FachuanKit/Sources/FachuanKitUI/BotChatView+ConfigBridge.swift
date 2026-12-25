@@ -99,6 +99,8 @@ extension BotChatView {
     public var onSelectAgents: (([AgentSpec]) -> Void)? { config.conversation.onSelectAgents }
     public var onCrossDeviceRecheck: (() -> Void)? { config.conversation.onCrossDeviceRecheck }
     public var onCrossDeviceDismiss: (() -> Void)? { config.conversation.onCrossDeviceDismiss }
+    public var liveStreamBuffer: ((String) -> StreamingMessageBuffer?)? { config.conversation.liveStreamBuffer }
+    public var onScrollInteractionChange: ((Bool) -> Void)? { config.conversation.onScrollInteractionChange }
 
     // MARK: - Workspace / TaskCenter / Layout accessors
 

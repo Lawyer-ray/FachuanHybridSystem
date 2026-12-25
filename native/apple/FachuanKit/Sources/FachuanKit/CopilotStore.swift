@@ -23,8 +23,30 @@ public final class CopilotStore {
     }
     public var isCreatingSession: Bool { creating.contains(selection.key) || runtime.turn?.phase == .creating }
     public var messages: [CopilotMessage] {
-        get { runtime.messages }
-        set { runtime.messages = newValue }
+        get { runtime.resolvedMessages() }
+        set {
+            runtime.liveBuffers.removeAll()
+            runtime.messages = newValue
+        }
+    }
+    /// 当前活跃流式气泡的叶子文本缓冲：仅由正在生成的 `MessageRow` 订阅，外层视图树不因此重绘。
+    public func liveStreamBuffer(for messageID: String) -> StreamingMessageBuffer? {
+        runtime.liveBuffers[messageID]
+    }
+    /// 用户是否正在交互式滚动（触控板/滚轮/惯性减速）：
+    /// 滚动期间暂停把流式增量推送到 UI `@Observable` 字段，数据仍即时落入影子缓冲，停滚立刻补齐。
+    @ObservationIgnored private(set) var isScrollInteracting = false
+    public func setScrollInteracting(_ interacting: Bool) {
+        guard isScrollInteracting != interacting else { return }
+        isScrollInteracting = interacting
+        if !interacting {
+            if let run = runtime.turn, (!run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty) {
+                flushPendingStreamText(in: runtime, run: run)
+            }
+            for buffer in runtime.liveBuffers.values {
+                buffer.publishPendingIfNeeded()
+            }
+        }
     }
     public var approvals: [PendingApproval] {
         get { runtime.approvals }

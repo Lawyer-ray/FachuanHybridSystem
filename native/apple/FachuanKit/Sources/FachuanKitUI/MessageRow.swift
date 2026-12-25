@@ -31,6 +31,8 @@ public struct MessageRow: View {
     public let isLatestAssistant: Bool
     /// 滚动活跃判定（非观察闭包）：滚动途经静止鼠标时不触发行悬停状态翻转与动画。
     public let isScrolling: (() -> Bool)?
+    /// 流式助手消息的叶子文本缓冲：存在时仅内部叶子视图订阅 `content`/`thinking`，整条消息行与外层视图零重算。
+    public let liveStreamBuffer: StreamingMessageBuffer?
 
     @State private var copied = false
     @State private var activeCitation: EvidenceItem?
@@ -55,7 +57,8 @@ public struct MessageRow: View {
         onSaveAsMemoryNote: ((CopilotMessage) -> Void)? = nil,
         onOpenRewrite: ((String, RewriteArgs) -> Void)? = nil,
         isLatestAssistant: Bool = false,
-        isScrolling: (() -> Bool)? = nil
+        isScrolling: (() -> Bool)? = nil,
+        liveStreamBuffer: StreamingMessageBuffer? = nil
     ) {
         self.message = message
         self.userName = userName
@@ -74,6 +77,7 @@ public struct MessageRow: View {
         self.onOpenRewrite = onOpenRewrite
         self.isLatestAssistant = isLatestAssistant
         self.isScrolling = isScrolling
+        self.liveStreamBuffer = liveStreamBuffer
     }
 
     public var body: some View {
@@ -104,31 +108,43 @@ public struct MessageRow: View {
             FachuanOrb(size: 24)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: FachuanSpacing.sm) {
-                if !message.thinking.isEmpty {
-                    ThinkingBlockView(
-                        thinking: message.thinking,
-                        thinkingDone: message.thinkingDone,
-                        isScrolling: isScrolling
-                    )
-                    .equatable()
-                }
-
-                if !message.content.isEmpty {
-                    EquatableMarkdownBody(
-                        text: message.content,
-                        citations: message.citations,
-                        streaming: message.streaming,
+                if message.streaming, let liveStreamBuffer {
+                    LiveStreamingAssistantBody(
                         stableID: message.id,
+                        citations: message.citations,
+                        liveBuffer: liveStreamBuffer,
+                        isScrolling: isScrolling,
                         hasQuoteSelection: onInsertExcerpt != nil,
                         onCitationTap: { citeNo in openCitation(citeNo) },
                         onQuoteSelection: onInsertExcerpt
                     )
-                    .equatable()
-                    // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
-                    .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
-                } else if message.streaming && message.thinking.isEmpty {
-                    StreamingDots()
-                        .padding(.vertical, FachuanSpacing.sm)
+                } else {
+                    if !message.thinking.isEmpty {
+                        ThinkingBlockView(
+                            thinking: message.thinking,
+                            thinkingDone: message.thinkingDone,
+                            isScrolling: isScrolling
+                        )
+                        .equatable()
+                    }
+
+                    if !message.content.isEmpty {
+                        EquatableMarkdownBody(
+                            text: message.content,
+                            citations: message.citations,
+                            streaming: message.streaming,
+                            stableID: message.id,
+                            hasQuoteSelection: onInsertExcerpt != nil,
+                            onCitationTap: { citeNo in openCitation(citeNo) },
+                            onQuoteSelection: onInsertExcerpt
+                        )
+                        .equatable()
+                        // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
+                        .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
+                    } else if message.streaming && message.thinking.isEmpty {
+                        StreamingDots()
+                            .padding(.vertical, FachuanSpacing.sm)
+                    }
                 }
 
                 if message.failed {
@@ -464,6 +480,51 @@ public struct MessageRow: View {
             .background(bg, in: Capsule())
     }
 
+}
+
+/// 仅订阅单个 `StreamingMessageBuffer` 的叶子视图：
+/// 流式增量到达时只重绘这一个局部节点，完全隔绝 `CopilotScreen` / `BotChatView` / `LazyVStack` / 历史消息行。
+private struct LiveStreamingAssistantBody: View {
+    let stableID: String
+    let citations: [Citation]
+    let liveBuffer: StreamingMessageBuffer
+    let isScrolling: (() -> Bool)?
+    let hasQuoteSelection: Bool
+    let onCitationTap: (Int) -> Void
+    let onQuoteSelection: ((String) -> Void)?
+
+    var body: some View {
+        let thinking = liveBuffer.thinking
+        let thinkingDone = liveBuffer.thinkingDone
+        let content = liveBuffer.content
+        Group {
+            if !thinking.isEmpty {
+                ThinkingBlockView(
+                    thinking: thinking,
+                    thinkingDone: thinkingDone,
+                    isScrolling: isScrolling
+                )
+                .equatable()
+            }
+
+            if !content.isEmpty {
+                EquatableMarkdownBody(
+                    text: content,
+                    citations: citations,
+                    streaming: true,
+                    stableID: stableID,
+                    hasQuoteSelection: hasQuoteSelection,
+                    onCitationTap: onCitationTap,
+                    onQuoteSelection: onQuoteSelection
+                )
+                .equatable()
+                .accessibilityAddTraits([.updatesFrequently])
+            } else if thinking.isEmpty {
+                StreamingDots()
+                    .padding(.vertical, FachuanSpacing.sm)
+            }
+        }
+    }
 }
 
 private func previewCitations() -> [Citation] {

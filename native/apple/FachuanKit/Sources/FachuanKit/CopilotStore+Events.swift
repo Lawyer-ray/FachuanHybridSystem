@@ -22,14 +22,14 @@ extension SessionRun {
             if replay && serverRuns[lane] != server { return false }
             if let expected = serverRuns[lane], server != expected { return false }
             if serverRuns.contains(where: { $0.key != lane && $0.value == server }) { return false }
-            serverRuns[lane] = server
+            if serverRuns[lane] != server { serverRuns[lane] = server }
         } else if replay && event.type == "done" && serverRuns[lane] != nil { return false }
         if let cursor { lastEventID = cursor }
-        if multi, !lane.isEmpty { startedLanes.insert(lane) }
-        if event.type == "activity", event.status == "degraded" { degraded = true }
-        receivedFrame = true
-        if !replay { phase = .streaming }
-        if !["meta", "activity", "error"].contains(event.type) { mayHaveRun = true }
+        if multi, !lane.isEmpty, !startedLanes.contains(lane) { startedLanes.insert(lane) }
+        if event.type == "activity", event.status == "degraded", !degraded { degraded = true }
+        if !receivedFrame { receivedFrame = true }
+        if !replay, phase != .streaming { phase = .streaming }
+        if !mayHaveRun, !["meta", "activity", "error"].contains(event.type) { mayHaveRun = true }
         return true
     }
 
@@ -67,8 +67,18 @@ extension CopilotStore {
         let bubbleID = run.bubbles[lane]
         if let id = event.approvalId, session.decided.contains(id) { return }
         if let id = event.questionId, session.answered.contains(id) { return }
+        let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
+        if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
+            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
+            return
+        }
+        let mutatesTranscript = ["done", "error", "citations", "tool_call", "tool_result", "tool_cancelled"].contains(event.type)
+        if mutatesTranscript && (!run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty) {
+            flushPendingStreamText(in: session, run: run)
+        }
         if event.type == "done" {
             guard let bubbleID else { return }
+            session.commitLiveBuffer(for: bubbleID, removing: true)
             if let id = event.messageId, id <= 0 { event.messageId = nil }
             // 服务端比较位不足时先发 degraded 活动，再以仅含主栏的 agents 收尾；
             // 只有两项证据齐全、其它栏确未启动时，才能撤掉其空占位。
@@ -76,6 +86,7 @@ extension CopilotStore {
                 run.skippedLanes = Set(run.bubbles.keys).subtracting([lane])
                 run.closed.formUnion(run.skippedLanes)
                 let unused = Set(run.skippedLanes.compactMap { run.bubbles[$0] })
+                for id in unused { session.liveBuffers.removeValue(forKey: id) }
                 session.messages.removeAll { unused.contains($0.id) }
             }
             run.closed.insert(lane)
@@ -98,6 +109,8 @@ extension CopilotStore {
             if let used = event.contextUsedTokens {
                 session.contextUsage = ContextUsage(used: used, total: event.contextTotalTokens ?? session.contextUsage.total)
             }
+        } else if mutatesTranscript {
+            session.commitAllLiveBuffers(removing: false)
         }
         if event.type == "error" {
             if bubbleID != nil { run.failed.insert(lane) }
@@ -107,14 +120,6 @@ extension CopilotStore {
             session.lastErrorCode = event.code
             session.lastErrorScope = event.scope
             session.lastErrorDetail = event.detail
-        }
-        let isTextStreamEvent = !replay && (event.type == "delta" || event.type == "thinking")
-        if isTextStreamEvent, let bubbleID, let chunk = event.content, !chunk.isEmpty {
-            enqueueStreamText(type: event.type, chunk: chunk, bubbleID: bubbleID, in: session, run: run)
-            return
-        }
-        if !run.pendingDeltas.isEmpty || !run.pendingThinking.isEmpty {
-            flushPendingStreamText(in: session, run: run)
         }
         StreamAccumulator.apply(event, turnID: run.id, bubbleID: bubbleID, to: &session.messages,
                                 approvals: &session.approvals, questions: &session.questions)
@@ -237,15 +242,17 @@ extension CopilotStore {
         run.pendingThinking.removeAll(keepingCapacity: true)
         run.pendingDeltas.removeAll(keepingCapacity: true)
         run.lastTextFlush = ContinuousClock.now
-        for (bubbleID, chunk) in thinking {
-            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
-            session.messages[index].thinking += chunk
-            session.messages[index].thinkingDone = false
-        }
-        for (bubbleID, chunk) in deltas {
-            guard let index = session.messages.lastIndex(where: { $0.role == .assistant && $0.id == bubbleID }) else { continue }
-            session.messages[index].content += chunk
-            session.messages[index].thinkingDone = true
+        let publishToUI = !(session === runtime && isScrollInteracting)
+        let bubbleIDs = Set(thinking.keys).union(deltas.keys)
+        for bubbleID in bubbleIDs {
+            let existing = session.messages.last(where: { $0.role == .assistant && $0.id == bubbleID })
+            guard existing != nil || session.liveBuffers[bubbleID] != nil else { continue }
+            let buffer = session.ensureLiveBuffer(for: bubbleID, seedingFrom: existing)
+            buffer.append(
+                thinking: thinking[bubbleID],
+                delta: deltas[bubbleID],
+                publishToUI: publishToUI
+            )
         }
     }
 }

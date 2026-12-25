@@ -6,6 +6,9 @@ import Foundation
 import Observation
 import SwiftUI
 import FachuanKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// 阅读位置（`topID` / `atBottom`）按会话保存在非观察引用盒中：
 /// 滚动时更新锚点不触发 `BotChatView` 整树重绘。
@@ -115,14 +118,18 @@ enum ChatScrollFollowPolicy {
         wasAtBottom: Bool,
         isUserInteracting: Bool
     ) -> Decision {
+        let contentShrank = previous.map { current.contentHeight < $0.contentHeight - 2 } ?? false
+        let scrolledUp = previous.map { current.visibleMinY < $0.visibleMinY - 2 } ?? false
+
         if current.isNearBottom {
+            if scrolledUp && !contentShrank {
+                return Decision(isAtBottom: true, shouldFollowBottom: false, shouldCancelFollow: true)
+            }
             let contentGrew = previous.map { current.contentHeight > $0.contentHeight + 1 } ?? false
             let needsFollow = contentGrew && !current.isContentShort && !isUserInteracting && current.distanceFromBottom > 2
             return Decision(isAtBottom: true, shouldFollowBottom: needsFollow, shouldCancelFollow: false)
         }
 
-        let contentShrank = previous.map { current.contentHeight < $0.contentHeight - 2 } ?? false
-        let scrolledUp = previous.map { current.visibleMinY < $0.visibleMinY - 2 } ?? false
         if isUserInteracting || (scrolledUp && !contentShrank) {
             return Decision(isAtBottom: false, shouldFollowBottom: false, shouldCancelFollow: true)
         }
@@ -141,18 +148,26 @@ enum ChatScrollFollowPolicy {
 @Observable
 final class ChatScrollBottomState {
     private(set) var isAtBottom = true
-    @ObservationIgnored private(set) var isUserInteracting = false
+    @ObservationIgnored private var phaseInteracting = false
+    @ObservationIgnored private var wheelInteracting = false
+    @ObservationIgnored var isUserInteracting: Bool { phaseInteracting || wheelInteracting }
     @ObservationIgnored private var pendingFollowTask: Task<Void, Never>?
     @ObservationIgnored private var lastFollowTime: ContinuousClock.Instant?
+    @ObservationIgnored var onInteractionChange: ((Bool) -> Void)?
 
     private static let followThrottle: Duration = .milliseconds(66)
 
     func resetForSession(atBottom: Bool) {
         cancelPendingFollow()
-        isUserInteracting = false
+        let wasInteracting = isUserInteracting
+        phaseInteracting = false
+        wheelInteracting = false
         lastFollowTime = nil
         if isAtBottom != atBottom {
             isAtBottom = atBottom
+        }
+        if wasInteracting {
+            onInteractionChange?(false)
         }
     }
 
@@ -163,9 +178,24 @@ final class ChatScrollBottomState {
     }
 
     func setUserInteracting(_ interacting: Bool) {
-        isUserInteracting = interacting
-        if interacting {
+        let before = isUserInteracting
+        phaseInteracting = interacting
+        if isUserInteracting {
             cancelPendingFollow()
+        }
+        if before != isUserInteracting {
+            onInteractionChange?(isUserInteracting)
+        }
+    }
+
+    func setWheelInteracting(_ interacting: Bool) {
+        let before = isUserInteracting
+        wheelInteracting = interacting
+        if isUserInteracting {
+            cancelPendingFollow()
+        }
+        if before != isUserInteracting {
+            onInteractionChange?(isUserInteracting)
         }
     }
 
@@ -229,21 +259,131 @@ struct ScrollToBottomOverlayButton: View {
     }
 }
 
+/// macOS 流式期硬件滚轮/触控板惯性监听器：
+/// 仅在 `isStreaming == true` 期间挂载，实时捕获触控板双指滑动、惯性减速与离散鼠标滚轮事件，
+/// 让流式文本 UI 发布在滑动期间自动让路、停滚立刻补齐（类似 `NSEventTrackingRunLoopMode`）。
+#if os(macOS)
+@MainActor
+final class StreamingScrollWheelMonitor {
+    private var monitor: Any?
+    private var settleTask: Task<Void, Never>?
+    private var onStateChange: ((Bool) -> Void)?
+
+    func update(active: Bool, onStateChange: @escaping @MainActor (Bool) -> Void) {
+        self.onStateChange = onStateChange
+        if active {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                self?.handle(event)
+                return event
+            }
+        } else {
+            stop()
+        }
+    }
+
+    func stop() {
+        settleTask?.cancel()
+        settleTask = nil
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        onStateChange?(false)
+    }
+
+    private func handle(_ event: NSEvent) {
+        let phase = event.phase
+        let momentum = event.momentumPhase
+
+        if momentum == .ended || momentum == .cancelled {
+            settleTask?.cancel()
+            settleTask = nil
+            onStateChange?(false)
+            return
+        }
+
+        if phase == .began || phase == .changed || momentum == .began || momentum == .changed {
+            onStateChange?(true)
+            scheduleSettle(after: .milliseconds(180))
+            return
+        }
+
+        if phase == .ended || phase == .cancelled {
+            // 手指离板后若无惯性接棒，65ms 内立刻恢复流式 UI 发布。
+            scheduleSettle(after: .milliseconds(65))
+            return
+        }
+
+        // 离散鼠标滚轮（phase / momentumPhase 均为空）
+        if abs(event.scrollingDeltaY) > 0.01 || abs(event.scrollingDeltaX) > 0.01 {
+            onStateChange?(true)
+            scheduleSettle(after: .milliseconds(140))
+        }
+    }
+
+    private func scheduleSettle(after delay: Duration) {
+        settleTask?.cancel()
+        settleTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            self.settleTask = nil
+            self.onStateChange?(false)
+        }
+    }
+}
+#endif
+
 /// macOS 15+ / iOS 18+ 使用 `onScrollGeometryChange` + `onScrollPhaseChange` 精确识别用户上翻与流式增长；
-/// macOS 14 / iOS 17 回退到尾部字数变化时的节流跟底，同样不动态切换 `defaultScrollAnchor`。
+/// macOS 14 / iOS 17 回退到尾部缓冲版本变化时的节流跟底，同样不动态切换 `defaultScrollAnchor`。
 struct ChatScrollTrackingModifier: ViewModifier {
     let key: DraftKey
     let isCurrent: () -> Bool
     let isStreaming: Bool
     let streamTailVersion: Int
+    let liveTailBuffer: StreamingMessageBuffer?
     let readingStore: ReadingAnchorStore
     let scrollState: ChatScrollBottomState
     let onFollowBottom: @MainActor () -> Void
+    let onScrollInteractionChange: ((Bool) -> Void)?
+
+    #if os(macOS)
+    @State private var wheelMonitor = StreamingScrollWheelMonitor()
+    #endif
 
     func body(content: Content) -> some View {
+        trackedContent(content)
+            .onAppear {
+                scrollState.onInteractionChange = onScrollInteractionChange
+                #if os(macOS)
+                wheelMonitor.update(active: isStreaming) { active in
+                    scrollState.setWheelInteracting(active)
+                }
+                #endif
+            }
+            .onChange(of: isStreaming) { _, streaming in
+                scrollState.onInteractionChange = onScrollInteractionChange
+                #if os(macOS)
+                wheelMonitor.update(active: streaming) { active in
+                    scrollState.setWheelInteracting(active)
+                }
+                #endif
+            }
+            .onDisappear {
+                #if os(macOS)
+                wheelMonitor.stop()
+                #endif
+                scrollState.setUserInteracting(false)
+                scrollState.onInteractionChange = nil
+            }
+    }
+
+    @ViewBuilder
+    private func trackedContent(_ content: Content) -> some View {
         if #available(macOS 15.0, iOS 18.0, *) {
             content
                 .onScrollPhaseChange { _, newPhase in
+                    scrollState.onInteractionChange = onScrollInteractionChange
                     scrollState.setUserInteracting(newPhase == .interacting || newPhase == .decelerating)
                 }
                 .onScrollGeometryChange(for: ChatScrollTrackedSample.self) { geo in
@@ -289,8 +429,9 @@ struct ChatScrollTrackingModifier: ViewModifier {
                     }
                 }
         } else {
+            let tailTick = liveTailBuffer?.revision ?? UInt64(max(0, streamTailVersion))
             content
-                .onChange(of: streamTailVersion) { _, _ in
+                .onChange(of: tailTick) { _, _ in
                     guard isStreaming, isCurrent(), scrollState.isAtBottom, !scrollState.isUserInteracting else { return }
                     scrollState.scheduleFollowBottom(onFollowBottom)
                 }

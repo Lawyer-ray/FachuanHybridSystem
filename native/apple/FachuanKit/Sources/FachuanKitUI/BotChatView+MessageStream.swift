@@ -39,6 +39,7 @@ extension BotChatView {
         let groups = Self.messageGroups(messages)
         let latestAssistantID = messages.last(where: { $0.role == .assistant })?.id
         let streamTailVersion = (messages.last?.content.count ?? 0) + (messages.last?.thinking.count ?? 0)
+        let liveTailBuffer = messages.last(where: { $0.role == .assistant && $0.streaming }).flatMap { liveStreamBuffer?($0.id) }
         return ScrollViewReader { proxy in
             ScrollView {
                 if isLoadingHistory && messages.isEmpty {
@@ -84,7 +85,8 @@ extension BotChatView {
                                     onOpenCandidateDraft: { msg in openCandidateDraft(for: msg, in: group.rows) },
                                     onSaveAsMemoryNote: { msg in openMemoryNote(from: msg) },
                                     onOpenRewrite: { id, rw in openRewriteInWorkspace(stepID: id, rewrite: rw) },
-                                    isScrolling: { scrollState.isUserInteracting }
+                                    isScrolling: { scrollState.isUserInteracting },
+                                    liveStreamBuffer: liveStreamBuffer
                                 )
                                 .equatable()
                                 .id(group.id)
@@ -106,11 +108,13 @@ extension BotChatView {
                 isCurrent: input.isCurrent,
                 isStreaming: isStreaming,
                 streamTailVersion: streamTailVersion,
+                liveTailBuffer: liveTailBuffer,
                 readingStore: readingStore,
                 scrollState: scrollState,
                 onFollowBottom: {
                     scrollToLast(proxy, animated: false)
-                }
+                },
+                onScrollInteractionChange: onScrollInteractionChange
             ))
             .onChange(of: messages.last?.id) { _, _ in
                 if scrollState.isAtBottom && !scrollState.isUserInteracting {
@@ -341,6 +345,7 @@ struct EquatableMessageGroupRow: View, Equatable {
     let onSaveAsMemoryNote: (CopilotMessage) -> Void
     let onOpenRewrite: (String, RewriteArgs) -> Void
     let isScrolling: () -> Bool
+    let liveStreamBuffer: ((String) -> StreamingMessageBuffer?)?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.group == rhs.group
@@ -370,7 +375,8 @@ struct EquatableMessageGroupRow: View, Equatable {
                        onSaveAsMemoryNote: onSaveAsMemoryNote,
                        onOpenRewrite: onOpenRewrite,
                        isLatestAssistant: message.id == latestAssistantID,
-                       isScrolling: isScrolling)
+                       isScrolling: isScrolling,
+                       liveStreamBuffer: message.streaming ? liveStreamBuffer?(message.id) : nil)
         } else if rendered.allSatisfy({ if case .message = $0 { return true }; return false }) && group.rows.count > 1 {
             MultiAnswerView(messages: group.rows, userName: userName, onRate: onRate,
                             onRegenerate: onRegenerate, onCancelTool: onCancelTool,
@@ -381,7 +387,8 @@ struct EquatableMessageGroupRow: View, Equatable {
                             onOpenCandidateDraft: onOpenCandidateDraft,
                             onSaveAsMemoryNote: onSaveAsMemoryNote,
                             onOpenRewrite: onOpenRewrite,
-                            isScrolling: isScrolling)
+                            isScrolling: isScrolling,
+                            liveStreamBuffer: liveStreamBuffer)
         } else {
             VStack(alignment: .leading, spacing: FachuanSpacing.md) {
                 ForEach(rendered) { item in
@@ -397,7 +404,8 @@ struct EquatableMessageGroupRow: View, Equatable {
                                    onSaveAsMemoryNote: onSaveAsMemoryNote,
                                    onOpenRewrite: onOpenRewrite,
                                    isLatestAssistant: message.id == latestAssistantID,
-                                   isScrolling: isScrolling)
+                                   isScrolling: isScrolling,
+                                   liveStreamBuffer: message.streaming ? liveStreamBuffer?(message.id) : nil)
                     case .toolGroup(_, let summary):
                         ToolActivityGroupView(summary: summary, onCancelTool: onCancelTool, onOpenRewrite: onOpenRewrite)
                     }

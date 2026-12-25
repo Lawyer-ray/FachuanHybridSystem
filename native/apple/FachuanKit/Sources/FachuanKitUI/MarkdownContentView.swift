@@ -35,11 +35,11 @@ public struct MarkdownContentView: View {
     }
 
     public var body: some View {
-        let version = MarkdownRenderCache.contentVersion(text)
-        let cacheKey = stableID ?? "anon-\(version)"
+        let cacheKey = stableID ?? "anon-\(MarkdownRenderCache.contentVersion(text))"
         let blocks = renderCache.blocks(for: cacheKey, text: text, streaming: streaming)
         VStack(alignment: .leading, spacing: FachuanSpacing.md) {
             if !streaming, onQuoteSelection != nil {
+                let version = MarkdownRenderCache.contentVersion(text)
                 ForEach(Array(Self.groupedSegments(blocks).enumerated()), id: \.offset) { offset, segment in
                     switch segment {
                     case .prose(let slice):

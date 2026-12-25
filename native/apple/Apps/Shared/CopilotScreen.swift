@@ -334,7 +334,9 @@ struct CopilotScreen: View {
                 store.cancelQuoteReplacement(for: owner)
             },
             onCrossDeviceRecheck: { model.taskMonitor?.requestRefresh() },
-            onCrossDeviceDismiss: { model.taskMonitor?.clearPeerHandledNotices() }
+            onCrossDeviceDismiss: { model.taskMonitor?.clearPeerHandledNotices() },
+            liveStreamBuffer: { id in store.liveStreamBuffer(for: id) },
+            onScrollInteractionChange: { interacting in store.setScrollInteracting(interacting) }
         )
 
         let workspaceSlice = BotWorkspaceSlice(

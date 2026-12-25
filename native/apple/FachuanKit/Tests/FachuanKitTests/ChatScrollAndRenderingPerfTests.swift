@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 @testable import FachuanKit
 @testable import FachuanKitUI
@@ -326,5 +327,129 @@ final class ChatScrollAndRenderingPerfTests: XCTestCase {
 
         XCTAssertEqual(s1, s2, "同一分钟内的时间戳格式化结果应一致并命中缓存")
         XCTAssertNotEqual(s1, s3, "跨分钟应返回新的时钟文本")
+    }
+
+    // MARK: - StreamingMessageBuffer 滚动期间静默累积与停滚补齐
+
+    @MainActor
+    func testStreamingMessageBufferDefersUIPublicationWhileScrollingAndFlushesOnIdle() {
+        let buffer = StreamingMessageBuffer()
+        buffer.append(thinking: "先核查合同条款", delta: nil, publishToUI: true)
+        XCTAssertEqual(buffer.thinking, "先核查合同条款")
+        XCTAssertEqual(buffer.rawThinking, "先核查合同条款")
+        XCTAssertFalse(buffer.thinkingDone)
+        let revBeforeScroll = buffer.revision
+
+        // 用户开始滚动：publishToUI = false，影子值立刻落入，UI 字段与 revision 保持冻结（0 次 SwiftUI 失效）
+        buffer.append(thinking: nil, delta: "第一条：", publishToUI: false)
+        buffer.append(thinking: nil, delta: "违约责任。", publishToUI: false)
+        XCTAssertEqual(buffer.rawContent, "第一条：违约责任。")
+        XCTAssertTrue(buffer.rawThinkingDone)
+        XCTAssertEqual(buffer.content, "", "滚动期间不得推送 UI 字段变化")
+        XCTAssertEqual(buffer.revision, revBeforeScroll)
+        XCTAssertTrue(buffer.hasPendingUIUpdate)
+
+        // 停滚后一次性发布全部累积文本
+        buffer.publishPendingIfNeeded()
+        XCTAssertEqual(buffer.content, "第一条：违约责任。")
+        XCTAssertTrue(buffer.thinkingDone)
+        XCTAssertEqual(buffer.revision, revBeforeScroll + 1)
+        XCTAssertFalse(buffer.hasPendingUIUpdate)
+    }
+
+    // MARK: - SessionRun.accept 稳态流式零冗余 Observation 失效
+
+    @MainActor
+    func testSessionRunAcceptDoesNotEmitRedundantObservationOnSteadyStateDeltas() {
+        let run = SessionRun(
+            source: 1,
+            mode: .regenerate,
+            scope: .chat,
+            agents: [AgentSpec(kind: "pi")],
+            supportsSteering: false
+        )
+        var first = AgentStreamEvent(type: "delta")
+        first.content = "首字"
+        first.sessionId = "s-perf"
+        first.runId = "run-1"
+        first.agent = "pi"
+        XCTAssertTrue(run.accept(first, cursor: 1, replay: false))
+        XCTAssertEqual(run.phase, .streaming)
+
+        final class CounterBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func increment() { lock.lock(); value += 1; lock.unlock() }
+            var count: Int { lock.lock(); defer { lock.unlock() }; return value }
+        }
+        let invalidations = CounterBox()
+        withObservationTracking {
+            _ = run.phase
+            _ = run.isStreaming
+            _ = run.receivedFrame
+            _ = run.mayHaveRun
+            _ = run.degraded
+            _ = run.serverRuns
+            _ = run.startedLanes
+        } onChange: {
+            invalidations.increment()
+        }
+
+        for idx in 2...25 {
+            var ev = AgentStreamEvent(type: "delta")
+            ev.content = "片段\(idx)"
+            ev.sessionId = "s-perf"
+            ev.runId = "run-1"
+            ev.agent = "pi"
+            XCTAssertTrue(run.accept(ev, cursor: idx, replay: false))
+        }
+        XCTAssertEqual(invalidations.count, 0, "稳态流式 delta 不得触发 SessionRun 的 @Observable 失效风暴")
+        XCTAssertEqual(run.lastEventID, 25)
+    }
+
+    // MARK: - 近底区间鼠标滚轮上翻立即取消跟底
+
+    func testDiscreteWheelScrollUpWithinBottomZoneCancelsFollow() {
+        let prev = ChatScrollGeometryMetrics(
+            contentHeight: 2000,
+            visibleMinY: 1300,
+            visibleMaxY: 2000,
+            visibleHeight: 700
+        )
+        // 离散鼠标滚轮向上滚动 20pt（仍在 40pt 近底阈值内，且 isUserInteracting == false），同时底部增长 30pt
+        let wheelUp = ChatScrollGeometryMetrics(
+            contentHeight: 2030,
+            visibleMinY: 1280,
+            visibleMaxY: 1980,
+            visibleHeight: 700
+        )
+        let decision = ChatScrollFollowPolicy.evaluate(
+            previous: prev,
+            current: wheelUp,
+            wasAtBottom: true,
+            isUserInteracting: false
+        )
+        XCTAssertFalse(decision.shouldFollowBottom, "用户上滚时即使仍在 40pt 近底阈值内也不得抢回底部")
+        XCTAssertTrue(decision.shouldCancelFollow)
+    }
+
+    // MARK: - MarkdownRenderCache 增量行切分等价性（含跨片 CRLF）
+
+    func testIncrementalMarkdownAppendMatchesFullParseIncludingSplitCRLF() {
+        let cache = MarkdownRenderCache()
+        let pieces = [
+            "## 结论\r",
+            "\n第一段说明。\r",
+            "\n\r\n1. 条目一\r",
+            "\n2. 条目二\n3. 条目三"
+        ]
+        var acc = ""
+        var streamedBlocks: [MarkdownBlock] = []
+        for piece in pieces {
+            acc += piece
+            streamedBlocks = cache.blocks(for: "crlf-test", text: acc, streaming: true)
+        }
+        let fullBlocks = MarkdownParser.parse(acc, streaming: true)
+        XCTAssertEqual(streamedBlocks, fullBlocks)
     }
 }

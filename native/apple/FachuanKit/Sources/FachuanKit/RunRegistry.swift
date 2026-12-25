@@ -180,6 +180,8 @@ final class SessionRuntime {
     var turn: SessionRun?
     var historyRequest = UUID()
     var messages: [CopilotMessage] = []
+    /// 活跃流式助手气泡的叶子缓冲（不触发 `SessionRuntime` 级观察失效，由对应 `MessageRow` 独立订阅）。
+    @ObservationIgnored var liveBuffers: [String: StreamingMessageBuffer] = [:]
     var superseded: Set<Int> = []
     var approvals: [PendingApproval] = []
     var questions: [PendingQuestion] = []
@@ -198,6 +200,75 @@ final class SessionRuntime {
     var noMoreHistory = false
 
     init(key: DraftKey) { self.key = key }
+
+    @discardableResult
+    func ensureLiveBuffer(for bubbleID: String, seedingFrom message: CopilotMessage?) -> StreamingMessageBuffer {
+        if let existing = liveBuffers[bubbleID] {
+            return existing
+        }
+        let buffer = StreamingMessageBuffer(
+            content: message?.content ?? "",
+            thinking: message?.thinking ?? "",
+            thinkingDone: message?.thinkingDone ?? false
+        )
+        liveBuffers[bubbleID] = buffer
+        return buffer
+    }
+
+    func commitLiveBuffer(for bubbleID: String, removing: Bool) {
+        guard let buffer = liveBuffers[bubbleID] else { return }
+        if let index = messages.lastIndex(where: { $0.id == bubbleID }) {
+            if messages[index].content != buffer.rawContent
+                || messages[index].thinking != buffer.rawThinking
+                || messages[index].thinkingDone != buffer.rawThinkingDone {
+                messages[index].content = buffer.rawContent
+                messages[index].thinking = buffer.rawThinking
+                messages[index].thinkingDone = buffer.rawThinkingDone
+            }
+        }
+        if removing {
+            liveBuffers.removeValue(forKey: bubbleID)
+        }
+    }
+
+    func commitAllLiveBuffers(removing: Bool) {
+        guard !liveBuffers.isEmpty else { return }
+        let snapshot = liveBuffers
+        var updated = messages
+        var changed = false
+        for index in updated.indices {
+            if let buffer = snapshot[updated[index].id] {
+                if updated[index].content != buffer.rawContent
+                    || updated[index].thinking != buffer.rawThinking
+                    || updated[index].thinkingDone != buffer.rawThinkingDone {
+                    updated[index].content = buffer.rawContent
+                    updated[index].thinking = buffer.rawThinking
+                    updated[index].thinkingDone = buffer.rawThinkingDone
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            messages = updated
+        }
+        if removing {
+            liveBuffers.removeAll()
+        }
+    }
+
+    func resolvedMessages() -> [CopilotMessage] {
+        let base = messages
+        guard !liveBuffers.isEmpty else { return base }
+        var out = base
+        for index in out.indices {
+            if let buffer = liveBuffers[out[index].id] {
+                out[index].content = buffer.rawContent
+                out[index].thinking = buffer.rawThinking
+                out[index].thinkingDone = buffer.rawThinkingDone
+            }
+        }
+        return out
+    }
 }
 
 /// 订阅代次 id 每次都变；安全重试保留 sendID、幂等键、会话、回执和已编码的消息。
@@ -227,7 +298,7 @@ final class SessionRun {
     var files: [UploadProgress] = []
     var wire: String?
     var restored: (editor: UUID, revision: UInt64)?
-    var lastEventID = 0
+    @ObservationIgnored var lastEventID = 0
     var serverRuns: [String: String] = [:]
     var startedLanes: Set<String> = []
     var skippedLanes: Set<String> = []

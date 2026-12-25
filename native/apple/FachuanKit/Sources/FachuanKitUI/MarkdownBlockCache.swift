@@ -65,11 +65,13 @@ final class MarkdownRenderCache: @unchecked Sendable {
 
     private struct Entry {
         let text: String
-        let version: UInt64
         let streaming: Bool
-        let lineCount: Int
+        let lines: [String]
+        let endedWithCR: Bool
         let blocks: [MarkdownParsedBlock]
         var lastUsed: UInt64
+
+        var lineCount: Int { lines.count }
     }
 
     static let shared = MarkdownRenderCache()
@@ -148,10 +150,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         tick &+= 1
-        let version = Self.contentVersion(text)
 
         if var entry = entries[stableID] {
-            if entry.version == version, entry.text == text, entry.streaming == streaming {
+            if entry.streaming == streaming, entry.text.utf8.count == text.utf8.count, entry.text == text {
                 stats.hitCount += 1
                 stats.lastReusedBlockCount = entry.blocks.count
                 entry.lastUsed = tick
@@ -159,11 +160,16 @@ final class MarkdownRenderCache: @unchecked Sendable {
                 return entry.blocks.map(\.block)
             }
 
-            // 流式追加：复用已闭合块，只重算尾部窗口。
-            if streaming, entry.streaming, text.hasPrefix(entry.text), text != entry.text {
+            // 流式追加：仅对新增 suffix 做行切分并复用已闭合块，避免每 33ms 对全文 O(N) 重扫重分。
+            if streaming, entry.streaming, text.utf8.count > entry.text.utf8.count, text.hasPrefix(entry.text) {
                 let oldTextEndsWithNewline = entry.text.hasSuffix("\n")
                 let reused = reusableBlockCount(in: entry, oldTextEndsWithNewline: oldTextEndsWithNewline)
-                let newLines = MarkdownParser.normalizedLines(text)
+                let suffixText = String(text.dropFirst(entry.text.count))
+                let newLines = Self.appendNormalizedLines(
+                    existing: entry.lines,
+                    endedWithCR: entry.endedWithCR,
+                    suffix: suffixText
+                )
                 let cutLine: Int
                 if reused < entry.blocks.count {
                     cutLine = entry.blocks[reused].startLine
@@ -181,9 +187,9 @@ final class MarkdownRenderCache: @unchecked Sendable {
                 stats.lastReusedBlockCount = reused
                 let updated = Entry(
                     text: text,
-                    version: version,
                     streaming: true,
-                    lineCount: newLines.count,
+                    lines: newLines,
+                    endedWithCR: text.utf8.last == 0x0D,
                     blocks: merged,
                     lastUsed: tick
                 )
@@ -201,14 +207,41 @@ final class MarkdownRenderCache: @unchecked Sendable {
         stats.lastReusedBlockCount = 0
         entries[stableID] = Entry(
             text: text,
-            version: version,
             streaming: streaming,
-            lineCount: lines.count,
+            lines: lines,
+            endedWithCR: text.utf8.last == 0x0D,
             blocks: parsed,
             lastUsed: tick
         )
         evictIfNeeded()
         return parsed.map(\.block)
+    }
+
+    /// O(delta) 增量拼接规范化行数组，与 `MarkdownParser.normalizedLines(old + suffix)` 严格等价（含跨片 `\r` + `\n`）。
+    private static func appendNormalizedLines(
+        existing: [String],
+        endedWithCR: Bool,
+        suffix: String
+    ) -> [String] {
+        var result = existing
+        let suffixLines = MarkdownParser.normalizedLines(suffix)
+        guard !result.isEmpty else { return suffixLines }
+        if endedWithCR, suffix.hasPrefix("\n") {
+            if result[result.count - 1].hasSuffix("\r") {
+                result[result.count - 1].removeLast()
+            }
+            if suffixLines.count > 1 {
+                result.append(contentsOf: suffixLines.dropFirst())
+            } else {
+                result.append("")
+            }
+            return result
+        }
+        result[result.count - 1] += suffixLines[0]
+        if suffixLines.count > 1 {
+            result.append(contentsOf: suffixLines.dropFirst())
+        }
+        return result
     }
 
     /// 行内 Markdown 解析 + `[Kn]` citation 链接缓存：`MarkdownContentView.body` 只查表，
