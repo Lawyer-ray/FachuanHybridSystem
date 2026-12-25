@@ -5,8 +5,8 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
-import androidx.core.view.WindowCompat
 import top.xlaw.fachuan.core.security.DeepLink
 import top.xlaw.fachuan.deeplink.DeepLinkHandler
 import top.xlaw.fachuan.notify.NotificationChannels
@@ -28,9 +28,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.enableEdgeToEdge(window)
+        enableEdgeToEdge()
         NotificationChannels.ensureChannels(this)
-        incomingState.value = parseIncoming(intent)
+        // 仅首次启动消费 Intent，避免深浅色切换等配置重建时重复触发深链/分享
+        if (savedInstanceState == null) {
+            incomingState.value = parseIncoming(intent)
+        }
         setContent { FachuanRoot(incoming = incomingState) }
     }
 
@@ -66,8 +69,10 @@ class MainActivity : ComponentActivity() {
         }
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
             val payload = ShareIntake.parseIntent(intent)
-            sharePayload = payload
-            shareUris = payload.uris
+            if (!payload.text.isNullOrBlank() || !payload.subject.isNullOrBlank() || payload.uris.isNotEmpty()) {
+                sharePayload = payload
+                shareUris = payload.uris
+            }
         }
         val delivery = IncomingIntent(
             deepLink = deepLink,

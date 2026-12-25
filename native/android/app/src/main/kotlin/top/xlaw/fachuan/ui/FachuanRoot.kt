@@ -8,32 +8,42 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
-import org.koin.androidx.compose.koinViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.koin.compose.koinInject
 import top.xlaw.fachuan.IncomingIntent
+import top.xlaw.fachuan.core.model.OutgoingAttachment
+import top.xlaw.fachuan.core.model.SessionScope
+import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.store.IncomingRouter
 import top.xlaw.fachuan.store.SessionScopeAction
 import top.xlaw.fachuan.ui.auth.LoginScreen
 import top.xlaw.fachuan.ui.shell.ShellScreen
 import top.xlaw.fachuan.ui.theme.FachuanTheme
+import java.util.UUID
 
 /**
  * 根导航：恢复会话 → Login / Shell（Nav3 + SaveableStateHolder + ViewModelStore 两个 decorator）。
  *
  * 入站事件（深链 / 通知点击 / 分享）由 [incoming] 传入，登录后按路由执行：
- * 深链会话/新对话/Web 路径/分享文本；通知点击需通过账号归属校验。
+ * - 通知点击等待会话列表加载完成后做账号 + 会话归属校验；
+ * - 深链 `fachuan://web/...` 切到 Web Tab 并加载站内路径（不走外部浏览器）；
+ * - 分享入站读取 `shareUris`（IO 线程校验扩展名与 20MB 上限）并附加到本地草稿。
  */
 @Composable
 fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStateOf(null) }) {
     FachuanTheme {
-        val store: AppSessionStore = koinViewModel()
+        val store: AppSessionStore = koinInject()
         val state by store.state.collectAsState()
+        val context = LocalContext.current
         var restoring by remember { mutableStateOf(true) }
         val backStack = rememberNavBackStack(LoginRoute)
 
@@ -45,26 +55,76 @@ fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStat
             }
             restoring = false
         }
-        LaunchedEffect(state.user, incoming.value) {
+
+        // 认证失效或 Web 侧登出时自动回到登录页
+        LaunchedEffect(state.loggedOutByAuth) {
+            if (state.loggedOutByAuth) {
+                backStack.clear()
+                backStack.add(LoginRoute)
+            }
+        }
+
+        LaunchedEffect(state.user, state.sessionsLoaded, incoming.value) {
             val event = incoming.value ?: return@LaunchedEffect
             if (state.user == null) return@LaunchedEffect
+            // 冷启动点通知：等待会话列表加载完再做归属核验，避免空集合误拦截
+            if (event.notificationSessionId != null && !state.sessionsLoaded) return@LaunchedEffect
+
             val ownedIds = state.sessions.map { it.sessionId }.toSet()
-            val currentAccount = "acct-${state.user?.id ?: 0}"
-            val routed = IncomingRouter.route(event, currentAccount, ownedIds)
-            if (routed.draftText != null) {
-                store.newLocalDraft()
-                store.editDraft { it.copy(text = routed.draftText ?: "") }
+            val routed = IncomingRouter.route(event, state.accountId, ownedIds)
+            if (!routed.navigationAllowed) {
+                incoming.value = null
+                return@LaunchedEffect
             }
-            routed.openSessionId?.let { store.selectSession(it) }
-            when (val action = routed.scope) {
-                is SessionScopeAction.NewChat -> store.newLocalDraft()
-                is SessionScopeAction.TaskCenter -> store.refreshSessions()
-                is SessionScopeAction.Web -> store.openExternal(action.path)
-                is SessionScopeAction.Session -> store.selectSession(action.sessionId)
-                else -> Unit
+
+            if (event.share != null || event.shareUris.isNotEmpty()) {
+                store.newLocalDraft()
+                routed.draftText?.let { sharedText ->
+                    store.editDraft { it.copy(text = sharedText) }
+                }
+                var rejectedCount = 0
+                for (uri in event.shareUris) {
+                    val validated = withContext(Dispatchers.IO) { ShareIntake.validateAttachment(context, uri) }
+                    if (validated != null) {
+                        store.attachFile(
+                            OutgoingAttachment(
+                                id = UUID.randomUUID().toString(),
+                                filename = validated.filename,
+                                mime = validated.mime,
+                                data = validated.bytes,
+                            ),
+                        )
+                    } else {
+                        rejectedCount += 1
+                    }
+                }
+                if (rejectedCount > 0) {
+                    store.showNotice("已跳过 $rejectedCount 个不支持或超过 20MB 的文件")
+                }
+            } else {
+                when (val action = routed.scope) {
+                    is SessionScopeAction.NewChat -> store.newLocalDraft()
+
+                    is SessionScopeAction.TaskCenter -> store.refreshSessions()
+
+                    is SessionScopeAction.Web -> store.openWebPath(action.path)
+
+                    is SessionScopeAction.Session -> store.selectSession(action.sessionId)
+
+                    is SessionScopeAction.Case -> store.newLocalDraft(
+                        SessionScope(SessionScope.Kind.Case, action.caseId),
+                    )
+
+                    is SessionScopeAction.Contract -> store.newLocalDraft(
+                        SessionScope(SessionScope.Kind.Contract, action.contractId),
+                    )
+
+                    else -> routed.openSessionId?.let { store.selectSession(it) }
+                }
             }
             incoming.value = null
         }
+
         if (restoring) {
             top.xlaw.fachuan.ui.shell.SplashScreen()
             return@FachuanTheme
@@ -92,7 +152,6 @@ fun FachuanRoot(incoming: MutableState<IncomingIntent?> = remember { mutableStat
                             backStack.clear()
                             backStack.add(LoginRoute)
                         },
-                        initialWebPath = incoming.value?.webPath,
                     )
                 }
             },

@@ -1,27 +1,33 @@
 package top.xlaw.fachuan.di
 
+import android.app.NotificationManager
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
 import top.xlaw.fachuan.core.auth.AuthManager
 import top.xlaw.fachuan.core.auth.TokenStore
-import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.security.CryptoProvider
 import top.xlaw.fachuan.core.state.DraftStorage
 import top.xlaw.fachuan.data.AppConfig
+import top.xlaw.fachuan.data.cache.SessionCacheRepository
 import top.xlaw.fachuan.data.crypto.KeystoreCryptoProvider
 import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
+import top.xlaw.fachuan.notify.PendingNotifier
+import top.xlaw.fachuan.push.PushRegistry
 import top.xlaw.fachuan.store.AppSessionStore
 import top.xlaw.fachuan.ui.auth.LoginViewModel
+import top.xlaw.fachuan.ui.shell.ShellViewModel
 
 /**
  * Koin 根模块（REVIEW §3：AppModule / NetworkModule / DataModule / ViewModelModule 按阶段拆）。
  *
- * Phase 1 装配：配置、Room3（v2 字段级加密缓存）、Keystore 加密、TokenStore/DraftStorage（dataModule）、
- * AuthManager（单飞 refresh + epoch）、ApiClient（OkHttp + SSE）、AppSessionStore（ViewModel）。
+ * [AppSessionStore] 为进程级状态容器（不再继承 ViewModel，避免 Activity 重建触发 onCleared 取消协程作用域）；
+ * 界面输入状态（[LoginViewModel]、[ShellViewModel]）走标准 `viewModelOf`。
  */
 val appModule =
     module {
@@ -32,17 +38,34 @@ val appModule =
         single { FachuanDatabase.build(androidContext()) }
         single<RecentSessionDao> { get<FachuanDatabase>().recentSessionDao() }
         single { RecentSessionRepository(get(), get()) }
+        single {
+            val ctx = androidContext()
+            PendingNotifier(ctx, ctx.getSystemService(NotificationManager::class.java))
+        }
 
         single { AuthManager(store = get<TokenStore>(), baseUrl = get<AppConfig>().apiBaseUrl) }
         single { ApiClient(baseUrl = get<AppConfig>().apiBaseUrl, auth = get<AuthManager>()) }
 
         single {
+            val ctx = androidContext()
             AppSessionStore(
                 auth = get<AuthManager>(),
                 api = get<ApiClient>(),
                 draftStorage = get<DraftStorage>(),
+                sessionCache = get<SessionCacheRepository>(),
+                onAccountBound = { accountId -> PushRegistry.saveAccountId(ctx, accountId) },
+                onCleanupPlatformState = {
+                    PushRegistry.clear(ctx)
+                    runCatching { get<PendingNotifier>().cancelAll() }.getOrNull()
+                    runCatching {
+                        CookieManager.getInstance().removeAllCookies(null)
+                        CookieManager.getInstance().flush()
+                        WebStorage.getInstance().deleteAllData()
+                    }.getOrNull()
+                },
             )
         }
 
         viewModelOf(::LoginViewModel)
+        viewModelOf(::ShellViewModel)
     }

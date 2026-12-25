@@ -145,13 +145,18 @@ class RunRegistryTest {
     @Test
     fun deltaBufferFlushesAndResets() {
         val buf = DeltaBuffer(maxPending = 16)
-        buf.append("delta", "你好")
-        buf.append("thinking", "想")
+        assertNull(buf.append("delta", "你好"))
+        assertNull(buf.append("thinking", "想"))
         assertTrue(buf.hasPending)
         val (d, t) = buf.flush()
         assertEquals("你好", d)
         assertEquals("想", t)
         assertFalse(buf.hasPending)
-        assertNull(null)
+        // 超过 maxPending 时返回溢出内容而不是静默丢弃
+        assertNull(buf.append("delta", "0123456789"))
+        val overflow = buf.append("delta", "abcdefghij")
+        assertNotNull(overflow)
+        assertEquals("0123456789", overflow!!.first)
+        assertEquals("abcdefghij", buf.flush().first)
     }
 }

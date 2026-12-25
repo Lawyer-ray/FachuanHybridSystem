@@ -157,13 +157,12 @@ class DeltaBuffer(private val maxPending: Int = 512) {
     private val pendingDelta = StringBuilder()
     private val pendingThinking = StringBuilder()
 
-    fun append(type: String, chunk: String) {
+    /** 追加片段；超出 [maxPending] 时先把旧内容冲刷并返回给调用方消费，避免静默丢字。 */
+    fun append(type: String, chunk: String): Pair<String, String>? {
         val sb = if (type == "thinking") pendingThinking else pendingDelta
-        if (sb.length + chunk.length > maxPending) {
-            // 防无界增长：超过阈值先冲刷旧内容（由调用方 flush 时消费）
-            flush()
-        }
+        val overflow = if (sb.isNotEmpty() && sb.length + chunk.length > maxPending) flush() else null
         sb.append(chunk)
+        return overflow
     }
 
     val hasPending: Boolean get() = pendingDelta.isNotEmpty() || pendingThinking.isNotEmpty()

@@ -3,7 +3,7 @@ package top.xlaw.fachuan.core.net
 /** 统一的 API 错误（不携带响应体原文以外的东西；不记 token 与正文）。 */
 sealed class ApiError(message: String) : Exception(message) {
     /** HTTP 非 2xx（body 已截断到安全长度，调用方不要原样回显给律师）。 */
-    class Http(val status: Int, val body: String) : ApiError("HTTP $status")
+    class Http(val status: Int, val body: String, val retryAfterSeconds: Int? = null) : ApiError("HTTP $status")
 
     /** 401 且刷新后仍失败；应触发登录失效。 */
     data object Unauthorized : ApiError("unauthorized")

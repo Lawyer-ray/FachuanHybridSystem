@@ -266,6 +266,7 @@ class ApiClient(
         agents: List<AgentSpec>?,
         idempotencyKey: String?,
         onFrame: (SSEFrame) -> Unit,
+        onCall: ((okhttp3.Call) -> Unit)? = null,
     ) {
         val body = buildMessageBody(message, agents, idempotencyKey)
         var retried = false
@@ -278,8 +279,10 @@ class ApiClient(
                 .post(body.toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             var retryNeeded = false
+            val call = sseClient.newCall(request)
+            onCall?.invoke(call)
             try {
-                sseClient.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     if (response.code == 401) {
                         if (!retried) {
                             retried = true
@@ -290,7 +293,8 @@ class ApiClient(
                     }
                     if (!response.isSuccessful) {
                         val errorBody = response.body.string().take(2048)
-                        throw ApiError.Http(response.code, errorBody)
+                        val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+                        throw ApiError.Http(response.code, errorBody, retryAfter)
                     }
                     val parser = SseParser(json) { frame -> onFrame(frame) }
                     val source = response.body.source()
@@ -306,6 +310,7 @@ class ApiClient(
             } catch (e: ApiError) {
                 throw e
             } catch (e: java.io.IOException) {
+                if (call.isCanceled()) throw ApiError.Cancelled
                 throw ApiError.Transport(e)
             }
             if (retryNeeded) {
@@ -335,6 +340,10 @@ class ApiClient(
     private fun requireToken(): String {
         auth.accessToken()?.let { if (it.isNotEmpty()) return it }
         val pair = auth.currentTokens() ?: throw ApiError.Unauthorized
+        if (pair.refresh.isNotEmpty()) {
+            refreshBlocking()
+            auth.currentTokens()?.access?.takeIf { it.isNotEmpty() }?.let { return it }
+        }
         return pair.access
     }
 
@@ -424,13 +433,29 @@ class ApiClient(
             client.newCall(request).execute().use { response ->
                 val text = response.body.string()
                 if (response.code == 401) throw ApiError.Unauthorized
-                if (!response.isSuccessful) throw ApiError.Http(response.code, text.take(2048))
+                if (!response.isSuccessful) {
+                    val retryAfter = parseRetryAfterSeconds(response.header("Retry-After"))
+                    throw ApiError.Http(response.code, text.take(2048), retryAfter)
+                }
                 return text
             }
         } catch (e: ApiError) {
             throw e
         } catch (e: java.io.IOException) {
             throw ApiError.Transport(e)
+        }
+    }
+
+    private fun parseRetryAfterSeconds(header: String?): Int? {
+        val trimmed = header?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        trimmed.toIntOrNull()?.let { return it.takeIf { seconds -> seconds > 0 } }
+        return try {
+            val instant = java.time.ZonedDateTime.parse(trimmed, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant()
+            val delta = java.time.Duration.between(java.time.Instant.now(), instant).seconds
+            delta.toInt().takeIf { it > 0 }
+        } catch (_: Exception) {
+            null
         }
     }
 

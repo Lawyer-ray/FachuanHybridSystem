@@ -10,6 +10,7 @@ import android.net.http.SslError
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
@@ -37,7 +38,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,9 +57,12 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.xlaw.fachuan.BuildConfig
+import top.xlaw.fachuan.store.WebRefreshResult
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -101,6 +104,8 @@ fun FachuanWebTab(
     onDownloadReady: (DownloadEnvelope) -> Unit,
     onOpenExternal: (String) -> Unit,
     modifier: Modifier = Modifier,
+    refreshResults: Flow<WebRefreshResult> = emptyFlow(),
+    visible: Boolean = true,
 ) {
     val context = LocalContext.current
     val bridgeSupported = remember {
@@ -110,7 +115,9 @@ fun FachuanWebTab(
         WebViewCompat.getCurrentWebViewPackage(context)?.versionName.orEmpty()
     }
     if (!bridgeSupported) {
-        BridgeUnsupportedPlaceholder(webViewVersion = webViewVersion, modifier = modifier)
+        if (visible) {
+            BridgeUnsupportedPlaceholder(webViewVersion = webViewVersion, modifier = modifier)
+        }
         return
     }
 
@@ -122,16 +129,12 @@ fun FachuanWebTab(
     val currentAccessToken by rememberUpdatedState(accessToken)
     val currentRefreshToken by rememberUpdatedState(refreshToken)
 
-    val pendingRefreshIds = remember { mutableStateListOf<String>() }
     val controller = remember(allowedOrigins) {
         WebBridgeController(
             allowedOrigins = allowedOrigins,
             onTokenUpdate = { access, refresh -> currentOnTokenUpdate(access, refresh) },
             onLogout = { currentOnLogout() },
-            onRefreshRequest = { id ->
-                pendingRefreshIds.add(id)
-                currentOnRefreshRequest(id)
-            },
+            onRefreshRequest = { id -> currentOnRefreshRequest(id) },
             onDownload = { envelope -> currentOnDownloadReady(envelope) },
         )
     }
@@ -193,7 +196,23 @@ fun FachuanWebTab(
                 )
             }
             view.evaluateJavascript(tokenInjectionScript(access, refresh), null)
-            resolvePendingRefreshes(view, pendingRefreshIds, access, refresh)
+        }
+
+        // 精确按 id 结算每一次 fetch('/token/refresh')，无论成功或失败都不挂死 Promise
+        LaunchedEffect(webViewState.value, refreshResults) {
+            val view = webViewState.value ?: return@LaunchedEffect
+            refreshResults.collect { result ->
+                val ok = !result.access.isNullOrEmpty() && !result.refresh.isNullOrEmpty()
+                val payload = if (ok) {
+                    refreshResultJson(ok = true, access = result.access, refresh = result.refresh)
+                } else {
+                    refreshResultJson(ok = false, error = result.error ?: "refresh failed")
+                }
+                view.evaluateJavascript(
+                    "window.__fachuanNativeRefreshResolve(${jsStringLiteral(result.id)}, $payload)",
+                    null,
+                )
+            }
         }
 
         AndroidView(
@@ -261,6 +280,7 @@ fun FachuanWebTab(
             },
             modifier = modifier.fillMaxSize(),
             update = { webView ->
+                webView.visibility = if (visible) View.VISIBLE else View.GONE
                 if (tabHolder.requestedUrl != webUrl) {
                     tabHolder.requestedUrl = webUrl
                     lastUrl.value = webUrl
@@ -414,29 +434,6 @@ private fun replaceDocumentStartScript(
     }
     tabHolder.scriptAccess = access
     tabHolder.scriptRefresh = refresh
-}
-
-private fun resolvePendingRefreshes(
-    webView: WebView,
-    pendingRefreshIds: MutableList<String>,
-    access: String,
-    refresh: String,
-) {
-    if (pendingRefreshIds.isEmpty()) return
-    val ids = pendingRefreshIds.toList()
-    pendingRefreshIds.clear()
-    val ok = access.isNotEmpty() && refresh.isNotEmpty()
-    val payload = if (ok) {
-        refreshResultJson(ok = true, access = access, refresh = refresh)
-    } else {
-        refreshResultJson(ok = false, error = "refresh failed")
-    }
-    for (id in ids) {
-        webView.evaluateJavascript(
-            "window.__fachuanNativeRefreshResolve(${jsStringLiteral(id)}, $payload)",
-            null,
-        )
-    }
 }
 
 private class FachuanWebViewClient(

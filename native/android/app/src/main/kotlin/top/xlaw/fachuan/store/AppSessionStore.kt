@@ -1,37 +1,46 @@
 package top.xlaw.fachuan.store
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Call
 import top.xlaw.fachuan.core.auth.AuthManager
-import top.xlaw.fachuan.core.model.AgentHistoryMessage
 import top.xlaw.fachuan.core.model.AgentSession
 import top.xlaw.fachuan.core.model.AgentSpec
 import top.xlaw.fachuan.core.model.AgentStreamEvent
+import top.xlaw.fachuan.core.model.AttachmentReceipt
 import top.xlaw.fachuan.core.model.BackendOption
 import top.xlaw.fachuan.core.model.ChatRole
 import top.xlaw.fachuan.core.model.ComposerDraft
 import top.xlaw.fachuan.core.model.ContextUsage
 import top.xlaw.fachuan.core.model.CopilotMessage
-import top.xlaw.fachuan.core.model.DraftAttachment
 import top.xlaw.fachuan.core.model.DraftKey
+import top.xlaw.fachuan.core.model.LawyerUser
 import top.xlaw.fachuan.core.model.OutgoingAttachment
 import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
+import top.xlaw.fachuan.core.model.RegisterResponse
 import top.xlaw.fachuan.core.model.SSEFrame
+import top.xlaw.fachuan.core.model.ScopeOption
 import top.xlaw.fachuan.core.model.SendMode
+import top.xlaw.fachuan.core.model.SendSnapshot
 import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.security.AccountNamespace
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
 import top.xlaw.fachuan.core.state.PendingIndex
@@ -41,20 +50,28 @@ import top.xlaw.fachuan.core.state.SessionRun
 import top.xlaw.fachuan.core.stream.OutgoingBuilder
 import top.xlaw.fachuan.core.stream.StreamAccumulator
 import top.xlaw.fachuan.core.stream.Transcript
+import top.xlaw.fachuan.data.cache.SessionCacheRepository
+import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import java.util.UUID
 
-/** 界面状态（单一不可变快照；ViewModel 暴露 StateFlow）。 */
+/** 界面状态（单一不可变快照）。 */
 data class BotUiState(
-    val user: top.xlaw.fachuan.core.model.LawyerUser? = null,
+    val user: LawyerUser? = null,
+    val accountId: String? = null,
     val sessions: List<AgentSession> = emptyList(),
+    val sessionsLoaded: Boolean = false,
     val currentSessionId: String? = null,
     val messages: List<CopilotMessage> = emptyList(),
+    val hasMoreHistory: Boolean = false,
+    val loadingMoreHistory: Boolean = false,
     val approvals: List<PendingApproval> = emptyList(),
     val questions: List<PendingQuestion> = emptyList(),
     val streaming: Boolean = false,
     val errorMessage: String? = null,
+    val statusNotice: String? = null,
     val contextUsage: ContextUsage? = null,
     val backends: List<BackendOption> = emptyList(),
+    val scopeOptions: List<ScopeOption> = emptyList(),
     val selectedBackend: String? = null,
     val selectedModel: String? = null,
     val selectedThinkingLevel: String = "",
@@ -63,42 +80,55 @@ data class BotUiState(
     val lastEventId: Long = 0,
     val loading: Boolean = false,
     val offline: Boolean = false,
-    val webRefreshResult: WebRefreshResult? = null,
-    val lastDownloadName: String? = null,
+    val tokenVersion: Long = 0,
+    val pendingDownload: DownloadEnvelope? = null,
+    val pendingWebPath: String? = null,
     val pendingExternalUrl: String? = null,
+    val loggedOutByAuth: Boolean = false,
 )
 
-/** Web 桥刷新结果（由 Shell 的 LaunchedEffect 消费后回填 `__fachuanNativeRefreshResolve`）。 */
+/** Web 桥刷新结果（通过 SharedFlow 精确回传给对应 request id，成功和失败都不会挂死）。 */
 data class WebRefreshResult(val id: String, val access: String?, val refresh: String?, val error: String?)
 
 /**
- * Android 端唯一业务 Store（对齐 Apple `CopilotStore` 的核心子集，lanes §5）。
+ * Android 端唯一业务 Store（进程级单例；不继承 ViewModel，避免 Activity 重建触发 onCleared 误杀协程）。
  *
  * 职责：
- * - 会话列表/选择/新建/重命名/删除/历史分页
- * - 发送四件套：validate → 冻结 SendSnapshot → DraftBook.stage → 懒惰建会话 → 上传附件 → SSE → 逐栏 done
- * - 审批/提问/评分/中止/对账
- * - 草稿按账号命名空间隔离（Keystore 加密文件）
+ * - 会话列表/选择/新建/重命名/删除/历史分页 + Room3 字段级加密缓存兜底
+ * - 发送四件套：validate → 冻结 SendSnapshot → DraftBook.stage → 懒惰建会话(同步更新 key) → 上传附件 → SSE → 逐栏 done
+ * - 审批/提问/评分/中止(含取消 OkHttp Call + 只读对账)
+ * - 草稿按 AccountNamespace 隔离，退登全链路清理
  */
 class AppSessionStore(
     private val auth: AuthManager,
     private val api: ApiClient,
     private val draftStorage: DraftStorage,
+    private val sessionCache: SessionCacheRepository? = null,
     private val pendingIndex: PendingIndex = PendingIndex(),
     private val runRegistry: RunRegistry = RunRegistry(maxConcurrent = 1),
-) : ViewModel() {
+    private val onAccountBound: ((String) -> Unit)? = null,
+    private val onCleanupPlatformState: (() -> Unit)? = null,
+) {
+    private val storeScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val runLock = Any()
 
     private val _state = MutableStateFlow(BotUiState())
     val state: StateFlow<BotUiState> = _state.asStateFlow()
 
+    private val _webRefreshEvents = MutableSharedFlow<WebRefreshResult>(extraBufferCapacity = 16)
+    val webRefreshEvents: SharedFlow<WebRefreshResult> = _webRefreshEvents.asSharedFlow()
+
     private var draftBook: DraftBook? = null
     private var currentRun: SessionRun? = null
 
-    // ── 登录 / 会话恢复 ─────────────────────────────────────────────────
+    @Volatile
+    private var activeSseCall: Call? = null
+    private var activeSendJob: Job? = null
+
+    // ── 登录 / 注册 / 会话恢复 ───────────────────────────────────────────
 
     suspend fun restoreSession(): Boolean {
-        val user = auth.restoreSession()
-        if (user == null) return false
+        val user = auth.restoreSession() ?: return false
         bindAccount(user)
         return true
     }
@@ -113,55 +143,116 @@ class AppSessionStore(
         friendlyError(e)
     }
 
-    private fun bindAccount(user: top.xlaw.fachuan.core.model.LawyerUser) {
-        val accountId = "acct-${user.id ?: 0}"
+    suspend fun register(
+        username: String,
+        password: String,
+        realName: String? = null,
+        phone: String? = null,
+    ): Result<RegisterResponse> = try {
+        Result.success(auth.register(username, password, realName, phone))
+    } catch (e: ApiError) {
+        Result.failure(IllegalStateException(friendlyError(e), e))
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    private fun bindAccount(user: LawyerUser) {
+        val rawIdentity = user.id?.toString() ?: "u:${user.username}"
+        val accountId = AccountNamespace.fromAccountId(rawIdentity).value
         draftBook = DraftBook(accountId, draftStorage)
+        onAccountBound?.invoke(accountId)
         _state.update {
-            it.copy(user = user, draft = draftBook?.current, scope = SessionScope.chat)
+            it.copy(
+                user = user,
+                accountId = accountId,
+                draft = draftBook?.current,
+                scope = SessionScope.chat,
+                loggedOutByAuth = false,
+                tokenVersion = it.tokenVersion + 1,
+            )
         }
     }
 
     fun logout() {
-        viewModelScope.launch {
+        val accountToWipe = _state.value.accountId
+        activeSseCall?.cancel()
+        activeSseCall = null
+        activeSendJob?.cancel()
+        activeSendJob = null
+        storeScope.launch {
             try {
                 auth.logout()
             } finally {
                 draftBook?.invalidate()
                 draftBook = null
+                if (!accountToWipe.isNullOrBlank()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { draftStorage.wipe(accountToWipe) }
+                    }
+                }
+                withContext(Dispatchers.IO) {
+                    runCatching { sessionCache?.clearAll() }
+                }
+                onCleanupPlatformState?.invoke()
                 pendingIndex.clear()
-                runRegistry.clear()
-                currentRun = null
+                synchronized(runLock) {
+                    runRegistry.clear()
+                    currentRun = null
+                }
                 _state.value = BotUiState()
             }
         }
     }
 
-    // ── 会话列表 / 选择 / CRUD ─────────────────────────────────────────
+    // ── 会话列表 / 选择 / CRUD / 缓存 ───────────────────────────────────
 
     fun refreshSessions() {
-        viewModelScope.launch {
+        storeScope.launch {
             _state.update { it.copy(loading = true) }
+            // 冷启动先读加密缓存秒开（仅在当前列表为空时）
+            if (_state.value.sessions.isEmpty() && sessionCache != null) {
+                val cached = withContext(Dispatchers.IO) { runCatching { sessionCache.loadSessions() }.getOrNull() }
+                if (!cached.isNullOrEmpty()) {
+                    _state.update { s -> if (s.sessions.isEmpty()) s.copy(sessions = cached) else s }
+                }
+            }
             try {
                 val sessions = withContext(Dispatchers.IO) { api.listSessions() }
-                _state.update { it.copy(sessions = sessions, loading = false, offline = false) }
-            } catch (e: Exception) {
-                _state.update { it.copy(loading = false, offline = true, errorMessage = null) }
+                withContext(Dispatchers.IO) { runCatching { sessionCache?.saveSessions(sessions) } }
+                _state.update {
+                    it.copy(sessions = sessions, sessionsLoaded = true, loading = false, offline = false)
+                }
+            } catch (_: ApiError.Unauthorized) {
+                _state.update { it.copy(loading = false, errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
+            } catch (_: Exception) {
+                _state.update { it.copy(loading = false, sessionsLoaded = true, offline = true) }
+            }
+        }
+    }
+
+    fun loadScopeOptions() {
+        storeScope.launch {
+            try {
+                val options = withContext(Dispatchers.IO) { api.fetchScopeOptions() }
+                _state.update { it.copy(scopeOptions = options) }
+            } catch (_: Exception) {
             }
         }
     }
 
     fun selectSession(sessionId: String) {
-        viewModelScope.launch {
+        storeScope.launch {
             val session = _state.value.sessions.firstOrNull { it.sessionId == sessionId }
             val scope =
                 SessionScope.fromOrigin(session?.origin, session?.caseId, session?.contractId, session?.scopeName)
                     ?: SessionScope.chat
-            draftBook?.select(DraftKey.session(draftBookAccount(), sessionId, scope), scope)
+            draftBook?.select(DraftKey.session(bookAccount(), sessionId, scope), scope)
             _state.update {
                 it.copy(
                     currentSessionId = sessionId,
                     scope = scope,
                     messages = emptyList(),
+                    hasMoreHistory = false,
                     approvals = emptyList(),
                     questions = emptyList(),
                     errorMessage = null,
@@ -173,16 +264,63 @@ class AppSessionStore(
     }
 
     private fun loadHistory(sessionId: String) {
-        viewModelScope.launch {
+        storeScope.launch {
+            if (sessionCache != null) {
+                val cachedRows = withContext(Dispatchers.IO) {
+                    runCatching { sessionCache.loadHistory(sessionId) }.getOrNull()
+                }
+                if (!cachedRows.isNullOrEmpty() && _state.value.currentSessionId == sessionId) {
+                    _state.update { it.copy(messages = Transcript.historyToMessages(cachedRows)) }
+                }
+            }
             try {
-                val rows = withContext(Dispatchers.IO) { api.fetchHistory(sessionId) }
-                val messages = Transcript.historyToMessages(rows)
-                _state.update { it.copy(messages = messages) }
-                refreshPending()
+                val rows = withContext(Dispatchers.IO) { api.fetchHistory(sessionId, limit = HISTORY_PAGE_SIZE) }
+                withContext(Dispatchers.IO) { runCatching { sessionCache?.saveHistory(sessionId, rows) } }
+                if (_state.value.currentSessionId == sessionId) {
+                    val messages = Transcript.historyToMessages(rows)
+                    _state.update {
+                        it.copy(
+                            messages = messages,
+                            hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
+                            offline = false,
+                        )
+                    }
+                    refreshPending()
+                    refreshStats()
+                }
             } catch (_: ApiError.Unauthorized) {
-                _state.update { it.copy(errorMessage = "登录已失效，请重新登录") }
+                _state.update { it.copy(errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
             } catch (_: Exception) {
-                _state.update { it.copy(errorMessage = null) }
+                _state.update { it.copy(offline = true) }
+            }
+        }
+    }
+
+    fun loadMoreHistory() {
+        val current = _state.value
+        val sessionId = current.currentSessionId ?: return
+        if (!current.hasMoreHistory || current.loadingMoreHistory) return
+        val oldestServerId = current.messages.firstOrNull { it.serverId != null }?.serverId ?: return
+        storeScope.launch {
+            _state.update { it.copy(loadingMoreHistory = true) }
+            try {
+                val olderRows = withContext(Dispatchers.IO) {
+                    api.fetchHistory(sessionId, limit = HISTORY_PAGE_SIZE, beforeId = oldestServerId)
+                }
+                withContext(Dispatchers.IO) { runCatching { sessionCache?.saveHistory(sessionId, olderRows) } }
+                val olderMessages = Transcript.historyToMessages(olderRows)
+                _state.update { s ->
+                    if (s.currentSessionId != sessionId) return@update s.copy(loadingMoreHistory = false)
+                    val existingIds = s.messages.map { it.id }.toSet()
+                    val prepended = olderMessages.filterNot { it.id in existingIds }
+                    s.copy(
+                        messages = prepended + s.messages,
+                        hasMoreHistory = olderRows.size >= HISTORY_PAGE_SIZE,
+                        loadingMoreHistory = false,
+                    )
+                }
+            } catch (_: Exception) {
+                _state.update { it.copy(loadingMoreHistory = false) }
             }
         }
     }
@@ -196,8 +334,10 @@ class AppSessionStore(
                 currentSessionId = null,
                 scope = scope,
                 messages = emptyList(),
+                hasMoreHistory = false,
                 approvals = emptyList(),
                 questions = emptyList(),
+                contextUsage = null,
                 errorMessage = null,
                 draft = book.current,
             )
@@ -205,9 +345,11 @@ class AppSessionStore(
     }
 
     fun renameSession(sessionId: String, title: String) {
-        viewModelScope.launch {
+        val cleaned = title.trim()
+        if (cleaned.isEmpty()) return
+        storeScope.launch {
             try {
-                val updated = withContext(Dispatchers.IO) { api.renameSession(sessionId, title) }
+                val updated = withContext(Dispatchers.IO) { api.renameSession(sessionId, cleaned) }
                 _state.update { s ->
                     s.copy(sessions = s.sessions.map { if (it.sessionId == sessionId) updated else it })
                 }
@@ -218,7 +360,7 @@ class AppSessionStore(
     }
 
     fun deleteSession(sessionId: String) {
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 withContext(Dispatchers.IO) { api.deleteSession(sessionId) }
                 draftBook?.discardSession(sessionId)
@@ -228,6 +370,7 @@ class AppSessionStore(
                         sessions = next,
                         currentSessionId = if (s.currentSessionId == sessionId) null else s.currentSessionId,
                         messages = if (s.currentSessionId == sessionId) emptyList() else s.messages,
+                        draft = draftBook?.current,
                     )
                 }
             } catch (e: Exception) {
@@ -253,20 +396,30 @@ class AppSessionStore(
         }
     }
 
-    fun send() {
-        val book = draftBook ?: return
+    fun removeAttachment(attachmentId: String) {
+        editDraft { draft ->
+            draft.copy(attachments = draft.attachments.filterNot { it.id == attachmentId })
+        }
+    }
+
+    /**
+     * 触发发送四件套。仅当校验通过并进入 outbox 后返回 `true`（调用方据此决定是否清空输入栏，
+     * 校验失败必须返回 `false` 保留原稿）。
+     */
+    fun send(): Boolean {
+        val book = draftBook ?: return false
         val state = _state.value
-        if (state.streaming) return
+        if (state.streaming) return false
         val scope = state.scope
         val draft = book.current
         try {
             OutgoingBuilder.validate(draft, SendMode.Message, scope)
         } catch (e: IllegalArgumentException) {
             _state.update { it.copy(errorMessage = e.message ?: "请输入消息") }
-            return
+            return false
         } catch (e: OutgoingBuilder.ValidationException) {
             _state.update { it.copy(errorMessage = e.message) }
-            return
+            return false
         }
 
         val agents: List<AgentSpec> = state.selectedAgents()
@@ -289,7 +442,9 @@ class AppSessionStore(
         run.phase = RunPhase.Creating
         val lane = if (run.multi) run.agents.first().kind else ""
         run.bubbles[lane] = bubbleId
-        currentRun = run
+        synchronized(runLock) {
+            currentRun = run
+        }
 
         _state.update {
             it.copy(
@@ -299,24 +454,34 @@ class AppSessionStore(
                 draft = book.current,
             )
         }
-        // 发送后编辑区已经是 new 空稿
-        viewModelScope.launch { executeSend(book, snapshot, run, bubbleId) }
+        activeSendJob = storeScope.launch { executeSend(book, snapshot, run, bubbleId) }
+        return true
     }
 
     private suspend fun executeSend(
         book: DraftBook,
-        snapshot: top.xlaw.fachuan.core.model.SendSnapshot,
+        initialSnapshot: SendSnapshot,
         run: SessionRun,
         bubbleId: String,
     ) {
-        val state = _state.value
+        var activeSnapshot = initialSnapshot
+        var activeSessionId: String? = _state.value.currentSessionId
         try {
-            val sessionId = state.currentSessionId ?: createSessionForDraft(book, snapshot)
-            runRegistry.begin(sessionId, run)
-            run.phase = RunPhase.Uploading
+            val sessionId = if (activeSessionId != null) {
+                activeSessionId
+            } else {
+                val (createdId, boundSnapshot) = createSessionForDraft(book, initialSnapshot)
+                activeSnapshot = boundSnapshot
+                activeSessionId = createdId
+                createdId
+            }
+            synchronized(runLock) {
+                runRegistry.begin(sessionId, run)
+                run.phase = RunPhase.Uploading
+            }
 
-            val receipts = HashMap<String, top.xlaw.fachuan.core.model.AttachmentReceipt>()
-            for (file in snapshot.draft.attachments) {
+            val receipts = HashMap<String, AttachmentReceipt>()
+            for (file in activeSnapshot.draft.attachments) {
                 val data = file.data ?: throw IllegalStateException("附件需重新选择：${file.filename}")
                 val receipt = withContext(Dispatchers.IO) {
                     api.uploadAttachment(sessionId, file.filename, file.mime, data)
@@ -324,12 +489,10 @@ class AppSessionStore(
                 receipts[file.id] = receipt
             }
 
-            run.phase = RunPhase.Submitting
-            val body = OutgoingBuilder.message(snapshot, receipts)
-            val agents = snapshot.agents
-            val idempotencyKey = snapshot.idempotencyKey
-            val updated = _state.value.copy(currentSessionId = sessionId)
-            _state.update { it }
+            synchronized(runLock) { run.phase = RunPhase.Submitting }
+            val body = OutgoingBuilder.message(activeSnapshot, receipts)
+            val agents = activeSnapshot.agents
+            val idempotencyKey = activeSnapshot.idempotencyKey
 
             withContext(Dispatchers.IO) {
                 api.sendMessage(
@@ -338,68 +501,76 @@ class AppSessionStore(
                     agents = agents,
                     idempotencyKey = idempotencyKey,
                     onFrame = { frame -> onSseFrame(sessionId, run, bubbleId, frame) },
+                    onCall = { call -> activeSseCall = call },
                 )
             }
             // 流正常 EOF 不是证明：只有 accept 过的 done 才算确认
-            runRegistry.release(sessionId, run)
-            finalizeRun(book, snapshot, run, sessionId)
-        } catch (e: ApiError.Cancelled) {
-            book.hold(snapshot.id)
-            markStreamingFailed(run, bubbleId, "已取消")
-        } catch (e: ApiError.Unauthorized) {
-            book.hold(snapshot.id)
+            finalizeRun(book, activeSnapshot, run, sessionId)
+        } catch (_: ApiError.Cancelled) {
+            book.hold(activeSnapshot.id)
+            markStreamingStopped(run, bubbleId)
+            activeSessionId?.let { reconcile(it, run.lastEventId) }
+        } catch (_: ApiError.Unauthorized) {
+            book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, "登录已失效，请重新登录")
+            _state.update { it.copy(loggedOutByAuth = true) }
         } catch (e: ApiError) {
-            book.hold(snapshot.id)
+            book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, friendlyError(e))
+            activeSessionId?.let { reconcile(it, run.lastEventId) }
         } catch (e: Exception) {
-            book.hold(snapshot.id)
+            book.hold(activeSnapshot.id)
             markStreamingFailed(run, bubbleId, e.message ?: "发送失败")
         } finally {
-            val sid = _state.value.currentSessionId
-            if (sid != null) runRegistry.release(sid, run)
-            currentRun = null
+            activeSseCall = null
+            activeSendJob = null
+            synchronized(runLock) {
+                if (activeSessionId != null) runRegistry.release(activeSessionId, run)
+                if (currentRun === run) currentRun = null
+            }
             _state.update { it.copy(streaming = false) }
         }
     }
 
-    private suspend fun createSessionForDraft(
-        book: DraftBook,
-        snapshot: top.xlaw.fachuan.core.model.SendSnapshot,
-    ): String {
+    private suspend fun createSessionForDraft(book: DraftBook, snapshot: SendSnapshot): Pair<String, SendSnapshot> {
         val session = try {
             withContext(Dispatchers.IO) {
                 api.createSession(
                     title = snapshot.text.take(30),
-                    agentKind =
-                    snapshot.agents.firstOrNull()?.kind ?: "pi",
+                    agentKind = snapshot.agents.firstOrNull()?.kind ?: "pi",
                     scope = snapshot.scope,
                 )
             }
         } catch (e: ApiError) {
             // 建会话响应丢失不自动认领、不自动重发：creationUnknown → 刷新列表让用户核对
-            runRegistry.clear()
+            synchronized(runLock) { runRegistry.clear() }
+            refreshSessions()
             throw e
         }
         val localKey = snapshot.draft.key
         val realKey = book.bindLocal(localKey, session.sessionId, snapshot.scope, snapshot.id)
+        val updatedSnapshot = if (realKey != null) {
+            snapshot.copy(
+                draft = snapshot.draft.copy(key = realKey),
+                intent = snapshot.intent.copy(owner = snapshot.intent.owner.copy(key = realKey)),
+            )
+        } else {
+            snapshot
+        }
         _state.update { s ->
             s.copy(
                 sessions = listOf(session) + s.sessions.filterNot { it.sessionId == session.sessionId },
                 currentSessionId = session.sessionId,
+                draft = book.current,
             )
         }
-        if (realKey == null) {
-            // 绑定失败（例如已被其它操作接管）：直接用真实 sessionId 继续发送
-        }
-        return session.sessionId
+        return session.sessionId to updatedSnapshot
     }
 
     private fun onSseFrame(sessionId: String, run: SessionRun, bubbleId: String, frame: SSEFrame) {
         val event: AgentStreamEvent = frame.event
         val doneMessageId = event.messageId
         if (event.type == "done" && doneMessageId != null && doneMessageId <= 0) {
-            // message_id <= 0 视为无
             consume(sessionId, run, bubbleId, event.copy(messageId = null), frame.id)
             return
         }
@@ -407,66 +578,81 @@ class AppSessionStore(
     }
 
     private fun consume(sessionId: String, run: SessionRun, bubbleId: String, event: AgentStreamEvent, cursor: Long?) {
-        if (!run.accept(event, cursor, replay = false)) return
-        val state = _state.value
-        if (event.type == "approval_request") {
-            val id = event.approvalId
-            if (id != null && pendingIndex.isHandled(sessionId, "approval", id)) return
-        }
-        if (event.type == "question_request") {
-            val id = event.questionId
-            if (id != null && pendingIndex.isHandled(sessionId, "question", id)) return
-        }
-        if (event.type == "error") {
-            run.recordError(event.code, StreamAccumulator.retryAfterSeconds(event))
-        }
-        val applied = StreamAccumulator.applyBound(
-            event = event,
-            bubbleId = bubbleId,
-            messages = state.messages,
-            approvals = state.approvals,
-            questions = state.questions,
-        )
-        var newUsage = state.contextUsage
-        if (event.type == "done") {
-            val reason = event.finishReason ?: "ok"
-            val mid = event.messageId
-            if (mid != null && (reason == "ok" || reason == "degraded") && !run.failed.contains("")) {
-                run.confirmed[""] = mid
-                run.phase = if (reason == "degraded") RunPhase.Degraded else RunPhase.Completed
-            } else {
-                run.failed.add("")
-                run.phase = if (reason == "error") RunPhase.Failed else run.phase
+        val lastEventId: Long
+        synchronized(runLock) {
+            if (!run.accept(event, cursor, replay = false)) return
+            if (event.type == "approval_request") {
+                val id = event.approvalId
+                if (id != null && pendingIndex.isHandled(sessionId, "approval", id)) return
             }
-            if (event.contextUsedTokens != null || event.contextTotalTokens != null) {
-                newUsage = ContextUsage(
+            if (event.type == "question_request") {
+                val id = event.questionId
+                if (id != null && pendingIndex.isHandled(sessionId, "question", id)) return
+            }
+            val lane = if (run.multi) event.agent.orEmpty() else ""
+            if (event.type == "error") {
+                run.recordError(event.code, StreamAccumulator.retryAfterSeconds(event))
+                run.failed.add(lane)
+            }
+            if (event.type == "done") {
+                run.closed.add(lane)
+                val reason = event.finishReason ?: "ok"
+                val mid = event.messageId
+                if (mid != null && (reason == "ok" || reason == "degraded") && !run.failed.contains(lane)) {
+                    run.confirmed[lane] = mid
+                    run.phase = if (reason == "degraded") RunPhase.Degraded else RunPhase.Completed
+                } else {
+                    run.failed.add(lane)
+                    run.phase = if (reason == "error") RunPhase.Failed else run.phase
+                }
+            }
+            lastEventId = run.lastEventId
+        }
+
+        // 在 _state.update 原子块内做纯函数归并，绝不覆盖主线程并发的审批/提问变更
+        _state.update { state ->
+            val applied = StreamAccumulator.applyBound(
+                event = event,
+                bubbleId = bubbleId,
+                messages = state.messages,
+                approvals = state.approvals,
+                questions = state.questions,
+            )
+            val newUsage = if (event.type == "done" &&
+                (event.contextUsedTokens != null || event.contextTotalTokens != null)
+            ) {
+                ContextUsage(
                     used = event.contextUsedTokens ?: state.contextUsage?.used,
                     total = event.contextTotalTokens ?: state.contextUsage?.total,
                 )
+            } else {
+                state.contextUsage
             }
-        }
-        if (event.type == "error") {
-            run.failed.add("")
-        }
-        _state.update {
-            it.copy(
+            state.copy(
                 messages = applied.messages,
                 approvals = applied.approvals,
                 questions = applied.questions,
-                lastEventId = run.lastEventId,
+                lastEventId = lastEventId,
                 contextUsage = newUsage,
-                errorMessage = if (event.type == "error") errorText(event) ?: it.errorMessage else it.errorMessage,
+                errorMessage = if (event.type ==
+                    "error"
+                ) {
+                    errorText(event) ?: state.errorMessage
+                } else {
+                    state.errorMessage
+                },
             )
         }
     }
 
-    private fun finalizeRun(
-        book: DraftBook,
-        snapshot: top.xlaw.fachuan.core.model.SendSnapshot,
-        run: SessionRun,
-        sessionId: String,
-    ) {
-        val confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
+    private fun finalizeRun(book: DraftBook, snapshot: SendSnapshot, run: SessionRun, sessionId: String) {
+        val confirmed: Boolean
+        val needsSync: Boolean
+        synchronized(runLock) {
+            confirmed = run.confirmed.isNotEmpty() && run.failed.isEmpty()
+            needsSync = !confirmed && (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting)
+            if (needsSync) run.phase = RunPhase.NeedsSync
+        }
         if (confirmed) {
             book.finish(snapshot, confirmed = true)
             _state.update { s ->
@@ -483,14 +669,12 @@ class AppSessionStore(
             }
         } else {
             book.hold(snapshot.id)
-            _state.update { it.copy(streaming = false) }
-            // 未确认：标记 streaming=false 但保留占位，供用户核对
             _state.update { s ->
                 s.copy(
+                    streaming = false,
+                    errorMessage = if (needsSync) "本轮未确认完成，正在核对结果" else s.errorMessage,
                     messages = s.messages.map { msg ->
-                        if (msg.id == run.bubbles.values.firstOrNull() &&
-                            msg.streaming
-                        ) {
+                        if (msg.id == run.bubbles.values.firstOrNull() && msg.streaming) {
                             msg.copy(streaming = false)
                         } else {
                             msg
@@ -498,17 +682,27 @@ class AppSessionStore(
                     },
                 )
             }
-            if (run.phase == RunPhase.Streaming || run.phase == RunPhase.Submitting) {
-                run.phase = RunPhase.NeedsSync
-                _state.update { it.copy(errorMessage = "本轮未确认完成，请核对结果") }
+            if (needsSync) {
+                reconcile(sessionId, run.lastEventId)
             }
         }
-        // 刷新会话列表（新会话标题/更新时间）
         refreshSessions()
     }
 
+    private fun markStreamingStopped(run: SessionRun, bubbleId: String) {
+        synchronized(runLock) { run.phase = RunPhase.Cancelled }
+        _state.update { s ->
+            s.copy(
+                streaming = false,
+                messages = s.messages.map { msg ->
+                    if (msg.id == bubbleId) msg.copy(streaming = false) else msg
+                },
+            )
+        }
+    }
+
     private fun markStreamingFailed(run: SessionRun, bubbleId: String, message: String) {
-        run.phase = RunPhase.Failed
+        synchronized(runLock) { run.phase = RunPhase.Failed }
         _state.update { s ->
             s.copy(
                 streaming = false,
@@ -520,33 +714,61 @@ class AppSessionStore(
         }
     }
 
-    // ── 停止 ───────────────────────────────────────────────────────────
+    // ── 停止与只读对账（CONTRACT §3 不变量 8） ────────────────────────────
 
     fun stop() {
         val sessionId = _state.value.currentSessionId ?: return
-        val run = runRegistry.get(sessionId) ?: currentRun ?: return
-        run.phase = RunPhase.Stopping
-        viewModelScope.launch {
+        val run = synchronized(runLock) { runRegistry.get(sessionId) ?: currentRun } ?: return
+        synchronized(runLock) { run.phase = RunPhase.Stopping }
+        storeScope.launch {
             try {
                 withContext(Dispatchers.IO) { api.abort(sessionId) }
-                run.phase = RunPhase.Reconciling
+                synchronized(runLock) { run.phase = RunPhase.Reconciling }
             } catch (e: ApiError.Http) {
-                // 409 = 当前无运行中对话，按已结束处理并查历史
-                if (e.status == 409) run.phase = RunPhase.Reconciling else run.phase = RunPhase.StopUnknown
+                synchronized(runLock) {
+                    run.phase = if (e.status == 409) RunPhase.Reconciling else RunPhase.StopUnknown
+                }
             } catch (_: Exception) {
-                run.phase = RunPhase.StopUnknown
+                synchronized(runLock) { run.phase = RunPhase.StopUnknown }
+            } finally {
+                activeSseCall?.cancel()
+                reconcile(sessionId, run.lastEventId)
             }
         }
     }
 
-    // ── 审批 / 提问 / 评分 / 待办补拉 ────────────────────────────────
+    /** 只读对账：replay 控制帧 + 历史拉取 + 待办补拉 + 上下文水位。 */
+    fun reconcile(sessionId: String, lastEventId: Long = _state.value.lastEventId) {
+        storeScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    runCatching { api.replayEvents(sessionId, lastEventId) }
+                }
+                val rows = withContext(Dispatchers.IO) { api.fetchHistory(sessionId, limit = HISTORY_PAGE_SIZE) }
+                withContext(Dispatchers.IO) { runCatching { sessionCache?.saveHistory(sessionId, rows) } }
+                if (_state.value.currentSessionId == sessionId) {
+                    _state.update {
+                        it.copy(
+                            messages = Transcript.historyToMessages(rows),
+                            hasMoreHistory = rows.size >= HISTORY_PAGE_SIZE,
+                        )
+                    }
+                    refreshPending()
+                    refreshStats()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ── 审批 / 提问 / 评分 / 待办补拉 ───────────────────────────────────
 
     fun decideApproval(approvalId: String, approved: Boolean, reason: String = "") {
         val sessionId = _state.value.currentSessionId
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 withContext(Dispatchers.IO) { api.decideApproval(approvalId, approved, reason) }
-                pendingIndex.markHandled(sessionId, "approval", approvalId)
+                synchronized(runLock) { pendingIndex.markHandled(sessionId, "approval", approvalId) }
                 _state.update { s -> s.copy(approvals = s.approvals.filterNot { it.approvalId == approvalId }) }
             } catch (e: Exception) {
                 _state.update { it.copy(errorMessage = friendlyError(e)) }
@@ -556,10 +778,10 @@ class AppSessionStore(
 
     fun answerQuestion(questionId: String, answers: List<QuestionAnswerItem>, skipped: Boolean = false) {
         val sessionId = _state.value.currentSessionId
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 withContext(Dispatchers.IO) { api.answerQuestion(questionId, answers, skipped) }
-                pendingIndex.markHandled(sessionId, "question", questionId)
+                synchronized(runLock) { pendingIndex.markHandled(sessionId, "question", questionId) }
                 _state.update { s -> s.copy(questions = s.questions.filterNot { it.questionId == questionId }) }
             } catch (e: Exception) {
                 _state.update { it.copy(errorMessage = friendlyError(e)) }
@@ -568,11 +790,22 @@ class AppSessionStore(
     }
 
     fun rateMessage(messageId: Int, rating: String) {
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 withContext(Dispatchers.IO) { api.rateMessage(messageId, rating) }
+                val storedRating = rating.takeIf { it == "up" || it == "down" }
                 _state.update { s ->
-                    s.copy(messages = s.messages.map { if (it.serverId == messageId) it.copy(rating = rating) else it })
+                    s.copy(
+                        messages = s.messages.map {
+                            if (it.serverId ==
+                                messageId
+                            ) {
+                                it.copy(rating = storedRating)
+                            } else {
+                                it
+                            }
+                        },
+                    )
                 }
             } catch (_: Exception) {
             }
@@ -581,18 +814,21 @@ class AppSessionStore(
 
     fun refreshPending() {
         val sessionId = _state.value.currentSessionId ?: return
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 val (approvals, questions) = withContext(Dispatchers.IO) {
                     api.pendingApprovals() to api.pendingQuestions()
                 }
-                // 按 (account, session, type, itemID) 去重 + 墓碑过滤
                 val freshApprovals = approvals
                     .filter { it.sessionId.isNullOrEmpty() || it.sessionId == sessionId }
-                    .filterNot { pendingIndex.isHandled(sessionId, "approval", it.approvalId) }
+                    .filterNot {
+                        synchronized(runLock) { pendingIndex.isHandled(sessionId, "approval", it.approvalId) }
+                    }
                 val freshQuestions = questions
                     .filter { it.sessionId.isEmpty() || it.sessionId == sessionId }
-                    .filterNot { pendingIndex.isHandled(sessionId, "question", it.questionId) }
+                    .filterNot {
+                        synchronized(runLock) { pendingIndex.isHandled(sessionId, "question", it.questionId) }
+                    }
                 _state.update { s ->
                     val existingA = s.approvals.map { it.approvalId }.toSet()
                     val existingQ = s.questions.map { it.questionId }.toSet()
@@ -606,10 +842,10 @@ class AppSessionStore(
         }
     }
 
-    // ── 后端/模型/思考档位 ─────────────────────────────────────────────
+    // ── 后端/模型/思考档位 ──────────────────────────────────────────────
 
     fun loadBackends() {
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 val backends = withContext(Dispatchers.IO) { api.fetchBackends() }
                 val selected = _state.value.selectedBackend ?: backends.firstOrNull { it.available }?.kind
@@ -632,9 +868,7 @@ class AppSessionStore(
             it.copy(
                 selectedBackend = kind,
                 selectedModel = backend?.defaultModel,
-                selectedThinkingLevel = if (backend?.thinkingLevels?.contains("") ==
-                    true
-                ) {
+                selectedThinkingLevel = if (backend?.thinkingLevels?.contains("") == true) {
                     ""
                 } else {
                     it.selectedThinkingLevel
@@ -646,45 +880,58 @@ class AppSessionStore(
     fun selectModel(model: String?) = _state.update { it.copy(selectedModel = model) }
     fun selectThinkingLevel(level: String) = _state.update { it.copy(selectedThinkingLevel = level) }
 
-    // ── Web 桥回调（REVIEW §5：Web Tab 与 Bot 共享登录态） ─────────────
+    // ── Web 桥与导航回调（REVIEW §5） ──────────────────────────────────
 
     fun currentAccessToken(): String? = auth.currentTokens()?.access
     fun currentRefreshToken(): String? = auth.currentTokens()?.refresh
 
     fun onWebTokenUpdate(access: String, refresh: String) {
         if (access.isBlank() || refresh.isBlank()) return
-        viewModelScope.launch {
-            // tokenUpdate 与当前 pair 全等 → no-op（防回声）
+        if (access.length > MAX_TOKEN_LEN || refresh.length > MAX_TOKEN_LEN) return
+        if (access.count { it == '.' } != 2) return
+        storeScope.launch {
             val current = auth.currentTokens()
             if (current != null && current.access == access && current.refresh == refresh) return@launch
             auth.save(TokenPair(access, refresh))
+            _state.update { it.copy(tokenVersion = it.tokenVersion + 1) }
         }
     }
 
     fun onWebLogout() {
         logout()
+        _state.update { it.copy(loggedOutByAuth = true) }
     }
 
     fun onWebRefreshRequest(id: String) {
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 val pair = auth.refreshTokens()
-                _state.update { it.copy(webRefreshResult = WebRefreshResult(id, pair.access, pair.refresh, null)) }
-            } catch (e: Exception) {
-                _state.update { it.copy(webRefreshResult = WebRefreshResult(id, null, null, "refresh failed")) }
+                _state.update { it.copy(tokenVersion = it.tokenVersion + 1) }
+                _webRefreshEvents.tryEmit(WebRefreshResult(id, pair.access, pair.refresh, null))
+            } catch (_: Exception) {
+                _webRefreshEvents.tryEmit(WebRefreshResult(id, null, null, "refresh failed"))
             }
         }
     }
 
-    fun consumeWebRefreshResult(): WebRefreshResult? {
-        val result = _state.value.webRefreshResult
-        if (result != null) _state.update { it.copy(webRefreshResult = null) }
-        return result
+    fun onWebDownload(envelope: DownloadEnvelope) {
+        _state.update { it.copy(pendingDownload = envelope) }
     }
 
-    fun onWebDownload(envelope: top.xlaw.fachuan.ui.web.DownloadEnvelope) {
-        // 落盘由上层 SAF 负责；Phase 1 先记到状态供界面提示（不落明文到日志）
-        _state.update { it.copy(lastDownloadName = envelope.filename) }
+    fun consumePendingDownload(): DownloadEnvelope? {
+        val current = _state.value.pendingDownload
+        if (current != null) _state.update { it.copy(pendingDownload = null) }
+        return current
+    }
+
+    fun openWebPath(path: String) {
+        _state.update { it.copy(pendingWebPath = path) }
+    }
+
+    fun consumePendingWebPath(): String? {
+        val path = _state.value.pendingWebPath
+        if (path != null) _state.update { it.copy(pendingWebPath = null) }
+        return path
     }
 
     fun openExternal(url: String) {
@@ -697,9 +944,23 @@ class AppSessionStore(
         return url
     }
 
+    fun showNotice(message: String) {
+        _state.update { it.copy(statusNotice = message) }
+    }
+
+    fun consumeNotice(): String? {
+        val msg = _state.value.statusNotice
+        if (msg != null) _state.update { it.copy(statusNotice = null) }
+        return msg
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessage = null) }
+    }
+
     fun refreshStats() {
         val sessionId = _state.value.currentSessionId ?: return
-        viewModelScope.launch {
+        storeScope.launch {
             try {
                 val stats: SessionStats = withContext(Dispatchers.IO) { api.sessionStats(sessionId) }
                 _state.update {
@@ -726,24 +987,35 @@ class AppSessionStore(
         )
     }
 
-    private fun draftBookAccount(): String = "acct-${_state.value.user?.id ?: 0}"
-    private fun bookAccount(): String = draftBookAccount()
+    private fun bookAccount(): String = _state.value.accountId ?: AccountNamespace.fromAccountId("anon").value
 
-    private fun errorText(event: AgentStreamEvent): String? {
-        val code = event.code
-        return when (code) {
-            "duplicate_message" -> "该提问已提交，正在核对已有结果。"
-            "rate_limited" -> "当前使用人数较多，请稍后重试。"
-            else -> event.message ?: "请求失败"
-        }
+    private fun errorText(event: AgentStreamEvent): String? = when (event.code) {
+        "duplicate_message" -> "该提问已提交，正在核对已有结果。"
+        "rate_limited" -> "当前使用人数较多，请稍后重试。"
+        else -> event.message ?: "请求失败"
     }
 
     private fun friendlyError(e: Throwable): String = when (e) {
-        is ApiError.Http -> if (e.status == 401) "登录已失效，请重新登录" else "请求失败（${e.status}）"
+        is ApiError.Http -> when {
+            e.status == 401 -> "登录已失效，请重新登录"
+            e.status == 429 && e.retryAfterSeconds != null -> "请求过于频繁，请 ${e.retryAfterSeconds} 秒后重试"
+            e.status == 429 -> "请求过于频繁，请稍后重试"
+            else -> "请求失败（${e.status}）"
+        }
+
         is ApiError.Unauthorized -> "登录已失效，请重新登录"
+
         is ApiError.Transport -> "网络连接失败，请稍后重试"
+
         is ApiError.Decode -> "服务端返回无法解析"
+
         is ApiError.Cancelled -> "已取消"
+
         else -> e.message ?: "操作失败"
+    }
+
+    companion object {
+        private const val HISTORY_PAGE_SIZE = 200
+        private const val MAX_TOKEN_LEN = 8192
     }
 }

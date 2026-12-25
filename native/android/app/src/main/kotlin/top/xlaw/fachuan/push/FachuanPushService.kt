@@ -63,10 +63,17 @@ class FachuanPushService : PushService() {
             PushKind.ApprovalPending -> NotificationChannels.CHANNEL_PENDING
             PushKind.TaskDone, PushKind.TaskFailed -> NotificationChannels.CHANNEL_TASKS
         }
-        // 通知 id 只由 sessionId + kind 派生（不含账号，因为推送未携带账号）
+        // 通知 id 只由 sessionId + kind 派生；点击导航携带最近登录的脱敏 accountId 供归属校验
         val key = NotifyPolicy.notificationKey("push", sessionId, kind.wire)
+        val accountId = PushRegistry.accountId(this)
         val intent = Intent(this, MainActivity::class.java).apply {
-            action = PendingNotifier.ACTION_TASK_DONE
+            action = when (kind) {
+                PushKind.ApprovalPending -> PendingNotifier.ACTION_APPROVAL
+                PushKind.TaskDone, PushKind.TaskFailed -> PendingNotifier.ACTION_TASK_DONE
+            }
+            if (!accountId.isNullOrBlank()) {
+                putExtra(PendingNotifier.EXTRA_ACCOUNT_ID, accountId)
+            }
             putExtra(PendingNotifier.EXTRA_SESSION_ID, sessionId)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -77,13 +84,15 @@ class FachuanPushService : PushService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notification = NotificationCompat.Builder(this, channelId)
-            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setSmallIcon(top.xlaw.fachuan.R.drawable.ic_launcher_foreground)
             .setContentTitle("法穿")
             .setContentText(NotifyPolicy.maskedBody(notifyKind))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
+        if (!manager.areNotificationsEnabled()) return
         try {
             manager.notify(key, notification)
         } catch (_: SecurityException) {
@@ -104,6 +113,13 @@ object PushRegistry {
     private const val KEY_INSTANCE = "instance"
     private const val KEY_STATUS = "status"
     private const val KEY_ERROR = "error"
+    private const val KEY_ACCOUNT_ID = "account_id"
+
+    fun saveAccountId(context: Context, accountId: String) {
+        prefs(context).edit { putString(KEY_ACCOUNT_ID, accountId) }
+    }
+
+    fun accountId(context: Context): String? = prefs(context).getString(KEY_ACCOUNT_ID, null)
 
     fun saveEndpoint(context: Context, instance: String, endpoint: String) {
         prefs(context).edit {

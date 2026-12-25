@@ -277,7 +277,8 @@ data class PendingApproval(
     @SerialName("tool_args") val toolArgs: JsonObject = JsonObject(emptyMap()),
     val message: String = "",
     @SerialName("risk_level") val riskLevel: String? = null,
-    @SerialName("needs_second_confirmation") val needsSecondConfirmation: Boolean = false,
+    /** 离线补拉无该字段时默认保守二次确认（CONTRACT §3 不变量 9）。 */
+    @SerialName("needs_second_confirmation") val needsSecondConfirmation: Boolean = true,
     val agent: String? = null,
     @SerialName("waiter_dead") val waiterDead: Boolean = false,
     @SerialName("created_at") val createdAt: String? = null,

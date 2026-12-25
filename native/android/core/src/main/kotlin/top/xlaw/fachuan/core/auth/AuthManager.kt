@@ -51,7 +51,11 @@ class AuthManager(
     private val apiBase: String = baseUrl.trimEnd('/')
     private val mutex = Mutex()
     private var refreshTask: CompletableDeferred<TokenPair>? = null
+
+    @Volatile
     private var epoch: Long = 0
+
+    @Volatile
     private var memoryFallback: TokenPair? = null
 
     val currentEpoch: Long get() = epoch
@@ -231,18 +235,20 @@ class AuthManager(
             task.completeExceptionally(cancelled)
             throw cancelled
         } catch (e: ApiError) {
+            val rejectedRefresh = e is ApiError.Unauthorized || (e is ApiError.Http && e.status in 400..499)
+            val propagated: ApiError = if (rejectedRefresh) ApiError.Unauthorized else e
             mutex.withLock {
                 if (epoch == startEpoch) {
                     refreshTask = null
-                    if (e is ApiError.Unauthorized && currentTokens()?.refresh == refresh) {
+                    if (rejectedRefresh && currentTokens()?.refresh == refresh) {
                         memoryFallback = null
                         store.clear()
                         tokenChangeHandler?.invoke(null)
                     }
                 }
             }
-            task.completeExceptionally(e)
-            throw e
+            task.completeExceptionally(propagated)
+            throw propagated
         } catch (e: CancellationException) {
             mutex.withLock {
                 if (epoch == startEpoch) refreshTask = null

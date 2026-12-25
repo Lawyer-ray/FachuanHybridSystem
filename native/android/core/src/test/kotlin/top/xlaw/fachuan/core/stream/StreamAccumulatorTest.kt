@@ -149,6 +149,12 @@ class StreamAccumulatorTest {
         assertEquals(1, r1.approvals.size)
         assertEquals("delete_file", r1.approvals[0].toolName)
         assertTrue(r1.approvals[0].needsSecondConfirmation)
+        // 离线补拉或缺少 needs_second_confirmation 字段时默认保守二次确认（CONTRACT §3 不变量 9）
+        val offlineApproval = top.xlaw.fachuan.core.model.FachuanJson.decodeFromString(
+            top.xlaw.fachuan.core.model.PendingApproval.serializer(),
+            """{"approval_id":"ap-offline","session_id":"s1","tool_name":"rm"}""",
+        )
+        assertTrue(offlineApproval.needsSecondConfirmation)
         val r2 = StreamAccumulator.apply(ev, r1.messages, r1.approvals, r1.questions)
         assertEquals(1, r2.approvals.size)
 

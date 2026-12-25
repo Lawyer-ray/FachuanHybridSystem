@@ -1,15 +1,18 @@
 package top.xlaw.fachuan.ui.bot
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -31,6 +34,7 @@ import top.xlaw.fachuan.core.model.PendingApproval
 import top.xlaw.fachuan.core.model.PendingQuestion
 import top.xlaw.fachuan.core.model.QuestionAnswerItem
 import top.xlaw.fachuan.core.model.QuestionSpec
+import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 
 /**
  * 组装提问答案（纯函数，对齐 REVIEW §8 Phase 1 提问卡片、lanes/backend-contract.md §2.2 的
@@ -78,7 +82,13 @@ fun ApprovalCard(approval: PendingApproval, onDecide: (Boolean) -> Unit, modifie
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val blocked = approval.waiterDead
-    Card(modifier = modifier.fillMaxWidth()) {
+    val semantic = LocalFachuanColors.current
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(1.dp, semantic.border),
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -204,8 +214,14 @@ private fun QuestionCardContent(
     val commentStates: Map<String, TextFieldState> = question.questions
         .filter { it.allowComment }
         .associate { spec -> spec.id to rememberTextFieldState() }
+    val semantic = LocalFachuanColors.current
 
-    Card(modifier = modifier.fillMaxWidth()) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
+        border = BorderStroke(1.dp, semantic.border),
+    ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

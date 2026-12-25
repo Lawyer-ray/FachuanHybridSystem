@@ -1,101 +1,257 @@
 package top.xlaw.fachuan.ui.auth
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SecureTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.launch
 import org.koin.androidx.compose.koinViewModel
 import top.xlaw.fachuan.store.AppSessionStore
+import top.xlaw.fachuan.ui.theme.FachuanBrandMark
+import top.xlaw.fachuan.ui.theme.FachuanIcons
+import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 
 /**
- * 登录页（REVIEW §8 Phase 0/1 验收）：
- * - `currentWindowAdaptiveInfoV2()` 读取断点，展示宽档（手机 Compact / 平板 Large）
- * - `TextFieldState` 输入；提交走 `AppSessionStore.login` → AuthManager 单飞 + epoch
+ * 登录 / 注册页（对齐 macOS `LoginView` 视觉语言 + 原生 Material 3 规范）：
+ * - Zinc 中性冷灰画布 + 品牌徽章 + 居中卡片容器（兼容手机/平板宽屏）；
+ * - 统一 `OutlinedTextField` + `OutlinedSecureTextField`（12dp 圆角、密码显隐切换）；
+ * - 登录主按钮使用法穿品牌紫（`LocalFachuanColors.current.loginAction`），支持注册入口切换。
  */
 @Composable
 fun LoginScreen(store: AppSessionStore, onLoggedIn: () -> Unit) {
     val viewModel: LoginViewModel = koinViewModel()
     val uiState by viewModel.uiState.collectAsState()
-    val adaptiveInfo = currentWindowAdaptiveInfoV2()
-    val widthTier = windowWidthTierLabel(adaptiveInfo.windowSizeClass)
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
+    val semantic = LocalFachuanColors.current
+    var passwordVisible by remember { mutableStateOf(false) }
 
-    Scaffold { padding ->
-        Column(
+    val fieldShape = RoundedCornerShape(12.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = semantic.brandAccent,
+        unfocusedBorderColor = semantic.border,
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+    )
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.background) { padding ->
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .imePadding()
                 .verticalScroll(scrollState)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .padding(horizontal = 24.dp, vertical = 32.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(text = "欢迎回来", style = MaterialTheme.typography.headlineMedium)
-            Text(
-                text = "窗口自适应：宽档 $widthTier",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                state = viewModel.username,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("账号") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            )
-            SecureTextField(
-                state = viewModel.password,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("密码") },
-            )
-            uiState.error?.let { message ->
-                Text(text = message, color = MaterialTheme.colorScheme.error)
-            }
-            Button(
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !uiState.loading,
-                onClick = {
-                    scope.launch {
-                        if (viewModel.submit(store)) onLoggedIn()
-                    }
-                },
+            Column(
+                modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                if (uiState.loading) {
-                    CircularProgressIndicator(modifier = Modifier.padding(2.dp), strokeWidth = 2.dp)
-                } else {
-                    Text("登录")
+                // 品牌头
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FachuanBrandMark(size = 56.dp)
+                    Text(
+                        text = if (uiState.registerMode) "创建法穿账号" else "欢迎回来",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "法穿 AI 法律事务协同工作台",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // 表单卡片
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    border = BorderStroke(1.dp, semantic.border),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        OutlinedTextField(
+                            state = viewModel.username,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("账号") },
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email,
+                                imeAction = ImeAction.Next,
+                            ),
+                        )
+
+                        OutlinedSecureTextField(
+                            state = viewModel.password,
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("密码") },
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            textObfuscationMode = if (passwordVisible) {
+                                TextObfuscationMode.Visible
+                            } else {
+                                TextObfuscationMode.RevealLastTyped
+                            },
+                            trailingIcon = {
+                                IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) {
+                                            FachuanIcons.EyeOff
+                                        } else {
+                                            FachuanIcons.Eye
+                                        },
+                                        contentDescription = if (passwordVisible) "隐藏密码" else "显示密码",
+                                        modifier = Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                        )
+
+                        if (uiState.registerMode) {
+                            OutlinedTextField(
+                                state = viewModel.realName,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("姓名（选填）") },
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            )
+                            OutlinedTextField(
+                                state = viewModel.phone,
+                                modifier = Modifier.fillMaxWidth(),
+                                label = { Text("手机号（选填）") },
+                                lineLimits = TextFieldLineLimits.SingleLine,
+                                shape = fieldShape,
+                                colors = fieldColors,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Phone,
+                                    imeAction = ImeAction.Done,
+                                ),
+                            )
+                        }
+
+                        uiState.notice?.let { message ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                            ) {
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+
+                        uiState.error?.let { message ->
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                            ) {
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Button(
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            enabled = !uiState.loading,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = semantic.loginAction,
+                                contentColor = semantic.loginActionContent,
+                            ),
+                            onClick = {
+                                scope.launch {
+                                    if (viewModel.submit(store)) onLoggedIn()
+                                }
+                            },
+                        ) {
+                            if (uiState.loading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = semantic.loginActionContent,
+                                )
+                            } else {
+                                Text(
+                                    text = if (uiState.registerMode) "提交注册" else "登录",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TextButton(onClick = { viewModel.toggleMode() }) {
+                    Text(
+                        text = if (uiState.registerMode) "已有账号？返回登录" else "还没有账号？申请注册",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
     }
-}
-
-/** 宽档名称（`WindowSizeClass.minWidthDp` 是下界断点，不是实测宽度，故用 isWidthAtLeastBreakpoint 判定）。 */
-internal fun windowWidthTierLabel(sizeClass: WindowSizeClass): String = when {
-    sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXTRA_LARGE_LOWER_BOUND) -> "XL"
-    sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_LARGE_LOWER_BOUND) -> "Large"
-    sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND) -> "Expanded"
-    sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) -> "Medium"
-    else -> "Compact"
 }

@@ -142,7 +142,7 @@ object StreamAccumulator {
                             toolArgs = event.toolArgs ?: kotlinx.serialization.json.JsonObject(emptyMap()),
                             message = event.message.orEmpty(),
                             riskLevel = event.riskLevel,
-                            needsSecondConfirmation = event.needsSecondConfirmation ?: false,
+                            needsSecondConfirmation = event.needsSecondConfirmation ?: true,
                             agent = event.agent,
                         ),
                     )
