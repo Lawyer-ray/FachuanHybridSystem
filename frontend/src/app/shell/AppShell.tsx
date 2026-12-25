@@ -91,7 +91,9 @@ export function AppShell() {
   const contentDocked = effectiveDocked && !onAssistantPage && !onDemoPage
 
   return (
-    <div className="min-h-screen bg-background">
+    /* AppNavbar 用 fixed inset-x-0 top-0 锁死在视口顶部（避免 macOS/WebKit 弹性过滚或
+       惯性滑动时 sticky 跟着漂移），壳层统一留出 --app-navbar-h 顶距承接文档流。 */
+    <div className="min-h-screen bg-background pt-(--app-navbar-h)">
       <AppNavbar
         onNotify={(msg) => toast.info(msg)}
         onPrefetch={preloadRoute}

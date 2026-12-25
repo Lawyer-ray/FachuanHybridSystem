@@ -180,7 +180,7 @@ export function AppNavbar({
   }
 
   return (
-    <header className="sticky top-0 z-50 flex h-(--app-navbar-h) items-center gap-2 border-b border-border bg-card/80 px-[22px] backdrop-blur-[14px] max-[760px]:px-3.5">
+    <header className="fixed inset-x-0 top-0 z-50 flex h-(--app-navbar-h) items-center gap-2 border-b border-border bg-card/80 px-[22px] backdrop-blur-[14px] max-[760px]:px-3.5">
       {/* 品牌：产品名（点击回首页，替代独立「首页」导航按钮）。字标统一由 BrandMark 出 */}
       <Link
         to={ROUTES.home}
