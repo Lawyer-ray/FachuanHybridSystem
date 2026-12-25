@@ -76,8 +76,8 @@ final class MacTabSwitchTests: XCTestCase {
     // MARK: - 2. WebView 的 isHidden 必须等淡出播完
 
     func testWebContentViewDefersHiddenUntilFadeOutCompletes() throws {
-        let text = try source("Apps/Shared/WebTabView.swift")
-        let updateNSView = try body(of: text, from: "func updateNSView(_ webView: WKWebView, context: Context) {", to: "static func dismantleNSView")
+        let webTabText = try source("Apps/Shared/WebTabView.swift")
+        let updateNSView = try body(of: webTabText, from: "func updateNSView(_ webView: WKWebView, context: Context) {", to: "static func dismantleNSView")
         XCTAssertTrue(
             updateNSView.contains("context.coordinator.updateVisibility(isActive: isActive, reduceMotion: reduceMotion, webView: webView)"),
             "updateNSView 必须交给 coordinator 决策 isHidden（切回 Bot 要延迟，切到 Web 要立即）；"
@@ -88,7 +88,8 @@ final class MacTabSwitchTests: XCTestCase {
             "不得在 updateNSView 里同步设 isHidden（会退回硬切）"
         )
 
-        let visibility = try body(of: text, from: "func updateVisibility(isActive: Bool, reduceMotion: Bool, webView: WKWebView) {", to: "/// 写同源 cookie")
+        let coordinatorText = try source("Apps/Shared/WebViewCoordinator.swift")
+        let visibility = try body(of: coordinatorText, from: "func updateVisibility(isActive: Bool, reduceMotion: Bool, webView: WKWebView) {", to: "/// 写同源 cookie")
         XCTAssertTrue(visibility.contains("FachuanMotion.tabSwitchDuration"), "延迟隐藏必须复用同一动效时长，避免两处漂移")
         XCTAssertTrue(visibility.contains("if reduceMotion"), "Reduce Motion 下必须立即隐藏，不排延迟任务")
         XCTAssertTrue(visibility.contains("hideTask?.cancel()"), "快速来回切换必须能取消在途的隐藏任务")
@@ -97,8 +98,8 @@ final class MacTabSwitchTests: XCTestCase {
     // MARK: - 3. 同源 cookie 不得在 http 页面带上 `.secure` 键
 
     func testHttpSameOriginCookieIsNotMarkedSecure() throws {
-        let text = try source("Apps/Shared/WebTabView.swift")
-        let applyTokens = try body(of: text, from: "func applyTokens(", to: "// MARK: WKScriptMessageHandler")
+        let coordinatorText = try source("Apps/Shared/WebViewCoordinator.swift")
+        let applyTokens = try body(of: coordinatorText, from: "func applyTokens(", to: "guard webView.url != nil else {")
         XCTAssertFalse(
             applyTokens.contains(".secure: isSecure ? \"TRUE\" : \"FALSE\""),
             "HTTPCookie(properties:) 只认 .secure 键是否出现，写 \"FALSE\" 仍得 isSecure=true；"
@@ -113,12 +114,13 @@ final class MacTabSwitchTests: XCTestCase {
     // MARK: - 4. 首次加载白屏必须被原生底遮住，且就绪后才撤
 
     func testFirstLoadCoverClearsOnContentOrFailure() throws {
-        let text = try source("Apps/Shared/WebTabView.swift")
-        XCTAssertTrue(text.contains("if !firstLoad.isReady {"), "必须有首次加载遮罩分支")
-        XCTAssertTrue(text.contains("WebFirstLoadCoverView()"), "缺少加载遮罩视图")
-        XCTAssertTrue(text.contains("beginFirstContentPoll(webView: webView)"), "didFinish 后必须探测 SPA 是否已经挂出内容")
-        XCTAssertTrue(text.contains("didFailProvisionalNavigation"), "导航失败时必须撤掉遮罩，不能无限挡屏")
-        XCTAssertTrue(text.contains("try? await Task.sleep(for: .seconds(8))"), "必须有兜底超时（遮罩不能永远盖着）")
+        let webTabText = try source("Apps/Shared/WebTabView.swift")
+        let delegatesText = try source("Apps/Shared/WebViewCoordinator+Delegates.swift")
+        XCTAssertTrue(webTabText.contains("if !firstLoad.isReady {"), "必须有首次加载遮罩分支")
+        XCTAssertTrue(webTabText.contains("WebFirstLoadCoverView()"), "缺少加载遮罩视图")
+        XCTAssertTrue(delegatesText.contains("beginFirstContentPoll(webView: webView)"), "didFinish 后必须探测 SPA 是否已经挂出内容")
+        XCTAssertTrue(delegatesText.contains("didFailProvisionalNavigation"), "导航失败时必须撤掉遮罩，不能无限挡屏")
+        XCTAssertTrue(webTabText.contains("try? await Task.sleep(for: .seconds(8))"), "必须有兜底超时（遮罩不能永远盖着）")
         // 遮罩文案必须进 catalog（zh-Hans == key 且有 en 译文）。
         let catalog = try source("Apps/Shared/Localizable.xcstrings")
         XCTAssertTrue(catalog.contains("\"正在载入网页\""), "遮罩无障碍文案应进 Localizable.xcstrings")

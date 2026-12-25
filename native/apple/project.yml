@@ -154,9 +154,15 @@ targets:
     sources:
       - path: Tests/Bot
       - path: Apps/Shared/AppModel.swift
+      - path: Apps/Shared/AppModel+AuthAndWeb.swift
+      - path: Apps/Shared/AppModel+Ecosystem.swift
       - path: Apps/Shared/OpenEventBridge.swift
       - path: Apps/Shared/BiometricLockController.swift
       - path: Apps/Shared/BotTabView.swift
+      - path: Apps/Shared/CopilotScreen.swift
+      - path: Apps/Shared/CopilotScreen+Lifecycle.swift
+      - path: Apps/Shared/CopilotScreen+CaseAndReview.swift
+      - path: Apps/Shared/CopilotScreen+WriteBack.swift
       - path: Apps/Shared/FachuanAppIntents.swift
       - path: Apps/Shared/MetricKitObserver.swift
       - path: Apps/Shared/NotificationCenterBridge.swift
