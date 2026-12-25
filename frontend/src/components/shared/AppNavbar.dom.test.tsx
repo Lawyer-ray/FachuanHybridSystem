@@ -111,14 +111,16 @@ afterEach(() => {
 })
 
 describe('AppNavbar 渲染与全局检索', () => {
-  it('渲染品牌、三个导航入口（首页/预处理/项目）与检索按钮', () => {
+  it('渲染品牌（点击回首页）、两个直出导航入口（预处理/项目）与检索按钮，不再渲染汉堡按钮与首页按钮', () => {
     setupUi()
     expect(screen.getByText('法穿')).toBeTruthy()
     expect(screen.getByText('SI Copilot')).toBeTruthy()
     const brand = screen.getByRole('link', { name: '法穿SI Copilot' })
     expect(brand.querySelector('.fc-pet[aria-hidden="true"]')).not.toBeNull()
     expect(brand.getAttribute('href')).toBe('/')
-    expect(screen.getByRole('link', { name: '首页' })).toBeTruthy()
+    expect(brand.getAttribute('aria-current')).toBe('page')
+    expect(screen.queryByRole('link', { name: '首页' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '菜单' })).toBeNull()
     expect(screen.getByRole('link', { name: '预处理' })).toBeTruthy()
     expect(screen.getByRole('link', { name: '项目' })).toBeTruthy()
     // 收件箱已并入预处理：不应再出现独立的一级入口
@@ -183,24 +185,20 @@ describe('AppNavbar 渲染与全局检索', () => {
 })
 
 describe('AppNavbar 手机端溢出菜单', () => {
-  it('按 导航 / 动作 / 账户 三组列出全部手机入口，条目与组间分隔符合规范', async () => {
+  it('按 动作 / 账户 两组列出手机次要入口（导航已在顶栏直出），条目与组间分隔符合规范', async () => {
     setupUi()
     // 桌面按钮保持原名（先在菜单打开前确认；菜单展开后 radix 会把外部内容
     // 标记 aria-hidden，按名字就查不到了）
     expect(screen.getByRole('button', { name: '全局检索' })).toBeTruthy()
     openMoreMenu()
 
-    // 三组小标题
-    for (const title of ['导航', '动作', '账户']) {
+    // 两组小标题（导航已直接平铺在顶栏，不再重复塞进浮层）
+    for (const title of ['动作', '账户']) {
       expect(await screen.findByText(title, { selector: '[data-slot="dropdown-menu-label"]' })).toBeTruthy()
     }
+    expect(screen.queryByText('导航', { selector: '[data-slot="dropdown-menu-label"]' })).toBeNull()
 
-    // 每条目的可访问名都带「（菜单）」：桌面按钮同时在 DOM 里（jsdom 不跑媒体查询），
-    // 同名会 getByRole 命中两个。这里把名字显式钉死。
     const items = [
-      '首页（菜单）',
-      '预处理（菜单）',
-      '项目（菜单）',
       '新建项目（菜单）',
       '新建当事人（菜单）',
       '全局检索（菜单）',
@@ -215,9 +213,9 @@ describe('AppNavbar 手机端溢出菜单', () => {
     // 菜单项必须带后缀，不能撞上桌面按钮的无后缀名
     expect(screen.queryByRole('menuitem', { name: '全局检索' })).toBeNull()
 
-    // 组间分隔：两条 border-t 细线
+    // 组间分隔：一条 border-t 细线
     const dividers = document.querySelectorAll('[data-slot="dropdown-menu-separator"]')
-    expect(dividers).toHaveLength(2)
+    expect(dividers).toHaveLength(1)
     dividers.forEach((el) => expect(el.className).toContain('border-t border-border'))
   })
 
@@ -255,15 +253,6 @@ describe('AppNavbar 手机端溢出菜单', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: '退出登录（菜单）' }))
     expect(await screen.findByText('确认退出登录？')).toBeTruthy()
     expect(stubs.authState.logout).not.toHaveBeenCalled()
-  })
-
-  it('导航组条目复用桌面导航的跳转与乐观高亮', async () => {
-    setupUi()
-    openMoreMenu()
-    fireEvent.click(await screen.findByRole('menuitem', { name: '项目（菜单）' }))
-    expect(await screen.findByText('projects-page')).toBeTruthy()
-    // 路由提交后桌面导航的对应标签也高亮（同一个 navPath）
-    expect(screen.getByRole('link', { name: '项目' }).getAttribute('aria-current')).toBe('page')
   })
 })
 
@@ -351,14 +340,19 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     expect(onPrefetch).toHaveBeenCalledWith('/projects')
   })
 
-  it('点击导航入口：路由跳转并高亮目标，原入口取消高亮', async () => {
+  it('点击导航入口：路由跳转并高亮目标，原入口取消高亮；点品牌 Logo 回首页', async () => {
     setupNav()
-    expect(current('首页')).toBe('page')
+    expect(current('法穿SI Copilot')).toBe('page')
     fireEvent.click(screen.getByRole('link', { name: '预处理' }))
     expect(await screen.findByText('desk-page')).toBeTruthy()
     expect(screen.getByText('path:/material-prep')).toBeTruthy()
     expect(current('预处理')).toBe('page')
-    expect(current('首页')).toBeNull()
+    expect(current('法穿SI Copilot')).toBeNull()
+
+    fireEvent.click(screen.getByRole('link', { name: '法穿SI Copilot' }))
+    expect(await screen.findByText('home-page')).toBeTruthy()
+    expect(current('法穿SI Copilot')).toBe('page')
+    expect(current('预处理')).toBeNull()
   })
 
   it('目标页 chunk 未到：被点标签先行高亮，旧页面保持、不退回 fallback、pathname 未变', async () => {
@@ -366,7 +360,7 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     fireEvent.click(screen.getByRole('link', { name: '项目' }))
     // 乐观高亮是同步提交的高优先级更新，transition 挂起期间就应生效
     await waitFor(() => expect(current('项目')).toBe('page'))
-    expect(current('首页')).toBeNull()
+    expect(current('法穿SI Copilot')).toBeNull()
     // transition 被 React 保住：旧内容仍在、fallback 不出现、真实路由尚未提交
     expect(screen.getByText('home-page')).toBeTruthy()
     expect(screen.queryByText('route-fallback')).toBeNull()
@@ -380,7 +374,7 @@ describe('AppNavbar 导航入口：预取与乐观高亮', () => {
     fireEvent.click(screen.getByRole('link', { name: '预处理' }), { metaKey: true })
     expect(screen.getByText('home-page')).toBeTruthy()
     expect(screen.getByText('path:/')).toBeTruthy()
-    expect(current('首页')).toBe('page')
+    expect(current('法穿SI Copilot')).toBe('page')
     expect(current('预处理')).toBeNull()
     errorSpy.mockRestore()
   })
