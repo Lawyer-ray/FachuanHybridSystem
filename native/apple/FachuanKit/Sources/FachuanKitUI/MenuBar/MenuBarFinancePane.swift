@@ -127,13 +127,17 @@ public struct MenuBarFinancePane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.top, 40)
         } else if payments.isEmpty && invoices.isEmpty && confirmed.isEmpty {
-            MenuBarEmptyState(
-                symbol: "tray",
-                title: emptyListTitle,
-                detail: store.financeFilter == .all ? "没有待认领的收款或发票" : nil
-            )
-            .padding(.top, 24)
-            Spacer(minLength: 0)
+            // 原型 `.empty-state { margin: auto; }`：在左栏剩余高度里水平+垂直居中。
+            VStack {
+                Spacer(minLength: 0)
+                MenuBarEmptyState(
+                    symbol: "tray",
+                    title: emptyListTitle,
+                    detail: store.financeFilter == .all ? "没有待认领的收款或发票" : nil
+                )
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -402,15 +406,30 @@ public struct MenuBarFinancePane: View {
         }
     }
 
+    /// 空态：无最近已绑定卡片时在右栏**正中**（水平+垂直，原型 `.empty-state { margin: auto }`）；
+    /// 有卡片时缩为顶部一段、下接卡片列表。
+    @ViewBuilder
     private var rightEmptyState: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+        let hasRecent = store.financeFilter != .payment && !store.recentlyConfirmedInvoices.isEmpty
+        if !hasRecent {
+            VStack {
+                Spacer(minLength: 0)
                 MenuBarEmptyState(
                     symbol: "creditcard",
                     title: "选择左侧待认领项",
                     detail: "点选一笔收款或一张发票，在这里确认归属与处理。"
                 )
-                if store.financeFilter != .payment, !store.recentlyConfirmedInvoices.isEmpty {
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    MenuBarEmptyState(
+                        symbol: "creditcard",
+                        title: "选择左侧待认领项",
+                        detail: "点选一笔收款或一张发票，在这里确认归属与处理。"
+                    )
                     MenuBarSectionHeader("最近已绑定")
                     ForEach(store.recentlyConfirmedInvoices) { row in
                         MenuBarConfirmedInvoiceCard(
@@ -426,12 +445,12 @@ public struct MenuBarFinancePane: View {
                         )
                     }
                 }
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 14)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
     }
 }
 

@@ -29,8 +29,9 @@ public struct MenuBarCourtSmsPane: View {
     @State private var materialRejections: [String] = []
     @State private var isDropTargeted = false
     @State private var selectedCases: [Int: Int] = [:]
-    @State private var downloadingKey: String?
-    @State private var previewingKey: String?
+    /// 按条目 key 追踪在途下载：之前是全局单值 + 全行 disabled，
+    /// 点一次复制会让整列表的复制/预览按钮一起变灰，看起来像全都触发了。
+    @State private var inFlightDocumentKeys: Set<String> = []
     @State private var toast: MenuBarToastMessage?
     @State private var toastTask: Task<Void, Never>?
     @State private var smsFocused = false
@@ -563,12 +564,16 @@ public struct MenuBarCourtSmsPane: View {
             }
 
             if store.courtSmsItems.isEmpty {
-                MenuBarEmptyState(
-                    symbol: "tray",
-                    title: "暂无法院短信记录",
-                    detail: "粘贴法院短信或拖入客户材料后，处理进度会显示在这里。"
-                )
-                .frame(maxHeight: .infinity)
+                VStack {
+                    Spacer(minLength: 0)
+                    MenuBarEmptyState(
+                        symbol: "tray",
+                        title: "暂无法院短信记录",
+                        detail: "粘贴法院短信或拖入客户材料后，处理进度会显示在这里。"
+                    )
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -812,24 +817,23 @@ public struct MenuBarCourtSmsPane: View {
         let copyKey = "copy-\(smsId)-\(refIndex)"
         let previewKey = "preview-\(smsId)-\(refIndex)"
         return HStack(spacing: 6) {
-            // 固定宽 + 不在按钮文字上切换忙碌文案：否则点一下就变「复制中…」会把同行按钮挤到跳。
+            // 不在按钮上切忙碌文案（会把同行按钮挤得跳），也不用全局 disabled：
+            // 只有当前条目在途时由重入守卫拦住，其他行的按钮保持原样可点。
             Button {
-                copyDocument(smsId: smsId, refIndex: refIndex, fallbackName: fallbackName)
+                copyDocument(smsId: smsId, refIndex: refIndex, fallbackName: fallbackName, key: copyKey)
             } label: {
                 Text("复制")
                     .frame(minWidth: 30)
             }
             .buttonStyle(MenuBarSecondaryButtonStyle(theme: theme, compact: true))
-            .disabled(downloadingKey != nil || previewingKey != nil)
 
             Button {
-                previewDocument(smsId: smsId, refIndex: refIndex)
+                previewDocument(smsId: smsId, refIndex: refIndex, key: previewKey)
             } label: {
                 Text("预览")
                     .frame(minWidth: 30)
             }
             .buttonStyle(MenuBarQuietButtonStyle(theme: theme, compact: true))
-            .disabled(downloadingKey != nil || previewingKey != nil)
         }
     }
 
@@ -972,16 +976,12 @@ public struct MenuBarCourtSmsPane: View {
         }
     }
 
-    private func copyDocument(smsId: Int, refIndex: Int, fallbackName: String) {
-        let key = "copy-\(smsId)-\(refIndex)"
-        guard downloadingKey == nil, previewingKey == nil else { return }
-        downloadingKey = key
+    private func copyDocument(smsId: Int, refIndex: Int, fallbackName: String, key: String) {
+        guard !inFlightDocumentKeys.contains(key) else { return }
+        inFlightDocumentKeys.insert(key)
         Task { @MainActor in
-            let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: refIndex)
-            if downloadingKey == key {
-                downloadingKey = nil
-            }
-            guard let file else { return }
+            defer { inFlightDocumentKeys.remove(key) }
+            guard let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: refIndex) else { return }
             let displayName = file.filename.isEmpty ? fallbackName : file.filename
             if MenuBarClipboard.copyDownloadedFile(file) {
                 showToast("已复制 \(displayName)")
@@ -993,18 +993,13 @@ public struct MenuBarCourtSmsPane: View {
         }
     }
 
-    private func previewDocument(smsId: Int, refIndex: Int) {
-        let key = "preview-\(smsId)-\(refIndex)"
-        guard downloadingKey == nil, previewingKey == nil else { return }
-        previewingKey = key
+    private func previewDocument(smsId: Int, refIndex: Int, key: String) {
+        guard !inFlightDocumentKeys.contains(key) else { return }
+        inFlightDocumentKeys.insert(key)
         Task { @MainActor in
-            let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: refIndex)
-            if previewingKey == key {
-                previewingKey = nil
-            }
-            if let file {
-                onPreview(file)
-            }
+            defer { inFlightDocumentKeys.remove(key) }
+            guard let file = await store.downloadCourtSmsDocument(smsId: smsId, refIndex: refIndex) else { return }
+            onPreview(file)
         }
     }
 
