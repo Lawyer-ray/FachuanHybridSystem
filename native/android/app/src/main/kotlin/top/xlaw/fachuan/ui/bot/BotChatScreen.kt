@@ -16,9 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -30,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -71,16 +70,16 @@ import top.xlaw.fachuan.core.model.SessionScope
 import top.xlaw.fachuan.share.ShareIntake
 import top.xlaw.fachuan.ui.pdf.PdfDocumentHandle
 import top.xlaw.fachuan.ui.pdf.PdfPreviewDialog
-import top.xlaw.fachuan.ui.theme.FachuanBrandMark
+import top.xlaw.fachuan.ui.theme.FachuanBrandMedallion
 import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 import java.util.UUID
 
 /**
- * Bot 对话页（对齐 macOS `BotChatView` 极简风格 + 主流安卓 Material 3 AI 聊天体验）：
- * - 单行紧凑顶部栏：左侧菜单图标（单栏模式）+ 居中标题/模型胶囊（点开底部配置面板）+ 右侧新建对话；
- * - 无消息时展示品牌空态与快捷建议；
- * - 底部一体化大圆角输入胶囊（无框多行输入、附件选择与 PDF 预览、业务归属/思考档位、圆形发送/停止按钮）。
+ * Bot 对话内容区（对齐 macOS `BotChatView` + `ComposerToolbar` + 现代安卓 AI 聊天交互）：
+ * - 顶栏由 `ShellScreen` 统一承载（单行 `[ Bot | Web ]` 分段切换，零底部导航栏占用）；
+ * - 模型/后端/思考强度选择收进底部输入胶囊工具行，单手拇指一指可达；
+ * - 无消息时展示对齐 macOS `brandMedallion` 的官方松鼠徽章空态与快捷建议。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -109,9 +108,6 @@ fun BotChatScreen(
     onModelSelected: (String?) -> Unit,
     onThinkingLevelSelected: (String) -> Unit,
     modifier: Modifier = Modifier,
-    showMenuButton: Boolean = true,
-    onOpenDrawer: () -> Unit = {},
-    onNewChat: () -> Unit = {},
     attachments: List<DraftAttachment> = emptyList(),
     onAttachFile: (OutgoingAttachment) -> Unit = {},
     onRemoveAttachment: (String) -> Unit = {},
@@ -130,21 +126,25 @@ fun BotChatScreen(
     val coroutineScope = rememberCoroutineScope()
 
     var showConfigSheet by remember { mutableStateOf(false) }
-    var thinkingMenuExpanded by remember { mutableStateOf(false) }
     var scopeMenuExpanded by remember { mutableStateOf(false) }
     var previewPdf by remember { mutableStateOf<PdfDocumentHandle?>(null) }
 
     val selectedBackendOption = backends.firstOrNull { it.kind == selectedBackend }
-    val title = session?.title?.takeIf { it.isNotBlank() } ?: "法穿 Copilot"
     val modelDisplay = selectedModel
         ?: selectedBackendOption?.defaultModel?.takeIf { it.isNotBlank() }
         ?: ""
     val backendDisplay = selectedBackendOption?.label?.takeIf { it.isNotBlank() }
         ?: selectedBackend
-        ?: "默认后端"
-    val subtitlePill = buildString {
-        append(backendDisplay)
-        if (modelDisplay.isNotBlank()) append(" · ").append(modelDisplay)
+        ?: "默认模型"
+    val modelPillLabel = buildString {
+        if (modelDisplay.isNotBlank()) {
+            append(modelDisplay)
+        } else {
+            append(backendDisplay)
+        }
+        if (selectedThinkingLevel.isNotBlank()) {
+            append(" · ").append(selectedThinkingLevel)
+        }
     }
     val usageLabel = contextUsageLabel(contextUsage)
     val thinkingLevels = selectedBackendOption?.thinkingLevels.orEmpty()
@@ -172,88 +172,45 @@ fun BotChatScreen(
 
     PdfPreviewDialog(handle = previewPdf, onClose = { previewPdf = null })
 
-    Column(modifier = modifier.fillMaxSize().imePadding()) {
-        // ── 单行紧凑顶部栏 ──
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (showMenuButton) {
-                IconButton(onClick = onOpenDrawer) {
-                    Icon(
-                        imageVector = FachuanIcons.Menu,
-                        contentDescription = "打开会话列表",
-                        modifier = Modifier.size(22.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-            // 中间标题 + 模型选择胶囊
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { showConfigSheet = true }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalAlignment = if (showMenuButton) Alignment.CenterHorizontally else Alignment.Start,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    Text(
-                        text = subtitlePill,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Icon(
-                        imageVector = FachuanIcons.ChevronDown,
-                        contentDescription = "切换模型",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            IconButton(onClick = onNewChat) {
-                Icon(
-                    imageVector = FachuanIcons.NewChat,
-                    contentDescription = "新对话",
-                    modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-        HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
-
-        // 业务归属 / 上下文水位精简状态条（仅非通用对话或有水位时显示）
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        // 仅在有会话标题 / 业务归属 / 上下文水位时显示超紧凑一行元信息条
+        val sessionTitle = session?.title?.takeIf { it.isNotBlank() }
         val hasScopeBanner = sessionScope != null && sessionScope.kind != SessionScope.Kind.Chat
-        if (hasScopeBanner || usageLabel != null) {
+        if (sessionTitle != null || hasScopeBanner || usageLabel != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (hasScopeBanner) {
                     val kindLabel = if (sessionScope.kind == SessionScope.Kind.Case) "案件" else "项目"
                     val nameText = sessionScope.title.ifBlank { "#${sessionScope.refId ?: 0}" }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Text(
+                            text = "$kindLabel · $nameText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (sessionTitle != null) {
                     Text(
-                        text = "$kindLabel · $nameText",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = semantic.brandAccent,
+                        text = sessionTitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -330,7 +287,7 @@ fun BotChatScreen(
             }
         }
 
-        // ── 底部一体化大圆角输入胶囊 ──
+        // ── 底部一体化大圆角输入胶囊（紧贴手势条/键盘，零底部导航栏浪费） ──
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -417,25 +374,31 @@ fun BotChatScreen(
                     },
                 )
 
-                // 底部工具行：左侧附件 / 归属 / 思考档位，右侧圆形发送/停止按钮
+                // 底部工具行：附件 + 模型/引擎胶囊 + 归属 + 圆形发送/停止按钮
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     IconButton(
                         onClick = { pickDocumentLauncher.launch(ALLOWED_PICKER_MIMES) },
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(34.dp),
                     ) {
                         Icon(
                             imageVector = FachuanIcons.Attach,
                             contentDescription = "添加附件",
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
-                    // 归属选择（仅新建草稿或有可选项时）
+                    // 模型 / 引擎 / 思考统一入口胶囊（对齐 macOS ComposerToolbar）
+                    ComposerPillButton(
+                        label = modelPillLabel,
+                        onClick = { showConfigSheet = true },
+                    )
+
+                    // 归属选择（仅新建草稿且有可选项时）
                     if (session == null && scopeOptions.isNotEmpty()) {
                         Box {
                             ComposerPillButton(
@@ -474,30 +437,6 @@ fun BotChatScreen(
                                             },
                                         )
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    // 思考档位紧凑切换
-                    if (thinkingLevels.isNotEmpty()) {
-                        Box {
-                            ComposerPillButton(
-                                label = "思考 ${selectedThinkingLevel.ifBlank { "默认" }}",
-                                onClick = { thinkingMenuExpanded = true },
-                            )
-                            DropdownMenu(
-                                expanded = thinkingMenuExpanded,
-                                onDismissRequest = { thinkingMenuExpanded = false },
-                            ) {
-                                thinkingLevels.forEach { level ->
-                                    DropdownMenuItem(
-                                        text = { Text(level.ifBlank { "默认" }) },
-                                        onClick = {
-                                            thinkingMenuExpanded = false
-                                            onThinkingLevelSelected(level)
-                                        },
-                                    )
                                 }
                             }
                         }
@@ -554,7 +493,7 @@ fun BotChatScreen(
         }
     }
 
-    // 顶部点击后弹出的模型/后端配置面板
+    // 底部模型/后端/思考强度配置面板
     if (showConfigSheet) {
         val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden)
         ModalBottomSheet(
@@ -682,7 +621,7 @@ private fun ChatEmptyState(onQuickPrompt: (String) -> Unit, modifier: Modifier =
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            FachuanBrandMark(size = 48.dp)
+            FachuanBrandMedallion(size = 64.dp)
             Text(
                 text = "有什么法律事务需要协助？",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -731,7 +670,7 @@ private fun ComposerPillButton(label: String, onClick: () -> Unit) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Text(
                 text = label,
@@ -739,7 +678,7 @@ private fun ComposerPillButton(label: String, onClick: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 110.dp),
+                modifier = Modifier.widthIn(max = 140.dp),
             )
             Icon(
                 imageVector = FachuanIcons.ChevronDown,

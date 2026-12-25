@@ -5,22 +5,26 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,10 +48,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
-import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,6 +84,7 @@ import top.xlaw.fachuan.ui.theme.FachuanIcons
 import top.xlaw.fachuan.ui.theme.LocalFachuanColors
 import top.xlaw.fachuan.ui.web.DownloadEnvelope
 import top.xlaw.fachuan.ui.web.FachuanWebTab
+import top.xlaw.fachuan.ui.web.WebTabController
 
 /** 启动占位（等待会话恢复完成）。 */
 @Composable
@@ -98,7 +100,7 @@ fun SplashScreen() {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                FachuanBrandMark(size = 52.dp)
+                FachuanBrandMark(size = 56.dp)
                 CircularProgressIndicator(
                     modifier = Modifier.size(22.dp),
                     strokeWidth = 2.dp,
@@ -110,13 +112,11 @@ fun SplashScreen() {
 }
 
 /**
- * 主壳：`NavigationSuiteScaffold` 承载 Bot / Web 两个 Tab（矢量图标 + 键盘弹起自动收起底部栏 + WebView 保活）。
- *
- * - 断点用 V2 `currentWindowAdaptiveInfoV2()`；Expanded+ 且高 ≥ Medium 时 Bot 用双栏；
- * - Web Tab 传与 Web 入口同源的 `config.webApiBaseUrl`（CONTRACT §5.1），并透传 `webRefreshEvents`；
- * - 下载经 SAF `CreateDocument` 真正写盘；外链走 Custom Tabs；重命名/删除走确认弹窗。
+ * 主壳（与 macOS `FachuanApp` 同构：无底部导航栏，顶部单行居中 `[ Bot | Web ]` 分段胶囊）：
+ * - 省出底部 80dp 垂直空间，Bot 输入胶囊直抵系统手势条/键盘，Web 网页铺满全高；
+ * - 共享顶栏在 Bot 模式左 `☰` / 右 `+`，Web 模式左 `←` 后退 / 右 `↻` 刷新，位置纹丝不动；
+ * - Bot 与 Web 在同一 `Box` 内保活，160ms 透明度交叉过渡，切 Tab 不销毁 WebView。
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath: String? = null) {
     val shellViewModel: ShellViewModel = koinViewModel()
@@ -128,17 +128,16 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
     var renameTarget by remember { mutableStateOf<AgentSession?>(null) }
     var deleteTarget by remember { mutableStateOf<AgentSession?>(null) }
     var savingEnvelope by remember { mutableStateOf<DownloadEnvelope?>(null) }
+    val webController = remember { WebTabController() }
 
     val adaptiveInfo = currentWindowAdaptiveInfoV2()
     val twoPane = isTwoPane(adaptiveInfo.windowSizeClass, adaptiveInfo.windowSizeClass)
-    val imeVisible = WindowInsets.isImeVisible
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val semantic = LocalFachuanColors.current
 
-    // SAF 落盘启动器（nativeDownload / DownloadListener 统一走这里写文件）
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*"),
     ) { uri ->
@@ -206,19 +205,13 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
             try {
                 CustomTabsIntent.Builder().build().launchUrl(context, uri)
             } catch (_: ActivityNotFoundException) {
-                runCatching {
+                try {
                     context.startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
-                }.getOrNull()
+                } catch (_: ActivityNotFoundException) {
+                    // 无可用浏览器：静默跳过
+                }
             }
         }
-    }
-
-    val defaultLayoutType = NavigationSuiteScaffoldDefaults.navigationSuiteType(adaptiveInfo)
-    // 手机竖屏弹出软键盘时隐藏底部导航栏，避免输入栏与键盘之间出现多余空白
-    val layoutType = if (imeVisible && defaultLayoutType == NavigationSuiteType.NavigationBar) {
-        NavigationSuiteType.None
-    } else {
-        defaultLayoutType
     }
 
     val performLogout: () -> Unit = {
@@ -285,56 +278,47 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
             )
         },
     ) {
-        NavigationSuiteScaffold(
-            navigationSuiteColors = NavigationSuiteDefaults.colors(
-                navigationBarContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                navigationRailContainerColor = semantic.sidebar,
-            ),
-            navigationSuiteItems = {
-                item(
-                    selected = selectedTab == ShellTab.Bot,
-                    onClick = { selectedTab = ShellTab.Bot },
-                    icon = {
-                        Icon(
-                            imageVector = FachuanIcons.BotChat,
-                            contentDescription = "Bot",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    },
-                    label = { Text("Bot") },
-                )
-                item(
-                    selected = selectedTab == ShellTab.Web,
-                    onClick = {
-                        webVisited = true
-                        selectedTab = ShellTab.Web
-                    },
-                    icon = {
-                        Icon(
-                            imageVector = FachuanIcons.WebGlobe,
-                            contentDescription = "Web",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    },
-                    label = { Text("Web") },
-                )
-            },
-            layoutType = layoutType,
+        Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-        ) {
-            Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    // Bot 与 Web 同在 Box 内保活，切 Tab 不销毁 WebView（CONTRACT §1）
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                // ── 统一超紧凑顶栏（单行居中 [ Bot | Web ] 分段胶囊，与 macOS 同构） ──
+                UnifiedTopBar(
+                    selectedTab = selectedTab,
+                    showMenuButton = !twoPane,
+                    canWebGoBack = webController.canGoBack,
+                    onSelectTab = { next ->
+                        if (next == ShellTab.Web) webVisited = true
+                        selectedTab = next
+                    },
+                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onNewChat = {
+                        shellViewModel.clearDraftState(store)
+                        store.newLocalDraft(SessionScope.chat)
+                    },
+                    onWebGoBack = { webController.goBack() },
+                    onWebReload = { webController.reload() },
+                )
+                HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+                // ── 主画布：Bot 与 Web 同 Box 保活，160ms 交叉淡入淡出 ──
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    val webAlpha by animateFloatAsState(
+                        targetValue = if (selectedTab == ShellTab.Web) 1f else 0f,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "webTabAlpha",
+                    )
+
                     if (selectedTab == ShellTab.Bot) {
                         BotTabContent(
                             store = store,
                             shellViewModel = shellViewModel,
-                            twoPane = twoPane,
-                            onOpenDrawer = { scope.launch { drawerState.open() } },
                             onRename = { renameTarget = it },
                             onDelete = { deleteTarget = it },
                             onLogout = performLogout,
@@ -348,6 +332,8 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
                             config = config,
                             path = currentWebPath,
                             visible = selectedTab == ShellTab.Web,
+                            alpha = webAlpha,
+                            webController = webController,
                             onOpenExternal = { url -> store.openExternal(url) },
                         )
                     }
@@ -358,11 +344,145 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
 }
 
 @Composable
+private fun UnifiedTopBar(
+    selectedTab: ShellTab,
+    showMenuButton: Boolean,
+    canWebGoBack: Boolean,
+    onSelectTab: (ShellTab) -> Unit,
+    onOpenDrawer: () -> Unit,
+    onNewChat: () -> Unit,
+    onWebGoBack: () -> Unit,
+    onWebReload: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .height(52.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 左侧操作位（固定 44dp 宽度保证中间分段胶囊严格居中）
+        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            when (selectedTab) {
+                ShellTab.Bot -> if (showMenuButton) {
+                    IconButton(onClick = onOpenDrawer) {
+                        Icon(
+                            imageVector = FachuanIcons.Menu,
+                            contentDescription = "打开会话列表",
+                            modifier = Modifier.size(21.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+
+                ShellTab.Web -> IconButton(onClick = onWebGoBack, enabled = canWebGoBack) {
+                    Icon(
+                        imageVector = FachuanIcons.ArrowBack,
+                        contentDescription = "网页后退",
+                        modifier = Modifier.size(20.dp),
+                        tint = if (canWebGoBack) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        },
+                    )
+                }
+            }
+        }
+
+        // 居中 [ Bot | Web ] 分段胶囊
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            ModeSegmentedPill(selectedTab = selectedTab, onSelectTab = onSelectTab)
+        }
+
+        // 右侧操作位（固定 44dp 宽度）
+        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            when (selectedTab) {
+                ShellTab.Bot -> IconButton(onClick = onNewChat) {
+                    Icon(
+                        imageVector = FachuanIcons.NewChat,
+                        contentDescription = "新对话",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                ShellTab.Web -> IconButton(onClick = onWebReload) {
+                    Icon(
+                        imageVector = FachuanIcons.Refresh,
+                        contentDescription = "刷新网页",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 顶部极简分段切换器（对齐 macOS `.segmented`：冷灰轨道 + 纯白浮起滑块）。 */
+@Composable
+private fun ModeSegmentedPill(selectedTab: ShellTab, onSelectTab: (ShellTab) -> Unit) {
+    val semantic = LocalFachuanColors.current
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(0.75.dp, semantic.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            SegmentButton(
+                label = "Bot",
+                selected = selectedTab == ShellTab.Bot,
+                onClick = { onSelectTab(ShellTab.Bot) },
+            )
+            SegmentButton(
+                label = "Web",
+                selected = selectedTab == ShellTab.Web,
+                onClick = { onSelectTab(ShellTab.Web) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SegmentButton(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(7.dp),
+        color = if (selected) MaterialTheme.colorScheme.surfaceContainerLowest else Color.Transparent,
+        shadowElevation = if (selected) 1.dp else 0.dp,
+        modifier = Modifier
+            .clip(RoundedCornerShape(7.dp))
+            .clickable(onClick = onClick),
+    ) {
+        Box(
+            modifier = Modifier.width(68.dp).height(28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun BotTabContent(
     store: AppSessionStore,
     shellViewModel: ShellViewModel,
-    twoPane: Boolean,
-    onOpenDrawer: () -> Unit,
     onRename: (AgentSession) -> Unit,
     onDelete: (AgentSession) -> Unit,
     onLogout: () -> Unit,
@@ -383,8 +503,7 @@ private fun BotTabContent(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(semantic.sidebar)
-                        .statusBarsPadding(),
+                        .background(semantic.sidebar),
                     userName = state.user?.realName?.takeIf { it.isNotBlank() } ?: state.user?.username.orEmpty(),
                     sessions = state.sessions,
                     currentSessionId = state.currentSessionId,
@@ -428,7 +547,6 @@ private fun BotTabContent(
                     shellViewModel.flushToDraft { text ->
                         store.editDraft { it.copy(text = text) }
                     }
-                    // 仅校验通过并真正提交后才清空输入框，校验失败保留草稿（CONTRACT §2.4）
                     if (store.send()) {
                         shellViewModel.resetInput()
                     }
@@ -444,12 +562,6 @@ private fun BotTabContent(
                 onBackendSelected = { kind -> store.selectBackend(kind) },
                 onModelSelected = { model -> store.selectModel(model) },
                 onThinkingLevelSelected = { level -> store.selectThinkingLevel(level) },
-                showMenuButton = !twoPane,
-                onOpenDrawer = onOpenDrawer,
-                onNewChat = {
-                    shellViewModel.clearDraftState(store)
-                    store.newLocalDraft(SessionScope.chat)
-                },
                 attachments = state.draft?.attachments.orEmpty(),
                 onAttachFile = { store.attachFile(it) },
                 onRemoveAttachment = { store.removeAttachment(it) },
@@ -479,12 +591,13 @@ private fun WebTabContent(
     config: AppConfig,
     path: String,
     visible: Boolean,
+    alpha: Float,
+    webController: WebTabController,
     onOpenExternal: (String) -> Unit,
 ) {
     val state by store.state.collectAsState()
     val webBase = config.webBaseUrl
     val initialUrl = if (path.startsWith("/") && !path.startsWith("//")) webBase.trimEnd('/') + path else webBase
-    // 必须传与 Web 入口同源的 API 地址（Debug 经 5090 Vite proxy，CONTRACT §5.1）
     val apiBase = config.webApiBaseUrl
     val origins = remember(webBase) { setOf(webBase.toUri().let { "${it.scheme}://${it.authority}" }) }
     val tokenVersion = state.tokenVersion
@@ -494,8 +607,8 @@ private fun WebTabContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
-            .alpha(if (visible) 1f else 0f),
+            .navigationBarsPadding()
+            .alpha(alpha),
     ) {
         FachuanWebTab(
             webUrl = initialUrl,
@@ -510,6 +623,7 @@ private fun WebTabContent(
             onOpenExternal = onOpenExternal,
             refreshResults = store.webRefreshEvents,
             visible = visible,
+            webController = webController,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -561,7 +675,6 @@ private fun SessionDrawerContent(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // 抽屉顶栏：品牌 + 新对话按钮
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -603,7 +716,6 @@ private fun SessionDrawerContent(
 
         HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 
-        // 底部账号与退出
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -627,8 +739,9 @@ private fun SessionDrawerContent(
                     modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = " 退出",
+                    text = "退出",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -650,7 +763,7 @@ private fun SessionRowItem(
 
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = if (selected) semantic.sidebarActive else androidx.compose.ui.graphics.Color.Transparent,
+        color = if (selected) semantic.sidebarActive else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))

@@ -1,26 +1,31 @@
 package top.xlaw.fachuan.ui.theme
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import top.xlaw.fachuan.R
 
 /**
  * 轻量自绘矢量图标（不引 `material-icons-extended`，CONTRACT §4.2）。
@@ -38,9 +43,31 @@ object FachuanIcons {
         }
     }
 
+    val ArrowBack: ImageVector by lazy {
+        strokeIcon("ArrowBack", strokeWidth = 2f) {
+            moveTo(19f, 12f)
+            lineTo(5f, 12f)
+            moveTo(11.5f, 5.5f)
+            lineTo(5f, 12f)
+            lineTo(11.5f, 18.5f)
+        }
+    }
+
+    val Refresh: ImageVector by lazy {
+        strokeIcon("Refresh") {
+            moveTo(20f, 12f)
+            curveTo(20f, 16.4f, 16.4f, 20f, 12f, 20f)
+            curveTo(7.6f, 20f, 4f, 16.4f, 4f, 12f)
+            curveTo(4f, 7.6f, 7.6f, 4f, 12f, 4f)
+            curveTo(14.8f, 4f, 17.3f, 5.4f, 18.7f, 7.6f)
+            moveTo(19.5f, 4f)
+            lineTo(19.2f, 8.2f)
+            lineTo(15f, 7.9f)
+        }
+    }
+
     val NewChat: ImageVector by lazy {
         strokeIcon("NewChat") {
-            // 方形气泡 + 右上角编辑笔
             moveTo(12f, 4f)
             horizontalLineTo(6f)
             curveTo(4.9f, 4f, 4f, 4.9f, 4f, 6f)
@@ -54,39 +81,6 @@ object FachuanIcons {
             lineTo(12.5f, 13.5f)
             lineTo(9.5f, 14.5f)
             lineTo(10.5f, 11.5f)
-            close()
-        }
-    }
-
-    val BotChat: ImageVector by lazy {
-        strokeIcon("BotChat") {
-            moveTo(20f, 11.5f)
-            curveTo(20f, 15.6f, 16.4f, 19f, 12f, 19f)
-            curveTo(10.6f, 19f, 9.2f, 18.6f, 8.1f, 18f)
-            lineTo(4f, 19.5f)
-            lineTo(5.3f, 15.8f)
-            curveTo(4.5f, 14.5f, 4f, 13.1f, 4f, 11.5f)
-            curveTo(4f, 7.4f, 7.6f, 4f, 12f, 4f)
-            curveTo(16.4f, 4f, 20f, 7.4f, 20f, 11.5f)
-            close()
-        }
-    }
-
-    val WebGlobe: ImageVector by lazy {
-        strokeIcon("WebGlobe") {
-            moveTo(12f, 3.5f)
-            curveTo(16.7f, 3.5f, 20.5f, 7.3f, 20.5f, 12f)
-            curveTo(20.5f, 16.7f, 16.7f, 20.5f, 12f, 20.5f)
-            curveTo(7.3f, 20.5f, 3.5f, 16.7f, 3.5f, 12f)
-            curveTo(3.5f, 7.3f, 7.3f, 3.5f, 12f, 3.5f)
-            close()
-            moveTo(3.8f, 12f)
-            horizontalLineTo(20.2f)
-            moveTo(12f, 3.5f)
-            curveTo(14.5f, 6f, 15.6f, 8.9f, 15.6f, 12f)
-            curveTo(15.6f, 15.1f, 14.5f, 18f, 12f, 20.5f)
-            curveTo(9.5f, 18f, 8.4f, 15.1f, 8.4f, 12f)
-            curveTo(8.4f, 8.9f, 9.5f, 6f, 12f, 3.5f)
             close()
         }
     }
@@ -270,27 +264,6 @@ object FachuanIcons {
         }
     }
 
-    val Briefcase: ImageVector by lazy {
-        strokeIcon("Briefcase") {
-            moveTo(4f, 8f)
-            horizontalLineTo(20f)
-            curveTo(20.6f, 8f, 21f, 8.4f, 21f, 9f)
-            verticalLineTo(18.5f)
-            curveTo(21f, 19.1f, 20.6f, 19.5f, 20f, 19.5f)
-            horizontalLineTo(4f)
-            curveTo(3.4f, 19.5f, 3f, 19.1f, 3f, 18.5f)
-            verticalLineTo(9f)
-            curveTo(3f, 8.4f, 3.4f, 8f, 4f, 8f)
-            close()
-            moveTo(9f, 8f)
-            verticalLineTo(6f)
-            curveTo(9f, 5.2f, 9.7f, 4.5f, 10.5f, 4.5f)
-            horizontalLineTo(13.5f)
-            curveTo(14.3f, 4.5f, 15f, 5.2f, 15f, 6f)
-            verticalLineTo(8f)
-        }
-    }
-
     private fun strokeIcon(
         name: String,
         strokeWidth: Float = 1.85f,
@@ -313,73 +286,54 @@ object FachuanIcons {
 }
 
 /**
- * 法穿品牌徽章（对齐 `frontend/public/fachuan.svg` 暖橙松鼠剪影 + 深紫圆角底）。
+ * 官方品牌应用徽章（来自 `frontend/public/fachuan.svg` / `ios-1024.png` 母版渲染，无手绘失真）。
  */
 @Composable
-fun FachuanBrandMark(size: Dp = 52.dp, modifier: Modifier = Modifier) {
-    val corner = size * 0.27f
-    Box(
+fun FachuanBrandMark(size: Dp = 56.dp, modifier: Modifier = Modifier) {
+    val corner = size * 0.24f
+    Image(
+        painter = painterResource(id = R.drawable.fachuan_app_icon),
+        contentDescription = "法穿",
+        contentScale = ContentScale.Crop,
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(corner))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF472F74), Color(0xFF2B1A4A)),
-                ),
-            ),
-        contentAlignment = Alignment.Center,
+            .clip(RoundedCornerShape(corner)),
+    )
+}
+
+/**
+ * 对话空态圆形徽章（1:1 对齐 macOS `ChatEmptyStateView.brandMedallion`：极细外环 + 柔光圆底 + 官方松鼠）。
+ */
+@Composable
+fun FachuanBrandMedallion(size: Dp = 64.dp, modifier: Modifier = Modifier) {
+    val isDark = isSystemInDarkTheme()
+    val semantic = LocalFachuanColors.current
+    val fillBrush = Brush.radialGradient(
+        colors = if (isDark) {
+            listOf(Color(0xFF30303F), Color(0xFF1E1E28))
+        } else {
+            listOf(Color.White, Color(0xFFF5F5FA))
+        },
+    )
+    Surface(
+        modifier = modifier.size(size),
+        shape = CircleShape,
+        color = Color.Transparent,
+        border = BorderStroke(1.dp, semantic.border),
+        shadowElevation = if (isDark) 0.dp else 2.dp,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = this.size.width
-            val h = this.size.height
-            // 暖橙尾巴弧线
-            val tail = Path().apply {
-                moveTo(w * 0.50f, h * 0.72f)
-                cubicTo(w * 0.64f, h * 0.62f, w * 0.84f, h * 0.42f, w * 0.72f, h * 0.30f)
-                cubicTo(w * 0.66f, h * 0.24f, w * 0.69f, h * 0.14f, w * 0.77f, h * 0.17f)
-                cubicTo(w * 0.89f, h * 0.22f, w * 0.92f, h * 0.45f, w * 0.84f, h * 0.64f)
-                cubicTo(w * 0.74f, h * 0.82f, w * 0.54f, h * 0.88f, w * 0.34f, h * 0.82f)
-                close()
-            }
-            drawPath(
-                path = tail,
-                brush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFDA3C), Color(0xFFFF8E12), Color(0xFFFF4213)),
-                    start = Offset(w * 0.75f, h * 0.15f),
-                    end = Offset(w * 0.45f, h * 0.85f),
-                ),
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(fillBrush),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.fachuan_mark),
+                contentDescription = "法穿",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size * 0.64f),
             )
-            // 头部圆润轮廓
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFFFFC833), Color(0xFFFF8E12), Color(0xFFFF4211)),
-                    center = Offset(w * 0.38f, h * 0.42f),
-                    radius = w * 0.32f,
-                ),
-                radius = w * 0.24f,
-                center = Offset(w * 0.40f, h * 0.54f),
-            )
-            // 左耳 / 右耳
-            val ears = Path().apply {
-                moveTo(w * 0.24f, h * 0.44f)
-                cubicTo(w * 0.18f, h * 0.34f, w * 0.22f, h * 0.22f, w * 0.31f, h * 0.26f)
-                lineTo(w * 0.36f, h * 0.36f)
-                close()
-                moveTo(w * 0.56f, h * 0.44f)
-                cubicTo(w * 0.62f, h * 0.34f, w * 0.58f, h * 0.22f, w * 0.49f, h * 0.26f)
-                lineTo(w * 0.44f, h * 0.36f)
-                close()
-            }
-            drawPath(ears, color = Color(0xFFFF7A12))
-            // 浅黄下巴与微笑眼
-            drawOval(
-                color = Color(0xFFFFF4BC),
-                topLeft = Offset(w * 0.22f, h * 0.56f),
-                size = androidx.compose.ui.geometry.Size(w * 0.36f, h * 0.20f),
-            )
-            drawCircle(color = Color(0xFF471530), radius = w * 0.032f, center = Offset(w * 0.33f, h * 0.52f))
-            drawCircle(color = Color(0xFF471530), radius = w * 0.032f, center = Offset(w * 0.47f, h * 0.52f))
-            drawCircle(color = Color(0xFF471530), radius = w * 0.024f, center = Offset(w * 0.40f, h * 0.58f))
         }
     }
 }

@@ -69,6 +69,26 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
+/** WebView 轻控制句柄（供顶部共享栏驱动后退与刷新，不把 WebView 实例暴露给 ViewModel）。 */
+class WebTabController {
+    var canGoBack by mutableStateOf(false)
+        internal set
+
+    internal var webView: WebView? = null
+
+    fun goBack() {
+        val view = webView ?: return
+        if (view.canGoBack()) {
+            view.goBack()
+            canGoBack = view.canGoBack()
+        }
+    }
+
+    fun reload() {
+        webView?.reload()
+    }
+}
+
 /**
  * Web Tab 宿主（对齐 REVIEW §5「Web Tab（WebView）」全节与 lanes/webview.md §2.1、§4、§6、§11）：
  *
@@ -106,6 +126,7 @@ fun FachuanWebTab(
     modifier: Modifier = Modifier,
     refreshResults: Flow<WebRefreshResult> = emptyFlow(),
     visible: Boolean = true,
+    webController: WebTabController? = null,
 ) {
     val context = LocalContext.current
     val bridgeSupported = remember {
@@ -172,6 +193,10 @@ fun FachuanWebTab(
                 val view = tabHolder.webView
                 tabHolder.webView = null
                 webViewState.value = null
+                if (webController?.webView === view) {
+                    webController?.webView = null
+                    webController?.canGoBack = false
+                }
                 if (view != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                     WebViewCompat.removeWebMessageListener(view, NATIVE_AUTH_BRIDGE)
                     WebViewCompat.removeWebMessageListener(view, NATIVE_DOWNLOAD_BRIDGE)
@@ -225,13 +250,17 @@ fun FachuanWebTab(
                 tabHolder.scriptAccess = accessToken.orEmpty()
                 tabHolder.scriptRefresh = refreshToken.orEmpty()
                 webViewState.value = webView
+                webController?.webView = webView
                 configureWebSettings(webView)
                 webView.webViewClient = FachuanWebViewClient(
                     isCurrentWebView = { it === tabHolder.webView },
                     isAllowedOrigin = { currentController.isAllowedOrigin(it) },
                     onOpenExternal = { currentOnOpenExternal(it) },
                     onRenderProcessGone = { generation += 1 },
-                    onUrlChanged = { lastUrl.value = it },
+                    onUrlChanged = {
+                        lastUrl.value = it
+                        webController?.canGoBack = webView.canGoBack()
+                    },
                     documentStartSupported = documentStartSupported,
                     bootstrapScript = {
                         bootstrapScript(apiBaseUrl, currentAccessToken.orEmpty(), currentRefreshToken.orEmpty())
