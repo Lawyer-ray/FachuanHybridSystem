@@ -40,7 +40,9 @@ import top.xlaw.fachuan.core.model.SessionStats
 import top.xlaw.fachuan.core.model.TokenPair
 import top.xlaw.fachuan.core.net.ApiClient
 import top.xlaw.fachuan.core.net.ApiError
+import top.xlaw.fachuan.core.net.ErrorCopy
 import top.xlaw.fachuan.core.security.AccountNamespace
+import top.xlaw.fachuan.core.state.BootstrapSelection
 import top.xlaw.fachuan.core.state.DraftBook
 import top.xlaw.fachuan.core.state.DraftStorage
 import top.xlaw.fachuan.core.state.PendingIndex
@@ -138,9 +140,9 @@ class AppSessionStore(
         bindAccount(user)
         null
     } catch (e: ApiError) {
-        friendlyError(e)
+        ErrorCopy.forLogin(e)
     } catch (e: Exception) {
-        friendlyError(e)
+        ErrorCopy.forLogin(e)
     }
 
     suspend fun register(
@@ -151,7 +153,7 @@ class AppSessionStore(
     ): Result<RegisterResponse> = try {
         Result.success(auth.register(username, password, realName, phone))
     } catch (e: ApiError) {
-        Result.failure(IllegalStateException(friendlyError(e), e))
+        Result.failure(IllegalStateException(ErrorCopy.forSession(e), e))
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -222,11 +224,51 @@ class AppSessionStore(
                 _state.update {
                     it.copy(sessions = sessions, sessionsLoaded = true, loading = false, offline = false)
                 }
+                restoreBootstrapSelection(sessions)
             } catch (_: ApiError.Unauthorized) {
                 _state.update { it.copy(loading = false, errorMessage = "登录已失效，请重新登录", loggedOutByAuth = true) }
             } catch (_: Exception) {
                 _state.update { it.copy(loading = false, sessionsLoaded = true, offline = true) }
             }
+        }
+    }
+
+    /**
+     * 冷启动恢复上次草稿/会话（对齐 Apple `AppModel.bootstrap`）：
+     * 仅在用户还没动过编辑区（仍为空、无 currentSessionId、无消息）时做一次；
+     * 决策纯函数在 [BootstrapSelection]（:core 单测覆盖）。
+     */
+    private fun restoreBootstrapSelection(sessions: List<AgentSession>) {
+        val book = draftBook ?: return
+        val state = _state.value
+        if (state.currentSessionId != null || state.messages.isNotEmpty()) return
+        val current = state.draft ?: return
+        if (!current.isEmpty || current.revision != 0L) return
+        val choice = BootstrapSelection.choose(
+            lastKey = book.lastKey,
+            localDraftKeys = book.localDrafts.map { it.key }.toSet(),
+            sessionIds = sessions.map { it.sessionId },
+        )
+        when (choice) {
+            is BootstrapSelection.Choice.Session -> selectSession(choice.sessionId)
+
+            is BootstrapSelection.Choice.LocalDraft -> {
+                if (choice.key == book.currentKey) return
+                val kind = choice.key.kind ?: SessionScope.Kind.Chat
+                val scope = when (kind) {
+                    SessionScope.Kind.Chat -> SessionScope.chat
+
+                    SessionScope.Kind.Case, SessionScope.Kind.Contract -> {
+                        val prefix = if (kind == SessionScope.Kind.Case) "case:" else "contract:"
+                        val option = _state.value.scopeOptions.firstOrNull { it.id == "$prefix${choice.key.refId}" }
+                        SessionScope(kind, choice.key.refId, option?.name.orEmpty())
+                    }
+                }
+                book.select(choice.key, scope)
+                _state.update { it.copy(currentSessionId = null, scope = scope, draft = book.current) }
+            }
+
+            BootstrapSelection.Choice.None -> Unit
         }
     }
 
@@ -995,24 +1037,7 @@ class AppSessionStore(
         else -> event.message ?: "请求失败"
     }
 
-    private fun friendlyError(e: Throwable): String = when (e) {
-        is ApiError.Http -> when {
-            e.status == 401 -> "登录已失效，请重新登录"
-            e.status == 429 && e.retryAfterSeconds != null -> "请求过于频繁，请 ${e.retryAfterSeconds} 秒后重试"
-            e.status == 429 -> "请求过于频繁，请稍后重试"
-            else -> "请求失败（${e.status}）"
-        }
-
-        is ApiError.Unauthorized -> "登录已失效，请重新登录"
-
-        is ApiError.Transport -> "网络连接失败，请稍后重试"
-
-        is ApiError.Decode -> "服务端返回无法解析"
-
-        is ApiError.Cancelled -> "已取消"
-
-        else -> e.message ?: "操作失败"
-    }
+    private fun friendlyError(e: Throwable): String = ErrorCopy.forSession(e)
 
     companion object {
         private const val HISTORY_PAGE_SIZE = 200

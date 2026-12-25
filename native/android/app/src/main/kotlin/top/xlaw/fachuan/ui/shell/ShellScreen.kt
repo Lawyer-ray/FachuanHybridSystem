@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -67,7 +68,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.androidx.compose.koinViewModel
@@ -167,6 +173,24 @@ fun ShellScreen(store: AppSessionStore, onLoggedOut: () -> Unit, initialWebPath:
     }
     LaunchedEffect(state.draft?.revision, state.draft?.text) {
         state.draft?.let { shellViewModel.syncFromDraft(it.text, it.revision) }
+    }
+    // 输入即落草稿（与 Apple DraftBook.edit 的 250ms 合并写同口径）：
+    // 之前只在点发送时才 flushToDraft，导致输入到一半退进程/重启后草稿全丢（「重进恢复草稿」失效）。
+    LaunchedEffect(shellViewModel) {
+        try {
+            snapshotFlow { shellViewModel.input.text.toString() }
+                .distinctUntilChanged()
+                .collectLatest { text ->
+                    delay(250)
+                    shellViewModel.flushToDraft { store.editDraft { it.copy(text = text) } }
+                }
+        } finally {
+            // 页面离开/退后台时把最后一笔未落盘的输入也落下去。
+            shellViewModel.flushToDraft { text -> store.editDraft { it.copy(text = text) } }
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        shellViewModel.flushToDraft { text -> store.editDraft { it.copy(text = text) } }
     }
     LaunchedEffect(state.errorMessage) {
         state.errorMessage?.let {
