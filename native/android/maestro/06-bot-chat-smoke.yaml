@@ -1,0 +1,52 @@
+# 06: 登录 → 发送 → SSE 流式回复 → 完成（主链路冒烟；需真实后端或本机栈 8002 + 测试账号）
+# 用法：Maestro CLI 运行（scripts/dev-device.sh maestro all），需先 adb reverse tcp:8002 tcp:8002
+# 说明：登录凭据经环境变量注入（MAESTRO_USERNAME / MAESTRO_PASSWORD），不入库明文；
+#       可用 `-e MAESTRO_USERNAME=... -e MAESTRO_PASSWORD=...` 传给 Maestro。
+appId: top.xlaw.fachuan.debug
+tags:
+  - bot
+  - smoke
+  - e2e
+---
+- launchApp:
+    clearState: false
+- runFlow:
+    when:
+      visible:
+        id: "auth.username"
+    commands:
+      - tapOn:
+          id: "auth.username"
+      - inputText: ${MAESTRO_USERNAME}
+      - tapOn:
+          id: "auth.password"
+      - inputText: ${MAESTRO_PASSWORD}
+      - hideKeyboard
+      - tapOn:
+          id: "auth.submit"
+- extendedWaitUntil:
+    visible:
+      id: "bot.composer.input"
+    timeout: 15000
+- tapOn:
+    id: "bot.composer.input"
+- inputText: "你好，请简单介绍一下你能做什么"
+- tapOn:
+    id: "bot.composer.send"
+# 发送后进入流式：停止按钮出现，说明 SSE 请求已发出且 streaming=true
+- extendedWaitUntil:
+    visible:
+      id: "bot.composer.stop"
+    timeout: 15000
+# 等待流式完成：停止按钮消失、发送按钮回来（finish / done 帧后 streaming=false）
+- extendedWaitUntil:
+    notVisible:
+      id: "bot.composer.stop"
+    timeout: 120000
+- assertVisible:
+    id: "bot.composer.send"
+# 输入框已清空且可再次输入（draft 复位）
+- tapOn:
+    id: "bot.composer.input"
+- inputText: "第二轮"
+- assertVisible: "第二轮"

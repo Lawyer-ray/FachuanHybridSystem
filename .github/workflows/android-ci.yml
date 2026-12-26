@@ -20,7 +20,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: native/android
@@ -41,9 +41,17 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      # 一次 Gradle 调用跑完，复用同一 configuration cache；Phase 2 起追加 :app:verifyRoborazziDebug
-      - name: Core tests + app tests + debug APK + lint + spotless
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:lintDebug spotlessCheck --stacktrace
+      # 一次 Gradle 调用跑完，复用同一 configuration cache。
+      # 门禁覆盖（QUALITY §5/§7）：
+      # - :core:test + :app:testDebugUnitTest：纯 JVM 单测 + Compose UI 交互断言（含 Robolectric/Roborazzi 用例，不落图）
+      # - :app:recordRoborazziDebug：录制 Compose 截图到 app/build/outputs/roborazzi/（作为 artifact 上传，不入库基线图）
+      # - :app:assembleDebug + :app:lintDebug：调试包与 lint
+      # - :app:assembleRelease + :app:lintRelease：发布门禁（R8 压缩/资源压缩 + 未签名 release APK + release lint）
+      # - spotlessCheck：ktlint 格式化门禁
+      # 说明：Robolectric 4.18.1 在 JDK 17 下最高支持 SDK 35（SDK 36 需 Java 21），测试统一 @Config(sdk=[35])；
+      #       :baselineprofile / :macrobenchmark 需真机或模拟器，不在此纯 JVM job 内，见 README「测试」节。
+      - name: Core tests + app tests + Roborazzi screenshots + debug/release APKs + lint + spotless
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:recordRoborazziDebug :app:assembleDebug :app:lintDebug :app:assembleRelease :app:lintRelease spotlessCheck --stacktrace
 
       - name: Upload debug APK
         if: always()
@@ -53,6 +61,22 @@ jobs:
           path: native/android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: ignore
 
+      - name: Upload release APK (unsigned)
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-release-apk
+          path: native/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+      - name: Upload Roborazzi screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-roborazzi-screenshots
+          path: native/android/app/build/outputs/roborazzi/
+          if-no-files-found: ignore
+
       - name: Upload test & lint reports
         if: always()
         uses: actions/upload-artifact@v7
@@ -60,6 +84,9 @@ jobs:
           name: android-reports
           path: |
             native/android/core/build/reports/tests/test/
+            native/android/app/build/reports/tests/testDebugUnitTest/
             native/android/app/build/reports/lint-results-*.html
+            native/android/app/build/reports/roborazzi/
             native/android/app/build/test-results/
+            native/android/app/build/test-results/roborazzi/
           if-no-files-found: ignore
