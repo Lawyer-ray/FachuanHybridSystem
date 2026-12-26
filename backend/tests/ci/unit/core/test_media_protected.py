@@ -8,7 +8,9 @@
 3. 开启后：未认证 403；带合法用户 200（小文件流式返回）；
 4. 路径穿越拒绝：``../`` 越界与绝对路径越界均 404；
 5. X-Accel 模式：返回 ``X-Accel-Redirect`` 头且**不读文件**（不存在的文件也返回 200）；
-6. ``?token=`` 查询参数认证（JWTOrSessionAuth 的 window.open 下载场景）。
+6. ``?token=`` 查询参数认证（JWTOrSessionAuth 的 window.open 下载场景）；
+7. 对象级 ACL（A-02）：合法归属路径放行；跨用户案件/合同媒体 403；未知前缀
+   fail-closed 403；``?ticket=`` 必须与请求路径绑定，跨路径换用被拒。
 """
 
 from __future__ import annotations
@@ -31,6 +33,11 @@ SAMPLE_REL = "test_media_protected/sample.txt"
 SAMPLE_CONTENT = b"protected-media-sample"
 
 
+def _owned_rel(user: Any) -> str:
+    """当前用户自己的临时目录（``temp/{user_id}/...``）：ACL 归属本人的放行路径。"""
+    return f"temp/{user.id}/sample.txt"
+
+
 # ── Fixtures / Helpers ────────────────────────────────────────────────────────
 
 
@@ -47,19 +54,34 @@ def media_user(db: Any) -> Any:
 
 @pytest.fixture
 def media_root(tmp_path: Any) -> Any:
-    """隔离的 MEDIA_ROOT，内含一个小样例文件（经 default_storage 落盘）。"""
+    """隔离的 MEDIA_ROOT（经 default_storage 落盘样例文件）。"""
     media = tmp_path / "media"
     with override_settings(MEDIA_ROOT=str(media)):
         default_storage.save(SAMPLE_REL, ContentFile(SAMPLE_CONTENT))
         yield media
 
 
-def _get(path: str = SAMPLE_REL, user: Any = None, query: dict[str, str] | None = None) -> Any:
-    """构造直接打到视图的 GET request（绕过 URL 路由；path 即视图收到的捕获参数）。"""
-    request = RequestFactory().get("/media/", data=query or {})
+@pytest.fixture
+def owned_rel(media_root: Any, media_user: Any) -> str:
+    """属于 ``media_user`` 的合法 ACL 路径（temp/{user_id}/sample.txt）。"""
+    rel = _owned_rel(media_user)
+    with override_settings(MEDIA_ROOT=str(media_root)):
+        default_storage.save(rel, ContentFile(SAMPLE_CONTENT))
+    return rel
+
+
+def _get(path: str | None = None, user: Any = None, query: dict[str, str] | None = None) -> Any:
+    """构造直接打到视图的 GET request（绕过 URL 路由；path 即视图收到的捕获参数）。
+
+    ``request.path`` 同步设成 ``/media/{path}``：``?ticket=`` 现在绑定请求路径，
+    路径不对会被认证层直接拒（A-02）。
+    """
+    resolved = path if path is not None else (_owned_rel(user) if user is not None else SAMPLE_REL)
+    request = RequestFactory().get(f"/media/{resolved}", data=query or {})
+    request.path = f"/media/{resolved}"
     if user is not None:
         request.user = user
-    return serve_protected_media(request, path)
+    return serve_protected_media(request, resolved)
 
 
 # ── 1. 默认启用（安全默认）+ 显式关闭回退 ──────────────────────────────────
@@ -121,27 +143,40 @@ class TestServeProtectedMedia:
         # 403 响应不携带任何路径/文件信息（不泄露路径有效性）
         assert response.content == b""
 
-    def test_authenticated_200_small_file(self, media_root: Any, media_user: Any) -> None:
+    def test_authenticated_200_small_file(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get(SAMPLE_REL, user=media_user)
+            response = _get(owned_rel, user=media_user)
         assert response.status_code == 200
         assert b"".join(response.streaming_content) == SAMPLE_CONTENT
 
-    def test_download_ticket_200(self, media_root: Any, media_user: Any) -> None:
+    def test_download_ticket_200(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         """``?ticket=`` 短时票据应认证通过（M-2 后 JWT 退出 query 的替代路径）。"""
-        ticket = issue_download_ticket(media_user.id, resource=f"media:{SAMPLE_REL}")
+        ticket = issue_download_ticket(media_user.id, resource=f"/media/{owned_rel}")
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get(SAMPLE_REL, query={"ticket": ticket})
+            response = _get(owned_rel, user=media_user, query={"ticket": ticket})
         assert response.status_code == 200
         assert b"".join(response.streaming_content) == SAMPLE_CONTENT
 
-    def test_jwt_in_query_is_rejected_403(self, media_root: Any, media_user: Any) -> None:
+    def test_download_ticket_for_other_path_rejected_403(
+        self, media_root: Any, media_user: Any, owned_rel: str
+    ) -> None:
+        """A-02：票据绑定签发给它的那条路径，换一条路径用同一张票必须被拒。"""
+        other_rel = f"temp/{media_user.id}/other.txt"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(other_rel, ContentFile(SAMPLE_CONTENT))
+        ticket = issue_download_ticket(media_user.id, resource=f"/media/{owned_rel}")
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(other_rel, query={"ticket": ticket})
+        assert response.status_code == 403
+        assert response.content == b""
+
+    def test_jwt_in_query_is_rejected_403(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         """M-2 红线：``?token=<JWT>`` 必须不再被接受——否则完整 JWT 会进 access log。"""
         from ninja_jwt.tokens import AccessToken
 
         token = str(AccessToken.for_user(media_user))  # type: ignore[misc]
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get(SAMPLE_REL, query={"token": token})
+            response = _get(owned_rel, query={"token": token})
         assert response.status_code == 403
         assert response.content == b""
 
@@ -180,9 +215,9 @@ class TestPathTraversal:
         assert response.status_code == 404
         assert response.content == b""
 
-    def test_missing_file_inside_root_404(self, media_root: Any, media_user: Any) -> None:
+    def test_missing_file_inside_owned_prefix_404(self, media_root: Any, media_user: Any) -> None:
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get("test_media_protected/missing.txt", user=media_user)
+            response = _get(f"temp/{media_user.id}/missing.txt", user=media_user)
         assert response.status_code == 404
         assert response.content == b""
 
@@ -199,18 +234,19 @@ class TestPathTraversal:
 class TestXAccelMode:
     def test_header_set_and_file_not_read(self, media_root: Any, media_user: Any) -> None:
         """X-Accel 模式只返回响应头，不读文件——磁盘上不存在的文件也返回 200。"""
-        ghost = "test_media_protected/ghost.pdf"
+        ghost = f"temp/{media_user.id}/ghost.pdf"
         with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
             response = _get(ghost, user=media_user)
         assert response.status_code == 200
-        assert response["X-Accel-Redirect"] == "/protected_media/test_media_protected/ghost.pdf"
+        assert response["X-Accel-Redirect"] == f"/protected_media/temp/{media_user.id}/ghost.pdf"
         assert response["Content-Type"] == "application/pdf"
         assert not response.content  # 不读文件、无响应体
 
     def test_accel_redirect_quotes_unsafe_chars(self, media_root: Any, media_user: Any) -> None:
+        rel = f"temp/{media_user.id}/a b.pdf?q=1"
         with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media"):
-            response = _get("test dir/a b.pdf?q=1", user=media_user)
-        assert response["X-Accel-Redirect"] == "/protected_media/test%20dir/a%20b.pdf%3Fq%3D1"
+            response = _get(rel, user=media_user)
+        assert response["X-Accel-Redirect"] == f"/protected_media/temp/{media_user.id}/a%20b.pdf%3Fq%3D1"
 
 
 # ── 5b. 危险类型强制附件下载（防 /media/ 直链同源 XSS） ────────────────────────
@@ -223,40 +259,46 @@ class TestDangerousTypeForceDownload:
         default_storage.save(rel, ContentFile(b"<html><script>alert(1)</script></html>"))
 
     def test_html_forced_to_attachment(self, media_root: Any, media_user: Any) -> None:
-        self._save("test_media_protected/evil.html")
+        rel = f"temp/{media_user.id}/evil.html"
+        self._save(rel)
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get("test_media_protected/evil.html", user=media_user)
+            response = _get(rel, user=media_user)
         assert response.status_code == 200
         assert response["Content-Type"] == "application/octet-stream"
         assert response["Content-Disposition"].startswith("attachment")
         assert b"".join(response.streaming_content)
 
     def test_svg_forced_to_attachment(self, media_root: Any, media_user: Any) -> None:
-        self._save("test_media_protected/evil.svg")
+        rel = f"temp/{media_user.id}/evil.svg"
+        self._save(rel)
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get("test_media_protected/evil.svg", user=media_user)
+            response = _get(rel, user=media_user)
         assert response["Content-Type"] == "application/octet-stream"
         assert response["Content-Disposition"].startswith("attachment")
 
     def test_js_forced_to_attachment(self, media_root: Any, media_user: Any) -> None:
-        self._save("test_media_protected/evil.js")
+        rel = f"temp/{media_user.id}/evil.js"
+        self._save(rel)
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get("test_media_protected/evil.js", user=media_user)
+            response = _get(rel, user=media_user)
         assert response["Content-Type"] == "application/octet-stream"
         assert response["Content-Disposition"].startswith("attachment")
 
-    def test_safe_type_kept_inline_without_forced_download(self, media_root: Any, media_user: Any) -> None:
+    def test_safe_type_kept_inline_without_forced_download(
+        self, media_root: Any, media_user: Any, owned_rel: str
+    ) -> None:
         """普通类型不强制下载：Content-Type 原样、不出现 attachment。"""
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get(SAMPLE_REL, user=media_user)
+            response = _get(owned_rel, user=media_user)
         assert response["Content-Type"] == "text/plain"
         assert not str(response.get("Content-Disposition", "")).startswith("attachment")
 
     def test_xaccel_mode_also_forces_download_headers(self, media_root: Any, media_user: Any) -> None:
         """X-Accel 模式下同样下发 octet-stream + attachment 头（nginx 沿用后端头）。"""
-        self._save("test_media_protected/evil.html")
+        rel = f"temp/{media_user.id}/evil.html"
+        self._save(rel)
         with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
-            response = _get("test_media_protected/evil.html", user=media_user)
+            response = _get(rel, user=media_user)
         assert response["Content-Type"] == "application/octet-stream"
         assert response["Content-Disposition"].startswith("attachment")
         assert "evil.html" in response["Content-Disposition"]
@@ -279,33 +321,149 @@ class TestRequireAuthOn:
 class TestCacheControlAndRange:
     """受保护媒体必须私有禁缓存；流式分支要支持 Range（视频/PDF 拖动进度条）。"""
 
-    def test_streaming_branch_sets_private_no_store(self, media_root: Any, media_user: Any) -> None:
+    def test_streaming_branch_sets_private_no_store(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = _get(SAMPLE_REL, user=media_user)
+            response = _get(owned_rel, user=media_user)
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
 
     def test_xaccel_branch_sets_private_no_store(self, media_root: Any, media_user: Any) -> None:
-        ghost = "test_media_protected/ghost.pdf"
+        ghost = f"temp/{media_user.id}/ghost.pdf"
         with override_settings(MEDIA_REQUIRE_AUTH=True, MEDIA_X_ACCEL_PREFIX="/protected_media/"):
             response = _get(ghost, user=media_user)
         assert response.status_code == 200
         assert response["Cache-Control"] == "private, no-store"
 
-    def test_range_request_returns_206(self, media_root: Any, media_user: Any) -> None:
+    def test_range_request_returns_206(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         request = RequestFactory().get("/media/", HTTP_RANGE="bytes=0-7")
         request.user = media_user
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = serve_protected_media(request, SAMPLE_REL)
+            response = serve_protected_media(request, owned_rel)
         assert response.status_code == 206
         assert response["Content-Range"] == f"bytes 0-7/{len(SAMPLE_CONTENT)}"
         assert response["Cache-Control"] == "private, no-store"
         assert b"".join(response.streaming_content) == SAMPLE_CONTENT[:8]
 
-    def test_unsatisfiable_range_returns_416(self, media_root: Any, media_user: Any) -> None:
+    def test_unsatisfiable_range_returns_416(self, media_root: Any, media_user: Any, owned_rel: str) -> None:
         request = RequestFactory().get("/media/", HTTP_RANGE="bytes=9999-10000")
         request.user = media_user
         with override_settings(MEDIA_REQUIRE_AUTH=True):
-            response = serve_protected_media(request, SAMPLE_REL)
+            response = serve_protected_media(request, owned_rel)
         assert response.status_code == 416
         assert response["Content-Range"] == f"bytes */{len(SAMPLE_CONTENT)}"
+
+
+# ── 8. 对象级 ACL（A-02） ────────────────────────────────────────────────────
+
+
+@pytest.mark.django_db
+class TestMediaObjectAcl:
+    """受保护媒体按路径归属做对象级授权；未知前缀 fail-closed。"""
+
+    def test_unknown_prefix_denied_403(self, media_root: Any, media_user: Any) -> None:
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(SAMPLE_REL, user=media_user)
+        assert response.status_code == 403
+        assert response.content == b""
+
+    def test_empty_source_unowned_prefix_denied_403(self, media_root: Any, media_user: Any) -> None:
+        rel = "message_hub/manual/999999/20260101000000/0_a.pdf"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(rel, user=media_user)
+        assert response.status_code == 403
+        assert response.content == b""
+
+    def test_other_users_temp_file_denied_403(self, media_root: Any, media_user: Any) -> None:
+        other_rel = "temp/999999/secret.jpg"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(other_rel, ContentFile(b"secret"))
+        with override_settings(MEDIA_REQUIRE_AUTH=True):
+            response = _get(other_rel, user=media_user)
+        assert response.status_code == 403
+        assert response.content == b""
+
+    def test_case_log_attachment_cross_user_denied_403(self, media_root: Any, media_user: Any) -> None:
+        """用户 B 不能经 /media/ 读取用户 A 案件日志附件（对齐 CaseAccessPolicy）。"""
+        from apps.cases.models import Case, CaseAssignment, CaseLog, CaseLogAttachment
+        from apps.organization.models import Lawyer
+
+        owner = Lawyer.objects.create_user(
+            username=f"media_owner_{Lawyer.objects.count()}",
+            password="testpass123",  # pragma: allowlist secret
+            law_firm=media_user.law_firm,
+        )
+        case = Case.objects.create(name="A-02 跨用户案件")
+        CaseAssignment.objects.create(case=case, lawyer=owner)
+        log = CaseLog.objects.create(case=case, content="附件归属测试", actor=owner)
+        rel = "case_logs/2026/12/a02-test.pdf"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+            attachment = CaseLogAttachment.objects.create(
+                log=log,
+                file=rel,
+                original_filename="a02.pdf",
+            )
+            assert attachment.file.name
+            with override_settings(MEDIA_REQUIRE_AUTH=True):
+                denied = _get(rel, user=media_user)
+                allowed = _get(rel, user=owner)
+        assert denied.status_code == 403
+        assert denied.content == b""
+        assert allowed.status_code == 200
+        assert b"".join(allowed.streaming_content) == b"%PDF-1.4"
+
+    def test_contract_invoice_cross_user_denied_403(self, media_root: Any, media_user: Any) -> None:
+        """用户 B 不能读取用户 A 合同下的发票（对齐 ContractAccessPolicy）。"""
+        from apps.contracts.models import Contract, ContractAssignment, Invoice
+        from apps.organization.models import Lawyer
+
+        owner = Lawyer.objects.create_user(
+            username=f"media_contract_owner_{Lawyer.objects.count()}",
+            password="testpass123",  # pragma: allowlist secret
+            law_firm=media_user.law_firm,
+        )
+        contract = Contract.objects.create(name="A-02 合同", case_type="civil")
+        ContractAssignment.objects.create(contract=contract, lawyer=owner)
+        rel = f"contracts/invoices/c{contract.id}/a02.pdf"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+            Invoice.objects.create(contract=contract, file_path=rel, original_filename="a02.pdf")
+            with override_settings(MEDIA_REQUIRE_AUTH=True):
+                denied = _get(rel, user=media_user)
+                allowed = _get(rel, user=owner)
+        assert denied.status_code == 403
+        assert allowed.status_code == 200
+        assert b"".join(allowed.streaming_content) == b"%PDF-1.4"
+
+    def test_message_hub_manual_cross_user_denied_403(self, media_root: Any, media_user: Any) -> None:
+        """用户 B 不能读取用户 A 手动上传的收件箱附件。"""
+        from apps.message_hub.models import InboxMessage, MessageSource, SourceType
+        from apps.message_hub.services.manual_upload_service import get_or_create_manual_source
+        from apps.organization.models import Lawyer
+
+        owner = Lawyer.objects.create_user(
+            username=f"media_inbox_owner_{Lawyer.objects.count()}",
+            password="testpass123",  # pragma: allowlist secret
+            law_firm=media_user.law_firm,
+        )
+        source = get_or_create_manual_source()
+        assert source.source_type == SourceType.MANUAL_UPLOAD
+        rel = f"message_hub/manual/{source.pk}/20261201000000/0_a02.pdf"
+        with override_settings(MEDIA_ROOT=str(media_root)):
+            default_storage.save(rel, ContentFile(b"%PDF-1.4"))
+            InboxMessage.objects.create(
+                source=source,
+                message_id="manual-a02-test",
+                subject="a02",
+                received_at="2026-12-01T00:00:00+08:00",
+                attachments_meta=[{"filename": "a02.pdf", "part_index": 0, "local_path": rel}],
+                uploaded_by=owner,
+            )
+            with override_settings(MEDIA_REQUIRE_AUTH=True):
+                denied = _get(rel, user=media_user)
+                allowed = _get(rel, user=owner)
+        assert denied.status_code == 403
+        assert allowed.status_code == 200
+        assert b"".join(allowed.streaming_content) == b"%PDF-1.4"
