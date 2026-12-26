@@ -22,7 +22,8 @@ import { DayEventRow, type CalendarEventActions } from './DayEventRow'
 const CELL_HEIGHT: Record<CalendarDensity, string> = {
   wide: 'min-h-[clamp(132px,12vw,208px)]',
   medium: 'min-h-[120px]',
-  compact: 'min-h-[72px]',
+  // compact：面板 <560px（每格 <77px）时标题行改圆点（见下方），格高同步压到 54
+  compact: 'min-h-[72px] @max-[560px]:min-h-[54px]',
 }
 
 const CELL_PAD: Record<CalendarDensity, string> = {
@@ -138,16 +139,32 @@ export const DayCell = memo(function DayCell({ cell, today, selected, events, ma
       )}
 
       {/* 紧凑档：圆点 + 标题截断。格子仅 ~50px 宽，只够看开头几个字和紧要色，
-          全文进当日抽屉（点格子即开）；纯展示不拦点击，整格一个点击目标 */}
+          全文进当日抽屉（点格子即开）；纯展示不拦点击，整格一个点击目标。
+          面板 <560px（手机，每格 39–54px）：标题被截成 1–2 个字，等于噪音——
+          改成一排圆点（红=紧要庭期/期限、灰=常规、淡=已完成），条数看日期旁角标，
+          点格进当日抽屉看全文。 */}
       {compact && events.length > 0 && (
         <div aria-hidden data-calendar-compact-titles className="mt-[2px] flex flex-col gap-[2px]">
           {events.slice(0, COMPACT_TITLE_ROWS).map((e) => (
-            <span key={e.id} className={cn('flex min-w-0 items-center gap-[3px]', e.is_completed && 'opacity-40')}>
+            <span key={e.id} className={cn('flex min-w-0 items-center gap-[3px] @max-[560px]:hidden', e.is_completed && 'opacity-40')}>
               <i className={cn('h-[5px] w-[5px] flex-none rounded-full', isKeyKind(e.kind) ? 'bg-status-red' : 'bg-input')} />
               <span className={cn('truncate text-micro leading-[1.3]', e.is_completed && 'line-through')}>{cardTitle(e)}</span>
             </span>
           ))}
-          {compactHidden > 0 && <em className="text-micro leading-none text-muted-foreground">+{compactHidden}</em>}
+          {compactHidden > 0 && <em className="text-micro leading-none text-muted-foreground @max-[560px]:hidden">+{compactHidden}</em>}
+          <span className="hidden flex-wrap items-center gap-[3px] @max-[560px]:flex">
+            {events.slice(0, 4).map((e) => (
+              <i
+                key={e.id}
+                className={cn(
+                  'h-[5px] w-[5px] flex-none rounded-full',
+                  isKeyKind(e.kind) ? 'bg-status-red' : 'bg-input',
+                  e.is_completed && 'opacity-40',
+                )}
+              />
+            ))}
+            {events.length > 4 && <em className="text-micro leading-none text-muted-foreground">+{events.length - 4}</em>}
+          </span>
         </div>
       )}
 

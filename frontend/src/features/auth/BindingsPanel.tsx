@@ -129,7 +129,16 @@ export function BindingsPanel() {
 
                   <div className="min-w-0 flex-1">
                     <div className="text-body font-medium">{provider.display_name}</div>
-                    <div className="mt-[2px] truncate text-meta text-muted-foreground">
+                    {/* 320 宽下单行 truncate 只剩 ~109px（「Song Huang (Song) · 绑定于 …」被截半）；
+                        允许折两行（line-clamp-2），完整信息悬停 title 仍可看。 */}
+                    <div
+                      className="mt-[2px] line-clamp-2 text-meta text-muted-foreground"
+                      title={
+                        account
+                          ? [account.display_name || '已绑定', boundAtText(account.bound_at)].filter(Boolean).join(' · ')
+                          : undefined
+                      }
+                    >
                       {account
                         ? [account.display_name || '已绑定', boundAtText(account.bound_at)].filter(Boolean).join(' · ')
                         : available

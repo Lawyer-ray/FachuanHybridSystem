@@ -94,7 +94,7 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
         type="button"
         aria-label={`${date.getDate()} 日，${events.length} 个安排，查看该日全部`}
         title="查看这一天"
-        className="tap-expand flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-ctl px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        className="tap-expand flex w-[62px] flex-none cursor-pointer items-center gap-1.5 rounded-ctl px-[6px] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @max-[420px]:w-[32px] @max-[420px]:justify-center @max-[420px]:px-1"
       >
         <span
           className={cn(
@@ -104,7 +104,8 @@ const AgendaDay = memo(function AgendaDay({ dayKey, today, selected, events, den
         >
           {date.getDate()}
         </span>
-        <span className="text-micro whitespace-nowrap text-muted-foreground">{formatWeekdayCN(date)}</span>
+        {/* 极窄（<420px，≈320–390 手机）把周几藏起来，把 30px 还给事件标题 */}
+        <span className="text-micro whitespace-nowrap text-muted-foreground @max-[420px]:hidden">{formatWeekdayCN(date)}</span>
       </button>
 
       <div className="flex min-w-0 flex-1 flex-col justify-center">
@@ -138,7 +139,8 @@ interface LineProps {
 const AgendaEventLine = memo(function AgendaEventLine({ event: e, density, actions }: LineProps) {
   const { onOpenEvent, onToggleComplete, onEventContextMenu } = actions
   const brief = briefLine(e)
-  const time = rangeLabel(e) || e.time
+  /** 手机紧凑档只显示开始时刻（时段在当日抽屉里看），把 22px 还给标题 */
+  const time = density === 'compact' ? e.time : rangeLabel(e) || e.time
 
   return (
     <div
@@ -188,7 +190,14 @@ const AgendaEventLine = memo(function AgendaEventLine({ event: e, density, actio
       </button>
       {/* 紧要（庭期 / 期限）红点，与图例、完整日历里的圆点同一套语言 */}
       <i className={cn('h-[5px] w-[5px] flex-none rounded-full', isKeyKind(e.kind) ? 'bg-status-red' : 'bg-input')} />
-      <span className="w-[62px] flex-none text-micro whitespace-nowrap text-muted-foreground tabular-nums">{time}</span>
+      <span
+        className={cn(
+          'flex-none text-micro whitespace-nowrap text-muted-foreground tabular-nums',
+          density === 'compact' ? 'w-[40px]' : 'w-[62px]',
+        )}
+      >
+        {time}
+      </span>
       {/* 主标题用 cardTitle（行动项优先），与完整日历的卡片口径一致 */}
       <span className="min-w-0 flex-1 truncate text-small font-medium">{cardTitle(e)}</span>
       {density !== 'compact' && brief && (
