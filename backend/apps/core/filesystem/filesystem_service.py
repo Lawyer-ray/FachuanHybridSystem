@@ -45,6 +45,35 @@ def ensure_zip_within_limits(
         )
 
 
+def ensure_zip_members_within(zip_file: zipfile.ZipFile, destination_dir: str | Path) -> None:
+    """显式校验 ZIP 所有成员解压后的目标路径都落在 ``destination_dir`` 内（防 Zip Slip）。
+
+    Python 3.12 的 ``ZipFile.extractall`` 会把绝对路径前导 ``/`` 和 ``..`` 片段剥掉，
+    但那只是「静默改名」而不是拒绝，且历史版本/其它解压路径没有这层保证。这里在解压前
+    逐条校验：绝对路径、盘符/冒号首段、任一段 ``..``、``resolve()`` 后越出目标目录一律
+    拒绝（B-INJ-08）。
+
+    Raises:
+        ValidationException: 任一条目越界，调用方应拒绝整个 ZIP。
+    """
+    base = Path(str(destination_dir)).resolve()
+    for info in zip_file.infolist():
+        raw = (info.filename or "").replace("\\", "/")
+        parts = raw.split("/")
+        if raw.startswith("/") or (parts and parts[0] and ":" in parts[0]) or any(part == ".." for part in parts):
+            raise ValidationException(
+                message=f"ZIP 条目路径越界，拒绝解压: {info.filename!r}",
+                code="ZIP_ENTRY_OUTSIDE_DEST",
+            )
+        try:
+            (base / raw).resolve().relative_to(base)
+        except ValueError as exc:
+            raise ValidationException(
+                message=f"ZIP 条目路径越界，拒绝解压: {info.filename!r}",
+                code="ZIP_ENTRY_OUTSIDE_DEST",
+            ) from exc
+
+
 class FolderFilesystemService:
     def __init__(self, validator: FolderPathValidator | None = None) -> None:
         self._validator = validator

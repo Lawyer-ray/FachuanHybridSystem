@@ -8,6 +8,10 @@
 三个必需项：DOCSERVER_URL（浏览器可达）、INTERNAL_URL（DS 容器可达的回源地址）、
 JWT_SECRET（DS 容器的 JWT_SECRET，用于签发 config token）。
 
+可选第四项 CALLBACK_ALLOWED_HOSTS（逗号分隔的额外 `host[:port]`）：仅当 DS 回传
+的保存产物 URL 主机与 DOCSERVER_URL 不同（例如 DS 返回容器名）时才需要配置，
+见 `apps.onlyoffice.services.callback_service` 的下载白名单（B-INJ-07）。
+
 读取带 60 秒 TTL 缓存：每次打开编辑器都查 3 条 SystemConfig 太浪费；
 Admin 改完配置后最长 1 分钟生效，或调用 clear_config_cache() 立即生效。
 """
@@ -29,6 +33,11 @@ logger = logging.getLogger(__name__)
 
 _PREFIX = "ONLYOFFICE_"
 _CONFIG_TTL_SECONDS = 60.0
+
+#: JWT_SECRET 最小字节数（HS256 共享密钥；B-INJ-07：弱密钥允许伪造保存回调 token，
+#: 等于把「下载允许的 url 白名单」与「覆盖原件」两道防线一起交给攻击者）。
+#: 不满足时仅告警已不够——`OnlyOfficeConfig.enabled` 直接判未启用，拒绝签发/验签。
+MIN_JWT_SECRET_BYTES = 32
 
 #: 配置 TTL 缓存：(取配置时刻, 配置)；读写均经函数内 ``global``，模块级这条赋值只是初始化，
 #: CodeQL 误报「未使用」，不可删除。
@@ -71,18 +80,46 @@ class OnlyOfficeConfig:
     docserver_url: str
     internal_url: str
     jwt_secret: str
+    #: 额外允许的保存回调下载主机（`host` 或 `host:port`，来自 CALLBACK_ALLOWED_HOSTS）。
+    #: 默认空：只允许 DOCSERVER_URL 自身的 host + 有效端口。
+    callback_allowed_hosts: tuple[str, ...] = ()
+
+    @property
+    def configured(self) -> bool:
+        """三项配置都非空（不论密钥强弱）。"""
+        return bool(self.docserver_url and self.internal_url and self.jwt_secret)
 
     @property
     def enabled(self) -> bool:
-        return bool(self.docserver_url and self.internal_url and self.jwt_secret)
+        """配置齐全且 JWT_SECRET 达到最小强度才视为启用。"""
+        return self.configured and not secret_is_weak(self.jwt_secret)
+
+
+def secret_is_weak(secret: str) -> bool:
+    """密钥是否过弱（空或不足 ``MIN_JWT_SECRET_BYTES`` 字节）。"""
+    return len((secret or "").encode()) < MIN_JWT_SECRET_BYTES
+
+
+def _parse_allowed_hosts(raw: str) -> tuple[str, ...]:
+    """CALLBACK_ALLOWED_HOSTS → 去重后的 `host[:port]` 条目。"""
+    parts: list[str] = []
+    for item in (raw or "").replace("\n", ",").split(","):
+        entry = item.strip().lower()
+        if entry and entry not in parts:
+            parts.append(entry)
+    return tuple(parts)
 
 
 def _warn_weak_secret(secret: str) -> None:
-    """JWT_SECRET 不足 32 字节时告警（每个不同值只报一次，避免每次请求刷屏）。"""
+    """JWT_SECRET 不足最小长度时告警（每个不同值只报一次，避免每次请求刷屏）。"""
     size = len(secret.encode())
-    if secret and size < 32 and secret not in _weak_secret_warned:
+    if secret and size < MIN_JWT_SECRET_BYTES and secret not in _weak_secret_warned:
         _weak_secret_warned.add(secret)
-        logger.warning("ONLYOFFICE_JWT_SECRET 长度 %d 字节（建议 ≥32），存在被暴力破解风险", size)
+        logger.warning(
+            "ONLYOFFICE_JWT_SECRET 长度 %d 字节（要求 ≥%d），已拒绝启用 OnlyOffice",
+            size,
+            MIN_JWT_SECRET_BYTES,
+        )
 
 
 def clear_config_cache() -> None:
@@ -97,6 +134,7 @@ def _load_config() -> OnlyOfficeConfig:
         docserver_url=_get_config("DOCSERVER_URL").rstrip("/"),
         internal_url=_get_config("INTERNAL_URL").rstrip("/"),
         jwt_secret=_get_config("JWT_SECRET"),
+        callback_allowed_hosts=_parse_allowed_hosts(_get_config("CALLBACK_ALLOWED_HOSTS")),
     )
 
 

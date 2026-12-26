@@ -18,7 +18,7 @@ from typing import Any
 
 import jwt
 
-from ..config import OnlyOfficeConfig, build_file_url
+from ..config import MIN_JWT_SECRET_BYTES, OnlyOfficeConfig, build_file_url, secret_is_weak
 
 logger = logging.getLogger(__name__)
 
@@ -252,7 +252,14 @@ def decode_callback_token(cfg: OnlyOfficeConfig, token: str) -> dict[str, Any] |
 
     官方语义：token 里的数据才是可信的请求体；验不过的回调**不能**回落
     信任 raw body（尤其接上保存回写后，伪造 url 就是 SSRF/任意覆盖）。
+
+    B-INJ-07：JWT_SECRET 空或不足 ``MIN_JWT_SECRET_BYTES`` 字节时拒绝验签——
+    弱密钥可被离线爆破伪造 token，等于把「url 白名单 + 覆写原件」两道防线
+    一起绕过去。此处与 ``OnlyOfficeConfig.enabled`` 双重 fail-closed。
     """
+    if secret_is_weak(cfg.jwt_secret):
+        logger.warning("OnlyOffice 回调验签被拒：JWT_SECRET 为空或不足 %d 字节", MIN_JWT_SECRET_BYTES)
+        return None
     try:
         return jwt.decode(token, cfg.jwt_secret, algorithms=["HS256"])
     except jwt.PyJWTError:
