@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import time
+
 from apps.pdf_splitting.services.split.cross_page_consistency import (
     KIND_AMOUNT,
     KIND_CASE_NUMBER,
@@ -637,3 +639,12 @@ class TestAmountVariant:
         }
 
         assert [hit for hit in find_inconsistencies(pages_text) if hit.kind == KIND_AMOUNT] == []
+
+    def test_long_digit_run_without_unit_completes_quickly(self) -> None:
+        """无 `元` 收尾的超长纯数字串不应在 `_AMOUNT_RE` 上发生 O(N²) 退化。"""
+        pages_text = {1: f"本金 {'1' * 10_000} 无单位"}
+        start = time.perf_counter()
+        hits = [hit for hit in find_inconsistencies(pages_text) if hit.kind == KIND_AMOUNT]
+        elapsed = time.perf_counter() - start
+        assert hits == []
+        assert elapsed < 0.5, f"10k 纯数字串扫描耗时 {elapsed:.3f}s"

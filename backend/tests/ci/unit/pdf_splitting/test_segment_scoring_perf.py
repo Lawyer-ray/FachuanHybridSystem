@@ -7,10 +7,13 @@
 
 from __future__ import annotations
 
+import random
+
 import pytest
 
 from apps.pdf_splitting.services.split import segment_detector as sd
 from apps.pdf_splitting.services.split.segment_detector import SegmentDetector
+from apps.pdf_splitting.services.split.split_models import _levenshtein_distance
 
 TEMPLATE_KEY = "filing_materials_v1"
 
@@ -47,7 +50,8 @@ class TestBigramPrefilter:
         scored = [c for c in _score(UNRELATED_TEXT) if c["score"] > 0]
         assert scored == []
 
-    def test_过滤后_levenshtein调用量降一个数量级(self, monkeypatch):
+    def test_无关长文本零_levenshtein调用(self, monkeypatch):
+        """鸽巢候选定位 + 子序列判定后，长文本上不再触发逐窗 Levenshtein DP。"""
         calls = {"n": 0}
         original = sd._levenshtein_distance
 
@@ -56,18 +60,35 @@ class TestBigramPrefilter:
             return original(left, right)
 
         monkeypatch.setattr(sd, "_levenshtein_distance", counting)
-
-        monkeypatch.setattr(sd, "_FUZZY_BIGRAM_PREFILTER", 0.0)
         _score(UNRELATED_TEXT)
-        without = calls["n"]
+        assert calls["n"] == 0
 
-        calls["n"] = 0
-        monkeypatch.setattr(sd, "_FUZZY_BIGRAM_PREFILTER", 0.5)
-        _score(UNRELATED_TEXT)
-        with_prefilter = calls["n"]
+    def test_鸽巢子序列判定与全量滑窗DP严格等价(self):
+        """随机小字母表穷举（含短串、长串与窗口末尾边界），结果必须与旧滑窗 DP 0 差异。"""
+        detector = SegmentDetector()
+        rng = random.Random(20261226)
+        alphabet = "abcd"
 
-        assert without > 0
-        assert with_prefilter < without / 10, f"过滤后 {with_prefilter} 次 vs 过滤前 {without} 次"
+        def brute_fuzzy(haystack: str, keyword: str) -> tuple[bool, float]:
+            normalized_kw = detector.normalize_text(keyword)
+            kw_len = len(normalized_kw)
+            if not normalized_kw:
+                return False, 0.0
+            if normalized_kw in haystack:
+                return True, 1.0
+            if kw_len <= 3:
+                return False, 0.0
+            max_dist = 1 if kw_len <= 6 else 2
+            window_size = kw_len + max_dist
+            for i in range(max(1, len(haystack) - window_size + 1)):
+                if _levenshtein_distance(haystack[i : i + window_size], normalized_kw) <= max_dist:
+                    return True, 0.8
+            return False, 0.0
+
+        for _ in range(2000):
+            hay = "".join(rng.choices(alphabet, k=rng.randint(0, 16)))
+            kw = "".join(rng.choices(alphabet, k=rng.randint(2, 9)))
+            assert detector.fuzzy_contains_keyword(hay, kw) == brute_fuzzy(hay, kw), (hay, kw)
 
     @pytest.mark.parametrize("keyword", ["起诉状", "铺底货款确认书", "财产保全申请书"])
     def test_近似关键词仍能模糊命中(self, keyword):

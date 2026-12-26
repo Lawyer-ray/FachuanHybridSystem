@@ -51,7 +51,7 @@ from __future__ import annotations
 import difflib
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -159,6 +159,9 @@ _PRESENTATION_MARKS = frozenset(
     "｜＊～＿＝"  # 全角形，其半角对应字符已被当噪声清掉
     "‖│┃"  # 竖线分隔
 )
+
+#: 剥除所有呈现符的转换表，供 `_is_presentation_only_diff` 做 O(N) 必要条件快拒。
+_PRESENTATION_MARK_STRIP = str.maketrans("", "", "".join(_PRESENTATION_MARKS))
 
 #: 唯一标识锚点：18 位身份证 / 15 位旧身份证 / 12 位以上连续数字（账号、卡号）。
 #:
@@ -409,20 +412,38 @@ def _split_meaningful_lines(text: str) -> list[str]:
     return out
 
 
-def _one_char_diff(left: str, right: str) -> bool:
+def _has_exact_one_pos_diff(left: str, right: str) -> bool:
+    """等长两串是否恰在 1 个下标处字符不同（O(N)，用于 `_one_char_diff` 快拒）。"""
+    if len(left) != len(right):
+        return False
+    diffs = 0
+    for a, b in zip(left, right):
+        if a != b:
+            diffs += 1
+            if diffs > 1:
+                return False
+    return diffs == 1
+
+
+def _one_char_diff(
+    left: str,
+    right: str,
+    *,
+    opcodes: Sequence[tuple[str, int, int, int, int]] | None = None,
+) -> bool:
     """两串是否只差一个字（同长度）。
 
     用 ``difflib`` 而不是逐位比较：两引擎可能在同一个语义行内部对空白/标点的
     处理不同，逐位比较会把「只差一个真实字符」误判成「多处不同」。
+    先用 O(N) 逐位计数做必要条件快拒（超过 1 处不同绝不可能只有单字 replace），
+    再复用调用方已算好的 opcodes，避免重复构造 ``SequenceMatcher``。
     """
-    if len(left) != len(right):
+    if not _has_exact_one_pos_diff(left, right):
         return False
-    if left == right:
-        return False
-    matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+    ops = opcodes if opcodes is not None else difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
     return (
-        all(tag == "equal" for tag, *_ in matcher.get_opcodes() if tag != "replace")
-        and sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag == "replace") == 1
+        all(tag == "equal" for tag, *_ in ops if tag != "replace")
+        and sum(max(i2 - i1, j2 - j1) for tag, i1, i2, j1, j2 in ops if tag == "replace") == 1
     )
 
 
@@ -471,7 +492,12 @@ def _flanked_by_digits(text: str, start: int, end: int) -> bool:
     return start > 0 and end < len(text) and text[start - 1].isdigit() and text[end].isdigit()
 
 
-def _is_presentation_only_diff(left: str, right: str) -> bool:
+def _is_presentation_only_diff(
+    left: str,
+    right: str,
+    *,
+    opcodes: Sequence[tuple[str, int, int, int, int]] | None = None,
+) -> bool:
     """两串（已归一化）的差异是否**全部**只是呈现符，不含任何字、数字或语义符号。
 
     为什么不能只看「差异字符是不是标点」：``146.75`` 与 ``14675`` 的差异也只是一个
@@ -482,9 +508,12 @@ def _is_presentation_only_diff(left: str, right: str) -> bool:
     入参必须是 :func:`_normalize` 之后的串：全半角标点与空白已经在那里被折平，
     剩下的差异才轮到本判据分级。
     """
-    matcher = difflib.SequenceMatcher(None, left, right, autojunk=False)
+    # 必要条件快拒（O(N)）：差异全部落在呈现符内时，剥掉呈现符后两串必相等。
+    if left == right or left.translate(_PRESENTATION_MARK_STRIP) != right.translate(_PRESENTATION_MARK_STRIP):
+        return False
+    ops = opcodes if opcodes is not None else difflib.SequenceMatcher(None, left, right, autojunk=False).get_opcodes()
     saw_diff = False
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in ops:
         if tag == "equal":
             continue
         saw_diff = True
@@ -506,22 +535,33 @@ def _classify_pair(left: str, right: str, *, anchor: bool) -> tuple[str, str, fl
     if norm_left == norm_right:
         return None
 
+    single_diff_candidate = _has_exact_one_pos_diff(norm_left, norm_right)
     matcher = difflib.SequenceMatcher(None, norm_left, norm_right, autojunk=False)
-    similarity = matcher.ratio()
-    # 差异只剩呈现符时降为 low：律师要的是「哪个字认错了」，不是「哪个逗号是全角」。
-    # 锚点也不能把它抬回 high——账号/证件号本身没变，变的只是它前后的标点。
-    presentation_only = _is_presentation_only_diff(norm_left, norm_right)
+    # 非单字差候选时，先用 O(1)/O(N) 上界短路，避免整页长行 vs 短行白跑 O(N²) ratio()
+    if not single_diff_candidate and (
+        matcher.real_quick_ratio() < _LINE_SIMILARITY_FLOOR or matcher.quick_ratio() < _LINE_SIMILARITY_FLOOR
+    ):
+        return None
 
-    if _one_char_diff(norm_left, norm_right):
-        # 差一个字就是形近字/漏笔/多笔的典型形态。
-        # 命中身份证号等锚点的位置升级为 high——姓名与号码绑定处的单字错最致命。
-        if presentation_only:
-            return KIND_CHAR, SEVERITY_LOW, similarity
-        return KIND_CHAR, (SEVERITY_HIGH if anchor else SEVERITY_MEDIUM), similarity
+    similarity = matcher.ratio()
+    if single_diff_candidate:
+        ops = matcher.get_opcodes()
+        if _one_char_diff(norm_left, norm_right, opcodes=ops):
+            # 差一个字就是形近字/漏笔/多笔的典型形态。
+            # 命中身份证号等锚点的位置升级为 high——姓名与号码绑定处的单字错最致命。
+            # 差异只剩呈现符时降为 low；锚点也不能把它抬回 high。
+            if _is_presentation_only_diff(norm_left, norm_right, opcodes=ops):
+                return KIND_CHAR, SEVERITY_LOW, similarity
+            return KIND_CHAR, (SEVERITY_HIGH if anchor else SEVERITY_MEDIUM), similarity
+        if similarity >= _LINE_SIMILARITY_FLOOR:
+            presentation_only = _is_presentation_only_diff(norm_left, norm_right, opcodes=ops)
+            return KIND_LINE, (SEVERITY_LOW if presentation_only else SEVERITY_HIGH), similarity
+        return None
 
     if similarity >= _LINE_SIMILARITY_FLOOR:
         # 同一行里差了两个以上字符：可能是漏字、串行，也可能是两引擎切行不同。
         # 一律 high——这一级已经超出「一眼能判断」的范围，必须人看。
+        presentation_only = _is_presentation_only_diff(norm_left, norm_right, opcodes=matcher.get_opcodes())
         return KIND_LINE, (SEVERITY_LOW if presentation_only else SEVERITY_HIGH), similarity
 
     # 相似度太低：不再当「同一行的两个版本」，交给调用方按 missing/整行差异处理。
@@ -826,13 +866,13 @@ def _emit_whole_block_disagreement(
     if whole_norm_left == whole_norm_right:
         return None
 
-    whole_similarity = difflib.SequenceMatcher(None, whole_norm_left, whole_norm_right, autojunk=False).ratio()
     # 行数相近才当「只是切行不同」：两边都是 1~2 行的小段落时，
     # 相似度 0.5+ 往往真的只是换行位置不同。
     #
     # 但不能只看相似度：一整块表单内容被一边当整段、另一边拆成很多行时，
     # 字符相似度依然可能过线，但行数差几倍就不可能是「同一段落换个切法」。
-    # 所以再加一道行数比限制，避免把真分歧滤掉。
+    # 所以先判行数比（O(1)），不通过就直接跳过 O(N²) 的 whole_similarity 计算；
+    # 通过后再用 `real_quick_ratio` / `quick_ratio` 上界短路。
     #
     # 待核实（不阻塞使用）：旧注释举的 p44「左 2 行 vs 右 9 行、相似度 0.558」
     # 需要两引擎原文才能复跑，而仓库里没有 VL 响应存档，所以这个阈值目前
@@ -840,9 +880,15 @@ def _emit_whole_block_disagreement(
     # 当前取值偏保守（宁可多报），错报代价远小于漏报。
     longest = max(len(left_chunk), len(right_chunk))
     line_ratio = (min(len(left_chunk), len(right_chunk)) / longest) if longest else 0.0
-    if whole_similarity >= _LINE_SIMILARITY_FLOOR and line_ratio >= _CHUNK_LINE_RATIO_FLOOR:
-        # 内容大体相似且行数相当：只是行边界划得不同，不是真分歧。
-        return None
+    if line_ratio >= _CHUNK_LINE_RATIO_FLOOR:
+        whole_matcher = difflib.SequenceMatcher(None, whole_norm_left, whole_norm_right, autojunk=False)
+        if (
+            whole_matcher.real_quick_ratio() >= _LINE_SIMILARITY_FLOOR
+            and whole_matcher.quick_ratio() >= _LINE_SIMILARITY_FLOOR
+            and whole_matcher.ratio() >= _LINE_SIMILARITY_FLOOR
+        ):
+            # 内容大体相似且行数相当：只是行边界划得不同，不是真分歧。
+            return None
 
     return EngineDisagreement(
         page_no=page_no,

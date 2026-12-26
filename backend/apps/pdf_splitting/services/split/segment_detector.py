@@ -32,6 +32,12 @@ def _bigrams(text: str) -> set[str]:
     return {text[i : i + 2] for i in range(len(text) - 1)}
 
 
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    """``needle`` 是否为 ``haystack`` 的有序子序列（O(len(haystack))）。"""
+    chars = iter(haystack)
+    return all(ch in chars for ch in needle)
+
+
 class SegmentDetector:
     """段落检测、评分、补全未识别区间（LLM 不可用时的降级兜底）。"""
 
@@ -106,10 +112,37 @@ class SegmentDetector:
                     return False, 0.0
 
         window_size = kw_len + max_dist
-        for i in range(max(1, len(haystack) - window_size + 1)):
-            fragment = haystack[i : i + window_size]
-            if _levenshtein_distance(fragment, normalized_kw) <= max_dist:
+        hay_len = len(haystack)
+        if hay_len <= window_size:
+            if _levenshtein_distance(haystack, normalized_kw) <= max_dist:
                 return True, 0.8
+            return False, 0.0
+
+        # `len(haystack) > kw_len + max_dist` 时，每个定宽窗口长度恒为 `kw_len + max_dist`，
+        # 其与 `normalized_kw` 的编辑距离 <= max_dist 充要条件是 `normalized_kw` 为该窗口的
+        # 有序子序列（仅允许 max_dist 次插入，零替换/删除）。按鸽巢原理把关键词切为
+        # `max_dist + 1` 段，至少一段在窗口内精确命中且相对偏移 ∈ [0, max_dist]，
+        # 因此只需在对应候选起点做 O(window_size) 子序列判定，与全量滑窗 DP 严格等价。
+        parts_count = max_dist + 1
+        max_start = hay_len - window_size
+        checked_starts: set[int] = set()
+        for part_idx in range(parts_count):
+            offset = (part_idx * kw_len) // parts_count
+            part = normalized_kw[offset : ((part_idx + 1) * kw_len) // parts_count]
+            search_from = 0
+            while True:
+                pos = haystack.find(part, search_from)
+                if pos == -1:
+                    break
+                start_lo = max(0, pos - offset - max_dist)
+                start_hi = min(max_start, pos - offset)
+                for start in range(start_lo, start_hi + 1):
+                    if start in checked_starts:
+                        continue
+                    checked_starts.add(start)
+                    if _is_subsequence(normalized_kw, haystack[start : start + window_size]):
+                        return True, 0.8
+                search_from = pos + 1
 
         return False, 0.0
 
@@ -123,8 +156,9 @@ class SegmentDetector:
 
     def score_page(self, *, head_text: str, normalized_text: str, template_key: str) -> list[dict[str, Any]]:
         template = get_template_definition(template_key)
-        # 整页文字只算一次二元组集合，供下面每个关键词做前缀过滤
+        # 整页文字只算一次二元组集合，供下面每个关键词做前缀过滤；页首二元组按需懒算
         haystack_bigrams = _bigrams(normalized_text)
+        head_bigrams: set[str] | None = None
         candidates: list[dict[str, Any]] = []
         for rule in template.rules:
             score = 0.0
@@ -137,7 +171,9 @@ class SegmentDetector:
                 if hit:
                     matched_strong.append(kw)
                     strong_score += (0.4 + 0.18) * decay
-                    head_hit, _head_decay = self.fuzzy_contains_keyword(head_text, kw)
+                    if head_bigrams is None:
+                        head_bigrams = _bigrams(head_text)
+                    head_hit, _head_decay = self.fuzzy_contains_keyword(head_text, kw, haystack_bigrams=head_bigrams)
                     if head_hit:
                         strong_score += 0.15 * decay
             score += min(0.75, strong_score)

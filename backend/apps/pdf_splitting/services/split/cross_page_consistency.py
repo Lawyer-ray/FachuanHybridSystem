@@ -157,8 +157,8 @@ _CASE_NUMBER_RE = re.compile(
 )
 
 #: 金额：`1,234,567.89元`。**必须有 `元` 收尾**——没有单位的数字（页码、账号、
-#: 流水号）一旦进来，噪声会盖掉真信号。
-_AMOUNT_RE = re.compile(r"(?P<value>\d[\d,]{3,}(?:\.\d{1,2})?)\s*元")
+#: 流水号）一旦进来，噪声会盖掉真信号。`(?<!\d)` 避免在超长纯数字串上逐位 O(N²) 重试。
+_AMOUNT_RE = re.compile(r"(?<!\d)(?P<value>\d[\d,]{3,}(?:\.\d{1,2})?)\s*元")
 
 #: 金额的角色标签白名单。只在**金额前 40 字内**出现这些词时才算「有角色」，
 #: 否则这个金额不参与比对——“无角色的数字”根本不构成「同一条事实」。
@@ -323,7 +323,11 @@ def _count_text_occurrences(text: str, words: set[str]) -> Counter[str]:
     而且要在**空白归一**的文本上数——`张某某 罗某某` 与 `张某某罗某某` 是同一段文字，
     归一前 canonical 频次会拦腰砍半。
     """
-    normalized = _normalize(text)
+    return _count_normalized_occurrences(_normalize(text), words)
+
+
+def _count_normalized_occurrences(normalized: str, words: set[str]) -> Counter[str]:
+    """在已空白归一的单页文本上统计候选词出现次数（避免重复 `_normalize`）。"""
     return Counter({word: normalized.count(word) for word in words})
 
 
@@ -349,6 +353,11 @@ def _iter_candidates(text: str, *, max_len: int) -> list[str]:
 def _pages_for(fragment: str, pages_text: dict[int, str]) -> list[int]:
     """片段出现过的页号（去重、升序）。按空白归一的文本比对，与计数口径一致。"""
     return sorted(int(page) for page, text in pages_text.items() if fragment in _normalize(text))
+
+
+def _pages_for_normalized(fragment: str, normalized_pages: dict[int, str]) -> list[int]:
+    """基于已预归一化的逐页文本查片段出现页号（升序、去重）。"""
+    return sorted(page for page, text in normalized_pages.items() if fragment in text)
 
 
 def _one_char_diff(left: str, right: str) -> bool:
@@ -754,10 +763,12 @@ def find_inconsistencies(
         return []
 
     candidates = {value for text in pages_text.values() for value in _iter_candidates(text, max_len=max_len)}
+    # 每页只归一化一次，供频次统计与 `_pages_for_normalized` 共享
+    normalized_pages = {int(page): _normalize(text) for page, text in pages_text.items()}
     # 频次按出现次数算：同一页里重复出现的表头/字段值不能只算一次
     counts: Counter[str] = Counter()
-    for text in pages_text.values():
-        counts.update(_count_text_occurrences(text, candidates))
+    for normalized in normalized_pages.values():
+        counts.update(_count_normalized_occurrences(normalized, candidates))
 
     frequent = {fragment for fragment, count in counts.items() if count >= min_count}
     # 只有同长度才比较——「张三」vs「张三丰」是长度差异，不是漏字
@@ -782,7 +793,7 @@ def find_inconsistencies(
                         variant=variant,
                         canonical_count=counts[canonical],
                         variant_count=counts[variant],
-                        pages=_pages_for(variant, pages_text),
+                        pages=_pages_for_normalized(variant, normalized_pages),
                         confidence="high",
                     )
                 )

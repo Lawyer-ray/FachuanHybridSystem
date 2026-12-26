@@ -9,13 +9,20 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
 
 from apps.cases.services.material.scan_archive_naming import SAME_PAGE_MAX_DISTANCE as ARCHIVE_SAME_PAGE_MAX_DISTANCE
 from apps.cases.services.material.scan_archive_naming import signature_distance
-from apps.doc_verify.domain.compare import SAME_PAGE_MAX_DISTANCE, compare_documents, page_distance
+from apps.doc_verify.domain.compare import (
+    SAME_PAGE_MAX_DISTANCE,
+    _amount_values,
+    compare_documents,
+    compare_texts,
+    page_distance,
+)
 from apps.doc_verify.domain.contracts import Baseline, Inbound, Report
 from apps.doc_verify.domain.normalize import PAGE_SEPARATOR
 from apps.doc_verify.domain.states import (
@@ -322,3 +329,27 @@ class TestPageDistanceMatchesArchiveNaming:
     )
     def test_same_result_as_signature_distance(self, left: tuple[float, ...], right: tuple[float, ...]) -> None:
         assert page_distance(left, right) == signature_distance(left, right)
+
+
+class TestAmountRegexNoReDoS:
+    def test_long_digit_run_without_unit_completes_in_linear_time(self) -> None:
+        """银行流水卡号经 `_DIGIT_GAP_RE` 粘连成超长纯数字串时不得触发正则回溯。"""
+        long_digits = "1" * 30_000 + "结尾无单位"
+        start = time.perf_counter()
+        findings = compare_texts(long_digits, long_digits)
+        elapsed = time.perf_counter() - start
+        assert findings == []
+        assert elapsed < 0.5, f"30k 纯数字串比对耗时 {elapsed:.3f}s，疑似正则回溯"
+
+    @pytest.mark.parametrize(
+        ("text", "expected"),
+        [
+            ("收款a,123元整", ["123元"]),
+            ("合计 123,456.78 万元", ["123456.78万元"]),
+            ("尾数100.元", ["100.元"]),
+            ("编号12.34.56元", ["34.56元"]),
+            ("998,702.06元与12万元", ["998702.06元", "12万元"]),
+        ],
+    )
+    def test_amount_unit_regex_preserves_edge_case_semantics(self, text: str, expected: list[str]) -> None:
+        assert _amount_values(text) == expected
