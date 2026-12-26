@@ -168,6 +168,7 @@ class TestJWTOrSessionAuth:
         request.headers = {}
         request.method = "GET"
         request.GET = {"ticket": "tk"}
+        request.path = "/media/a.pdf"
         request.user.is_authenticated = False
 
         mock_user = MagicMock(id=1, is_active=True)
@@ -185,6 +186,7 @@ class TestJWTOrSessionAuth:
         request.headers = {}
         request.method = "HEAD"
         request.GET = {"ticket": "tk"}
+        request.path = "/media/a.pdf"
         request.user.is_authenticated = False
 
         mock_user = MagicMock(id=1, is_active=True)

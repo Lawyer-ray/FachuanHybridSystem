@@ -6,9 +6,13 @@
 1. 认证：复用 ``JWTOrSessionAuth``（JWT Bearer 头 / 短时下载票据
    ``?ticket=`` / Django Admin Session，见 ``apps/core/security/auth.py`` 与
    ``apps/core/security/download_tickets.py``），认证失败返回 403；
+   票据绑定 ``(uid, resource, method)``，只能用于签给它时那条路径；
 2. 路径安全：统一走 ``apps.core.services.storage_service.to_media_abs``，
    resolve 后必须收敛在 ``MEDIA_ROOT`` 内，路径穿越（``../``、绝对路径越界）拒绝；
-3. 发送方式（二选一，由 settings 决定）：
+3. 对象级 ACL（安全审计 A-02）：按路径前缀解析所属案件/合同/客户/收件箱消息等
+   业务对象，逐域调用现有访问策略（``apiSystem.media_acl``）；未知或无法归属的
+   前缀一律拒绝（403），不再「登录即可按 URL 读取任意受保护文件」；
+4. 发送方式（二选一，由 settings 决定）：
    - ``MEDIA_X_ACCEL_PREFIX`` 非空（如 ``/protected_media/``）：只做鉴权，
      返回 ``X-Accel-Redirect`` 响应头，文件由 nginx internal location 发送，
      Django 全程不读文件（性能最佳，适合生产）；
@@ -54,6 +58,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from django.conf import settings
@@ -90,13 +95,39 @@ def _attachment_disposition(filename: str) -> str:
     return content_disposition(filename)
 
 
-def _authenticated(request: HttpRequest) -> bool:
-    """JWT（Bearer 头 / ?token=）或 Session 认证，失败返回 False（不抛出）。"""
+def _authenticated_user(request: HttpRequest) -> Any | None:
+    """JWT（Bearer 头）或 Session 认证，失败返回 None（不抛出）。
+
+    ``?ticket=`` 由 ``JWTOrSessionAuth`` 统一兑现；票据已绑定路径与方法，
+    路径不在这张票绑定范围内时兑换直接失败（TicketError → 未认证）。
+    """
     try:
         user = _auth(request)
     except PermissionDenied:
-        return False
-    return bool(user is not None and getattr(user, "is_authenticated", False))
+        return None
+    if user is None or not getattr(user, "is_authenticated", False):
+        return None
+    return user
+
+
+def _media_acl_allowed(*, request: HttpRequest, user: Any, rel_path: str, abs_path: Path) -> bool:
+    """对象级 ACL：按 ``MEDIA_ROOT`` 相对路径解析资源归属并校验访问权。
+
+    解析逻辑放在项目层 ``apiSystem.media_acl``（core 不能反向依赖业务 app）。
+    任何异常都在解析器内收敛为拒绝，不向视图外抛。
+    """
+    from apiSystem.media_acl import authorize_media_access
+
+    decision = authorize_media_access(
+        request=request,
+        user=user,
+        rel_path=rel_path,
+        abs_path=abs_path,
+    )
+    if not decision.allowed:
+        # 只记内部原因代号（media_acl 常量），不记用户可控路径（防 py/log-injection）
+        logger.info("media_acl_denied", extra={"reason": decision.reason})
+    return bool(decision.allowed)
 
 
 @require_http_methods(["GET", "HEAD"])
@@ -106,7 +137,8 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
     X-Accel 模式下不读文件、不做存在性检查（由 nginx internal location 负责），
     仅返回鉴权结果对应的 ``X-Accel-Redirect`` 头。
     """
-    if not _authenticated(request):
+    user = _authenticated_user(request)
+    if user is None:
         logger.info("media_access_denied", extra={"path_prefix": path.split("/", 1)[0]})
         return HttpResponseForbidden()
 
@@ -121,6 +153,12 @@ def serve_protected_media(request: HttpRequest, path: str) -> HttpResponseBase:
 
     media_root = Path(media_root_str).resolve()
     rel_path = abs_path.relative_to(media_root).as_posix()
+
+    # 对象级 ACL 先于文件存在性判断：无权与未知前缀一律 403（空体），
+    # 不因响应差异泄露「该路径是否存在」。
+    if not _media_acl_allowed(request=request, user=user, rel_path=rel_path, abs_path=abs_path):
+        return HttpResponseForbidden()
+
     content_type = mimetypes.guess_type(abs_path.name)[0] or "application/octet-stream"
 
     # 安全加固：危险类型（.html/.svg/.xml/.js 等）强制附件下载，防止 /media/ 直链同源 XSS
