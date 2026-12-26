@@ -113,11 +113,12 @@ extension TaskMonitor {
 
     private func applySessionRows(_ rows: [AgentSession]) async {
         var listed = Set<String>()
+        var newlyVerified: [String] = []
         for row in rows {
             let sid = row.sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !sid.isEmpty else { continue }
             listed.insert(sid)
-            if row.businessScope != nil { verifiedSessions.insert(sid) }
+            if row.businessScope != nil { newlyVerified.append(sid) }
             guard row.origin == "task" else { continue }
             let parsed = TaskItem.State.parse(row.taskState)
             let taskId = row.taskId?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -147,6 +148,8 @@ extension TaskMonitor {
             handleTransition(for: item)
         }
         lastListedSessionIDs = listed
+        // 统一走 registerSessionIDs：归属刚被列表确认的会话，其已到的未确认待办要当场转为可行动。
+        registerSessionIDs(newlyVerified)
     }
 
     private func refreshMissingActiveTasks(gen: UInt64) async -> Bool {
@@ -211,7 +214,8 @@ extension TaskMonitor {
             let approvals = try await api.pendingApprovals()
             guard isRunning, gen == generation, !Task.isCancelled else { return failed }
             let removedApprovals = pending.mergeApprovalsSnapshot(approvals, verifiedSessionIDs: verifiedSessions,
-                                           startedAt: startedApprovals, complete: true, now: clock.now())
+                                           startedAt: startedApprovals,
+                                           complete: approvals.count < Self.approvalSnapshotLimit, now: clock.now())
             if removedApprovals > 0 { peerHandledNoticeCount += removedApprovals }
             if pendingState != .unauthorized { pendingState = .fresh }
         } catch {
@@ -226,7 +230,7 @@ extension TaskMonitor {
             guard isRunning, gen == generation, !Task.isCancelled else { return failed }
             // 后端 /questions/pending 固定 limit=20：满 20 条不能当作完整快照删缺席项。
             let removedQuestions = pending.mergeQuestionsSnapshot(questions, verifiedSessionIDs: verifiedSessions,
-                                           startedAt: startedQuestions, complete: questions.count < 20)
+                                           startedAt: startedQuestions, complete: questions.count < Self.questionSnapshotLimit)
             if removedQuestions > 0 { peerHandledNoticeCount += removedQuestions }
             if pendingState != .unauthorized { pendingState = .fresh }
         } catch {

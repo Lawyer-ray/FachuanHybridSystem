@@ -281,6 +281,13 @@ extension CopilotStore {
         }
         sessionsRequest = UUID()
         sessions.insert(session, at: 0)
+        // P1-3：新会话刚由服务端创建并已核对归属（origin / businessScope / 未被归档），
+        // 立即广播给 onSessionsRefreshed，让 TaskMonitor 把该 sessionID 注册进 verifiedSessions。
+        // 否则首轮流式中 SSE 推来的 approval_request / question_request 会被标成 .unverifiedSession，
+        // approvals(forSession:) / questions(forSession:) 返回空数组，内联审批条与提问 Sheet 要等
+        // 下一轮 8s/30s 轮询才出现（高危工具挂起）。必须传完整 `sessions` 而不是 `[session]`：
+        // AppModel 的回调同时驱动 SpotlightIndexer 按整表做 diff，只传单条会误删其它会话索引。
+        onSessionsRefreshed?(sessions)
         return session
     }
 

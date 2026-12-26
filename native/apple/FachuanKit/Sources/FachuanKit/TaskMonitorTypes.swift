@@ -248,13 +248,74 @@ public struct PendingIndex: Equatable, Sendable {
         return removed
     }
 
-    /// 非完整观察（例如恢复流程顺手拉到的当前会话待办）只合并不删除。
+    /// 非完整观察（`complete == false`，或快照满额可能被截断）只合并不删除。
     public mutating func observeApprovals(_ rows: [PendingApproval], verifiedSessionIDs: Set<String>, now: Date = Date()) {
         for row in rows { upsertApproval(row, verified: verifiedSessionIDs, source: .observed, now: now) }
     }
 
     public mutating func observeQuestions(_ rows: [PendingQuestion], verifiedSessionIDs: Set<String>) {
         for row in rows { upsertQuestion(row, verified: verifiedSessionIDs, source: .observed) }
+    }
+
+    /// 观察型完整快照的收敛（`TaskMonitor.observePending` 用）：合并本次观察到的条目，并在
+    /// `complete` 时移除本次缺席的条目。
+    ///
+    /// 与轮询快照（`mergeApprovalsSnapshot`）不同，观察回调只传数组、不携带发起前代次，
+    /// 因此不能无条件删除：纯 SSE 新到的条目（`sources == [.sse]`）可能是在拉取在途期间
+    /// 才到达的（服务端记录早于 SSE 落库，但响应可能先于记录可见），误删会让刚到的审批
+    /// 从内联条上消失。这里只移除此前已被某次服务端快照确认过（`sources` 含 `.snapshot`
+    /// 或 `.observed`）的缺席条目；纯 SSE 新条目留给下一轮带 `startedAt` 的轮询快照判定。
+    @discardableResult
+    public mutating func mergeObservedApprovalsSnapshot(_ rows: [PendingApproval], verifiedSessionIDs: Set<String>,
+                                                        complete: Bool, now: Date = Date()) -> Int {
+        var seen = Set<PendingKey>()
+        for row in rows {
+            let sid = PendingKey.normalize(row.sessionId)
+            seen.insert(makeKey(row.approvalId, sessionID: sid, kind: .approval))
+            upsertApproval(row, verified: verifiedSessionIDs, source: .observed, now: now)
+        }
+        guard complete else { return 0 }
+        var removed = 0
+        for (key, entry) in entries where key.accountID == accountID && key.kind == .approval {
+            guard !seen.contains(key), entry.sources.contains(.snapshot) || entry.sources.contains(.observed) else { continue }
+            entries[key] = nil
+            if !handled.contains(key) { removed += 1 }
+        }
+        return removed
+    }
+
+    @discardableResult
+    public mutating func mergeObservedQuestionsSnapshot(_ rows: [PendingQuestion], verifiedSessionIDs: Set<String>,
+                                                        complete: Bool) -> Int {
+        var seen = Set<PendingKey>()
+        for row in rows {
+            let sid = PendingKey.normalize(row.sessionId)
+            seen.insert(makeKey(row.questionId, sessionID: sid, kind: .question))
+            upsertQuestion(row, verified: verifiedSessionIDs, source: .observed)
+        }
+        guard complete else { return 0 }
+        var removed = 0
+        for (key, entry) in entries where key.accountID == accountID && key.kind == .question {
+            guard !seen.contains(key), entry.sources.contains(.snapshot) || entry.sources.contains(.observed) else { continue }
+            entries[key] = nil
+            if !handled.contains(key) { removed += 1 }
+        }
+        return removed
+    }
+
+    /// 会话归属确认后，把此前因归属未确认而暂存（`.unverifiedSession`）的同会话条目转为可行动。
+    /// 空 sessionID 的 `.unassigned` 条目永不被这里确认（无会话可证明归属）。
+    @discardableResult
+    public mutating func claimVerifiedSessions(_ verifiedSessionIDs: Set<String>) -> Int {
+        guard !verifiedSessionIDs.isEmpty else { return 0 }
+        var claimed = 0
+        for (key, var entry) in entries where entry.ownership == .unverifiedSession {
+            guard !key.sessionID.isEmpty, verifiedSessionIDs.contains(key.sessionID) else { continue }
+            entry.ownership = .verifiedSession
+            entries[key] = entry
+            claimed += 1
+        }
+        return claimed
     }
 
     public mutating func markHandled(_ key: PendingKey) {
