@@ -12,7 +12,11 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 /**
@@ -41,22 +45,91 @@ data class AppSettings(
 )
 
 /**
+ * 进程内最新的 [AppSettings] 只读镜像（同步读取，不阻塞主线程）。
+ *
+ * 用途：通知发送路径（[top.xlaw.fachuan.notify.PendingNotifier]、[top.xlaw.fachuan.push.FachuanPushService]）
+ * 在非协程/后台线程里需要一个同步的 `notificationsEnabled` 开关值——DataStore 只能 `suspend` 读，
+ * 因此 [SettingsStore] 在每次 flow 发射与每次 `update` 落盘时同步刷新镜像；通知器构造注入
+ * `{ settingsStore.latest.notificationsEnabled }` 读取它。
+ */
+object SettingsMirror {
+    @Volatile
+    var latest: AppSettings = AppSettings()
+        private set
+
+    @Volatile
+    private var initialized: Boolean = false
+
+    @Volatile
+    private var activeStore: SettingsStore? = null
+
+    fun publish(settings: AppSettings) {
+        latest = settings
+        initialized = true
+    }
+
+    internal fun attach(store: SettingsStore) {
+        if (activeStore == null) activeStore = store
+    }
+
+    /**
+     * 通知路径的同步开关读取：已由任何收集者/写入刷新过镜像则直接读内存；
+     * 否则（推送/后台任务冷启动、UI 尚未订阅设置流）用带 800ms 上限的一次同步首读回填镜像，
+     * 避免把「镜像还没热」误当成「用户关了通知」。
+     */
+    fun notificationsEnabledSnapshot(): Boolean {
+        if (initialized) return latest.notificationsEnabled
+        val store = activeStore ?: return latest.notificationsEnabled
+        val loaded = runCatching {
+            runBlocking { withTimeoutOrNull(FIRST_READ_TIMEOUT_MS) { store.flow.first() } }
+        }.getOrNull()
+        return loaded?.notificationsEnabled ?: latest.notificationsEnabled
+    }
+
+    internal fun resetForTest() {
+        latest = AppSettings()
+        initialized = false
+        activeStore = null
+    }
+
+    private const val FIRST_READ_TIMEOUT_MS = 800L
+}
+
+/**
  * DataStore Preferences 1.3.0 封装（REVIEW §2.3 设置；§3 `data/DataStore`）。
  *
  * [flow] 对 IO 损坏降级为空偏好（其余异常继续抛）；[update] 在 DataStore 的原子
  * read-modify-write 里应用 [AppSettings] 变换，可空字段置 null 时移除对应键。
+ * 每次发射/写入都同步刷新 [latest] 与 [SettingsMirror]，供通知等同步路径读取最新开关。
  */
 class SettingsStore(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.applicationContext.settingsDataStore)
+
+    init {
+        SettingsMirror.attach(this)
+    }
+
+    @Volatile
+    private var cached: AppSettings = AppSettings()
+
+    /** 最近一次观测/写入的设置快照（进程内同步缓存；首帧默认 [AppSettings]）。 */
+    val latest: AppSettings get() = cached
 
     val flow: Flow<AppSettings> = dataStore.data
         .catch { error ->
             if (error is IOException) emit(emptyPreferences()) else throw error
         }.map { it.toAppSettings() }
+        .onEach { settings ->
+            cached = settings
+            SettingsMirror.publish(settings)
+        }
 
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { prefs ->
-            prefs.write(transform(prefs.toAppSettings()))
+            val next = transform(prefs.toAppSettings())
+            prefs.write(next)
+            cached = next
+            SettingsMirror.publish(next)
         }
     }
 

@@ -22,6 +22,7 @@ import top.xlaw.fachuan.data.db.FachuanDatabase
 import top.xlaw.fachuan.data.db.RecentSessionDao
 import top.xlaw.fachuan.data.db.RecentSessionRepository
 import top.xlaw.fachuan.data.net.WebViewCookieJar
+import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.push.PushRegistry
@@ -50,7 +51,12 @@ val appModule =
         single { RecentSessionRepository(get(), get()) }
         single {
             val ctx = androidContext()
-            PendingNotifier(ctx, ctx.getSystemService(NotificationManager::class.java))
+            // 通知开关经 SettingsStore 的进程内镜像同步读取（非阻塞主线程）：用户关掉设置开关后
+            // 本地通知/远程推送都不再弹出（NotifyPolicy.shouldNotify，审计 D-22 / S-06）。
+            val settingsStore = get<SettingsStore>()
+            PendingNotifier(ctx, ctx.getSystemService(NotificationManager::class.java)) {
+                settingsStore.latest.notificationsEnabled
+            }
         }
 
         single {

@@ -53,7 +53,9 @@ import top.xlaw.fachuan.BuildConfig
 import top.xlaw.fachuan.core.model.AppearanceMode
 import top.xlaw.fachuan.data.AppConfig
 import top.xlaw.fachuan.data.settings.AppSettings
+import top.xlaw.fachuan.data.settings.DefaultsSync
 import top.xlaw.fachuan.data.settings.SettingsStore
+import top.xlaw.fachuan.data.settings.StoredDefaults
 import top.xlaw.fachuan.debug.appDebugBridge
 import top.xlaw.fachuan.notify.PendingNotifier
 import top.xlaw.fachuan.ui.UiTestTags
@@ -179,6 +181,27 @@ fun SettingsSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier) {
                     Text("打开系统通知设置")
                 }
             }
+
+            HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
+
+            // 对话默认引擎/模型/思考强度（F-08 / X8）：由 Bot 页模型胶囊选择后自动写回，此处只读展示；
+            // 重启/重登时 FachuanRoot 会用这里记住的默认值回填 store，不再回到后端默认 kimi-2.6。
+            SectionLabel(text = "对话默认值")
+            ReadOnlyValueRow(
+                label = "默认模型与思考强度",
+                value = DefaultsSync.summary(
+                    StoredDefaults(
+                        agentKind = settings.defaultAgentKind,
+                        model = settings.defaultModel,
+                        thinkingLevel = settings.defaultThinkingLevel,
+                    ),
+                ),
+            )
+            Text(
+                text = "在 Bot 页底部模型胶囊中切换后会自动记住，下次启动或重新登录仍保持。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
 

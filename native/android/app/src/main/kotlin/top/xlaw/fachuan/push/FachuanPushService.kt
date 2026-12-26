@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
+import org.koin.core.context.GlobalContext
 import org.unifiedpush.android.connector.FailedReason
 import org.unifiedpush.android.connector.PushService
 import org.unifiedpush.android.connector.data.PushEndpoint
 import org.unifiedpush.android.connector.data.PushMessage
 import top.xlaw.fachuan.MainActivity
+import top.xlaw.fachuan.data.settings.SettingsMirror
+import top.xlaw.fachuan.data.settings.SettingsStore
 import top.xlaw.fachuan.notify.NotificationChannels
 import top.xlaw.fachuan.notify.NotifyKind
 import top.xlaw.fachuan.notify.NotifyPolicy
@@ -24,7 +27,10 @@ import top.xlaw.fachuan.notify.PendingNotifier
  *
  * 行为：
  * - `onNewEndpoint`：把 endpoint 写入本地 PushRegistry（后端登记由上层在登录态下 POST /agent/devices/push）
- * - `onMessage`：解析最小脱敏 JSON → 弹本地通知（按 kind 选渠道；正文只用通用文案；点击只导航）
+ * - `onMessage`：解析最小脱敏 JSON → 弹本地通知（按 kind 选渠道；正文只用通用文案；点击只导航）；
+ *   **必须过 [NotifyPolicy.canDeliver]**：系统通知开关 + `POST_NOTIFICATIONS` 权限 + 用户设置开关
+ *   （[SettingsMirror] 进程内镜像，由 [top.xlaw.fachuan.data.settings.SettingsStore] 每次读写刷新；
+ *   旧实现绕过设置开关与 `NotifyPolicy`，审计 D-22 / S-06）；
  * - `onUnregistered` / `onRegistrationFailed` / `onTempUnavailable`：更新本地状态、清除 endpoint
  */
 class FachuanPushService : PushService() {
@@ -59,10 +65,18 @@ class FachuanPushService : PushService() {
             PushKind.TaskDone -> NotifyKind.TaskDone
             PushKind.TaskFailed -> NotifyKind.TaskFailed
         }
-        val channelId = when (kind) {
-            PushKind.ApprovalPending -> NotificationChannels.CHANNEL_PENDING
-            PushKind.TaskDone, PushKind.TaskFailed -> NotificationChannels.CHANNEL_TASKS
+        // 先判开关与权限（与 PendingNotifier 共用 NotifyPolicy.canDeliver）：用户关通知开关则不弹。
+        if (!manager.areNotificationsEnabled()) return
+        if (!NotifyPolicy.canDeliver(
+                systemNotificationsEnabled = true,
+                postPermissionGranted = PendingNotifier.hasPostNotificationPermission(this),
+                notificationsEnabled = notificationsEnabled(),
+                kind = notifyKind,
+            )
+        ) {
+            return
         }
+        val channelId = NotificationChannels.channelFor(notifyKind)
         // 通知 id 只由 sessionId + kind 派生；点击导航携带最近登录的脱敏 accountId 供归属校验
         val key = NotifyPolicy.notificationKey("push", sessionId, kind.wire)
         val accountId = PushRegistry.accountId(this)
@@ -83,6 +97,7 @@ class FachuanPushService : PushService() {
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val highPriority = NotificationChannels.isHighPriority(notifyKind)
         val notification = NotificationCompat.Builder(this, channelId)
             .setSmallIcon(top.xlaw.fachuan.R.drawable.ic_launcher_foreground)
             .setContentTitle("法穿")
@@ -90,14 +105,23 @@ class FachuanPushService : PushService() {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW)
             .build()
-        if (!manager.areNotificationsEnabled()) return
         try {
             manager.notify(key, notification)
         } catch (_: SecurityException) {
             // 无 POST_NOTIFICATIONS 权限：静默降级（不崩）
         }
+    }
+
+    /**
+     * 读取用户设置里的通知总开关：先让 Koin 建出 [SettingsStore]（`init` 挂到镜像），
+     * 再由 [SettingsMirror.notificationsEnabledSnapshot] 读热镜像或做一次有上限的同步首读
+     * （纯后台推送进程没有 UI 订阅设置流）。
+     */
+    private fun notificationsEnabled(): Boolean {
+        runCatching { GlobalContext.getOrNull()?.get<SettingsStore>() }
+        return SettingsMirror.notificationsEnabledSnapshot()
     }
 
     companion object {

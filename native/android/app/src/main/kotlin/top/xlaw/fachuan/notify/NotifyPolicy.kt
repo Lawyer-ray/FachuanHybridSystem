@@ -54,6 +54,18 @@ object NotifyPolicy {
         }
     }
 
+    /**
+     * 完整投递闸控（纯函数）：系统通知总开关 + 运行时 `POST_NOTIFICATIONS` 权限 + 用户设置开关 + 类别策略。
+     * [PendingNotifier] 与 [top.xlaw.fachuan.push.FachuanPushService] 共用同一口径，避免把权限误当设置开关
+     * （旧实现把 `hasPostNotificationPermission(...)` 传给 `notificationsEnabled` 参数，用户关开关无效，审计 D-22 / S-06）。
+     */
+    fun canDeliver(
+        systemNotificationsEnabled: Boolean,
+        postPermissionGranted: Boolean,
+        notificationsEnabled: Boolean,
+        kind: NotifyKind,
+    ): Boolean = systemNotificationsEnabled && postPermissionGranted && shouldNotify(notificationsEnabled, kind)
+
     private fun fnv1a64(value: String): Long {
         var hash = FNV_OFFSET_BASIS
         for (byte in value.toByteArray(Charsets.UTF_8)) {
