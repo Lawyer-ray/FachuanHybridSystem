@@ -23,7 +23,6 @@ object UiTestTags {
     const val SHELL_TAB_WEB = "shell.tab.web"
     const val SHELL_NEW_CHAT = "shell.newChat"
     const val SHELL_DRAWER_NEW_CHAT = "shell.drawer.newChat"
-    const val SHELL_WEB_BACK = "shell.web.back"
     const val SHELL_WEB_RELOAD = "shell.web.reload"
     const val SHELL_SETTINGS = "shell.settings"
     const val SHELL_LOGOUT = "shell.logout"

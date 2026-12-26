@@ -74,20 +74,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Base64
 
-/** WebView 轻控制句柄（供顶部共享栏驱动后退与刷新，不把 WebView 实例暴露给 ViewModel）。 */
+/** WebView 轻控制句柄（供顶部共享栏驱动刷新，不把 WebView 实例暴露给 ViewModel）。 */
 class WebTabController {
-    var canGoBack by mutableStateOf(false)
-        internal set
-
     internal var webView: WebView? = null
-
-    fun goBack() {
-        val view = webView ?: return
-        if (view.canGoBack()) {
-            view.goBack()
-            canGoBack = view.canGoBack()
-        }
-    }
 
     fun reload() {
         webView?.reload()
@@ -227,7 +216,6 @@ fun FachuanWebTab(
                 webViewState.value = null
                 if (webController?.webView === view) {
                     webController?.webView = null
-                    webController?.canGoBack = false
                 }
                 if (view != null && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                     WebViewCompat.removeWebMessageListener(view, NATIVE_AUTH_BRIDGE)
@@ -305,7 +293,6 @@ fun FachuanWebTab(
                     onRenderProcessGone = { generation += 1 },
                     onUrlChanged = {
                         lastUrl.value = it
-                        webController?.canGoBack = webView.canGoBack()
                     },
                     documentStartSupported = documentStartSupported,
                     bootstrapScript = {

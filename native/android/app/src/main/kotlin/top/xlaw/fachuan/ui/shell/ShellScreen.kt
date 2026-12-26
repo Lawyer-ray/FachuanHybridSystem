@@ -135,7 +135,7 @@ fun SplashScreen() {
 /**
  * 主壳（与 macOS `FachuanApp` 同构：无底部导航栏，顶部单行居中 `[ Bot | Web ]` 分段胶囊）：
  * - 省出底部 80dp 垂直空间，Bot 输入胶囊直抵系统手势条/键盘，Web 网页铺满全高；
- * - 共享顶栏在 Bot 模式左 `☰` / 右 `+`，Web 模式左 `←` 后退 / 右 `↻` 刷新，位置纹丝不动；
+ * - 共享顶栏在 Bot 模式左 `☰` / 右 `+`，Web 模式左空 / 右 `↻` 刷新，位置纹丝不动；
  * - Bot 与 Web 在同一 `Box` 内保活，160ms 透明度交叉过渡，切 Tab 不销毁 WebView。
  */
 @Composable
@@ -462,7 +462,6 @@ fun ShellScreen(
                 UnifiedTopBar(
                     selectedTab = selectedTab,
                     showMenuButton = !twoPane,
-                    canWebGoBack = webController.canGoBack,
                     onSelectTab = { next ->
                         if (next == ShellTab.Web) webVisited = true
                         selectedTab = next
@@ -472,7 +471,6 @@ fun ShellScreen(
                         shellViewModel.clearDraftState(store)
                         store.newLocalDraft(SessionScope.chat)
                     },
-                    onWebGoBack = { webController.goBack() },
                     onWebReload = { webController.reload() },
                 )
                 HorizontalDivider(color = semantic.border, thickness = 0.75.dp)
@@ -519,11 +517,9 @@ fun ShellScreen(
 private fun UnifiedTopBar(
     selectedTab: ShellTab,
     showMenuButton: Boolean,
-    canWebGoBack: Boolean,
     onSelectTab: (ShellTab) -> Unit,
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
-    onWebGoBack: () -> Unit,
     onWebReload: () -> Unit,
 ) {
     Row(
@@ -552,22 +548,7 @@ private fun UnifiedTopBar(
                     }
                 }
 
-                ShellTab.Web -> IconButton(
-                    onClick = onWebGoBack,
-                    enabled = canWebGoBack,
-                    modifier = Modifier.testTag(UiTestTags.SHELL_WEB_BACK),
-                ) {
-                    Icon(
-                        imageVector = FachuanIcons.ArrowBack,
-                        contentDescription = "网页后退",
-                        modifier = Modifier.size(20.dp),
-                        tint = if (canWebGoBack) {
-                            MaterialTheme.colorScheme.onSurface
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                        },
-                    )
-                }
+                ShellTab.Web -> Unit
             }
         }
 

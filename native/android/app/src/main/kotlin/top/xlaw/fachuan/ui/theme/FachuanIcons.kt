@@ -42,16 +42,6 @@ object FachuanIcons {
         }
     }
 
-    val ArrowBack: ImageVector by lazy {
-        strokeIcon("ArrowBack", strokeWidth = 2f) {
-            moveTo(19f, 12f)
-            lineTo(5f, 12f)
-            moveTo(11.5f, 5.5f)
-            lineTo(5f, 12f)
-            lineTo(11.5f, 18.5f)
-        }
-    }
-
     val Refresh: ImageVector by lazy {
         strokeIcon("Refresh") {
             moveTo(20f, 12f)
