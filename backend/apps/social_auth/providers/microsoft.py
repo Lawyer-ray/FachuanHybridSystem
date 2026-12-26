@@ -89,7 +89,7 @@ class MicrosoftProvider(SocialProvider):  # pragma: no cover
         data = resp.json()
         # Entra 按 RFC 6749 返回 {"error": "...", "error_description": "..."}
         if resp.status_code >= 400 or "error" in data:
-            logger.warning("Microsoft token exchange failed: %s %s", resp.status_code, data)
+            logger.warning("Microsoft token exchange failed: %s %s", resp.status_code, self._log_safe_error(data))
             raise ValueError(f"微软授权失败: {data.get('error_description') or data.get('error') or 'unknown'}")
         return TokenResponse(
             access_token=data["access_token"],
@@ -100,7 +100,7 @@ class MicrosoftProvider(SocialProvider):  # pragma: no cover
 
     def _parse_profile(self, resp: httpx.Response) -> SocialProfile:  # pragma: no cover
         if resp.status_code >= 400:
-            logger.warning("Microsoft get profile failed: %s %s", resp.status_code, resp.text[:200])
+            logger.warning("Microsoft get profile failed: %s %s", resp.status_code, self._log_safe_body(resp))
             raise ValueError("获取微软用户信息失败")
 
         info = resp.json()

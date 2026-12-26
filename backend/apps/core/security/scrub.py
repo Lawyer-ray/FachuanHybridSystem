@@ -6,9 +6,33 @@ import hashlib
 import re
 from typing import Any
 
+# 敏感 key 名（大小写不敏感匹配；`access[_-]?token` 同时覆盖 access_token /
+# access-token / accessToken 三种写法）。
+_SENSITIVE_KEY_NAMES = (
+    r"access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|auth[_-]?token|"
+    r"client[_-]?secret|app[_-]?secret|api[_-]?secret|secret[_-]?key|api[_-]?key|apikey|"
+    r"password|passwd|authorization|token|secret"
+)
+
+# JSON（双引号）/ Python dict repr（单引号）形态：保留 key 与引号，只掩码引号内的值。
+# 值里允许 `\"` 这类转义；无引号形态由下面旧规则继续处理。
+#
+# 两个变体：
+# - 第一种是普通文案（`{"access_token": "..."}` / `{'access_token': '...'}`），
+#   key 的引号前不能是反斜杠（否则属于被转义的双层 JSON）；
+# - 第二种是嵌在 JSON 字符串里的转义形态（`{\"access_token\": \"...\"}`）。
+_QUOTED_KEY_PATTERNS = [
+    re.compile(
+        rf"(?i)((?<!\\)[\"\'](?:{_SENSITIVE_KEY_NAMES})[\"\']\s*[:=]\s*[\"\'])"
+        rf"((?:\\.|[^\"\'\\\r\n])+)([\"\'])"
+    ),
+    re.compile(rf'(?i)((?:\\?[\"\'])(?:{_SENSITIVE_KEY_NAMES})(?:\\?[\"\'])\s*[:=]\s*\\?")([^"\\\r\n]+)(\\?")'),
+]
+
 _PATTERNS = [
     re.compile(r"(sk-[A-Za-z0-9]{12,})"),
     re.compile(r"(?i)(bearer\s+)([A-Za-z0-9._\-]{12,})"),
+    *_QUOTED_KEY_PATTERNS,
     re.compile(r"(?i)(api[_-]?key\s*[:=]\s*)(\S+)"),
     re.compile(r"(?i)(token\s*[:=]\s*)(\S+)"),
     re.compile(r"(?i)(authorization\s*[:=]\s*)(\S+)"),
@@ -68,6 +92,8 @@ def _mask_match(match: re.Match[str]) -> str:
     groups = match.groups()
     if len(groups) == 2:
         return groups[0] + mask_secret(groups[1])
+    if len(groups) == 3:
+        return groups[0] + mask_secret(groups[1]) + (groups[2] or "")
     return mask_secret(groups[0])
 
 
@@ -118,6 +144,17 @@ def fingerprint_sha256(value: str) -> str:
 def mask_secret(secret: str) -> str:
     s = str(secret)
     if len(s) <= 6:
+        return "***"
+    return s[:2] + "***" + s[-2:]
+
+
+def mask_account(account: str) -> str:
+    """账号类 PII（邮箱/手机号/登录名）保留首 2 末 2，中间打码。
+
+    与 ``SensitiveDataFilter._mask_email`` 同口径；短串直接整段 ``***``。
+    """
+    s = str(account or "")
+    if len(s) <= 4:
         return "***"
     return s[:2] + "***" + s[-2:]
 

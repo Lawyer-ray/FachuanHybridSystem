@@ -202,6 +202,97 @@ class TestSensitiveDataFilterFilter:
         assert "abc123" not in record.getMessage()
 
 
+class TestSensitiveDataFilterQuotedAndDictArgs:
+    """B-INJ-02：JSON / dict repr 形态与 dict args 按 key 脱敏。"""
+
+    def _filter(self, msg: str, args: tuple | None = None) -> str:
+        f = SensitiveDataFilter()
+        record = logging.LogRecord(
+            name="test",
+            level=logging.WARNING,
+            pathname="",
+            lineno=0,
+            msg=msg,
+            args=args,
+            exc_info=None,
+        )
+        f.filter(record)
+        return record.getMessage()
+
+    def test_dict_arg_access_token_scrubbed(self):
+        out = self._filter(
+            "GitHub token exchange failed: %s %s",
+            (
+                200,
+                {"access_token": "gho_fake_abc123456", "refresh_token": "ghr_fake_xyz987654", "token_type": "bearer"},
+            ),
+        )
+        assert "gho_fake_abc123456" not in out
+        assert "ghr_fake_xyz987654" not in out
+        assert "'access_token': '***'" in out
+        assert "'refresh_token': '***'" in out
+        assert "'token_type': 'bearer'" in out
+
+    def test_dict_arg_secret_variants_scrubbed(self):
+        out = self._filter(
+            "token exchange failed: %s",
+            (
+                {
+                    "id_token": "idtok_fake_111111",
+                    "session_token": "sess_fake_222222",
+                    "client_secret": "client_fake_333333",  # pragma: allowlist secret
+                    "app_secret": "app_fake_444444",  # pragma: allowlist secret
+                    "secret_key": "skey_fake_555555",  # pragma: allowlist secret
+                    "api_key": "apikey_fake_666666",  # pragma: allowlist secret
+                    "password": "pw_fake_777777",  # pragma: allowlist secret
+                },
+            ),
+        )
+        for raw in (
+            "idtok_fake_111111",
+            "sess_fake_222222",
+            "client_fake_333333",
+            "app_fake_444444",
+            "skey_fake_555555",
+            "apikey_fake_666666",
+            "pw_fake_777777",
+        ):
+            assert raw not in out
+
+    def test_json_string_arg_scrubbed(self):
+        raw_json = '{"access_token": "gho_fake_json_123456", "token_type": "bearer"}'  # pragma: allowlist secret
+        out = self._filter("upstream response: %s", (raw_json,))
+        assert "gho_fake_json_123456" not in out
+        assert '"access_token": "***"' in out
+
+    def test_rendered_json_message_scrubbed(self):
+        out = self._filter(
+            '{"refresh_token": "ghr_fake_rendered_123456", "expires_in": 3600}'
+        )  # pragma: allowlist secret
+        assert "ghr_fake_rendered_123456" not in out
+        assert '"refresh_token": "***"' in out
+        assert '"expires_in": 3600' in out
+
+    def test_camel_case_dict_arg_scrubbed(self):
+        out = self._filter(
+            "payload: %s", ({"accessToken": "gho_fake_camel_123456", "clientSecret": "camel_fake_123456"},)  # pragma: allowlist secret
+        )  # pragma: allowlist secret
+        assert "gho_fake_camel_123456" not in out
+        assert "camel_fake_123456" not in out
+
+    def test_plain_text_still_untouched(self):
+        out = self._filter("Case 123 processed successfully in 2.5s")
+        assert out == "Case 123 processed successfully in 2.5s"
+
+    def test_rendered_key_value_forms_still_scrubbed(self):
+        assert "abc123" not in self._filter("token=abc123")
+        assert "topsecret123" not in self._filter("login password=topsecret123")
+
+    def test_existing_redacted_format_preserved(self):
+        """既有 key=value 规则不受新增规则影响。"""
+        assert self._filter("token = sk-abcdef1234567890abcdef") == "token = ***"
+
+
 class TestJsonFormatter:
     def test_format_basic(self):
         fmt = JsonFormatter()

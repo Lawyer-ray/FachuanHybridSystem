@@ -87,7 +87,7 @@ class FeishuProvider(SocialProvider):  # pragma: no cover
         data = resp.json()
         # v3 令牌端点按 RFC 6749 返回 {"error":"invalid_grant","error_description":"..."}
         if resp.status_code >= 400 or "error" in data:
-            logger.warning("Feishu token exchange failed: %s %s", resp.status_code, data)
+            logger.warning("Feishu token exchange failed: %s %s", resp.status_code, self._log_safe_error(data))
             raise ValueError(f"飞书授权失败: {data.get('error_description') or data.get('error') or 'unknown'}")
         return TokenResponse(
             access_token=data["access_token"],
@@ -137,7 +137,7 @@ class FeishuProvider(SocialProvider):  # pragma: no cover
             )
         data = resp.json()
         if resp.status_code >= 400 or "error" in data:
-            logger.warning("Feishu token exchange failed: %s %s", resp.status_code, data)
+            logger.warning("Feishu token exchange failed: %s %s", resp.status_code, self._log_safe_error(data))
             raise ValueError(f"飞书授权失败: {data.get('error_description') or data.get('error') or 'unknown'}")
         return TokenResponse(
             access_token=data["access_token"],

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import time
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
 from asgiref.sync import sync_to_async
+
+from apps.core.security.scrub import scrub_text
 
 
 class LoginMode(str, Enum):
@@ -187,6 +190,48 @@ class SocialProvider(ABC):
         if not url:
             raise ValueError(f"Provider {self.config.name} 未声明接口地址: {key}")
         return url
+
+    #: 日志白名单：只允许这些非凭证字段进 warning（access_token / refresh_token /
+    #: client_secret / id_token 等上游响应字段永不整包进日志）。
+    _LOG_SAFE_ERROR_KEYS = (
+        "error",
+        "error_description",
+        "error_uri",
+        "errcode",
+        "errmsg",
+        "code",
+        "msg",
+        "message",
+        "request_id",
+    )
+
+    @classmethod
+    def _log_safe_error(cls, data: Any) -> dict[str, Any]:
+        """从上游响应 dict 中只挑白名单错误字段（字符串值再过 `scrub_text`）。"""
+        if not isinstance(data, Mapping):
+            return {}
+        safe: dict[str, Any] = {}
+        for key in cls._LOG_SAFE_ERROR_KEYS:
+            value = data.get(key)
+            if value is None:
+                continue
+            if isinstance(value, (int, float, bool)):
+                safe[key] = value
+            elif isinstance(value, str):
+                safe[key] = scrub_text(value)[:200]
+        return safe
+
+    @classmethod
+    def _log_safe_body(cls, resp: Any) -> dict[str, Any] | str:
+        """错误响应体的安全日志摘要：优先白名单 JSON 字段，否则截断并 scrub 的文本。"""
+        try:
+            payload = resp.json()
+        except (ValueError, TypeError):
+            payload = None
+        safe = cls._log_safe_error(payload)
+        if safe:
+            return safe
+        return scrub_text(str(getattr(resp, "text", "")))[:200]
 
     @staticmethod
     def _check_api_error(data: dict[str, Any], *, code_key: str = "code", msg_key: str = "msg") -> None:

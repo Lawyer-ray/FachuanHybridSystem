@@ -40,8 +40,10 @@ class TestGetValidBaoquanToken:
                 await svc.get_valid_baoquan_token()
 
     @pytest.mark.asyncio
-    async def test_returns_cached_token_when_valid(self) -> None:
-        """存在有效缓存 Token 时直接返回。"""
+    async def test_returns_cached_token_when_valid(self, caplog: pytest.LogCaptureFixture) -> None:
+        """存在有效缓存 Token 时直接返回；账号 PII 脱敏后再进日志（B-INJ-18）。"""
+        import logging
+
         svc = BaoquanTokenService()
         mock_credential = MagicMock()
         mock_credential.account = "test_account"
@@ -64,10 +66,13 @@ class TestGetValidBaoquanToken:
             patch("apps.core.services.wiring.get_organization_service", return_value=mock_org),
             patch("apps.core.services.wiring.get_court_token_store_service", return_value=mock_token_store),
             patch("asgiref.sync.sync_to_async", side_effect=mock_sync),
+            caplog.at_level(logging.INFO, logger="apps.core.services.court_tokens.baoquan_token_service"),
         ):
             result = await svc.get_valid_baoquan_token(lawyer_id=1)
 
         assert result == "eyJhbGciOiJIUzUxMiJ9.cached_token"
+        assert "test_account" not in caplog.text
+        assert "***" in caplog.text
 
 
 class TestTryHttpBaoquanToken:

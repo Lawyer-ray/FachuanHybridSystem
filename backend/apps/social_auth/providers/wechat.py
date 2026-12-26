@@ -46,7 +46,7 @@ class WeChatProvider(SocialProvider):  # pragma: no cover
             timeout=_TIMEOUT,
         ).json()
         if "errcode" in data and data["errcode"] != 0:
-            logger.warning("WeChat token exchange failed: %s", data)
+            logger.warning("WeChat token exchange failed: %s", self._log_safe_error(data))
             raise ValueError(f"微信授权失败: {data.get('errmsg', 'unknown')}")
         return TokenResponse(
             access_token=data["access_token"],
@@ -67,7 +67,7 @@ class WeChatProvider(SocialProvider):  # pragma: no cover
             timeout=_TIMEOUT,
         ).json()
         if "errcode" in data and data["errcode"] != 0:
-            logger.warning("WeChat get profile failed: %s", data)
+            logger.warning("WeChat get profile failed: %s", self._log_safe_error(data))
             raise ValueError(f"获取微信用户信息失败: {data.get('errmsg', 'unknown')}")
         return SocialProfile(
             provider="wechat",
@@ -92,7 +92,7 @@ class WeChatProvider(SocialProvider):  # pragma: no cover
             )
         data = resp.json()
         if "errcode" in data and data["errcode"] != 0:
-            logger.warning("WeChat token exchange failed: %s", data)
+            logger.warning("WeChat token exchange failed: %s", self._log_safe_error(data))
             raise ValueError(f"微信授权失败: {data.get('errmsg', 'unknown')}")
         return TokenResponse(
             access_token=data["access_token"],
@@ -115,7 +115,7 @@ class WeChatProvider(SocialProvider):  # pragma: no cover
             )
         data = resp.json()
         if "errcode" in data and data["errcode"] != 0:
-            logger.warning("WeChat get profile failed: %s", data)
+            logger.warning("WeChat get profile failed: %s", self._log_safe_error(data))
             raise ValueError(f"获取微信用户信息失败: {data.get('errmsg', 'unknown')}")
         return SocialProfile(
             provider="wechat",
