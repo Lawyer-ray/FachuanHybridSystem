@@ -45,17 +45,21 @@ export function ToolDock() {
           （缩内边距/图标、标题换行、历史按钮缩图标、隐藏右侧提示小字），不会出现
           「DOC 转 DO…」这类截断；>280px 的宽屏卡自动回到常规样式。
           不把 @container 放在卡片根节点上——容器查询只能查后代，查不到自身。 */}
-      <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[680px]:grid-cols-4">
-        <div className="@container min-w-0">
+      {/* 手机（容器 <520px）：四张卡单列竖排 ~900px，把「今日」推到第三屏。
+          改成横向 snap 滚动（每卡 78% 宽，露一角下一张 = 可横滑的视觉提示），
+          高度只取最高那张卡，一屏内就能看到「今日」。
+          ≥520px 仍是网格（两列 / 四列，见上方注释），布局不变。 */}
+      <div className="grid grid-cols-1 gap-3 @min-[520px]:grid-cols-2 @min-[680px]:grid-cols-4 @max-[519px]:-mx-4 @max-[519px]:flex @max-[519px]:snap-x @max-[519px]:snap-mandatory @max-[519px]:scroll-px-4 @max-[519px]:gap-3 @max-[519px]:overflow-x-auto @max-[519px]:overscroll-x-contain @max-[519px]:px-4 @max-[519px]:pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="@container min-w-0 @max-[519px]:w-[78%] @max-[519px]:flex-none @max-[519px]:snap-start">
           <CourtSmsCard />
         </div>
-        <div className="@container min-w-0">
+        <div className="@container min-w-0 @max-[519px]:w-[78%] @max-[519px]:flex-none @max-[519px]:snap-start">
           <DocToolCard />
         </div>
-        <div className="@container min-w-0">
+        <div className="@container min-w-0 @max-[519px]:w-[78%] @max-[519px]:flex-none @max-[519px]:snap-start">
           <DocParseCard />
         </div>
-        <div className="@container min-w-0">
+        <div className="@container min-w-0 @max-[519px]:w-[78%] @max-[519px]:flex-none @max-[519px]:snap-start">
           <RenewalCard />
         </div>
       </div>

@@ -195,7 +195,14 @@ export function PasskeySection() {
                 ) : (
                   <div className="text-body font-medium">{row.name}</div>
                 )}
-                <div className="mt-[2px] truncate text-meta text-muted-foreground">
+                {/* 320 宽下单行 truncate 只剩 109px，rp_id 直接被截没（「注册于 … · 最近使用 app.xla…」）。
+                    允许折行（≥360 两行、320 三行），完整信息悬停 title 可看。 */}
+                <div
+                  className="mt-[2px] line-clamp-3 text-meta text-muted-foreground"
+                  title={[registeredAtText(row.created_at), usedAtText(row.last_used_at), row.rp_id]
+                    .filter(Boolean)
+                    .join(' · ')}
+                >
                   {[registeredAtText(row.created_at), usedAtText(row.last_used_at), row.rp_id]
                     .filter(Boolean)
                     .join(' · ')}
