@@ -1,5 +1,53 @@
 import Foundation
 
+/// 站内 Web 路由的唯一出口：与 `frontend/src/app/paths.ts` 的 `ROUTES` 对齐。
+///
+/// 合同（项目）详情在前端只有 `/projects/:id`（`paths.ts` 的 `projectDetail`）；旧路径
+/// `/contracts/:id` 没有对应路由，会落 `router.tsx` 的通配重定向回首页。Bot → Web 的
+/// 跳转（成果区 `scopeWebPath`、`ui_copilot_open`、微信来件「在 Web 打开」）都走这里。
+public enum FachuanRoutes {
+    /// 项目（合同）详情页：`frontend/src/app/paths.ts` `projectDetail: '/projects/:id'`。
+    public static func contractWebPath(_ id: Int) -> String {
+        "/projects/\(id)"
+    }
+
+    /// 案件（子项目）详情页：孤案 / 无合同案件仍走 `/cases/:id`。
+    public static func caseWebPath(_ id: Int) -> String {
+        "/cases/\(id)"
+    }
+
+    /// 会话归属范围 → Web 路径；无有效 `refId` 或通用聊天返回 nil。
+    public static func scopeWebPath(for scope: SessionScope?) -> String? {
+        guard let scope, let refId = scope.refId, refId > 0 else { return nil }
+        switch scope.kind {
+        case .caseGroup: return caseWebPath(refId)
+        case .contract: return contractWebPath(refId)
+        case .chat: return nil
+        }
+    }
+}
+
+/// 后端 `error` 帧 `detail` → 界面可读摘要（与 Android `ErrorCopy` 同口径的最小版）。
+///
+/// 后端限流键是 `retry_after_seconds`（`backend/apps/agent/errors.py` 的 `ERROR_DETAIL_KEYS`），
+/// 旧线 / 旧缓存可能用 `retry_after` 或 camelCase `retryAfterSeconds`；三种拼写都认。
+/// 只产出界面文案；code 仍是可复制诊断的最后兜底。
+public enum FachuanErrorCopy {
+    private static let retryAfterKeys = ["retry_after_seconds", "retry_after", "retryAfterSeconds"]
+
+    public static func errorDetailText(detail: [String: JSONValue]?, code: String?) -> String? {
+        guard let detail, !detail.isEmpty else { return nil }
+        for key in retryAfterKeys {
+            guard let value = detail[key],
+                  let seconds = value.intValue ?? value.stringValue.flatMap(Int.init),
+                  seconds > 0 else { continue }
+            return "请等待 \(seconds) 秒后重试"
+        }
+        if let code, !code.isEmpty { return code }
+        return nil
+    }
+}
+
 extension SessionRun {
     /// 回放只补控制帧。没有可重放的正文序列，不能把 delta、计费或 UI 操作再执行一遍。
     func accept(_ event: AgentStreamEvent, cursor: Int?, replay: Bool) -> Bool {
@@ -156,8 +204,8 @@ extension CopilotStore {
                 return nil
             }
             switch origin {
-            case "case": return "/cases/\(refId)"
-            case "contract": return "/contracts/\(refId)"
+            case "case": return FachuanRoutes.caseWebPath(refId)
+            case "contract": return FachuanRoutes.contractWebPath(refId)
             default: return nil
             }
         default:

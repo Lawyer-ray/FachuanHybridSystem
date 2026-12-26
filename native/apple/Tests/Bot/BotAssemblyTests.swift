@@ -788,11 +788,11 @@ final class BotAssemblyTests: XCTestCase {
         XCTAssertTrue(app.isOwnedStore(newSecondary))
         XCTAssertFalse(oldSecondary === newSecondary)
 
-        app.openInWeb(path: "/contracts/42")
+        app.openInWeb(path: FachuanRoutes.contractWebPath(42))
         XCTAssertEqual(app.requestedTab?.isBot, false)
-        XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
+        XCTAssertEqual(app.requestedWebPath?.path, "/projects/42")
         app.openInWeb(path: "https://evil.example/phish")
-        XCTAssertEqual(app.requestedWebPath?.path, "/contracts/42")
+        XCTAssertEqual(app.requestedWebPath?.path, "/projects/42")
 
         await app.logout()
     }

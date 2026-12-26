@@ -16,12 +16,8 @@ extension BotChatView {
     }
 
     var scopeWebPath: String? {
-        guard let scope = currentScope, let refId = scope.refId, refId > 0 else { return nil }
-        switch scope.kind {
-        case .caseGroup: return "/cases/\(refId)"
-        case .contract: return "/contracts/\(refId)"
-        case .chat: return nil
-        }
+        // 合同（项目）详情统一走 FachuanRoutes → `/projects/:id`（前端无 `/contracts/:id` 路由）。
+        FachuanRoutes.scopeWebPath(for: currentScope)
     }
 
     /// 期限预警条的「去 Web 核对」深链：复用当前案件页路径，不新造路由。

@@ -3,6 +3,14 @@ import Foundation
 import SwiftUI
 import FachuanKit
 
+/// 查找命中索引的纯步进逻辑：边界钳制，空列表恒为 0（按钮与 ⌘G / ⇧⌘G 共用）。
+public enum SessionFindNavigation {
+    public static func stepped(index: Int, delta: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(index + delta, 0), count - 1)
+    }
+}
+
 public struct SessionFindSheet: View {
     public let messages: [CopilotMessage]
     @Binding public var query: String
@@ -64,13 +72,17 @@ public struct SessionFindSheet: View {
                         .font(FachuanType.meta)
                         .foregroundStyle(FachuanColor.mutedForeground)
                     Button("上一个") {
-                        index = max(0, index - 1)
+                        index = SessionFindNavigation.stepped(index: index, delta: -1, count: list.count)
                         if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
-                    }.disabled(index <= 0)
+                    }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .disabled(index <= 0)
                     Button("下一个") {
-                        index = min(list.count - 1, index + 1)
+                        index = SessionFindNavigation.stepped(index: index, delta: 1, count: list.count)
                         if list.indices.contains(index) { onJumpToMessage?(list[index].id) }
-                    }.disabled(index >= list.count - 1)
+                    }
+                    .keyboardShortcut("g", modifiers: .command)
+                    .disabled(index >= list.count - 1)
                 }
                 ScrollView {
                     VStack(alignment: .leading, spacing: FachuanSpacing.xs) {
