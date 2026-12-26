@@ -29,10 +29,10 @@ struct ComposerNativeEditor: UIViewRepresentable {
     static let minHeight: CGFloat = 36
     static let maxHeight: CGFloat = 156
     /// 输入框正文基准字号（与 `FachuanType.body` 13pt 同值）；实际字号 = `fontPointSize(textScale:)`。
-    static let baseFontSize: CGFloat = FachuanTypeStyle.body.baseSize
+    nonisolated static let baseFontSize: CGFloat = FachuanTypeStyle.body.baseSize
 
     /// 纯函数：界面字号倍率 → 输入框字号。1.0 时精确 13pt（视觉不变）；0.9–1.6 按 `FachuanType.scaledSize` 取整。
-    static func fontPointSize(textScale: CGFloat) -> CGFloat {
+    nonisolated static func fontPointSize(textScale: CGFloat) -> CGFloat {
         FachuanType.scaledSize(baseSize: baseFontSize, textScale: textScale)
     }
 

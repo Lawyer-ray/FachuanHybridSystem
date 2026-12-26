@@ -211,6 +211,7 @@ final class MacR1BodyTextScaleTests: XCTestCase {
 
     // MARK: - 4. Equatable 边界纳入 textScale
 
+    @MainActor
     func testEquatableBoundariesIncludeTextScale() {
         let baseCache = MarkdownRenderCache(capacity: 2)
         let block = MarkdownParsedBlock(block: .paragraph("正文"), startLine: 0, endLine: 1)
@@ -241,6 +242,7 @@ final class MacR1BodyTextScaleTests: XCTestCase {
 
     // MARK: - 5. Composer 输入框字号（纯函数）
 
+    @MainActor
     func testComposerFontPointSizeFollowsTextScale() {
         XCTAssertEqual(ComposerNativeEditor.fontPointSize(textScale: 1.0), 13, "1.0 默认与既有 13pt 完全一致")
         XCTAssertEqual(ComposerNativeEditor.fontPointSize(textScale: 0.9), 12) // 11.7 → 12
