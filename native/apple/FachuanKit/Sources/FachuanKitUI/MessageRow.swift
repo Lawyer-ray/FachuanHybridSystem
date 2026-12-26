@@ -35,6 +35,7 @@ public struct MessageRow: View {
     public let liveStreamBuffer: StreamingMessageBuffer?
 
     @State private var copied = false
+    @State private var copyResetTask: Task<Void, Never>?
     @State private var activeCitation: EvidenceItem?
     #if os(macOS)
     @State private var hoverBox = RowHoverBox()
@@ -114,7 +115,6 @@ public struct MessageRow: View {
                         citations: message.citations,
                         liveBuffer: liveStreamBuffer,
                         isScrolling: isScrolling,
-                        hasQuoteSelection: onInsertExcerpt != nil,
                         onCitationTap: { citeNo in openCitation(citeNo) },
                         onQuoteSelection: onInsertExcerpt
                     )
@@ -129,18 +129,31 @@ public struct MessageRow: View {
                     }
 
                     if !message.content.isEmpty {
-                        EquatableMarkdownBody(
-                            text: message.content,
-                            citations: message.citations,
-                            streaming: message.streaming,
-                            stableID: message.id,
-                            hasQuoteSelection: onInsertExcerpt != nil,
-                            onCitationTap: { citeNo in openCitation(citeNo) },
-                            onQuoteSelection: onInsertExcerpt
-                        )
-                        .equatable()
-                        // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
-                        .accessibilityAddTraits(message.streaming ? [.updatesFrequently] : [])
+                        if message.streaming {
+                            // 流式叶子已逐帧订阅 content：绕过 EquatableMarkdownBody 的整段 String `==`，
+                            // 直接交给 MarkdownContentView 的增量快照 + 块级 Equatable(contentHash) 边界。
+                            MarkdownContentView(
+                                text: message.content,
+                                citations: message.citations,
+                                streaming: true,
+                                stableID: message.id,
+                                onCitationTap: { citeNo in openCitation(citeNo) },
+                                onQuoteSelection: onInsertExcerpt
+                            )
+                            // 流式期间不逐字抢读：标记频繁更新；完成播报只走本行外层 onChange（MessageActions 单一出口）。
+                            .accessibilityAddTraits([.updatesFrequently])
+                        } else {
+                            EquatableMarkdownBody(
+                                text: message.content,
+                                citations: message.citations,
+                                streaming: false,
+                                stableID: message.id,
+                                hasQuoteSelection: onInsertExcerpt != nil,
+                                onCitationTap: { citeNo in openCitation(citeNo) },
+                                onQuoteSelection: onInsertExcerpt
+                            )
+                            .equatable()
+                        }
                     } else if message.streaming && message.thinking.isEmpty {
                         StreamingDots()
                             .padding(.vertical, FachuanSpacing.sm)
@@ -192,6 +205,10 @@ public struct MessageRow: View {
                 truncated: message.truncated
             ) else { return }
             AccessibilityNotification.Announcement(announcement).post()
+        }
+        .onDisappear {
+            copyResetTask?.cancel()
+            copyResetTask = nil
         }
     }
 
@@ -273,11 +290,17 @@ public struct MessageRow: View {
                     systemName: copied ? "checkmark" : "doc.on.doc",
                     label: "复制",
                     accessibilityLabel: MessageActions.actionAccessibilityLabel(for: .copyMarkdown),
-                    identifier: "bot.message.copy"
+                    identifier: "bot.message.copy",
+                    accessibilityValue: copied ? "已复制" : "未复制"
                 ) {
                     fachuanCopy(SessionExporter.messageCopyText(message, markdown: true))
                     copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                    copyResetTask?.cancel()
+                    copyResetTask = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        guard !Task.isCancelled else { return }
+                        copied = false
+                    }
                 }
             }
             if canRegenerate, let serverId = message.serverId, let onRegenerate {
@@ -489,7 +512,6 @@ private struct LiveStreamingAssistantBody: View {
     let citations: [Citation]
     let liveBuffer: StreamingMessageBuffer
     let isScrolling: (() -> Bool)?
-    let hasQuoteSelection: Bool
     let onCitationTap: (Int) -> Void
     let onQuoteSelection: ((String) -> Void)?
 
@@ -508,16 +530,16 @@ private struct LiveStreamingAssistantBody: View {
             }
 
             if !content.isEmpty {
-                EquatableMarkdownBody(
+                // 本叶子本身就是每帧刷新的订阅者：直接渲染 MarkdownContentView，
+                // 避免 EquatableMarkdownBody.== 每帧对整段 String 做一次无意义的全文比较。
+                MarkdownContentView(
                     text: content,
                     citations: citations,
                     streaming: true,
                     stableID: stableID,
-                    hasQuoteSelection: hasQuoteSelection,
                     onCitationTap: onCitationTap,
                     onQuoteSelection: onQuoteSelection
                 )
-                .equatable()
                 .accessibilityAddTraits([.updatesFrequently])
             } else if thinking.isEmpty {
                 StreamingDots()

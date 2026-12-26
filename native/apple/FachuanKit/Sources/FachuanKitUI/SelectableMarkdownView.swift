@@ -248,8 +248,10 @@ struct AttributedDocumentSyncTracker {
 
     mutating func shouldApply(_ incoming: NSAttributedString) -> Bool {
         if let last = lastAppliedText {
+            // 文档缓存命中时是同一实例：O(1) 短路，这也是 `renderCache.document` 复用实例的前提。
             if last === incoming { return false }
-            if last.isEqual(to: incoming) {
+            // 长度不同必然不同，直接重设，省掉 `isEqual(to:)` 的全量属性扫描。
+            if last.length == incoming.length, last.isEqual(to: incoming) {
                 lastAppliedText = incoming
                 return false
             }
@@ -355,7 +357,7 @@ enum SearchHighlightRenderer {
     }
 }
 
-private final class SelectableMarkdownNSTextView: NSTextView {
+final class SelectableMarkdownNSTextView: NSTextView {
     var onQuoteSelection: ((String) -> Void)?
 
     init() {
@@ -428,7 +430,7 @@ private final class SelectableMarkdownNSTextView: NSTextView {
     }
 }
 
-private struct SelectableMarkdownRepresentable: NSViewRepresentable {
+struct SelectableMarkdownRepresentable: NSViewRepresentable {
     let attributedText: NSAttributedString
     let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?
@@ -465,7 +467,8 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
         tv.delegate = context.coordinator
         tv.onQuoteSelection = onQuoteSelection
         context.coordinator.textView = tv
-        context.coordinator.syncContentIfNeeded(attributedText, in: tv)
+        // 首次内容同步统一由 `measureSize`（高度缓存命中也要先把内容放进新 NSTextView）与
+        // `updateNSView` 触发；这里不再额外 `setAttributedString`，避免回收新建 Coordinator 时重复全文拷贝。
         context.coordinator.applySearchHighlight(in: tv, force: false)
         return tv
     }
@@ -499,6 +502,8 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
         private var lastHighlightQuery: String = ""
         private var lastHighlightedLength = -1
         private var hasActiveHighlights = false
+        /// 实际写入 `textStorage` 的次数（仅供单测钉住「首次必同步、同实例不重复 set」）。
+        private(set) var contentApplyCount = 0
 
         init(_ parent: SelectableMarkdownRepresentable) { self.parent = parent }
 
@@ -510,10 +515,14 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
             if previousSelection.length > 0, NSMaxRange(previousSelection) <= incoming.length {
                 tv.setSelectedRange(previousSelection)
             }
+            contentApplyCount += 1
             return true
         }
 
         func measureSize(for incoming: NSAttributedString, in tv: SelectableMarkdownNSTextView, width: CGFloat) -> CGSize {
+            // 统一入口：即使 renderCache 命中历史高度，新回收创建的 NSTextView 也必须先拿到正文，
+            // 否则会空白；同一缓存实例重复测量由 syncTracker 的 `===` 短路，不会重复 set。
+            _ = syncContentIfNeeded(incoming, in: tv)
             if let cached = parent.renderCache.measuredHeight(for: incoming, width: width) {
                 if let container = tv.textContainer, abs(container.containerSize.width - width) > 0.5 {
                     container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
@@ -525,7 +534,6 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
                 parent.renderCache.recordMeasuredHeight(cached, for: incoming, width: width)
                 return CGSize(width: width, height: cached)
             }
-            _ = syncContentIfNeeded(incoming, in: tv)
             guard let container = tv.textContainer, let layout = tv.layoutManager else {
                 return CGSize(width: width, height: 20)
             }
@@ -587,7 +595,7 @@ private struct SelectableMarkdownRepresentable: NSViewRepresentable {
     }
 }
 #elseif os(iOS)
-private final class SelectableMarkdownUITextView: UITextView {
+final class SelectableMarkdownUITextView: UITextView {
     var onQuoteSelection: ((String) -> Void)?
 
     override func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
@@ -603,7 +611,7 @@ private final class SelectableMarkdownUITextView: UITextView {
     }
 }
 
-private struct SelectableMarkdownRepresentable: UIViewRepresentable {
+struct SelectableMarkdownRepresentable: UIViewRepresentable {
     let attributedText: NSAttributedString
     let knownCitations: Set<Int>
     let onCitationTap: ((Int) -> Void)?
@@ -626,7 +634,7 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.onQuoteSelection = onQuoteSelection
         context.coordinator.textView = tv
-        context.coordinator.syncContentIfNeeded(attributedText, in: tv)
+        // 首次内容同步统一由 `measureSize` / `updateUIView` 触发，避免 makeUIView 里重复赋值。
         return tv
     }
 
@@ -654,15 +662,20 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
         var parent: SelectableMarkdownRepresentable
         weak var textView: SelectableMarkdownUITextView?
         private var syncTracker = AttributedDocumentSyncTracker()
+        /// 实际写入 `attributedText` 的次数（仅供单测/调试钉住首次必同步、同实例不重复赋值）。
+        private(set) var contentApplyCount = 0
 
         init(_ parent: SelectableMarkdownRepresentable) { self.parent = parent }
 
         func syncContentIfNeeded(_ incoming: NSAttributedString, in tv: SelectableMarkdownUITextView) {
             guard syncTracker.shouldApply(incoming) else { return }
             tv.attributedText = incoming
+            contentApplyCount += 1
         }
 
         func measureSize(for incoming: NSAttributedString, in tv: SelectableMarkdownUITextView, width: CGFloat) -> CGSize {
+            // 统一入口：高度缓存命中时新回收的 UITextView 也必须先拿到正文。
+            syncContentIfNeeded(incoming, in: tv)
             if let cached = parent.renderCache.measuredHeight(for: incoming, width: width) {
                 syncTracker.recordHeight(cached, for: incoming, width: width)
                 return CGSize(width: width, height: cached)
@@ -671,7 +684,6 @@ private struct SelectableMarkdownRepresentable: UIViewRepresentable {
                 parent.renderCache.recordMeasuredHeight(cached, for: incoming, width: width)
                 return CGSize(width: width, height: cached)
             }
-            syncContentIfNeeded(incoming, in: tv)
             let fitted = max(18, ceil(tv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height) + 2)
             syncTracker.recordHeight(fitted, for: incoming, width: width)
             parent.renderCache.recordMeasuredHeight(fitted, for: incoming, width: width)
