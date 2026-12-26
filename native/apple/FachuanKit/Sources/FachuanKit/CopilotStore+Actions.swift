@@ -167,11 +167,12 @@ extension CopilotStore {
             let receipt = try await api.cancelTool(sessionId: sessionId, toolCallId: toolCallId)
             guard drafts.matches(epoch), latestTurn == turn else { return }
             if receipt.ok {
-                if let index = messages.lastIndex(where: {
+                // 定向写底层转录，不能走 `messages` setter：后者会清空 liveBuffers，冻结正在流式的气泡。
+                mutateMessage(where: {
                     $0.role == .tool && $0.toolCallId == toolCallId && $0.localTurn == turn && $0.toolEndedAt == nil
                 }) {
-                    messages[index].toolState = .stopped
-                    messages[index].toolEndedAt = Date()
+                    $0.toolState = .stopped
+                    $0.toolEndedAt = Date()
                 }
             } else if !receipt.reason.isEmpty {
                 errorMessage = receipt.reason
@@ -208,9 +209,9 @@ extension CopilotStore {
         do {
             let receipt = try await api.rateMessage(messageId: messageId, rating: rating)
             guard drafts.matches(epoch) else { return }
-            if let index = messages.firstIndex(where: { $0.serverId == receipt.messageId }) {
-                messages[index].rating = receipt.rating.isEmpty ? nil : receipt.rating
-            }
+            // 定向写底层转录，避免 `messages` setter 清空 liveBuffers 误伤流式气泡。
+            let rating = receipt.rating.isEmpty ? nil : receipt.rating
+            mutateMessage(where: { $0.serverId == receipt.messageId }) { $0.rating = rating }
         } catch {
             if drafts.matches(epoch) { errorMessage = Self.errorMessage(for: error) }
         }
