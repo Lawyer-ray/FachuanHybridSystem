@@ -810,3 +810,16 @@ describe('清单项与材料的预览都先换票再开（磁盘路径不是 URL
     open.mockRestore()
   })
 })
+
+describe('触屏跨项移动（移动到…菜单）', () => {
+  it('菜单列出其他清单项（不含当前项），选一项调 moveArchiveMaterial', async () => {
+    wrap(<ArchiveChecklistPanel contractId={448} onArchived={vi.fn()} wide />)
+    await screen.findByText('诉讼/仲裁')
+
+    const trigger = screen.getByRole('button', { name: '移动到其他清单项 甲.pdf' })
+    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+    const item = await screen.findByRole('menuitem', { name: '移动到「办案质量监督卡」' })
+    fireEvent.click(item)
+    await waitFor(() => expect(api.moveArchiveMaterial).toHaveBeenCalledWith(448, 11, 'lt_19'))
+  })
+})
