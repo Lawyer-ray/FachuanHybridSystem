@@ -119,6 +119,11 @@
   --radius: 0.5rem; /* 8px */
   /* 全局导航栏高度：AppNavbar 自身高度与需要「撑满导航栏以下视口」的页面共用同一来源 */
   --app-navbar-h: 54px;
+  /* 1vh 的像素值：由 src/lib/viewport-height.ts 启动时实测写入（--app-vh: 视口高/100）。
+     全站一律 `calc(var(--app-vh) * N)`，不要用 vh 系单位 —— 平板 Android WebView 实测
+     100vh / 100dvh / 100svh 全解析成 0px（弹窗被压成一条），见 viewport-height.ts 头注释。
+     这里的 8px 只是脚本未跑时的兜底（常见桌面视口高 800 的 1%）。 */
+  --app-vh: 8px;
 
   /* 背景 */
   --background: #fafafa; /* zinc-50 */

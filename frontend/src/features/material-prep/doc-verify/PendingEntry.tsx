@@ -97,7 +97,7 @@ export function PendingEntry() {
       </button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="max-h-[calc(var(--app-vh)*80)] overflow-y-auto sm:max-w-2xl">
           <DialogTitle>回传件待核对</DialogTitle>
           <DialogDescription>
             客户回传件与出站基线不一致、或无法核对的那些件。采纳/退回都会留痕。

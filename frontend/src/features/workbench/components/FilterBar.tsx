@@ -142,7 +142,7 @@ export function FilterBar({ facets, filter, onChange }: FilterBarProps) {
         </button>
 
         {panelOpen && (
-          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(100vh-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-md">
+          <div className="absolute top-[41px] right-0 z-60 max-h-[calc(var(--app-vh)*100-120px)] w-[300px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-panel border border-border bg-card p-3.5 shadow-md">
             <div className="mb-2 text-meta font-[650] tracking-[0.09em] text-muted-foreground uppercase">状态</div>
             <div className="flex flex-wrap gap-1.5">
               {STATUS_OPTIONS.map((s) => (

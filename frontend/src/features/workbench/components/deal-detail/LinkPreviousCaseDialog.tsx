@@ -94,7 +94,7 @@ export function LinkPreviousCaseDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-[46vh] overflow-y-auto rounded-card border border-border-light">
+        <div className="max-h-[calc(var(--app-vh)*46)] overflow-y-auto rounded-card border border-border-light">
           <button
             type="button"
             onClick={() => setPicked(null)}

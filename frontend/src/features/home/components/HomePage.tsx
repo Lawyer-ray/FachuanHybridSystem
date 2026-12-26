@@ -229,9 +229,11 @@ export function HomePage() {
           <QuickAdd onAdded={invalidateCalendar} />
         </div>
 
-        {/* 双栏阈值按容器净宽（1200 ≈ 旧视口 xl 1280 扣页边距）：助手让位后
-            净宽不足即回落单栏，日历占满、右栏下移，不再被挤成窄条 */}
-        <div className="grid grid-cols-1 items-start gap-6 @min-[1200px]:grid-cols-[minmax(0,1fr)_340px]">
+        {/* 双栏阈值按容器净宽（960：平板横屏 1138×615 实测净宽 1074，原 1200 断点下
+            整页 2229px、要滑三屏半；让右栏（今日/机器人/待认领/收件箱）并到
+            右侧 340px，左栏还剩 ~710px 仍能放下 2 列工具卡）。助手并排让位后净宽
+            不足 960 才回落单栏，日历占满、右栏下移，不再被挤成窄条 */}
+        <div className="grid grid-cols-1 items-start gap-6 @min-[960px]:grid-cols-[minmax(0,1fr)_340px]">
           {/* 左：日历 + 工具。@container 让 ToolDock / 日历密度按本栏宽度自适应 */}
           <div className="@container min-w-0">
             {viewQuery.isError ? (

@@ -133,7 +133,7 @@ export function FolderOrganizeDialog({
 
   return (
     <Dialog open onOpenChange={(v) => !v && !applying && onClose()}>
-      <DialogContent className="max-h-[88vh] max-w-[860px] overflow-y-auto">
+      <DialogContent className="max-h-[calc(var(--app-vh)*88)] max-w-[860px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Sparkles className="size-4" /> AI 整理文件夹

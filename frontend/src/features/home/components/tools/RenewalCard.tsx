@@ -269,7 +269,7 @@ function RenewalHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="max-h-[80vh] w-[min(880px,94vw)] overflow-y-auto sm:max-w-[880px]">
+      <DialogContent className="max-h-[calc(var(--app-vh)*80)] w-[min(880px,94vw)] overflow-y-auto sm:max-w-[880px]">
         <DialogHeader>
           <DialogTitle>续封申请书 · 历史</DialogTitle>
         </DialogHeader>

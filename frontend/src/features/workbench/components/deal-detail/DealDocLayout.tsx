@@ -134,7 +134,7 @@ export function DealDocLayout({
     <div
       className={cn(
         'flex flex-col',
-        'h-[calc(100vh-100px)] min-h-[520px]',
+        'h-[calc(var(--app-vh)*100-100px)] min-h-[520px]',
         // ③ 吸顶：内容沉到文档下面，滚动时文档仍在眼前
         // ④ 不吸顶：沉浸态文档就占一屏，再吸顶会把「想看一眼案件链」变成不可达
         docImmersive ? '' : 'sticky top-[70px]',

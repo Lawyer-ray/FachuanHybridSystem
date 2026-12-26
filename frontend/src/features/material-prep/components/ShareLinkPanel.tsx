@@ -133,7 +133,7 @@ export function ShareLinkPanel({ open, onOpenChange }: { open: boolean; onOpenCh
             </span>
           </p>
 
-          <div className="max-h-[52vh] space-y-2 overflow-auto py-1">
+          <div className="max-h-[calc(var(--app-vh)*52)] space-y-2 overflow-auto py-1">
             {loading ? (
               <LoadingBlock className="py-10 text-body text-secondary-foreground" />
             ) : rows.length === 0 ? (

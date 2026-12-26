@@ -52,7 +52,7 @@ export function AutomationReportHistory({
 
   return (
     <Dialog open onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-h-[85vh] max-w-[620px] overflow-y-auto">
+      <DialogContent className="max-h-[calc(var(--app-vh)*85)] max-w-[620px] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>机器人汇报 · 最近 30 天</DialogTitle>
           {/* 一行就够：「按天倒序」看分组标题就知道，「只看自己」是唯一需要写明的事。

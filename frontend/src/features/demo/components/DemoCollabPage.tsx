@@ -303,7 +303,7 @@ export function DemoCollabPage() {
   const playing = player.state.status === 'playing'
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-[calc(var(--app-vh)*100)] bg-background">
       <DemoWatermark />
       <RoleSwitch
         role={role}

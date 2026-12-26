@@ -174,7 +174,7 @@ function ProjectUploadLinkDialog({ deal, onClose }: { deal: WorkbenchDeal; onClo
   return (
     <>
       <Dialog open onOpenChange={(v) => !v && onClose()}>
-        <DialogContent className="max-h-[85vh] max-w-[560px] overflow-y-auto">
+        <DialogContent className="max-h-[calc(var(--app-vh)*85)] max-w-[560px] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>客户上传链接</DialogTitle>
             <DialogDescription>

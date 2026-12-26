@@ -11,7 +11,7 @@ export function ContractPreview() {
     '第 7 条 / Clause 7  争议解决 / Dispute Resolution：提交泰国仲裁院仲裁。',
   ]
   return (
-    <div className="h-[62vh] min-h-[420px] overflow-auto bg-muted p-6">
+    <div className="h-[calc(var(--app-vh)*62)] min-h-[420px] overflow-auto bg-muted p-6">
       <div className="mx-auto min-h-full w-[min(720px,100%)] bg-white px-10 py-8 shadow-sm">
         <h3 className="text-center text-lead font-semibold">保安服务合同 / SECURITY SERVICES AGREEMENT</h3>
         <p className="mt-1 text-center text-micro text-muted-foreground">演示合同 · 样例 · 中英双语</p>

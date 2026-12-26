@@ -114,7 +114,7 @@ export function PhaseDesignPane({
       </div>
 
       {/* 右：选中阶段细节 */}
-      <div className="flex min-w-0 max-h-[62vh] flex-col gap-[13px] overflow-y-auto pr-1">
+      <div className="flex min-w-0 max-h-[calc(var(--app-vh)*62)] flex-col gap-[13px] overflow-y-auto pr-1">
         {!sel ? (
           <div className="px-2.5 py-10 text-center text-small leading-[1.8] text-muted-foreground">
             左侧还没有阶段。

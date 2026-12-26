@@ -37,8 +37,8 @@ export function ClientPortal({
   onOpenProject: () => void
 }) {
   return (
-    <div className="min-h-screen bg-secondary/40">
-      <main className="mx-auto min-h-screen max-w-xl px-4 pb-16 pt-8 sm:px-6">
+    <div className="min-h-[calc(var(--app-vh)*100)] bg-secondary/40">
+      <main className="mx-auto min-h-[calc(var(--app-vh)*100)] max-w-xl px-4 pb-16 pt-8 sm:px-6">
         <header className="mb-6 flex flex-col items-center gap-1.5 text-center">
           <BrandMark size="lg" />
           <p className="flex items-center gap-1.5 text-meta text-muted-foreground">

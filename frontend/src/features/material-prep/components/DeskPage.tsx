@@ -201,7 +201,7 @@ export function DeskPage() {
     // 最小高度撑满导航栏以下的整个视口（--app-navbar-h 与 AppNavbar 同源）：
     // 列表再短，把文件拖到下方空白处也能命中拖放层
     <div
-      className="relative min-h-[calc(100dvh-var(--app-navbar-h))]"
+      className="relative min-h-[calc(var(--app-vh)*100-var(--app-navbar-h))]"
       onDragEnter={(e) => {
         if (!e.dataTransfer.types.includes('Files')) return
         onDragEnter()
@@ -219,7 +219,7 @@ export function DeskPage() {
     >
       {/* 导航栏由 AppShell 常驻；入场过渡挂在 main 上——换页才重挂播一次，
           列表 ↔ 详情（/material-prep/:id）同一实例不重播，阅读器淡入不被叠加 */}
-      <main className="app-page-enter relative flex min-h-[calc(100dvh-var(--app-navbar-h)-6rem)] flex-col px-7 pb-24 pt-6">
+      <main className="app-page-enter relative flex min-h-[calc(var(--app-vh)*100-var(--app-navbar-h)-6rem)] flex-col px-7 pb-24 pt-6">
         {/* 详情意图下**整块列表不渲染**（不是视觉隐藏）：
             · 避免刷新时先闪一帧列表；
             · 少跑一遍 packs 列表的派生计算与大列表渲染；

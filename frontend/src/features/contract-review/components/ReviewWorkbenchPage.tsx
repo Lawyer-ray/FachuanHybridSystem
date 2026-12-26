@@ -187,7 +187,7 @@ export function ReviewWorkbenchPage() {
   }
 
   return (
-    <main className="app-page-enter @container mx-auto flex h-[calc(100vh-56px)] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
+    <main className="app-page-enter @container mx-auto flex h-[calc(var(--app-vh)*100-56px)] max-w-[1600px] flex-col px-[22px] pb-4 pt-3">
       {/* 页头 */}
       <div className="flex flex-none items-center gap-3 pb-2.5">
         <button
@@ -340,7 +340,7 @@ export function ReviewWorkbenchPage() {
 
 function CenterHint({ text }: { text: string }) {
   return (
-    <main className="grid min-h-[60vh] place-items-center px-6">
+    <main className="grid min-h-[calc(var(--app-vh)*60)] place-items-center px-6">
       <p className="text-body text-muted-foreground">{text}</p>
     </main>
   )

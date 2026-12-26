@@ -54,7 +54,7 @@ export function ArchiveFolderSyncDialog({
   const selectedCount = candidates.filter((c) => !c.already_imported && valueOf(c).selected).length
 
   const content = (
-    <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[86vh] flex-col'}>
+    <div className={inline ? 'flex h-full min-h-0 flex-col' : 'flex max-h-[calc(var(--app-vh)*86)] flex-col'}>
         <div className="flex flex-none items-start gap-2 border-b border-border-light px-4 py-3">
           <div className="min-w-0 flex-1">
             <p className="text-body leading-[1.5] font-[660]">从合同文件夹同步</p>

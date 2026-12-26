@@ -98,7 +98,7 @@ export function TaskFlowDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={tone === 'running' ? false : undefined}
-        className={cn('top-[46%] flex max-h-[85vh] flex-col gap-0 p-5', wide ? 'sm:max-w-[560px]' : 'sm:max-w-[440px]')}
+        className={cn('top-[46%] flex max-h-[calc(var(--app-vh)*85)] flex-col gap-0 p-5', wide ? 'sm:max-w-[560px]' : 'sm:max-w-[440px]')}
       >
         <div className="flex flex-none items-center gap-3.5 pr-6">
           {tone === 'running' ? <RunningTile icon={icon} /> : <DoneTile tone={tone} />}
@@ -115,7 +115,7 @@ export function TaskFlowDialog({
 
         {/* 内容区自己限高滚动：flex-1 在「max-h 容器 + 高度 auto」里会被折叠成 0，
             导致子元素（案件候选列表等）被压没；直接 max-h 让子元素保持自然高度 */}
-        {children && <div className="mt-4 max-h-[calc(85vh-190px)] overflow-y-auto">{children}</div>}
+        {children && <div className="mt-4 max-h-[calc(var(--app-vh)*85-190px)] overflow-y-auto">{children}</div>}
 
         {footer && (
           <div className="mt-4 flex flex-none flex-wrap items-center justify-end gap-2 border-t border-border pt-3.5">

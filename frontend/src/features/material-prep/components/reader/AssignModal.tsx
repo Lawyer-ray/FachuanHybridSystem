@@ -135,7 +135,7 @@ export function AssignModal({
     <Dialog open onOpenChange={(o) => !o && onCancel()}>
       <DialogContent
         aria-describedby={undefined}
-        className="flex max-h-[86vh] w-full max-w-[620px] flex-col gap-0 rounded-panel border-border bg-card p-0 shadow-md"
+        className="flex max-h-[calc(var(--app-vh)*86)] w-full max-w-[620px] flex-col gap-0 rounded-panel border-border bg-card p-0 shadow-md"
       >
         {/* 头部：关闭按钮复用 DialogContent 自带的右上角 DialogClose（比手写头部按钮
             少一份重复实现），标题纯展示、不再附加入口 */}

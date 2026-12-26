@@ -99,7 +99,7 @@ export function AssistantPage() {
 
   return (
     <main
-      className="app-page-enter relative flex h-[calc(100dvh-var(--app-navbar-h))] w-full flex-col overflow-hidden"
+      className="app-page-enter relative flex h-[calc(var(--app-vh)*100-var(--app-navbar-h))] w-full flex-col overflow-hidden"
       aria-label="Bot"
       onDragEnter={drop.onDragEnter}
       onDragOver={drop.onDragOver}

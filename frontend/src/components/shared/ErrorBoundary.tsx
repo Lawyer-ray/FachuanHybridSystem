@@ -52,8 +52,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       <div
         className={
           isPage
-            ? 'flex min-h-[60vh] flex-col items-center justify-center gap-3 px-6 text-center'
-            : 'flex min-h-screen flex-col items-center justify-center gap-3 bg-background px-6 text-center'
+            ? 'flex min-h-[calc(var(--app-vh)*60)] flex-col items-center justify-center gap-3 px-6 text-center'
+            : 'flex min-h-[calc(var(--app-vh)*100)] flex-col items-center justify-center gap-3 bg-background px-6 text-center'
         }
       >
         <p className="text-lead font-semibold">

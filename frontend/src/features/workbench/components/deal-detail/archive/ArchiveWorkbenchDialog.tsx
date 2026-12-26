@@ -101,7 +101,7 @@ export function ArchiveWorkbenchDialog({
            弹窗被压到 **512px**，左栏只剩 132px，整张清单按字竖排——就是 2026-11-29 的那个“UI 乱了”。
            全仓其他弹窗都写 `sm:max-w-[…]` 就是在绕这个坑（见 ConverterHistoryDialog 等）。
       */}
-      <DialogContent className="@container flex h-[90vh] w-[min(1180px,94vw)] max-w-none flex-col gap-0 p-0 sm:max-w-none">
+      <DialogContent className="@container flex h-[calc(var(--app-vh)*90)] w-[min(1180px,94vw)] max-w-none flex-col gap-0 p-0 sm:max-w-none">
         <DialogHeader className="flex-none border-b border-border-light px-5 py-3">
           <DialogTitle className="text-lead">归档工作台</DialogTitle>
           <DialogDescription className="text-meta leading-[1.6]">
@@ -137,7 +137,7 @@ export function ArchiveWorkbenchDialog({
               'transition-[width,max-height] duration-300 ease-out motion-reduce:transition-none',
               '@[900px]:order-2 @[900px]:max-h-none @[900px]:border-l',
               railOpen
-                ? 'max-h-[calc(60vh+56px)] border-b opacity-100 @[900px]:w-[380px] @[900px]:border-b-0'
+                ? 'max-h-[calc(var(--app-vh)*60+56px)] border-b opacity-100 @[900px]:w-[380px] @[900px]:border-b-0'
                 : 'max-h-0 border-b-0 opacity-0 @[900px]:w-0 @[900px]:border-l-0',
             )}
           >
@@ -160,7 +160,7 @@ export function ArchiveWorkbenchDialog({
               <div
                 className={cn(
                   'overflow-hidden @[900px]:min-h-0 @[900px]:flex-1',
-                  railOpen ? 'min-h-[60vh]' : 'min-h-0',
+                  railOpen ? 'min-h-[calc(var(--app-vh)*60)]' : 'min-h-0',
                 )}
               >
                 {displayPane?.kind === 'template' && (

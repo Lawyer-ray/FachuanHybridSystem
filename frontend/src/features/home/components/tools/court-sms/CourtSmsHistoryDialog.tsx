@@ -281,7 +281,7 @@ export function CourtSmsHistoryDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="top-[46%] flex max-h-[80vh] flex-col gap-0 p-0 sm:max-w-[560px]">
+      <DialogContent className="top-[46%] flex max-h-[calc(var(--app-vh)*80)] flex-col gap-0 p-0 sm:max-w-[560px]">
         <div className="flex flex-none items-center gap-2.5 border-b border-border px-4 py-3 pr-10">
           <History className="h-4 w-4 flex-none text-muted-foreground" />
           <b className="text-body font-semibold">历史短信</b>

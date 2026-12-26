@@ -29,7 +29,7 @@ export function TurnRail({ turns, activePromptId, onJump, className = '' }: Turn
     <nav
       aria-label="轮次大纲"
       className={`flex flex-col rounded-card border border-border bg-card/95 p-1 shadow-sm ${
-        turns.length > SCROLL_AFTER ? 'max-h-[60vh] overflow-y-auto overscroll-contain' : ''
+        turns.length > SCROLL_AFTER ? 'max-h-[calc(var(--app-vh)*60)] overflow-y-auto overscroll-contain' : ''
       } ${className}`}
     >
       <ol className="flex flex-col gap-0.5">

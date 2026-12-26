@@ -121,8 +121,8 @@ export function RecognizeDialog({ open, onClose, onSaved, file, taskId, textRows
         className={cn(
           'flex w-full flex-col gap-0 overflow-x-hidden p-6 transition-[max-width] duration-300 ease-out',
           splitReady
-            ? 'max-h-[88vh] sm:max-w-[560px] lg:h-[88vh] lg:w-(--dr-dialog-w) lg:max-w-none lg:overflow-hidden'
-            : 'max-h-[85vh] max-w-[560px] overflow-y-auto',
+            ? 'max-h-[calc(var(--app-vh)*88)] sm:max-w-[560px] lg:h-[calc(var(--app-vh)*88)] lg:w-(--dr-dialog-w) lg:max-w-none lg:overflow-hidden'
+            : 'max-h-[calc(var(--app-vh)*85)] max-w-[560px] overflow-y-auto',
         )}
       >
         <DialogHeader className="shrink-0 pb-2">

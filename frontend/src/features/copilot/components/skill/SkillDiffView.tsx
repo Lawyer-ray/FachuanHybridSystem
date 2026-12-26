@@ -111,7 +111,7 @@ export function SkillDiffView({ diff }: { diff: AgentSkillDiff }) {
         </p>
       ) : (
         // max-h + overflow：长正文在抽屉里仍然只占一屏，审批动作不会被挤到看不见的地方
-        <div className="max-h-[46vh] overflow-y-auto py-1">
+        <div className="max-h-[calc(var(--app-vh)*46)] overflow-y-auto py-1">
           {diff.hunks.map((hunk, index) => (
             <DiffHunk
               key={`${hunk.op}-${index}`}

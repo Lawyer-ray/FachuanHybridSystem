@@ -82,7 +82,7 @@ function SaveUserSkillDetail({
       {/* 全文原样渲染：滚动区 + 等宽 + 保留换行，目标是把几 KB 正文一字不落地摆出来 */}
       <div
         data-testid="approval-skill-body"
-        className="max-h-[40vh] overflow-auto break-words whitespace-pre-wrap rounded-ctl border border-border bg-background px-2 py-1.5 font-mono text-meta leading-relaxed text-foreground"
+        className="max-h-[calc(var(--app-vh)*40)] overflow-auto break-words whitespace-pre-wrap rounded-ctl border border-border bg-background px-2 py-1.5 font-mono text-meta leading-relaxed text-foreground"
       >
         {body || '（正文为空）'}
       </div>

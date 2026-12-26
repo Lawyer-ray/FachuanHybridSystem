@@ -91,7 +91,7 @@ export function ConverterHistoryDialog({ open, onOpenChange }: { open: boolean; 
         else onOpenChange(o)
       }}
     >
-      <DialogContent className="top-[46%] flex max-h-[80vh] flex-col gap-0 p-0 sm:max-w-[560px]">
+      <DialogContent className="top-[46%] flex max-h-[calc(var(--app-vh)*80)] flex-col gap-0 p-0 sm:max-w-[560px]">
         {pickedId === null ? (
           /* ───── 列表视图 ───── */
           <>

@@ -168,7 +168,7 @@ export function DraftDialog({
 
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-[560px]">
+      <DialogContent className="max-h-[calc(var(--app-vh)*85)] overflow-y-auto sm:max-w-[560px]">
         <DialogHeader>
           <DialogTitle>生成文书</DialogTitle>
           <DialogDescription>
