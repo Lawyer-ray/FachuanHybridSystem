@@ -387,10 +387,8 @@ extension CopilotScreen {
         return Array(out.prefix(20))
     }
 
+    /// 错误横幅摘要：兼容后端 `retry_after_seconds` / `retry_after` / camelCase；非数字回退 code。
     static func errorDetailText(_ store: CopilotStore) -> String? {
-        guard let detail = store.lastErrorDetail, !detail.isEmpty else { return nil }
-        if let retry = detail["retry_after"]?.intValue { return "请等待 \(retry) 秒后重试" }
-        if let code = store.lastErrorCode, !code.isEmpty { return code }
-        return nil
+        FachuanErrorCopy.errorDetailText(detail: store.lastErrorDetail, code: store.lastErrorCode)
     }
 }

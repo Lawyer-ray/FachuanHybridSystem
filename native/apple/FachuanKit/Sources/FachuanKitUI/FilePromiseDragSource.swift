@@ -97,7 +97,10 @@ final class FilePromiseDragDelegate: NSObject, NSFilePromiseProviderDelegate, @u
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         do {
-            try snapshot.data.write(to: url, options: [.atomic])
+            // 目标 URL 的 security scope 通常只授最终文件本身，不授所在目录的写权限；
+            // `.atomic` 要在同目录建临时文件再 rename，微信/邮件等只授单文件的落点会失败（AUDIT P1-9）。
+            // 直写只要求目标文件可写，因此这里不加 `.atomic`。
+            try snapshot.data.write(to: url)
             completionHandler(nil)
         } catch {
             let nsError = error as NSError

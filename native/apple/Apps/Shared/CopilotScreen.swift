@@ -418,7 +418,7 @@ struct CopilotScreen: View {
             },
             onOpenIntakeInWeb: { record in
                 if let contractId = record.contractId {
-                    model.openInWeb(path: "/contracts/\(contractId)")
+                    model.openInWeb(path: FachuanRoutes.contractWebPath(contractId))
                 }
             }
         )

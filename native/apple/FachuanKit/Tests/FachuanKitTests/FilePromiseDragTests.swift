@@ -84,6 +84,39 @@ final class FilePromiseDragTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: target), snapshot.data)
     }
 
+    func testWritePromiseSucceedsWhenDestinationDirectoryIsNotWritable() throws {
+        // AUDIT P1-9：Finder/微信/邮件的写入落点通常只授最终文件本身，目录无写权限时
+        // `.atomic` 会在同目录建临时文件失败（EACCES）；直写只需目标文件可写。
+        let snapshot = FilePromiseSnapshot(
+            data: Data("direct-write-bytes".utf8),
+            filename: "证据.pdf",
+            mimeType: "application/pdf"
+        )
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fachuan-promise-ro-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent("dropped.pdf")
+        try Data("old".utf8).write(to: target)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let provider = NSFilePromiseProvider(
+            fileType: snapshot.contentTypeIdentifier,
+            delegate: FilePromiseDragDelegate.shared
+        )
+        provider.userInfo = snapshot
+        let written = expectation(description: "writePromiseTo read-only directory")
+        FilePromiseDragDelegate.shared.filePromiseProvider(provider, writePromiseTo: target) { error in
+            XCTAssertNil(error)
+            written.fulfill()
+        }
+        wait(for: [written], timeout: 3)
+        XCTAssertEqual(try Data(contentsOf: target), snapshot.data)
+    }
+
     func testWritePromiseWithoutSnapshotFailsInsteadOfCrashing() {
         let provider = NSFilePromiseProvider(fileType: UTType.data.identifier, delegate: FilePromiseDragDelegate.shared)
         let dir = FileManager.default.temporaryDirectory
