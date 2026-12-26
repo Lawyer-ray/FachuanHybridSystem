@@ -1,9 +1,15 @@
 package top.xlaw.fachuan.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +17,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 
@@ -24,6 +31,13 @@ data class FachuanSemanticColors(
     val sidebarActive: Color,
     val userBubble: Color,
     val border: Color,
+
+    /**
+     * 交互控件边界（输入胶囊/选中态描边）：深色 `#666674` 落在 `#17171B` 背景上 3.16:1、浅色
+     * `#7A7A86` 落在 `#FCFCFD` 上 4.13:1，均满足 WCAG 1.4.11 非文本对比 >= 3:1（`border` 仅装饰分隔用）。
+     * 消费点在 `BotChatScreen` 输入胶囊（不在本批所有权内，由后续批次接线）。
+     */
+    val interactiveBorder: Color,
     val borderStrong: Color,
     val loginAction: Color,
     val loginActionContent: Color,
@@ -39,6 +53,7 @@ private val LightSemantic = FachuanSemanticColors(
     sidebarActive = Color(0xFFE5E5EC),
     userBubble = Color(0xFFEFEFF5),
     border = Color(0xFFE5E5EA),
+    interactiveBorder = Color(0xFF7A7A86),
     borderStrong = Color(0xFF7A7A86),
     loginAction = Color(0xFF321E4B),
     loginActionContent = Color(0xFFFFFFFF),
@@ -54,6 +69,7 @@ private val DarkSemantic = FachuanSemanticColors(
     sidebarActive = Color(0xFF2B2B34),
     userBubble = Color(0xFF272731),
     border = Color(0xFF363640),
+    interactiveBorder = Color(0xFF666674),
     borderStrong = Color(0xFF7A7A86),
     loginAction = Color(0xFF68499C),
     loginActionContent = Color(0xFFFFFFFF),
@@ -136,8 +152,20 @@ private val DarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFFCA5A5),
 )
 
+/**
+ * 法穿主题。
+ *
+ * - [dynamicColor] 默认 `false`：品牌语义色（`FachuanSemanticColors`）与 Apple/macOS 端同源，动态取色只替换
+ *   M3 `ColorScheme` 且会随壁纸改写 primary/secondary，默认保持品牌一致；需要 Material You 时显式传 `true`
+ *   （仅 API 31+ 生效，见 [ThemePolicy.shouldUseDynamicColor]）。
+ * - 降低动效：`motionTweenSpec` / `rememberReducedMotion`（`Motion.kt`）遵循系统 `ANIMATOR_DURATION_SCALE`。
+ */
 @Composable
-fun FachuanTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun FachuanTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit,
+) {
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
@@ -148,13 +176,31 @@ fun FachuanTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composabl
         }
     }
     val semantic = if (darkTheme) DarkSemantic else LightSemantic
+    val context = LocalContext.current
+    val colorScheme = resolveColorScheme(context, darkTheme, dynamicColor)
     CompositionLocalProvider(
         LocalFachuanColors provides semantic,
         LocalFachuanIsDark provides darkTheme,
     ) {
         MaterialTheme(
-            colorScheme = if (darkTheme) DarkColors else LightColors,
+            colorScheme = colorScheme,
             content = content,
         )
     }
 }
+
+@Composable
+private fun resolveColorScheme(context: Context, darkTheme: Boolean, dynamicColor: Boolean): ColorScheme {
+    val fallback = if (darkTheme) DarkColors else LightColors
+    if (!ThemePolicy.shouldUseDynamicColor(dynamicColor, Build.VERSION.SDK_INT)) return fallback
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        dynamicScheme(context, darkTheme) ?: fallback
+    } else {
+        fallback
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun dynamicScheme(context: Context, darkTheme: Boolean): ColorScheme? = runCatching {
+    if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+}.getOrNull()

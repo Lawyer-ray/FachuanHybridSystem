@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -51,7 +52,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -120,14 +125,22 @@ fun MessageList(
     draftAttachments: List<DraftAttachment> = emptyList(),
     onOpenDraftAttachment: ((DraftAttachment) -> Unit)? = null,
     streaming: Boolean = false,
+    /** 朗读错误提示回调（上层可接 Snackbar）；为 null 时控制器内置 Toast（不依赖 BotChatScreen 改动）。 */
+    onTtsError: ((String) -> Unit)? = null,
 ) {
     val policy = remember { ChatScrollFollowPolicy() }
+    val ttsController = rememberMessageTtsController(onError = onTtsError)
     var followingBottom by remember { mutableStateOf(true) }
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     val scope = rememberCoroutineScope()
     // 被重生成取代的旧回答不再展示（服务端历史已过滤；本地残留占位也不显示）。
     val visibleMessages = remember(messages) {
         messages.filterNot { it.role == ChatRole.Assistant && it.superseded }
+    }
+    // 切会话 / 清空列表 / 用户发出新消息（尾部消息变化）时自动停朗读，避免继续念上一条会话内容；
+    // 历史 prepend（首条变、尾部不变）与流式吐字（尾部 id 不变）不会误停。
+    LaunchedEffect(visibleMessages.lastOrNull()?.id) {
+        ttsController.stop()
     }
     val headerOffset = if (hasMoreHistory && onLoadMoreHistory != null) 1 else 0
     val latestMessages by rememberUpdatedState(visibleMessages)
@@ -223,6 +236,8 @@ fun MessageList(
                         onRegenerate = onRegenerate,
                         onQuoteMessage = onQuoteMessage,
                         onCopyToNewSession = onCopyToNewSession,
+                        speaking = ttsController.isSpeaking(message.id),
+                        onToggleTts = { ttsController.toggle(message.id, message.content) },
                     )
 
                     ChatRole.Assistant -> AssistantMessageRow(
@@ -238,6 +253,8 @@ fun MessageList(
                         recoverable = message.sendSnapshotId?.let { it in recoverableSnapshotIds } == true,
                         citationsDraftAttachments = draftAttachments,
                         onOpenDraftAttachment = onOpenDraftAttachment,
+                        speaking = ttsController.isSpeaking(message.id),
+                        onToggleTts = { ttsController.toggle(message.id, message.content) },
                     )
 
                     ChatRole.Tool -> ToolMessageRow(message = message, onCancelTool = onCancelTool)
@@ -278,6 +295,8 @@ private fun MessageActionBar(
     onRegenerate: ((Int, RegenerateMode) -> Unit)?,
     onQuoteMessage: ((CopilotMessage) -> Unit)?,
     onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+    speaking: Boolean = false,
+    onToggleTts: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val items = remember(message, position, streaming, onRegenerate, onQuoteMessage, onCopyToNewSession) {
@@ -374,18 +393,22 @@ private fun MessageActionBar(
                 Text("重生成", style = MaterialTheme.typography.labelSmall, maxLines = 1)
             }
         }
-        if (items.size > 1) {
+        val hasTts = onToggleTts != null && message.content.isNotBlank()
+        if (items.size > 1 || hasTts) {
             Box {
                 IconButton(
                     onClick = { menuOpen = true },
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .size(32.dp)
-                        .testTag(UiTestTags.messageAction(message.id, "more")),
+                        .testTag(UiTestTags.messageAction(message.id, "more"))
+                        .semantics {
+                            contentDescription = if (speaking) "更多消息操作，正在朗读" else "更多消息操作"
+                        },
                 ) {
                     Icon(
                         imageVector = FachuanIcons.MoreVert,
-                        contentDescription = "更多消息操作",
+                        contentDescription = null,
                         modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -402,6 +425,20 @@ private fun MessageActionBar(
                             modifier = Modifier.testTag(
                                 UiTestTags.messageAction(message.id, item.action.wire),
                             ),
+                        )
+                    }
+                    if (hasTts) {
+                        DropdownMenuItem(
+                            text = { Text(if (speaking) "停止朗读" else "朗读") },
+                            onClick = {
+                                menuOpen = false
+                                onToggleTts?.invoke()
+                            },
+                            modifier = Modifier
+                                .testTag(UiTestTags.messageTts(message.id))
+                                .semantics {
+                                    stateDescription = if (speaking) "正在朗读" else "未朗读"
+                                },
                         )
                     }
                 }
@@ -427,10 +464,18 @@ private fun UserMessageRow(
     onRegenerate: ((Int, RegenerateMode) -> Unit)?,
     onQuoteMessage: ((CopilotMessage) -> Unit)?,
     onCopyToNewSession: ((CopilotMessage) -> Unit)?,
+    speaking: Boolean = false,
+    onToggleTts: (() -> Unit)? = null,
 ) {
     val semantic = LocalFachuanColors.current
     Column(
-        modifier = Modifier.fillMaxWidth().testTag(UiTestTags.messageRow(message.id)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.messageRow(message.id))
+            .semantics {
+                contentDescription = "用户消息"
+                if (speaking) stateDescription = "正在朗读"
+            },
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -465,11 +510,14 @@ private fun UserMessageRow(
                 color = semantic.userBubble,
                 contentColor = MaterialTheme.colorScheme.onSurface,
             ) {
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                // 长按可选文本/复制（与 N1 操作栏的「复制」按钮并存）
+                SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(message.id))) {
+                    Text(
+                        text = message.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
             }
         }
         MessageActionBar(
@@ -479,6 +527,8 @@ private fun UserMessageRow(
             onRegenerate = onRegenerate,
             onQuoteMessage = onQuoteMessage,
             onCopyToNewSession = onCopyToNewSession,
+            speaking = speaking,
+            onToggleTts = onToggleTts,
         )
     }
 }
@@ -498,6 +548,8 @@ private fun AssistantMessageRow(
     recoverable: Boolean,
     citationsDraftAttachments: List<DraftAttachment>,
     onOpenDraftAttachment: ((DraftAttachment) -> Unit)?,
+    speaking: Boolean = false,
+    onToggleTts: (() -> Unit)? = null,
 ) {
     val semantic = LocalFachuanColors.current
     var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
@@ -513,7 +565,18 @@ private fun AssistantMessageRow(
     }
 
     Column(
-        modifier = Modifier.fillMaxWidth().padding(end = 8.dp).testTag(UiTestTags.messageRow(message.id)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 8.dp)
+            .testTag(UiTestTags.messageRow(message.id))
+            .semantics {
+                contentDescription = "助手消息"
+                stateDescription = when {
+                    message.streaming -> "生成中"
+                    speaking -> "正在朗读"
+                    else -> "已完成"
+                }
+            },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (message.thinking.isNotBlank()) {
@@ -532,6 +595,7 @@ private fun AssistantMessageRow(
                     .semantics {
                         contentDescription = thinkingLabel
                         stateDescription = if (thinkingExpanded) "已展开" else "已收起"
+                        role = Role.Button
                     }
                     .clickable { thinkingExpanded = !thinkingExpanded },
             ) {
@@ -558,11 +622,14 @@ private fun AssistantMessageRow(
         }
 
         if (message.content.isNotBlank()) {
-            MarkdownBody(
-                content = message.content,
-                streaming = message.streaming,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            // 消息正文长按文本选择/复制（系统 SelectionContainer，与 N1 操作栏并存）
+            SelectionContainer(modifier = Modifier.testTag(UiTestTags.messageSelection(message.id))) {
+                MarkdownBody(
+                    content = message.content,
+                    streaming = message.streaming,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         } else if (message.streaming && message.thinking.isBlank()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -584,6 +651,18 @@ private fun AssistantMessageRow(
             }
         }
 
+        if (message.streaming && message.content.isNotBlank()) {
+            val streamAnnouncement = if (speaking) "正在生成回答（同时朗读中）" else "正在生成回答"
+            Box(
+                modifier = Modifier
+                    .size(1.dp)
+                    .semantics {
+                        contentDescription = streamAnnouncement
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            )
+        }
+
         // 过程提示（N4 compact）：上下文压缩 / 思考步数 / 降级 / 本轮 token（一行小字）
         MessageProcessSummary.line(message)?.let { line ->
             Text(
@@ -599,6 +678,7 @@ private fun AssistantMessageRow(
                 text = "本轮未完成，请核对或重试",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
             )
             val snapshotId = message.sendSnapshotId
             if (snapshotId != null && recoverable) {
@@ -668,6 +748,8 @@ private fun AssistantMessageRow(
             onRegenerate = onRegenerate,
             onQuoteMessage = onQuoteMessage,
             onCopyToNewSession = onCopyToNewSession,
+            speaking = speaking,
+            onToggleTts = onToggleTts,
         )
 
         val serverId = message.serverId
@@ -686,6 +768,8 @@ private fun AssistantMessageRow(
                         .testTag(UiTestTags.messageRatingUp(message.id))
                         .semantics {
                             contentDescription = "有帮助"
+                            stateDescription = if (upActive) "已选" else "未选"
+                            role = Role.Button
                             selected = upActive
                         },
                 ) {
@@ -708,6 +792,8 @@ private fun AssistantMessageRow(
                         .testTag(UiTestTags.messageRatingDown(message.id))
                         .semantics {
                             contentDescription = "没有帮助"
+                            stateDescription = if (downActive) "已选" else "未选"
+                            role = Role.Button
                             selected = downActive
                         },
                 ) {
@@ -864,7 +950,15 @@ private fun ToolMessageRow(message: CopilotMessage, onCancelTool: ((String) -> U
                     if (stateLabel.isNotEmpty()) append("（").append(stateLabel).append("）")
                     if (duration != null) append("，").append(duration)
                 }
-                if (clickable) stateDescription = if (expanded) "已展开" else "已收起"
+                val stateText = buildString {
+                    if (stateLabel.isNotEmpty()) append(stateLabel)
+                    if (clickable) {
+                        if (isNotEmpty()) append("，")
+                        append(if (expanded) "已展开" else "已收起")
+                    }
+                }
+                if (stateText.isNotEmpty()) stateDescription = stateText
+                if (clickable) role = Role.Button
             }
             .clickable(enabled = clickable) { expanded = !expanded },
     ) {
